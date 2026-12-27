@@ -64,10 +64,15 @@ impl DeclaredClaim {
             Type::Keyed { .. } => Syntax::Map(vec![(Syntax::Variable("key".into()), value)]),
             _ => value,
         };
+        // A positional collection is read by its starred name alone.
+        let name = match claim.value.positional() && !claim.starred() {
+            true => format!("{}*", claim.name),
+            false => claim.name.clone(),
+        };
         let read = Syntax::Application(
             Box::new(Syntax::Variable("subject".into())),
             Parameters {
-                items: vec![crate::phase::keyword(&claim.name), value],
+                items: vec![crate::phase::keyword(&name), value],
                 ..Default::default()
             },
         );
@@ -88,7 +93,7 @@ impl DeclaredClaim {
         let [field] = read.fields.as_slice() else {
             return Err(Error::Refused(format!(
                 "{} must resolve to one attribute",
-                claim.form
+                crate::phase::claim::spelled(&claim.form)
             )));
         };
         Ok(Self {
@@ -111,7 +116,7 @@ pub struct Concept {
     pub description: Option<String>,
     /// The variable its head names the entity by, for a concept.
     pub entity: Option<String>,
-    /// Its head's fields, by parameter name, each with its variable.
+    /// Its head's fields, by name, each with its variable.
     pub fields: Vec<(String, Syntax)>,
     /// Its lines, in the order written.
     pub lines: Vec<Line>,
@@ -134,7 +139,7 @@ pub struct Line {
     /// The attribute's cardinality, `one` or `many`, as Dialog-DB reads
     /// it. A line of a concept or a command always writes
     /// `cardinality:`, so for one it is what was written. A concept
-    /// written as a read of a domain, `(xyz.todo ?t text: ?x)`, says none,
+    /// written as a read of a domain, `(xyz.todo {:of ?t :text ?x})`, says none,
     /// and is `many`, since such a read takes every claim.
     /// None only where the line does not compile.
     pub cardinality: Option<String>,
@@ -150,7 +155,7 @@ pub struct Line {
     /// What the comment right above the line says.
     pub description: Option<String>,
     /// The field the concept's head gives the line's value, `title` for
-    /// `(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x))`: the
+    /// `(assert (?t :todo/item {:title ?x}) (?t :todo/title ?x))`: the
     /// name a field goes by. None where the value is no head field.
     pub parameter_name: Option<String>,
     /// The attribute descriptor the line compiles to, as Dialog-DB reads
@@ -165,8 +170,8 @@ pub struct Key {
     pub term: Syntax,
     /// What a key is, `by:`: `name` or `position`.
     pub by: String,
-    /// The parameter name of the head field that holds the key, `key:` of
-    /// `(notebook/blocks ?n key: ?k block: ?b)`: the field whose variable
+    /// The field name of the head field that holds the key, `key:` of
+    /// `(notebook/blocks {:of ?n :key ?k :block ?b})`: the field whose variable
     /// stands in the line's attribute name. `None` where the key is a
     /// constant of the line itself.
     pub parameter_name: Option<String>,
@@ -308,7 +313,7 @@ fn fact_concept(
     }))
 }
 
-/// The concept a `(concept head line…)` tree at `at` declares, with the
+/// The concept a `(assert head line…)` tree at `at` declares, with the
 /// descriptors a read of it compiles to through `analyzer`.
 pub(crate) fn concept(
     tree: &Syntax,

@@ -40,11 +40,15 @@ What the engine is right about and the inversion is not:
 | 15 | `...` inside a list or a set inside a pattern written after `...`, which the inversion refuses |
 | | one map after `...`, `?x ... {:a ?a}`, which the inversion never matches |
 
-`(app/p ... _)` fits any use of the word, `(app/p {:a 1})` too (#1876).
-`(app/p ... ?rest)` does not fit `(app/p {:a 1})` on the engine: `?rest` is a list
-of parts, and named parts are none. The inversion's `?rest` holds them, and writes
-them again under `...`. `own/rest/named-is-no-part` in
-`tests/syntax_differential.rs` holds the difference.
+`(app/p ... _)` and `(app/p ... ?rest)` fit the same uses, `(app/p {:a 1})` too
+(#1876): a struct is one part of a call, both ways.
+`own/rest/struct-is-a-part` in `tests/syntax_differential.rs` holds it. The text
+below from before 2026-12-27 says "named parts" of the struct a call is applied to
+alone.
+
+A pattern each part matches, with a struct in it that says some of its keys,
+`` `(app/p ... (app/q {:a ?a ... _})) ``, is refused as not supported yet: the
+engine has no pattern for some entries of a map inside such a pattern.
 
 A rule that makes values without end, `(?f :my/n* [?x])` of `(?f :my/n* ?x)`, is
 known only once it is evaluated about a form. A stored one then takes no part, with
@@ -337,7 +341,7 @@ identity, and none to the inversion.
   out (a record holds a key once).
 - An ordinary rule can read them, by key, with nothing of syntax rules in
   it but the relation's name:
-  `(?f :syntax-form/keyed {:operand {:terms {:name ?name}}})` finds each
+  `(?f :syntax-form/keyed {:terms {:name ?name}})` finds each
   form that says `:name` and what it says. That is R40's "the effect
   entity will get a `:name` relation" as one record under one relation,
   not one relation for each keyword: see the calls.
@@ -707,17 +711,13 @@ compiled rules.
 
 ### Found, and left
 
-- **A relation on a cycle of rules refuses a read that asks `by`, at
-  evaluation.** It refuses one asking `deduced`, a layer or a cause the
-  same way, and `by` joins the list. A rule holding such a read is
-  accepted at the check and fails when it is evaluated (in the notation: an
-  `induce` reading `:by ?r` of a relation two `deduce`s derive from each
-  other is accepted, and the commit that wakes it fails, "Commit-time
-  induction failed … is derived on a cycle of rules"). That is accepted
-  and does not run. It is the limit `read_deduced_tests::
-  it_refuses_to_ask_whether_a_fact_on_a_cycle_was_deduced` pins "as it
-  stands"; a rule about syntax cannot meet it through the driver, whose
-  query already named its layer by a variable.
+- **A relation on a cycle of rules refused a read that asked `by`, at
+  evaluation.** It refused one asking `deduced` or a cause the same way: a
+  rule holding such a read was accepted at the check and failed when it was
+  evaluated, and where the read and the cycle came from two replicas every
+  commit failed after the pull (#2026). A read from outside the cycle is
+  answered since, as one of a relation on no cycle is (`dialog-repository`
+  `asked_cycle_tests.rs`). `by` is not in the engine.
 - **A constant `deduced` on a read whose value is a pattern is not in its
   rule's identity** (on the base, not of this piece). Three rules alike but
   for `deduced` left out, `true` and `false` on a read of

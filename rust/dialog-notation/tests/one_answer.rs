@@ -23,10 +23,10 @@ mod spellings;
 use session::Notebook;
 use spellings::orders;
 
-const CLAIMS: &str = "(claim (:c/go any) :xyz.c/go)
-    (claim (:a/f float) :xyz.a/f) (claim (:a/i integer) :xyz.a/i)
-    (claim (:a/n natural) :xyz.a/n) (claim (:a/any any) :xyz.a/any)
-    (claim (:m/any any) :xyz.m/any) (claim (:m/w {:u integer8}) :xyz.m/w)";
+const CLAIMS: &str = "(claim :c/go :the xyz.c/go :as any)
+    (claim :a/f :the xyz.a/f :as float) (claim :a/i :the xyz.a/i :as integer)
+    (claim :a/n :the xyz.a/n :as natural) (claim :a/any :the xyz.a/any :as any)
+    (claim :m/any :the xyz.m/any :as any) (claim :m/w :the xyz.m/w :as {:u integer8})";
 
 /// Bodies about `?p` that bind `?v`, by their premises. Two are left out, which
 /// do not answer alike yet: a stored fraction read as an integer that is tied to
@@ -124,7 +124,7 @@ async fn notebook() -> Result<Notebook> {
     notebook.branch.refresh(&notebook.operator).await?;
     notebook.submit(&members).await?;
     notebook
-        .submit("(claim (:m/raw any) :xyz.m/w) (assert (x:m0 :m/raw {:u 1})) (assert (x:m1 :m/raw {:u 2}))")
+        .submit("(claim :m/raw :the xyz.m/w :as any) (assert (x:m0 :m/raw {:u 1})) (assert (x:m1 :m/raw {:u 2}))")
         .await?;
     Ok(notebook)
 }
@@ -149,11 +149,14 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
             let body = order.join(" ");
             let forms = [
                 format!(
-                    "(claim (:o/rule{at}* any) :xyz.o/rule{at}) (deduce (?p :o/rule{at}* ?v) {body})"
+                    "(claim :o/rule{at}* :the xyz.o/rule{at} :as any) (assert (?p :o/rule{at}* ?v) {body})"
                 ),
-                format!("(concept (?p :o/concept{at}* {{:v ?v}}) {body})"),
                 format!(
-                    "(claim (:o/effect{at}* any) :xyz.o/effect{at})
+                    "(claim :o/concept{at}* :the xyz.o/concept{at} :as {{:v any}})
+                     (assert (?p :o/concept{at}* {{:v ?v}}) {body})"
+                ),
+                format!(
+                    "(claim :o/effect{at}* :the xyz.o/effect{at} :as any)
                      (effect (?p :c/go ?g) @name :app/e{at} {body} (assert (?p :o/effect{at}* ?v)))"
                 ),
             ];
@@ -307,10 +310,10 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
             let body = order.join(" ");
             let mut notebook = Notebook::open().await?;
             for line in [
-                "(claim (:c/id any) :xyz.c/id) (claim (:c/i integer) :xyz.c/i)
-                 (claim (:c/n natural) :xyz.c/n) (claim (:c/sent any) :xyz.c/sent)
-                 (claim (:o/v* any) :xyz.o/v) (claim (:o/view {:html any}) :xyz.o/view)
-                 (claim (:o/send {:n any}) :xyz.o/send) (claim (:o/top integer) :xyz.o/top)"
+                "(claim :c/id :the xyz.c/id :as any) (claim :c/i :the xyz.c/i :as integer)
+                 (claim :c/n :the xyz.c/n :as natural) (claim :c/sent :the xyz.c/sent :as any)
+                 (claim :o/v* :the xyz.o/v :as any) (claim :o/view :the xyz.o/view :as {:html any})
+                 (claim :o/send :the xyz.o/send :as {:n any}) (claim :o/top :the xyz.o/top :as integer)"
                     .to_string(),
                 "(assert (c:1 :c/id 1)) (assert (c:2 :c/id 1)) (assert (c:3 :c/id 1))
                  (assert (c:4 :c/id 1))
@@ -318,7 +321,7 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
                  (assert (c:2 :c/i 9)) (assert (c:2 :c/n 9))
                  (assert (c:3 :c/i 3)) (assert (c:3 :c/n 4)) (assert (c:4 :c/n 7))"
                     .to_string(),
-                format!("(deduce (?c :o/v* ?n) {body})"),
+                format!("(assert (?c :o/v* ?n) {body})"),
                 format!(
                     "(view/html (?c :o/view ?h) {body}
                        (?h = [:button {{:onclick (:o/send! {{:n ?n}})}} \"x\"]))"

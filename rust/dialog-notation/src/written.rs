@@ -1,13 +1,13 @@
 //! What was written, beside what was said.
 //!
 //! A syntax tree says what a text means and nothing of how it was
-//! written: the named parts of an application are kept by parameter name, a
+//! written: the fields of the struct a call is applied to are kept by name, a
 //! number is its value, and where anything stood is gone. [`Written`]
 //! is the mapping that holds what the tree left out, a node at a time:
 //!
 //! | left out | held as |
 //! |---|---|
-//! | the order the parts were written in, and `of:` written or not | the [`Slot`]s of the node |
+//! | the order the parts were written in, and `:of` written or not | the [`Slot`]s of the node |
 //! | a token spelled another way than a printer would spell it | the spelling |
 //! | where the node is | its [`Span`] |
 //! | a comment | its text, on the node it is about: the one that ends just before it on its line, and otherwise the one below it |
@@ -112,12 +112,12 @@ pub fn description<'c>(comments: impl IntoIterator<Item = &'c Comment>) -> Optio
 /// One segment of the way from a node to a node inside it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Segment {
-    /// A part with no parameter name of an application, a member of a tuple, or
+    /// A part of an application by its place, a member of a tuple, or
     /// a tree of a document, by its place.
     Item(usize),
     /// The operator of an application.
     Operator,
-    /// A named part of an application.
+    /// A field of the struct an application is applied to alone.
     Term(String),
     /// The key of an entry of a struct.
     Key(usize),
@@ -135,18 +135,18 @@ pub type Path = Vec<Segment>;
 /// others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
-    /// A part with no parameter name, or the first of them written `of:`.
+    /// A part, or what the struct a call is applied to holds under `:of`.
     Item {
-        /// Which of the parts with no parameter name.
+        /// Which of the parts.
         at: usize,
-        /// Where `of:` is, when it was written.
+        /// Where `:of` is, when it was written.
         of: Option<Point>,
     },
-    /// A named part.
+    /// A field of the struct a call is applied to alone.
     Term {
-        /// Its parameter name.
+        /// Its name.
         name: String,
-        /// Where the parameter name is.
+        /// Where its key is.
         at: Point,
     },
 }
@@ -225,7 +225,7 @@ impl Written {
     }
 
     /// The comments about the node at `path`: the lines of comment right
-    /// above it, or above its parameter name, with no blank line between, and
+    /// above it, or above its field name, with no blank line between, and
     /// then the one that ends its line. A comment with a blank line
     /// under it is about no node: it is about the document, or the part
     /// of it that follows.
@@ -233,7 +233,7 @@ impl Written {
         let Some(note) = self.note(path) else {
             return Vec::new();
         };
-        // The line the node starts on, or its parameter name when that is
+        // The line the node starts on, or its field name when that is
         // written on a line before it.
         let mut line = self.label(path).map_or(note.span.start.line, |label| {
             label.line.min(note.span.start.line)
@@ -278,7 +278,7 @@ impl Written {
         }
     }
 
-    /// Where the parameter name of the node at `path` is, when it was written
+    /// Where the field name of the node at `path` is, when it was written
     /// under one.
     fn label(&self, path: &[Segment]) -> Option<Point> {
         let (last, parent) = path.split_last()?;

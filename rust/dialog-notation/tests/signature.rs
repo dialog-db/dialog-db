@@ -21,8 +21,8 @@ use session::Notebook;
 
 /// Two things, one of size 3 and one of size 30, each with a title.
 const THINGS: &str = r#"
-    (claim (:thing/size integer) :xyz.thing/size)
-    (claim (:thing/title text) :xyz.thing/title)
+    (claim :thing/size :the xyz.thing/size :as integer)
+    (claim :thing/title :the xyz.thing/title :as text)
     (assert (thing:a :thing/size 3 :thing/title "small"))
     (assert (thing:b :thing/size 30 :thing/title "large"))
 "#;
@@ -49,16 +49,16 @@ async fn report(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
 async fn it_lays_out_a_chain_of_views_for_the_thing_asked() -> Result<()> {
     let mut notebook = holding(
         r#"
-        (claim (:thing/shown {:html any}) :xyz.thing/shown)
+        (claim :thing/shown :the xyz.thing/shown :as {:html any})
         (view/html (?x :thing/shown ?v)
           (?x :thing/title ?t)
           (?v = [:li ?t]))
-        (claim (:thing/box {:html any}) :xyz.thing/box)
+        (claim :thing/box :the xyz.thing/box :as {:html any})
         (view/html (?x :thing/box ?b)
           (?x :thing/size ?n)
           (?x :thing/shown {:html ?shown})
           (?b = [:section ?n ?shown]))
-        (claim (:thing/page {:html any}) :xyz.thing/page)
+        (claim :thing/page :the xyz.thing/page :as {:html any})
         (view/html (?x :thing/page ?p)
           (?x :thing/title ?t)
           (?x :thing/box {:html ?box})

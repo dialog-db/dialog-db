@@ -65,7 +65,7 @@ pub(crate) mod view;
 pub(crate) mod whole;
 
 pub use self::claim::{Claim, Relations, Type, invocation};
-pub use self::compile::{Compiled, compile, compile_declared};
+pub use self::compile::{Compiled, compile};
 pub use self::core::{Core, Kind, Member};
 pub use self::document::declare;
 pub use self::expand::{Expanded, Expansion, Macro, Words, expand, expand_all, expand_once, steps};
@@ -231,7 +231,7 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
 ///
 /// The reader gives a call written as one record of field names as the
 /// call of its fields (`form.rs`): `(:todo/create {:title "Buy milk"})`
-/// reads as `(:todo/create title: "Buy milk")`, and a member `:of` beside
+/// reads as `(:todo/create {:title "Buy milk"})`, and a member `:of` beside
 /// others as the call's first part. Such a call is the fact of that record
 /// ([`subjectless_value`]), whatever its members are named. A call of a
 /// formula of the older spelling has the same shape, `(:boolean-not ?d
@@ -258,7 +258,7 @@ pub(crate) fn relation_name(name: &str) -> bool {
 }
 
 /// Whether `name` names a formula the notation compiles, called in the
-/// older spelling as `(:boolean-not ?d is: ?f)`: one of Dialog-DB's
+/// older spelling as `(:boolean-not {:of ?d :is ?f})`: one of Dialog-DB's
 /// ([`crate::compile::ENGINE_FORMULAS`]), or one whose code is the
 /// notation's (`syntax-read`, `syntax-expand`, `syntax-analyze`).
 pub(crate) fn formula_name(name: &str) -> bool {
@@ -384,6 +384,21 @@ pub(crate) fn wrapped<'a>(written: &'a Syntax, word: &str) -> Option<&'a Syntax>
         }
         _ => None,
     }
+}
+
+/// Whether `tree` is a form as data, after a quote or a backtick: what is in
+/// it is not said of anything.
+pub(crate) fn is_data(tree: &Syntax) -> bool {
+    matches!(
+        tree.applies(),
+        Some(crate::primitive::QUOTE | crate::primitive::QUASIQUOTE)
+    )
+}
+
+/// Whether `tree` is a value of several parts written out: a tuple, a record,
+/// or a form as data.
+pub(crate) fn is_composite(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Tuple(_) | Syntax::Map(_)) || is_data(tree)
 }
 
 /// What `(option x)` holds.

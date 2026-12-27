@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::phase::claim::{Concept, Defined, Derivation, Type};
-use crate::primitive::QUOTE;
+use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::written::{Path, Segment};
 use crate::{Error, Syntax};
 use dialog_corpus::{Entity, Value};
@@ -291,6 +291,7 @@ impl State {
             into: &mut BTreeSet<String>,
         ) {
             match markup {
+                data if crate::phase::is_data(data) => {}
                 Syntax::Application(operator, operand) => {
                     let name = match operator.as_ref() {
                         Syntax::Reference(name) => Some(name.as_str()),
@@ -402,7 +403,7 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
             }
             continue;
         };
-        if part.applies() == Some(QUOTE) {
+        if matches!(part.applies(), Some(QUOTE | QUASIQUOTE)) {
             continue;
         }
         // A list equated to a variable, `([:h1 ?t] = ?h)`, binds it as
@@ -414,7 +415,7 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
             {
                 // A statement has no premise for the listing to move to, and
                 // a blank names nothing a premise could bind.
-                let instead = match (tree.applies(), typed) {
+                let instead = match (tree.word(), typed) {
                     (Some("assert" | "retract"), _) => {
                         "write the value here, such as one of the cases".to_string()
                     }
@@ -466,7 +467,7 @@ fn written<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<&'a Syntax>
         return Vec::new();
     };
     let write = |word: Option<&str>| matches!(word, Some("assert" | "retract"));
-    match tree.applies() {
+    match tree.word() {
         word if write(word) => operand.items.iter().collect(),
         Some("effect") => operand
             .items
@@ -565,9 +566,9 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
     let Syntax::Application(_, operand) = tree else {
         return;
     };
-    let read = match tree.applies() {
+    let read = match tree.word() {
         Some("select" | "effect") => operand.items.as_slice(),
-        Some("deduce" | "induce" | "concept") => {
+        Some("deduce" | "induce" | crate::syntax::WHILE) => {
             // `{:when #{…}}` and `when: #{…}`.
             let within = match operand.items.first() {
                 Some(Syntax::Map(entries)) => entries.as_slice(),
@@ -845,9 +846,9 @@ impl Analyzer {
     /// #     env: &E,
     /// # ) -> Result<(), dialog_notation::Error> {
     /// let mut analyzer = Analyzer::new()?;
-    /// let title = "(claim (:todo/title text) :app.todo/title)";
+    /// let title = "(claim :todo/title :the app.todo/title :as text)";
     /// let one = check(&analyzer, branch, title, env).await?;
-    /// let done = "(claim (:todo/done boolean) :app.todo/done)";
+    /// let done = "(claim :todo/done :the app.todo/done :as boolean)";
     /// let other = check(&analyzer, branch, done, env).await?;
     /// analyzer.applied(&one);
     /// assert!(!analyzer.is_current(&other));
@@ -867,6 +868,13 @@ impl Analyzer {
             beside.state.relations.declare(claim);
         }
         beside
+    }
+
+    /// Whether this is an analyzer of the rules that rules about syntax are
+    /// lowered to ([`Analyzer::for_lowered`]).
+    #[cfg(feature = "repository")]
+    pub(crate) fn is_for_lowered(&self) -> bool {
+        self.state.words.is_lowered()
     }
 
     /// An analyzer of the rules that rules about syntax are lowered to
@@ -953,15 +961,6 @@ impl Analyzer {
     /// Keep `shaped`, so that a select of its relation is kept by it.
     pub(crate) fn keep_shape(&mut self, shaped: &crate::view::shape::Shaped) {
         self.shapes.insert(shaped.name.clone(), shaped.clone());
-    }
-
-    /// The relations a read of which holds one value a subject though the
-    /// analyzed form reads it `(:many …)`: every concept and claim of a
-    /// record whose claim is cardinality one, by attribute. A concept's
-    /// claim is unless its name is starred; a claim declared `:many` is
-    /// not, star or not.
-    pub(crate) fn functional(&self) -> std::collections::BTreeSet<String> {
-        self.state.relations.functional()
     }
 
     /// What each fold a premise reads in an aggregator's place is answered
@@ -1623,19 +1622,6 @@ impl Analyzer {
         &self.state.sent
     }
 
-    /// Whether `name` is a name of the relation kept under `attribute`: the
-    /// attribute itself, or a claim's of it, with its star or without.
-    pub(crate) fn calls(&self, name: &str, attribute: &str) -> bool {
-        let bare = |name: &str| name.trim_end_matches('*').to_string();
-        name == attribute
-            || self
-                .state
-                .relations
-                .kept_under(attribute)
-                .iter()
-                .any(|claim| bare(&claim.name) == bare(name))
-    }
-
     /// Whether a rule kept on a branch through this analyzer, and not
     /// retracted since, reads `attribute` as a premise.
     pub(crate) fn kept_reading(&self, attribute: &str) -> bool {
@@ -1833,7 +1819,7 @@ fn sized_floats(tree: &Syntax, way: &mut Path, found: &mut Vec<(Path, String)>) 
     match tree {
         Syntax::Reference(word) if sized(word) => found.push((way.clone(), word.clone())),
         Syntax::Application(operator, operand) => {
-            if tree.applies() == Some("quote") {
+            if matches!(tree.applies(), Some(QUOTE | QUASIQUOTE)) {
                 return;
             }
             match operator.as_label().filter(|word| sized(word)) {
@@ -1970,8 +1956,8 @@ mod tests {
     /// analyzed tree says which tree it came of.
     #[dialog_common::test]
     fn it_says_where_the_form_a_warning_is_about_is() -> Result<(), Error> {
-        let text = "(claim (:todo/add {:text text}) :xyz.todo.add/text)
-(claim (:draft/text text) :xyz.draft/text)
+        let text = "(claim :todo/add :the xyz.todo.add/text :as {:text text})
+(claim :draft/text :the xyz.draft/text :as text)
 
 (effect (?t :draft/text ?x) @name :draft/add
   (assert (:todo/add! {:text ?x})))
@@ -2000,7 +1986,7 @@ mod tests {
     fn it_gives_an_analyzed_tree_a_form_and_keeps_a_definition() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
-            "(claim (:todo/text text) :xyz.todo/text)
+            "(claim :todo/text :the xyz.todo/text :as text)
              (select (?t :todo/text ?x))",
         )?);
         assert!(
@@ -2017,7 +2003,7 @@ mod tests {
     fn it_says_what_nothing_defines_and_where() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
-            "(claim (:a/n natural) :xyz.a/n)
+            "(claim :a/n :the xyz.a/n :as natural)
              (select (?x :a/n ?n) (nonesuch ?x))",
         )?);
         let [refused] = analysis.diagnostics.as_slice() else {
@@ -2037,17 +2023,16 @@ mod tests {
     /// kept, so it can be analyzed again once it is mended.
     #[dialog_common::test]
     fn it_says_every_refusal_of_a_document_and_keeps_nothing_of_it() -> Result<(), Error> {
-        let broken = "(claim (:todo/text text) :xyz.todo/text)
-(claim (:draft/text text) :xyz.draft/text)
+        let broken = "(claim :todo/text :the xyz.todo/text :as text)
+(claim :draft/text :the xyz.draft/text :as text)
 
 (all (assert (?t :todo/text ?x))
      (retract (?t :draft/text ?x)))
 
 (select (?t :todo/text ?x))
 
-(deduce (?t :seen/text ?x)
-  (?t :todo/text ?x)
-  (frobnicate ?t))
+(deduce {:when #{(?t :todo/text ?x) (frobnicate ?t)}
+         :assert #{(?t :seen/text ?x)}})
 ";
         let mut analyzer = Analyzer::new()?;
         let (trees, written) = parse_written(broken)?;
@@ -2073,17 +2058,24 @@ mod tests {
             &unknown.refusal,
             Some(Error::Refused(_) | Error::Unknown(_))
         ));
-        assert_eq!(unknown.path, vec![Segment::Item(4), Segment::Item(2)]);
+        assert_eq!(
+            unknown.path,
+            vec![
+                Segment::Item(4),
+                Segment::Term("when".into()),
+                Segment::Value(1)
+            ]
+        );
         assert_eq!(
             written.span(&unknown.path),
             Some(Span {
                 start: Point {
-                    line: 10,
-                    column: 2
+                    line: 8,
+                    column: 36
                 },
                 end: Point {
-                    line: 10,
-                    column: 17
+                    line: 8,
+                    column: 51
                 },
             })
         );
@@ -2103,16 +2095,16 @@ mod tests {
 
         // Mended, the same document is analyzed, and its declarations
         // kept once it is applied.
-        let mended = "(claim (:todo/text text) :xyz.todo/text)
-(claim (:draft/text text) :xyz.draft/text)
-(claim (:seen/text text) :xyz.seen/text)
+        let mended = "(claim :todo/text :the xyz.todo/text :as text)
+(claim :draft/text :the xyz.draft/text :as text)
+(claim :seen/text :the xyz.seen/text :as text)
 
 (effect (?t :draft/text ?x)
   (assert (?t :todo/text ?x)))
 
 (select (?t :todo/text ?x))
 
-(deduce (?t :seen/text ?x)
+(assert (?t :seen/text ?x)
   (?t :todo/text ?x))
 ";
         let checked = crate::check::check(&analyzer, mended);
@@ -2170,9 +2162,9 @@ mod tests {
     #[dialog_common::test]
     fn it_refuses_trees_that_name_what_the_notation_makes() -> Result<(), Error> {
         let trees = parse(
-            "(claim (:memo/text text) :xyz.memo/text)
-             (claim (:out/v text) :xyz.out/v)
-             (deduce (?t :out/v ?w) (?t :memo/text ?w))",
+            "(claim :memo/text :the xyz.memo/text :as text)
+             (claim :out/v :the xyz.out/v :as text)
+             (assert (?t :out/v ?w) (?t :memo/text ?w))",
         )?;
         for made in ["z[1]", "[source]b"] {
             let trees: Vec<Syntax> = trees.iter().map(|tree| renamed(tree, "w", made)).collect();

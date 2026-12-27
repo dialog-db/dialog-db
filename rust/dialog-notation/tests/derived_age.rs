@@ -25,8 +25,8 @@ mod support {
 
 /// Three items of one shop, and the count of them.
 const COUNT: &str = "
-(claim (:grocery/shop entity) :demo.grocery/shop)
-(claim (:grocery/total natural) :demo.grocery/total)
+(claim :grocery/shop :the demo.grocery/shop :as entity)
+(claim :grocery/total :the demo.grocery/total :as natural)
 (assert (item:a :grocery/shop shop:x))
 (assert (item:b :grocery/shop shop:x))
 (assert (item:c :grocery/shop shop:x))
@@ -36,10 +36,10 @@ const TOTAL: &str = "(select (shop:x :grocery/total ?t))";
 
 /// The name of a shop's next item is its label, and a label its headline.
 const NEXT: &str = r#"
-(claim (:grocery/name text) :demo.grocery/name)
-(claim (:grocery/next entity) :demo.grocery/next)
-(claim (:grocery/label text) :demo.grocery/label)
-(claim (:grocery/headline text) :demo.grocery/headline)
+(claim :grocery/name :the demo.grocery/name :as text)
+(claim :grocery/next :the demo.grocery/next :as entity)
+(claim :grocery/label :the demo.grocery/label :as text)
+(claim :grocery/headline :the demo.grocery/headline :as text)
 (assert (item:milk :grocery/name "Milk"))
 (assert (item:eggs :grocery/name "Eggs"))
 (assert (shop:x :grocery/next item:milk))
@@ -52,8 +52,8 @@ const HEADLINE: &str = "(select (shop:x :grocery/headline ?l))";
 /// What a thing is in passes its aisle on to it, a relation that reads
 /// itself.
 const INHERITED: &str = r#"
-(claim (:grocery/in entity) :demo.grocery/in)
-(claim (:grocery/aisle text) :demo.grocery/aisle)
+(claim :grocery/in :the demo.grocery/in :as entity)
+(claim :grocery/aisle :the demo.grocery/aisle :as text)
 (assert (shelf:1 :grocery/aisle "dairy"))
 (assert (shelf:2 :grocery/aisle "bakery"))
 (assert (item:milk :grocery/in shelf:1))
@@ -64,10 +64,10 @@ const AISLE: &str = "(select (item:milk :grocery/aisle ?a))";
 /// Two rules conclude one label: from the name, and from the nick of what is
 /// bought.
 const CONTESTED: &str = r#"
-(claim (:grocery/name text) :demo.grocery/name)
-(claim (:grocery/nick text) :demo.grocery/nick)
-(claim (:grocery/bought boolean) :demo.grocery/bought)
-(claim (:grocery/label text) :demo.grocery/label)
+(claim :grocery/name :the demo.grocery/name :as text)
+(claim :grocery/nick :the demo.grocery/nick :as text)
+(claim :grocery/bought :the demo.grocery/bought :as boolean)
+(claim :grocery/label :the demo.grocery/label :as text)
 (assert (item:milk :grocery/nick "Moo"))
 (assert (item:milk :grocery/bought false))
 (assert (item:milk :grocery/name "Milk"))
@@ -78,8 +78,8 @@ const MILK: &str = "(select (item:milk :grocery/label ?l))";
 
 /// The greatest bid is the best one.
 const BIDS: &str = "
-(claim (:grocery/bid* natural) :demo.grocery/bid)
-(claim (:grocery/best natural) :demo.grocery/best)
+(claim :grocery/bid* :the demo.grocery/bid :as natural)
+(claim :grocery/best :the demo.grocery/best :as natural)
 (assert (item:milk :grocery/bid* 5))
 (assert (item:milk :grocery/bid* 9))
 (deduce {:when #{(?i :grocery/bid* (max ?n))} :assert #{(?i :grocery/best ?n)}})";
@@ -203,9 +203,9 @@ async fn it_stands_as_the_newest_fact_behind_it() -> Result<()> {
 #[dialog_common::test]
 async fn it_stands_as_a_fact_of_the_session_it_read() -> Result<()> {
     let label = r#"
-(claim (:grocery/name text) :demo.grocery/name)
-(claim (:grocery/picked boolean) :demo.grocery/picked)
-(claim (:grocery/label text) :demo.grocery/label)
+(claim :grocery/name :the demo.grocery/name :as text)
+(claim :grocery/picked :the demo.grocery/picked :as boolean)
+(claim :grocery/label :the demo.grocery/label :as text)
 (assert (item:milk :grocery/name "Milk"))
 (deduce {:when #{(?i :grocery/name ?n) (?i :grocery/picked _ :in _)} :assert #{(?i :grocery/label ?n)}})"#;
     let picked = "(item:milk :grocery/picked true :in :session)";
@@ -251,9 +251,9 @@ async fn it_stands_as_the_newest_fact_behind_it_on_the_filesystem() -> Result<()
 #[dialog_common::test]
 async fn it_does_not_see_a_retraction() -> Result<()> {
     const MISSING: &str = r#"
-(claim (:grocery/name text) :demo.grocery/name)
-(claim (:grocery/bought boolean) :demo.grocery/bought)
-(claim (:grocery/missing boolean) :demo.grocery/missing)
+(claim :grocery/name :the demo.grocery/name :as text)
+(claim :grocery/bought :the demo.grocery/bought :as boolean)
+(claim :grocery/missing :the demo.grocery/missing :as boolean)
 (assert (item:milk :grocery/name "Milk"))
 (assert (item:milk :grocery/bought true))
 (deduce {:when #{(?i :grocery/name _) (unless (?i :grocery/bought _))} :assert #{(?i :grocery/missing true)}})"#;

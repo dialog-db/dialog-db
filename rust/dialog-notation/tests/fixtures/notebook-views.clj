@@ -15,7 +15,7 @@
 ; notebook, one for each position. A view is of one value a subject, and
 ; a block may stand at more than one position, so the entries are a
 ; repeat of the view of the notebook's order, which holds them.
-(claim (:notebook/order {:html any}) :xyz.example.notebook.view/order)
+(claim :notebook/order :the xyz.example.notebook.view/order :as {:html any})
 
 (view/html (?n :notebook/order ?order)
   (?n :notebook/title _)
@@ -26,7 +26,7 @@
 ; YAML 359-369.
 
 ; One block's row, its source on it.
-(claim (:notebook/block-row {:html any}) :xyz.example.notebook.view/block-row)
+(claim :notebook/block-row :the xyz.example.notebook.view/block-row :as {:html any})
 
 (view/html (?b :notebook/block-row ?row)
   (?b :block/notebook ?n :block/source ?s)
@@ -40,7 +40,7 @@
 
 ; One notebook: the element reads two hidden row sets, the order and the
 ; block rows. Wrapped in <notebook-save> so Cmd/Ctrl+S saves it.
-(claim (:notebook/ui {:html any}) :xyz.example.notebook.view/ui)
+(claim :notebook/ui :the xyz.example.notebook.view/ui :as {:html any})
 
 (view/html (?n :notebook/ui ?ui)
   (?n :notebook/title ?title)
@@ -59,7 +59,7 @@
 ; YAML 343-356.
 
 ; One notebook's link in the index.
-(claim (:notebook/index-item {:html any}) :xyz.example.notebook.view/index-item)
+(claim :notebook/index-item :the xyz.example.notebook.view/index-item :as {:html any})
 
 (view/html (?n :notebook/index-item ?item)
   (?n :notebook/title ?title)
@@ -68,7 +68,7 @@
 
 ; Every notebook: one index, which stands empty when there is none. It is
 ; of no notebook, so its subject is the constant `tonk:notebook/directory`.
-(claim (:notebook/directory {:html any}) :xyz.example.notebook.view/directory)
+(claim :notebook/directory :the xyz.example.notebook.view/directory :as {:html any})
 
 (view/html (tonk:notebook/directory :notebook/directory ?directory)
   (?n :notebook/index-item {:html ?item})
@@ -78,7 +78,7 @@
 ; nested display. A view placed reads this branch. YAML 434.
 
 ; The index route: the draft notebook and the directory.
-(claim (:notebook/index-page {:html any}) :xyz.example.notebook.view/index-page)
+(claim :notebook/index-page :the xyz.example.notebook.view/index-page :as {:html any})
 
 (view/html (?site :notebook/index-page ?page)
   (?site :site/repo ?repo :site/branch ?branch)
@@ -99,7 +99,7 @@
 ; GAP: a placed view does not take what its caller's premises bind, so
 ; the page cannot give `notebook/ui` its route's branch and space: the
 ; markup is written out here, as the index page writes its own.
-(claim (:notebook/page {:html any}) :xyz.example.notebook.view/page)
+(claim :notebook/page :the xyz.example.notebook.view/page :as {:html any})
 
 (view/html (?site :notebook/page ?page)
   (?site :site/entity ?n :site/repo ?repo :site/branch ?branch)

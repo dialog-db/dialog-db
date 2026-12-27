@@ -12,11 +12,11 @@
 //! | a bare head with premises, a field of it a fold, `(count ?t)` | nothing yet: Dialog-DB refuses a fold in a rule that derives |
 //! | `(assert A)`, `(retract A)` with premises | an [`InductiveRule`] |
 //! | `(assert A)` of claims on the channel, with premises | an [`InductiveRule`] over a concept marked to hold one round |
-//! | `(:id domain label: term …)` | the entity `entity-derive` makes of the domain and the record of its parts, each value under its parameter name: of the domain `entity.from`, the engine's `entity-from` of that record |
+//! | `(:id domain {:name term …})` | the entity `entity-derive` makes of the domain and the record of its parts, each value under its field's name: of the domain `entity.from`, the engine's `entity-from` of that record |
 //! | `(report A)` with one read as its premise | a [`ConceptQuery`] |
 //! | `(report A)` with any other premises | a [`DeductiveRule`] deriving the report, and a [`ConceptQuery`] of it |
 //! | `(report A)` whose premises ask `syntax-read` | a [`PremiseQuery`] of them, and no rule: a rule cannot hold it ([`crate::supplied`]) |
-//! | `description: "…"` on a rule Dialog-DB keeps | a [`ConceptStatement`] asserting `syntax.meta/description` of the rule's entity |
+//! | `:description "…"` on a rule Dialog-DB keeps | a [`ConceptStatement`] asserting `syntax.meta/description` of the rule's entity |
 //!
 //! A primitive rule has one head, as a Dialog-DB rule has. What Dialog-DB
 //! has no counterpart for comes back as [`Error::Unsupported`], never as
@@ -45,7 +45,8 @@ use serde_json::{Map, Value as Json, json};
 use crate::Error;
 use crate::pattern::{REST, rest_of};
 use crate::primitive::{
-    Field, Formula, Head, Keyed, Premise, QUOTE, Read, Rule, TYPES, Term, sized, type_uri,
+    Field, Formula, Head, Keyed, Premise, QUASIQUOTE, QUOTE, Read, Rule, TYPED, TYPES, Term, sized,
+    type_uri,
 };
 use crate::syntax::{self, Parameters, Syntax};
 
@@ -213,7 +214,7 @@ fn variables(term: &Term, into: &mut Vec<String>) {
 }
 
 /// `term` with each formula that computes a value lifted out of it into
-/// a premise of a write, `(+ ?v : 1 is: [once-0])`, and the variable it
+/// a premise of a write, `(?v + 1 = [once-0])`, and the variable it
 /// binds left in its place. A type, `(:integer …)`, and `(:id …)` stay:
 /// a write fills them from what its variables were bound to.
 fn computed(term: &Term, when: &mut Vec<Premise>, lifted: &mut usize) -> Term {
@@ -402,6 +403,7 @@ fn blank_within(term: &Term) -> bool {
 fn holds_blank(tree: &Syntax) -> bool {
     match tree {
         Syntax::Blank => true,
+        Syntax::Application(..) if tree.applies() == Some(QUOTE) => false,
         Syntax::Application(operator, operand) => {
             holds_blank(operator)
                 || operand.items.iter().any(holds_blank)
@@ -562,7 +564,7 @@ pub struct Query {
     /// it was written by.
     domain: String,
     entity: Slot,
-    /// Each field's parameter name, what its key is where it is an entry of a
+    /// Each field's name, what its key is where it is an entry of a
     /// collection, and its value.
     fields: Vec<(String, Option<Slot>, Slot)>,
     /// The relation the rule derives and the whole of the site it is
@@ -644,7 +646,7 @@ impl Query {
             Error::Unsupported(
                 "a select has a premise that means either of several forms, and with one of \
                  them its rows come from no rule: ask for each in a select of its own, or \
-                 read the premise in a concept and select that"
+                 read the premise in a rule and select what it concludes"
                     .into(),
             )
         };
@@ -708,8 +710,8 @@ fn redomained(
 
 impl Query {
     /// Answer a report of a fold's relation as the relation folded, by
-    /// `folded` ([`crate::phase::Relations::folded`]): `(app.board b:1
-    /// score: 2)`, not the name the notation keeps the fold under.
+    /// `folded` ([`crate::phase::Relations::folded`]): `(app.board {:of
+    /// b:1 :score 2})`, not the name the notation keeps the fold under.
     pub(crate) fn answer_folds(&mut self, folded: &BTreeMap<String, (String, String)>) {
         if let Some((domain, name)) = folded.get(&self.domain) {
             self.domain = domain.clone();
@@ -719,7 +721,7 @@ impl Query {
         }
     }
 
-    /// The parameter names of the select's answer that a row may have
+    /// The field names of the select's answer that a row may have
     /// absent: each field of the relation it reads that the relation
     /// holds optionally, `{:is (option ?x)}`, in the order of their
     /// names. What a reader of the plan sees of a member that can be
@@ -898,9 +900,9 @@ impl Step {
 }
 
 impl Query {
-    /// A match, as each field the query reports, by its parameter name, and the
+    /// A match, as each field the query reports, by its field name, and the
     /// value it was bound to. A field that is an entry of a collection
-    /// is said under its parameter name, not its key.
+    /// is said under its field name, not its key.
     pub fn values(&self, conclusion: &ConceptConclusion) -> Result<BTreeMap<String, Value>, Error> {
         let value = |slot: &Slot| match slot {
             Slot::Bound(name) if absent(conclusion, name) => Ok(None),
@@ -967,7 +969,7 @@ impl Query {
         (self.premises.clone(), self.variables.clone(), entity)
     }
 
-    /// Each field's parameter name, and its key's, with the variable of the
+    /// Each field's name, and its key's, with the variable of the
     /// premises its value is: what a row of [`premised`](Self::premised)
     /// is read by. A constant or a built struct is no column.
     #[cfg(feature = "inspect")]
@@ -1040,7 +1042,7 @@ impl Query {
         })
     }
 
-    /// The variable the select binds a field to, by the field's parameter name,
+    /// The variable the select binds a field to, by the field's name,
     /// where the field is what a variable was bound to.
     pub fn bound(&self, label: &str) -> Option<&str> {
         self.fields.iter().find_map(|(field, _, slot)| match slot {
@@ -1049,7 +1051,7 @@ impl Query {
         })
     }
 
-    /// The parameter name of the field that is the entity a row is reported
+    /// The field name of the field that is the entity a row is reported
     /// under, where one is.
     pub fn about(&self) -> Option<&str> {
         let Slot::Bound(entity) = &self.entity else {
@@ -1241,7 +1243,7 @@ impl Query {
             ..Parameters::default()
         };
         // An entry of a collection is said under its key, as the
-        // attribute it is: `(xyz.example.notebook notebook:1 N1: block:a)`.
+        // attribute it is: `(xyz.example.notebook {:of notebook:1 :N1 block:a})`.
         for (label, key, slot) in &self.fields {
             let Some(value) = fill(slot)? else {
                 continue;
@@ -1273,25 +1275,45 @@ fn absent(conclusion: &ConceptConclusion, name: &str) -> bool {
 }
 
 /// Whether a map's text key reads as a name.
-fn label(key: &str) -> bool {
+pub(crate) fn label(key: &str) -> bool {
     key.starts_with(|first: char| first.is_ascii_lowercase())
         && key.chars().all(|part| {
             part.is_ascii_lowercase() || part.is_ascii_digit() || matches!(part, '-' | '.' | '/')
         })
 }
 
-/// A value, as the tree that says it. A tuple is said as `[a b]` and a
-/// set as `#{a b}`.
+/// The quoted form that says `value`, `'(app/greet ?who)`: `None` where no
+/// text reads back as the value.
+fn quoted(value: &Value) -> Option<Syntax> {
+    let form = Syntax::try_from(value).ok()?;
+    let read = crate::read(&form.to_string()).ok()?;
+    let [read] = read.as_slice() else {
+        return None;
+    };
+    let again = Syntax::try_from(read).ok()?.value().ok()?;
+    (again == *value).then(|| crate::phase::apply(QUOTE, vec![form]))
+}
+
+/// A value, as the tree that says it. A tuple is said as `[a b]`, a set as
+/// `#{a b}` and a list as `'(a b)`.
 pub(crate) fn written(value: &Value) -> Syntax {
     match value {
         // A map has no order. It is said by its keys in the order of
         // their written form, which is not the order it is kept in.
+        // A key that is a symbol is one after a quote alone, `'{?k 1}`.
+        Value::Composite(composite)
+            if composite.is_map()
+                && (composite.entries()).any(|(key, _)| matches!(key, Value::Symbol(_)))
+                && let Some(quoted) = quoted(value) =>
+        {
+            quoted
+        }
         Value::Composite(composite) if composite.is_map() => {
             let mut entries: Vec<(Syntax, Syntax)> = composite
                 .entries()
                 .map(|(key, value)| {
                     let key = match key {
-                        // A key that reads as a name is the parameter name it was
+                        // A key that reads as a name is the field name it was
                         // written as; any other text is text.
                         // A key named as a type word is the keyword it was
                         // written as, `{:text "x"}`: the bare word is a
@@ -1318,11 +1340,12 @@ pub(crate) fn written(value: &Value) -> Syntax {
         Value::Composite(composite) if composite.is_set() => {
             crate::view::shape::set_of(composite.items().map(|member| written(&member)))
         }
-        // Parentheses are not data without a quote, and a quoted form is
-        // the map of the form, so a list has no written form. It stays the
-        // value it is, and is shown as what has none (see
-        // `Syntax::printed`): a tree would read back as something else.
-        Value::Composite(composite) if composite.is_list() => Syntax::Constant(value.clone()),
+        // A list is the form after a quote, `'(app/greet ?who)`. One that is
+        // no form, an empty list or one that holds bytes, stays the value it
+        // is and is shown as what has no written form (`Syntax::printed`).
+        Value::Composite(composite) if composite.is_list() => {
+            quoted(value).unwrap_or_else(|| Syntax::Constant(value.clone()))
+        }
         Value::Composite(composite) => {
             Syntax::Tuple(composite.items().map(|item| written(&item)).collect())
         }
@@ -1394,7 +1417,7 @@ fn site_length() -> usize {
 /// structure as it is held, in one pass, where the tree's content
 /// reference ([`Syntax::reference`]) re-encodes each node under its
 /// parent, a cost that grows with how deep the tree is, which every read
-/// naming a layer, `(:in … at: :memory)`, deepens.
+/// naming a layer, `(:in {:of … :at :memory})`, deepens.
 ///
 /// A hash of the `Debug` form, not of the canonical encoding identities
 /// use: `Debug` is no stable format (a derive, a field name or the
@@ -1486,7 +1509,7 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
         }
     }
     // A head into the record of descriptions written as its attribute,
-    // `(syntax.meta/description ?t is: ?n)`, as a document's is.
+    // `(syntax.meta/description {:of ?t :is ?n})`, as a document's is.
     if let [head, ..] = form
         .operand()
         .map_or(&[][..], |operand| operand.items.as_slice())
@@ -1566,7 +1589,7 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
         ))));
     }
     // A field is written as an attribute of the head's domain, or, where
-    // its parameter name holds a `/`, as the attribute the parameter name names: that must
+    // its field name holds a `/`, as the attribute the field name names: that must
     // be an attribute of a domain, and none of the notation's.
     read.fields.iter().find_map(|field| {
         if !field.label.contains('/') {
@@ -1626,11 +1649,7 @@ pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
 pub(crate) const REVOKED: &str = dialog_query::notation::REVOKED;
 
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
-    compiled_with(
-        form,
-        &crate::phase::compile::Shapes::new(),
-        &std::collections::BTreeSet::new(),
-    )
+    compiled_with(form, &crate::phase::compile::Shapes::new())
 }
 
 /// [`compiled`], a primitive rule that places the value of a rule of
@@ -1638,12 +1657,11 @@ pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
 pub(crate) fn compiled_with(
     form: &Syntax,
     shapes: &crate::phase::compile::Shapes,
-    functional: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Step>, Error> {
     // What is said of what a step reads is said by the names the form
     // was written with, as [`compile`] gives them.
     let names = crate::syntax::derived_names(form);
-    let mut steps = compiled_under(form, shapes, functional)?;
+    let mut steps = compiled_under(form, shapes)?;
     for step in &mut steps {
         step.name_reads(&names);
     }
@@ -1655,13 +1673,12 @@ pub(crate) fn compiled_with(
 fn compiled_under(
     form: &Syntax,
     shapes: &crate::phase::compile::Shapes,
-    functional: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Step>, Error> {
     // A primitive core form, a rule or a write made once, the form the
     // way down gives and one a document may write, is compiled by the
     // phase that compiles the primitive forms.
     if form.applies().and_then(crate::phase::Kind::of).is_some() {
-        return crate::phase::compile::compiled_with(form, shapes, functional);
+        return crate::phase::compile::compiled_with(form, shapes);
     }
     if form.applies() == Some(UNRULED) {
         return match form.operand().map(|operand| operand.items.as_slice()) {
@@ -1735,8 +1752,8 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
             _ => None,
         }) {
             return Err(Error::Refused(format!(
-                "{} is written in: ?{layer}, and no premise binds ?{layer}: name its layer, \
-                 `in: :session`, or read ?{layer} in the rule's premises",
+                "{} is written `:in ?{layer}`, and no premise binds ?{layer}: name its layer, \
+                 `:in :session`, or read ?{layer} in the rule's premises",
                 field.attribute
             )));
         }
@@ -1965,8 +1982,8 @@ pub(crate) fn rule_of(
             _ => None,
         }) {
             return Err(Error::Refused(format!(
-                "{} is written in: ?{layer}, and no premise binds ?{layer}: name its layer, \
-                 `in: :session`, or read ?{layer} in the rule's premises",
+                "{} is written `:in ?{layer}`, and no premise binds ?{layer}: name its layer, \
+                 `:in :session`, or read ?{layer} in the rule's premises",
                 field.attribute
             )));
         }
@@ -2248,6 +2265,36 @@ fn concluded(
     shape_as(form, Meant::Built, name)
 }
 
+/// Whether a part of `node`, a form after a backtick, stands for a value
+/// it does not say: a variable, `_`, or what follows a `...`.
+pub(crate) fn says_more(node: &Syntax) -> bool {
+    rest_of(node).is_some()
+        || matches!(node, Syntax::Variable(_) | Syntax::Blank)
+        || (node.applies() != Some(QUOTE)
+            && crate::phase::expand::children(node)
+                .into_iter()
+                .any(|(_, part)| says_more(part)))
+}
+
+/// What each variable of `form`, a form after a backtick, takes of `value`;
+/// `None` where the value is not of the form.
+pub(crate) fn parts_of(form: &Syntax, value: &Value) -> Option<Vec<(String, Value)>> {
+    let pattern = shape(form, true, &mut |name| match name {
+        Some(name) => Variable::<Any>::var(name),
+        None => Variable::blank(),
+    })
+    .ok()?;
+    let mut taken = dialog_query::Match::new();
+    pattern.unify(value, &mut taken).ok()?.then_some(())?;
+    Some(
+        pattern
+            .variables()
+            .into_iter()
+            .filter_map(|name| Some((name.to_string(), taken.value_of(name)?.clone())))
+            .collect(),
+    )
+}
+
 /// How the pattern [`shape_as`] makes is meant.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Meant {
@@ -2291,14 +2338,19 @@ fn shape_as(
             ))),
         }
     }
-    /// The tuple `items` are: `... ?run` after the first of them takes
-    /// the ones after them, as a tuple, and the items written after that
+    /// What a part of a pattern is walked by: [`walk`] outside a backtick,
+    /// [`data`] inside one.
+    type Inside =
+        fn(&Syntax, &mut dyn FnMut(Option<&str>) -> Variable<Any>, Meant) -> Result<Pattern, Error>;
+    /// The tuple, or the `list`, `items` are: `... ?run` after the first of them takes
+    /// the ones after them, as one of the same kind, and the items written after that
     /// are the last of the tuple, `[?first ... ?between ?last]`.
     /// `... PATTERN` is a pattern each of those items matches, and each
     /// of its variables takes a tuple, `[?head ... [?id ?quantity]]`.
     fn sequence(
         node: &Syntax,
         mut items: Vec<&Syntax>,
+        (list, inside): (bool, Inside),
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
         open: Meant,
     ) -> Result<Pattern, Error> {
@@ -2309,7 +2361,7 @@ fn shape_as(
                 let taken = match rest_of(items[at]).unwrap_or(&Syntax::Blank) {
                     taken @ (Syntax::Variable(_) | Syntax::Blank) => Some(rest(taken, name)?),
                     pattern => {
-                        each = Some(walk(pattern, name, open)?);
+                        each = Some(inside(pattern, name, open)?);
                         None
                     }
                 };
@@ -2325,12 +2377,14 @@ fn shape_as(
             }
             None => None,
         };
-        let tuple = ListPattern::tuple(
-            items
-                .into_iter()
-                .map(|item| walk(item, name, open))
-                .collect::<Result<Vec<_>, Error>>()?,
-        );
+        let items = items
+            .into_iter()
+            .map(|item| inside(item, name, open))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let tuple = match list {
+            true => ListPattern::new(items),
+            false => ListPattern::tuple(items),
+        };
         let tuple = match (run, each) {
             (Some(run), _) => tuple.with_run(run),
             (None, Some(each)) => tuple.with_each(each),
@@ -2340,11 +2394,137 @@ fn shape_as(
             true => tuple,
             false => tuple.with_after(
                 last.into_iter()
-                    .map(|item| walk(item, name, open))
+                    .map(|item| inside(item, name, open))
                     .collect::<Result<Vec<_>, Error>>()?,
             ),
         }
         .into())
+    }
+    /// The set `node`, whose members are the values of `entries`, is.
+    fn members(
+        node: &Syntax,
+        entries: &[(Syntax, Syntax)],
+        inside: Inside,
+        name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
+        open: Meant,
+    ) -> Result<Pattern, Error> {
+        // The empty set, `#{}`, has no member.
+        let members: Vec<&Syntax> = if crate::select::is_empty_set(node) {
+            Vec::new()
+        } else {
+            entries.iter().map(|(_, member)| member).collect()
+        };
+        if members
+            .iter()
+            .all(|member| matches!(member, Syntax::Constant(_)))
+        {
+            let values = members.iter().filter_map(|member| match member {
+                Syntax::Constant(value) => Some(value.clone()),
+                _ => None,
+            });
+            return Ok(Value::Composite(
+                dialog_corpus::Composite::set(values).map_err(|error| refused("the set", error))?,
+            )
+            .into());
+        }
+        let mut parts = Vec::with_capacity(members.len());
+        for member in members {
+            parts.push(match rest_of(member) {
+                Some(repeated) => SetPart::run(inside(repeated, name, open)?),
+                None => SetPart::one(inside(member, name, open)?),
+            });
+        }
+        Ok(match open {
+            Meant::Built => Pattern::set_of(parts),
+            Meant::Open | Meant::Closed => {
+                Pattern::set(parts).map_err(|error| Error::SetPattern(node.to_string(), error))?
+            }
+        })
+    }
+    /// The pattern a form after a backtick is, `` `(app/greet ?who) ``: the
+    /// value the form is ([`Syntax::value`]), where a variable is the value
+    /// the rule binds it to and `_` any value. A map in it holds what it says
+    /// and no more, read or written, so the pattern of a form fits what it
+    /// makes.
+    fn data(
+        node: &Syntax,
+        name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
+        open: Meant,
+    ) -> Result<Pattern, Error> {
+        if !says_more(node) {
+            return Ok(node.value()?.into());
+        }
+        let inside: Inside = data;
+        Ok(match node {
+            Syntax::Variable(variable) => name(Some(variable)).into(),
+            Syntax::Blank => name(None).into(),
+            Syntax::Tuple(items) => {
+                sequence(node, items.iter().collect(), (false, inside), name, open)?
+            }
+            Syntax::Map(entries) if crate::select::is_set(node) => {
+                members(node, entries, inside, name, open)?
+            }
+            Syntax::Map(entries) => {
+                let mut held = Vec::with_capacity(entries.len());
+                let mut others = None;
+                for (at, value) in entries {
+                    match at {
+                        Syntax::Reference(dots) if dots == REST => {
+                            others = Some(rest(value, name)?);
+                        }
+                        Syntax::Variable(_) | Syntax::Blank => {
+                            return Err(Error::Unsupported(format!(
+                                "the key {at} in {node}: a key of a map in a form after a \
+                                 backtick is one it says"
+                            )));
+                        }
+                        _ => {
+                            // `(option ?x)` under a key marks an entry that
+                            // may be missing. `(option 1)`, which nothing is
+                            // filled in, is the list it is anywhere.
+                            let value =
+                                match crate::phase::option(value).is_some() && says_more(value) {
+                                    true => walk(value, name, open)?,
+                                    false => data(value, name, open)?,
+                                };
+                            held.push((crate::syntax::key(at)?, value));
+                        }
+                    }
+                }
+                let named = MapPattern::new(held).map_err(|error| refused("the struct", error))?;
+                match others {
+                    Some(others) => named.with_rest(others),
+                    None => named,
+                }
+                .into()
+            }
+            Syntax::Application(..) if node.applies() == Some(QUASIQUOTE) => {
+                return Err(Error::Unsupported(format!(
+                    "{node} after another backtick: a variable in it would be the value of \
+                     either; write the form it holds without the second backtick"
+                )));
+            }
+            Syntax::Application(_, operand) if node.applies() == Some(TYPED) => {
+                match operand.items.as_slice() {
+                    [typed] => walk(typed, name, open)?,
+                    _ => return Err(Error::Refused(format!("{node} types nothing"))),
+                }
+            }
+            // `(... ?all)`: the list whose items `?all` takes.
+            run if rest_of(run).is_some() => sequence(node, vec![run], (true, inside), name, open)?,
+            Syntax::Application(operator, operand) => {
+                let parts = operand.parts();
+                let items = std::iter::once(&**operator).chain(parts.iter()).collect();
+                sequence(node, items, (true, inside), name, open)?
+            }
+            Syntax::Said(..) => {
+                return Err(Error::Unsupported(format!(
+                    "{node} after a backtick, with a variable in it: what a form says of \
+                     itself with `@` is not filled in"
+                )));
+            }
+            Syntax::Constant(_) | Syntax::Reference(_) => node.value()?.into(),
+        })
     }
     fn walk(
         node: &Syntax,
@@ -2366,38 +2546,7 @@ fn shape_as(
             // a member with the keys of both. Two parts written alike
             // are refused here, where the rule is written.
             Syntax::Map(entries) if crate::select::is_set(node) => {
-                // The empty set, `#{}`, has no member.
-                let members: Vec<&Syntax> = if crate::select::is_empty_set(node) {
-                    Vec::new()
-                } else {
-                    entries.iter().map(|(_, member)| member).collect()
-                };
-                if members
-                    .iter()
-                    .all(|member| matches!(member, Syntax::Constant(_)))
-                {
-                    let values = members.iter().filter_map(|member| match member {
-                        Syntax::Constant(value) => Some(value.clone()),
-                        _ => None,
-                    });
-                    return Ok(Value::Composite(
-                        dialog_corpus::Composite::set(values)
-                            .map_err(|error| refused("the set", error))?,
-                    )
-                    .into());
-                }
-                let mut parts = Vec::with_capacity(members.len());
-                for member in members {
-                    parts.push(match rest_of(member) {
-                        Some(repeated) => SetPart::run(walk(repeated, name, open)?),
-                        None => SetPart::one(walk(member, name, open)?),
-                    });
-                }
-                match open {
-                    Meant::Built => Pattern::set_of(parts),
-                    Meant::Open | Meant::Closed => Pattern::set(parts)
-                        .map_err(|error| Error::SetPattern(node.to_string(), error))?,
-                }
+                members(node, entries, walk, name, open)?
             }
             // The entry under `...` is the entries not named, as a
             // struct.
@@ -2418,22 +2567,32 @@ fn shape_as(
                 .into()
             }
             // `[a b]` is the tuple of what it holds.
-            Syntax::Tuple(items) => sequence(node, items.iter().collect(), name, open)?,
+            Syntax::Tuple(items) => {
+                sequence(node, items.iter().collect(), (false, walk), name, open)?
+            }
             // `'(todo ?t)`: the form as data (`design-quote.md`), the
-            // value `syntax-read` gives as its tree, so a `?t` in it is a
+            // list its parts are ([`Syntax::value`]), so a `?t` in it is a
             // literal, matched as the form holds it, never bound.
             Syntax::Application(_, operand) if node.applies() == Some(QUOTE) => {
                 match (operand.items.as_slice(), operand.terms.is_empty()) {
                     ([form], true) => form.value()?.into(),
-                    // A quote of nothing is the empty name, what a set keeps
-                    // each member under. Only the driver of rules about
-                    // syntax says it: a document that does is refused as it
-                    // is read (`phase::document`).
-                    ([], true) => Syntax::Reference(String::new()).value()?.into(),
                     _ => {
                         return Err(Error::Refused(format!(
                             "{node} quotes more than one form: a quote holds one form, and a \
                              list is `[1 2 3]`"
+                        )));
+                    }
+                }
+            }
+            // `` `(todo ?t) ``: the same value, with what `?t` is bound to in
+            // its place.
+            Syntax::Application(_, operand) if node.applies() == Some(QUASIQUOTE) => {
+                match (operand.items.as_slice(), operand.terms.is_empty()) {
+                    ([held], true) => data(held, name, open)?,
+                    _ => {
+                        return Err(Error::Refused(format!(
+                            "{node} holds more than one form: a backtick stands before one, \
+                             and a list is `[1 2 3]`"
                         )));
                     }
                 }
@@ -2519,8 +2678,8 @@ fn shape_as(
             Syntax::Application(..) if matches!(node.applies(), Some("count" | "distinct")) => {
                 return Err(Error::Refused(format!(
                     "{node} folds where no read's whole value stands: an aggregator is a \
-                     read's term, `(?s :domain/name {node})`, or a field of a concept's head, \
-                     `(concept (?s :domain/name {{:n {node}}}) …)`"
+                     read's term, `(?s :domain/name {node})`, or a field of a rule's head, \
+                     `(assert (?s :domain/name {{:n {node}}}) …)`"
                 )));
             }
             Syntax::Application(..)
@@ -2536,8 +2695,8 @@ fn shape_as(
             Syntax::Application(..) | Syntax::Said(..) => {
                 return Err(Error::Refused(format!(
                     "{node} where a value stands: parentheses are not data without a \
-                     quote. A value of several items is `[1 2 3]`, and a form as data is \
-                     quoted, `'(todo ?t)`"
+                     quote. A value of several items is `[1 2 3]`, and a form as data has a \
+                     backtick before it, `` `(todo ?t) ``"
                 )));
             }
             // A name with a `/` in it is the symbol it says, as it is
@@ -2681,7 +2840,7 @@ const ARITHMETIC: [&str; 7] = [
 
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
-/// as the part with no parameter name.
+/// as the part before the fields.
 pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 21] = [
     ("math-sum", &["of", "with"]),
     ("math-difference", &["of", "subtract"]),
@@ -2714,9 +2873,6 @@ pub(crate) const PARTITION: &str = "collection-partition";
 /// Whether a struct holds a variable, which a rule binds: a struct with
 /// none is a value.
 fn has_variable(form: &Syntax) -> bool {
-    if form.applies() == Some(QUOTE) {
-        return false;
-    }
     let mut held = Vec::new();
     form.variables(&mut held);
     !held.is_empty()
@@ -2900,8 +3056,8 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
     for field in &read.fields {
         if let Some(Term::Variable(layer)) = &field.layer {
             return Err(Error::Refused(format!(
-                "{} is written in: ?{layer}, and a write with no premise binds nothing: name \
-                 its layer, `in: :session`, or read ?{layer} in the write's premises",
+                "{} is written `:in ?{layer}`, and a write with no premise binds nothing: name \
+                 its layer, `:in :session`, or read ?{layer} in the write's premises",
                 field.attribute
             )));
         }
@@ -3623,7 +3779,7 @@ impl Scope {
     }
 
     /// A formula as a premise. `result` is the variable its value goes
-    /// to when it stands where a term does; otherwise its `is:` part
+    /// to when it stands where a term does; otherwise its `:is` field
     /// says.
     fn formula(&mut self, formula: &Formula, result: Option<Json>) -> Result<Json, Error> {
         if let Some(asked) = crate::supplied::named(&formula.name) {
@@ -3638,10 +3794,11 @@ impl Scope {
             ))),
             "<" | "<=" | ">" | ">=" => {
                 let of = self.term(subject()?, None)?;
-                let with = self.term(formula.at("").ok_or_else(|| missing("`:` part"))?, None)?;
+                let with =
+                    self.term(formula.at("").ok_or_else(|| missing("second part"))?, None)?;
                 Ok(json!({ "assert": name, "where": { "of": of, "with": with } }))
             }
-            // `(:entity-from {:relation … :payload …} is: ?e)`: the
+            // `(:entity-from {:of {:relation … :payload …} :is ?e})`: the
             // engine's `entity-from` of the record. A record is built
             // from what the rule binds, the record it says and no more:
             // in a rule of the primitive forms the formula's cell holds
@@ -3680,11 +3837,11 @@ impl Scope {
                 let is = match (&result, formula.at("is")) {
                     (Some(result), None) => result.clone(),
                     (None, Some(is)) => self.term(is, None)?,
-                    _ => return Err(missing("`is:` part, or a place where its value stands")),
+                    _ => return Err(missing("`:is` field, or a place where its value stands")),
                 };
                 Ok(json!({ "assert": "entity/from", "where": { "of": of, "is": is } }))
             }
-            // `(:coalesce source: ?found fallback: ?none is: ?rows)`: the
+            // `(:coalesce {:source ?found :fallback ?none :is ?rows})`: the
             // engine's `coalesce`, `is:` the source where it has a value
             // and the fallback where it is absent. `as:` is the type of what
             // it gives: a row it gives another is no match.
@@ -3693,7 +3850,7 @@ impl Scope {
                 for cell in ["source", "fallback", "is"] {
                     let term = formula
                         .at(cell)
-                        .ok_or_else(|| missing(&format!("`{cell}:` part")))?;
+                        .ok_or_else(|| missing(&format!("`:{cell}` field")))?;
                     let term = match (cell, formula.at("as")) {
                         ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &[])?,
                         _ => self.term(term, None)?,
@@ -3702,13 +3859,13 @@ impl Scope {
                 }
                 Ok(json!({ "assert": "coalesce", "where": cells }))
             }
-            // `(:collection-partition of: ?effects by: [:assert _] match:
-            // ?asserts rest: ?others)`: the engine's partition of a list
-            // or a set. `by:` is a pattern, written here and never a
+            // `(:collection-partition {:of ?effects :by [:assert _] :match
+            // ?asserts :rest ?others})`: the engine's partition of a list
+            // or a set. `:by` is a pattern, written here and never a
             // value read as one, and its variables are its own: none of
             // them is a variable of the rule.
             PARTITION if result.is_none() => {
-                let by = match formula.at("by").ok_or_else(|| missing("`by:` part"))? {
+                let by = match formula.at("by").ok_or_else(|| missing("`:by` field"))? {
                     Term::Struct(form) => {
                         // A record of the pattern is read as a record is
                         // where the rule stands: open, but in a rule of
@@ -3721,7 +3878,7 @@ impl Scope {
                     }
                     Term::Formula(_) | Term::Fold { .. } => {
                         return Err(Error::Refused(format!(
-                            "({name} …): `by:` is a pattern, the one every member that fits \
+                            "({name} …): `:by` is a pattern, the one every member that fits \
                              it is told by, and not a value computed"
                         )));
                     }
@@ -3730,7 +3887,7 @@ impl Scope {
                 };
                 let of = match (formula.at("of"), &formula.subject) {
                     (Some(of), _) | (None, Some(of)) => self.term(of, None)?,
-                    (None, None) => return Err(missing("`of:` part")),
+                    (None, None) => return Err(missing("`:of` field")),
                 };
                 let mut cells = Map::new();
                 cells.insert("of".into(), of);
@@ -3746,7 +3903,7 @@ impl Scope {
             }
             "value" | "==" if result.is_none() => {
                 let this = subject()?;
-                let is = formula.at("is").ok_or_else(|| missing("`is:` part"))?;
+                let is = formula.at("is").ok_or_else(|| missing("`:is` field"))?;
                 // A pattern set equal to `_` is compared with it, as in a
                 // rule: read into a variable of its own, neither would give
                 // the other a value.
@@ -3765,7 +3922,7 @@ impl Scope {
                 Ok(json!({ "assert": "type", "where": { "of": of, "is": is } }))
             }
             // One of Dialog-DB's own formulas, by its name: its parts
-            // are its cells, the one written without a parameter name
+            // are its cells, the one written before the fields
             // its one input, and `is:` its value.
             engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => {
                 let inputs = ENGINE_FORMULAS
@@ -3774,7 +3931,7 @@ impl Scope {
                     .unwrap_or_default();
                 let mut cells = Map::new();
                 if let Some(subject) = &formula.subject {
-                    // `of:` is read as the part with no parameter name,
+                    // `:of` is read as the part before the fields,
                     // as a line's is.
                     let input = match inputs {
                         [input] => Some(*input),
@@ -3819,7 +3976,7 @@ impl Scope {
                     }
                     (Some(result), None) => result.clone(),
                     (None, Some(is)) => self.term(is, None)?,
-                    (None, None) => return Err(missing("`is:` part")),
+                    (None, None) => return Err(missing("`:is` field")),
                 };
                 if engine == QUOTIENT
                     && let (Some(of), Some(by)) = (cells.remove("of"), cells.remove("by"))
@@ -3879,7 +4036,7 @@ impl Scope {
         }
         if formula.subject.is_some() {
             return Err(Error::Refused(format!(
-                "({name} …) has a part without a parameter name, and every part of it has one: `{}:`",
+                "({name} …) has a part that is no field, and takes fields alone: `:{}`",
                 match name {
                     crate::supplied::EXPAND => "tree",
                     _ => "text",
@@ -4162,7 +4319,7 @@ pub(crate) fn retracted(mut rule: Rule, form: &Syntax) -> Result<Vec<Rule>, Erro
         // field alone: a read of every field is a join, which matches
         // nothing once the entity holds nothing of one of them. Every
         // claim of the field is matched, and so retracted, not the one a
-        // read under `cardinality: :one` elects: two claims of one field
+        // read under `:cardinality :one` elects: two claims of one field
         // are what two replicas make.
         return Ok(read
             .fields
@@ -4267,7 +4424,7 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
                 field.label == variable || field.attribute.ends_with(&format!("/{variable}"))
             });
             // The key of a line's cell, `block/key`, is named by what was
-            // written for it, `?k` of `key: ?k`.
+            // written for it, `?k` of `:key ?k`.
             let key = read.fields.iter().find_map(|field| match &field.key {
                 Some((term, _)) if format!("{}/key", field.label) == variable => Some(term),
                 _ => None,
@@ -4283,7 +4440,7 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
         }
         TypeError::RequiredBindings { required } => {
             // A variable is named with its `?`, and a field of the
-            // head by its parameter name.
+            // head by its field name.
             let mut named: Vec<String> = required
                 .iter()
                 .filter(|name| !crate::syntax::unwritten(name))
@@ -4336,7 +4493,7 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
             Error::Refused(format!(
                 "the rule's head says {written}, which only an optional premise binds: where \
                  the value is absent the rule would conclude nothing; bind it from a premise \
-                 that holds a value, or read it through a concept, which keeps the answer"
+                 that holds a value, or read it through a rule, `(assert HEAD premise…)`, which keeps the answer"
             ))
         }
         error => refused("the rule", error),
@@ -5103,16 +5260,16 @@ mod tests {
     fn it_binds_a_heads_key_and_layer_as_it_binds_its_fields() {
         for (head, read) in [
             (
-                "(xyz.nb ?n block: (:entry ?b key: ?KEY by: :position))",
-                "(xyz.src ?n block: ?b at: ?KEY)",
+                "(xyz.nb {:of ?n :block (:entry {:of ?b :key ?KEY :by :position})})",
+                "(xyz.src {:of ?n :block ?b :at ?KEY})",
             ),
             (
-                "(assert (xyz.nb ?n block: (:entry ?b key: ?KEY by: :position)))",
-                "(xyz.src ?n block: ?b at: ?KEY)",
+                "(assert (xyz.nb {:of ?n :block (:entry {:of ?b :key ?KEY :by :position})}))",
+                "(xyz.src {:of ?n :block ?b :at ?KEY})",
             ),
             (
-                "(assert (xyz.seen ?n v: (:in ?b at: ?KEY)))",
-                "(xyz.src ?n v: (:in ?b at: ?KEY))",
+                "(assert (xyz.seen {:of ?n :v (:in {:of ?b :at ?KEY})}))",
+                "(xyz.src {:of ?n :v (:in {:of ?b :at ?KEY})})",
             ),
         ] {
             let operand = if head.contains(":entry") {
@@ -5139,8 +5296,8 @@ mod tests {
         }
         // A key or a layer nothing binds is refused still, named.
         for text in [
-            "(rule (xyz.nb ?n block: (:entry ?b key: ?k by: :position)) (xyz.src ?n block: ?b))",
-            "(rule (assert (xyz.seen ?n v: (:in ?b at: ?k))) (xyz.src ?n v: ?b))",
+            "(rule (xyz.nb {:of ?n :block (:entry {:of ?b :key ?k :by :position})}) (xyz.src {:of ?n :block ?b}))",
+            "(rule (assert (xyz.seen {:of ?n :v (:in {:of ?b :at ?k})})) (xyz.src {:of ?n :v ?b}))",
         ] {
             let refused = steps(text);
             assert!(
@@ -5152,14 +5309,15 @@ mod tests {
 
     #[test]
     fn it_compiles_a_write_with_no_premise_to_a_statement() {
-        let steps =
-            steps(r#"(rule (assert (xyz.todo todo:1 text: (:last (:text "Buy milk")) n: 3)))"#)
-                .unwrap();
+        let steps = steps(
+            r#"(rule (assert (xyz.todo {:of todo:1 :text (:last (:text "Buy milk")) :n 3})))"#,
+        )
+        .unwrap();
         let [Step::Assert(statement)] = steps.as_slice() else {
             panic!("one assertion");
         };
         assert_eq!(statement.this.to_string(), "todo:1");
-        // A tree keeps no order of parameter names, so the fields come by parameter name.
+        // A tree keeps no order of field names, so the fields come by name.
         assert_eq!(statement.with[0].is, Value::UnsignedInt(3));
         assert_eq!(
             statement.with[0].cardinality,
@@ -5174,25 +5332,27 @@ mod tests {
 
     #[test]
     fn it_compiles_a_head_to_a_rule_of_its_kind() {
-        let premise = "(xyz.counter ?c count: (:last (:natural ?n)))";
+        let premise = "(xyz.counter {:of ?c :count (:last (:natural ?n))})";
         let asserted = steps(&format!(
-            "(rule (assert (xyz.counter ?c count: (:last (:natural ?next)))) {premise} (:math-sum of: ?n with: 1 is: ?next))"
+            "(rule (assert (xyz.counter {{:of ?c :count (:last (:natural ?next))}})) {premise} (:math-sum {{:of ?n :with 1 :is ?next}}))"
         ))
         .unwrap();
         assert!(matches!(asserted.as_slice(), [Step::Induce(_)]));
         let retracted = steps(&format!(
-            "(rule (retract (xyz.counter ?c stale: ?n)) {premise})"
+            "(rule (retract (xyz.counter {{:of ?c :stale ?n}})) {premise})"
         ))
         .unwrap();
         assert!(matches!(retracted.as_slice(), [Step::Induce(_)]));
-        let derived = steps(&format!("(rule (xyz.seen ?c count: ?n) {premise})")).unwrap();
+        let derived = steps(&format!("(rule (xyz.seen {{:of ?c :count ?n}}) {premise})")).unwrap();
         assert!(matches!(derived.as_slice(), [Step::Deduce(_)]));
     }
 
     #[test]
     fn it_says_what_dialog_has_no_counterpart_for() {
         assert!(matches!(
-            steps("(rule (report (xyz.a ?a n: ?n)) (xyz.a ?a n: ?n) (:like ?n : \"x\"))"),
+            steps(
+                "(rule (report (xyz.a {:of ?a :n ?n})) (xyz.a {:of ?a :n ?n}) (:like {:of ?n :with \"x\"}))"
+            ),
             Err(Error::Unsupported(_))
         ));
     }
@@ -5246,22 +5406,22 @@ mod tests {
         let domain = crate::syntax::derived_read("list", "count-open");
         assert!(matches!(
             steps(&format!(
-                "(rule ({domain} ?l is: (count ?t))
-                   (xyz.todo ?t list: ?l))"
+                "(rule ({domain} {{:of ?l :is (count ?t)}})
+                   (xyz.todo {{:of ?t :list ?l}}))"
             )),
             Err(Error::Unsupported(said)) if said.contains("list/count-open is a fold")
         ));
         // One it did not name is no derived attribute of the notation's.
         assert!(matches!(
             steps(
-                "(rule (dialog.n.c.listcountopen ?l is: (count ?t))
-                   (xyz.todo ?t list: ?l))"
+                "(rule (dialog.n.c.listcountopen {:of ?l :is (count ?t)})
+                   (xyz.todo {:of ?t :list ?l}))"
             ),
             Err(Error::Reserved(name)) if name == "dialog.n.c.listcountopen"
         ));
         for written in [
-            "(rule (assert (xyz.list ?l open: (count ?t))) (xyz.todo ?t list: ?l))",
-            "(rule (xyz.busy ?l n: ?n) (xyz.todo ?t list: ?l) (xyz.cap ?l n: (count ?t)))",
+            "(rule (assert (xyz.list {:of ?l :open (count ?t)})) (xyz.todo {:of ?t :list ?l}))",
+            "(rule (xyz.busy {:of ?l :n ?n}) (xyz.todo {:of ?t :list ?l}) (xyz.cap {:of ?l :n (count ?t)}))",
         ] {
             assert!(
                 matches!(
@@ -5279,8 +5439,8 @@ mod tests {
     #[test]
     fn it_refuses_a_retract_from_a_collection_that_leaves_out_its_key_or_value() {
         for text in [
-            "(rule (retract (xyz.n ?b entry: (:entry ?x.1 key: ?p by: :position))) (xyz.c ?b at: ?p))",
-            "(rule (retract (xyz.n ?b entry: (:entry ?x key: ?p.1 by: :position))) (xyz.c ?b on: ?x))",
+            "(rule (retract (xyz.n {:of ?b :entry (:entry {:of ?x.1 :key ?p :by :position})})) (xyz.c {:of ?b :at ?p}))",
+            "(rule (retract (xyz.n {:of ?b :entry (:entry {:of ?x :key ?p.1 :by :position})})) (xyz.c {:of ?b :on ?x}))",
         ] {
             assert!(
                 matches!(steps(text), Err(Error::Unsupported(why)) if why.contains("leaves out the key or the value")),
@@ -5288,13 +5448,13 @@ mod tests {
             );
         }
         assert!(matches!(
-            steps(r#"(rule (retract (xyz.n notebook:1 entry: (:entry block:a key: "N1" by: :position))))"#)
+            steps(r#"(rule (retract (xyz.n {:of notebook:1 :entry (:entry {:of block:a :key "N1" :by :position})})))"#)
                 .unwrap()
                 .as_slice(),
             [Step::Retract(_)]
         ));
         assert!(matches!(
-            steps("(rule (retract (xyz.n ?b entry: (:entry ?x key: ?p by: :position))) (xyz.c ?b at: ?p on: ?x))")
+            steps("(rule (retract (xyz.n {:of ?b :entry (:entry {:of ?x :key ?p :by :position})})) (xyz.c {:of ?b :at ?p :on ?x}))")
                 .unwrap()
                 .as_slice(),
             [Step::Induce(_)]
@@ -5308,13 +5468,13 @@ mod tests {
     #[test]
     fn it_retracts_every_field_of_a_concept_named_by_its_entity() {
         assert!(matches!(
-            steps("(rule (retract (xyz.block ?b source: ?s.1 notebook: ?n.1)) (xyz.remove ?c subject: ?b))")
+            steps("(rule (retract (xyz.block {:of ?b :source ?s.1 :notebook ?n.1})) (xyz.remove {:of ?c :subject ?b}))")
                 .unwrap()
                 .as_slice(),
             [Step::Induce(_), Step::Induce(_)]
         ));
         assert!(matches!(
-            steps("(rule (retract (xyz.block block:1 source: ?s.1 notebook: ?n.1)))")
+            steps("(rule (retract (xyz.block {:of block:1 :source ?s.1 :notebook ?n.1})))")
                 .unwrap()
                 .as_slice(),
             [Step::Write(_), Step::Write(_)]
@@ -5322,7 +5482,7 @@ mod tests {
         // Some fields named and not others is a write that leaves fields
         // out.
         assert!(matches!(
-            steps(r#"(rule (retract (xyz.block block:1 source: "x" notebook: ?n.1)))"#),
+            steps(r#"(rule (retract (xyz.block {:of block:1 :source "x" :notebook ?n.1})))"#),
             Err(Error::Refused(why)) if why.contains("a write says every field")
         ));
     }
@@ -5358,11 +5518,13 @@ mod tests {
     fn it_refuses_a_write_that_leaves_a_field_out() {
         // `?l.1` is how a field an expansion added and nothing binds reads.
         assert!(matches!(
-            steps("(rule (assert (xyz.todo ?t list: ?l.1 state: :done)) (xyz.go ?t on: :yes))"),
+            steps(
+                "(rule (assert (xyz.todo {:of ?t :list ?l.1 :state :done})) (xyz.go {:of ?t :on :yes}))"
+            ),
             Err(Error::Refused(_))
         ));
         assert!(matches!(
-            steps("(rule (assert (xyz.todo todo:1 list: ?l.1 state: :done)))"),
+            steps("(rule (assert (xyz.todo {:of todo:1 :list ?l.1 :state :done})))"),
             Err(Error::Refused(_))
         ));
     }
@@ -5370,11 +5532,13 @@ mod tests {
     #[test]
     fn it_refuses_a_variable_only_unless_names() {
         assert!(matches!(
-            steps("(rule (report (xyz.a ?a n: ?n)) (xyz.a ?a n: ?n) (unless (xyz.b ?a n: ?m)))"),
+            steps(
+                "(rule (report (xyz.a {:of ?a :n ?n})) (xyz.a {:of ?a :n ?n}) (unless (xyz.b {:of ?a :n ?m})))"
+            ),
             Err(Error::Refused(_))
         ));
         assert!(
-            steps("(rule (report (xyz.a ?a n: ?n)) (xyz.a ?a n: ?n) (unless (xyz.b ?a n: _)))")
+            steps("(rule (report (xyz.a {:of ?a :n ?n})) (xyz.a {:of ?a :n ?n}) (unless (xyz.b {:of ?a :n _})))")
                 .is_ok()
         );
     }
@@ -5382,7 +5546,7 @@ mod tests {
     #[test]
     fn it_refuses_a_report_of_what_no_premise_binds() {
         assert!(matches!(
-            steps("(rule (report (xyz.a ?a n: ?m)) (xyz.a ?a n: ?n))"),
+            steps("(rule (report (xyz.a {:of ?a :n ?m})) (xyz.a {:of ?a :n ?n}))"),
             Err(Error::Refused(_))
         ));
     }
