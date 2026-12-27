@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### An import takes back what an export wrote, and says what it leaves out
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
+[#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
 
 `Branch::import` refused the whole of a file that held a rule, the mark of a
 command or a revision, so the whole of nearly every file `Branch::export`
@@ -53,7 +53,7 @@ peer could have written it, and the caller learns of the rest.
 
 ### Bytes of any length go through text and CSV
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
+[#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
 
 Bytes are written as text in base58. What was written could be read back up to
 132 bytes only: a longer value in a CSV file, the body of a rule among them,
