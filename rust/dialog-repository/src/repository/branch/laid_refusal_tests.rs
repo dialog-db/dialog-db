@@ -61,6 +61,12 @@ fn refused() -> Result<Vec<Refused>> {
             placed(json!("channel:"))?,
         ),
         ("placed", "no layer", "x/v", placed(var("v"))?),
+        (
+            "placed",
+            "id:x, which is no layer",
+            "x/v",
+            placed(json!("id:x"))?,
+        ),
         ("placed", "?place", "x/v", placed(var("place"))?),
         (
             "reserved",

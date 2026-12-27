@@ -1829,6 +1829,7 @@ impl ConceptQuery {
                             // asked for.
                             let seeded = entity.as_ref().filter(|_| recall.entity.name().is_some());
                             let shared = recall.rows_for_within(seeded, env, &descent).await?;
+                            let head = HeadLayer::recalled(recall);
                             for (index, row) in shared.iter().enumerate() {
                                 let read = |term: &Term<Any>| match row.lookup(term) {
                                     Ok(Binding::Present(value)) => Some(value),
@@ -1850,7 +1851,7 @@ impl ConceptQuery {
                                     continue;
                                 }
                                 let Some(value) = read(&recall.value) else { continue };
-                                let layer = head.and_then(|head| head.at(row));
+                                let layer = head.at(row);
                                 if !layer.is_some_and(|layer| layers.find(layer)) {
                                     continue;
                                 }

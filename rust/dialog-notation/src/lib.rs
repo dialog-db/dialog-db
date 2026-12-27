@@ -1355,9 +1355,9 @@ pub enum Error {
          into the primary and read there"
     )]
     ClaimLayer(String, String, String),
-    /// A read `:in` a layer of a relation only a concept or a view
-    /// concludes, `(?t :todo/open ?o :in :session)`: what is concluded is
-    /// in no layer. The relation and the layer, as written.
+    /// A read `:in` a layer of a relation only a view concludes,
+    /// `(?t :todo/item ?o :in :session)`: what a view concludes is in the
+    /// primary. The relation and the layer, as written.
     #[error(
         "{0} holds only what a view concludes, which is in :memory, so no read of \
          it `:in {1}` finds any: write `:in {1}` on the premises of its definition, and read \

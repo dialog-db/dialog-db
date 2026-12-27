@@ -40,7 +40,7 @@ What this changes for you:
   channel or to an entity that names no layer concludes nothing while it is.
 - In Rust, `RuleError::Placed` is the refusal of a head naming what is no
   layer. It was of a head naming any. `Unsayable::LayeredConclusion` is
-  `Unsayable::ChannelConclusion`.
+  `Unsayable::ChannelConclusion`. `dialog_notation::Error::Placed` is gone.
 - A rule that reads itself through a concept of several fields, binding the
   layer of one, is set aside, as one that reads itself under `unless` is.
 

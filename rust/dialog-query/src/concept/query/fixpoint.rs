@@ -1631,6 +1631,7 @@ impl SplitRule {
         match &self.head {
             HeadLayer::In(_) => Some(self.found.clone()),
             HeadLayer::Bound(_) => Some(Found::deduced(self.head.at(row)?)),
+            HeadLayer::Nowhere => None,
         }
     }
 

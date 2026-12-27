@@ -185,7 +185,10 @@ async fn it_writes_each_claim_of_a_name() -> Result<()> {
         .submit(r#"(assert (i:5 :pair/card {:other "x"}))"#)
         .await
         .map_err(|error| error.downcast::<Error>());
-    assert!(matches!(refused, Err(Ok(_))), "{refused:?}");
+    assert!(
+        matches!(refused, Err(Ok(Error::Unfitting(..)))),
+        "{refused:?}"
+    );
     Ok(())
 }
 

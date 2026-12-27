@@ -445,6 +445,7 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
                (claim (:o/count natural) :app.o/count)
                (claim (:o/picked* text) :app.o/picked)
                (claim (:o/lost* text) :app.o/lost)
+               (claim (:o/stray* text) :app.o/stray)
                (claim (:o/again* text) :app.o/again)
                (claim (:o/card* {:n text}) :app.o/card)
                (deduce (?d :o/plain* ?n) (?d :doc/note* ?n :in :session))
@@ -454,6 +455,7 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
                (deduce (?d :o/count (count ?n) :in ?l) (?d :doc/note* ?n :in ?l))
                (deduce (?d :o/picked* ?n :in ?l) (?d :doc/note* ?n) (d:1 :doc/pick ?l))
                (deduce (?d :o/lost* ?n :in ?l) (?d :doc/note* ?n) (d:2 :doc/pick ?l))
+               (deduce (?d :o/stray* ?n :in ?l) (?d :doc/note* ?n) (d:3 :doc/pick ?l))
                (deduce (?d :o/again* ?n) (?d :o/tab* ?n :in :session))
                (concept (?d :o/card* {:n ?n} :in ?l) (?d :doc/note* ?n :in ?l))"#,
         )
@@ -468,6 +470,7 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
         (":o/count", [1, 1, 1, 2]),
         (":o/picked*", [1, 0, 0, 1]),
         (":o/lost*", [0, 0, 0, 0]),
+        (":o/stray*", [0, 0, 0, 0]),
         (":o/again*", [1, 1, 0, 1]),
         (":o/card*", [2, 1, 1, 2]),
     ];
@@ -505,9 +508,82 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
     let facts = [
         "(assert (d:1 :doc/pick session:draft))",
         "(assert (d:2 :doc/pick channel:gone))",
+        "(assert (d:3 :doc/pick id:alice))",
         r#"(assert (d:1 :doc/note* "stored")) (assert (d:1 :doc/title "a"))"#,
         r#"(assert (d:1 :doc/note* "shown" :in :session))"#,
         r#"(assert (d:1 :doc/title "b" :in :session))"#,
+    ];
+    space.counts(selects, &facts).await
+}
+
+/// Rules on a circle whose layer is their value or their entity too: what
+/// the premises bind to a layer is concluded there, what they bind to a
+/// channel or to an entity naming no layer nowhere.
+async fn concludes_on_a_circle_in_what_it_names<E: Writer>(mut space: Space<E>) -> Result<()> {
+    space
+        .submit(
+            "(claim (:c/next entity) :app.c/next)
+             (claim (:c/at* entity) :app.c/at)
+             (claim (:o/at* entity) :app.o/at)
+             (claim (:o/holds* entity) :app.o/holds)
+             (deduce (?d :o/at* ?l :in ?l) (?d :c/at* ?l))
+             (deduce (?d :o/at* ?l :in ?l) (?d :c/next ?e) (?e :o/at* ?l :in ?l))
+             (deduce (?l :o/holds* ?d :in ?l) (?d :c/at* ?l))
+             (deduce (?l :o/holds* ?d :in ?l) (?d :c/next ?e) (?l :o/holds* ?e :in ?l))",
+        )
+        .await?;
+    let selects = [
+        ("(?d :o/at* ?v :in _)", 4),
+        ("(?d :o/at* ?v :in ?l)", 4),
+        ("(?d :o/at* ?v :in session:draft)", 2),
+        ("(?d :o/at* ?v)", 0),
+        ("(d:1 :o/at* ?v :in _)", 2),
+        ("(?t :o/holds* ?d :in _)", 4),
+        ("(?t :o/holds* ?d :in ?l)", 4),
+        ("(?t :o/holds* ?d :in memory:notes)", 2),
+        ("(?t :o/holds* ?d)", 0),
+    ];
+    let selects = selects
+        .into_iter()
+        .map(|(read, rows)| (format!("(select {read})"), rows))
+        .collect();
+    let facts = [
+        "(assert (d:1 :c/next d:2))",
+        "(assert (d:2 :c/at* session:draft))",
+        "(assert (d:2 :c/at* memory:notes))",
+        "(assert (d:2 :c/at* channel:gone))",
+        "(assert (d:2 :c/at* id:alice))",
+    ];
+    space.counts(selects, &facts).await
+}
+
+/// A concept of several fields that picks one of them and binds the layer
+/// answers for each layer the facts are in, and says which.
+async fn picks_a_record_in_each_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
+    space
+        .submit(
+            "(claim (:s/score* integer) :app.s/score)
+             (claim (:s/name text) :app.s/name)
+             (claim (:o/score* integer) :app.o/score)
+             (claim (:o/top {:rank integer :name text}) :app.o/top)
+             (deduce (?t :o/score* ?r :in ?l) (?t :s/score* ?r :in ?l))
+             (concept (?t :o/top {:rank ?r :name ?n} :in ?l)
+               (?t :o/score* (max ?r) :in ?l) (?t :s/name ?n))",
+        )
+        .await?;
+    let selects = [
+        ("(?t :o/top {:rank ?r :name ?n} :in ?l)", 2),
+        ("(?t :o/top {:rank 3 :name ?n} :in :session)", 1),
+        ("(?t :o/top {:rank 2 :name ?n} :in :memory)", 1),
+        ("(?t :o/top {:rank ?r :name ?n})", 1),
+    ];
+    let selects = selects
+        .into_iter()
+        .map(|(read, rows)| (format!("(select {read})"), rows))
+        .collect();
+    let facts = [
+        r#"(assert (t:1 :s/name "ann")) (assert (t:1 :s/score* 1)) (assert (t:1 :s/score* 2))"#,
+        "(assert (t:1 :s/score* 3 :in :session))",
     ];
     space.counts(selects, &facts).await
 }
@@ -575,6 +651,32 @@ async fn it_concludes_in_the_layer_a_head_says_on_the_filesystem() -> Result<()>
     let root = tempfile::tempdir()?;
     let (env, branch) = support::filesystem::branch(root.path()).await?;
     concludes_in_the_layer_a_head_says(Space::over(env, branch).await?).await
+}
+
+#[dialog_common::test]
+async fn it_concludes_on_a_circle_in_what_it_names() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    concludes_on_a_circle_in_what_it_names(Space::over(env, branch).await?).await
+}
+
+/// Native only: the filesystem provider is not built for the web, where
+/// `it_concludes_on_a_circle_in_what_it_names` covers the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_concludes_on_a_circle_in_what_it_names_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (env, branch) = support::filesystem::branch(root.path()).await?;
+    concludes_on_a_circle_in_what_it_names(Space::over(env, branch).await?).await
+}
+
+#[dialog_common::test]
+async fn it_picks_a_record_in_each_layer() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    picks_a_record_in_each_layer(Space::over(env, branch).await?).await
 }
 
 #[dialog_common::test]

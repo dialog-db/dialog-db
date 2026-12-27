@@ -95,8 +95,8 @@ pub enum RuleError {
         layer: Entity,
     },
     /// A deduction names as the destination of a conclusion what is no layer:
-    /// a blank, or a variable its body binds to no entity, so the rule would
-    /// conclude nothing
+    /// a blank, an entity under no layer's scheme, or a variable its body
+    /// binds to no entity, so the rule would conclude nothing
     /// ([`DeductiveRule::misplaced`](dialog_query::DeductiveRule::misplaced)).
     Placed {
         /// What the head names: a blank, or, for a variable,
@@ -800,7 +800,10 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
             {
                 return Err(RuleError::ChannelConclusion { layer });
             }
-            if let Some(layer) = rule.misplaced() {
+            let no_layer = |layer: &&Term<Entity>| matches!(layer, Term::Constant(Value::Entity(layer)) if !is_layer(layer));
+            let named = rule.concluded().into_iter();
+            let mut named = named.filter_map(|field| field.descriptor().layer());
+            if let Some(layer) = rule.misplaced().or_else(|| named.find(no_layer)) {
                 let layer = said_layer(layer);
                 return Err(RuleError::Placed { layer });
             }
