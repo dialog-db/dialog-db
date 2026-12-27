@@ -99,6 +99,18 @@ retraction that named another was the one use that did not.
 - An older release runs the same rule as it did, so two replicas of different
   releases that fire one effect may retract differently.
 
+### A view draws bytes as an answer writes them
+
+[#2099](https://github.com/dialog-db/dialog-db/pull/2099), for [#1428](https://github.com/dialog-db/dialog-db/issues/1428).
+
+What this changes for you:
+
+- A view that shows a value of bytes draws `[1 2]`, which is what a select
+  answers. It drew `Bytes([1, 2])`, and `Record([1, 2])` for a stored record,
+  the program's own debug text.
+
+Why: every other kind of value is drawn as it is written.
+
 ### Breaking: one or every value is said where a relation is used
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -3772,6 +3784,31 @@ switched off what worked before the peer's rule came.
   write, so until every replica is upgraded two may set aside different
   rules of one cycle. Nothing stored differs by it.
 
+### A recursion that binds the layer it reads, and counts, ends
+
+[#2095](https://github.com/dialog-db/dialog-db/pull/2095), for [#2084](https://github.com/dialog-db/dialog-db/issues/2084).
+
+A rule that counts without end is left out of a read and reported, also where
+it reads its own relation through a layer it binds, `:in ?l`.
+
+What this changes for you:
+
+- A read of `(assert (?a :t/count* ?n :in ?l) (?a :t/count* ?m :in ?l) ({:of ?m
+  :with 3} math-sum ?n))` answers what the other rules and the facts say, and
+  says that this one is left out. It never ended, and took memory until the
+  process was stopped.
+- Such a recursion that does end has the limits of any other, and its rule is
+  left out past one: 25,000 values made about one thing, 250,000 in all, or
+  1,000,000 pairs for a rule that reads its recursion twice, which some 1,000
+  values reach.
+
+Why: a peer can write such a rule, and one stopped every read of its relation.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten. No release concludes in a layer it binds, so none
+holds such a rule.
+
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
 [#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
@@ -7302,6 +7339,34 @@ kept is said by the fact, not by the kind of claim.
   gave it, so rules reading or writing it in the channel keep their
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
+
+### Breaking: a rule whose head says a value that may be missing is refused, whichever read it comes from
+
+[#1456](https://github.com/dialog-db/dialog-db/pull/1456), fixes [#1358](https://github.com/dialog-db/dialog-db/issues/1358).
+
+`(assert (?t :c/r {:x ?x :all (max ?y)}) BODY)` was refused where its body
+read `(?t :todo/flag (option ?y))`, since only an optional premise binds `?y`.
+Where the body read the same field through a concept,
+`(?t :c/opt {:x ?x :y (option ?y)})`, it was taken, and left out every subject
+without the field, saying nothing. Both are now refused, with one message.
+
+What this changes for you:
+
+- **Newly refused** where a document is checked: a rule whose head says `?y`
+  itself, or folds it with `max` or `min`, where only an optional member of a
+  record binds it, `(option ?y)` in another concept's record or in a record of
+  type `any`. So is an `effect`, or a rule of one value, that says `?y` itself and builds
+  a record of it as well.
+- To keep the subjects that hold the field, say so in the body: read the field
+  as `?y` in place of `(option ?y)`. A document an app submits each time it
+  starts needs that change.
+- A rule that is stored already is read and answers as before.
+- `DeductiveRule::strict` and `InductiveRule::strict` refuse such a rule with
+  `TypeError::RequiredHeadFromOptional`. Building one through the Rust API
+  without them takes it as before.
+
+Why: which of two spellings of one read a rule uses decided whether its author
+heard that rows are left out.
 
 ### A cold read waits for fewer round trips: its scans set out at once
 
