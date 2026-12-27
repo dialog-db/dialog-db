@@ -208,6 +208,34 @@ under `dialog/`, so a formula added later takes no name of an author's.
   warning, and an approval that names it names nothing. Store it again from its
   text. No release stored one.
 
+### A false claim in a head no longer makes one replica look like two
+
+[#2006](https://github.com/dialog-db/dialog-db/pull/2006), for [#1968](https://github.com/dialog-db/dialog-db/issues/1968).
+
+A pull refuses two heads written under one key by two replicas. It took a head
+that has seen another, and lacks something the other says it has seen, as proof
+of that. A head can say it has seen commits that do not exist, and then the
+proof is none: a replica with two remotes was refused for good, though nobody
+else wrote with its key.
+
+What a head says it has seen now counts only where its tree holds a signed
+commit behind it.
+
+What this changes for you:
+
+- A replica that merged a head with a false claim takes the same head from a
+  second remote, and one that stands at such a head takes the next head of its
+  writer, which has given the claim up. Both ended in "two replicas wrote with
+  one key" before, on every pull.
+- Two replicas that do write with one key are refused as before.
+
+Why: a peer must not be able to stop a replica with what it writes.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or sends changes. A replica that is refused today
+  goes on with its next pull.
+
 ### A cold read of what the rules report takes a few round trips
 
 [#1902](https://github.com/dialog-db/dialog-db/pull/1902), for [#1822](https://github.com/dialog-db/dialog-db/issues/1822).
