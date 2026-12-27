@@ -1091,9 +1091,9 @@ fn choose(
 /// Stand each of `inputs` as all those of its value do together, so that a
 /// value is ranked by the facts behind it, whichever rows hold them. Of those
 /// ranked by something else, only the ones of its rank count: a row that is
-/// not chosen says nothing for the value where it is. Where
-/// each stands as the one claim it was drawn from, the greatest says what all
-/// of them do, and is the one chosen.
+/// not chosen says nothing for the value where it is. Where each stands as the
+/// one claim it was drawn from, the greatest says what all of them do, and is
+/// the one chosen.
 fn join_inputs(inputs: &mut [Input]) {
     let apart = |input: &Input| {
         let standing = input.standing.as_ref();
