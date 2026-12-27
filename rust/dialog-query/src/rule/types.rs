@@ -1527,6 +1527,8 @@ impl TypeEnv {
     /// already. One that a single read binds and nothing else mentions is
     /// compared with nothing, so the read takes it through the type. In both,
     /// a value the head is asked for is one to look up where it is read.
+    /// A concept read of a `float:` field is of neither: it gives none of its
+    /// fractions to a type of whole numbers.
     fn concluded_apart(premises: &[Premise], head: &[(String, Kind)]) -> BTreeMap<String, Kind> {
         let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
         for (field, declared) in head {
@@ -1546,6 +1548,7 @@ impl TypeEnv {
         }
         let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
         let reads = Self::number_reads(premises, &[]);
+        let floats = Self::read_as_floats(premises);
         concluded.retain(|field, kind| {
             let ways = reads.get(field).map(Vec::as_slice).unwrap_or_default();
             let own = kind.number_reading();
@@ -1576,9 +1579,30 @@ impl TypeEnv {
                     && matches!(premise, Premise::Assert(proposition) if Self::reads_facts(proposition));
             }
             let sized = ways.iter().any(|way| way.sized_view().is_some());
-            mentions != 1 || !read || sized
+            mentions != 1 || !read || sized || floats.contains(field)
         });
         concluded
+    }
+
+    /// The variables a concept read of `premises` binds through `float:`.
+    fn read_as_floats(premises: &[Premise]) -> HashSet<String> {
+        let float = Primitive::from(ValueType::Float);
+        let mut floats = HashSet::new();
+        for premise in premises {
+            let Premise::Assert(Proposition::Concept(query)) = premise else {
+                continue;
+            };
+            for (field, term) in query.terms.iter() {
+                let way =
+                    field_kind(&query.predicate, field).and_then(|kind| kind.number_reading());
+                if let Some((name, way)) = term.name().zip(way)
+                    && way.primitive_part() == float
+                {
+                    floats.insert(name.to_string());
+                }
+            }
+        }
+        floats
     }
 
     /// The variables an optional attribute read of `premises` binds its
@@ -2173,6 +2197,9 @@ impl TypeEnv {
                 if let Some(kind) = kinds.remove(from) {
                     kinds.insert(to.clone(), kind);
                 }
+            }
+            if let Some(kind) = types.concluded.remove(from) {
+                types.concluded.insert(to.clone(), kind);
             }
             if types.apart.remove(from) {
                 types.apart.insert(to.clone());

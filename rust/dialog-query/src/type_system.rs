@@ -1730,6 +1730,41 @@ impl Type {
         }
     }
 
+    /// This type within the range of the stored numbers that `sized`, a sized
+    /// whole number type, reads. A fraction reads as the whole number below
+    /// it, so the range is from the least number of the type up to the one
+    /// past its greatest: `natural:8` reads `255.9` and not `-0.5`, which
+    /// reads as `-1`. A type of another kind has no range, and adds none.
+    pub(crate) fn within_range_of(self, sized: &Type) -> Type {
+        let (least, past) = match sized.sized_view() {
+            Some(ValueType::U8) => (Value::UnsignedInt(0), Some(Value::UnsignedInt(1 << 8))),
+            Some(ValueType::U16) => (Value::UnsignedInt(0), Some(Value::UnsignedInt(1 << 16))),
+            Some(ValueType::U32) => (Value::UnsignedInt(0), Some(Value::UnsignedInt(1 << 32))),
+            Some(ValueType::U64) => (Value::UnsignedInt(0), Some(Value::UnsignedInt(1 << 64))),
+            Some(ValueType::U128) => (Value::UnsignedInt(0), None),
+            Some(ValueType::I8) => (Value::SignedInt(-(1 << 7)), Some(Value::SignedInt(1 << 7))),
+            Some(ValueType::I16) => (
+                Value::SignedInt(-(1 << 15)),
+                Some(Value::SignedInt(1 << 15)),
+            ),
+            Some(ValueType::I32) => (
+                Value::SignedInt(-(1 << 31)),
+                Some(Value::SignedInt(1 << 31)),
+            ),
+            Some(ValueType::I64) => (
+                Value::SignedInt(-(1 << 63)),
+                Some(Value::SignedInt(1 << 63)),
+            ),
+            _ => return self,
+        };
+        let within = self.clone().with_interval(&least, true, true);
+        let within = match past {
+            Some(past) => within.and_then(|kind| kind.with_interval(&past, false, false)),
+            None => within,
+        };
+        within.unwrap_or(self)
+    }
+
     /// Set intersection: the meet of both memberships and both
     /// refinements. Returns `None` when the result is empty: no
     /// admissible shapes survive.

@@ -77,9 +77,9 @@ fn var(name: &str) -> serde_json::Value {
     serde_json::json!({ "?": { "name": name } })
 }
 
-/// `mail/body` deduced from `doc/title`, its head in the layer `doc/layer`
-/// binds, written with `layer` for that variable and `text` for the
-/// title.
+/// `mail/body` deduced from `doc/title`, its head in what `doc/layer`
+/// binds, a text and so no layer, written with `layer` for that variable
+/// and `text` for the title.
 fn placed(layer: &str, text: &str) -> Result<DeductiveRule> {
     placed_from("doc/title", layer, text)
 }
@@ -92,7 +92,7 @@ fn placed_from(the: &str, layer: &str, text: &str) -> Result<DeductiveRule> {
             "assert": { "with": { "title": { "the": the, "as": "text:" } } },
             "where": { "this": var("this"), "title": var(text) }
         }, {
-            "assert": { "with": { "layer": { "the": "doc/layer", "as": "entity:" } } },
+            "assert": { "with": { "layer": { "the": "doc/layer", "as": "text:" } } },
             "where": { "this": var("this"), "layer": var(layer) }
         }]
     }))?)
@@ -436,9 +436,7 @@ async fn two_spellings_scenario<S: PeerSpace>(
             errors,
             vec![(
                 entity.clone(),
-                format!(
-                    "placed: the rule concludes a fact in {said}, and a deduced fact is in no layer"
-                )
+                format!("placed: the rule concludes a fact in {said}, which is no layer")
             )],
             "{written:?}"
         );
@@ -1792,6 +1790,60 @@ async fn it_names_the_rules_left_out_once_on_a_filesystem_branch() -> Result<()>
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     named_once_scenario(&session, &peer).await
+}
+
+/// A head and an older snapshot, read in turn, assemble their rule sets and
+/// read the names of the rules left out three times between them (the head's
+/// again once it is read again), then no more, whether they hold the same
+/// rule facts or not.
+async fn read_in_turn_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let every = vec!["?layer"; LEFT_OUT];
+    for same in [true, false] {
+        let (branch, _) = peered(operator, peer, 1).await?;
+        let snapshot = branch.snapshot().expect("a head");
+        let mut newer = every.clone();
+        if same {
+            write_bodies(&branch, operator, 1, "second").await?;
+        } else {
+            let rule = placed_from("doc/title-newer", "layer", "text")?;
+            arrive(&branch, operator, facts_of(&rule)).await?;
+            branch.refresh(operator).await?;
+            newer.push("?layer");
+        }
+        let cache = branch.rule_cache();
+        let cost = || (cache.assembled(), cache.names_read.load(Ordering::Relaxed));
+        let in_turn = async || -> Result<()> {
+            assert_eq!(read_leaving_out(branch.query(), operator).await?, newer);
+            assert_eq!(read_leaving_out(snapshot.query(), operator).await?, every);
+            Ok(())
+        };
+        in_turn().await?;
+        in_turn().await?;
+        assert_eq!(cache.assembled(), 3, "same rule facts: {same}");
+        let settled = cost();
+        for _ in 0..3 {
+            in_turn().await?;
+        }
+        assert_eq!(cost(), settled, "same rule facts: {same}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_head_and_a_snapshot_in_turn_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    read_in_turn_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_head_and_a_snapshot_in_turn_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    read_in_turn_scenario(&session, &peer).await
 }
 
 /// A storage failure while a rule's names are read fails no query whose

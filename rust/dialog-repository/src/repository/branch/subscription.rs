@@ -111,10 +111,12 @@ use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
 
 use super::Erased;
-use super::session::{Composite, QueryEnv, QueryLayer, refuse_laid, refused_laid};
+use super::session::{Composite, QueryEnv, QueryLayer, layer_unread, refuse_laid, refused_laid};
 use crate::repository::archive::erased;
 use crate::repository::source::Source;
-use crate::{Branch, Ephemeral, Frozen, Index, Instant, RemoteSite, Report, Revision, Stack};
+use crate::{
+    Branch, Entry, Ephemeral, Frozen, Index, Instant, RemoteSite, Report, Revision, Stack,
+};
 
 mod kept;
 use kept::Kept;
@@ -940,10 +942,9 @@ impl Fixed {
 /// that head points it. Every evaluation of the poll reads this, so none
 /// sees a commit that lands between two of them (#678).
 ///
-/// The head and the memory layers are taken one after the other, so a
-/// dispatch into both on another thread can be met half done as the poll
-/// begins: every evaluation then reads that one mix, and the next poll puts
-/// it right.
+/// The head and the memory layers are taken together
+/// ([`Shown`](super::shown::Shown)), so a dispatch into both on
+/// another thread is in all of them or in none (#1910).
 struct Reading<'a> {
     /// The branch at the poll's head.
     primary: Source,
@@ -1235,21 +1236,29 @@ where
         // the primary's session store stand: a resolution that changed
         // re-evaluates, whatever else moved. When the head moved while it
         // was read, and the stack holds what the new one declares, the
-        // poll begins again at that head.
-        let (current, generation) = loop {
-            let current = self.branch.revision();
+        // poll begins again at the head there is now. A commit that lands
+        // meanwhile and declares nothing is the next poll's to find, and so
+        // is what is written into a memory line: a poll that waited for the
+        // head to rest would last as long as its writer.
+        let (current, generation, session, memories) = loop {
+            // The head and the lines as they stand together: a write into
+            // the branch and a layer is in both or in neither. Taken in
+            // place, as every poll does it, whatever changed.
+            let (current, session, memories): (_, _, Vec<(Entity, Fixed)>);
+            {
+                let _whole = self.branch.shown().whole();
+                current = self.branch.revision();
+                session = Fixed::of(self.branch.overlay());
+                memories = self
+                    .memories()
+                    .iter()
+                    .map(|(layer, memory)| (layer.clone(), Fixed::of(memory)))
+                    .collect();
+            }
             if let Some(generation) = self.resolve(env, current.as_ref()).await? {
-                break (current, generation);
+                break (current, generation, session, memories);
             }
         };
-        // What is written into a memory line while the poll reads is the
-        // next poll's to find, as a commit is.
-        let session = Fixed::of(self.branch.overlay());
-        let memories: Vec<(Entity, Fixed)> = self
-            .memories()
-            .iter()
-            .map(|(layer, memory)| (layer.clone(), Fixed::of(memory)))
-            .collect();
         let sequence = session.sequence();
         let sequences: Vec<u64> = memories
             .iter()
@@ -1281,7 +1290,9 @@ where
                 self.demand.pointers.store(0, Ordering::Relaxed);
             }
         }
-        if self.initialized && !self.relaid && generation == self.generation {
+        // Rows that say which layers they leave out stand while those do.
+        let unread_moved = self.initialized && self.unread_moved(env, current.as_ref()).await?;
+        if self.initialized && !self.relaid && !unread_moved && generation == self.generation {
             let head_moved = current != self.revision;
             let overlay_moved = sequence != self.overlay_sequence;
             let memories_moved = sequences != self.memory_sequences;
@@ -1354,12 +1365,17 @@ where
             .reading(env, current.as_ref(), &session, &memories)
             .await?;
         let demand = Demand::new().counting_on(&self.demand);
-        // A full evaluation says afresh what it leaves out.
-        self.report = Report::default();
-        let results = self.evaluate(env, &reading, &demand, &self.query).await?;
+        // A full evaluation says afresh what it leaves out. One that fails, or
+        // is dropped before it ends, leaves the rows as they were, and so what
+        // is said of them: the next poll finds by it that a layer reads since.
+        let report = Report::default();
+        let results = self
+            .evaluate(env, &reading, &demand, &self.query, &report)
+            .await?;
         self.recomputes += 1;
 
         let delta = self.results.replace(results);
+        self.report = report;
         self.demand = demand;
         self.revision = current;
         self.overlay_sequence = sequence;
@@ -1447,6 +1463,43 @@ where
         Ok(())
     }
 
+    /// The stack's durable layers where `head`, the primary's head this poll
+    /// reads, points them, by name; none without a stack.
+    async fn durables<Env: crate::OpenStackEnv>(
+        &self,
+        env: &Env,
+        head: Option<&Revision>,
+    ) -> Result<Vec<(Entity, Source)>, EvaluationError> {
+        let Some(stack) = &self.stack else {
+            return Ok(Vec::new());
+        };
+        let read = stack.durables_at(head, env).await;
+        read.map_err(|error| EvaluationError::Store(format!("durable layer pointer: {error}")))
+    }
+
+    /// Whether the layers that do not read are others than those the report
+    /// of the retained rows names ([`Entry::LayerUnread`]). Where it names
+    /// none, nothing is looked at.
+    async fn unread_moved<Env: crate::OpenStackEnv>(
+        &self,
+        env: &Env,
+        head: Option<&Revision>,
+    ) -> Result<bool, EvaluationError> {
+        // Asked at every poll, and there is mostly nothing to copy.
+        if self.report.is_empty() {
+            return Ok(false);
+        }
+        let mut said = self.report.entries();
+        said.retain(|entry| matches!(entry, Entry::LayerUnread { .. }));
+        if said.is_empty() {
+            return Ok(false);
+        }
+        let durables = self.durables(env, head).await?;
+        let read = durables.iter().map(|(_, source)| source);
+        let now: Vec<_> = read.filter_map(layer_unread).collect();
+        Ok(now.len() != said.len() || now.iter().any(|entry| !said.contains(entry)))
+    }
+
     /// The revision the primary points each of the stack's durable
     /// layers at now, as the stack last read it, in the stack's order;
     /// none without a stack.
@@ -1480,12 +1533,7 @@ where
         let layer = QueryLayer::from(self.laid.clone());
         let overlay = layer.overlay_at(&[primary.as_view()], &operator);
         let branch = self.branch.metadata_at(&operator, head).branch.this;
-        let durables = match &self.stack {
-            Some(stack) => stack.durables_at(head, env).await.map_err(|error| {
-                EvaluationError::Store(format!("durable layer pointer: {error}"))
-            })?,
-            None => Vec::new(),
-        };
+        let durables = self.durables(env, head).await?;
         Ok(Reading {
             primary,
             branch,
@@ -1920,7 +1968,7 @@ where
             let this = &*self;
             let mut evaluations = Vec::with_capacity(scoped.len());
             for (_, query) in &scoped {
-                evaluations.push(this.evaluate(env, reading, &demand, query));
+                evaluations.push(this.evaluate(env, reading, &demand, query, &this.report));
             }
             let derived: Vec<Vec<Q::Conclusion>> = stream::iter(evaluations)
                 .buffered(self.window)
@@ -1953,15 +2001,16 @@ where
     }
 
     /// Evaluate the query against `reading`, recording every
-    /// demanded range into `demand`. Mirrors the ordinary
-    /// `branch.select(query).perform(env)` path with a
-    /// demand-recording environment.
+    /// demanded range into `demand` and what is left out into `report`.
+    /// Mirrors the ordinary `branch.select(query).perform(env)` path
+    /// with a demand-recording environment.
     fn evaluate<'a, Env>(
         &'a self,
         env: &'a Env,
         reading: &'a Reading<'a>,
         demand: &'a Demand,
         query: &'a Q,
+        report: &'a Report,
     ) -> EvaluationFuture<'a, Vec<Q::Conclusion>>
     where
         Env: Provider<BlobRead>
@@ -1987,9 +2036,8 @@ where
             demand.anchor_metadata(reading.branch.clone());
             // Named env lifetime: keeps the poll future Send-general
             // on native — see the note on `QueryEnv::branches`.
-            let mut query_env: QueryEnv<'a> = reading
-                .environment(env, &self.report)
-                .with_demand(demand.clone());
+            let mut query_env: QueryEnv<'a> =
+                reading.environment(env, report).with_demand(demand.clone());
             // Recursive concept subscriptions retain their fixpoint
             // across polls: a recompute rebuilds into the retained
             // table so a later additions-only poll can extend it.
