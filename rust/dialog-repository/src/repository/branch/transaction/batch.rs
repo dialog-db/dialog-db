@@ -315,6 +315,9 @@ impl Moved {
 /// from the overlay, so the overlay's row does not come back.
 pub(super) fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
     let mut retracted = Vec::new();
+    if overlay.is_empty() {
+        return retracted;
+    }
     for (the, of, change) in changes.log() {
         let cell = Selector::new().the(the.clone()).of(of.clone());
         match change {
