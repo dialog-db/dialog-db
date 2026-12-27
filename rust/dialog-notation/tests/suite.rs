@@ -100,6 +100,8 @@ mod display_macro;
 mod effect;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
+#[path = "elected_fields.rs"]
+mod elected_fields;
 #[path = "election.rs"]
 mod election;
 #[path = "engine_rules.rs"]

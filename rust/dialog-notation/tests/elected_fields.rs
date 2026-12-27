@@ -1,0 +1,217 @@
+//! A rule whose head elects a field, `{:rank (min ?r) :state ?c}`, is judged
+//! by the claim of what it concludes, as one that elects none is (#2096): a
+//! field that lists its cases takes one that lists the same, a candidate it
+//! does not list is not elected, and what can never fit is refused.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+#[path = "support/spellings.rs"]
+mod spellings;
+use spellings::orders;
+
+const CLAIMS: &str = "(claim :s/case* :the xyz.s/case :as {:rank natural :state [:a :b]})
+    (claim :s/wide* :the xyz.s/case :as {:rank natural :state any})
+    (claim :s/less* :the xyz.s/less :as {:rank natural :state [:a]})
+    (claim :s/more* :the xyz.s/more :as {:rank natural :state [:a :b :c]})
+    (claim :s/any* :the xyz.s/any :as {:rank natural :state any})
+    (claim :s/text* :the xyz.s/text :as {:rank text :state [:a :b]})
+    (claim :s/pick :the xyz.s/pick :as {:rank natural :state [:a :b]})
+    (claim :s/keyed* :the xyz.s.keyed :as {text [:a :b]})
+    (claim :s/set* :the xyz.s/set :as [:a :b])";
+
+const FACTS: &str =
+    "(assert (s:1 :s/case* {:rank 2 :state :b})) (assert (s:1 :s/case* {:rank 1 :state :a}))
+    (assert (s:2 :s/case* {:rank 3 :state :b})) (assert (s:1 :s/less* {:rank 4 :state :a}))";
+
+const PICK: &str = "(select (?s :s/pick ?v))";
+
+/// What `rule` is refused with beside [`CLAIMS`].
+fn refused(rule: &str) -> Result<Vec<Error>> {
+    let mut analyzer = Analyzer::new()?;
+    let claims = check(&analyzer, CLAIMS);
+    assert_eq!(claims.refusals().next(), None);
+    analyzer.applied(&claims);
+    let checked = check(&analyzer, rule);
+    Ok(checked
+        .refusals()
+        .filter_map(|said| said.refusal.clone())
+        .collect())
+}
+
+/// The rule is taken as written, whichever field elects and however the
+/// listed one is read, and answers the same whatever is written first.
+#[dialog_common::test]
+async fn it_takes_a_listed_field_from_one_that_lists_the_same() -> Result<()> {
+    let least = [
+        "(s:1 :s/pick {:rank 1 :state :a})",
+        "(s:2 :s/pick {:rank 3 :state :b})",
+    ];
+    let last = [
+        "(s:1 :s/pick {:rank 2 :state :b})",
+        "(s:2 :s/pick {:rank 3 :state :b})",
+    ];
+    for (head, relation, state, rows) in [
+        ("{:rank (min ?r) :state ?c}", ":s/case*", "?c", &least[..]),
+        (
+            "{:rank (min ?r) :state ?c}",
+            ":s/case*",
+            "([:a :b] ?c)",
+            &least,
+        ),
+        ("{:rank (max ?r) :state ?c}", ":s/case*", "?c", &last),
+        ("{:rank ?r :state (min ?c)}", ":s/case*", "?c", &least),
+        (
+            "{:rank ?r :state (min ?c)}",
+            ":s/case*",
+            "([:a :b] ?c)",
+            &least,
+        ),
+        ("{:rank ?r :state (max ?c)}", ":s/case*", "?c", &last),
+        (
+            "{:rank (min ?r) :state ?c}",
+            ":s/less*",
+            "?c",
+            &["(s:1 :s/pick {:rank 4 :state :a})"],
+        ),
+    ] {
+        let rule =
+            format!("(assert (?s :s/pick {head}) (?s {relation} {{:rank ?r :state {state}}}))");
+        for order in orders(&[FACTS, &rule]) {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(CLAIMS).await?;
+            for document in &order {
+                notebook.submitted(document).await?;
+            }
+            assert_eq!(notebook.submitted(PICK).await?.0, rows, "{order:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A rule that writes the listed field of each into a collection or a set is
+/// taken as well: neither elects.
+#[dialog_common::test]
+async fn it_takes_one_into_a_collection_and_a_set() -> Result<()> {
+    for (head, read, rows) in [
+        (
+            ":s/keyed* {\"x\" ?c}",
+            "(select (s:1 :s/keyed* {?k ?v}))",
+            ["(s:1 :s/keyed* {\"x\" :a})", "(s:1 :s/keyed* {\"x\" :b})"],
+        ),
+        (
+            ":s/set* ?c",
+            "(select (s:1 :s/set* ?v))",
+            ["(s:1 :s/set* :a)", "(s:1 :s/set* :b)"],
+        ),
+    ] {
+        for state in ["?c", "([:a :b] ?c)"] {
+            let rule = format!("(assert (?s {head}) (?s :s/case* {{:rank ?r :state {state}}}))");
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(CLAIMS).await?;
+            notebook.submit(FACTS).await?;
+            notebook.submitted(&rule).await?;
+            assert_eq!(notebook.submitted(read).await?.0, rows, "{rule}");
+        }
+    }
+    Ok(())
+}
+
+/// A field that lists a case the claim does not, one read as `any`, and one
+/// of another type are refused, by what is wrong and in the author's words.
+#[dialog_common::test]
+fn it_refuses_a_field_that_does_not_fit() -> Result<()> {
+    for head in ["{:rank (min ?r) :state ?c}", "{:rank ?r :state (min ?c)}"] {
+        for (relation, bound) in [(":s/more*", "[:a :b :c]"), (":s/any*", "any")] {
+            let rule =
+                format!("(assert (?s :s/pick {head}) (?s {relation} {{:rank ?r :state ?c}}))");
+            let said = refused(&rule)?;
+            let [Error::Unlisted(unlisted)] = said.as_slice() else {
+                panic!("{rule}: {said:#?}");
+            };
+            assert_eq!(unlisted.variable, "?c", "{rule}");
+            assert_eq!(unlisted.bound, bound, "{rule}");
+            assert_eq!(unlisted.listing, "[:a :b]", "{rule}");
+            assert_eq!(
+                unlisted.write, "(?s :s/pick {:rank ?r :state ?c})",
+                "{rule}"
+            );
+        }
+        let rule = format!("(assert (?s :s/pick {head}) (?s :s/text* {{:rank ?r :state ?c}}))");
+        let said = refused(&rule)?;
+        let [Error::Mistyped(mistyped)] = said.as_slice() else {
+            panic!("{rule}: {said:#?}");
+        };
+        assert_eq!(mistyped.variable, "?r", "{rule}");
+    }
+    Ok(())
+}
+
+/// What the refusal of a field read as `any` advises is taken, and reads the
+/// listed cases alone: a candidate of another is not elected.
+#[dialog_common::test]
+async fn it_takes_what_its_refusal_advises() -> Result<()> {
+    for head in ["{:rank (min ?r) :state ?c}", "{:rank ?r :state (min ?c)}"] {
+        let rule =
+            format!("(assert (?s :s/pick {head}) (?s :s/any* {{:rank ?r :state ([:a :b] ?c)}}))");
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook.submitted(&rule).await?;
+        for rank in [0, 1] {
+            let state = [":a-0", ":a"][rank];
+            let fact = format!("(assert (s:1 :s/any* {{:rank {rank} :state {state}}}))");
+            notebook.submitted(&fact).await?;
+        }
+        let rows = notebook.submitted(PICK).await?.0;
+        assert_eq!(rows, ["(s:1 :s/pick {:rank 1 :state :a})"], "{rule}");
+    }
+    Ok(())
+}
+
+/// As a peer: a case the claim does not list, written through a wider claim
+/// of what is read and synced before the rule or after it, is neither
+/// concluded nor elected over one that is.
+#[dialog_common::test]
+async fn it_elects_no_case_a_peer_writes_that_is_not_listed() -> Result<()> {
+    for head in ["{:rank (min ?r) :state ?c}", "{:rank ?r :state (min ?c)}"] {
+        let rule = format!("(assert (?s :s/pick {head}) (?s :s/case* {{:rank ?r :state ?c}}))");
+        for first in [true, false] {
+            let (mut here, mut peer) = Notebook::open_two().await?;
+            here.submit(CLAIMS).await?;
+            peer.submit(CLAIMS).await?;
+            peer.submit(FACTS).await?;
+            peer.submit("(assert (s:1 :s/wide* {:rank 0 :state :a-0})) (assert (s:3 :s/wide* {:rank 0 :state :a-0}))")
+                .await?;
+            if first {
+                here.submit(&rule).await?;
+            }
+            here.branch
+                .set_upstream(&peer.branch)
+                .perform(&here.operator)
+                .await?;
+            here.branch
+                .pull(dialog_repository::Download::MinimalRanges)
+                .perform(&here.operator)
+                .await?;
+            if !first {
+                here.submit(&rule).await?;
+            }
+            assert_eq!(
+                here.submitted(PICK).await?.0,
+                [
+                    "(s:1 :s/pick {:rank 1 :state :a})",
+                    "(s:2 :s/pick {:rank 3 :state :b})"
+                ],
+                "{rule}, the rule first: {first}"
+            );
+        }
+    }
+    Ok(())
+}
