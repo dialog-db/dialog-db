@@ -192,11 +192,12 @@ say which rows there are:
    beside a list of the messages, `[:ul ... #{[:p ?n]}] [:ul ... #{[:li
    ?x]}]`, are those that have a message.
 4. **What the page, or a row, determines is asked by that page or row, unless
-   a list inside it shows what it leads to.** *Determines* is told from the
-   claims alone (§3.1): `?c` of `(?p :p/one ?c)` where `:p/one` holds one
-   value, and never of `:p/has*`, whatever is stored. The entry at a key is
-   determined by the key and whose entry it is, where the claim holds one at
-   each, so a row that shows only the key asks what is said of the entry.
+   a list inside it shows what it leads to.** *Determines* is told from
+   the name read (§3.1): `?c` of `(?p :p/one ?c)`, which reads the last
+   value, and never of `(?p :p/has* ?c)`, which reads every one, whatever is
+   stored. The entry at a key is determined by the key and whose entry it is,
+   where the read gives one at each, so a row that shows only the key asks
+   what is said of the entry.
    *Shows* is a list inside at any depth, and a count or another fold as well
    as the thing itself or a text it has one of, a name. One of many, a tag or
    a message, is something the thing has and does not stand for it: a page
