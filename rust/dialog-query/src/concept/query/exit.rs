@@ -33,6 +33,9 @@ pub(crate) enum Exiting {
     Elected {
         /// Whether each number is held as it is stored.
         stored: bool,
+        /// The type the caller reads an attribute of any type through: among
+        /// its values alone the field elects.
+        lens: Option<Kind>,
     },
     /// Picked by a ranking, among the values the caller's type reads.
     Picked {
@@ -56,10 +59,18 @@ impl Exiting {
             // newest fact any of its derivations consumed, ranked past the
             // values of its cell it displaced, so it competes as it would
             // had its relation not been recursive.
-            Exiting::Elected { stored } => {
+            Exiting::Elected { stored, lens } => {
                 if let Some((name, field)) = concept.attribute_field() {
                     let election = Election::of(field);
                     if election.elects() {
+                        // What the type does not read is a value of another
+                        // attribute, and is no candidate.
+                        if let Some(lens) = lens {
+                            rows.retain(|answer| {
+                                let value = answer.row.get(name);
+                                value.is_some_and(|value| lens.reads(value))
+                            });
+                        }
                         rows = election.elect_component(rows, name)?;
                     }
                 }
@@ -126,6 +137,17 @@ impl Exit {
         let rows = match rules.continuation() {
             Some(continuation) => continuation.rows(concept, analysis, env, descent).await?,
             None => fixpoint::evaluate_within(concept, analysis, env, descent).await?,
+        };
+        // The cycle holds the newest stored value of a cell, whatever its
+        // type, and not the one the caller's type elects.
+        let rows = match &reading {
+            Exiting::Elected {
+                lens: Some(kind), ..
+            } => {
+                let own = rules.implicit();
+                fixpoint::with_stored_of(rows, concept, own, kind, env, descent).await?
+            }
+            _ => rows,
         };
         let rows = reading.take(rows, concept)?;
         let exit = Arc::new(Exit {
