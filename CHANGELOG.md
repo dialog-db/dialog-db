@@ -14,6 +14,97 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a retraction through a plain name takes the last value alone
+
+[#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+`(retract (item:1 :grocery/tag "dairy"))` removed the tag wherever it stood
+among the item's tags. Through the plain name it is of the last value now, as
+a read and an assertion are, and does nothing where the last value is another.
+`(retract (item:1 :grocery/tag* "dairy"))` removes the tag wherever it stands.
+
+What this changes for you:
+
+- To remove one of several values, retract it through the starred name. With a
+  `4.3` and a `4.7` stored, `(retract (?p :p/score* 4))` under an `integer`
+  claim removes both, since both read as `4`.
+- An older value that another replica wrote apart, which no read shows, is not
+  removed by its name through `:x`. It is shown once the last one is retracted.
+- `(retract (?item :grocery/tag _))` in an effect takes the last value, as it did
+  in a document. It took every one: write `:grocery/tag*` for that.
+- The same holds in Rust: a typed attribute or concept field of cardinality one
+  takes the last value where that is the one named, and one of cardinality many
+  takes the value it names. `Update::dissociate` takes the fact it names, as
+  before.
+- Of several retractions in one document or transaction each is of what the ones
+  before it left. Values added in one transaction have no order among them: the
+  last is the one a read shows.
+- A `Retraction` a commit tells has a new field, `each`: whether each retraction
+  the transaction made of the fact took something out. A fact the transaction
+  asserted itself is listed too, where one retraction is of the last value.
+- `Change::named` takes a `HeldValues`, the values of a cell as the writes of a
+  commit go over it.
+- A commit reads the cell of a cardinality one retraction before it writes, as
+  it does for an assertion. That costs no round trip: the blocks it reads are
+  the ones the retraction writes over.
+
+Why: what `:x` names in a read and an assertion is the last value, and a
+retraction that named another was the one use that did not.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A stored rule that retracts through a relation of
+  one value now takes the last value alone, by the count it was stored with. To
+  have it take any, submit it again with a star.
+- An older release runs the same rule as it did, so two replicas of different
+  releases that fire one effect may retract differently.
+
+### Breaking: one or every value is said where a relation is used
+
+[#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+```clj
+(claim :grocery/tag :the demo.grocery/tag :as text)
+
+(?item :grocery/tag ?tag)                 ; the last value
+(?item :grocery/tag* ?tag)                ; every value, one row each
+(assert (item:1 :grocery/tag "dairy"))    ; takes the place of the last value
+(assert (item:1 :grocery/tag* "dairy"))   ; adds a value
+```
+
+A claim says no count. Its one claim gives a relation both names, and the star
+on a use says every value where no star says the last.
+
+What this changes for you:
+
+- `:x` and `:x*` are names of one relation. Claims of the two, of one type and
+  under different attributes, are refused with `Error::Supplants` in one text:
+  rename one. Claims of the two of different types are both of either name, as
+  two claims of one name are: a use that fits both says a type, or one is
+  renamed.
+- A relation that was claimed `:x*` can be read and written as `:x` too, which
+  was refused as misnamed. A forgotten star is no longer an error in itself:
+  a read gives the last value alone, and an `assert` replaces it.
+- A definition of one value that reads `:x*` is refused as before, and one that
+  reads `:x` is not, whichever way the claim is written.
+- A positional collection, `:as {position entity}`, may be claimed with no star,
+  and is still used with one: `Error::UnstarredPosition` is of the use.
+- An effect or an `induce` that asserts both `:x` and `:x*` of one entity gets a
+  warning, `UNORDERED`: a rule's writes are made at once, so `:x` may show
+  either value afterwards.
+
+Why: how many values a reader wants differs by the read, and a claim that
+decided it for all of them had to be made twice to have both.
+
+#### Compatibility and migration
+
+- Text whose claims have a star is read as it was: `(claim :x* …)` is the same
+  claim as `(claim :x …)`, and every use of `:x*` means what it meant.
+- Nothing stored is rewritten. A stored rule holds one or every value for each
+  relation it reads and writes, as before, and an older release runs what this
+  one stores.
+- An older release refuses text that uses `:x*` of a claim with no star.
+
 ### The short `deduce` is refused, and `concept` is warned of
 
 [#2045](https://github.com/dialog-db/dialog-db/pull/2045), for
@@ -639,12 +730,11 @@ What this changes for you:
 - An app that reads a relation through `integer` can store a `4` over a `4.3`
   on purpose: retract the `4` it reads and write `4`, in one commit or two.
 - Under a claim of `any`, and with no declared type, a retraction takes out the
-  number it names and no other, as before. So does undoing a batch
-  (`Changes::retract`).
+  number it names and no other. So does undoing a batch (`Changes::retract`).
 - A stored rule says the type it retracts a number through, `(integer 4)`, as
   it does of a write.
-- `Change` has a new variant, `RetractThrough(…, type)`, which a `match` needs
-  an arm for. A commit names the fact it takes out before it applies it, so
+- `Change` has a new variant, `RetractThrough(…, cardinality, type)`, which a
+  `match` needs an arm for. A commit names the fact it takes out before it applies it, so
   `Instruction` has none. `Update` has `dissociate_through` and
   `dissociate_through_in`, which are `dissociate` and `dissociate_in` where a
   type implementing it does not say otherwise, and `ConceptField` a method
@@ -2239,6 +2329,44 @@ What this changes for you:
   steps inside a form are among `Rules::steps`, each with the way to the
   place it applied at.
 
+### Two writes through one stack land in its memory layers in the order they land in the branch
+
+[#2038](https://github.com/dialog-db/dialog-db/pull/2038), for [#1971](https://github.com/dialog-db/dialog-db/issues/1971) and [#1972](https://github.com/dialog-db/dialog-db/issues/1972).
+
+A write put its facts into `session:` and the other memory layers when its
+writer was answered. A second writer could land on top of it before that. The
+first write's facts then went over the second's: the branch held the later
+value and the layer the earlier one, until something wrote them again. And a
+write whose future was dropped before its answer was in the branch and never
+in the memory layers.
+
+A write now waits beside the branch's head before it is published, and whoever
+finds the head at it lands it in the layers there and then.
+
+What this changes for you:
+
+- After two writes at once, a memory layer holds what the later one left, as
+  the branch does, whichever writer is answered first. A live query meets each
+  write in the branch and in every memory layer, or in none.
+- A write dropped before its answer lands in the memory layers too, once the
+  head is read again, where the store had taken it.
+- A write that failed or was dropped does not come back over the one made
+  again in its place.
+- No writer waits for another one's answer, and nothing takes a round trip
+  more.
+- Not covered: another process that commits on top of the write before this one
+  has read the head again. The write then lands when its writer is answered, and
+  not at all where it was dropped
+  ([#1972](https://github.com/dialog-db/dialog-db/issues/1972)).
+- Not covered: a branch opened twice in one process, each time by itself. A
+  write through the other handle can come between two through this one. The
+  first of them, answered last, then lands over the second in a memory layer
+  ([#1971](https://github.com/dialog-db/dialog-db/issues/1971)). The clones of
+  one branch or stack are covered.
+
+Why: a layer that holds an older write than the branch does is a state no
+writer left.
+
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
@@ -2494,6 +2622,38 @@ What this changes for you:
 
 Why: a live query is a read that is kept, and must hold what the read answers.
 
+### A whole number is written as what `math-floor` makes
+
+[#2062](https://github.com/dialog-db/dialog-db/pull/2062), for [#1909](https://github.com/dialog-db/dialog-db/issues/1909).
+
+`math-floor`, `math-round` and `math-truncate` make an integer. A number
+written as their result is that integer, in whichever type it is spelled.
+
+What this changes for you:
+
+- `({:of ?x} math-floor 3)` is accepted, in a select, a concept, a rule, an
+  effect and under `unless`, and so is `({:of ?x} math-floor ?r) (?r = 3)`.
+  Both were refused in most of these places, where `-3` was accepted. `3.0`
+  is `3`.
+- The same goes for every formula that makes one number type:
+  `(?x text-length 3.0)` and `(?x float-parse 3)` are accepted. For
+  `float-parse` the number is the float nearest it, so `9007199254740993`
+  finds the text `"9007199254740992"`.
+- `2.5`, which is no integer, is refused as before.
+- A refusal of two types that do not meet names them, `SignedInt and Float`,
+  where it printed `Primitive { bits: 8 }`.
+- In Rust, `Formula::apply` takes a whole number of any type for a result of
+  one number type, and holds it in that type.
+
+Why: a `3` written bare is a natural, and it was compared with the integer
+made by its type and not by its value.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no identity changes. A replica on an older
+release that syncs a rule with such a number sets it aside and answers the rest
+as before.
+
 ### Breaking: a replacement takes out the value it replaced, and none that was written with it
 
 [#1794](https://github.com/dialog-db/dialog-db/pull/1794), the second half of [#1419](https://github.com/dialog-db/dialog-db/issues/1419).
@@ -2617,6 +2777,39 @@ Why: a refusal that names what is not in the document cannot be acted on.
 
 - Nothing stored or synced changes, and there is nothing to run.
 
+### A read from outside a cycle of rules is answered whether a fact was deduced
+
+([#2043](https://github.com/dialog-db/dialog-db/pull/2043),
+[#2026](https://github.com/dialog-db/dialog-db/issues/2026))
+
+An attribute read may ask whether a fact was deduced (`:deduced true`, `false`
+or a variable). Of a relation whose rules read each other in a circle it failed,
+"is derived on a cycle of rules, whose rows keep no cause", and so did one that
+names the fact's cause, which is the same constant for every fact.
+It is answered now, as it is of a relation on no circle: from the stored facts,
+and from the relation's own rules applied once to what the circle settled at.
+
+What this changes for you:
+
+- A replica no longer refuses every commit after a pull that brought together an
+  effect asking this of a relation and rules deriving the relation in a circle.
+- Such an effect or rule can be saved beside such a circle, in either order.
+  The save failed with `CommitError::Induction` where the effect had something
+  to fire on.
+- Of a relation of one value on a circle, a read that asks and one that does not
+  can pick two values, where several derivations of a value differ in how new
+  they are ([#2040](https://github.com/dialog-db/dialog-db/issues/2040)). Off a
+  circle the two agree.
+- A rule *within* the circle that asks this of the same circle still fails the
+  read: it asks before the circle is settled.
+
+Why: each half was accepted where it was written and right by itself, so the
+replica that held both could neither refuse them nor go on.
+
+Compatibility: nothing stored is rewritten and no rule has another identity. A
+replica stuck this way commits again once it runs this release. No read of
+0.5.0 can ask whether a fact was deduced.
+
 ### Breaking: a commit reads the cells it writes to together
 
 [#1623](https://github.com/dialog-db/dialog-db/pull/1623), for [#1603](https://github.com/dialog-db/dialog-db/issues/1603).
@@ -2638,6 +2831,36 @@ What this changes for you:
 
 Why: over a network the time of a commit is its round trips, and these reads
 do not depend on one another.
+
+### A form that can never hold, or whose `unless` leaves nothing out, is refused in every form
+
+[#1867](https://github.com/dialog-db/dialog-db/pull/1867), for [#1849](https://github.com/dialog-db/dialog-db/issues/1849) and [#1274](https://github.com/dialog-db/dialog-db/issues/1274).
+
+`(?y = 1) (?y = 2)` was refused in a select and a rule, and accepted in an
+`induce`, which then never fired. A constant tied to what a read under
+`unless` cannot hold, `(unless (?n :n/int ?k)) (?k = 3.5)`, was refused in a
+select and a concept and accepted in the others, where the `unless` left
+nothing out. Both are refused in every form.
+
+What this changes for you:
+
+- An `induce`, an effect or a `deduce` with such premises gives
+  `Error::Refused` at the check. Take the equality or the `unless` out.
+- That holds where another premise reads the variable too: `(?p :a/i ?x)
+  (unless (?p :a/n ?x)) (?x = -3)` was answered by a select and a `deduce`.
+- So is an `unless` read of what is no entity, `(unless (?k :n/int _)) (?k = 4)`.
+- So is one of a type written there that the constant is not of, `(unless (?n
+  :n/any (text ?k))) (?k = 3)`, which every form took.
+- Two `unless` that one constant makes leave nothing out are two refusals.
+
+Why: each is almost always a slip, and its author heard of it in one form and
+not in the next.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule already stored, or a peer's, is kept and runs as
+  before. Nothing reports it yet
+  ([#1228](https://github.com/dialog-db/dialog-db/issues/1228)).
 
 ### A write reads the nodes its buffered writes go to together
 
@@ -3096,6 +3319,50 @@ finish reading.
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
 
+### Breaking: what a formula makes is compared by its value, and has no operand's size
+
+[#1883](https://github.com/dialog-db/dialog-db/pull/1883), for [#1785](https://github.com/dialog-db/dialog-db/issues/1785) and [#1845](https://github.com/dialog-db/dialog-db/issues/1845).
+
+What a formula makes is the number it computes. Where another premise binds
+the same variable, the two are compared as numbers. A field of a sized type,
+`natural:8`, that a rule concludes such a number into still holds its type's
+value of it, and none past the range. The type is applied once the premises
+hold, to the row they give, and not within them.
+
+What this changes for you:
+
+- `1.5` less `1.0` is no `0` that another premise reads as a `natural:8`. It
+  held, as the result was read as a `natural:8` first.
+- `unless` of a formula leaves out the rows whose number the formula makes,
+  whatever types the two are held in. `-4 + 8` did not leave out a `4` read
+  from a natural.
+- Arithmetic of a number read as a `natural:8` is of its value: `2` times `2.25` is
+  `4.5`, where it was `4`, and `200` plus `100` is `300`, where the row was
+  lost. Where a field declared `natural:8` takes it,
+  it is as before.
+- What a formula makes is not a stored `0.5` or `1.5` that a read of `any`
+  gives, where it is `0` or `1`. This holds of every formula, `text-length` and
+  `math-floor` among them, also where an `=` ties the two.
+- The type of a sized field takes no part in what the premises compare, with a
+  formula among them or without. A difference of `0.5` that another premise
+  reads as `0.5` too is concluded into an `integer:8` as `0`, where the row was
+  lost. `200` read as a `natural:8` is not concluded into an `integer:8`, where
+  it was. An effect writes what a rule concludes. Fields of `natural:`,
+  `integer:` and `float:` are as before.
+- A number a formula makes before its reader is known finds a stored `0.5`
+  that a `natural:8` reads as `0`.
+- A rule that reads a `float:` field of a concept into a `natural:8` field
+  concludes `3` of a `3.5`. It concluded nothing of a number with a fraction.
+
+Why: the same premises answered differently by the order they were written in,
+or by which of them a sized type was written on.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no identity changes. Rules are stored as they
+were; what one concludes can differ from what an older release concludes of
+it, as listed. Facts an effect wrote on an older release stay as written.
+
 ### A commit lands on a head whose revision record cannot be read
 
 [#2020](https://github.com/dialog-db/dialog-db/pull/2020), for [#2009](https://github.com/dialog-db/dialog-db/issues/2009).
@@ -3260,6 +3527,29 @@ it admits, and nothing said which one it was.
   to run.
 - A history that 0.5.0 wrote with such a hole is opened, read, pulled and
   merged past it.
+
+### Replication pulls again after a pull that failed
+
+[#2051](https://github.com/dialog-db/dialog-db/pull/2051), for [#2022](https://github.com/dialog-db/dialog-db/issues/2022).
+
+A watch delivers each head of an upstream once. Where a commit of the branch
+landed while `Branch::replicate` pulled that head, the pull was refused, and
+nothing pulled it again until another replica published. The branch did not see
+the head, and each of its pushes was refused.
+
+What this changes for you:
+
+- `Branch::replicate` tries a failed pull again on its own, with or without
+  ticks: after a tenth of a second, then after a wait that doubles each time in a
+  row up to a minute. A pull that ends well starts it over, and each upstream has
+  a wait of its own.
+- Such a try pushes only where it took something, so a failing pull sends the
+  branch's own commits no more often than before.
+- Each try that fails is answered as an error, so a pull that goes on failing
+  gives more than one.
+- A branch whose pulls end well asks its upstreams nothing more than before.
+
+Why: a commit at the wrong moment may not stop a branch from replicating.
 
 ### A poll of a live query answers as of one head
 
@@ -3552,12 +3842,9 @@ or the other way round. The next poll put it right.
 What this changes for you:
 
 - A poll finds such a write in the branch and in every memory layer it went
-  into, or in none of them, where one writer at a time writes through a stack.
+  into, or in none of them.
 - The same holds of a commit that writes into the branch and takes a fact out
   of its session overlay.
-- Two that write at once can still leave it half done, as before: the one that
-  is answered last lands its memory shares last, also where its write came
-  first ([#1971](https://github.com/dialog-db/dialog-db/issues/1971)).
 - What a stack records of where its layers stand, and what a dispatch writes
   into channels, still follow the write. A query that is not live still reads
   the branch and the layers one after the other.
@@ -4490,6 +4777,50 @@ answered at the head it pinned, and a subscription's poll reads the later
 head.
 
 Why: which of two reads ends last is an accident of timing.
+
+### Breaking: a count is over what the head names, whatever else the rule reads
+
+[#1991](https://github.com/dialog-db/dialog-db/pull/1991), for [#1716](https://github.com/dialog-db/dialog-db/issues/1716).
+
+A `count` in a rule changed with the other relations the rule read. A page of
+three items counted 3, 6 beside one relation of two values read by a blank, and
+3 beside two of them. It now counts 3 in each: a fold runs over the distinct
+combinations of the variables the head names, those inside the fold included, as
+in Datomic.
+
+What this changes for you:
+
+- What a rule reads besides says whether a combination is there and never how
+  often, by `_`, by a variable of its own or by one that several premises share.
+  A value a peer writes into such a relation moves no count.
+- `(count ?m)` counts an item once however many ways the premises hold for it:
+  the entries of a log that hold two items in three places count 2. Alone in its
+  head it gives what `count-distinct` gives. So a stored 2.5 and 2 that an
+  `integer` claim both reads as `2` count 1, as a select answers one row.
+- Two folds in one head are over the combinations of both variables.
+- A `sum` or an `avg` of a rule, which Rust writes and the notation does not,
+  adds a value once unless its head names what tells two apart: a total of
+  salaries grouped by the department alone adds two equal salaries once.
+- In Rust, a `query::Fold` is over what its two queries select. A sum of salaries
+  whose query selects the person adds two people paid the same; one that selects
+  the salary alone adds it once. `Fold::new` now asks that both queries are an
+  `Application`.
+  That holds for every query of Dialog's own and for those `#[derive(Concept)]`
+  and `#[derive(Formula)]` make. An `Application` you write says what it selects
+  by `Application::binds`; each of its rows is counted until it does.
+- `Reduce` by itself folds every row it is given, as before. `Reduce::over` names
+  what tells its rows apart, and is a new public field of the same name.
+- `ReduceSpec` and `ReduceEntry` have a new field, `with`, empty unless one of
+  several folds of a head is run by itself.
+
+Why: a count has to mean one thing. No reading of the rule gave 3, 6 and 3.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no stored rule changes its identity. A rule
+  with a `count` that this branch stored before answers by the new meaning when
+  it is next read.
+- 0.5.0 stores no rule that folds: it refused one (`TypeError::ReduceInOpenRule`).
 
 ### A rule with many alike premise groups compiles in quadratic time
 
@@ -9551,8 +9882,9 @@ What this changes for you:
 - Such a rule was accepted, and every read of it failed: "is derived on a
   cycle of rules, whose rows keep no layer, cause, pick ...". It answers now,
   asked once and live. So do the engine's `last` and `top`.
-- A read that binds the layer, the cause or whether a fact was deduced is
-  still refused of such a relation, with the same error less the pick.
+- A read that asked the cause or whether a fact was deduced was still refused
+  of such a relation. It is answered since
+  [#2043](https://github.com/dialog-db/dialog-db/pull/2043).
 
 Why: what the check accepts must answer.
 
@@ -15851,7 +16183,7 @@ What this changes for you:
   answered.
 - A type within `unless` leaves the reads outside it as they are, also where
   `=` ties its variable to a constant: `(?t :c/n ?v) (?v = :a) (unless (?t
-  :c/one (text ?v)))` reads `:a` as it does without the `unless`.
+  :c/one (keyword ?v)))` reads `:a` as it does without the `unless`.
 - A type on a `_`, or on a variable nothing else reads, is asked of a value a
   rule concludes too: `(deduce (?t :out/v* 1) (?t :d/one (text _)))` concluded
   for a `:d/one` that is no text, where another rule concludes `:d/one`.

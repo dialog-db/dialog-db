@@ -10,12 +10,16 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::query::Application as _;
 use crate::query::Output as _;
+use crate::recall::evaluations;
 use crate::rule::DeductiveRuleDescriptor;
 use crate::session::{Absence, RuleRegistry};
 use crate::source::test::TestEnv;
 use crate::the;
 use crate::types::Any;
-use crate::{ConceptDescriptor, ConceptQuery, DeductiveRule, Match, Parameters, Term, Value};
+use crate::{
+    AttributeQuery, Cardinality, ConceptDescriptor, ConceptQuery, DeductiveRule, Environment,
+    Match, Parameters, Planner, Premise, Term, Value,
+};
 use dialog_corpus::Entity;
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_storage::provider::storage::VolatileSpace;
@@ -1462,6 +1466,75 @@ async fn a_field_picking_last_over_a_derived_relation_reads_the_newest_derivatio
             vec![Value::Entity(entity(second))],
             "written {first} then {second}"
         );
+    }
+    Ok(())
+}
+
+/// A read that asks whether a fact of a cycle was deduced applies the cycle's
+/// rules for each entity it is asked about, and settles the cycle once for all
+/// of them.
+#[dialog_common::test]
+async fn a_read_asking_of_a_cycle_settles_it_once() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let reaches = serde_json::json!({ "with": {
+        "to": { "the": "path/reaches", "as": "entity:", "cardinality": "many" }
+    }});
+    let next = serde_json::json!({ "with": { "to": { "the": "path/next", "as": "entity:" } } });
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let rules = [
+        compile(serde_json::json!({
+            "deduce": reaches,
+            "when": [{ "assert": next, "where": { "this": var("this"), "to": var("to") } }]
+        }))?,
+        compile(serde_json::json!({
+            "deduce": reaches,
+            "when": [
+                { "assert": next, "where": { "this": var("this"), "to": var("by") } },
+                { "assert": reaches, "where": { "this": var("by"), "to": var("to") } }
+            ]
+        }))?,
+    ];
+
+    let read = |the, to| {
+        AttributeQuery::new(
+            Term::from(the),
+            Term::<Entity>::var("this"),
+            Term::var(to),
+            Term::blank(),
+            Some(Cardinality::Many),
+        )
+    };
+    for links in [6, 24] {
+        let branch = repo
+            .branch(format!("links-{links}").as_str())
+            .open()
+            .perform(&operator)
+            .await?;
+        let mut transaction = branch.transaction();
+        for at in 0..links {
+            let of: Entity = format!("id:n{at}").parse()?;
+            let next: Entity = format!("id:n{}", at + 1).parse()?;
+            transaction = transaction.assert(the!("path/next").of(of).is(next));
+        }
+        transaction.commit().publish().perform(&operator).await?;
+        let mut registry = RuleRegistry::new();
+        for rule in &rules {
+            registry.register(rule.clone())?;
+        }
+        let source = TestEnv::new(&branch, &operator, registry);
+        let premises = vec![
+            Premise::from(read(the!("path/next"), "next")),
+            Premise::from(read(the!("path/reaches"), "to").with_deduced(Term::from(true))),
+        ];
+        evaluations::take_settled();
+        let rows = Planner::from(premises)
+            .plan(&Environment::new())?
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        assert_eq!(rows.len(), links * (links + 1) / 2);
+        assert_eq!(evaluations::take_settled(), 1, "{links} links");
     }
     Ok(())
 }

@@ -7,6 +7,7 @@
 //! [tell](super::Transaction::tell) hands that back. Nothing is read for
 //! it, and a transaction not asked does nothing more than it did.
 
+use super::succession::Named;
 use dialog_corpus::{Change, Entity, Fact, Relation, Value};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -31,7 +32,14 @@ pub struct Retraction {
     /// retraction from a session layer hides it there. One another session
     /// layer hides already is not read, and one another session layer stores
     /// goes on reading. A fact only a rule derives is not stored.
+    /// Of a relation of one value, only the last is taken out.
     pub held: bool,
+    /// What each retraction the transaction made of the fact did, in order,
+    /// where the commit read the cell to say: whether it took something out.
+    /// Of a relation of one value one that names another than the last does
+    /// nothing, and one after it may take the fact. `None`, and none past the
+    /// end, where it is `held` that says.
+    pub each: Vec<Option<bool>>,
 }
 
 /// Where a commit puts what it found of the facts its transaction
@@ -39,9 +47,10 @@ pub struct Retraction {
 /// [`Transaction::tell`](super::Transaction::tell); a clone is the same
 /// place.
 ///
-/// It lists each fact once, by layer, entity and attribute, and only the
-/// facts whose first write in the transaction is their retraction: of a
-/// fact the transaction asserted itself, its author knows. What a rule
+/// It lists each fact once, by layer, entity and attribute: the ones whose
+/// first write in the transaction is their retraction, and of a relation a
+/// retraction of one value was made of, those it asserted before too. Of
+/// any other fact the transaction asserted itself, its author knows. What a rule
 /// retracts as the commit runs is not listed.
 #[derive(Clone, Debug, Default)]
 pub struct Retractions(Arc<Mutex<Vec<Retraction>>>);
@@ -69,7 +78,9 @@ pub(super) struct Asked {
     into: Retractions,
     written: HashSet<At>,
     retracted: Vec<(Entity, Fact)>,
+    listed: HashSet<At>,
     found: HashMap<At, bool>,
+    each: HashMap<At, Vec<Option<bool>>>,
 }
 
 impl Asked {
@@ -78,7 +89,9 @@ impl Asked {
             into,
             written: HashSet::new(),
             retracted: Vec::new(),
+            listed: HashSet::new(),
             found: HashMap::new(),
+            each: HashMap::new(),
         }
     }
 
@@ -87,7 +100,7 @@ impl Asked {
     pub(super) fn wrote(&mut self, layer: &Entity, the: &Relation, of: &Entity, change: &Change) {
         let value = change.value();
         let at = (layer.clone(), the.clone(), of.clone(), value.clone());
-        if self.written.insert(at)
+        if self.written.insert(at.clone())
             && matches!(change, Change::Retract(_) | Change::RetractThrough(..))
         {
             let fact = Fact {
@@ -95,6 +108,7 @@ impl Asked {
                 of: of.clone(),
                 is: value.clone(),
             };
+            self.listed.insert(at);
             self.retracted.push((layer.clone(), fact));
         }
     }
@@ -105,6 +119,18 @@ impl Asked {
         self.found
             .entry((layer.clone(), fact.the, fact.of, fact.is))
             .or_insert(held);
+    }
+
+    /// What the retractions of a fact do, as the commit named them. One the
+    /// transaction asserted before is asked about too: which of its values is
+    /// the last its author does not know.
+    pub(super) fn named(&mut self, named: Named) {
+        let Named { layer, fact, each } = named;
+        let at = (layer, fact.the.clone(), fact.of.clone(), fact.is.clone());
+        if self.listed.insert(at.clone()) {
+            self.retracted.push((at.0.clone(), fact));
+        }
+        self.each.insert(at, each);
     }
 
     /// Put the answers where the transaction asked for them. A fact no
@@ -121,11 +147,18 @@ impl Asked {
             .into_iter()
             .map(|(layer, fact)| {
                 let at = (layer, fact.the.clone(), fact.of.clone(), fact.is.clone());
-                let held = self.found.get(&at).copied().unwrap_or(false);
+                let each = self.each.remove(&at).unwrap_or_default();
+                // What the commit found says nothing where every retraction
+                // is told apart: it may be an assertion that took the fact.
+                let held = match each.is_empty() || each.contains(&None) {
+                    true => self.found.get(&at).copied().unwrap_or(false),
+                    false => each.contains(&Some(true)),
+                };
                 Retraction {
                     layer: at.0,
                     fact,
                     held,
+                    each,
                 }
             })
             .collect();
