@@ -20,7 +20,7 @@ use dialog_corpus::{Cardinality, Change, Changes, Entity, Statement as _, Update
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::error::TypeError;
-use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::types::{Any, Scalar};
 use dialog_query::{ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term, the};
 use serde_json::{Value as Json, json};
@@ -422,7 +422,7 @@ fn keyed_by_an_entity() -> Json {
 /// aside, and says so (#2112). It was accepted, and then every read of the
 /// collection failed, of the facts stored in it before too.
 async fn keyed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(keyed_by_an_entity())?;
+    let descriptor: DeduceDescriptor = serde_json::from_value(keyed_by_an_entity())?;
     let refused = descriptor.compile();
     assert!(
         matches!(&refused, Err(TypeError::HeadField { variable, .. }) if variable == "k"),
@@ -431,7 +431,7 @@ async fn keyed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
     let alice: Entity = "id:alice".parse()?;
-    let sound: DeductiveRuleDescriptor = serde_json::from_value(json!({
+    let sound: DeduceDescriptor = serde_json::from_value(json!({
         "deduce": [{
             "attribute": { "the": "z.count/[symbol]", "as": "natural:" },
             "of": var("this"),
@@ -478,13 +478,15 @@ async fn keyed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     for name in ["this", "count", "count/key"] {
         terms.insert(name.into(), Term::<Any>::var(name));
     }
-    let rows = branch
-        .select(ConceptQuery {
-            predicate: all,
-            terms,
-        })
+    let query = ConceptQuery {
+        predicate: all,
+        terms,
+    };
+    let (rows, _) = branch
+        .query()
+        .select(query)
         .perform(session)
-        .try_vec()
+        .try_report()
         .await?;
     assert_eq!(rows.len(), 2, "the fact and the sound rule: {rows:?}");
     for (the, is) in [("z.count/stored", 1), ("z.count/ruled", 3)] {

@@ -707,7 +707,7 @@ async fn it_refuses_an_entry_at_a_key_that_is_no_text_whatever_its_value() -> Re
     const CLAIMS: &str =
         "(claim :k/kw :the app.k/kw :as keyword) (claim :k/one :the app.k/one :as integer)
          (claim :k/name :the app.k/name :as text) (claim :o/i :the app.o.i :as {keyword integer})
-         (claim :o/s :the app.o.s :as {text integer})";
+         (claim :o/s :the app.o.s :as {text integer}) (claim :o/t :the app.o/t :as integer)";
     for (listing, stored) in [(":o/i", "{:z 9}"), (":o/s", "{\"z\" 9}")] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;
@@ -733,6 +733,22 @@ async fn it_refuses_an_entry_at_a_key_that_is_no_text_whatever_its_value() -> Re
                 assert_eq!(report(&mut notebook, &read).await?.len(), 1, "{rule}");
             }
         }
+        // A retraction at such a key names no cell, and the match that holds
+        // it would write nothing else either.
+        let retracting = |from: &str| {
+            format!(
+                "(induce {{:when #{{(?p {from} ?b)}} :assert #{{(?p :o/t 5)}} :retract #{{(?p {listing} {{?b 9}})}}}})"
+            )
+        };
+        let error = refused(&mut notebook, &retracting(":k/kw")).await;
+        assert!(
+            matches!(&error, Error::Refused(said) if said.contains("?b is the key")),
+            "{error:?}"
+        );
+        notebook.submit(&retracting(":k/name")).await?;
+        notebook.submit("(assert (n:2 :k/name \"c\"))").await?;
+        let taken = report(&mut notebook, "(select (n:2 :o/t ?t))").await?;
+        assert_eq!(taken.len(), 1, "{listing}: {taken:?}");
         // At a text the constant is concluded.
         notebook
             .submit(&format!("(assert (?p {listing} {{?b 2}}) (?p :k/name ?b))"))

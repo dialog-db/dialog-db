@@ -676,11 +676,11 @@ fn head_operands(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec
     }
 }
 
-/// The key of each entry of a collection a head asserts: the operand it is,
+/// The key of each entry of a collection a head writes: the operand it is,
 /// what the head gives for it, and the collection. A concept's key is the
 /// variable named as the operand, and a write says its own, whatever its
-/// value is, a constant too. A retraction derives nothing: at such a key it
-/// takes nothing back.
+/// value is, a constant too. A retraction is a write like another: a match
+/// with a key that names no cell writes nothing, its assertions included.
 fn head_keys(
     conclusion: &ConceptDescriptor,
     writes: Option<&Writes>,
@@ -694,9 +694,8 @@ fn head_keys(
             })
             .collect(),
         Some(writes) => writes
-            .assert
             .iter()
-            .filter_map(|write| {
+            .filter_map(|(_, write)| {
                 let name = write.value().name().unwrap_or(ConceptDescriptor::VALUE);
                 let key = write.key.clone()?;
                 Some((The::key_operand(name), key, write.the().clone()))

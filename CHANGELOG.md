@@ -2257,6 +2257,8 @@ What this changes for you:
 - `(assert (?p :o/i {?b 2}) (?p :k/kw ?b))`, of a keyword `?b`, is refused at
   the check in the words `{?b ?r}` was, also where `?r` is tied to a constant.
   In the Rust API it is `TypeError::HeadField`.
+- An `induce` that retracts an entry at such a key is refused too. It was
+  accepted, and no match of it wrote anything, its assertions included.
 - Such a rule that is stored already, or that a peer wrote, is set aside:
   `dialog.rule/invalid` says why, and the collection's other rules and facts
   answer.
