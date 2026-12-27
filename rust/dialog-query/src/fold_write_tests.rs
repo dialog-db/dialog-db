@@ -209,7 +209,8 @@ fn it_refuses_two_folds_into_one_cell() {
             "{refused:?}"
         );
     }
-    compiled(pick("max", None), pick("max", None)).expect("one write, said twice");
+    compiled(pick("max", None), pick("max", Some("title")))
+        .expect("the greatest title, picked by itself as it is with nothing said");
 }
 
 /// The fold is part of the identity: a count and a list of one value are

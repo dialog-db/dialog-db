@@ -41,7 +41,7 @@ What this changes for you:
   refused.
 - A head that folds, `count` and `distinct` among them, may be about something
   written out, `(assert (list:1 :shop/size (count ?item)) …)`, hold a constant
-  beside the fold, and fold a list written out, `(distinct [?at ?item])`. Each
+  that is no list or record beside the fold, and fold a list written out, `(distinct [?at ?item])`. Each
   was refused.
 - Two folds into one cell of one value, `(max ?p)` and `(min ?p)`, or `(count
   ?p)` and `(distinct ?p)`, are refused by `TypeError::ConflictingWrites`, as
@@ -280,6 +280,14 @@ how a claim comes to hold.
   retract the pair's two rules then. A release before this one cannot decode
   the new body: it sets that rule aside as one it cannot read, and every other
   rule answers as before.
+- A rule whose head folds and whose premises tie a variable to a constant that
+  is no number, `(?k = x:9)`, is stored with the constant in place of the
+  variable, as a rule that folds nothing is. So one with a `count` or a
+  `distinct` that an unreleased build stored has another identity now, and the
+  same document evaluated again stores a second rule beside it, with the same
+  answers: retract the first.
+- A stored rule that asserts two folds of one value into one cell is set aside
+  as it is read. Which of the two it wrote was never said.
 - A rule keeps its identity through the change of spelling, so nothing stored is
   rewritten and there is nothing to run. A stored macro whose template writes
   `(deduce HEAD premise…)` is refused where it is used. No release ships
