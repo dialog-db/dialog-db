@@ -155,24 +155,24 @@ The bread is rye bread now, and there is no ghost.
 
 ## One command, many writes
 
-After shopping, Bob wants everything in the basket off the list in one go:
+Leaving the market, Bob wants everything he got there off the list in one go:
 
 ```clj
-(claim :grocery/clear :the demo.grocery/clear :as {})
+(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
 
-; Clearing takes everything in the basket off the list.
-(effect (_ :grocery/clear! {})
-  (?item :grocery/done true)
+; Clearing takes what is in the basket from a shop off the list.
+(effect (_ :grocery/clear! {:shop ?shop})
+  (?item :grocery/shop ?shop :grocery/done true)
   (retract (?item :grocery/name _))
   (retract (?item :grocery/shop _))
   (retract (?item :grocery/tag* _))
   (retract (?item :grocery/done _)))
 ```
 
-The command has nothing to say but that it happened, so its value is an empty record. The condition is met by every item that is done, and the effect does its writes once for each. A `_` in a retraction takes back whatever value is there, and all the values of a relation that holds many.
+The command names a shop and no item. The condition is met by every item of that shop that is done, and the effect does its writes once for each. A `_` in a retraction takes back whatever value is there, and all the values of a relation that holds many.
 
 ```clj
-(:grocery/clear! {})
+(:grocery/clear! {:shop shop:market})
 ```
 
 ```clj
@@ -182,10 +182,11 @@ The command has nothing to say but that it happened, so its value is an empty re
 ```clj
 (id:2m1Z397bT2Ztft1fLQMocbw6VDzCRjc3Ar7m2RFdeMdq :grocery/item
   {:done false :name "Butter" :shop "Market"})
+(item:3 :grocery/item {:done false :name "Rye bread" :shop "Bakery"})
 (item:4 :grocery/item {:done false :name "Flour" :shop "Bakery"})
 ```
 
-The oat milk, the eggs and the rye bread are gone. There was no item to delete. An item is the facts that share its entity, so taking it off the list is taking those facts back. The shops are untouched, and so are their names.
+The oat milk and the eggs are gone. The butter is the market's too, but it is not in the basket yet. The bakery was not asked about. There was no item to delete. An item is the facts that share its entity, so taking it off the list is taking those facts back. The shops are untouched, and so are their names.
 
 All the writes of one turn land in one commit (see [Commits and History](./history.md)). Nobody ever sees a list with the eggs' name gone and their shop still there.
 
@@ -197,7 +198,7 @@ Four claims and four effects, beside the data model:
 (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 (claim :grocery/add :the demo.grocery/add :as {:name text :shop entity})
 (claim :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
-(claim :grocery/clear :the demo.grocery/clear :as {})
+(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
 
 ; Toggling an item flips whether it is done.
 (effect (_ :grocery/toggle! {:item ?item})
@@ -214,9 +215,9 @@ Four claims and four effects, beside the data model:
   (?item :grocery/name _)
   (assert (?item :grocery/name ?name)))
 
-; Clearing takes everything in the basket off the list.
-(effect (_ :grocery/clear! {})
-  (?item :grocery/done true)
+; Clearing takes what is in the basket from a shop off the list.
+(effect (_ :grocery/clear! {:shop ?shop})
+  (?item :grocery/shop ?shop :grocery/done true)
   (retract (?item :grocery/name _))
   (retract (?item :grocery/shop _))
   (retract (?item :grocery/tag* _))

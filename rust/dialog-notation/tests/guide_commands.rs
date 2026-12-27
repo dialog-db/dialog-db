@@ -79,11 +79,11 @@ const RENAME: &str = r#"
 "#;
 
 const CLEAR: &str = r#"
-(claim :grocery/clear :the demo.grocery/clear :as {})
+(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
 
-; Clearing takes everything in the basket off the list.
-(effect (_ :grocery/clear! {})
-  (?item :grocery/done true)
+; Clearing takes what is in the basket from a shop off the list.
+(effect (_ :grocery/clear! {:shop ?shop})
+  (?item :grocery/shop ?shop :grocery/done true)
   (retract (?item :grocery/name _))
   (retract (?item :grocery/shop _))
   (retract (?item :grocery/tag* _))
@@ -243,12 +243,13 @@ async fn it_renames_only_what_has_a_name() -> Result<()> {
 }
 
 /// One command, many writes: the chapter's whole sequence ends with the
-/// butter and the flour on the list, no fact left of an item that was in the
-/// basket, and the shops as they were.
+/// butter, the bread and the flour on the list, no fact left of an item
+/// that was in the basket from the market, and the shops as they were.
 #[dialog_common::test]
-async fn it_clears_every_item_in_the_basket_and_nothing_else() -> Result<()> {
+async fn it_clears_what_is_in_the_basket_from_one_shop_and_nothing_else() -> Result<()> {
     let mut notebook = list().await?;
-    for text in [FLIP, TAP, ADD] {
+    let twice = format!("{TAP}\n{TAP}");
+    for text in [FLIP, TAP, twice.as_str(), ADD] {
         run(&mut notebook, text).await?;
     }
     run(
@@ -263,7 +264,7 @@ async fn it_clears_every_item_in_the_basket_and_nothing_else() -> Result<()> {
     )
     .await?;
     run(&mut notebook, CLEAR).await?;
-    run(&mut notebook, "(:grocery/clear! {})").await?;
+    run(&mut notebook, "(:grocery/clear! {:shop shop:market})").await?;
 
     let butter =
         format!(r#"({BUTTER} :grocery/item {{:done false :name "Butter" :shop "Market"}})"#);
@@ -271,10 +272,11 @@ async fn it_clears_every_item_in_the_basket_and_nothing_else() -> Result<()> {
         run(&mut notebook, "(select (?item :grocery/item ?line))").await?,
         [
             butter.as_str(),
+            r#"(item:3 :grocery/item {:done false :name "Rye bread" :shop "Bakery"})"#,
             r#"(item:4 :grocery/item {:done false :name "Flour" :shop "Bakery"})"#,
         ]
     );
-    for gone in ["item:1", "item:2", "item:3"] {
+    for gone in ["item:1", "item:2"] {
         for relation in [
             ":grocery/name",
             ":grocery/shop",
