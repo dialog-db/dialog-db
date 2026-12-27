@@ -1,7 +1,7 @@
 //! A concept's head field bound by an `=` among its premises to a list
 //! written out, `(assert (?p :app/page {:html ?h}) … (?h = [:h1 ?t]))`,
 //! holds the list in its head, and the list is put wherever else the
-//! variable is written (`prelude.clj`, `:bound`; `syntax/bound`). Nothing
+//! variable is written (`prelude.clj`, `:bound`; `syntax-bound`). Nothing
 //! of it knows a display: any field is put so, and the concept answers
 //! what the same premises answer with the `=` kept.
 
@@ -9,7 +9,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -182,7 +183,7 @@ fn refusals(document: &str) -> Result<Vec<Error>> {
 fn a_bound_spread_read_where_the_list_cannot_stand_is_refused() -> Result<()> {
     let binding = "(?h = [:ul ... #{[:li ?t]}])";
     for head in [
-        "(concept (?p :app/page {:html ?h})",
+        "(assert (?p :app/page {:html ?h})",
         "(view/html (?p :app/page ?h)",
     ] {
         for premise in [r#"(?h starts-with "x")"#, "(?h :app/title ?x)"] {
@@ -207,7 +208,7 @@ fn a_bound_spread_read_where_the_list_cannot_stand_is_refused() -> Result<()> {
 fn a_bound_field_equated_to_a_variable_its_list_holds_is_refused() -> Result<()> {
     let binding = "(?h = [:h1 ?t])";
     for head in [
-        "(concept (?p :app/page {:html ?h})",
+        "(assert (?p :app/page {:html ?h})",
         "(view/html (?p :app/page ?h)",
     ] {
         for again in ["(?h = ?t)", "(?t = ?h)"] {
@@ -234,7 +235,7 @@ fn a_bound_field_equated_to_a_variable_its_list_holds_is_refused() -> Result<()>
 fn a_bound_field_tied_to_its_list_through_another_variable_is_refused() -> Result<()> {
     let binding = "(?h = [:h1 ?t])";
     for head in [
-        "(concept (?p :app/page {:html ?h})",
+        "(assert (?p :app/page {:html ?h})",
         "(view/html (?p :app/page ?h)",
     ] {
         for (chain, tying) in [
@@ -295,7 +296,7 @@ fn a_select_or_deduce_equating_a_list_to_a_variable_it_holds_is_refused() -> Res
 #[dialog_common::test]
 async fn a_list_written_left_of_an_equality_binds_as_one_written_right() -> Result<()> {
     for head in [
-        "(concept (?p :app/page {:html ?h})",
+        "(assert (?p :app/page {:html ?h})",
         "(view/html (?p :app/page ?h)",
         "(select",
     ] {
@@ -329,7 +330,7 @@ async fn a_list_written_left_of_an_equality_binds_as_one_written_right() -> Resu
 #[dialog_common::test]
 fn a_list_holding_itself_through_another_list_is_refused() -> Result<()> {
     for head in [
-        "(concept (?p :app/page {:html ?h})",
+        "(assert (?p :app/page {:html ?h})",
         "(view/html (?p :app/page ?h)",
         "(select",
     ] {
@@ -402,10 +403,10 @@ async fn an_induce_or_effect_equating_a_list_to_what_it_holds_is_refused() -> Re
 #[dialog_common::test]
 fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
     for (head, close) in [
-        ("(concept (?p :app/page {:html ?h})", ")"),
+        ("(assert (?p :app/page {:html ?h})", ")"),
         ("(view/html (?p :app/page ?h)", ")"),
         ("(select", ")"),
-        ("(deduce (?p :app/cached ?h)", ")"),
+        ("(assert (?p :app/cached ?h)", ")"),
         ("(induce {:assert #{(?p :app/cached ?h)} :when #{", "}})"),
         (
             "(effect (?p :app/title ?t) @name :app/cache",

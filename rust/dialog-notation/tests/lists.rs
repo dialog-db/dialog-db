@@ -20,13 +20,14 @@ use anyhow::{Result, anyhow, bail, ensure};
 use dialog_corpus::Entity;
 use dialog_html::{Fired, HtmlMount, StringHost};
 use dialog_notation::apply::{Installation, Writer};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::phase::{self, Core};
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{ShapeError, Subscription};
-use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, Syntax, apply, check};
+use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, Syntax, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -80,7 +81,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
         .into_iter()
         .map(|step| step.rule)
         .collect();
-    assert_eq!(steps, ["view/html", "bound", "concept"]);
+    assert_eq!(steps, ["view/html", "bound", "assert"]);
     let cores: Vec<String> = phase::expand_all(&view)
         .map_err(|(_, error)| error)?
         .iter()
@@ -97,7 +98,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
                   :assert #{(?list :list/view
                               {:html [:section [:h1 ?name]
                                        [:ul ... {?position [:li [:span ?status] ?title
-                                                  [:button {:on/click (todo/complete! todo: ?todo)} "Done"]]}]]})}
+                                                  [:button {:on/click (todo/complete! {:todo ?todo})} "Done"]]}]]})}
                   :name   :list/view})"#
         )
         .to_string()]
@@ -112,7 +113,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
             .into_iter()
             .map(|step| step.rule)
             .collect::<Vec<_>>(),
-        ["view/html", "bound", "concept"]
+        ["view/html", "bound", "assert"]
     );
     let cores: Vec<String> = phase::expand_all(&plain)
         .map_err(|(_, e)| e)?
@@ -639,7 +640,7 @@ const HAND_WRITTEN: &str = r#"(claim :list/rows :the app.list/rows :as any)
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title
                             [:button "Done"]])}
-         :assert #{(?list :list/rows (list ?row by: ?position))}})
+         :assert #{(?list :list/rows (list ?row :by ?position))}})
 (claim :list/view :the app.list/view :as {:html any})
 (view/html (?list :list/view ?view)
   (?list :list/name ?name)
@@ -751,9 +752,9 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                     (?todo :todo/title ?title)
                     (?view = [:ul ... #{[:li ?title]}]))";
     let primitive = r#"(deduce
-         {:when   #{(_ claim/one {:the :app.list/name :of ?list :is (text ?name)})
+         {:when   #{(_ claim-one {:the :app.list/name :of ?list :is (text ?name)})
                     (?view = [:ul ... #{[:li ?name]}])}
-          :assert #{(_ claim/many {:the :app.list/view :of ?list :is {:html ?view}})}})"#;
+          :assert #{(_ claim-many {:the :app.list/view :of ?list :is {:html ?view}})}})"#;
     for text in [inside, primitive] {
         let refused = refusals(&format!("{claim}\n{text}"))?;
         // The rows of a subject only they read are refused as unrooted,

@@ -12,12 +12,14 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use dialog_notation::{Analyzer, Checked, Declaration, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Checked, Declaration};
 
 /// `comment`, the lines above a concept and above its one line, checked.
 fn checked(comment: &str) -> Checked {
     let text = format!(
-        "(claim :todo/title :the xyz.todo/title :as text)\n{comment}(assert (?t :todo/item {{:title ?title}})\n{line}  (?t :todo/title ?title))\n",
+        "(claim :todo/title :the xyz.todo/title :as text)
+         (claim :todo/item :the xyz.todo/item :as {{:title text}})\n{comment}(assert (?t :todo/item {{:title ?title}})\n{line}  (?t :todo/title ?title))\n",
         line = comment
             .lines()
             .map(|line| format!("  {line}\n"))
@@ -131,7 +133,8 @@ fn it_takes_off_one_space_after_the_marker_and_no_more() {
 /// it, as one more line.
 #[dialog_common::test]
 fn it_keeps_the_comment_that_ends_the_line_as_a_line_after_the_block() {
-    let text = "(claim :todo/title :the xyz.todo/title :as text)\n; Something to do,\n; on a list.\n(assert (?t :todo/item {:title ?title})\n  (?t :todo/title ?title)) ; kept\n";
+    let text = "(claim :todo/title :the xyz.todo/title :as text)
+     (claim :todo/item :the xyz.todo/item :as {:title text})\n; Something to do,\n; on a list.\n(assert (?t :todo/item {:title ?title})\n  (?t :todo/title ?title)) ; kept\n";
     let checked = check(
         &Analyzer::new()
             .expect("the prelude")
@@ -180,11 +183,15 @@ fn it_keeps_a_concepts_identity_whatever_its_description_says() {
 /// Macro definitions declare no relation. Each claim produced by a call keeps
 /// the call's index and, for documents read from text, its original spelling.
 #[dialog_common::test]
-fn expanded_claims_keep_their_written_form() -> anyhow::Result<()> {
-    use dialog_notation::{check_forms, check_trees, parse};
+async fn expanded_claims_keep_their_written_form() -> anyhow::Result<()> {
+    use dialog_notation::StoredRules::None as NoRules;
+    use dialog_notation::{check, check_forms, check_trees};
+    let (operator, _profile) = dialog_peer::helpers::test_session_with_peer().await;
+    let analyzer = Analyzer::new()?;
+    use dialog_notation::parse;
     let forms = [
-        "(deduce {:when #{(expand (app/declare-text ?r ?a))} :assert #{(syntax (claim (?r text) ?a))} :name :declare-text})",
-        "(deduce {:when #{(expand (app/declare-pair ?r ?s))} :assert #{(syntax (claim (?r entity) :app.test/id)) (syntax (claim (?s text) :app.test/title))} :name :declare-pair})",
+        "(deduce {:when #{(?f :syntax-form `(app/declare-text ?r ?a))} :assert #{(?f :syntax-expansion* `(claim (?r text) ?a))}} @name :declare-text)",
+        "(deduce {:when #{(?f :syntax-form `(app/declare-pair ?r ?s))} :assert #{(?f :syntax-expansion* `(claim (?r entity) :app.test/id)) (?f :syntax-expansion* `(claim (?s text) :app.test/title))}} @name :declare-pair)",
         "(claim :test/send :the app.test/send :as {:text text})",
         "(app/declare-text  :test/text :app.test/text)",
         "(app/declare-pair :test/id\n              :test/title)",
@@ -200,9 +207,15 @@ fn expanded_claims_keep_their_written_form() -> anyhow::Result<()> {
         ("test/count", 5),
     ];
     for (checked, from_trees) in [
-        (check(&Analyzer::new()?, &text), false),
-        (check_forms(&Analyzer::new()?, &text), false),
-        (check_trees(&Analyzer::new()?, trees.clone()), true),
+        (check(&analyzer, NoRules, &text, &operator).await?, false),
+        (
+            check_forms(&analyzer, NoRules, &text, &operator).await?,
+            false,
+        ),
+        (
+            check_trees(&analyzer, NoRules, trees.clone(), &operator).await?,
+            true,
+        ),
     ] {
         assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
         let mut actual = Vec::new();

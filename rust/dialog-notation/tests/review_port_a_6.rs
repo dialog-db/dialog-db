@@ -147,7 +147,7 @@ async fn every_further_spelling_of_a_rules_body_write_is_refused_at_the_check() 
         "(retract (rule:1 :rule/source _))".to_string(),
     ] {
         let document = format!("{BODY_CLAIMS} {text}");
-        let checked = dialog_notation::check(
+        let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );

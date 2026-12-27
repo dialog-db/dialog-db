@@ -5,8 +5,9 @@
 //! of a declared command whose fields may read the event.
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Checked, Error, Step, check};
+use dialog_notation::{Analyzer, Checked, Error, Step};
 
 /// Items with a title, a list of them, a list of the done ones, and a
 /// page that holds both lists.
@@ -95,7 +96,7 @@ fn an_agreed_view_with_a_repeat_checks_to_a_shape() -> Result<()> {
             .shaped
             .value
             .to_string()
-            .contains(":on/change (item/rename! item: ?item title: .target.value)"),
+            .contains(":on/change (item/rename! {:item ?item :title .target.value})"),
         "{}",
         subscription.shaped.value
     );

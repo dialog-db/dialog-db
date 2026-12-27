@@ -102,8 +102,10 @@ fn numbered(at: usize) -> String {
 /// `unless` of a concept that names no layer.
 #[dialog_common::test]
 async fn it_drops_what_a_rule_reading_every_layer_deduces() -> Result<()> {
-    let rules =
-        format!("{MARKED} (assert (?x :k/row* {{:v ?v}}) (?x :g/a ?v) (unless (?x :d/marked* _)))");
+    let rules = format!(
+        "{MARKED} (claim :k/row* :the demo.k/row :as {{:v natural}})
+                  (assert (?x :k/row* {{:v ?v}}) (?x :g/a ?v) (unless (?x :d/marked* _)))"
+    );
     answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
 }
 
@@ -113,6 +115,7 @@ async fn it_drops_what_a_rule_reading_every_layer_deduces() -> Result<()> {
 async fn it_keeps_what_an_unless_below_another_drops() -> Result<()> {
     let rules = format!(
         r#"{MARKED} (assert (?x :d/plain* "y") (?x :g/a _) (unless (?x :d/marked* _)))
+           (claim :k/row* :the demo.k/row :as {{:v natural}})
            (assert (?x :k/row* {{:v ?v}}) (?x :g/a ?v) (unless (?x :d/plain* _)))"#
     );
     answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 != 2).await
@@ -123,21 +126,22 @@ async fn it_keeps_what_an_unless_below_another_drops() -> Result<()> {
 async fn it_drops_what_a_recursive_rule_reaches() -> Result<()> {
     let rules = "(assert (?x :d/reach* ?y) (?x :g/next* ?y :in _))
                  (assert (?x :d/reach* ?z) (?x :d/reach* ?y) (?y :g/next* ?z :in _))
+                 (claim :k/row* :the demo.k/row :as {:v natural})
                  (assert (?x :k/row* {:v ?v}) (?x :g/a ?v) (unless (?x :d/reach* _)))";
     answers(rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
 }
 
 /// An `unless` that reads in the layer each row was read in drops a row
 /// only for what that layer answers, and for all it answers: a value two
-/// layers hold drops the rows of both, and what a rule deduces from every
-/// layer drops the rows of each. A row says no layer, so a thing is
-/// answered while either of its rows is kept.
+/// layers hold drops the rows of both. What a rule deduces is in the primary,
+/// so it drops the primary's rows alone. A row says no layer, so a thing is answered while either of
+/// its rows is kept.
 #[dialog_common::test]
 async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {
     let stored = "(select (?x :g/a ?v :in ?l) (unless (?x :g/mark _ :in ?l)))";
     answers("", stored, numbered, |at| at % 3 != 1).await?;
     let deduced = "(select (?x :g/a ?v :in ?l) (unless (?x :d/marked* _ :in ?l)))";
-    answers(MARKED, deduced, numbered, |at| at % 3 == 2).await
+    answers(MARKED, deduced, numbered, |_| true).await
 }
 
 /// A value that is absent is matched by nothing, also where it is absent
@@ -276,7 +280,9 @@ const RANDOM: &str = "(claim :h/n :the xyz.h/n :as any) (claim :h/w :the xyz.h/w
     (claim :h/p :the xyz.h/p :as any) (claim :h/q :the xyz.h/q :as any)
     (claim :h/d* :the xyz.h/d :as any) (claim :h/e* :the xyz.h/e :as any)
     (claim :h/log* :the xyz.h.log :as {text any})
+    (claim :h/pair :the xyz.h/pair :as {:a any :b any})
     (assert (?x :h/pair {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q ?b))
+    (claim :h/part :the xyz.h/part :as {:a any :b (option any)})
     (assert (?x :h/part {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q (option ?b)))
     (assert (?x :h/d* ?v) (?x :h/m* ?v :in _))
     (assert (?x :h/e* ?v) (?x :h/m* ?v) (unless (?x :h/w ?v)))";
@@ -396,7 +402,10 @@ async fn it_drops_the_same_of_random_rows_asked_at_once_and_one_by_one() -> Resu
             let mut all = premises.clone();
             if !selects {
                 for (name, body) in [("row", &ask), ("all", &all)] {
-                    let rule = format!("(assert (?x :h/{name}{nth}* {{{shows}}}) {body})");
+                    let rule = format!(
+                        "(claim :h/{name}{nth}* :the xyz.h/{name}{nth} :as any)
+                         (assert (?x :h/{name}{nth}* {{{shows}}}) {body})"
+                    );
                     notebook.submit(&rule).await?;
                 }
                 let read = match rng.below(4) {

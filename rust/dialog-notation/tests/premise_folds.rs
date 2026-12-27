@@ -10,7 +10,8 @@
 
 use anyhow::{Result, bail};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, ApplyError, Checked, Error, Step, apply, check, check_forms};
+use dialog_notation::compiler::{check, check_forms};
+use dialog_notation::{Analyzer, ApplyError, Checked, Error, Step, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -812,14 +813,13 @@ async fn it_answers_a_fold_whose_rule_arrives_again_by_sync_on_a_filesystem_bran
     need_arrives_again_by_sync(operator, here, there).await
 }
 
-/// A count joined with a value read at another kind of number is
-/// refused at the check (C31 item 4), as Dialog-DB refuses a variable
-/// read at two kinds of number, `(?b :board/limit ?n) (?b :board/cap
-/// ?n)` of an integer and a natural: `Error::Refused`, naming both reads,
-/// and nothing of the document is staged. Read so in a select, a
-/// concept, or through an equality, `(?n = ?l)`. The same join with a
-/// natural answers, and an integer of another size is an integer.
-async fn joins_a_count_only_with_a_natural<E: Writer>(operator: E, branch: Branch) -> Result<()> {
+/// A count joined with a number read as another type joins where the two are
+/// one number (#1440): read so in a select, a concept, or through an
+/// equality, `(?n = ?l)`, an integer as a natural.
+async fn joins_a_count_with_a_number_of_any_type<E: Writer>(
+    operator: E,
+    branch: Branch,
+) -> Result<()> {
     let mut replica = Replica::new(operator, branch)?;
     replica
         .write(&format!(
@@ -832,26 +832,25 @@ async fn joins_a_count_only_with_a_natural<E: Writer>(operator: E, branch: Branc
 (assert (b:1 :board/cap 2))"
         ))
         .await?;
-    for text in [
-        "(select (?b :board/limit ?n) (?b :board/score* (count ?n)))",
-        "(select (?b :board/name ?m) (?b :board/limit ?n) (?b :board/score* (count ?n)))",
-        "(select (?b :board/name ?m) (?b :board/limit ?l) (?b :board/score* (count ?n)) (?n = ?l))",
-        "(assert (?b :p/full {:n ?n}) (?b :board/limit ?n) (?b :board/score* (count ?n)))",
+    for premises in [
+        "(?b :board/limit ?n) (?b :board/score* (count ?n))",
+        "(?b :board/limit ?l) (?b :board/score* (count ?n)) (?n = ?l)",
     ] {
-        let analyzer = replica.analyzer.clone();
-        let checked = check(&analyzer, text);
-        let refused = checked
-            .refusals()
-            .find_map(|diagnostic| diagnostic.refusal.clone());
-        assert!(
-            matches!(&refused, Some(Error::Refused(message))
-                if message.contains("is a count, a natural")
-                    && message.contains("(?b :board/limit ")
-                    && message.contains("as integer")),
-            "{text}: {refused:?}"
+        assert_eq!(
+            replica
+                .rows(&format!("(select (?b :board/name ?m) {premises})"))
+                .await?,
+            ["(b:1 :board/name \"Home\")"],
+            "{premises}"
         );
-        assert!(checked.steps().is_empty(), "nothing staged: {text}");
     }
+    replica
+        .write("(assert (?b :p/full {:n ?n}) (?b :board/limit ?n) (?b :board/score* (count ?n)))")
+        .await?;
+    assert_eq!(
+        replica.rows("(select (?b :p/full ?v))").await?,
+        ["(b:1 :p/full {:n 2})"]
+    );
     assert_eq!(
         replica
             .rows("(select (?b :board/name ?m) (?b :board/cap ?n) (?b :board/score* (count ?n)))")
@@ -869,20 +868,20 @@ async fn joins_a_count_only_with_a_natural<E: Writer>(operator: E, branch: Branc
 }
 
 #[dialog_common::test]
-async fn it_joins_a_count_only_with_a_natural_on_a_volatile_branch() -> Result<()> {
+async fn it_joins_a_count_with_a_number_of_any_type_on_a_volatile_branch() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    joins_a_count_only_with_a_natural(operator, branch).await
+    joins_a_count_with_a_number_of_any_type(operator, branch).await
 }
 
 /// On the filesystem provider; the volatile case covers the web.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_joins_a_count_only_with_a_natural_on_a_filesystem_branch() -> Result<()> {
+async fn it_joins_a_count_with_a_number_of_any_type_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (operator, branch) = support::filesystem::branch(root.path()).await?;
-    joins_a_count_only_with_a_natural(operator, branch).await
+    joins_a_count_with_a_number_of_any_type(operator, branch).await
 }
 
 /// A fold reads what it reads whatever else binds its subject (C31
@@ -1327,7 +1326,8 @@ async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Resul
     replica.write(SCORES).await?;
     replica
         .write(
-            "(assert (?b :p/head {:all (distinct ?x)}) (?b :board/name _) (?b :board/score* ?x))
+            "(claim :p/head :the app.p/head :as {:all any})
+             (assert (?b :p/head {:all (distinct ?x)}) (?b :board/name _) (?b :board/score* ?x))
 (claim :p/body :the app.p/body :as {:all any})
 (assert (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
 (claim :p/kept :the app.p/kept :as any)
@@ -1784,8 +1784,8 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
     here.write(tally).await?;
     let counted = here.rows(ones).await?;
 
-    // The names of the concept's fold and of the select's, which reads
-    // the primary alone.
+    // The name of the concept's fold, and of the select's, which folds the
+    // same read.
     let mut names: Vec<String> = stored
         .iter()
         .map(concludes)
@@ -1798,8 +1798,8 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
             .take_while(|letter| letter.is_ascii_alphanumeric() || ".-/".contains(*letter))
             .collect(),
     );
-    assert_eq!(names.len(), 2, "{names:?}");
-    assert_ne!(names[0], names[1]);
+    names.dedup();
+    assert_eq!(names.len(), 1, "{names:?}");
 
     let live: dialog_notation::live::Live = (&here.branch).into();
     let mut standing = live.standing(kept(&here.analyzer, select)?)?;
@@ -1809,7 +1809,7 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
         TALLIES
     );
 
-    // Every board counts 99, under each fold's name.
+    // Every board counts 99, under the fold's name.
     let made =
         "(claim :p/made :the app.p/made :as integer) (assert (?b :p/made 99) (?b :board/name _))";
     let [plain] = rules_of(&here.analyzer, made)?

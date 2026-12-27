@@ -116,9 +116,9 @@ async fn it_compares_a_float_read_under_unless_with_the_nearest_float() -> Resul
 /// `(?k = 9007199254740993)` sent into the head of a `deduce` or an
 /// inductive rule, is kept as the nearest float, as when the number is
 /// written in the head: a variable reads it so, and a pattern of the number
-/// finds it. A number no float is stays as it was written in what the rule
-/// keeps, and the pattern, seen through the type, meets it all the same
-/// (#1281).
+/// finds it. An effect's write says the type it is written through. A number
+/// no float is stays as it was written in what a `deduce` keeps, and the
+/// pattern, seen through the type, meets it all the same (#1281).
 #[dialog_common::test]
 async fn it_keeps_a_number_reaching_a_float_field_through_a_variable_as_its_nearest() -> Result<()>
 {

@@ -37,7 +37,7 @@ const HEADS: [(&str, &str, &str); 4] = [
 
 /// The rule concluding `head` of `number` from what `body` reads.
 fn rule(head: &str, number: &str, body: &str) -> String {
-    format!("(deduce {} {body})", head.replace('N', number))
+    format!("(assert {} {body})", head.replace('N', number))
 }
 
 /// The two rules of `head`, one of a negative number and one of a natural.
@@ -155,7 +155,9 @@ async fn it_elects_among_numbers_of_either_sign() -> Result<()> {
             FACTS,
             &rules[0],
             &rules[1],
-            "(assert (?t :h/least {:n (min ?x)}) (?t :n/z* _) (?t :h/i* ?x))
+            "(claim :h/least :the demo.h/least :as {:n any})
+             (assert (?t :h/least {:n (min ?x)}) (?t :n/z* _) (?t :h/i* ?x))
+             (claim :h/most :the demo.h/most :as {:n any})
              (assert (?t :h/most {:n (max ?x)}) (?t :n/z* _) (?t :h/i* ?x))",
         ] {
             notebook.submit(document).await?;

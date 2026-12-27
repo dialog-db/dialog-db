@@ -121,6 +121,16 @@ impl Member {
         }
         path
     }
+
+    /// Whether `path` is the way to this member or to a part of it: of a
+    /// fact written with several relations, the parts of its own alone.
+    pub(crate) fn holds(&self, path: &[Segment]) -> bool {
+        match (path.strip_prefix(self.at.as_slice()), self.pair) {
+            (None, _) => false,
+            (Some([Segment::Item(part), ..]), Some(pair)) => part / 2 == pair,
+            (Some(_), _) => true,
+        }
+    }
 }
 
 /// A core form: a rule or a write made once, in short names or primitive.
@@ -235,7 +245,7 @@ impl Core {
             core.assert.push(Member::at(tree.clone(), Path::new()));
             return Ok(Some(core));
         }
-        match tree.applies().and_then(Kind::of) {
+        match tree.word().and_then(Kind::of) {
             Some(kind) if kind.once() => Core::write(kind, tree),
             Some(kind) => Core::rule(kind, tree),
             None => Ok(None),
@@ -339,9 +349,9 @@ impl Core {
             return Ok(None);
         };
         // The map, `(induce {:when …})`, or, as the reader gives a call
-        // written as one struct of field names, its keys as named parts,
-        // `(induce when: …)`. A named part beside the map, the
-        // `description:` the check puts in, is a key too.
+        // written as one struct of field names, its fields by
+        // name. A field held beside the map, the `:description` the check
+        // puts in, is a key too.
         let mut entries: Vec<(&str, &Syntax, Path, Path)> = Vec::new();
         match operand.items.as_slice() {
             [map @ Syntax::Map(written)] => {
@@ -481,11 +491,11 @@ fn is_command(tree: &Syntax) -> bool {
 /// level or as what a rule about syntax gives, and is not written so:
 ///
 /// - `(assert* […])` and `(retract* […])`, [`Error::Retired`];
-/// - any of the four with premises, retired once `effect`
-///   landed (R58): a top-level write writes once, and a rule that writes
-///   when a fact comes to hold is an effect, [`Error::PremisedWrite`].
-///   What follows the fact is its attributes, each a keyword and its
-///   value, then its premises;
+/// - a `retract` with premises, [`Error::PremisedWrite`]: a rule takes
+///   back nothing, and what retracts when a fact comes to hold is an
+///   effect. An `assert` with premises is a rule, which concludes its head
+///   while they hold ([`WHILE`](crate::syntax::WHILE));
+/// - a `deduce` with its head first, and a `deduce*`, [`Error::Retired`];
 /// - a fact on its own that is no command, [`Error::Bare`].
 ///
 /// Asked of a form a rule about syntax writes as much as of one written,
@@ -496,17 +506,14 @@ pub(crate) fn unwritten(form: &Syntax) -> Option<Error> {
     if bare {
         return (!is_command(form)).then(|| Error::Bare(form.to_string()));
     }
-    let word = form.applies()?;
+    let word = form.word()?;
     match word {
         "assert" | "retract" | "assert*" | "retract*" => {
-            let (head, mut rest) = form.operand()?.items.split_first()?;
-            while let [key, _, after @ ..] = rest
-                && let Some(key) = key.as_label()
-                && !matches!(key, "when" | UNLESS)
+            let operand = form.operand()?;
+            let head = operand.items.first()?;
+            let when = |item: &Syntax| matches!(item.as_label(), Some("when" | UNLESS));
+            if word.starts_with("retract") && (operand.premised() || operand.items.iter().any(when))
             {
-                rest = after;
-            }
-            if !rest.is_empty() {
                 return Some(Error::PremisedWrite(format!("({word} {head} …)")));
             }
             let one = word.strip_suffix('*')?;
@@ -515,6 +522,7 @@ pub(crate) fn unwritten(form: &Syntax) -> Option<Error> {
                 format!("write each fact in its own `({one} …)`"),
             ))
         }
+        "deduce" | "deduce*" => super::expand::word::deduce::headed(form),
         _ => None,
     }
 }

@@ -7,8 +7,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result, bail};
+use dialog_notation::compiler::check;
 use dialog_notation::live::{Live, Standing};
-use dialog_notation::{Analyzer, Step, check, stage};
+use dialog_notation::{Analyzer, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::{Branch, Download, Stack};
@@ -424,7 +425,9 @@ async fn a_standing_recursion_over_numbers_of_several_types_holds_what_is_read_a
 (claim :raw/v* :the app.n/v :as any)"
     );
     for name in ["h/i*", "h/r*", "h/one"] {
-        let (natural, integer) = (format!("(:{name} natural)"), format!("(:{name} integer)"));
+        let the = name.trim_end_matches('*');
+        let as_type = |kind: &str| format!(":{name} :the demo.{the} :as {kind})");
+        let (natural, integer) = (as_type("natural"), as_type("integer"));
         assert!(claims.contains(&natural), "{name}");
         claims = claims.replace(&natural, &integer);
     }
@@ -538,6 +541,7 @@ async fn it_follows_a_record_concluded_of_itself() -> Result<()> {
 (claim :n/s :the app.n/s :as natural)
 (claim :h/m :the demo.h/m :as text)
 (claim :h/v :the demo.h/v :as natural)
+(claim :c/k* :the demo.c/k :as {:mark text :value natural})
 (assert (?t :c/k* {:mark ?m :value ?v}) (?t :h/m ?m) (?t :h/v ?v))
 (assert (?t :c/k* {:mark ?m :value ?v}) (?t :c/k* {:mark ?m :value ?v}))";
     let read = "(select (?t :c/k* {:mark ?m :value ?v}))";

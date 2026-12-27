@@ -150,7 +150,10 @@ async fn it_matches_two_number_types_by_exact_value_in_every_spelling() -> Resul
                         format!("(select (?p :r{rule}/any ?q))"),
                     ),
                     (
-                        format!("(assert (?p :c{rule}/k {{:x ?x}}) {body})"),
+                        format!(
+                            "(claim :c{rule}/k :the demo.c{rule}/k :as {{:x any}})
+                                 (assert (?p :c{rule}/k {{:x ?x}}) {body})"
+                        ),
                         format!("(select (?p :c{rule}/k {{:x ?v}}))"),
                     ),
                 ] {
@@ -237,7 +240,10 @@ async fn it_answers_each_rule_alike_after_later_rules_are_installed() -> Result<
                 format!("(select (?p :r{rule}/any ?q))"),
             ),
             (
-                format!("(assert (?p :c{rule}/k {{:x ?x}}) {body})"),
+                format!(
+                    "(claim :c{rule}/k :the demo.c{rule}/k :as {{:x any}})
+                         (assert (?p :c{rule}/k {{:x ?x}}) {body})"
+                ),
                 format!("(select (?p :c{rule}/k {{:x ?v}}))"),
             ),
         ] {
@@ -433,7 +439,10 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
                     for install in [
                         format!("(claim ({k}* any) :xyz.k{rule}/v)\n(assert (?q {k}* ?p) {body})"),
                         format!("(claim ({k}r any) :xyz.k{rule}/vr)\n(assert (?q {k}r ?y) {body})"),
-                        format!("(assert (?q :c{rule}/k {{:y ?y}}) {body})"),
+                        format!(
+                            "(claim :c{rule}/k :the demo.c{rule}/k :as {{:y any}})
+                                 (assert (?q :c{rule}/k {{:y ?y}}) {body})"
+                        ),
                     ] {
                         let (_, said) = notebook.submit(&install).await?;
                         if let Some(refused) = said.iter().find_map(|said| said.refusal.as_ref()) {
@@ -539,6 +548,9 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
         ("xyz.a/i", "x:2", Value::SignedInt(4)),
     ])
     .await?;
+    notebook
+        .submit("(claim :a/k* :the out.a/k :as entity)")
+        .await?;
     let mut wrong = Vec::new();
     for (at, body) in [
         "(?q :a/n ?y) (?q :a/f (option ?y))",
@@ -560,11 +572,17 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
     .into_iter()
     .enumerate()
     {
+        notebook
+            .submit(&format!("(claim :o{at}/k* :the out.o{at}/k :as entity)"))
+            .await?;
         for document in [
             format!("(select {body})"),
-            format!("(assert (?q :o/k* ?q) {body})"),
+            format!("(assert (?q :a/k* ?q) {body})"),
             format!("(assert (?q :o{at}/k* ?q) {body})"),
-            format!("(assert (?q :oc{at}/k {{:q ?q}}) {body})"),
+            format!(
+                "(claim :oc{at}/k :the demo.oc{at}/k :as {{:q entity}})
+                     (assert (?q :oc{at}/k {{:q ?q}}) {body})"
+            ),
         ] {
             let refused = notebook.submit(&document).await;
             let fits = matches!(
@@ -763,7 +781,7 @@ async fn it_answers_a_tie_its_negated_read_cannot_hold() -> Result<()> {
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let selected = answered(&mut notebook, &format!("(select {body})")).await?;
-        let document = format!("(assert (?p :u{at}/v ?x) {body})");
+        let document = format!("(deduce {{:when #{{{body}}} :assert #{{(?p :u{at}/v ?x)}}}})");
         match notebook.submit(&document).await {
             Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
             other => {
@@ -799,7 +817,7 @@ async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() 
         "(?p :a/i ?x) (3.5 = ?x)",
         "(?p :a/i ?x) (?x = ?y) (?y = 3.5)",
         "(?p :a/i ?x) (?y = 3.5) (?x = ?y)",
-        "(?p :a/i ?x) (?x = 3.5) ({:of ?x :with 1} math/sum ?r)",
+        "(?p :a/i ?x) (?x = 3.5) ({:of ?x :with 1} math-sum ?r)",
         "(?p :a/n ?x) (?x = 2.5)",
         "(?p :a/n ?x) (?x = -3)",
         "(?p :s/n8 ?x) (?x = 300)",
@@ -808,7 +826,9 @@ async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() 
     .enumerate()
     {
         let (_, said) = notebook
-            .submit(&format!("(claim :d{at}/v :the xyz.d{at}/v :as any)"))
+            .submit(&format!(
+                "(claim :d{at}/v :the xyz.d{at}/v :as any) (claim :oc{at}/k :the xyz.oc{at}/k :as {{:x any}})"
+            ))
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         for document in [

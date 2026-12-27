@@ -9,10 +9,11 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result, bail};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::shape::{ShapeError, Shaped, Subscription};
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -68,7 +69,7 @@ fn it_refuses_a_root_showing_a_formula_over_an_undetermined_input() -> Result<()
 (assert (?b :board/page {{:html [:p ?s]}})
   (?b :board/name _)
   (?b :board/score* ?x)
-  ({{:of ?x :with 1}} math/sum ?s))"
+  ({{:of ?x :with 1}} math-sum ?s))"
     ))?;
     assert!(
         matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "s"),
@@ -88,7 +89,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
 (assert (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/score* ?x)
-  ({{:of ?x :with 1}} math/sum ?s))"
+  ({{:of ?x :with 1}} math-sum ?s))"
         ),
         "board/view",
     )?;
@@ -105,7 +106,7 @@ async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
 (assert (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/score* ?x)
-  ({{:of ?x :with 1}} math/sum ?s))"
+  ({{:of ?x :with 1}} math-sum ?s))"
     );
     let mut notebook = Notebook::open().await?;
     notebook.submit(&notebook_text).await?;
@@ -230,8 +231,10 @@ async fn it_elects_one_card_across_two_definitions_of_an_unstarred_concept() -> 
     const CLAIMS: &str = r#"
 (claim :doc/imported-title :the app.doc/imported-title :as text)
 (claim :doc/edited-title :the app.doc/edited-title :as text)"#;
-    const IMPORTED: &str = "(assert (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))";
-    const EDITED: &str = "(assert (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))";
+    const IMPORTED: &str = "(claim :doc/card :the app.doc/card :as {:title text})
+                            (assert (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))";
+    const EDITED: &str = "(claim :doc/card :the app.doc/card :as {:title text})
+                          (assert (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))";
     for (first, second) in [(IMPORTED, EDITED), (EDITED, IMPORTED)] {
         let mut notebook = Notebook::open().await?;
         notebook
@@ -388,6 +391,7 @@ async fn it_stands_a_member_written_under_two_keys_at_its_least() -> Result<()> 
 fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
     let (refused, steps) = refusal(
         "(claim :doc/local-card :the app.doc/local-card :as {:state [:draft :published] :title text})
+(claim :doc/card :the app.doc/card :as {:state any :title text})
 (assert (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
   (?d :doc/local-card {:state ?state :title ?t}))",
     )?;
@@ -409,7 +413,7 @@ fn it_refuses_a_concept_head_one_definition_gives_several_candidates() -> Result
         "{SCORES}
 (assert (?b :app.board/total {{:sum ?s}})
   (?b :board/score* ?x)
-  ({{:of ?x :with 1}} math/sum ?s))"
+  ({{:of ?x :with 1}} math-sum ?s))"
     ))?;
     assert!(
         matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "s"),

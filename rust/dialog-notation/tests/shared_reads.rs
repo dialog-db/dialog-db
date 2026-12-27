@@ -9,7 +9,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, apply, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 
 #[cfg(target_arch = "wasm32")]
@@ -39,7 +40,10 @@ fn chain(depth: usize, shared_first: bool) -> String {
         } else {
             format!("{previous} {shared}")
         };
-        text.push_str(&format!("(assert (?x :chain/c{at}* {{:v ?v}}) {body})\n"));
+        text.push_str(&format!(
+            "(claim :chain/c{at}* :the xyz.chain/c{at} :as {{:v any}})
+                                (assert (?x :chain/c{at}* {{:v ?v}}) {body})\n"
+        ));
     }
     text
 }
@@ -133,7 +137,10 @@ async fn a_chain_reading_each_link_twice_answers() -> Result<()> {
                 p = at - 1
             ),
         };
-        text.push_str(&format!("(assert (?x :chain/c{at}* {{:v ?v}}) {body})\n"));
+        text.push_str(&format!(
+            "(claim :chain/c{at}* :the xyz.chain/c{at} :as {{:v any}})
+                                (assert (?x :chain/c{at}* {{:v ?v}}) {body})\n"
+        ));
     }
     assert_eq!(
         answers(
@@ -202,7 +209,8 @@ fn links(depth: usize, first: &str, extra: &str) -> String {
             _ => format!("(?x :chain/c{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(assert (?x :chain/c{at}* {{:v ?v}}) {previous} {extra})\n"
+            "(claim :chain/c{at}* :the xyz.chain/c{at} :as {{:v any}})
+             (assert (?x :chain/c{at}* {{:v ?v}}) {previous} {extra})\n"
         ));
     }
     text
@@ -308,7 +316,10 @@ async fn diamonds_under_a_deep_chain_answer() -> Result<()> {
             _ => format!("(?x :chain/d{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(assert (?x :chain/l{at}* {{:v ?v}}) {previous})\n(assert (?x :chain/r{at}* {{:v ?v}}) {previous})\n(assert (?x :chain/d{at}* {{:v ?v}}) (?x :chain/l{at}* {{:v ?v}}) (?x :chain/r{at}* {{:v ?v}}))\n"
+            "(claim :chain/l{at}* :the xyz.chain/l{at} :as {{:v any}})
+             (assert (?x :chain/l{at}* {{:v ?v}}) {previous})\n(claim :chain/r{at}* :the xyz.chain/r{at} :as {{:v any}})
+             (assert (?x :chain/r{at}* {{:v ?v}}) {previous})\n(claim :chain/d{at}* :the xyz.chain/d{at} :as {{:v any}})
+             (assert (?x :chain/d{at}* {{:v ?v}}) (?x :chain/l{at}* {{:v ?v}}) (?x :chain/r{at}* {{:v ?v}}))\n"
         ));
     }
     text.push_str(&links(60, "(?x :chain/d5* {:v ?v})", ""));
@@ -332,6 +343,7 @@ async fn a_keyed_read_at_every_link_of_a_deep_chain_answers() -> Result<()> {
 (claim :todo/title :the xyz.todo/title :as text)
 (assert (todo:a :todo/title "a"))
 (assert (list:todos :list/item* {?title ?t}) (?t :todo/title ?title))
+(claim :list/keyed* :the demo.list/keyed :as {:key text :member entity})
 (assert (?l :list/keyed* {:key ?k :member ?r}) (?l :list/item* {?k ?r}))
 "#;
     let mut text = String::new();
@@ -344,7 +356,8 @@ async fn a_keyed_read_at_every_link_of_a_deep_chain_answers() -> Result<()> {
             ),
         };
         text.push_str(&format!(
-            "(assert (?x :chain/c{at}* {{:v ?v}}) {previous})\n"
+            "(claim :chain/c{at}* :the xyz.chain/c{at} :as {{:v any}})
+             (assert (?x :chain/c{at}* {{:v ?v}}) {previous})\n"
         ));
     }
     assert_eq!(
@@ -451,7 +464,9 @@ async fn a_relation_whose_rule_reads_a_derived_concept_at_every_link_answers() -
 (assert (?x :chain/d* {:v ?v}) (?x :chain/base ?v))
 (claim :chain/tag2* :the xyz.chain/tag2 :as {:t text})
 (assert (?x :chain/tag2* {:t ?t}) (?x :chain/d* {:v ?t}))
+(claim :chain/e* :the xyz.chain/e :as {:v text})
 (assert (?x :chain/e* {:v ?v}) (?x :chain/base ?v))
+(claim :chain/tag3* :the xyz.chain/tag3 :as {:t any})
 (assert (?x :chain/tag3* {:t ?t}) (?x :chain/e* {:v ?t}))
 "#;
     for depth in [5usize, 60] {
@@ -467,7 +482,10 @@ async fn a_relation_whose_rule_reads_a_derived_concept_at_every_link_answers() -
                         true => format!("{shared} {previous}"),
                         false => format!("{previous} {shared}"),
                     };
-                    text.push_str(&format!("(assert (?x :chain/c{at}* {{:v ?v}}) {body})\n"));
+                    text.push_str(&format!(
+                        "(claim :chain/c{at}* :the xyz.chain/c{at} :as {{:v any}})
+                     (assert (?x :chain/c{at}* {{:v ?v}}) {body})\n"
+                    ));
                 }
                 assert_eq!(
                     answers(

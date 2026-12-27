@@ -105,6 +105,11 @@ pub enum Likelihood {
     /// belongs to the evaluation that holds the row: only that one drives
     /// it, and what is left of it ends with the evaluation. The ambient
     /// [`PreloadQueue`] refuses it.
+    ///
+    /// An evaluation also asks so for the block a rule it reads lies in by
+    /// entity, where facts it reads next may lie. That one is a guess, and
+    /// whoever asks checks first that the ambient queue is
+    /// [`listening`](PreloadQueue::listening).
     Needed,
     /// The evaluation will read this range unless it fails first.
     Likely,

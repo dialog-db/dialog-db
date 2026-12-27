@@ -3,11 +3,12 @@
 //! place and every place above.
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::view::lower::{
     LowerError, Nested, collected, column, grouped, level_query, nest,
 };
 use dialog_notation::view::shape::Shaped;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step};
 use dialog_query::Application;
 
 #[cfg(target_arch = "wasm32")]

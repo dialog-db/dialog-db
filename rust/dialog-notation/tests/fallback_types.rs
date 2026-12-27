@@ -6,7 +6,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -25,6 +26,7 @@ const CLAIMS: &str = "(claim :c/r :the xyz.c/r :as {:m (option [:done :todo]) :n
     (claim :out/keyed* :the xyz.out.keyed :as {text [:done :todo]})
     (claim :out/n* :the xyz.out/n :as natural)
     (claim :out/any* :the xyz.out/any :as any)
+    (claim :k/any :the demo.k/any :as any)
     (assert (?x :k/any ?v) (?x :c/any ?v))";
 
 /// The error `text` is refused with beside [`CLAIMS`].
@@ -119,7 +121,7 @@ fn it_refuses_what_a_coalesce_may_give_that_is_not_listed() -> Result<()> {
             let mut turned = premises.clone();
             turned.reverse();
             for premises in [&premises, &turned] {
-                let text = format!("(deduce {write} {})", premises.join(" "));
+                let text = format!("(assert {write} {})", premises.join(" "));
                 let error = refused(&text)?;
                 assert!(
                     matches!(&error, Some(Error::Unlisted(unlisted))
@@ -151,7 +153,7 @@ fn it_refuses_a_fallback_of_another_type() -> Result<()> {
             ("(?t :c/text ?f)", "?f", "text"),
         ] {
             let text = format!(
-                "(deduce {write} {source} {premise} \
+                "(assert {write} {source} {premise} \
                  ({{:source ?u :fallback {fallback}}} coalesce ?v))"
             );
             let error = refused(&text)?;
@@ -226,7 +228,7 @@ fn it_takes_what_a_coalesce_gives_that_is_listed() -> Result<()> {
          ({:source ?u :fallback :huge} coalesce ?v)",
     ] {
         for write in LISTED {
-            let text = format!("(deduce {write} {premises})");
+            let text = format!("(assert {write} {premises})");
             let error = refused(&text)?;
             assert!(error.is_none(), "{text}: {error:?}");
         }
@@ -386,7 +388,7 @@ fn it_holds_what_a_ring_of_coalesces_is_given() -> Result<()> {
             premises.extend(ring.iter().map(|premise| premise.replace('@', good)));
             let turned: Vec<String> = premises.iter().rev().cloned().collect();
             for premises in [&premises, &turned] {
-                let text = format!("(deduce {head} {})", premises.join(" "));
+                let text = format!("(assert {head} {})", premises.join(" "));
                 let error = refused(&format!("{RECORDS} {text}"))?;
                 match (fits, head.contains("out/a")) {
                     (true, _) => assert_eq!(error, None, "{text}"),
@@ -654,7 +656,7 @@ async fn it_writes_of_any_only_what_the_claim_holds() -> Result<()> {
             .await?;
         notebook
             .submit(&format!(
-                "(deduce {head} (?t :c/z _) (?t :c/any (option ?u))
+                "(assert {head} (?t :c/z _) (?t :c/any (option ?u))
                    ({{:source ?u :fallback 7}} coalesce ?v))
                  (assert (t:1 :c/z 1)) (assert (t:1 :c/any 4))
                  (assert (t:2 :c/z 1)) (assert (t:2 :c/any \"text\"))

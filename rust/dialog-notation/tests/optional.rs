@@ -21,8 +21,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::Analyzer;
+use dialog_notation::compiler::check;
 use dialog_notation::view::mount::Edit;
-use dialog_notation::{Analyzer, check};
 
 #[path = "support/session.rs"]
 mod session;
@@ -46,7 +47,9 @@ const ACCOUNTS: &str = r#"
 
 /// An account's record: its required name and label, and its optional
 /// `retired-at` and `noted-at`.
-const RECORD: &str = "(assert (?a :account/record {:name ?n :retired-at ?r :noted-at ?t :label ?l})
+const RECORD: &str =
+    "(claim :account/record :the xyz.account/record :as {:label text :name text :noted-at (option text) :retired-at (option text)})
+     (assert (?a :account/record {:name ?n :retired-at ?r :noted-at ?t :label ?l})
       (?a :account/name ?n)
       (?a :account/retired-at (option ?r))
       (?a :account/noted-at (option ?t))
@@ -66,7 +69,7 @@ async fn named(premises: &str) -> Result<Vec<String>> {
     let mut notebook = accounts().await?;
     Ok(notebook
         .submit(&format!(
-            "(assert (?a :account/named ?n) (?a :account/name ?n) {premises})\n(select (?a :account/named ?n))"
+            "(claim :account/named :the app.account/named :as text)\n(assert (?a :account/named ?n) (?a :account/name ?n) {premises})\n(select (?a :account/named ?n))"
         ))
         .await?
         .0)
@@ -199,7 +202,7 @@ fn it_counts_what_a_view_template_says_as_read() {
 
 /// A concept of each account's `retired-at`, a field only an optional
 /// premise binds, the account itself bound by its required name.
-const RETIRED: &str = "(assert (?a :account/retired {:is ?r})\n  \
+const RETIRED: &str = "(assert (?a :app.account/retired {:is ?r})\n  \
     (?a :account/name _)\n  \
     (?a :account/retired-at (option ?r)))";
 
@@ -212,18 +215,19 @@ async fn it_keeps_the_answer_of_a_concept_saying_an_absent_value() -> Result<()>
     let mut notebook = accounts().await?;
     assert_eq!(
         notebook
-            .submit(&format!("{RETIRED}\n(select (?a :account/retired ?v))"))
+            .submit(&format!("{RETIRED}\n(select (?a :app.account/retired ?v))"))
             .await?
             .0,
         vec![
-            r#"(account:alice :account/retired {:is "2026"})"#,
-            "(account:bob :account/retired {})",
+            r#"(account:alice :app.account/retired {:is "2026"})"#,
+            "(account:bob :app.account/retired {})",
         ]
     );
     assert_eq!(
         notebook
             .submit(
-                "(assert (?a :account/same {:is ?r})\n  \
+                "(claim :account/same :the xyz.account/same :as {:is text})
+                 (assert (?a :account/same {:is ?r})\n  \
                    (?a :account/retired-at (option ?r))\n  \
                    (?a :account/label ?r))\n\
                  (select (?a :account/same ?v))"
@@ -246,8 +250,8 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
     assert_eq!(
         notebook
             .submit(
-                "(assert (?a :account/old ?a) (?a :account/retired {:is \"1999\"}))\n\
-                 (select (?a :account/old ?a))"
+                "(assert (?a :app.account/old ?a) (?a :app.account/retired {:is \"1999\"}))\n\
+                 (select (?a :app.account/old ?a))"
             )
             .await?
             .0,
@@ -256,22 +260,22 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
     assert_eq!(
         notebook
             .submit(
-                "(assert (?a :account/then ?a) (?a :account/retired {:is \"2026\"}))\n\
-                 (select (?a :account/then ?a))"
+                "(assert (?a :app.account/then ?a) (?a :app.account/retired {:is \"2026\"}))\n\
+                 (select (?a :app.account/then ?a))"
             )
             .await?
             .0,
-        vec!["(account:alice :account/then account:alice)"]
+        vec!["(account:alice :app.account/then account:alice)"]
     );
     assert_eq!(
         notebook
             .submit(
-                "(assert (?a :account/match ?l) (?a :account/label ?l) (?a :account/retired {:is ?l}))\n\
-                 (select (?a :account/match ?l))"
+                "(assert (?a :app.account/match ?l) (?a :account/label ?l) (?a :app.account/retired {:is ?l}))\n\
+                 (select (?a :app.account/match ?l))"
             )
             .await?
             .0,
-        vec![r#"(account:alice :account/match "2026")"#]
+        vec![r#"(account:alice :app.account/match "2026")"#]
     );
     Ok(())
 }

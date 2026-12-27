@@ -17,7 +17,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -350,7 +351,9 @@ const RECORDS: &str = r#"
 (claim :any/odd* :the demo.any/odd :as any)
 (assert (x:1 :any/odd* {:a 1}))
 (claim :any/by* :the demo.any.by :as {text any})
+(claim :any/whole* :the demo.any/whole :as any)
 (assert (?x :any/whole* ?v) (?x :any/v* ?v))
+(claim :any/inner* :the demo.any/inner :as {:r any})
 (assert (?x :any/inner* {:r ?v}) (?x :any/v* ?v))
 (claim :out/t* :the demo.out/t :as {:v text})
 (claim :out/o* :the demo.out/o :as {:v (option text)})
@@ -467,7 +470,7 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
     ] {
         let out = write.split_whitespace().nth(1).expect("a relation");
         for rule in [
-            format!("(deduce {write} {read})"),
+            format!("(assert {write} {read})"),
             format!("(induce {{:when #{{(_ :do/copy! {{:on ?x}}) {read}}} :assert #{{{write}}}}})"),
             format!("(effect (_ :do/copy! {{:on ?x}}) @name :demo.do/run {read} (assert {write}))"),
         ] {
@@ -533,7 +536,7 @@ async fn it_judges_a_fallback_only_where_the_source_is_missing() -> Result<()> {
         ] {
             let body = format!("{read} {coalesce}");
             for rule in [
-                format!("(deduce {write} {body})"),
+                format!("(deduce {{:when #{{{body}}} :assert #{{{write}}}}})"),
                 format!("(induce {{:when #{{{body}}} :assert #{{{write}}}}})"),
                 format!(
                     "(effect (_ :do/copy! {{:on ?x}}) @name :demo.do/run {body} (assert {write}))"
@@ -660,8 +663,8 @@ fn it_types_what_a_coalesce_gives_only_where_its_fallback_may_not_fit() -> Resul
     for typed in [
         "(?x :ty/t* {:a ?f})",
         "(?x :ty/t* ?w) (?w = {:a ?f})",
-        "(?x :ty/t* {:a ?t}) ({:first ?t :second \"!\"} text/concatenate ?f)",
-        "(?x :any/odd* ?t) ({:first ?t :second \"!\"} text/concatenate ?f)",
+        "(?x :ty/t* {:a ?t}) ({:first ?t :second \"!\"} text-concatenate ?f)",
+        "(?x :any/odd* ?t) ({:first ?t :second \"!\"} text-concatenate ?f)",
     ] {
         assert_eq!(identity("text", typed)?, identity("any", typed)?, "{typed}");
     }
@@ -753,7 +756,7 @@ fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Resul
     };
     let written = |into: &str, body: &str| {
         [
-            format!("(assert (?x {into} {{:v ?a}}) {body})"),
+            format!("(deduce {{:when #{{{body}}} :assert #{{(?x {into} {{:v ?a}})}}}})"),
             format!("(induce {{:when #{{{body}}} :assert #{{(?x {into} {{:v ?a}})}}}})"),
             format!(
                 "(effect (?x :do/copy! {{:on _}}) @name :demo.do/run {body} \
@@ -807,7 +810,7 @@ fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Resul
     }
     // A value written out, or made by a formula, that is no text is held to
     // the claim beside the text it is tied to.
-    for beside in ["(?a = 3)", "({:of 1 :with 2} math/sum ?a)"] {
+    for beside in ["(?a = 3)", "({:of 1 :with 2} math-sum ?a)"] {
         let body = format!("(?x :ty/t* ?w) (?w = {{:a ?a}}) {beside}");
         for rule in written(":out/t*", &body) {
             let refused = refusal(&rule)?;

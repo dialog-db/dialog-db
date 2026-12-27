@@ -8,7 +8,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_corpus::{Fact, Relation, Selector, Value};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use futures_util::TryStreamExt as _;
 
 #[path = "support/session.rs"]
@@ -429,18 +430,27 @@ fn it_warns_of_another_number_read_through_a_concept_into_a_natural() -> Result<
     let claims =
         "(claim :u/f :the mt.u/f :as float) (claim :u/i :the mt.u/i :as integer) (claim :u/n :the mt.u/n :as natural)
         (claim :u/out* :the mt.u/out :as natural) (claim :u/real* :the mt.u/real :as float)
-        (assert (?p :u/c ?x) (?p :u/f ?x)) (assert (?p :u/d ?x) (?p :u/i ?x))
-        (assert (?p :u/e ?x) (?p :u/n ?x))";
+        (assert (?p :app.u/c ?x) (?p :u/f ?x)) (assert (?p :app.u/d ?x) (?p :u/i ?x))
+        (assert (?p :app.u/e ?x) (?p :u/n ?x))";
     let claimed = check(&analyzer, claims);
     assert_eq!(claimed.refusals().count(), 0);
     analyzer.applied(&claimed);
     for (form, bound) in [
-        ("(assert (?p :u/out* ?x) (?p :u/c ?x))", "float"),
-        ("(assert (?p :u/out* ?n) (?p :u/c ?x) (?n = ?x))", "float"),
-        ("(assert (?p :u/out* ?n) (?x = ?n) (?p :u/c ?x))", "float"),
-        ("(assert (?p :u/out* ?n) (?p :u/e ?x) (?n = ?x))", ""),
-        ("(assert (?p :u/real* ?n) (?p :u/c ?x) (?n = ?x))", ""),
-        ("(assert (?p :u/out* ?n) (?p :u/d ?x) (?n = ?x))", "integer"),
+        ("(assert (?p :u/out* ?x) (?p :app.u/c ?x))", "float"),
+        (
+            "(assert (?p :u/out* ?n) (?p :app.u/c ?x) (?n = ?x))",
+            "float",
+        ),
+        (
+            "(assert (?p :u/out* ?n) (?x = ?n) (?p :app.u/c ?x))",
+            "float",
+        ),
+        ("(assert (?p :u/out* ?n) (?p :app.u/e ?x) (?n = ?x))", ""),
+        ("(assert (?p :u/real* ?n) (?p :app.u/c ?x) (?n = ?x))", ""),
+        (
+            "(assert (?p :u/out* ?n) (?p :app.u/d ?x) (?n = ?x))",
+            "integer",
+        ),
     ] {
         let checked = check(&analyzer, form);
         assert_eq!(checked.refusals().count(), 0, "{form}");

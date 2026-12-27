@@ -1,11 +1,10 @@
 //! What is said of a form, `@key value`, as facts about each definition
 //! the form gives (#1464).
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use dialog_notation::apply::Writer;
-use dialog_notation::{
-    Analyzer, ApplyError, Checked, Error, Step, apply, check, check_forms, compile, parse,
-};
+use dialog_notation::compiler::{check, check_forms};
+use dialog_notation::{Analyzer, ApplyError, Checked, Error, Step, apply, compile, parse};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -21,7 +20,7 @@ const CLAIMS: &str = r#"
     (claim :my/rank :the xyz.my/rank :as natural)
     (claim :said/name* :the dialog.meta/name :as any)"#;
 
-const DEDUCE: &str = "(assert (?t :todo/loud ?x) (?t :todo/title ?x)";
+const DEDUCE: &str = "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/loud ?x)}}";
 
 /// What reads every name, and what reads every tag.
 const NAMES: &str = "(select (?d :said/name* ?n))";
@@ -128,7 +127,8 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
     let installed = rules(two)?.len();
     assert!(installed > 0);
     assert_eq!(count(two)?, installed);
-    let concept = "(assert (?t :todo/item {:title ?x}) (?t :todo/title ?x) @name :todo/item)";
+    let concept = "(claim :todo/item :the xyz.todo/item :as {:title text})
+                   (assert (?t :todo/item {:title ?x}) (?t :todo/title ?x) @name :todo/item)";
     let checked = check(&analyzer()?, concept);
     let mut of: Vec<String> = checked
         .steps()
@@ -139,9 +139,11 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
         })
         .collect();
     of.sort();
-    let [Step::Deduce(rule), ..] = checked.steps() else {
-        anyhow::bail!("a concept is derived by a rule: {:?}", checked.steps());
-    };
+    let rule = checked.steps().iter().find_map(|step| match step {
+        Step::Deduce(rule) => Some(rule),
+        _ => None,
+    });
+    let rule = rule.context("a concept is derived by a rule")?;
     let concluded = rule.conclusion().this().to_string();
     assert_eq!(of, [concluded, rule.this().to_string()]);
     assert_eq!(
@@ -342,7 +344,8 @@ fn it_keeps_the_names_of_definitions_from_a_document() -> Result<()> {
 #[dialog_common::test]
 fn it_keeps_the_names_of_the_rules_a_document_does_not_retract() -> Result<()> {
     let loud = format!("{DEDUCE} @name :n/loud)");
-    let seen = "(assert (?t :todo/seen ?x) (?t :todo/title ?x) @name :n/seen)";
+    let seen = "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/seen ?x)}} \
+                @name :n/seen)";
     let [rule] = rules(&loud)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("one"))?;

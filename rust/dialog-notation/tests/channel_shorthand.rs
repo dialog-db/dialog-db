@@ -7,7 +7,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -265,7 +266,8 @@ fn it_refuses_a_misplaced_fact_with_no_subject() -> Result<()> {
             matches!(e, Error::Bare(_))
         }),
         (
-            "(assert (?t :demo/k {:html [:p {:onclick (:demo/ping {:n ?n} :in channel:outbox)} ?n]})
+            "(claim :demo/k :the demo.demo/k :as {:html any})
+             (assert (?t :demo/k {:html [:p {:onclick (:demo/ping {:n ?n} :in channel:outbox)} ?n]})
                (?t :demo/m ?n))",
             |e| matches!(e, Error::Handler(..)),
         ),
@@ -359,15 +361,15 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     Ok(())
 }
 
-/// A concept's relation has no `!`: a deduced fact is in no layer.
+/// A concept's relation has no `!`: a fact is deduced in no channel.
 #[dialog_common::test]
 fn it_reads_no_bang_of_a_concept() -> Result<()> {
     let checked = check(
         &Analyzer::new()?,
         "(claim :demo/n :the demo.n/n :as text)
-         (assert (?t :demo/named {:n ?n}) (?t :demo/n ?n))
+         (assert (?t :app.demo/named {:n ?n}) (?t :demo/n ?n))
          (claim :demo/seen* :the demo.seen/seen :as text)
-         (induce {:when   #{(?t :demo/named! {:n ?n})}
+         (induce {:when   #{(?t :app.demo/named! {:n ?n})}
                   :assert #{(?t :demo/seen* ?n)}})",
     );
     let errors: Vec<Error> = checked
@@ -439,7 +441,7 @@ async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> 
         "(assert (?t :demo/ping*! {:n ?n}) (?t :demo/m ?n))",
         "(assert (?t :demo/ping!* {:n ?n}) (?t :demo/m ?n))",
         "(view/html (?t :demo/ping! [:p ?n]) (?t :demo/m ?n))",
-        "(assert (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
+        "(deduce {:when #{(?t :demo/m ?n)} :assert #{(?t :demo/ping! {:n ?n})}})",
     ] {
         let mut documents = vec![
             format!("{CLAIM} {M} {definition}"),

@@ -20,7 +20,8 @@
 use anyhow::Result;
 use dialog_corpus::{Entity, Relation, Statement as _};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, ApplyError, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, ApplyError, Step};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as AttributeRelation;
 use dialog_query::query::Output as _;
@@ -47,7 +48,9 @@ const CLAIMS: &str = r#"(claim :c/done :the app.c/done :as text)
 (claim :o/tag* :the app.o/tag :as text)
 (claim :o/out* :the app.o/out :as text)
 (claim :o/count :the app.o/count :as integer)
+(claim :c/ready :the app.c/ready :as {:done text :note text})
 (assert (?t :c/ready {:done ?d :note ?n}) (?t :c/done ?d) (?t :c/note ?n))
+(claim :o/open* :the app.o/open :as text)
 (assert (?t :o/open* ?v) (?t :o/v* ?v) (unless (?t :o/hold true)))"#;
 
 /// The effect of #1339: what is done is taken out of `:o/v`.
@@ -433,9 +436,9 @@ where
     Peer<S, Session>: Writer,
 {
     let counts = r#"(effect (?x :c/done _) @name :app/count
-        (?x :o/count ?n) ({:of ?n :with 1} math/sum ?m) (assert (?x :o/count ?m)))"#;
+        (?x :o/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?x :o/count ?m)))"#;
     let ring = r#"(effect (?x :o/count ?n) @name :app/ring
-        ({:of ?n :with 1} math/sum ?m) (assert (?x :o/count ?m)))"#;
+        ({:of ?n :with 1} math-sum ?m) (assert (?x :o/count ?m)))"#;
     let facts = r#"(assert (x:1 :o/count 0)) (assert (x:1 :c/done "d"))"#;
     let count = "(select (?x :o/count ?n))";
 
@@ -476,14 +479,15 @@ where
     let on_paid = "(effect (?x :order/paid true) @name :app/ship
   (?x :order/address ?a)
   (assert (?x :order/shipping ?a)))";
-    let on_ready = "(assert (?x :order/ready {:address ?a})
+    let on_ready = "(claim :order/ready :the app.order/ready :as {:address text})
+                    (assert (?x :order/ready {:address ?a})
   (?x :order/paid true)
   (?x :order/address ?a))
 (effect (?x :order/ready {:address ?a}) @name :app/ship
   (assert (?x :order/shipping ?a)))";
     // Counts each firing.
     let counts = "(effect (?x :order/ready {:address ?a}) @name :app/count
-        (?x :order/shipped ?n) ({:of ?n :with 1} math/sum ?m)
+        (?x :order/shipped ?n) ({:of ?n :with 1} math-sum ?m)
         (assert (?x :order/shipped ?m)))";
     let ready = format!("{on_ready}\n{counts}");
     let paid = |x: &str| format!("(assert ({x} :order/paid true))");
@@ -828,7 +832,8 @@ where
     let claims = "(claim :o/blocked :the app.o/blocked :as text)";
     let noted = "(assert (?t :o/blocked ?v) (?t :c/note ?v))";
     let done = "(assert (?t :o/blocked ?v) (?t :c/done ?v))";
-    let free = r#"(assert (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
+    let free = r#"(claim :o/free* :the app.o/free :as text)
+                  (assert (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
         (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     for into in ["", done] {
         let rules = format!("{claims}\n{noted}\n{free}");
@@ -1069,7 +1074,8 @@ where
     let claims = "(claim :o/blocked :the app.o/blocked :as text)";
     let noted = "(assert (?t :o/blocked ?v) (?t :c/note ?v))";
     let done = "(assert (?t :o/blocked ?v) (?t :c/done ?v))";
-    let free = r#"(assert (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
+    let free = r#"(claim :o/free* :the app.o/free :as text)
+                  (assert (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
         (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     let blocked = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";
     let commits = async |n: &mut Notebook<Peer<S, Session>>, changes| -> Result<()> {

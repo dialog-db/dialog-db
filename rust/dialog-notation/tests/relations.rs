@@ -10,7 +10,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Segment, Step, check, check_forms, parse_document};
+use dialog_notation::compiler::{check, check_forms};
+use dialog_notation::{Analyzer, Error, Segment, Step, parse_document};
 
 #[path = "support/session.rs"]
 mod session;
@@ -121,7 +122,7 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 
 /// A rule written in the agreed spelling, its head and its premises,
 /// compiles to the engine rule its primitive form does: the same entity.
-/// Written as an `induce` of short names, and as a derived `(deduce fact
+/// Written as an `induce` of short names, and as a derived `(assert fact
 /// premise…)`; written as an effect, it is the rule labeled with its name
 /// and trigger, another entity. (The older spelling's compiler ties a
 /// constant in a head with an equality among the premises, a body of
@@ -129,9 +130,9 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form() -> Result<()> {
     let older_induce = "(induce
-         {:when   #{(:channel claim/one {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
-                    (:memory claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
-          :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is true})}})";
+         {:when   #{(:channel claim-one {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
+                    (:memory claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})}
+          :assert #{(:memory claim-one {:the :demo.grocery/done :of ?item :is true})}})";
     let agreed_rule = "(induce {:when   #{(_ :grocery/pick! {:item ?item})
                                           (?item :grocery/name ?name)}
                                 :assert #{(?item :grocery/done true)}})";
@@ -150,8 +151,8 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     );
 
     let older_deduce = r#"(deduce
-         {:when   #{(_ claim/one {:the :demo.grocery/done :of ?i :is true})}
-          :assert #{(_ claim/many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
+         {:when   #{(:memory claim-one {:the :demo.grocery/done :of ?i :is true})}
+          :assert #{(_ claim-many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
     let agreed_deduce = "(assert (?i :grocery/tag* \"done\") (?i :grocery/done true))";
     let older = rules(CLAIMS, older_deduce)?;
     assert_eq!(older.len(), 1, "{older:?}");
@@ -161,7 +162,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
 }
 
 /// A fact of several relations as a head is one rule over the
-/// premises, a write a relation: the rule `deduce*` makes of the facts
+/// premises, a write a relation: the rule a `deduce` makes of the facts
 /// written apart, and not the rules each relation alone makes.
 #[dialog_common::test]
 fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
@@ -317,8 +318,9 @@ fn it_shows_a_claim_back_in_its_head() -> Result<()> {
     }
     // Written in the head with its members in order, it shows back as
     // written, to the character.
-    let card = "(claim :grocery/card :the demo.grocery/card
-                  :as {:note (option text) :title text})";
+    // (older-claim-spelling: a claim's form is kept in it.)
+    let card =
+        "(claim (:grocery/card {:note (option text) :title text}) {:the :demo.grocery/card})";
     assert_eq!(declared(card, "grocery/card")?[0].form.to_string(), card);
     Ok(())
 }
@@ -368,7 +370,7 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
                 if message.contains("names the relation :demo.grocery/done in full")
                     && message.contains("a claim names a short relation")
                     && message.contains("`:the`")
-                    && message.contains("(claim (:grocery/done boolean)")
+                    && message.contains("(claim :grocery/done :the demo.grocery/done :as boolean)")
                     && !message.contains("(entity")),
             "{refused:?}"
         );
@@ -490,31 +492,35 @@ fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
         table,
         [
             (9, "accepted"),   // claim :command/status
-            (13, "accepted"),  // claim :route/path
-            (17, "accepted"),  // claim :site/param {keyword any}
-            (24, "accepted"),  // claim :todo/title
-            (28, "accepted"),  // claim :todo/status
-            (32, "accepted"),  // claim :todo/due
-            (36, "accepted"),  // claim :todo/tag
-            (41, "accepted"),  // claim :list/item {text entity}
-            (45, "accepted"),  // claim :list/name
-            (53, "accepted"),  // query :todo/card, asked in tests/pages.rs
-            (60, "accepted"),  // query :todo/open
-            (64, "accepted"),  // query :list/entry
-            (69, "accepted"),  // query :list/remaining: (?count count ?todo)
-            (85, "accepted"),  // claim :todo/create, its subject derived
-            (92, "accepted"),  // assert* :todo/add, under the invocation
-            (101, "accepted"), // claim :todo/complete
-            (105, "accepted"), // assert :todo/mark-done, the invocation left out
-            (111, "accepted"), // claim :todo/rename
-            (115, "accepted"), // assert* :todo/retitle
-            (130, "accepted"), // claim :list/page
-            (133, "accepted"), // view :list/page: ... #{X} repeats markup
-            (142, "accepted"), // claim :todo/page
-            (145, "accepted"), // view :todo/page, a handler in its markup
-            (155, "accepted"), // list:home's name
-            (157, "accepted"), // send :todo/create!
-            (158, "accepted"), // send :todo/create!
+            (12, "accepted"),  // claim :route/path
+            (15, "accepted"),  // claim :site/param {keyword any}
+            (21, "accepted"),  // claim :todo/title
+            (24, "accepted"),  // claim :todo/status
+            (27, "accepted"),  // claim :todo/due
+            (30, "accepted"),  // claim :todo/tag*
+            (34, "accepted"),  // claim :list/item {text entity}
+            (37, "accepted"),  // claim :list/name
+            (42, "accepted"),  // claim :todo/card
+            (46, "accepted"),  // query :todo/card, asked in tests/pages.rs
+            (52, "accepted"),  // claim :todo/open
+            (54, "accepted"),  // query :todo/open
+            (57, "accepted"),  // claim :list/entry*
+            (60, "accepted"),  // query :list/entry
+            (64, "accepted"),  // claim :list/remaining
+            (66, "accepted"),  // query :list/remaining: (?count count ?todo)
+            (82, "accepted"),  // claim :todo/create, its subject derived
+            (89, "accepted"),  // send :todo/create!
+            (98, "accepted"),  // claim :todo/complete
+            (102, "accepted"), // effect :todo/complete!
+            (108, "accepted"), // claim :todo/rename
+            (112, "accepted"), // effect :todo/rename!
+            (127, "accepted"), // claim :list/page
+            (129, "accepted"), // view :list/page: ... #{X} repeats markup
+            (138, "accepted"), // claim :todo/page
+            (140, "accepted"), // view :todo/page, a handler in its markup
+            (150, "accepted"), // assert :list/name
+            (152, "accepted"), // send :todo/create!
+            (153, "accepted"), // send :todo/create!
         ]
     );
     assert!(

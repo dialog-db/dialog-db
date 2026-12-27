@@ -117,6 +117,7 @@ async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
     let claims = "(claim :a/n :the xyz.a/n :as natural) (claim :a/f :the xyz.a/f :as float) \
                   (claim :a/u :the xyz.a/u :as any) (claim :a/t :the xyz.a/t :as text) \
                   (claim :a/b :the xyz.a/b :as natural8) (claim :a/m :the xyz.a/m :as any) \
+                  (claim :c/u :the demo.c/u :as {:v any})
                   (assert (?p :c/u {:v ?v}) (?p :a/u ?v))";
     let past = Value::UnsignedInt(9_007_199_254_740_993);
     let mut facts = Vec::new();
@@ -187,6 +188,7 @@ async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
                     .submit(&format!(
                         "(claim :r{at}/x :the xyz.r{at}/x :as any) (assert (?p :r{at}/x ?x) {body}) \
                          (claim :c{at}/x :the xyz.c{at}/x :as any) \
+                         (claim :c{at}/k :the xyz.c{at}/k :as {{:x any}})
                          (assert (?p :c{at}/k {{:x ?x}}) {body})"
                     ))
                     .await?;
@@ -346,18 +348,18 @@ async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()>
         })
         .collect();
     let claims = "(claim :a/u :the xyz.a/u :as any) (claim :x/s :the xyz.x/s :as float) \
-                  (claim :o/r :the xyz.o/r :as any)";
+                  (claim :o/r :the xyz.o/r :as any) (claim :c/z :the xyz.c/z :as {:r any})";
     let (any, float) = ("(?p :a/u ?v)", "(?p :x/s ?v)");
     let mut wrong = Vec::new();
     for (last, made) in [
         ("(?v = 0.5)", "?v"),
         ("(?v = 1)", "?v"),
-        ("({:of ?v :with 1} math/sum ?r)", "?r"),
-        ("({:of ?v :with 0.5} math/sum ?r)", "?r"),
-        ("({:of ?v :by 3} math/quotient ?r)", "?r"),
-        ("({:of ?v :with ?v} math/sum ?r)", "?r"),
+        ("({:of ?v :with 1} math-sum ?r)", "?r"),
+        ("({:of ?v :with 0.5} math-sum ?r)", "?r"),
+        ("({:of ?v :by 3} math-quotient ?r)", "?r"),
+        ("({:of ?v :with ?v} math-sum ?r)", "?r"),
         (
-            "({:of ?v :with 1} math/sum ?r) (unless ({:of ?v :with 0.5} math/sum 1))",
+            "({:of ?v :with 1} math-sum ?r) (unless ({:of ?v :with 0.5} math-sum 1))",
             "?r",
         ),
     ] {
@@ -435,13 +437,19 @@ async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()>
 /// as in a rule (#1759).
 #[dialog_common::test]
 async fn it_meets_two_reads_that_round_by_the_number_each_reads() -> Result<()> {
-    let claims = "(claim :a/n8 :the xyz.a/n8 :as natural8) (claim :a/i8 :the xyz.a/i8 :as integer8) \
+    let claims =
+        "(claim :a/n8 :the xyz.a/n8 :as natural8) (claim :a/i8 :the xyz.a/i8 :as integer8) \
                   (claim :a/f :the xyz.a/f :as float) (claim :a/u :the xyz.a/u :as any) \
                   (claim :a/n :the xyz.a/n :as natural) \
+                  (claim :k/n8 :the demo.k/n8 :as {:v natural8})
                   (assert (?p :k/n8 {:v ?v}) (?p :a/n8 ?v)) \
+                  (claim :k/i8 :the demo.k/i8 :as {:v integer8})
                   (assert (?p :k/i8 {:v ?v}) (?p :a/i8 ?v)) \
+                  (claim :k/f :the demo.k/f :as {:v float})
                   (assert (?p :k/f {:v ?v}) (?p :a/f ?v)) \
+                  (claim :k/u :the demo.k/u :as {:v any})
                   (assert (?p :k/u {:v ?v}) (?p :a/u ?v)) \
+                  (claim :k/n :the demo.k/n :as {:v natural})
                   (assert (?p :k/n {:v ?v}) (?p :a/n ?v))";
     let mut facts = Vec::new();
     for (of, is) in [

@@ -6,7 +6,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -113,7 +114,8 @@ async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
             notebook.submit(&claims(one, other)).await?;
             notebook
                 .submit(&format!(
-                    "(assert (?x :k/v* {{:a ?v}}) (?x :c/v* ({one} ?v)))
+                    "(claim :k/v* :the xyz.k/v :as {{:a any}})
+                     (assert (?x :k/v* {{:a ?v}}) (?x :c/v* ({one} ?v)))
                      (assert (?t :out/v* ?v) (?t :c/v* ({one} ?v)))
                      (effect (?t :c/v* ({one} ?v)) @name :app/e (assert (?t :out/w* ?v)))"
                 ))
@@ -250,8 +252,11 @@ fn it_types_the_value_of_a_concept_no_claim_is_written_for() -> Result<()> {
     const CONCEPTS: &str = "(claim :c/any :the xyz.c/any :as any) (claim :c/t :the xyz.c/t :as text)
         (claim :out/any* :the xyz.out/any :as any) (claim :out/text* :the xyz.out/text :as text)
         (claim :out/done* :the xyz.out/done :as [:done]) (claim :out/key :the xyz.out.key :as {text [:done]})
+        (claim :k/v :the xyz.k/v :as any)
         (assert (?t :k/v ?v) (?t :c/any ?v))
+        (claim :k/r :the xyz.k/r :as {:m any})
         (assert (?t :k/r {:m ?v}) (?t :c/any ?v))
+        (claim :k/own :the xyz.k/own :as {:m any})
         (assert (?t :k/own {:m ?v}) (?t :c/any ?v))";
     let refusal =
         |text: &str| -> Result<Option<Error>> { Ok(rules(CONCEPTS, text)?.err().flatten()) };
@@ -308,6 +313,7 @@ async fn it_takes_a_value_written_a_keyword_into_a_claim_of_keyword() -> Result<
     const BASE: &str = "(claim :c/k* :the xyz.c/k :as keyword) (claim :c/any* :the xyz.c/k :as any)
         (claim :c/r* :the xyz.c/r :as {:m any}) (claim :c/go :the xyz.c/go :as text)
         (claim :out/k* :the xyz.out/k :as keyword) (claim :k/z* :the xyz.k/z :as {:m keyword})
+        (claim :k/p* :the xyz.k/p :as any) (claim :k/r* :the xyz.k/r :as {:m any})
         (assert (?x :k/p* ?v) (?x :c/k* ?v)) (assert (?x :k/r* {:m ?v}) (?x :c/k* ?v))
         (assert (c:1 :c/k* :done)) (assert (c:1 :c/r* {:m :done})) (assert (c:1 :c/go \"go\"))";
     for read in [

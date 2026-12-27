@@ -108,6 +108,7 @@
 ; The block's markdown source.
 (claim :block/source :the xyz.example.notebook.block/source :as text)
 
+(claim :notebook/block :the demo.notebook/block :as {:notebook entity :source text})
 ; One markdown block of a notebook, read whole.
 (assert (?b :notebook/block {:notebook ?n :source ?s})
   (?b :block/notebook ?n :block/source ?s))
@@ -270,7 +271,7 @@
 ; The index, `/space/{repo}/notebook`, with no entity: its own route and its
 ; own concept, not the entity route with an optional field. A literal path
 ; wins over `/{*model}` under the router's specificity rules.
-(induce {:when   #{({:path "/notebook" :concept tonk:notebook/index-route} entity/from ?r)}
+(induce {:when   #{({:path "/notebook" :concept tonk:notebook/index-route} entity-from ?r)}
          :assert #{(?r :route/path "/notebook" :route/concept tonk:notebook/index-route)}})
 
 ; Both notebook route models are pinned, as every route model should be. A
@@ -286,6 +287,7 @@
 ; The space repository, picked off the site entity.
 (claim :site/repo :the xyz.tonk.site/repo :as text)
 
+(claim :notebook/index-route :the xyz.tonk.notebook/index-route :as {:repo text :branch text})
 ; The notebook index (`/space/{repo}/notebook`): the space repository and
 ; branch, picked off the site entity.
 (assert (?site :notebook/index-route {:repo ?repo :branch ?branch})
@@ -301,7 +303,7 @@
 ; GAP: a concept named by an entity, `tonk:notebook/route`, as above. YAML 439.
 
 ; One notebook, `/space/{repo}/notebook/{entity}`.
-(induce {:when   #{({:path "/notebook/{*entity}" :concept tonk:notebook/route} entity/from ?r)}
+(induce {:when   #{({:path "/notebook/{*entity}" :concept tonk:notebook/route} entity-from ?r)}
          :assert #{(?r :route/path "/notebook/{*entity}" :route/concept tonk:notebook/route)}})
 
 ; GAP: a concept pinned to an entity, `this: tonk:notebook/route`. YAML 442.
@@ -309,6 +311,7 @@
 ; The notebook entity from the path, picked off the site.
 (claim :site/entity :the xyz.tonk.site/entity :as entity)
 
+(claim :notebook/route :the xyz.tonk.notebook/route :as {:entity entity :repo text :branch text})
 ; A single notebook page (`/space/{repo}/notebook/{entity}`): the notebook
 ; entity, the space repository and branch, picked off the site entity.
 (assert (?site :notebook/route {:entity ?entity :repo ?repo :branch ?branch})
@@ -467,7 +470,7 @@
 (deduce {:when #{(?b :block/insert! {:notebook ?n :source ?s :next ?x :prev ?p})}
          :assert #{(?b :block/next* ?x)}})
 
-; The document's edge has a position: the empty one, which `dialog/position`
+; The document's edge has a position: the empty one, which `position`
 ; reads as an open bound. That keeps the tail rule to one rule.
 (assert (tonk:notebook/edge :block/at* ""))
 
@@ -487,14 +490,14 @@
 (deduce {:when #{(?b :block/next* case:none)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/at* ?lo)
-  ({:member ?b :after ?lo :before ""} dialog/position ?at)}
+  ({:member ?b :after ?lo :before ""} position ?at)}
          :assert #{(?b :block/inserted-at* ?at)}})
 
 ; Position the last new block after the inserted block it follows.
 (deduce {:when #{(?b :block/next* case:none)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/inserted-at* ?lo)
-  ({:member ?b :after ?lo :before ""} dialog/position ?at)}
+  ({:member ?b :after ?lo :before ""} position ?at)}
          :assert #{(?b :block/inserted-at* ?at)}})
 
 ; ...and every other block sits before its successor. The rule reads its own
@@ -510,7 +513,7 @@
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/at* ?lo)
   (?x :block/at* ?hi)
-  ({:member ?b :after ?lo :before ?hi} dialog/position ?at)}
+  ({:member ?b :after ?lo :before ?hi} position ?at)}
          :assert #{(?b :block/inserted-at* ?at)}})
 
 ; Position a block before its inserted successor, after a placed block.
@@ -518,7 +521,7 @@
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/at* ?lo)
   (?x :block/inserted-at* ?hi)
-  ({:member ?b :after ?lo :before ?hi} dialog/position ?at)}
+  ({:member ?b :after ?lo :before ?hi} position ?at)}
          :assert #{(?b :block/inserted-at* ?at)}})
 
 ; Position a block before its placed successor, after an inserted block.
@@ -526,7 +529,7 @@
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/inserted-at* ?lo)
   (?x :block/at* ?hi)
-  ({:member ?b :after ?lo :before ?hi} dialog/position ?at)}
+  ({:member ?b :after ?lo :before ?hi} position ?at)}
          :assert #{(?b :block/inserted-at* ?at)}})
 
 ; Position a block before its inserted successor, after an inserted block.
@@ -534,7 +537,7 @@
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/inserted-at* ?lo)
   (?x :block/inserted-at* ?hi)
-  ({:member ?b :after ?lo :before ?hi} dialog/position ?at)}
+  ({:member ?b :after ?lo :before ?hi} position ?at)}
          :assert #{(?b :block/inserted-at* ?at)}})
 
 ; The derived position becomes the block's entry in the sequence. YAML 835.

@@ -6,10 +6,11 @@
 
 use anyhow::Result;
 use dialog_html::{HtmlError, HtmlHost, HtmlNode};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::Edit;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step};
 
 #[path = "../../dialog-notation/tests/support/session.rs"]
 mod session;

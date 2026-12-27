@@ -9,7 +9,8 @@
 use anyhow::Result;
 use dialog_html::StringHost;
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, apply, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -41,7 +42,8 @@ fn chain() -> String {
             _ => format!("(?x :chain/c{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(assert (?x :chain/c{at}* {{:v ?v}})\n  {premise})\n"
+            "(claim :chain/c{at}* :the xyz.chain/c{at} :as {{:v any}})
+             (assert (?x :chain/c{at}* {{:v ?v}})\n  {premise})\n"
         ));
     }
     text

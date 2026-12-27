@@ -10,7 +10,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Declaration, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Declaration};
 use dialog_query::AttributeDescriptor;
 
 #[path = "support/session.rs"]
@@ -35,6 +36,7 @@ const SIZED: [(&str, &str); 10] = [
 fn declared(word: &str) -> AttributeDescriptor {
     let text = format!(
         "(claim :reading/size :the xyz.reading/size :as {word})\n\
+         (claim :reading/item :the xyz.reading/item :as {{:size {word}}})\n\
          (assert (?r :reading/item {{:size ?size}})\n  (?r :reading/size ?size))\n"
     );
     let checked = check(&Analyzer::new().expect("the prelude"), &text);
@@ -220,6 +222,7 @@ async fn it_reads_back_what_it_writes_under_a_sized_type() -> Result<()> {
         .submit(
             r#"
             (claim :reading/size :the xyz.reading/size :as natural8)
+            (claim :reading/item :the xyz.reading/item :as {:size natural8})
             (assert (?r :reading/item {:size ?size})
               (?r :reading/size ?size))
             (assert (reading:a :reading/size 25))

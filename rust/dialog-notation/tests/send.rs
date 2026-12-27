@@ -14,9 +14,10 @@
 #![allow(deprecated)]
 
 use anyhow::{Result, anyhow};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::store::Read;
-use dialog_notation::{Analyzer, Checked, Step, answer, apply, check, stage};
+use dialog_notation::{Analyzer, Checked, Step, answer, apply, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::descriptor::ConceptDescriptor;
@@ -42,6 +43,7 @@ const DOCUMENT: &str = r#"
 /// rule of its own, and a select of a view, so it is a `Subscription`.
 const ASKED: &str = r#"
     (claim :task/title :the xyz.task/title :as text)
+    (claim :task/named :the xyz.task/named :as text)
     (assert (?t :task/named ?title) (?t :task/title ?title))
     (select (?t :task/named ?n) (?t :task/title ?n))
     (claim :task/row :the xyz.task/row :as {:html any})

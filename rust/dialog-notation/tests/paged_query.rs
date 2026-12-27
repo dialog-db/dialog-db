@@ -11,11 +11,12 @@
 
 use anyhow::Result;
 use dialog_html::StringHost;
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Checked, Step, check, stage};
+use dialog_notation::{Analyzer, Checked, Step, stage};
 
 #[path = "support/session.rs"]
 mod session;
@@ -237,7 +238,7 @@ async fn it_takes_bounds_from_the_windows_session_facts() -> Result<()> {
     let mut notebook = opened().await?;
     write(
         &mut notebook,
-        r#"(assert (?w :list/span* {:key ?k})
+        r#"(claim :list/span* :the demo.list/span :as {:key text}) (assert (?w :list/span* {:key ?k})
              (?w :window/list ?l :in :session) (?w :window/from ?lo :in :session) (?w :window/to ?hi :in :session)
              (?l :list/item* {?k ?r})
              (?lo <= ?k)

@@ -21,8 +21,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Claim, Relations};
-use dialog_notation::{Analyzer, Error, Syntax, check};
+use dialog_notation::{Analyzer, Error, Syntax};
 
 #[path = "support/session.rs"]
 mod session;
@@ -65,7 +66,8 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 /// confirm; R46–R48): a layer ending its head, in either spelling of the
 /// head, or said in its map, is refused, `Error::ClaimLayer`, naming the
 /// layer and the claim's name, and nothing is declared. A claim's
-/// attribute may follow the head bare: both spellings are one claim, of
+/// attribute may follow the head bare (older-claim-spelling: both are
+/// written here on purpose): both spellings are one claim, of
 /// one reference, shown in the spelling with a map. (It read the claim's
 /// layer before; where its facts are kept is now said on each fact.)
 #[dialog_common::test]
@@ -106,12 +108,9 @@ fn it_refuses_a_claims_layer_in_its_head_and_after_it() -> Result<()> {
         );
         assert!(relations.claims("todo/title").is_empty(), "{written}");
     }
-    let shown = "(claim :todo/title :the app.todo/title :as text)";
+    let shown = "(claim (:todo/title text) {:the :app.todo/title})";
     let expected = the_claim(shown, "todo/title")?;
-    let claim = the_claim(
-        "(claim :todo/title :the app.todo/title :as text)",
-        "todo/title",
-    )?;
+    let claim = the_claim("(claim (:todo/title text) :app.todo/title)", "todo/title")?;
     assert_eq!(claim, expected);
     assert_eq!(claim.refers(), expected.refers());
     assert_eq!(claim.form.to_string(), shown);
@@ -119,7 +118,7 @@ fn it_refuses_a_claims_layer_in_its_head_and_after_it() -> Result<()> {
     assert_eq!(claim.the, "app.todo/title");
     // A record the head applies its name to, and a description.
     let card = the_claim(
-        "; How a todo is shown.\n(claim :todo/card :the app.todo/card :as {:title text})",
+        "; How a todo is shown.\n(claim (:todo/card {:title text}) :app.todo/card)",
         "todo/card",
     )?;
     assert_eq!(card.the, "app.todo/card");
@@ -139,11 +138,11 @@ fn it_refuses_a_claims_layer_in_its_head_and_after_it() -> Result<()> {
 #[dialog_common::test]
 fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
     let bare = the_claim(
-        "(claim :todo/toggle :the app.todo/toggle :as {:item entity})",
+        "(claim (:todo/toggle {:item entity}) :app.todo/toggle)",
         "todo/toggle!",
     )?;
     let mapped = the_claim(
-        "(claim :todo/toggle :the app.todo/toggle :as {:item entity})",
+        "(claim (:todo/toggle {:item entity}) {:the :app.todo/toggle})",
         "todo/toggle!",
     )?;
     assert_eq!(bare, mapped);
@@ -428,6 +427,7 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
 const CARDS: &str = r#"
     (claim :doc/local* :the app.doc/local :as {:rank integer :title text})
     (claim :doc/shared* :the app.doc/shared :as {:rank integer :title text})
+    (claim :doc/card :the demo.doc/card :as {:rank any :title any})
     (assert (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))
     (assert (?d :doc/card {:rank (max ?r) :title ?t})
@@ -521,11 +521,13 @@ const CARD_CLAIMS: &str = r#"
 
 /// The definition of the card that reads the local claim.
 const LOCAL_CARD: &str = r#"
+    (claim :doc/card :the demo.doc/card :as {:rank any :title any})
     (assert (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))"#;
 
 /// The definition of the card that reads the shared claim.
 const SHARED_CARD: &str = r#"
+    (claim :doc/card :the demo.doc/card :as {:rank any :title any})
     (assert (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/shared* {:rank ?r :title ?t}))"#;
 

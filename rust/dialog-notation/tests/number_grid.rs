@@ -353,11 +353,15 @@ impl<E: Writer> Grid<E> {
             let Question { body, subject, .. } = question;
             let other = subject.other();
             install.push_str(&format!(
-                "(claim :j{at}/v* :the xyz.j{at}/v :as any)\n(assert (?p :j{at}/v* {other}) {body})\n\
+                "(claim :j{at}/v* :the xyz.j{at}/v :as any)\n(deduce {{:when #{{{body}}} :assert #{{(?p :j{at}/v* {other})}}}})\n\
+                 (claim :c{at}/p :the demo.c{at}/p :as {{:x entity}})
                  (assert (?p :c{at}/p {{:x ?p}}) {body})\n"
             ));
             if other == "?q" {
-                install.push_str(&format!("(assert (?q :c{at}/q {{:x ?q}}) {body})\n"));
+                install.push_str(&format!(
+                    "(claim :c{at}/q :the demo.c{at}/q :as {{:x entity}})
+                 (assert (?q :c{at}/q {{:x ?q}}) {body})\n"
+                ));
             }
         }
         let (_, said) = self.notebook.submit(&install).await?;
@@ -892,7 +896,7 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
             format!(
                 "(claim :o/{word} :the xyz.o/{word} :as {{:n any :v (option {word})}})\n\
                  (assert (?p :o/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n\
-                 (assert (?p :u/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
+                 (assert (?p :app.u/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
             )
         })
         .collect();
@@ -902,13 +906,17 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
     for (left, one) in CLAIMS {
         for (right, other) in CLAIMS {
             // The claim says the type of `o`'s member, and none of `u`'s.
-            for concept in ["o", "u"] {
+            for concept in [":o", ":app.u"] {
                 let pairs = (0..grid.numbers.len())
                     .flat_map(|p| (0..grid.numbers.len()).map(move |q| (p, q)))
                     .filter(|(p, q)| meets(&grid.numbers[*p], one, &grid.numbers[*q], other))
                     .collect::<BTreeSet<_>>();
                 let first = format!("(?p :g/{left} ?v)");
-                let second = format!("(?q :{concept}/{right} {{:n ?n :v ?v}})");
+                let member = match concept {
+                    ":o" => "(option ?v)",
+                    _ => "?v",
+                };
+                let second = format!("(?q {concept}/{right} {{:n ?n :v {member}}})");
                 for (body, subject) in [
                     (format!("{first} {second}"), Subject::Left),
                     (format!("{second} {first}"), Subject::Right),

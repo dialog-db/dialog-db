@@ -1,7 +1,8 @@
 //! One value read by several facts that may each be missing, of types that
 //! have no value in common: it matches where every fact is missing, and the
 //! order the reads are written in changes neither that nor whether the body
-//! is accepted (#1535).
+//! is accepted (#1535). So it is under two names that `=` ties, in every form
+//! a body is written in (#1094, #1584).
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -9,7 +10,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -149,5 +151,174 @@ fn it_refuses_two_number_types_that_may_be_missing_alike_in_any_order() -> Resul
             assert_eq!(said.len(), 1, "{form} {names:?}: {said:#?}");
         }
     }
+    Ok(())
+}
+
+/// The subjects a row of `rows` begins with.
+fn answered(rows: &[String]) -> BTreeSet<String> {
+    rows.iter()
+        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// `(?v = ?w)` holds where both are the same value and where both are
+/// missing, and not where one is, so it says what one name in both places
+/// does: in a concept, a short `deduce` and one with `:when`, in every order
+/// of the premises, and in a select that begins with a plain read, in every
+/// order of what follows it. A select that begins with an optional read of
+/// another type, or with the `=`, is refused, as it was before.
+#[dialog_common::test]
+async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<()> {
+    let bodies: [(&[&str], &[&str]); 12] = [
+        // One name in both places.
+        (&["(?p :a/m (option ?v))"], &["z:1", "z:2"]),
+        // Two of one type.
+        (&["(?p :a/m (option ?w))", "(?v = ?w)"], &["z:1", "z:2"]),
+        (&["(?p :a/m (option ?w))", "(?w = ?v)"], &["z:1", "z:2"]),
+        // Two that have no value in common.
+        (&["(?p :a/b (option ?w))", "(?v = ?w)"], &["z:2"]),
+        // One that is nowhere else, by itself and between two that are.
+        (&["(?v = ?w)"], &["z:1", "z:2", "z:3", "z:4"]),
+        (
+            &["(?p :a/m (option ?w))", "(?v = ?o)", "(?o = ?w)"],
+            &["z:1", "z:2"],
+        ),
+        // One that is there makes the other be there.
+        (&["(?p :a/m ?w)", "(?v = ?w)"], &["z:1"]),
+        (
+            &["(?p :a/m (option ?w))", "(?v = ?w)", "(?w < 9)"],
+            &["z:1"],
+        ),
+        (
+            &["(?v = ?w)", "({:of ?w :by 2} math-quotient ?q)"],
+            &["z:1", "z:3", "z:4"],
+        ),
+        // What `=` holds of, `unless` leaves out.
+        (
+            &["(?p :a/m (option ?w))", "(unless (?v = ?w))"],
+            &["z:3", "z:4"],
+        ),
+        // A constant is there.
+        (&["(?v = 4)"], &["z:1", "z:3", "z:4"]),
+        (&["(?v = ?w)", "(?w = 4)"], &["z:1", "z:3", "z:4"]),
+    ];
+    let mut differing = Vec::new();
+    for (rest, expected) in bodies {
+        let expected: BTreeSet<String> = expected.iter().map(ToString::to_string).collect();
+        let premises = [&["(?p :a/t ?t)", "(?p :a/n (option ?v))"][..], rest].concat();
+        for order in orders(&premises) {
+            let body = order.join(" ");
+            for form in [
+                "",
+                "(assert (?p :c/r* {:t ?t}) BODY)",
+                "(assert (?p :out/r* ?t) BODY)",
+                "(deduce {:when #{BODY} :assert #{(?p :out/r* ?t)}})",
+            ] {
+                let mut notebook = Notebook::open().await?;
+                notebook
+                    .submit(
+                        r#"(claim :a/t :the xyz.a/t :as text) (claim :a/n :the xyz.a/n :as natural)
+                           (claim :a/m :the xyz.a/m :as natural) (claim :a/b :the xyz.a/b :as boolean)
+                           (claim :out/r* :the xyz.out/r :as text)
+                           (claim :c/r* :the xyz.c/r :as {:t text})
+                           (assert (z:1 :a/t "1" :a/n 4 :a/m 4))
+                           (assert (z:2 :a/t "2"))
+                           (assert (z:3 :a/t "3" :a/n 4))
+                           (assert (z:4 :a/t "4" :a/n 4 :a/m 5))"#,
+                    )
+                    .await?;
+                let ask = match form {
+                    "" => format!("(select (?p :a/t ?t) {body})"),
+                    rule if rule.contains(":c/r*") => "(select (?p :c/r* {:t ?t}))".to_string(),
+                    _ => "(select (?p :out/r* ?t))".to_string(),
+                };
+                let mut said = Vec::new();
+                let mut rows = Vec::new();
+                for text in [form.replace("BODY", &body), ask] {
+                    match notebook.submitted(&text).await {
+                        Ok((found, told)) => {
+                            rows = found;
+                            said.extend(told.into_iter().map(|told| told.message));
+                        }
+                        Err(refused) => {
+                            rows.clear();
+                            said.push(format!("{refused:#}"));
+                            break;
+                        }
+                    }
+                }
+                let found = answered(&rows);
+                if found != expected {
+                    differing.push(format!("{form} {body}: {found:?} {said:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        differing.is_empty(),
+        "{} differ: {:#?}",
+        differing.len(),
+        &differing[..differing.len().min(40)]
+    );
+    Ok(())
+}
+
+/// What a head says of a variable that `=` ties to one that may be missing
+/// is what it says of that one: a record leaves the member out, a count
+/// counts none, and a list of it concludes nothing. A head that is the value
+/// itself is refused for both, in the map and in the row. A pair that
+/// nothing else says is no condition, and the rule is the one without it.
+#[dialog_common::test]
+async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to() -> Result<()> {
+    let submitted = async |rule: &str| -> Result<Vec<String>> {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(
+                r#"(claim :a/t :the xyz.a/t :as text) (claim :a/n :the xyz.a/n :as natural)
+                   (claim :out/r* :the xyz.out/r :as any)
+                   (assert (z:1 :a/t "1" :a/n 4)) (assert (z:2 :a/t "2"))"#,
+            )
+            .await?;
+        notebook.submitted(rule).await?;
+        Ok(notebook.submitted("(select (?p :out/r* ?r))").await?.0)
+    };
+    let written = async |head: &str, body: &str| -> Result<Vec<String>> {
+        let rule = format!("(deduce {{:when #{{{body}}} :assert #{{(?p :out/r* {head})}}}})");
+        submitted(&rule).await
+    };
+    let read = "(?p :a/t ?t) (?p :a/n (option ?v))";
+    for (head, second) in [
+        ("{:x V}", Some("{}")),
+        ("(count V)", Some("0")),
+        ("V", None),
+        ("[V]", None),
+    ] {
+        let one = written(&head.replace('V', "?v"), read).await;
+        if head != "V" {
+            let missing = second.map(|value| format!("(z:2 :out/r* {value})"));
+            let found = one?;
+            assert_eq!(
+                found.iter().find(|row| row.starts_with("(z:2")),
+                missing.as_ref()
+            );
+            for tie in ["(?v = ?w)", "(?w = ?v)", "(?v = ?o) (?w = ?o)"] {
+                let tied = written(&head.replace('V', "?w"), &format!("{read} {tie}")).await?;
+                assert_eq!(tied, found, "{head} {tie}");
+            }
+        } else {
+            let row = format!("(assert (?p :out/r* ?w) {read} (?v = ?w))");
+            let tied = written("?w", &format!("{read} (?v = ?w)")).await;
+            for refused in [one, tied, submitted(&row).await] {
+                let said = format!("{:#}", refused.expect_err("a bare head"));
+                assert!(said.contains("only an optional premise binds"), "{said}");
+            }
+        }
+    }
+    let plain = written("?t", "(?p :a/t ?t)").await?;
+    assert_eq!(plain.len(), 2, "{plain:?}");
+    assert_eq!(written("?t", "(?p :a/t ?t) (?x = ?y)").await?, plain);
+    let row = submitted("(assert (?p :out/r* ?t) (?p :a/t ?t) (?x = ?y))").await?;
+    assert_eq!(row, plain);
     Ok(())
 }

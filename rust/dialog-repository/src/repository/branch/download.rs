@@ -25,7 +25,7 @@ use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Resolve;
 use futures_util::StreamExt as _;
 
-use dialog_corpus::history::{History as _, TreeHistory};
+use dialog_corpus::history::{TreeHistory, extend_skips};
 
 use crate::HeldCaches;
 use crate::repository::archive::{erased, routes};
@@ -244,10 +244,12 @@ impl<'a> DownloadBranch<'a> {
                 // it adopts is kept at a key hashed from that head's version,
                 // which the walk above reaches only when the replica held a
                 // leaf beside it. Read it, so the first commit on the
-                // adopted head waits on nothing.
+                // adopted head waits on nothing. One that cannot be read
+                // stops the pull no more than it stops that commit.
                 if let Some(adopted) = adopted {
-                    TreeHistory::from_root(subject.clone(), adopted.tree.hash(), erased(env))
-                        .revision_record(&adopted.version())
+                    let history =
+                        TreeHistory::from_root(subject.clone(), adopted.tree.hash(), erased(env));
+                    extend_skips(&history, &adopted.version())
                         .await
                         .map_err(|error| DownloadError::Snapshot(error.into()))?;
                 }

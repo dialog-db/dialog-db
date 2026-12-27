@@ -15,12 +15,13 @@
 use anyhow::Result;
 use dialog_html::wire::{WireHost, WireOp};
 use dialog_html::{HtmlMount, HtmlNode, StringHost};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Broadcast, LevelRow, Mount, TextLog};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{Shape, ShapeError, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Error, Step, Syntax, check};
+use dialog_notation::{Analyzer, Error, Step, Syntax};
 
 #[path = "support/session.rs"]
 mod session;
@@ -1467,9 +1468,9 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
     let (report, diagnostics) = notebook
         .submit(
             r#"(claim :card/title :the xyz.card/title :as text)
-               (deduce {:when #{(expand (app/view ?head ?premise))}
-                        :assert #{(syntax (assert ?head ?premise))}
-                        :name :app/view})
+               (claim :card/heading :the xyz.card/heading :as {:title text})
+               (deduce {:when #{(?f :syntax-form `(app/view ?head ?premise))}
+                        :assert #{(?f :syntax-expansion* `(assert ?head ?premise))}} @name :app/view)
                (app/view (?c :card/heading {:title ?t}) (?c :card/title ?t))
                (assert (card:a :card/title "one"))
                (select (?c :card/heading {:title ?t}))"#,
@@ -1501,23 +1502,28 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
 /// declaring again seven claims `notebook.clj` and core declare: seven
 /// forms fewer, and alone four more uses of core's `:site/branch`
 /// refused; with core in front nothing is refused and the same 52 forms
-/// compile.
+/// compile. Three claims more since a concept's name needs one.
 #[test]
 fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     let measure = |documents: &[&str]| -> Result<(usize, usize, usize)> {
         let text = documents.join("\n");
-        let checked = dialog_notation::check_forms(&analyzer()?, &text);
+        let checked = dialog_notation::compiler::check_forms(&analyzer()?, &text);
         for refused in checked.refusals() {
             session::spoken(&text, &refused.message);
         }
         let forms = dialog_notation::parse(&text)?.len();
         let compiled: std::collections::BTreeSet<usize> =
             checked.step_forms().iter().copied().collect();
-        Ok((forms, checked.refusals().count(), compiled.len()))
+        // A form refused for several problems is one form.
+        let refused: std::collections::BTreeSet<_> = checked
+            .refusals()
+            .map(|refused| refused.path.first().cloned())
+            .collect();
+        Ok((forms, refused.len(), compiled.len()))
     };
-    assert_eq!(measure(&[NOTEBOOK, NOTEBOOK_VIEWS])?, (80, 8, 44));
-    assert_eq!(measure(&[CORE, NOTEBOOK, NOTEBOOK_VIEWS])?, (98, 0, 52));
-    assert_eq!(measure(&[CORE, TABLE, TABLE_VIEWS])?, (82, 0, 35));
+    assert_eq!(measure(&[NOTEBOOK, NOTEBOOK_VIEWS])?, (83, 8, 44));
+    assert_eq!(measure(&[CORE, NOTEBOOK, NOTEBOOK_VIEWS])?, (101, 0, 52));
+    assert_eq!(measure(&[CORE, TABLE, TABLE_VIEWS])?, (86, 0, 35));
     Ok(())
 }
 
@@ -1730,6 +1736,7 @@ const PEOPLE_VIEWS: &str = r#"
       (?line = [:li ?title ... #{[:em ?label]}]))
 
     ; The greatest label, elected in a concept's head.
+    (claim :todo/top-label :the xyz.todo/top-label :as {:label any})
     (assert (?t :todo/top-label {:label (max ?label)})
       (?t :todo/title _)
       (?t :todo/label* ?label))
@@ -1805,8 +1812,8 @@ async fn it_repeats_a_field_read_through_its_starred_claim() -> Result<()> {
 async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()> {
     let notebook = people(
         r#"(induce {:when   #{(todo:1 :todo/label* "home")}
-                    :assert #{(:memory claim/many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
-                              (:memory claim/many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
+                    :assert #{(:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
+                              (:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
            (assert (todo:1 :todo/label* "home"))"#,
     )
     .await?;
@@ -1920,6 +1927,7 @@ async fn it_shows_one_value_of_a_field_read_in_the_view_by_max() -> Result<()> {
 async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
     let whole = r#"
         (claim :list/x :the app.list/x :as {:html any})
+        (claim :list/every :the xyz.list/every :as {:todos any})
         (assert (?l :list/every {:todos [... #{?t}]}) (?l :list/name _) (?t :todo/list ?l))
         (view/html (?l :list/x ?x) (?l :list/every {:todos ?all}) (?x = [:ul ?all]))"#;
     let refused = refusal(&[CONCEPTS], whole);

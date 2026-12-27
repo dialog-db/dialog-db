@@ -110,8 +110,11 @@ async fn read(
     for (at, order) in orders(premises.len()).into_iter().enumerate() {
         let body: Vec<&str> = order.iter().map(|at| premises[*at]).collect();
         let body = body.join(" ");
-        book.submit(&format!("(assert (?m :q/{name}-{at}* {{:k ?k}}) {body})"))
-            .await?;
+        book.submit(&format!(
+            "(claim :q/{name}-{at}* :the demo.q/{name}-{at} :as {{:k text}})
+                              (assert (?m :q/{name}-{at}* {{:k ?k}}) {body})"
+        ))
+        .await?;
         let (_, _standing, mut live) =
             book.counted(&format!("(select (?m :q/{name}-{at}* ?v))"))?;
         book.branch.refresh(&book.operator).await?;
@@ -223,12 +226,12 @@ async fn it_reads_a_window_alone_whose_bounds_are_facts_or_computed() -> Result<
     let computed = [
         "(?p :p/log ?c)",
         "(?p :p/at ?n)",
-        "({:of ?n :with 1000} math/sum ?i)",
-        "({:of ?n :with 1010} math/sum ?j)",
-        "({:value ?i} text/from ?s)",
-        "({:value ?j} text/from ?t)",
-        "({:first \"n\" :second ?s} text/concatenate ?a)",
-        "({:first \"n\" :second ?t} text/concatenate ?b)",
+        "({:of ?n :with 1000} math-sum ?i)",
+        "({:of ?n :with 1010} math-sum ?j)",
+        "({:value ?i} text-from ?s)",
+        "({:value ?j} text-from ?t)",
+        "({:first \"n\" :second ?s} text-concatenate ?a)",
+        "({:first \"n\" :second ?t} text-concatenate ?b)",
         ENTRY,
         "(?k >= ?a)",
         "(?k < ?b)",
@@ -263,9 +266,9 @@ async fn it_reads_no_list_once_for_each_pair() -> Result<()> {
     let filtered = [
         "(log:0 :l/log {?k ?m})",
         "(page:0 :p/at ?n)",
-        "({:of ?n :with 1000} math/sum ?i)",
-        "({:value ?i} text/from ?s)",
-        "({:first \"n\" :second ?s} text/concatenate ?a)",
+        "({:of ?n :with 1000} math-sum ?i)",
+        "({:value ?i} text-from ?s)",
+        "({:first \"n\" :second ?s} text-concatenate ?a)",
         "(?k >= ?a)",
         "(?k < \"n1110\")",
         TEXT,
@@ -325,7 +328,8 @@ async fn it_answers_as_the_comparison_does_whatever_the_bound() -> Result<()> {
                 let kept = keys.iter().filter(|key| keeps(key, bound)).count();
                 let submitted = book
                     .submit(&format!(
-                        "(assert (?c {name} {{:k ?k}}) (?c :l/log {{?k ?m}}) {comparison})"
+                        "(claim ({name} {{:k text}}) :eg.q/of-{at}-{by}-{side})
+                         (assert (?c {name} {{:k ?k}}) (?c :l/log {{?k ?m}}) {comparison})"
                     ))
                     .await;
                 // A key given by `=` that no entry can have is refused.

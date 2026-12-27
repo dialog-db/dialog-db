@@ -12,6 +12,7 @@
 use anyhow::Result;
 use dialog_notation::Error;
 use dialog_notation::view::shape::ShapeError;
+use dialog_query::SetPatternError;
 
 #[path = "support/session.rs"]
 mod session;
@@ -49,6 +50,7 @@ const TODOS: &str = r#"
 
 /// The cards of the to-dos, each with the whole of its tags.
 const CARD: &str = r#"
+    (claim :todo/card :the xyz.todo/card :as {:tags any :title text})
     (assert (?t :todo/card {:title ?title :tags (distinct ?g)})
       (?t :todo/title ?title)
       (?t :todo/tag* ?g))
@@ -68,7 +70,8 @@ async fn it_answers_a_row_for_each_way_its_conditions_hold() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(
-            "(assert (?t :todo/tagged* {:title ?title :tag ?g})
+            "(claim :todo/tagged* :the xyz.todo/tagged :as {:tag text :title text})
+             (assert (?t :todo/tagged* {:title ?title :tag ?g})
                (?t :todo/title ?title)
                (?t :todo/tag* ?g))",
         )
@@ -105,11 +108,15 @@ async fn it_collects_the_whole_of_a_field_as_a_set() -> Result<()> {
 }
 
 /// A set of constants is stored as a set, and is found and answered as
-/// one whatever order it is written in. A set with a variable among its
-/// members is refused where it would be matched or written: a set has
-/// no order to match its members in one by one.
+/// one whatever order it is written in. A set with a part after `...` is
+/// a pattern where it is matched, which parts the members of the set it
+/// meets, whichever part is written first; one that takes a member by a
+/// variable without `...` is refused, and so is one whose parts do not
+/// say which of them holds a member. Where a rule
+/// concludes a set with a variable among its members, it concludes the
+/// set of what they are.
 #[dialog_common::test]
-async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
+async fn it_parts_a_set_a_read_names_members_of_and_builds_one_a_rule_concludes() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
@@ -123,23 +130,57 @@ async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
         vec!["(s:1 :s/v #{1 5})"]
     );
     for text in [
-        "(select (?e :s/v #{?a 5}))",
-        "(select (?e :s/v #{5 ?a}))",
-        "(induce {:when   #{(?e :s/v #{?a 5})}
-                  :assert #{(?e :s/w ?a)}})",
-        "(induce {:when   #{(?e :s/v [?a 5])}
-                  :assert #{(?e :s/w #{?a 5})}})",
-        "(assert (?e :s/w #{?a 5}) (?e :s/v [?a 5]))",
+        "(select (?e :s/v #{... ?a 5}))",
+        "(select (?e :s/v #{5 ... ?a}))",
     ] {
-        assert!(
-            matches!(refused(&mut notebook, text).await, Error::Unsupported(why) if why.contains("not a constant")),
+        assert_eq!(
+            report(&mut notebook, text).await?,
+            vec!["(s:1 :s/v #{1 5})"],
             "{text}"
         );
     }
-    // Nothing was written by the refusals.
+    // No member of the set is 6, and a set of 5 alone is another set.
+    for text in ["(select (?e :s/v #{... ?a 6}))", "(select (?e :s/v #{5}))"] {
+        assert_eq!(
+            report(&mut notebook, text).await?,
+            Vec::<String>::new(),
+            "{text}"
+        );
+    }
+    for text in [
+        "(select (?e :s/v #{?a}))",
+        "(select (?e :s/v #{?a 5}))",
+        "(select (?e :s/v #{?a ... ?b}))",
+        "(select (?e :s/v #{... ?a ... ?b}))",
+    ] {
+        assert!(
+            matches!(
+                refused(&mut notebook, text).await,
+                Error::SetPattern(
+                    _,
+                    SetPatternError::EqualSpecificity { .. } | SetPatternError::VariablePart { .. }
+                )
+            ),
+            "{text}"
+        );
+    }
+    // Nothing was written by the refusals, and nothing concludes
+    // `:s/w` yet.
     assert_eq!(
         report(&mut notebook, "(select (?e :s/w ?w))").await?,
         Vec::<String>::new()
+    );
+    // Where a set is written, one with a variable among its members is
+    // the set of what they are: of the list `[7 5]`, the set of 7 and 5.
+    notebook
+        .submit(
+            "(assert (s:2 :s/v [7 5]))
+             (assert (?e :s/w #{?a 5}) (?e :s/v [?a 5]))",
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?e :s/w ?w))").await?,
+        vec!["(s:2 :s/w #{5 7})"]
     );
     Ok(())
 }
@@ -156,7 +197,8 @@ struct Watched {
 impl Watched {
     fn of(notebook: &Notebook, definitions: &str, select: &str) -> Result<Self> {
         let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = dialog_notation::check(&analyzer, &format!("{definitions}\n{select}"));
+        let checked =
+            dialog_notation::compiler::check(&analyzer, &format!("{definitions}\n{select}"));
         let subscription = checked
             .steps()
             .iter()
@@ -310,7 +352,8 @@ async fn it_counts_what_was_collected() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(
-            "(assert (?t :todo/counted {:title ?title :tags (count ?g)})
+            "(claim :todo/counted :the xyz.todo/counted :as {:tags any :title text})
+             (assert (?t :todo/counted {:title ?title :tags (count ?g)})
                (?t :todo/title ?title)
                (?t :todo/tag* ?g))",
         )
@@ -324,7 +367,7 @@ async fn it_counts_what_was_collected() -> Result<()> {
     );
     let summed = refused(
         &mut notebook,
-        "(assert (?t :todo/summed {:n (sum ?g)})
+        "(claim :todo/summed :the xyz.todo/summed :as {:n any}) (assert (?t :todo/summed {:n (sum ?g)})
            (?t :todo/title ?title)
            (?t :todo/tag* ?g))",
     )
@@ -366,8 +409,10 @@ const LABELLED: &str = r#"
     (claim :item/raw-tag* :the xyz.item/tag :as text)
     (claim :item/label* :the xyz.item/label :as text)
     (claim :item/source :the xyz.item/source :as text)
+    (claim :item/tag* :the demo.item/tag :as text)
     (assert (?t :item/tag* ?g) (?t :item/raw-tag* ?g))
     (assert (?t :item/tag* ?g) (?t :item/label* ?g) (?t :item/source _))
+    (claim :item/card :the xyz.item/card :as {:tags any :title text})
     (assert (?t :item/card {:title ?title :tags (distinct ?g)})
       (?t :item/title ?title)
       (?t :item/tag* ?g))"#;
@@ -409,6 +454,7 @@ async fn it_collects_in_the_entity_position() -> Result<()> {
             r#"(claim :list/name :the xyz.list/name :as text)
                (claim :task/list :the xyz.task/list :as entity)
                (claim :task/state :the xyz.task/state :as keyword)
+               (claim :list/open :the xyz.list/open :as {:open any})
                (assert (?l :list/open {:open (distinct ?t)})
                  (?l :list/name _)
                  (?t :task/list ?l)
@@ -444,7 +490,7 @@ async fn it_refuses_a_concept_of_an_entity_that_only_gathers() -> Result<()> {
     let mut notebook = todos().await?;
     let error = refused(
         &mut notebook,
-        "(assert (?t :todo/bag {:tags (distinct ?g)})
+        "(claim :todo/bag :the xyz.todo/bag :as {:tags any}) (assert (?t :todo/bag {:tags (distinct ?g)})
            (?t :todo/tag* ?g))",
     )
     .await;
@@ -466,7 +512,8 @@ async fn it_gathers_a_term_its_gathered_premise_binds_alone() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(
-            "(assert (?t :todo/loose {:title ?title :tags (distinct ?g)})
+            "(claim :todo/loose :the xyz.todo/loose :as {:tags any :title text})
+             (assert (?t :todo/loose {:title ?title :tags (distinct ?g)})
                (?t :todo/title ?title)
                (?u :todo/tag* ?g))",
         )
@@ -525,7 +572,7 @@ async fn it_refuses_a_concept_that_gathers_from_itself() -> Result<()> {
     let mut notebook = todos().await?;
     let error = refused(
         &mut notebook,
-        "(assert (?t :todo/loop {:x (distinct ?x)})
+        "(claim :todo/loop :the xyz.todo/loop :as {:x any}) (assert (?t :todo/loop {:x (distinct ?x)})
            (?t :todo/title _)
            (?t :todo/loop ?x))",
     )
@@ -645,7 +692,9 @@ async fn it_pins_that_a_collection_is_a_set() -> Result<()> {
     notebook
         .submit(
             r#"(claim :memo/text :the xyz.memo/text :as text)
+               (claim :memo/texts :the xyz.memo/texts :as {:all any})
                (assert (memo:all :memo/texts {:all (distinct ?x)}) (?m :memo/text ?x))
+               (claim :memo/size :the xyz.memo/size :as {:texts any})
                (assert (memo:all :memo/size {:texts (count ?x)}) (?m :memo/text ?x))
                (assert (memo:1 :memo/text "same"))
                (assert (memo:2 :memo/text "same"))
@@ -674,7 +723,8 @@ async fn it_tells_a_count_what_it_counts() -> Result<()> {
     notebook.submit(base).await?;
     let counted = refused(
         &mut notebook,
-        "(assert (?t :q/ents {:n (count ?t)}) (?t :item/title ?x))",
+        "(claim :q/ents :the demo.q/ents :as {:n any})
+         (assert (?t :q/ents {:n (count ?t)}) (?t :item/title ?x))",
     )
     .await;
     assert!(
@@ -683,7 +733,8 @@ async fn it_tells_a_count_what_it_counts() -> Result<()> {
     );
     let summed = refused(
         &mut notebook,
-        "(assert (item:all :q/sum {:n (sum ?all)}) (?t :item/title ?all))",
+        "(claim :q/sum :the demo.q/sum :as {:n any})
+         (assert (item:all :q/sum {:n (sum ?all)}) (?t :item/title ?all))",
     )
     .await;
     assert!(
@@ -706,7 +757,8 @@ async fn it_refuses_collect_as_the_word_before_distinct() -> Result<()> {
     // In a concept's field, `collect` is no fold a field takes.
     let in_field = refused(
         &mut notebook,
-        "(assert (todo:all :todo/titles {:all (collect ?all)}) (?t :todo/title ?all))",
+        "(claim :todo/titles :the xyz.todo/titles :as {:all any})
+         (assert (todo:all :todo/titles {:all (collect ?all)}) (?t :todo/title ?all))",
     )
     .await;
     assert!(
@@ -714,7 +766,10 @@ async fn it_refuses_collect_as_the_word_before_distinct() -> Result<()> {
         "{in_field:?}"
     );
     notebook
-        .submit("(assert (todo:all :todo/titles {:all (distinct ?all)}) (?t :todo/title ?all))")
+        .submit(
+            "(claim :todo/titles :the xyz.todo/titles :as {:all any})
+                 (assert (todo:all :todo/titles {:all (distinct ?all)}) (?t :todo/title ?all))",
+        )
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?i :todo/titles ?all))").await?,

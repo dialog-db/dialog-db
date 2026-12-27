@@ -62,7 +62,9 @@ impl Notebook {
         let mut analyzer = Analyzer::new()
             .map_err(failed)?
             .with_policies(dialog_html::policies());
-        let checked = check(&analyzer, NOTEBOOK);
+        let checked = check(&analyzer, &branch, NOTEBOOK, &operator)
+            .await
+            .map_err(failed)?;
         if let Some(refused) = checked.refusals().next() {
             return Err(failed(&refused.message));
         }
@@ -119,7 +121,9 @@ impl Notebook {
 
     /// `text`, a command, committed through the stack, and drawn.
     async fn send(&mut self, text: &str) -> Result<Vec<Edit>, JsValue> {
-        let checked = check(&self.analyzer, text);
+        let checked = check(&self.analyzer, &self.branch, text, &self.operator)
+            .await
+            .map_err(failed)?;
         if let Some(refused) = checked.refusals().next() {
             return Err(failed(format!("{text}: {}", refused.message)));
         }

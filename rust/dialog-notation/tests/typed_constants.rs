@@ -7,7 +7,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -18,7 +19,8 @@ const CLAIMS: &str = "(claim :c/one :the xyz.c/one :as any)
     (claim :c/two :the xyz.c/two :as any)
     (claim :c/two :the xyz.c/words :as text)
     (claim :c/r :the xyz.c/r :as {:m any})
-    (claim :out/v* :the xyz.out/v :as any)";
+    (claim :out/v* :the xyz.out/v :as any)
+    (claim :k/v :the xyz.k/v :as {:v any})";
 
 /// What `text` is refused with beside [`CLAIMS`]; `None` where it is not.
 fn refusal(text: &str) -> Result<Option<Error>> {

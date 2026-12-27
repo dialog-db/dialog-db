@@ -1,6 +1,6 @@
 //! A concept infers its claim (`design/layer-resolution/journal.md`,
-//! 2026-12-09): a concept of a short name that no claim declares
-//! derives into the claim it infers for itself, its record typed by the
+//! 2026-12-09): a concept named in full, and a view, derives into the
+//! claim it infers for itself, its record typed by the
 //! claims its premises fit, an enum kept an enum, in whatever order the
 //! concepts are written.
 
@@ -10,14 +10,15 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::phase::claim::{Cardinality, Field};
 use dialog_notation::phase::{self, Claim, Relations, Type};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::{Analyzer, Error};
 
 /// The claims of a todo, and the concept of its model.
 const MODEL: &str = "(claim :todo/title :the app.todo/title :as text)
 (claim :todo/status :the app.todo/status :as [:done :todo])
-(assert (?todo :todo/model {:title ?title :status ?status})
+(assert (?todo :demo.todo/model {:title ?title :status ?status})
   (?todo :todo/title ?title)
   (?todo :todo/status ?status))";
 
@@ -70,19 +71,19 @@ fn record(members: &[(&str, Type)]) -> Type {
     )
 }
 
-/// A concept no claim declares infers its claim: its record's members,
-/// each of any type, as another definition may bind another (#1295), kept
-/// under its short name in the domain `concept`, one a subject: an unstarred
+/// A concept named in full, which no claim declares, infers its claim: its
+/// record's members, each of any type, as another definition may bind
+/// another (#1295), kept under that name, one a subject: an unstarred
 /// relation elects one whole candidate (`design/notation-integration.md`,
 /// A1).
 #[dialog_common::test]
 fn it_infers_a_concepts_claim_from_its_premises() -> Result<()> {
-    let claim = the_claim(MODEL, "todo/model")?;
+    let claim = the_claim(MODEL, "demo.todo/model")?;
     assert_eq!(
         claim.value,
         record(&[("status", Type::Any), ("title", Type::Any)])
     );
-    assert_eq!(claim.the, "concept.todo/model");
+    assert_eq!(claim.the, "demo.todo/model");
     assert_eq!(claim.cardinality, Cardinality::One);
     assert_eq!(claim.layer, None);
     assert!(claim.concept);
@@ -91,8 +92,9 @@ fn it_infers_a_concepts_claim_from_its_premises() -> Result<()> {
     // into, as before.
     let declared = the_claim(
         &format!(
-            "{MODEL}\n(claim :todo/model :the app.todo/model
-                        :as {{:title text :status [:done :todo]}})"
+            "{}\n(claim :todo/model :the app.todo/model
+                   :as {{:title text :status [:done :todo]}})",
+            MODEL.replace(":demo.todo/model", ":todo/model")
         ),
         "todo/model",
     )?;
@@ -106,11 +108,11 @@ fn it_infers_a_concepts_claim_from_its_premises() -> Result<()> {
 fn it_infers_a_chain_of_concepts_written_in_reverse() -> Result<()> {
     let chain = "(claim :todo/title :the app.todo/title :as text)
        (claim :todo/status :the app.todo/status :as [:done :todo])
-       (assert (?t :todo/third {:status ?s :title ?x}) (?t :todo/second {:status ?s :title ?x}))
-       (assert (?t :todo/second {:status ?s :title ?x}) (?t :todo/first {:status ?s :title ?x}))
-       (assert (?t :todo/first {:status ?s :title ?x}) (?t :todo/title ?x) (?t :todo/status ?s))";
+       (assert (?t :demo.todo/third {:status ?s :title ?x}) (?t :demo.todo/second {:status ?s :title ?x}))
+       (assert (?t :demo.todo/second {:status ?s :title ?x}) (?t :demo.todo/first {:status ?s :title ?x}))
+       (assert (?t :demo.todo/first {:status ?s :title ?x}) (?t :todo/title ?x) (?t :todo/status ?s))";
     let expected = record(&[("status", Type::Any), ("title", Type::Any)]);
-    for name in ["todo/first", "todo/second", "todo/third"] {
+    for name in ["demo.todo/first", "demo.todo/second", "demo.todo/third"] {
         assert_eq!(the_claim(chain, name)?.value, expected, "{name}");
     }
     let refused = refusals(chain)?;
@@ -125,10 +127,10 @@ fn it_infers_a_chain_of_concepts_written_in_reverse() -> Result<()> {
 fn it_infers_the_members_of_every_definition_of_a_concept() -> Result<()> {
     let text = "(claim :todo/title :the app.todo/title :as text)
        (claim :todo/status :the app.todo/status :as [:done :todo])
-       (assert (?t :todo/card {:title ?x}) (?t :todo/title ?x))
-       (assert (?t :todo/card {:title ?x :status ?s}) (?t :todo/title ?x) (?t :todo/status ?s))";
+       (assert (?t :demo.todo/card {:title ?x}) (?t :todo/title ?x))
+       (assert (?t :demo.todo/card {:title ?x :status ?s}) (?t :todo/title ?x) (?t :todo/status ?s))";
     assert!(refusals(text)?.is_empty());
-    let Type::Record(members) = the_claim(text, "todo/card")?.value else {
+    let Type::Record(members) = the_claim(text, "demo.todo/card")?.value else {
         panic!("a record");
     };
     let members: Vec<_> = members
@@ -139,8 +141,8 @@ fn it_infers_the_members_of_every_definition_of_a_concept() -> Result<()> {
     // Two definitions of one head are alternatives.
     let alternatives = "(claim :todo/title :the app.todo/title :as text)
        (claim :todo/note :the app.todo/note :as text)
-       (assert (?t :todo/card {:title ?x}) (?t :todo/title ?x))
-       (assert (?t :todo/card {:title ?x}) (?t :todo/note ?x))";
+       (assert (?t :demo.todo/card {:title ?x}) (?t :todo/title ?x))
+       (assert (?t :demo.todo/card {:title ?x}) (?t :todo/note ?x))";
     assert!(refusals(alternatives)?.is_empty());
     Ok(())
 }

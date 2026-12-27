@@ -7,7 +7,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -92,6 +93,7 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
         let mut notebook = open(&[
             &format!("(assert (?t :out/v* ?v) {read})"),
             &format!("(assert (?t :out/done* ?v) {read})"),
+            "(claim :k/v* :the xyz.k/v :as {:v any})",
             &format!("(assert (?t :k/v* {{:v ?v}}) {read})"),
             &format!("(effect {read} @name :app/e (assert (?t :c/one ?v)))"),
         ])
@@ -348,8 +350,9 @@ fn it_checks_a_write_by_the_listing_read() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
     for text in [
-        "(assert (?t :k/v* {:s ([:done :todo] ?v)}) (?t :c/any ?v))",
-        "(assert (?t :k/v* ([:done :todo] ?v)) (?t :c/any ?v))",
+        "(claim :k/v* :the demo.k/v :as {:s any})
+         (assert (?t :k/v* {:s ([:done :todo] ?v)}) (?t :c/any ?v))",
+        "(claim :k/v* :the demo.k/v :as any) (assert (?t :k/v* ([:done :todo] ?v)) (?t :c/any ?v))",
         "(select (?t :c/any ([1 2] ?v)))",
         "(select (?t :c/any ([] ?v)))",
         "(select (?t :c/any ([:done :todo] :done)))",
@@ -372,8 +375,7 @@ fn it_says_that_a_listing_in_a_write_types_no_read() -> Result<()> {
     let listed = "([:done :todo] ?v)";
     let advised = "write `?v` here, and `([:done :todo] ?v)` in the premise that reads it";
     for text in [
-        "(assert (?t :out/v* WRITTEN) (?t :c/any READ))",
-        "(assert (?t :out/r* {:s WRITTEN}) (?t :c/any READ))",
+        "(deduce {:when #{(?t :c/any READ)} :assert #{(?t :out/r* {:s WRITTEN})}})",
         "(deduce {:when #{(?t :c/any READ)} :assert #{(?t :out/v* WRITTEN)}})",
         "(effect (?t :c/any READ) @name :app/e (assert (?t :out/v* WRITTEN)))",
         "(effect (?t :c/any READ) @name :app/e (retract (?t :out/v* WRITTEN)))",
@@ -625,7 +627,9 @@ async fn it_answers_a_select_of_several_premises_as_a_rule() -> Result<()> {
                 1,
             ),
             (
-                format!("(?t :c/text* _) (?t :c/r* {{:n ([:{case} :huge] ?v)}})"),
+                format!(
+                    "(?t :c/text* _) (?t :c/r* {{:n (option ([:{case} :huge] ?v))}}) (entity ?v)"
+                ),
                 1,
             ),
             (
@@ -720,8 +724,8 @@ async fn it_reads_the_listing_of_a_variable_nothing_else_uses() -> Result<()> {
         "(assert (?t :d/m* ?v) (?t :c/m* ?v))",
         "(assert (?t :d/r* ?v) (?t :c/m* ?v))",
         "(assert (?t :d/r* ?v) (?t :c/next* ?n) (?n :d/r* ?v))",
-        "(assert (?t :k/v* {:v ?v}) (?t :c/one ?v))",
-        "(assert (?t :k/d* {:v ?v}) (?t :d/one ?v))",
+        "(claim :k/v* :the demo.k/v :as {:v any}) (assert (?t :k/v* {:v ?v}) (?t :c/one ?v))",
+        "(claim :k/d* :the demo.k/d :as {:v any}) (assert (?t :k/d* {:v ?v}) (?t :d/one ?v))",
         "(assert (t:1 :c/n 1))",
         "(assert (t:1 :c/one :a))",
         "(assert (t:1 :c/any :a))",
@@ -764,7 +768,10 @@ async fn it_reads_the_listing_of_a_variable_nothing_else_uses() -> Result<()> {
             .await
             .map_err(|error| error.context(body.clone()))?;
         notebook
-            .submit(&format!("(assert (?t :k/c{at}* {{:n ?n}}) {body})"))
+            .submit(&format!(
+                "(claim :k/c{at}* :the demo.k/c{at} :as {{:n any}})
+                              (assert (?t :k/c{at}* {{:n ?n}}) {body})"
+            ))
             .await
             .map_err(|error| error.context(body.clone()))?;
     }
@@ -890,6 +897,7 @@ async fn it_holds_where_unless_reads_another_type_than_the_constant() -> Result<
         for stored in [constant, other] {
             let mut notebook = open(&[
                 &format!("(assert (?t :out/v* ?v) {tied})"),
+                "(claim :k/v* :the xyz.k/v :as {:v any})",
                 &format!("(assert (?t :k/v* {{:v ?v}}) {tied})"),
                 "(assert (t:1 :c/any 1))",
                 &format!("(assert (t:1 :c/one {stored}))"),
@@ -973,12 +981,12 @@ async fn it_leaves_a_record_and_the_other_side_of_unless_to_the_elected_value() 
     Ok(())
 }
 
-/// A concept with no written claim gives its value no type, so a rule may
+/// A concept whose claim is of `any` gives its value no type, so a rule may
 /// not write one into a claim that lists cases. A listing written on what
 /// is read says the cases: the rule is taken, for a member and for a plain
 /// value, and a definition that comes later brings in no other case.
 #[dialog_common::test]
-async fn it_reads_the_cases_of_a_concept_with_no_claim() -> Result<()> {
+async fn it_reads_the_cases_of_a_concept_claimed_as_any() -> Result<()> {
     for (head, bare, read) in [
         ("(?t :k/w* ?v)", "(?t :k/w* ?v)", "(?t :k/w* (TYPE ?v))"),
         (
@@ -987,7 +995,11 @@ async fn it_reads_the_cases_of_a_concept_with_no_claim() -> Result<()> {
             "(?t :k/w* {:v (TYPE ?v)})",
         ),
     ] {
-        let first = format!("(assert {head} (?t :c/entity* ?v))");
+        let claim = format!(
+            "(claim ({}) :xyz.k/w)",
+            head[4..head.len() - 1].replace("?v", "any")
+        );
+        let first = format!("{claim} (assert {head} (?t :c/entity* ?v))");
         let refused = rules(&format!("{first} (assert (?t :out/done* ?v) {bare})"))?;
         assert!(
             matches!(refused, Err(Some(Error::Unlisted(_)))),
@@ -1078,6 +1090,7 @@ async fn it_reads_outside_unless_as_without_the_type_within() -> Result<()> {
                         let expected: &[&str] = if asked { &["t:1"] } else { &["t:1", "t:2"] };
                         let lines = [
                             format!("(assert (?t :out/v* [{at} ?v]) {body})"),
+                            format!("(claim :k/c{at} :the xyz.k/c{at} :as {{:v any}})"),
                             format!("(assert (?t :k/c{at} {{:v ?v}}) {body})"),
                         ];
                         for line in &lines {
@@ -1206,7 +1219,7 @@ async fn it_reads_a_listing_in_an_induce_and_in_a_view() -> Result<()> {
             &["t:1"],
         ),
         (
-            format!("(induce when: #{{{read} {listed}}} assert: #{{(?t :out/v* :seen)}})"),
+            format!("(induce {{:when #{{{read} {listed}}} :assert #{{(?t :out/v* :seen)}}}})"),
             seen,
             &["t:1"],
         ),

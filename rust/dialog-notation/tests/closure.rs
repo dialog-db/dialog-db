@@ -14,7 +14,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step};
 use dialog_query::DeductiveRule;
 
 #[path = "support/session.rs"]
@@ -32,7 +33,8 @@ const SIZES: &str = r#"
 /// rest of its body as `head` and `body` say.
 fn small(head: &str, body: &str) -> String {
     format!(
-        "(assert (?x :thing/label {{:is ?n {head}}})
+        "(claim :thing/label :the xyz.thing/label :as {{:is integer :display any}})
+         (assert (?x :thing/label {{:is ?n {head}}})
            (?x :thing/size ?n)
            (?n < 10)
            {body})"
@@ -165,7 +167,7 @@ fn it_lifts_nothing_through_a_negation_a_formula_or_a_comparison() -> Result<()>
     let head = identity(&small(":display :tui", ""))?;
     for body in [
         "(?d = ?n) (unless (?d = :tui))",
-        "({:of ?n :with 1} math/sum ?d)",
+        "({:of ?n :with 1} math-sum ?d)",
         "(?d = ?n) (unless (?d = 4))",
         "(?d = ?n) (?d <= 9)",
     ] {
@@ -216,7 +218,8 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
     );
     let concept = |display: &str, body: &str| {
         format!(
-            "(assert (?x :thing/small {{:display {display} :size ?n}})
+            "(claim :thing/small :the xyz.thing/small :as {{:display entity :size integer}})
+             (assert (?x :thing/small {{:display {display} :size ?n}})
                (?x :thing/size ?n)
                (?n < 10)
                {body})"
@@ -247,7 +250,9 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
 fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
     let claims = "(claim :todo/title :the app.todo/title :as text)
 (claim :todo/count :the app.todo/count :as natural)
-(claim :app/layer :the app.cfg/layer :as entity)";
+(claim :app/layer :the app.cfg/layer :as entity)
+(claim :p/x :the demo.p/x :as {:n natural})
+(claim :p/y :the demo.p/y :as {:title text})";
     let checked = check(
         &Analyzer::new().map_err(|error| Error::Refused(format!("{error}")))?,
         &format!("{claims}\n{definition}"),

@@ -51,6 +51,8 @@ pub mod catchup;
 pub mod commit;
 pub mod compare;
 pub mod documents;
+#[cfg(test)]
+mod first_load_tests;
 pub mod join;
 pub mod layers;
 pub mod merge;
@@ -59,11 +61,14 @@ mod negated_tests;
 pub mod numbers;
 #[cfg(test)]
 mod optional_layer_tests;
+#[cfg(test)]
+mod recursion_layer_tests;
 pub mod report;
 pub mod scenario;
 #[cfg(test)]
 mod stored_pick_tests;
 pub mod sweep;
+pub mod syncs;
 pub mod writer;
 
 pub use compare::{Against, Comparison, Row, Verdict, compare_dirs};
@@ -78,6 +83,8 @@ mod rule_lookup_tests;
 mod derived_reads_tests;
 #[cfg(test)]
 mod joined_reads_tests;
+#[cfg(test)]
+mod updated_layers_tests;
 
 /// Held by each test that counts requests while it counts: the counters are
 /// the whole process's, and `cargo test` runs the tests of a crate at once.

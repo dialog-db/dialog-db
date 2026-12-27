@@ -4,14 +4,16 @@ use dialog_common::{ConditionalSend, ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusExt;
 use dialog_corpus::tree::CorpusNode;
+use dialog_corpus::tree::selector_range;
 use dialog_corpus::{DialogCorpusError, Fact, FactStream, FactView, Selector};
 use dialog_effects::archive::Get;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_search_tree::nodes;
-use dialog_search_tree::{DialogSearchTreeError, Manifest};
+use dialog_search_tree::{DialogSearchTreeError, Manifest, NodeBody, Traversable as _, Visit};
 use dialog_storage::Blake3Hash;
-use futures_util::Stream;
+use futures_util::{Stream, TryStreamExt as _, pin_mut};
+use std::ops::Bound;
 
 use dialog_effects::archive::prelude::CatalogScope;
 
@@ -321,6 +323,48 @@ impl Select<'_> {
         // A node the replica lacks is an error to a local read, and one it
         // cannot read is no more at hand.
         tree.estimate(store, self.selector).await.is_ok()
+    }
+
+    /// Reads every node on the way to this select's range and in it, where
+    /// the range spreads over `limit` leaves or fewer. Each level is asked
+    /// for at once. Where an index node shows that it spreads over more, no
+    /// leaf is read.
+    pub(crate) async fn read_few<S>(
+        self,
+        limit: usize,
+        store: &S,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return Ok(());
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
+        let (first, last) =
+            selector_range(&self.selector, &tree.manifest(store).await?).into_inner();
+        let scope = [first.as_ref().to_vec()..=last.as_ref().to_vec()];
+        let visits = tree.traverse_available_within(store, &scope);
+        pin_mut!(visits);
+        // How many subtrees the range is known to spread over. The walk
+        // gives a node before it asks for what is beneath it.
+        let mut spread = 1;
+        while let Some(visit) = visits.try_next().await? {
+            let Visit::Present(node) = visit else {
+                return Ok(());
+            };
+            if let NodeBody::Index(index) = node.body() {
+                let start = index.route(scope[0].start())?;
+                let end = index.children_within(Bound::Included(scope[0].end().as_slice()))?;
+                spread += end.saturating_sub(start + 1);
+                if spread > limit {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Read the nodes that this select and one of `other` both begin with,

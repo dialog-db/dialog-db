@@ -3,9 +3,14 @@
 //! (`design/views/differential-subscriptions.md`, stage 2).
 
 use anyhow::{Result, bail};
+use dialog_notation::compiler::check;
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Checked, Error, Step, answer, check, stage};
+use dialog_notation::{Analyzer, Checked, Error, Step, answer, stage};
 use dialog_repository::Stack;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -147,9 +152,133 @@ async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()
     Ok(())
 }
 
+/// A concept whose head gathers is a shape too, which no premise joins on.
+/// The refusal says what to write in its place, and that is accepted and
+/// answers, whether what is gathered is the value of a premise, its
+/// subject, a member of its record or a key of its entries (#1568).
+#[dialog_common::test]
+async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
+    const HELD: &str =
+        "(claim :k/on :the app.k/on :as boolean) (claim :k/m* :the app.k/m :as natural)
+        (claim :k/held* :the app.k/held :as any) (claim :k/board :the app.k/board :as entity)
+        (claim :k/r* :the app.k/r :as {:n natural :s text})
+        (claim :k/e* :the app.k.e :as {text natural}) (claim :k/size :the app.k/size :as {:n any})
+        (claim :k/one* :the app.k/one :as any) (claim :k/each* :the app.k/each :as any)
+        (claim :k/two :the app.k/two :as {:n any})";
+    const FACTS: &str = r#"(assert (x:1 :k/on true)) (assert (x:2 :k/on false))
+        (assert (x:1 :k/m* 1)) (assert (x:1 :k/m* 5)) (assert (x:2 :k/m* 1))
+        (assert (t:1 :k/board x:1)) (assert (t:2 :k/board x:1)) (assert (t:3 :k/board x:2))
+        (assert (x:1 :k/r* {:n 1 :s "a"})) (assert (x:1 :k/r* {:n 5 :s "a"}))
+        (assert (x:1 :k/e* {"a" 1})) (assert (x:1 :k/e* {"b" 1}))
+        (assert (x:3 :k/on true))"#;
+    for (reads, values) in [
+        ("(?x :k/m* ?v)", ["1", "5"]),
+        ("(?v :k/board ?x)", ["t:1", "t:2"]),
+        ("(?x :k/r* {:n ?v :s _})", ["1", "5"]),
+        ("(?x :k/e* {?v _})", ["\"a\"", "\"b\""]),
+    ] {
+        for word in ["count", "distinct"] {
+            let gathers = format!("(assert (?x :k/size {{:n ({word} ?v)}}) (?x :k/on _) {reads})");
+            for refused in [
+                "(select (?x :k/on true) (?x :k/size {:n ?n}))",
+                "(assert (?x :k/held* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
+                "(assert (?x :k/one* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
+            ] {
+                let checked = check(&Analyzer::new()?, &format!("{HELD} {gathers} {refused}"));
+                let refusal = checked.refusals().find_map(|said| said.refusal.clone());
+                let each = "`(assert (?s :name/each* ?x) \u{2026})`";
+                let instead = format!("`(?s :name/each* ({word} ?n))`");
+                assert!(
+                    matches!(&refusal, Some(Error::Unsupported(why))
+                        if why.contains(each) && why.contains(&instead)),
+                    "{refused}: {refusal:?}"
+                );
+            }
+            let each = format!("(assert (?x :k/each* ?v) {reads})");
+            let instead = format!("(?x :k/on true) (?x :k/each* ({word} ?n))");
+            for (rules, select) in [
+                (
+                    each.clone(),
+                    format!("(select (?x :k/each* ({word} ?n)) (?x :k/on true))"),
+                ),
+                (
+                    format!("{each} (assert (?x :k/held* ?n) {instead})"),
+                    "(select (?x :k/held* ?n))".into(),
+                ),
+                // The other way the refusal names, over the concept itself.
+                (
+                    format!(
+                        "{gathers} (assert (?x :k/two {{:n ?n}}) (?x :k/on true) (?x :k/size {{:n ?n}}))"
+                    ),
+                    "(select (?x :k/two {:n ?n}))".into(),
+                ),
+            ] {
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(&format!("{HELD} {rules}")).await?;
+                notebook.submit(FACTS).await?;
+                let (rows, _) = notebook.submit(&select).await?;
+                let of = |subject: &str| rows.iter().find(|row| row.starts_with(subject));
+                assert_eq!(rows.len(), 2, "{rules} {select}: {rows:?}");
+                let (Some(two), Some(none)) = (of("(x:1 "), of("(x:3 ")) else {
+                    panic!("{rules} {select}: {rows:?}");
+                };
+                let (found, empty) = match word {
+                    "count" => (two.contains('2'), none.contains('0')),
+                    _ => (
+                        values.iter().all(|value| two.contains(value)),
+                        none.contains("#{}"),
+                    ),
+                };
+                assert!(found && empty, "{rules} {select}: {rows:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The refusal of a premise on a shape that gathers by several words names
+/// each, since the premise may read any, and one of a shape whose rows alone
+/// gather names none.
+#[dialog_common::test]
+fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
+    const HELD: &str =
+        "(claim :k/on :the app.k/on :as boolean) (claim :k/m* :the app.k/m :as natural)
+        (claim :k/board :the app.k/board :as entity)";
+    let refusal = |claim: &str, head: &str, premises: &str| -> Result<String> {
+        let text = format!(
+            "{HELD} (claim :k/size :the app.k/size :as {claim}) (assert (?x :k/size {head}) {premises}) (select (?x :k/on true) (?x :k/size ?n))"
+        );
+        let checked = check(&Analyzer::new()?, &text);
+        match checked.refusals().find_map(|said| said.refusal.clone()) {
+            Some(Error::Unsupported(why)) => Ok(why),
+            other => anyhow::bail!("{head}: {other:?}"),
+        }
+    };
+    let both = refusal(
+        "{:n any :d any}",
+        "{:n (count ?v) :d (distinct ?w)}",
+        "(?x :k/on _) (?x :k/m* ?v) (?x :k/m* ?w)",
+    )?;
+    for word in ["count", "distinct"] {
+        assert!(
+            both.contains(&format!("(?s :name/each* ({word} ?n))")),
+            "{both}"
+        );
+    }
+    let row = refusal(
+        "{:rows any}",
+        "{:rows [... #{{:t ?t :n (count ?v)}}]}",
+        "(?x :k/on _) (?t :k/board ?x) (?t :k/m* ?v)",
+    )?;
+    assert!(!row.contains("name/each"), "{row}");
+    Ok(())
+}
+
 /// `BOARDS` with `before` written before the shaped rule.
 fn boards_with(before: &str) -> String {
-    let at = BOARDS.find("(deduce").expect("the shaped rule");
+    let at = BOARDS
+        .find("(assert (?b :board/view")
+        .expect("the shaped rule");
     format!("{}{before}\n{}", &BOARDS[..at], &BOARDS[at..])
 }
 
@@ -206,7 +335,9 @@ fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_shape_of_a_relation_a_kept_rule_reads_as_stored() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    let at = BOARDS.find("(deduce").expect("the shaped rule");
+    let at = BOARDS
+        .find("(assert (?b :board/view")
+        .expect("the shaped rule");
     let claims = &BOARDS[..at];
     checked(
         &mut analyzer,
@@ -271,11 +402,32 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     Ok(())
 }
 
-/// A repetition is a spread of rows: `...` before a map that is no
-/// spread of rows is refused as malformed, and the removed `(... ROW)`
-/// form is refused by the ordinary value rule; nothing is installed.
+/// A repetition is a spread of rows: `...` before a map that two
+/// variables key is no spread of rows and is refused as malformed, and
+/// the removed `(... ROW)` form is refused by the ordinary value rule;
+/// nothing is installed. `...` before a record, a map whose keys are
+/// written out, is no spread either: it is what each item of a list is,
+/// so one that names what holds a title and no list of them is refused
+/// as any rule whose types disagree is.
 #[dialog_common::test]
 fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    checked(&mut analyzer, TODOS)?;
+    let refused = check(
+        &analyzer,
+        "(assert (?b :board/titles {:titles [... {?t {:title ?title} ?u {:title ?title}}]})
+           (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title) (?u :todo/board ?b))",
+    );
+    let refusal = refused
+        .refusals()
+        .next()
+        .and_then(|diagnostic| diagnostic.refusal.clone());
+    assert!(
+        matches!(&refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
+        "two keys: {refusal:?}"
+    );
+    assert!(refused.steps().is_empty(), "nothing is installed");
+
     let mut analyzer = Analyzer::new()?;
     checked(&mut analyzer, TODOS)?;
     let refused = check(
@@ -289,15 +441,15 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
         .next()
         .and_then(|diagnostic| diagnostic.refusal.clone());
     assert!(
-        matches!(&refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
+        matches!(&refusal, Some(Error::Refused(why)) if why.contains("?title")),
         "[... {{:title ?title}}]: {refusal:?}"
     );
     assert!(refused.steps().is_empty(), "nothing is installed");
 
     for repeat in [
         "(... {:title ?title})",
-        "(... {:title ?title} key: ?t)",
-        "(... {:title ?title} by: ?title)",
+        "(... {:title ?title} {:key ?t})",
+        "(... {:title ?title} {:by ?title})",
     ] {
         let mut analyzer = Analyzer::new()?;
         checked(&mut analyzer, TODOS)?;

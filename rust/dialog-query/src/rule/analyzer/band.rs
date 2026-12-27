@@ -131,6 +131,63 @@ fn it_takes_a_difference_a_comparison_proves_non_negative() {
     }
 }
 
+/// A value two premises read as two number types is of both, so a head of
+/// either type takes it, whether one variable is read by both or an equality
+/// ties two, and in either order. A head of a type neither reads as does not.
+#[dialog_common::test]
+fn it_takes_a_number_read_as_the_heads_type_beside_another() {
+    let read = |the: &str, kind: &str, variable: &str| {
+        json!({
+            "assert": { "with": { "is": { "the": the, "as": kind } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "is": { "?": { "name": variable } }
+            }
+        })
+    };
+    let tie = |this: &str, is: &str| {
+        json!({
+            "assert": "==",
+            "where": { "this": { "?": { "name": this } }, "is": { "?": { "name": is } } }
+        })
+    };
+    let compiled = |when: &[Json], write: &str| {
+        let descriptor: InductiveRuleDescriptor = serde_json::from_value(json!({
+            "assert!": { "with": { "is": { "the": "a/out", "as": write } } },
+            "when": when
+        }))
+        .expect("descriptor parses");
+        descriptor.compile()
+    };
+    let (natural, float) = (read("a/n", "natural:", "is"), read("a/f", "float:", "is"));
+    let other = read("a/f", "float:", "other");
+    for when in [
+        vec![natural.clone(), float.clone()],
+        vec![float.clone(), natural.clone()],
+        vec![natural.clone(), other.clone(), tie("is", "other")],
+        vec![
+            tie("mid", "is"),
+            natural,
+            tie("other", "mid"),
+            other.clone(),
+        ],
+    ] {
+        for write in ["natural:", "integer:", "float:"] {
+            compiled(&when, write)
+                .unwrap_or_else(|error| panic!("{when:?} into {write} compiles: {error}"));
+        }
+    }
+    let sized = read("a/s", "natural:8", "is");
+    for write in ["natural:", "integer:"] {
+        compiled(&[sized.clone(), read("a/i", "integer:", "is")], write)
+            .unwrap_or_else(|error| panic!("a sized read into {write} compiles: {error}"));
+    }
+    for when in [vec![float], vec![other, tie("is", "other")]] {
+        let error = head_field_error(compiled(&when, "natural:"));
+        assert!(error.to_string().contains("may have a fraction"), "{error}");
+    }
+}
+
 /// A lower bound that admits a negative number proves nothing: the
 /// difference stays an integer and the natural head still refuses it.
 #[dialog_common::test]

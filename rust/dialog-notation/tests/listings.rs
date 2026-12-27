@@ -7,7 +7,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -270,8 +271,8 @@ fn it_types_a_member_by_the_cases_every_read_of_it_lists() -> Result<()> {
                 assert!(
                     match &refused {
                         None => narrow,
-                        Some(Error::Refused(why)) => {
-                            !narrow && why.contains("no claim of `:k/r*` with its record")
+                        Some(Error::Unlisted(unlisted)) => {
+                            !narrow && unlisted.listing == others && unlisted.claim.is_none()
                         }
                         _ => false,
                     },
@@ -502,7 +503,8 @@ fn it_judges_a_concept_of_a_declared_claim_alike_in_any_order() -> Result<()> {
 /// claim or deriving into a declared one, and is one record.
 #[dialog_common::test]
 fn it_requires_a_member_a_read_requires_in_any_order() -> Result<()> {
-    let write = "(assert (?x :k/r* {:a ?v}) (?x :c/done* ?v))";
+    let write = "(claim :k/r* :the xyz.k/r :as {:a [:done]})
+                 (assert (?x :k/r* {:a ?v}) (?x :c/done* ?v))";
     for declared in ["", "(claim :k/r* :the xyz.k/r :as {:a [:done]})"] {
         let claims = format!("{} {declared}", read_claims("[:done :todo]"));
         for reads in [
@@ -567,10 +569,12 @@ async fn it_concludes_a_case_read_beside_a_keyword_or_an_entity() -> Result<()> 
                 let reads = order.join(" ");
                 for forms in [
                     format!("(assert (?x :o/v* ?v) {reads})"),
-                    format!("(assert (?x :k/w* ?v) {reads}) (assert (?x :o/v* ?v) (?x :k/w* ?v))"),
                     format!(
-                        "(assert (?x :k/r* {{:m ?v}}) {reads})
-                         (assert (?x :o/v* ?v) (?x :k/r* {{:m ?v}}))"
+                        "(assert (?x :app.k/w ?v) {reads}) (assert (?x :o/v* ?v) (?x :app.k/w ?v))"
+                    ),
+                    format!(
+                        "(assert (?x :app.k/r {{:m ?v}}) {reads})
+                         (assert (?x :o/v* ?v) (?x :app.k/r {{:m ?v}}))"
                     ),
                 ] {
                     let mut notebook = Notebook::open().await?;
@@ -601,16 +605,16 @@ async fn it_concludes_a_case_read_beside_a_keyword_or_an_entity() -> Result<()> 
 /// first, and as where the concept reads one of them alone (#1295).
 #[dialog_common::test]
 fn it_reads_a_member_read_as_several_records_alike_in_any_order() -> Result<()> {
-    let claims = "(claim :c/both* :the xyz.c/both :as {:m text :n text})
-         (claim :c/any* :the xyz.c/any :as {:m any})
-         (claim :c/maybe* :the xyz.c/maybe :as {:m (option text)})
+    let claims = "(claim :c/both :the xyz.c/both :as {:m text :n text})
+         (claim :c/any :the xyz.c/any :as {:m any})
+         (claim :c/maybe :the xyz.c/maybe :as {:m (option text)})
          (claim :o/v* :the xyz.o/v :as any)";
     let names = ["both", "any", "maybe"];
     for record in ["{:m ?w}", "{:m ?w :n _}"] {
         let rule = |reads: &str| -> Result<Option<String>> {
             let document = format!(
-                "{claims} (assert (?x :k/r* {{:a ?v}}) {reads})
-                 (assert (?x :o/v* ?w) (?x :k/r* {{:a {record}}}))"
+                "{claims} (assert (?x :app.k/r {{:a ?v}}) {reads})
+                 (assert (?x :o/v* ?w) (?x :app.k/r {{:a {record}}}))"
             );
             let checked = check(&Analyzer::new()?, &document);
             assert_eq!(checked.refusals().count(), 0, "{document}");
@@ -623,12 +627,12 @@ fn it_reads_a_member_read_as_several_records_alike_in_any_order() -> Result<()> 
                 })
                 .next_back())
         };
-        let alone = rule("(?x :c/both* ?v)")?;
+        let alone = rule("(?x :c/both ?v)")?;
         assert!(alone.is_some(), "{record}");
         for first in names {
-            assert_eq!(rule(&format!("(?x :c/{first}* ?v)"))?, alone, "{first}");
+            assert_eq!(rule(&format!("(?x :c/{first} ?v)"))?, alone, "{first}");
             for second in names.iter().filter(|name| **name != first) {
-                let reads = format!("(?x :c/{first}* ?v) (?x :c/{second}* ?v)");
+                let reads = format!("(?x :c/{first} ?v) (?x :c/{second} ?v)");
                 assert_eq!(rule(&reads)?, alone, "{reads} {record}");
             }
         }
@@ -684,8 +688,8 @@ fn it_checks_a_write_through_a_plain_concept_as_a_direct_one() -> Result<()> {
              (claim :o/v* :the xyz.o/v :as {into})"
         );
         for order in orders(&["(?x :c/a ?v)", "(?x :c/b ?v)"]) {
-            let concept = format!("(assert (?x :k/w* ?v) {})", order.join(" "));
-            let retract = "(effect (?x :k/w* ?v) @name :app/e (retract (?x :o/v* ?v)))";
+            let concept = format!("(assert (?x :app.k/w ?v) {})", order.join(" "));
+            let retract = "(effect (?x :app.k/w ?v) @name :app/e (retract (?x :o/v* ?v)))";
             let refused = refusal(&claims, &format!("{concept} {retract}"))?;
             assert!(
                 match &refused {
@@ -695,7 +699,9 @@ fn it_checks_a_write_through_a_plain_concept_as_a_direct_one() -> Result<()> {
                 },
                 "{concept} {into}: {refused:?}"
             );
-            let concept = format!("(claim :k/w* :the xyz.k/w :as {bound}) {concept}");
+            let [concept, retract] =
+                [&*concept, retract].map(|text| text.replace(":app.k/", ":k/"));
+            let concept = format!("(claim :k/w :the xyz.k/w :as {bound}) {concept}");
             let refused = refusal(&claims, &format!("{concept} {retract}"))?;
             assert!(
                 matches!(&refused, Some(Error::Mistyped(refused))
@@ -704,7 +710,7 @@ fn it_checks_a_write_through_a_plain_concept_as_a_direct_one() -> Result<()> {
             );
             if into == "text" {
                 for write in [
-                    format!("{concept} (assert (?x :o/v* ?v) (?x :k/w* ?v))"),
+                    format!("{concept} (assert (?x :o/v* ?v) (?x :k/w ?v))"),
                     format!("(assert (?x :o/v* ?v) {})", order.join(" ")),
                 ] {
                     let refused = refusal(&claims, &write)?;
@@ -793,7 +799,13 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     };
     for concept in [None, Some("")] {
         for written in ["", "(claim :k/w* :the xyz.k/w :as [:done :todo])"] {
-            let refused = refusal(claims, &format!("{written} {}", program(concept, "")))?;
+            let program = program(concept, "");
+            // Without a claim the concept is named in full.
+            let program = match written.is_empty() {
+                true => program.replace(":k/w*", ":app.k/w"),
+                false => program,
+            };
+            let refused = refusal(claims, &format!("{written} {program}"))?;
             // Of a concept no claim is written for, no type is known.
             let unsaid = concept.is_some() && written.is_empty();
             let Some(refused) = refused.filter(|refused| match refused {
@@ -816,11 +828,11 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
         program(None, narrower),
         // As the refusal says to read it.
         "(effect (?x :c/a ([:done] ?v)) @name :app/e (retract (?x :o/v* ?v)))".to_string(),
-        program(Some(""), narrower),
+        program(Some(""), narrower).replace(":k/w*", ":app.k/w"),
         // The claim is the one a refusal without it says to write.
         format!(
-            "(claim :k/w* :the domain.name/w :as [:done]) {}",
-            program(Some(narrower), "")
+            "(claim :k/w :the app.k/w :as [:done]) {}",
+            program(Some(narrower), "").replace(":k/w*", ":k/w")
         ),
     ] {
         for (case, claim_first, left) in [
@@ -864,8 +876,8 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
          (claim :out/r* :the xyz.out/r :as {:m [:done :todo]})
          (claim :out/k :the xyz.out.k :as {text [:done :todo]})
          (claim :send/v :the xyz.send/v :as {:x [:done :todo]})";
-    let of_w = "(claim :k/w :the domain.name/w :as [:done :todo])";
-    let of_r = "(claim :k/r :the domain.name/r :as {:a [:done :todo]})";
+    let of_w = "(claim :k/w :the app.k/w :as [:done :todo])";
+    let of_r = "(claim :k/r :the app.k/r :as {:a [:done :todo]})";
     let write = |to: &str, read: &str| match to {
         "send" => format!(
             "(view/html (?t :app/button [:button {{:onclick (:send/v! {{:x ?v}})}} ?l])
@@ -882,9 +894,9 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
         "send",
     ] {
         for (head, read, claim) in [
-            ("(?x :k/w ?v)", "(?t :k/w ?v)", of_w),
-            ("(?x :k/w ?v)", "(?t :k/w ?w) (?v = ?w)", of_w),
-            ("(?x :k/r {:a ?v})", "(?t :k/r {:a ?v})", of_r),
+            ("(?x :app.k/w ?v)", "(?t :app.k/w ?v)", of_w),
+            ("(?x :app.k/w ?v)", "(?t :app.k/w ?w) (?v = ?w)", of_w),
+            ("(?x :app.k/r {:a ?v})", "(?t :app.k/r {:a ?v})", of_r),
         ] {
             for (source, said) in [(":c/v", Some(claim)), (":c/wide", None)] {
                 let concept = format!("(assert {head} (?x {source} ?v))");
@@ -907,8 +919,8 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
                 for listed in [
                     format!("{read} (?t :c/v ?v)"),
                     // As the refusal says, where a fact reads it.
-                    read.replace(":k/w ?v", ":k/w ([:done :todo] ?v)")
-                        .replace(":k/w ?w", ":k/w ([:done :todo] ?w)")
+                    read.replace(":app.k/w ?v", ":app.k/w ([:done :todo] ?v)")
+                        .replace(":app.k/w ?w", ":app.k/w ([:done :todo] ?w)")
                         .replace("{:a ?v}", "{:a ([:done :todo] ?v)}"),
                     format!("{read} (?v = :done)"),
                     format!("(?u = :done) (?v = ?u) {read}"),
@@ -917,6 +929,8 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
                     assert!(taken.is_none(), "{to} {listed}: {taken:?}");
                 }
                 if said.is_some() {
+                    // Read by the name the claim gives it.
+                    let program = program.replace(":app.k/", ":k/");
                     let taken = refusal(claims, &format!("{claim} {program}"))?;
                     assert!(taken.is_none(), "{claim} {program}: {taken:?}");
                 }

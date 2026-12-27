@@ -10,7 +10,8 @@ use anyhow::{Context, Result};
 #[path = "support/session.rs"]
 mod session;
 
-use dialog_notation::{Analyzer, Error, Mistyped, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Mistyped, Step};
 use session::Notebook;
 
 const CLAIMS: &str = "(claim :out/r* :the xyz.out/r :as {:a text})
@@ -18,12 +19,13 @@ const CLAIMS: &str = "(claim :out/r* :the xyz.out/r :as {:a text})
     (claim :in/r* :the xyz.in/r :as {:b natural})
     (claim :in/same* :the xyz.in/same :as {:a text})
     (claim :in/more* :the xyz.in/more :as {:a text :b natural})
+    (claim :in/one :the xyz.in/one :as {:a text :b natural})
     (claim :in/may* :the xyz.in/may :as {:a (option text)})
     (claim :in/kind* :the xyz.in/kind :as {:a natural})
     (claim :in/any* :the xyz.in/any :as {:a any})
     (claim :out/both* :the xyz.out/both :as {:a text :b natural})
     (claim :out/l* :the xyz.out/l :as {:a [:x :y]})
-    (claim :in/list* :the xyz.in/list :as {:a [:x :y]})
+    (claim :in/list :the xyz.in/list :as {:a [:x :y]})
     (claim :in/t :the xyz.in/t :as text)
     (claim :in/n :the xyz.in/n :as natural)
     (claim :do/clean :the xyz.do/clean :as {:on entity})";
@@ -49,14 +51,21 @@ async fn refused(rule: &str) -> Result<()> {
     Ok(())
 }
 
+/// The rule that writes the record `premises` give whole, as `:out/r*`. An
+/// `assert` of a record with a member its claim lacks is refused before, for
+/// a claim that has it.
+fn giving_r(premises: &str) -> String {
+    format!("(deduce {{:when #{{{premises}}} :assert #{{(?t :out/r* ?v)}}}})")
+}
+
 /// A record of other members than the claim's, of fewer or of more, or with
 /// a member of another type, is refused where a rule writes it whole.
 #[dialog_common::test]
 async fn it_refuses_a_whole_record_its_claim_does_not_describe() -> Result<()> {
     for source in ["in/r*", "in/more*", "in/may*", "in/kind*"] {
-        refused(&format!("(assert (?t :out/r* ?v) (?t :{source} ?v))")).await?;
+        refused(&giving_r(&format!("(?t :{source} ?v)"))).await?;
         for tie in ["(?v = ?e)", "(?e = ?v)", "(?v = ?m) (?m = ?e)"] {
-            refused(&format!("(assert (?t :out/r* ?v) (?t :{source} ?e) {tie})")).await?;
+            refused(&giving_r(&format!("(?t :{source} ?e) {tie}"))).await?;
         }
         // As a member of a record written out, it is no text either.
         refused(&format!(
@@ -85,17 +94,20 @@ async fn it_refuses_a_value_that_is_no_record() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_whole_record_of_a_concept_with_no_written_claim() -> Result<()> {
     for concept in [
-        "(assert (?x :k/w* {:a ?v}) (?x :in/t ?v))",
-        "(assert (?x :k/w* ?v) (?x :in/t ?v))",
+        "(assert (?x :app.k/w {:a ?v}) (?x :in/t ?v))",
+        "(assert (?x :app.k/w ?v) (?x :in/t ?v))",
     ] {
-        refused(&format!("{concept} (assert (?t :out/r* ?v) (?t :k/w* ?v))")).await?;
+        refused(&format!(
+            "{concept} (assert (?t :out/r* ?v) (?t :app.k/w ?v))"
+        ))
+        .await?;
     }
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
-            "(assert (?x :k/w* {:a ?v}) (?x :in/t ?v))
-             (assert (?t :out/r* {:a ?a}) (?t :k/w* {:a ?a}))
+            "(assert (?x :app.k/w {:a ?v}) (?x :in/t ?v))
+             (assert (?t :out/r* {:a ?a}) (?t :app.k/w {:a ?a}))
              (assert (c:1 :in/t \"t\"))",
         )
         .await?;
@@ -132,8 +144,9 @@ async fn concluded(program: &str, out: &str) -> Result<Vec<String>> {
         .submit(
             "(assert (c:1 :in/t \"t\")) (assert (c:1 :in/n 1)) (assert (c:2 :in/t \"u\"))
              (assert (c:1 :in/more* {:a \"m\" :b 2})) (assert (c:1 :in/any* {:a :x}))
+             (assert (c:1 :in/one {:a \"m\" :b 2}))
              (assert (c:2 :in/any* {:a :z})) (assert (c:1 :in/may* {:a \"o\"}))
-             (assert (c:1 :in/list* {:a :y}))",
+             (assert (c:1 :in/list {:a :y}))",
         )
         .await?;
     Ok(notebook
@@ -148,12 +161,12 @@ async fn concluded(program: &str, out: &str) -> Result<Vec<String>> {
 /// with the definitions and the rule after it.
 #[dialog_common::test]
 async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
-    let one = "(assert (?x :k/w* {:a ?v}) (?x :in/t ?v))";
-    let two = "(assert (?x :k/w* {:a ?v}) (?x :in/t ?v))
-               (assert (?x :k/w* {:a ?v :b ?n}) (?x :in/t ?v) (?x :in/n ?n))";
-    let kinds = "(assert (?x :k/w* {:a ?v}) (?x :in/t ?v))
-                 (assert (?x :k/w* {:a :x}) (?x :in/n ?n))";
-    let nested = "(assert (?x :k/w* {:r ?v}) (?x :in/more* ?v))";
+    let one = "(assert (?x :app.k/w {:a ?v}) (?x :in/t ?v))";
+    let two = "(assert (?x :app.k/w {:a ?v}) (?x :in/t ?v))
+               (assert (?x :app.k/w {:a ?v :b ?n}) (?x :in/t ?v) (?x :in/n ?n))";
+    let kinds = "(assert (?x :app.k/w {:a ?v}) (?x :in/t ?v))
+                 (assert (?x :app.k/w {:a :x}) (?x :in/n ?n))";
+    let nested = "(assert (?x :app.k/w {:r ?v}) (?x :in/one ?v))";
     for (definitions, read, out, claimed, expected) in [
         (
             "",
@@ -178,64 +191,68 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
         ),
         (
             one,
-            "(?x :k/w* ?v)",
+            "(?x :app.k/w ?v)",
             "out/r*",
             true,
             vec!["(c:1 :out/r* {:a \"t\"})", "(c:2 :out/r* {:a \"u\"})"],
         ),
         (
             two,
-            "(?x :k/w* ?v)",
+            "(?x :app.k/w ?v)",
             "out/both*",
             false,
             vec!["(c:1 :out/both* {:a \"t\" :b 1})"],
         ),
         (
             two,
-            "(?x :k/w* ?v)",
+            "(?x :app.k/w ?v)",
             "out/may*",
             false,
+            // One record a subject, elected among the definitions'.
             vec![
                 "(c:1 :out/may* {:a \"t\" :b 1})",
-                "(c:1 :out/may* {:a \"t\"})",
                 "(c:2 :out/may* {:a \"u\"})",
             ],
         ),
         (
             kinds,
-            "(?x :k/w* ?v)",
+            "(?x :app.k/w ?v)",
             "out/l*",
             false,
             vec!["(c:1 :out/l* {:a :x})"],
         ),
         (
-            "(assert (?x :k/w* ?r) (?x :in/list* ?r))",
-            "(?x :k/w* ?v)",
+            "(assert (?x :app.k/w ?r) (?x :in/list ?r))",
+            "(?x :app.k/w ?v)",
             "out/l*",
             true,
             vec!["(c:1 :out/l* {:a :y})"],
         ),
         (
             nested,
-            "(?x :k/w* {:r ?v})",
+            "(?x :app.k/w {:r ?v})",
             "out/r*",
             false,
             vec!["(c:1 :out/r* {:a \"m\"})"],
         ),
     ] {
-        let program = format!("{definitions} (assert (?x :{out} ?v) {read})");
+        let program =
+            format!("{definitions} (deduce {{:when #{{{read}}} :assert #{{(?x :{out} ?v)}}}})");
         let said = misfit(&program).await?.whole.expect("a record is written");
         let ways: Vec<&str> = quoted(&said)
             .into_iter()
             .skip_while(|part| !part.starts_with('{'))
             .collect();
-        let [of, as_written, claim @ ..] = ways.as_slice() else {
+        let [of, as_written, more @ ..] = ways.as_slice() else {
             panic!("{program}: {said}");
         };
+        let (claim, beside): (Vec<&str>, Vec<&str>) =
+            more.iter().partition(|part| part.starts_with("(claim"));
         let mut by_name = concluded(
             &format!(
-                "{definitions} (assert (?x :{out} {as_written}) {})",
-                read.replace("?v", of)
+                "{definitions} (assert (?x :{out} {as_written}) {} {})",
+                read.replace("?v", of),
+                beside.join(" ")
             ),
             out,
         )
@@ -246,6 +263,8 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
         assert_eq!(by_name, expected, "{said}");
         assert_eq!(!claim.is_empty(), claimed, "{said}");
         for claim in claim {
+            // Read by the name the claim gives it.
+            let program = program.replace(":app.k/", ":k/");
             let mut whole = concluded(&format!("{claim} {program}"), out).await?;
             whole.sort();
             assert_eq!(whole, expected, "{said}");
@@ -265,7 +284,9 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
          (assert (c:3 :in/any* {:a 1})) (assert (c:3 :in/any* {:a \"t\"}))
          (assert (c:3 :in/w* 5)) (assert (c:3 :in/w* {:b 1})) (assert (c:3 :in/w* {:a \"w\"}))
          (assert (c:3 :in/w* {:a 7})) (assert (c:3 :in/w* {:a :zz}))
-         (assert (?x :k/any* ?v) (?x :in/any* ?v)) (assert (?x :k/w* ?v) (?x :in/w* ?v))";
+         (claim :k/any* :the demo.k/any :as {:a any})
+         (assert (?x :k/any* ?v) (?x :in/any* ?v)) (claim :k/w* :the demo.k/w :as any)
+          (assert (?x :k/w* ?v) (?x :in/w* ?v))";
     for (read, expected) in [
         ("(?x :in/any* ?v)", Some("(c:3 :out/r* {:a \"t\"})")),
         ("(?x :in/w* ?v)", Some("(c:3 :out/r* {:a \"w\"})")),
@@ -316,7 +337,8 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
         );
     }
     // A member a concept never gives has no read by name to say.
-    let program = "(assert (?x :k/w* {:a ?a}) (?x :in/same* {:a ?a}))
+    let program = "(claim :k/w* :the demo.k/w :as {:a text})
+                   (assert (?x :k/w* {:a ?a}) (?x :in/same* {:a ?a}))
          (assert (?x :out/both* ?v) (?x :k/w* ?v))";
     let whole = misfit(program).await?.whole.expect("a record is written");
     assert!(whole.contains("with `:b` bound by a premise"), "{whole}");
@@ -345,10 +367,19 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
     ] {
         let whole = misfit(&program).await?.whole.expect("a record is written");
         assert!(quoted(&whole).contains(&":b (option natural)"), "{whole}");
-        said.insert(whole);
-        // The claim typed so, and the read without `option`.
+        said.insert(whole.clone());
+        // The claim typed so, the premise beside it, and the read without
+        // `option`, which the claim read lets.
         let taken = program.replace("out/both*", "out/may*");
         assert_eq!(concluded(&taken, "out/may*").await?.len(), 2, "{taken}");
+        let premise = "(natural ?b)";
+        assert!(quoted(&whole).contains(&premise), "{whole}");
+        let taken = program.replace("(?x :in/t ?a)", &format!("(?x :in/t ?a) {premise}"));
+        assert_eq!(
+            concluded(&taken, "out/both*").await?,
+            ["(c:1 :out/both* {:a \"t\" :b 1})"],
+            "{taken}"
+        );
         let taken = program
             .replace("(option ?b)", "?b")
             .replace("(option ?c)", "?c");
@@ -380,7 +411,7 @@ async fn it_judges_the_rest_of_a_pattern() -> Result<()> {
         "(?t :in/more* {:a ?a ... ?w}) (?v = ?w)",
         "(?t :in/more* {... ?v})",
     ] {
-        refused(&format!("(assert (?t :out/r* ?v) {rest})")).await?;
+        refused(&giving_r(rest)).await?;
     }
     assert_eq!(
         concluded(
@@ -615,7 +646,7 @@ fn it_takes_a_whole_record_exactly_where_every_one_fits() -> Result<()> {
             text += &format!(" (claim (:in/z{at}* {}) :xyz.in/z{at})", form(source));
             premises += &format!(" (?t :in/z{at}* ?v)");
         }
-        text += &format!(" (deduce (?t :out/z* ?v){premises})");
+        text += &format!(" (deduce {{:when #{{{premises}}} :assert #{{(?t :out/z* ?v)}}}})");
         let checked = check(&Analyzer::new()?, &text);
         let refusals: Vec<_> = checked.refusals().map(|told| &told.refusal).collect();
         match fits(sources, target) {
@@ -676,7 +707,7 @@ async fn it_takes_a_whole_record_its_claim_describes() -> Result<()> {
 /// a value that is no record, a record whole, and one of other members than
 /// another definition of it has.
 #[dialog_common::test]
-async fn it_judges_no_write_into_a_relation_with_no_written_claim() -> Result<()> {
+async fn it_judges_no_write_into_a_relation_claimed_as_any() -> Result<()> {
     for (definitions, expected) in [
         ("(assert (?x :k/w* ?v) (?x :in/t ?v))", 1),
         ("(assert (?x :k/w* ?v) (?x :in/r* ?v))", 1),
@@ -691,6 +722,9 @@ async fn it_judges_no_write_into_a_relation_with_no_written_claim() -> Result<()
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;
+        notebook
+            .submit("(claim :k/w* :the xyz.k/w :as any)")
+            .await?;
         notebook.submit(definitions).await?;
         notebook
             .submit("(assert (c:1 :in/t \"t\")) (assert (c:1 :in/r* {:b 1}))")
@@ -703,16 +737,17 @@ async fn it_judges_no_write_into_a_relation_with_no_written_claim() -> Result<()
 
 /// A rule that writes a record whole and is taken compiles to the rule it
 /// was, so one a replica holds is the one its document writes again: the
-/// identities are those of integration before the check.
+/// identities are those of integration before the check, which stored a
+/// `deduce`'s member that names no layer as one written `:in _` is now.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
     for (rule, expected) in [
         (
-            "(assert (?t :out/r* ?v) (?t :in/same* ?v))",
+            "(assert (?t :out/r* ?v) (?t :in/same* ?v :in _))",
             "rule:4qyHC12iJpvcXWfBPVKZK9A8MidkyQqwovdwN5bJCMAk",
         ),
         (
-            "(assert (?t :out/may* ?v) (?t :in/more* ?v))",
+            "(assert (?t :out/may* ?v) (?t :in/more* ?v :in _))",
             "rule:52sEQe5ER1dUxU5KDVh9KoNecJpx11Xq3ScTR2B74Nbn",
         ),
         (

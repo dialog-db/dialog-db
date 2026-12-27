@@ -15,7 +15,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use dialog_query::Value;
 
 #[path = "support/session.rs"]
@@ -256,10 +257,10 @@ async fn spellings(junk: bool) -> Result<()> {
     let mut notebook = operands(junk).await?;
     let mut tally = Tally::default();
     for (name, second) in [
-        ("math/sum", "with"),
-        ("math/difference", "subtract"),
-        ("math/product", "times"),
-        ("math/quotient", "by"),
+        ("math-sum", "with"),
+        ("math-difference", "subtract"),
+        ("math-product", "times"),
+        ("math-quotient", "by"),
     ] {
         for x in KINDS {
             for y in KINDS {
@@ -316,7 +317,8 @@ async fn it_negates_arithmetic_of_a_concepts_fields_as_its_exact_complement() ->
             let concept = format!("c/p{x}{y}");
             let (_, said) = notebook
                 .submitted(&format!(
-                    "(assert (?p :{concept} {{:x ?x :y ?y}}) (?p :a/{x} ?x) (?p :b/{y} ?y))"
+                    "(claim :{concept} :the xyz.{concept} :as {{:x any :y any}})
+                     (assert (?p :{concept} {{:x ?x :y ?y}}) (?p :a/{x} ?x) (?p :b/{y} ?y))"
                 ))
                 .await?;
             assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -326,9 +328,9 @@ async fn it_negates_arithmetic_of_a_concepts_fields_as_its_exact_complement() ->
                     .await
                     .expect("the premises alone");
                 for (name, second) in [
-                    ("math/sum", "with"),
-                    ("math/product", "times"),
-                    ("math/quotient", "by"),
+                    ("math-sum", "with"),
+                    ("math-product", "times"),
+                    ("math-quotient", "by"),
                 ] {
                     let positive = format!("({{:of ?x :{second} ?y}} {name} ?r)");
                     complement(
@@ -461,26 +463,32 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
 async fn it_compares_a_variable_of_two_number_types_with_a_number_only_exactly() -> Result<()> {
     let mut notebook = two_reads().await?;
     let (_, said) = notebook
-        .submitted("(assert (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f2 ?x))")
+        .submitted(
+            "(claim :c/k :the demo.c/k :as {:x float})
+                    (assert (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f2 ?x))",
+        )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let (_, said) = notebook
-        .submitted("(assert (?p :c/j {:x ?x}) (?p :a/f2 ?x) (?p :a/any ?x))")
+        .submitted(
+            "(claim :c/j :the demo.c/j :as {:x float})
+                    (assert (?p :c/j {:x ?x}) (?p :a/f2 ?x) (?p :a/any ?x))",
+        )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let mut wrong = Vec::new();
     for (one, other) in [
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?z) ({:of ?z :with 0} math/sum ?x))",
-            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?z) ({:of ?z :with 0} math/sum ?x))",
+            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?z) ({:of ?z :with 0} math-sum ?x))",
+            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?z) ({:of ?z :with 0} math-sum ?x))",
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math/sum ?x))",
-            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math/sum ?x))",
+            "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math-sum ?x))",
+            "(select (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math-sum ?x))",
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f2 ?x) ({:of 0.05 :with 0.05} math/sum ?x))",
-            "(select (?p :a/f2 ?x) (?p :a/any ?x) ({:of 0.05 :with 0.05} math/sum ?x))",
+            "(select (?p :a/any ?x) (?p :a/f2 ?x) ({:of 0.05 :with 0.05} math-sum ?x))",
+            "(select (?p :a/f2 ?x) (?p :a/any ?x) ({:of 0.05 :with 0.05} math-sum ?x))",
         ),
         (
             "(select (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?x))",
@@ -569,7 +577,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
                 ("xyz.b/n", "x:2", n(2)),
                 ("xyz.r/f2", "x:2", n(7)),
             ],
-            "(select (?p :a/n ?x) (?p :b/n ?y) (?p :r/f2 ?r) ({:of ?x :with ?y} math/sum ?r))",
+            "(select (?p :a/n ?x) (?p :b/n ?y) (?p :r/f2 ?r) ({:of ?x :with ?y} math-sum ?r))",
         ),
         (
             vec![
@@ -580,7 +588,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
                 ("xyz.b/any", "x:2", n(0)),
                 ("xyz.r/any", "x:2", Value::Float(0.6)),
             ],
-            "(select (?p :a/any ?x) (?p :b/any ?y) (?p :r/any ?r) ({:of ?x :times ?y} math/product ?r))",
+            "(select (?p :a/any ?x) (?p :b/any ?y) (?p :r/any ?r) ({:of ?x :times ?y} math-product ?r))",
         ),
         (
             vec![
@@ -589,7 +597,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
                 ("xyz.a/n", "x:2", n(3)),
                 ("xyz.r/n", "x:2", n(1)),
             ],
-            "(select (?p :a/n ?x) (?p :r/n ?r) ({:of ?x :by 2} math/quotient ?r))",
+            "(select (?p :a/n ?x) (?p :r/n ?r) ({:of ?x :by 2} math-quotient ?r))",
         ),
     ] {
         let mut notebook = notebook().await?;
@@ -624,7 +632,7 @@ async fn it_negates_the_formulas_by_name_alone_against_every_result_type() -> Re
                 let all = answer(&mut notebook, &format!("(select {premises})"))
                     .await
                     .expect("the premises alone");
-                let positive = "({:of ?x :by ?y} math/modulo ?r)";
+                let positive = "({:of ?x :by ?y} math-modulo ?r)";
                 let negated = [format!("(unless {positive})")];
                 complement(
                     &mut notebook,
@@ -640,7 +648,7 @@ async fn it_negates_the_formulas_by_name_alone_against_every_result_type() -> Re
             let all = answer(&mut notebook, &format!("(select {premises})"))
                 .await
                 .expect("the premises alone");
-            for name in ["math/floor", "math/round", "math/truncate"] {
+            for name in ["math-floor", "math-round", "math-truncate"] {
                 let positive = format!("({{:of ?x}} {name} ?r)");
                 let negated = [format!("(unless {positive})")];
                 complement(

@@ -9,8 +9,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -59,9 +60,9 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
              before a shape is laid out",
             r#"(assert (?p :app/page {:html [:p ?a]})
                  (?p :app/source ?s)
-                 ({:text ?s} syntax/read ?a))"#,
+                 ({:text ?s} syntax-read ?a))"#,
             Then::Refused(
-                |error| matches!(error, Error::Unsupported(why) if why.contains("syntax/read")),
+                |error| matches!(error, Error::Unsupported(why) if why.contains("syntax-read")),
             ),
         ),
         (
@@ -98,7 +99,8 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "the whole of a read put in markup (was `PlaceError::Unplaced` when drawn)",
-            r#"(assert (?p :app/tags {:all [... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))
+            r#"(claim :app/tags :the demo.app/tags :as {:all any})
+               (assert (?p :app/tags {:all [... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))
                (assert (?p :app/page {:html [:ul ?all]}) (?p :app/tags {:all ?all}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
         ),
@@ -122,12 +124,13 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             r#"(assert (?p :app/page {:html [:p ?s]})
                  (?p :app/title _)
                  (?p :app/tag* ?x)
-                 (?x text/length ?s))"#,
+                 (?x text-length ?s))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
             "election table: a ranked sentinel in a concept head (A2, not built)",
-            r#"(assert (?d :app/card {:state ([:draft :published] ?state) :title ?t})
+            r#"(claim :app/card :the demo.app/card :as {:state any :title text})
+               (assert (?d :app/card {:state ([:draft :published] ?state) :title ?t})
                  (?d :app/local-card {:state ?state :title ?t}))"#,
             Then::Refused(
                 |error| matches!(error, Error::Unbuilt(_, what) if what.contains("ranked")),

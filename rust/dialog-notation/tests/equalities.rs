@@ -6,7 +6,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
 use dialog_corpus::Entity;
-use dialog_notation::{Analyzer, Checked, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Checked, Error, Step};
 use dialog_query::{DeductiveRule, InductiveRule};
 
 #[path = "support/spellings.rs"]
@@ -21,7 +22,8 @@ const CLAIMS: &str = "(claim :c/any* :the xyz.c/any :as any)
     (claim :c/integer* :the xyz.c/integer :as integer)
     (claim :c/r* :the xyz.c/r :as {:m any})
     (claim :out/v* :the xyz.out/v :as any)
-    (claim :out/w* :the xyz.out/w :as any)";
+    (claim :out/w* :the xyz.out/w :as any)
+    (claim :k/v* :the xyz.k/v :as {:v any})";
 
 /// Check `text` and tell `analyzer` it is on the branch, as a host does once
 /// it is applied: a later document is read beside what it defines.
@@ -68,7 +70,7 @@ fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
 
 /// What a rule is written as, its premises at `%`.
 const FORMS: [&str; 4] = [
-    "(assert (?t :out/v* ?v) %)",
+    "(deduce {:when #{%} :assert #{(?t :out/v* ?v)}})",
     "(assert (?t :k/v* {:v ?v}) %)",
     "(effect (?t :c/other* ?o) @name :app/e % (assert (?t :out/v* ?v)))",
     "(induce {:when #{%} :assert #{(?t :out/v* ?v)}})",

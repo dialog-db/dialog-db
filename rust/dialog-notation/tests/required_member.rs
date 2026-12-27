@@ -40,7 +40,10 @@ async fn answers(head: &str, premises: &[&str]) -> Result<Vec<String>> {
             if reversed {
                 body.reverse();
             }
-            let concept = format!("(assert (?t :c/read {head}) {})", body.join(" "));
+            let concept = format!(
+                "(claim :c/read :the demo.c/read :as any) (assert (?t :c/read {head}) {})",
+                body.join(" ")
+            );
             let mut notebook = Notebook::open().await?;
             notebook.submit(CLAIMS).await?;
             notebook.submit(TODOS).await?;
@@ -300,7 +303,7 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
                 "(?t :todo/title ?x)".into(),
                 "(?t :todo/flag (option ?y))".into(),
             ],
-            _ => vec!["(?t :c/opt {:x ?x :y (option ?y)})".to_string()],
+            _ => vec!["(?t :app.c/opt {:x ?x :y (option ?y)})".to_string()],
         };
         if given {
             premises.push("(?t :todo/raw ?r)".into());
@@ -322,16 +325,20 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
         notebook.submit(TODOS).await?;
         notebook
             .submit(
-                "(assert (?t :c/opt {:x ?x :y (option ?y)})
+                "(assert (?t :app.c/opt {:x ?x :y (option ?y)})
                    (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
             )
             .await?;
         notebook
-            .submit(&format!("(assert (?t :c/read {{:x ?x :y ?y}}) {body})"))
+            .submit(&format!("(assert (?t :app.c/read {{:x ?x :y ?y}}) {body})"))
             .await?;
-        let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
+        let mut rows = notebook.submit("(select (?t :app.c/read ?v))").await?.0;
         rows.sort();
         let expected: &[&str] = if given { &[FIRST] } else { &ALL };
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|row| row.replace(":app.c/", ":c/"))
+            .collect();
         assert_eq!(rows, expected, "{body}");
     }
     Ok(())
@@ -342,12 +349,12 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
 /// every order of its premises and whichever concept is defined first.
 #[dialog_common::test]
 async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
-    let concept = "(assert (?t :c/oth {:x ?x :y (option ?y)})
+    let concept = "(assert (?t :app.c/oth {:x ?x :y (option ?y)})
            (?t :todo/title ?x) (?t :todo/other (option ?y)))";
     let premises = [
         "(?t :todo/title ?x)",
         "(?t :todo/flag (option ?y))",
-        "(?t :c/oth {:y ?y})",
+        "(?t :app.c/oth {:y ?y})",
     ];
     for order in [
         [0, 1, 2],
@@ -358,7 +365,7 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
         [2, 1, 0],
     ] {
         let when = order.map(|at: usize| premises[at]).join(" ");
-        let reader = format!("(assert (?t :c/read {{:x ?x :y ?y}}) {when})");
+        let reader = format!("(assert (?t :app.c/read {{:x ?x :y ?y}}) {when})");
         for documents in [
             vec![format!("{concept} {reader}")],
             vec![format!("{reader} {concept}")],
@@ -382,8 +389,8 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
                 notebook.submit(document).await?;
             }
             assert_eq!(
-                notebook.submit("(select (?t :c/read ?v))").await?.0,
-                [r#"(t:1 :c/read {:x "has both" :y "f"})"#],
+                notebook.submit("(select (?t :app.c/read ?v))").await?.0,
+                [r#"(t:1 :app.c/read {:x "has both" :y "f"})"#],
                 "{documents:?}"
             );
         }

@@ -56,8 +56,13 @@ const NOTEBOOK: &str = r#"
 type Operator =
     dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>;
 
-fn checked(analyzer: &Analyzer, text: &str) -> Result<Checked> {
-    let checked = check(analyzer, text);
+async fn checked(
+    analyzer: &Analyzer,
+    branch: &dialog_repository::Branch,
+    text: &str,
+    operator: &Operator,
+) -> Result<Checked> {
+    let checked = check(analyzer, branch, text, operator).await?;
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
     }
@@ -89,9 +94,10 @@ impl Drawn {
         let repository = dialog_peer::helpers::test_repo(&operator, &peer).await;
         let branch = repository.branch("main").open().perform(&operator).await?;
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let notebook = checked(&analyzer, notebook)?;
+        let notebook = checked(&analyzer, &branch, notebook, &operator).await?;
         dialog_notation::apply(&mut analyzer, &branch, &notebook, &operator).await?;
-        let select = checked(&analyzer, "(select (?page :app/page {:html ?html}))")?;
+        let select = "(select (?page :app/page {:html ?html}))";
+        let select = checked(&analyzer, &branch, select, &operator).await?;
         let subscription: Subscription = select
             .steps()
             .iter()
@@ -123,7 +129,7 @@ impl Drawn {
 
     /// `text` written to the branch.
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = checked(&self.analyzer, text)?;
+        let checked = checked(&self.analyzer, &self.branch, text, &self.operator).await?;
         let stack = self.branch.stack().perform(&self.operator).await?;
         let (transaction, _) = stage(
             stack.transaction(),
@@ -317,7 +323,9 @@ async fn a_fired_read_that_does_not_convert_is_refused_naming_the_field() -> Res
         data: vec![Datum::Number(3.0)],
     })?;
     let send = command.send()?;
-    let checked = dialog_notation::check_trees(&drawn.analyzer, vec![send]);
+    let checked =
+        dialog_notation::check_trees(&drawn.analyzer, &drawn.branch, vec![send], &drawn.operator)
+            .await?;
     let refused: Vec<_> = checked
         .refusals()
         .filter_map(|refused| refused.refusal.clone())
@@ -429,7 +437,7 @@ fn an_event_that_posts_and_does_nothing_is_refused() -> Result<()> {
         let text = DROPPABLE.replace("{:prevent-default true}\n", &format!("{options}\n"));
         assert_ne!(text, DROPPABLE, "{options} put in");
         let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&analyzer, &text);
+        let checked = dialog_notation::compiler::check(&analyzer, &text);
         let refusal = checked
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());

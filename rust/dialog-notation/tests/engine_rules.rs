@@ -13,7 +13,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -84,7 +85,7 @@ async fn it_stores_a_toggle_that_retracts_what_it_flips_as_one_rule() -> Result<
                   (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})";
     let toggle = "(induce {:when    #{(_ :grocery/toggle! {:item ?item})
                                      (?item :grocery/done* ?done)
-                                     (?done boolean/not ?flipped)}
+                                     (?done boolean-not ?flipped)}
                            :retract #{(?item :grocery/done* ?done)}
                            :assert  #{(?item :grocery/done* ?flipped)}})";
     let (rules, deduce, induce) = installed(&format!("{claims}\n{toggle}"))?;
@@ -154,7 +155,7 @@ async fn it_reads_a_deduced_attribute_alike_through_a_concept_and_a_fact() -> Re
         .submit(&format!(
             r#"{text}
                (claim :grocery/seen* :the demo.grocery/seen :as text)
-               (induce {{:when   #{{(_ claim/many {{:the :demo.grocery/label :of ?i :is ?n}})}}
+               (induce {{:when   #{{(_ claim-many {{:the :demo.grocery/label :of ?i :is ?n}})}}
                         :assert #{{(?i :grocery/seen* ?n)}}}})"#
         ))
         .await?;
@@ -200,16 +201,16 @@ async fn it_reads_written_and_deduced_facts_as_a_read_asks() -> Result<()> {
                   (claim :grocery/written* :the demo.grocery/written :as text)
                   (claim :grocery/any* :the demo.grocery/any :as text)
                   (claim :grocery/how* :the demo.grocery/how :as boolean)
-                  (deduce {:when   #{(_ claim/one {:the :demo.grocery/name :of ?i :is ?n})}
-                           :assert #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n})}})
-                  (induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n :deduced true})}
-                           :assert #{(:memory claim/many {:the :demo.grocery/deduced :of ?i :is ?n})}})
-                  (induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n :deduced false})}
-                           :assert #{(:memory claim/many {:the :demo.grocery/written :of ?i :is ?n})}})
-                  (induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n})}
-                           :assert #{(:memory claim/many {:the :demo.grocery/any :of ?i :is ?n})}})
-                  (induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is _ :deduced ?d})}
-                           :assert #{(:memory claim/many {:the :demo.grocery/how :of ?i :is ?d})}})"#;
+                  (deduce {:when   #{(_ claim-one {:the :demo.grocery/name :of ?i :is ?n})}
+                           :assert #{(_ claim-many {:the :demo.grocery/label :of ?i :is ?n})}})
+                  (induce {:when   #{(_ claim-many {:the :demo.grocery/label :of ?i :is ?n :deduced true})}
+                           :assert #{(:memory claim-many {:the :demo.grocery/deduced :of ?i :is ?n})}})
+                  (induce {:when   #{(_ claim-many {:the :demo.grocery/label :of ?i :is ?n :deduced false})}
+                           :assert #{(:memory claim-many {:the :demo.grocery/written :of ?i :is ?n})}})
+                  (induce {:when   #{(_ claim-many {:the :demo.grocery/label :of ?i :is ?n})}
+                           :assert #{(:memory claim-many {:the :demo.grocery/any :of ?i :is ?n})}})
+                  (induce {:when   #{(_ claim-many {:the :demo.grocery/label :of ?i :is _ :deduced ?d})}
+                           :assert #{(:memory claim-many {:the :demo.grocery/how :of ?i :is ?d})}})"#;
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(text).await?;
     assert!(said.is_empty(), "{said:?}");
@@ -253,8 +254,8 @@ async fn it_reads_written_and_deduced_facts_as_a_read_asks() -> Result<()> {
 async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
     let text = r#"(claim :grocery/name :the demo.grocery/name :as text)
                   (claim :grocery/label* :the demo.grocery/label :as text)
-                  (deduce {:when   #{(_ claim/one {:the :demo.grocery/name :of ?i :is ?n})}
-                           :assert #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n})}})"#;
+                  (deduce {:when   #{(_ claim-one {:the :demo.grocery/name :of ?i :is ?n})}
+                           :assert #{(_ claim-many {:the :demo.grocery/label :of ?i :is ?n})}})"#;
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(text).await?;
     assert!(said.is_empty(), "{said:?}");
@@ -263,7 +264,7 @@ async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
         .await?;
     let select = |deduced: &str| {
         format!(
-            "(select (_ claim/many {{:the :demo.grocery/label :of ?i :is ?n :deduced {deduced}}}))"
+            "(select (_ claim-many {{:the :demo.grocery/label :of ?i :is ?n :deduced {deduced}}}))"
         )
     };
     let mut deduced = rows(&mut notebook, &select("true")).await?;
@@ -272,13 +273,13 @@ async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
     written.sort();
     let mut both = rows(&mut notebook, &select("?d")).await?;
     both.sort();
-    assert_eq!(deduced, [r#"(demo.grocery item:1 label: "milk")"#]);
-    assert_eq!(written, [r#"(demo.grocery item:2 label: "jam")"#]);
+    assert_eq!(deduced, [r#"(demo.grocery {:of item:1 :label "milk"})"#]);
+    assert_eq!(written, [r#"(demo.grocery {:of item:2 :label "jam"})"#]);
     assert_eq!(
         both,
         [
-            r#"(demo.grocery item:1 label: "milk")"#,
-            r#"(demo.grocery item:2 label: "jam")"#
+            r#"(demo.grocery {:of item:1 :label "milk"})"#,
+            r#"(demo.grocery {:of item:2 :label "jam"})"#
         ]
     );
     Ok(())
@@ -294,7 +295,7 @@ async fn it_retracts_whatever_a_cell_holds() -> Result<()> {
                 (claim :grocery/tag* :the demo.grocery/tag :as text)
                 (claim :grocery/clear :the demo.grocery/clear :as {:item entity})
                 (induce {:when    #{(_ :grocery/clear! {:item ?item})}
-                         :retract #{(:memory claim/many {:the :demo.grocery/tag :of ?item :is _})}})";
+                         :retract #{(:memory claim-many {:the :demo.grocery/tag :of ?item :is _})}})";
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (1, 0, 1), "{rules:?}");
     let mut notebook = Notebook::open().await?;
@@ -334,14 +335,14 @@ async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
 (claim :grocery/seen* :the demo.grocery/seen :as text)
 (claim :grocery/open* :the demo.grocery/open :as text)
 (claim :grocery/flagged* :the demo.grocery/flagged :as text)
-(induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item
+(induce {:when   #{(_ claim-many {:the :demo.grocery/entry :of ?item
                                   :is {:title (text ?title) :done (boolean ?done)}})}
-         :assert #{(:memory claim/many {:the :demo.grocery/seen :of ?item :is ?title})}})
-(induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item :is {:title (text ?title) ... _}})}
-         :assert #{(:memory claim/many {:the :demo.grocery/open :of ?item :is ?title})}})
-(induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item
+         :assert #{(:memory claim-many {:the :demo.grocery/seen :of ?item :is ?title})}})
+(induce {:when   #{(_ claim-many {:the :demo.grocery/entry :of ?item :is {:title (text ?title) ... _}})}
+         :assert #{(:memory claim-many {:the :demo.grocery/open :of ?item :is ?title})}})
+(induce {:when   #{(_ claim-many {:the :demo.grocery/entry :of ?item
                                   :is {:title (text ?title) :done (boolean _) ... _}})}
-         :assert #{(:memory claim/many {:the :demo.grocery/flagged :of ?item :is ?title})}})"#;
+         :assert #{(:memory claim-many {:the :demo.grocery/flagged :of ?item :is ?title})}})"#;
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (3, 0, 3), "{rules:?}");
     let mut notebook = Notebook::open().await?;
@@ -394,11 +395,11 @@ async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Re
     let text = r#"(claim :grocery/entry* :the demo.grocery/entry :as any)
 (claim :grocery/seen* :the demo.grocery/seen :as text)
 (claim :grocery/exact* :the demo.grocery/exact :as text)
-(induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item :is {:title ?title}})}
-         :assert #{(:memory claim/many {:the :demo.grocery/seen :of ?item :is ?title})}})
-(induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item :is ?entry})
+(induce {:when   #{(_ claim-many {:the :demo.grocery/entry :of ?item :is {:title ?title}})}
+         :assert #{(:memory claim-many {:the :demo.grocery/seen :of ?item :is ?title})}})
+(induce {:when   #{(_ claim-many {:the :demo.grocery/entry :of ?item :is ?entry})
                    (?entry = {:title ?title})}
-         :assert #{(:memory claim/many {:the :demo.grocery/exact :of ?item :is ?title})}})"#;
+         :assert #{(:memory claim-many {:the :demo.grocery/exact :of ?item :is ?title})}})"#;
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (2, 0, 2), "{rules:?}");
     let mut notebook = Notebook::open().await?;

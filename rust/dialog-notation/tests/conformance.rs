@@ -18,12 +18,13 @@
 
 use anyhow::{Context, Result, bail};
 use dialog_html::{HtmlMount, StringHost};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount, RowKey};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{Shape, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Checked, Step, Syntax, check, parse, stage};
+use dialog_notation::{Analyzer, Checked, Step, Syntax, parse, stage};
 use dialog_repository::Stack;
 
 #[cfg(target_arch = "wasm32")]
@@ -165,7 +166,7 @@ const DATED: &str = r#"
 const DATED_LEVELS: &[Level] = &[
     root("(app:main :app/name _)"),
     rows("(?item :item/dated {:title ?title})", &["item"]),
-    rows("(?item :item/dated {:due ?due})", &[]),
+    rows("(?item :item/dated {:due (option ?due)}) (text ?due)", &[]),
 ];
 
 /// An item with no due date, one given a date, the date changed and
@@ -445,7 +446,7 @@ const LIST_LEVELS: &[Level] = &[
         "(cfg:sidebar :todo/item* ?todo) (?todo :todo/position ?at)
          (?todo :todo/visible-title {:layer ?layer :title ?title})
          (?todo :todo/status {:done ?done})
-         (?done boolean/not ?undone)
+         (?done boolean-not ?undone)
          (?layer :layer/label ?label)",
         &["todo"],
         &["at"],
@@ -459,7 +460,7 @@ const PAGE_LEVELS: &[Level] = &[
         "(cfg:sidebar :todo/item* ?todo) (?todo :todo/position ?at)
          (?todo :todo/visible-title {:layer ?layer :title ?title})
          (?todo :todo/status {:done ?done})
-         (?done boolean/not ?undone)
+         (?done boolean-not ?undone)
          (?layer :layer/label ?label)",
         &["todo"],
         &["at"],

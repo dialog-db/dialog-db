@@ -1,6 +1,7 @@
 //! What the first page of a keyed list costs a replica that holds none of
 //! the database: the round trips it waits for one after another and the
-//! blocks it asks for, however the rule that reads the page is written.
+//! blocks it asks for, however the rule that reads the page is written and
+//! whatever the entries are named.
 //!
 //! Native only: the trips are counted on the paused clock of the simulated
 //! remote, which the browser has none of.
@@ -14,6 +15,7 @@ use dialog_corpus::{
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
+use dialog_notation::syntax_rules::StoredRules;
 use dialog_notation::{Analyzer, answer, apply, check};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_peer::{Peer, Session};
@@ -75,12 +77,12 @@ const WINDOWS: [(&str, &[&str]); 9] = [
         &[
             "(?p :p/log ?c)",
             "(?p :p/at ?n)",
-            "({:of ?n :with 1000000} math/sum ?i)",
-            "({:of ?n :with 1000050} math/sum ?j)",
-            "({:value ?i} text/from ?s)",
-            "({:value ?j} text/from ?t)",
-            "({:first \"n\" :second ?s} text/concatenate ?a)",
-            "({:first \"n\" :second ?t} text/concatenate ?b)",
+            "({:of ?n :with 1000000} math-sum ?i)",
+            "({:of ?n :with 1000050} math-sum ?j)",
+            "({:value ?i} text-from ?s)",
+            "({:value ?j} text-from ?t)",
+            "({:first \"n\" :second ?s} text-concatenate ?a)",
+            "({:first \"n\" :second ?t} text-concatenate ?b)",
             ENTRY,
             "(?k >= ?a)",
             "(?k < ?b)",
@@ -125,15 +127,27 @@ fn layer(at: usize) -> Result<Entity> {
 }
 
 /// The rule of the window `at`, its premises as listed or from the last.
+/// Each layer holds a part of a window, so each read is of every layer.
 fn rule(at: usize, reversed: bool) -> String {
     let (name, premises) = WINDOWS[at];
-    let mut premises = premises.to_vec();
+    let reads = [" :l/", " :p/", " :q/", " :m/"];
+    let mut premises: Vec<String> = premises
+        .iter()
+        .map(|premise| match premise.strip_suffix(')') {
+            Some(read) if reads.iter().any(|of| read.contains(of)) => format!("{read} :in _)"),
+            _ => premise.to_string(),
+        })
+        .collect();
     if reversed {
         premises.reverse();
     }
+    let turned = if reversed { "-reversed" } else { "" };
+    // In the domain a concept no claim declared had, which the trees the
+    // limits are of were built with. A claim in another domain puts what is
+    // stored of it in another leaf, one block more to read.
     format!(
-        "(assert (?m :q/{name}{}* {{:k ?k :x ?x}}) {})\n",
-        if reversed { "-reversed" } else { "" },
+        "(claim :q/{name}{turned}* :the concept.q/{name}{turned} :as {{:k text :x text}})
+         (assert (?m :q/{name}{turned}* {{:k ?k :x ?x}}) {})\n",
         premises.join(" ")
     )
 }
@@ -146,10 +160,10 @@ fn rules() -> String {
 
 /// The entries of the logs that the layer `at` of `layers` holds: every
 /// `layers`th, so each layer holds a part of every window.
-fn entries(changes: &mut Changes, at: usize, layers: usize) -> Result<()> {
+fn entries(changes: &mut Changes, at: usize, layers: usize, content: &str) -> Result<()> {
     for log in 0..LOGS {
         for entry in (at..ENTRIES).step_by(layers) {
-            let member: Entity = format!("m:{log}-{entry}").parse()?;
+            let member: Entity = format!("m:{log}-{content}{entry}").parse()?;
             changes.associate_in(
                 layer(at)?,
                 format!("eg.l.log/n{}", 1_000_000 + entry).parse()?,
@@ -175,8 +189,9 @@ fn crowded(name: &str) -> bool {
 }
 
 /// A served repository of `layers` layers, which hold the logs between them,
-/// and `pages` pages that each name a list by `:q/log`.
-async fn site(layers: usize, pages: usize) -> Result<Site> {
+/// and `pages` pages that each name a list by `:q/log`. The name of every
+/// entry and of every such page holds `content`.
+async fn site(layers: usize, pages: usize, content: &str) -> Result<Site> {
     let seed = Seed::new(1_380 + layers as u64);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -225,7 +240,7 @@ async fn site(layers: usize, pages: usize) -> Result<Site> {
                       :p/from \"n1003000\" :p/to \"n1003050\"))\n"
         ));
     }
-    let checked = check(&author, &document);
+    let checked = check(&author, &upstream, &document, &operator).await?;
     assert_eq!(checked.refusals().next(), None);
     apply(&mut author, &upstream, &checked, &operator).await?;
     let mut own = Changes::new();
@@ -236,12 +251,12 @@ async fn site(layers: usize, pages: usize) -> Result<Site> {
         own.associate_in(
             layer(0)?,
             "eg.q/log".parse()?,
-            format!("page:q-{at}").parse()?,
+            format!("page:q{content}-{at}").parse()?,
             Value::Entity(format!("log:{at}").parse()?),
             Cardinality::One,
         );
     }
-    entries(&mut own, 0, layers)?;
+    entries(&mut own, 0, layers, content)?;
     upstream
         .transact(async |transaction| {
             Ok::<_, dialog_repository::CommitError>(transaction.integrate(own.clone()))
@@ -253,7 +268,7 @@ async fn site(layers: usize, pages: usize) -> Result<Site> {
     if layers > 1 {
         let mut changes = Changes::new();
         for at in 1..layers {
-            entries(&mut changes, at, layers)?;
+            entries(&mut changes, at, layers, content)?;
         }
         stack.assert(changes).perform(&operator).await?;
     }
@@ -335,16 +350,22 @@ async fn cost(
     ensure!(stack.layers().len() >= layers, "{:?}", stack.layers());
 
     let mut analyzer = Analyzer::new()?;
-    let told = check(&analyzer, &(CLAIMS.to_string() + &rules()));
+    // The document writes no rule about syntax, and a look for one would read
+    // blocks the select is to be counted for.
+    let document = CLAIMS.to_string() + &rules();
+    let told = check(&analyzer, StoredRules::None, &document, &session).await?;
     analyzer.applied(&told);
     let (name, _) = WINDOWS[at];
     let checked = check(
         &analyzer,
+        StoredRules::None,
         &format!(
             "(select (?m :q/{name}{}* ?v :in _))",
             if reversed { "-reversed" } else { "" }
         ),
-    );
+        &session,
+    )
+    .await?;
     assert_eq!(checked.refusals().next(), None);
     let mut costs = Vec::new();
     for _ in 0..2 {
@@ -380,7 +401,9 @@ async fn cost(
 }
 
 /// The most round trips and requests a cold read of the window `name` over
-/// `layers` layers takes, whichever order its premises are written in.
+/// `layers` layers takes of the content [`FIRST`], whichever order its
+/// premises are written in. They fit the trees that content splits into:
+/// other content has other limits ([`together`]).
 ///
 /// Read whole, the lists took up to 79 round trips and 146 requests of one
 /// layer, and a window with a page's bounds took what it takes here. So did
@@ -401,14 +424,69 @@ fn most(name: &str, layers: usize) -> (u64, u64) {
     }
 }
 
+/// The content [`most`] is of.
+const FIRST: &str = "";
+
+/// Contents that differ in their names alone, and so in where their trees
+/// split.
+const CONTENTS: [&str; 8] = ["0-", "1-", "2-", "3-", "4-", "5-", "6-", "7-"];
+
+/// The most round trips and requests that cold reads of the window `name`
+/// over `layers` layers take of all [`CONTENTS`] together.
+///
+/// What a window takes depends on where the names put its entries among the
+/// nodes, and not on the height of the trees alone: `many-held` takes from
+/// 6 trips to 9 of trees of one height. A limit that holds for each content
+/// is far above what most take, so the sum is held instead.
+///
+/// Measured over 152 contents: 99 of 100 random choices of eight of them
+/// stay within every limit here, so eight other names are expected to pass.
+/// A limit is at most 26% above the average. One trip more in every read
+/// goes over it for 16 of the 18 windows of these eight. The other two,
+/// `by-name` and `many` in one layer, are held by [`most`].
+fn together(name: &str, layers: usize) -> (u64, u64) {
+    match (name, layers) {
+        ("named", 1) => (35, 37),
+        ("by-name", 1) => (54, 57),
+        ("by-page", 1) => (43, 45),
+        ("any-page", 1) => (49, 66),
+        ("any-log", 1) => (47, 71),
+        ("held", 1) => (67, 75),
+        ("computed", 1) => (67, 74),
+        ("many", 1) => (53, 242),
+        ("many-held", 1) => (66, 91),
+        ("named", _) => (34, 84),
+        ("by-name", _) => (53, 135),
+        ("by-page", _) => (42, 97),
+        ("any-page", _) => (57, 161),
+        ("any-log", _) => (53, 166),
+        ("held", _) => (67, 175),
+        ("computed", _) => (68, 174),
+        ("many", _) => (58, 355),
+        ("many-held", _) => (65, 205),
+        _ => (0, 0),
+    }
+}
+
 /// A cold replica reads a window with no more round trips than its rule
 /// chains reads, none of them for the rest of the list, however the bounds
 /// are written, whatever names the list and in either order.
+///
+/// The limits are of the one content written here. Where this test fails
+/// alone, and those of any content below pass, look first at whether the
+/// change moved what the content is: its trees then split elsewhere, and
+/// the limits are of trees that are gone. If the content is as it was, a
+/// read costs more, by less than those tests can tell ([`together`]).
+/// Where they fail too, a read costs more.
 #[tokio::test(start_paused = true)]
 async fn it_waits_for_a_window_alone_however_it_is_written() -> Result<()> {
+    let _counted = simulation::counting().await;
     let mut over = Vec::new();
     for layers in [1, 3] {
-        let (few, many) = (site(layers, 0).await?, site(layers, ENTRIES).await?);
+        let (few, many) = (
+            site(layers, 0, FIRST).await?,
+            site(layers, ENTRIES, FIRST).await?,
+        );
         for (at, (name, _)) in WINDOWS.iter().enumerate() {
             let (trips, requests) = most(name, layers);
             let site = if crowded(name) { &many } else { &few };
@@ -429,4 +507,48 @@ async fn it_waits_for_a_window_alone_however_it_is_written() -> Result<()> {
     }
     assert!(over.is_empty(), "{over:#?}");
     Ok(())
+}
+
+/// Reads every window of each of [`CONTENTS`] once, of the site with the
+/// pages of `:q/log`, and holds the sums to [`together`].
+async fn reads_any_content(layers: usize) -> Result<()> {
+    let _counted = simulation::counting().await;
+    let mut over = Vec::new();
+    let mut sums = [(0, 0); WINDOWS.len()];
+    for content in CONTENTS {
+        let site = site(layers, ENTRIES, content).await?;
+        for (at, (name, _)) in WINDOWS.iter().enumerate() {
+            let [cold, warm] = cost(&site, layers, at, false, false)
+                .await
+                .with_context(|| format!("{name} of {layers}, content {content}"))?;
+            sums[at].0 += cold.trips;
+            sums[at].1 += cold.requests;
+            if warm.trips > 0 {
+                over.push(format!("{name}, content {content}: then {warm:?}"));
+            }
+        }
+    }
+    for ((name, _), (trips, requests)) in WINDOWS.iter().zip(sums) {
+        let most = together(name, layers);
+        if trips > most.0 || requests > most.1 {
+            over.push(format!(
+                "{name}: {trips} trips and {requests} requests, at most {most:?}"
+            ));
+        }
+    }
+    assert!(over.is_empty(), "{layers} layers: {over:#?}");
+    Ok(())
+}
+
+/// Whatever the entries are named, a window of a list one layer holds is
+/// read alone.
+#[tokio::test(start_paused = true)]
+async fn it_waits_for_a_window_alone_of_any_content_in_one_layer() -> Result<()> {
+    reads_any_content(1).await
+}
+
+/// The same of a list three layers hold between them.
+#[tokio::test(start_paused = true)]
+async fn it_waits_for_a_window_alone_of_any_content_in_three_layers() -> Result<()> {
+    reads_any_content(3).await
 }

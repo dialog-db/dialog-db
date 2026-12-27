@@ -8,12 +8,15 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step};
 
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "(claim :c/go :the xyz.c/go :as any)
+    (claim :k/v :the xyz.k/v :as {:v any})
     (claim :c/v :the xyz.c/v :as any)
     (claim :c/w :the xyz.c/w :as any)
     (claim :c/r* :the xyz.c/r :as {:m any})
@@ -148,7 +151,10 @@ async fn it_fires_an_effect_on_the_value_its_kind_elects() -> Result<()> {
 fn rules(body: &str) -> [String; 4] {
     [
         format!("(assert (?t :out/rule* true) (?t :c/go ?g) {body})"),
-        format!("(assert (?t :k/v {{:g ?g}}) (?t :c/go ?g) {body})"),
+        format!(
+            "(claim :k/held :the xyz.k/held :as {{:g any}})
+             (assert (?t :k/held {{:g ?g}}) (?t :c/go ?g) {body})"
+        ),
         format!("(effect (?t :c/go ?g) @name :app/e {body} (assert (?t :out/effect* true)))"),
         format!("(induce {{:when #{{(?t :c/go ?g) {body}}} :assert #{{(?t :out/induce* true)}}}})"),
     ]
@@ -159,7 +165,7 @@ fn rules(body: &str) -> [String; 4] {
 fn selects(body: &str) -> [String; 5] {
     [
         "(select (?t :out/rule* ?v))".to_string(),
-        "(select (?t :k/v {:g ?g}))".to_string(),
+        "(select (?t :k/held {:g ?g}))".to_string(),
         format!("(select (?t :c/go ?g) {body})"),
         "(select (?t :out/effect* ?v))".to_string(),
         "(select (?t :out/induce* ?v))".to_string(),
@@ -381,5 +387,232 @@ async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
         .await?;
     let body = "(?t :c/w ?v) (?v = 1.5) (unless (?t :c/i ?v))";
     assert!(holds(&mut notebook, &format!("(select {body})")).await?);
+    Ok(())
+}
+
+/// A number is read through the type of the claim it is read by, so a
+/// stored 4.3 is 4 to an author who claims the relation as `integer`, and
+/// 4 is found there by `(?n = 4)`. The 4 written into the read is compared
+/// as it is stored, since a stored rule says no type beside a constant: it
+/// finds the number only where the two are the same as they are. Both are
+/// to find what the first does (#1592).
+///
+/// A `concept` puts the number in the place of the variable tied to it and
+/// loses the type with it, so it finds less than a `deduce` or a select of
+/// the same premises. That is the fault of the constant's missing type, and
+/// goes with it.
+#[dialog_common::test]
+async fn it_finds_a_number_by_a_tie_as_its_claim_reads_it() -> Result<()> {
+    // The type claimed, what is stored, the number asked for, and whether
+    // it is found by the tie, and written into the read.
+    let cases = [
+        ("integer", vec!["4.3"], "4", true, false),
+        ("integer", vec!["4"], "4", true, true),
+        ("integer", vec!["-4.3"], "-5", true, false),
+        ("integer", vec!["-4.3"], "-4", false, false),
+        ("natural8", vec!["4.3"], "4", true, false),
+        ("natural8", vec!["300"], "44", false, false),
+        ("natural8", vec!["300"], "255", false, false),
+        ("float", vec!["4.3"], "4", false, false),
+        ("any", vec!["4.3"], "4", false, false),
+        ("any", vec!["4.3"], "4.3", true, true),
+        // One value is elected among those the type reads.
+        ("integer", vec!["4.3", "\"x\""], "4", true, false),
+        ("integer", vec!["4", "\"x\""], "4", true, true),
+        ("integer", vec!["\"x\"", "4.3"], "4", true, false),
+        ("integer", vec!["4", "7.5"], "4", false, false),
+        ("integer", vec!["4", "7.5"], "7", true, false),
+    ];
+    let mut wrong = Vec::new();
+    for (kind, stored, asked, tied, written) in cases {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit("(claim :other/score :the demo.p/score :as any)")
+            .await?;
+        for value in &stored {
+            notebook
+                .submit(&format!("(assert (p:1 :other/score {value}))"))
+                .await?;
+        }
+        for line in [
+            format!("(claim :p/score :the demo.p/score :as {kind})"),
+            "(claim :p/tied* :the demo.p/tied :as boolean)".to_string(),
+            "(claim :p/lifted :the demo.p/lifted :as {:n any})".to_string(),
+            format!(
+                "(deduce {{:when #{{(?p :p/score ?n) (?n = {asked})}}
+                           :assert #{{(?p :p/tied* true)}}}})"
+            ),
+            format!("(assert (?p :p/lifted {{:n ?n}}) (?p :p/score ?n) (?n = {asked}))"),
+            format!(
+                "(claim :p/written :the demo.p/written :as {{:is boolean}})
+                     (assert (?p :p/written {{:is true}}) (?p :p/score {asked}))"
+            ),
+        ] {
+            notebook.submit(&line).await?;
+        }
+        for (form, select, expected) in [
+            (
+                "deduce, tied",
+                "(select (?p :p/tied* ?is))".to_string(),
+                tied,
+            ),
+            (
+                "concept, tied",
+                "(select (?p :p/lifted {:n ?n}))".to_string(),
+                written,
+            ),
+            (
+                "concept, written",
+                "(select (?p :p/written {:is ?is}))".to_string(),
+                written,
+            ),
+            (
+                "select, tied",
+                format!("(select (?p :p/score ?n) (?n = {asked}))"),
+                tied,
+            ),
+            (
+                "select, written",
+                format!("(select (?p :p/score {asked}))"),
+                written,
+            ),
+        ] {
+            if holds(&mut notebook, &select).await? != expected {
+                wrong.push(format!(
+                    "{kind}, {stored:?}, {asked}, {form}: not {expected}"
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// A rule with a number written into its read is one rule under two claims
+/// that read numbers differently. A `deduce` with the number tied to the
+/// variable read is two, since the variable has the claim's type; the
+/// `concept` of it is one, as its number is put in the read's place.
+#[dialog_common::test]
+fn it_names_a_rule_with_a_written_number_alike_under_two_types() -> Result<()> {
+    let named = |kind: &str, rule: &str| -> Result<Vec<String>> {
+        let text = format!(
+            "(claim :p/score :the demo.p/score :as {kind}) (claim :p/found* :the demo.p/found :as boolean)
+             {rule}"
+        );
+        let checked = check(&Analyzer::new()?, &text);
+        let rules: Vec<String> = checked
+            .steps()
+            .iter()
+            .filter_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.this().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rules.len(), 1, "{text}");
+        Ok(rules)
+    };
+    for (rule, alike) in [
+        (
+            "(claim :p/four :the demo.p/four :as {:is boolean})
+          (assert (?p :p/four {:is true}) (?p :p/score 4))",
+            true,
+        ),
+        (
+            "(claim :p/four :the demo.p/four :as {:is boolean})
+             (assert (?p :p/four {:is true}) (?p :p/score ?n) (?n = 4))",
+            true,
+        ),
+        (
+            "(deduce {:when #{(?p :p/score 4)} :assert #{(?p :p/found* true)}})",
+            true,
+        ),
+        (
+            "(deduce {:when #{(?p :p/score ?n) (?n = 4)} :assert #{(?p :p/found* true)}})",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            named("integer", rule)? == named("any", rule)?,
+            alike,
+            "{rule}"
+        );
+    }
+    Ok(())
+}
+
+/// Everything `from` holds, on the branch of `into`.
+async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
+    into.branch
+        .set_upstream(&from.branch)
+        .perform(&into.operator)
+        .await?;
+    into.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&into.operator)
+        .await?;
+    Ok(())
+}
+
+/// A rule written under a claim of `integer`, run over a stored 4.3 on the
+/// replica it is written on and on one that has the rule from it and no
+/// such claim, does the same on both: what the stored rule says is all
+/// either has. A read by a typed variable says the type and finds the 4;
+/// one by a written number does not and finds nothing (#1592). A write says
+/// it, of a number and of a variable: a 4 leaves the 4.3, which is what an
+/// integer reads as 4 (`guide/src/facts.md`), and a 5 replaces it (#1510).
+#[dialog_common::test]
+async fn it_runs_a_stored_rule_over_a_number_without_the_claim_it_was_written_by() -> Result<()> {
+    const THEIRS: &str = "(claim :other/score :the demo.p/score :as any)
+        (claim :p/found* :the demo.p/found :as boolean)
+        (claim :p/touch :the demo.p/touch :as {:item entity})";
+    const OURS: &str = "(claim :p/score :the demo.p/score :as integer)";
+    const FOUND: &str = "(select (?p :p/found* ?is))";
+    const STORED: &str = "(select (?p :other/score ?n))";
+    let found = vec!["(p:1 :p/found* true)"];
+    let touch = |premises: &str, value: &str| {
+        format!(
+            "(effect (_ :p/touch! {{:item ?p}}) @name :demo.p/touched {premises}
+               (assert (?p :p/score {value})))"
+        )
+    };
+    for (rule, select, expected) in [
+        (
+            "(deduce {:when #{(?p :p/score ?n) (?n = 4)} :assert #{(?p :p/found* true)}})".into(),
+            FOUND,
+            found,
+        ),
+        (
+            "(deduce {:when #{(?p :p/score 4)} :assert #{(?p :p/found* true)}})".into(),
+            FOUND,
+            vec![],
+        ),
+        (touch("", "4"), STORED, vec!["(p:1 :other/score 4.3)"]),
+        (
+            touch("(?p :p/score ?n)", "?n"),
+            STORED,
+            vec!["(p:1 :other/score 4.3)"],
+        ),
+        (touch("", "5"), STORED, vec!["(p:1 :other/score 5)"]),
+    ] {
+        let (mut ours, mut theirs) = Notebook::open_two().await?;
+        for line in [THEIRS, "(assert (p:1 :other/score 4.3))", OURS, &rule] {
+            ours.submit(line).await?;
+        }
+        pull(&mut theirs, &ours).await?;
+        theirs.submit(THEIRS).await?;
+        for (who, notebook) in [("ours", &mut ours), ("theirs", &mut theirs)] {
+            if select == STORED {
+                let before = notebook.submit(STORED).await?.0;
+                assert_eq!(before, ["(p:1 :other/score 4.3)"], "{who}: {rule}");
+                notebook.submit("(:p/touch! {:item p:1})").await?;
+            }
+            assert_eq!(notebook.submit(select).await?.0, expected, "{who}: {rule}");
+        }
+    }
     Ok(())
 }

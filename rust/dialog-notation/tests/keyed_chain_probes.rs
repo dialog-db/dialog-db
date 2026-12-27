@@ -77,7 +77,10 @@ async fn a_keyed_chain_answers(depth: usize) -> Result<()> {
     );
     submitted(
         &mut notebook,
-        &format!("(assert (?l :probe/at* {{:v ?v}})\n  (?l :k{last}/item* {{\"x\" ?v}}))"),
+        &format!(
+            "(claim :probe/at* :the demo.probe/at :as {{:v text}})
+                  (assert (?l :probe/at* {{:v ?v}})\n  (?l :k{last}/item* {{\"x\" ?v}}))"
+        ),
     )
     .await?;
     assert_eq!(
@@ -114,7 +117,8 @@ fn mixed_chain(depth: usize) -> String {
             _ => read(at - 1),
         };
         match at % 3 {
-            0 => text.push_str(&format!("(assert (?x :m/c{at}* {{:v ?v}})\n  {premise})\n")),
+            0 => text.push_str(&format!("(claim :m/c{at}* :the xyz.m/c{at} :as {{:v text}})
+             (assert (?x :m/c{at}* {{:v ?v}})\n  {premise})\n")),
             1 => text.push_str(&format!(
                 "(claim :m/a{at}* :the xyz.m/a{at} :as text)\n(assert (?x :m/a{at}* ?v)\n  {premise})\n"
             )),
@@ -161,12 +165,16 @@ fn wide(width: usize, deep: usize) -> String {
                 _ => format!("(?x :w/c{column}x{}* {{:v ?v}})", at - 1),
             };
             text.push_str(&format!(
-                "(assert (?x :w/c{column}x{at}* {{:v ?v}})\n  {premise})\n"
+                "(claim :w/c{column}x{at}* :the xyz.w/c{column}x{at} :as {{:v any}})
+                 (assert (?x :w/c{column}x{at}* {{:v ?v}})\n  {premise})\n"
             ));
         }
         body.push_str(&format!("  (?x :w/c{column}x{}* {{:v ?v}})\n", deep - 1));
     }
-    text.push_str(&format!("(assert (?x :w/top* {{:v ?v}})\n{body})\n"));
+    text.push_str(&format!(
+        "(claim :w/top* :the xyz.w/top :as {{:v any}})
+                            (assert (?x :w/top* {{:v ?v}})\n{body})\n"
+    ));
     text
 }
 
@@ -187,7 +195,8 @@ async fn a_wide_body_of_chains_answers() -> Result<()> {
 /// one path, through a different key each time.
 fn helper_chain(depth: usize) -> String {
     let mut text = String::from(
-        "(claim :h/base :the xyz.h/base :as text)\n(claim :h/tag* :the xyz.h/tag :as text)\n(assert (node:a :h/base \"one\"))\n(assert (?x :h/helper* {:tag ?t})\n  (?x :h/tag* ?t))\n",
+        "(claim :h/base :the xyz.h/base :as text)\n(claim :h/tag* :the xyz.h/tag :as text)\n(assert (node:a :h/base \"one\"))\n(claim :h/helper* :the xyz.h/helper :as {:tag text})
+         (assert (?x :h/helper* {:tag ?t})\n  (?x :h/tag* ?t))\n",
     );
     for at in 0..depth {
         text.push_str(&format!("(assert (node:a :h/tag* \"t{at}\"))\n"));
@@ -196,7 +205,8 @@ fn helper_chain(depth: usize) -> String {
             _ => format!("(?x :h/c{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(assert (?x :h/c{at}* {{:v ?v}})\n  {premise}\n  (?x :h/helper* {{:tag \"t{at}\"}}))\n"
+            "(claim :h/c{at}* :the xyz.h/c{at} :as {{:v any}})
+             (assert (?x :h/c{at}* {{:v ?v}})\n  {premise}\n  (?x :h/helper* {{:tag \"t{at}\"}}))\n"
         ));
     }
     text
@@ -233,7 +243,8 @@ fn helper_chain_deep_helper(depth: usize, inner: usize) -> String {
             _ => format!("(?x :g/h{}* {{:tag ?t}})", at - 1),
         };
         text.push_str(&format!(
-            "(assert (?x :g/h{at}* {{:tag ?t}})\n  {premise})\n"
+            "(claim :g/h{at}* :the xyz.g/h{at} :as {{:tag any}})
+             (assert (?x :g/h{at}* {{:tag ?t}})\n  {premise})\n"
         ));
     }
     for at in 0..depth {
@@ -243,7 +254,8 @@ fn helper_chain_deep_helper(depth: usize, inner: usize) -> String {
             _ => format!("(?x :g/c{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(assert (?x :g/c{at}* {{:v ?v}})\n  {premise}\n  (?x :g/h{}* {{:tag \"t{at}\"}}))\n",
+            "(claim :g/c{at}* :the xyz.g/c{at} :as {{:v any}})
+             (assert (?x :g/c{at}* {{:v ?v}})\n  {premise}\n  (?x :g/h{}* {{:tag \"t{at}\"}}))\n",
             inner - 1
         ));
     }
@@ -270,7 +282,8 @@ async fn a_deep_chain_reading_a_deep_helper_at_every_link_answers() -> Result<()
 /// of `depth` concepts.
 fn recursion_under_chain(edges: usize, depth: usize) -> String {
     let mut text = String::from(
-        "(claim :r/edge :the xyz.r/edge :as entity)\n(assert (?x :r/reach* {:to ?y})\n  (?x :r/edge ?y))\n(assert (?x :r/reach* {:to ?z})\n  (?x :r/reach* {:to ?y})\n  (?y :r/edge ?z))\n",
+        "(claim :r/edge :the xyz.r/edge :as entity)\n(claim :r/reach* :the xyz.r/reach :as {:to entity})
+         (assert (?x :r/reach* {:to ?y})\n  (?x :r/edge ?y))\n(assert (?x :r/reach* {:to ?z})\n  (?x :r/reach* {:to ?y})\n  (?y :r/edge ?z))\n",
     );
     for at in 0..edges {
         text.push_str(&format!("(assert (n:{at} :r/edge n:{}))\n", at + 1));
@@ -281,7 +294,8 @@ fn recursion_under_chain(edges: usize, depth: usize) -> String {
             _ => format!("(?x :r/c{}* {{:to ?y}})", at - 1),
         };
         text.push_str(&format!(
-            "(assert (?x :r/c{at}* {{:to ?y}})\n  {premise})\n"
+            "(claim :r/c{at}* :the xyz.r/c{at} :as {{:to any}})
+             (assert (?x :r/c{at}* {{:to ?y}})\n  {premise})\n"
         ));
     }
     text
@@ -323,7 +337,8 @@ async fn a_recursion_of_keys_through_one_collection_answers() -> Result<()> {
     submitted(
         &mut notebook,
         &format!(
-            "(assert (?l :probe/last* {{:v ?v}})\n  (?l :q/item* {{\"k{}\" ?v}}))",
+            "(claim :probe/last* :the demo.probe/last :as {{:v text}})
+             (assert (?l :probe/last* {{:v ?v}})\n  (?l :q/item* {{\"k{}\" ?v}}))",
             depth - 1
         ),
     )
@@ -403,7 +418,8 @@ async fn a_chain_through_options_answers() -> Result<()> {
 /// it makes meet the helper on the descent as inputs.
 fn helper_chain_rows(depth: usize, rows: usize) -> String {
     let mut text = String::from(
-        "(claim :hr/base :the xyz.hr/base :as text)\n(claim :hr/tag* :the xyz.hr/tag :as text)\n(assert (?x :hr/helper* {:tag ?t})\n  (?x :hr/tag* ?t))\n",
+        "(claim :hr/base :the xyz.hr/base :as text)\n(claim :hr/tag* :the xyz.hr/tag :as text)\n(claim :hr/helper* :the xyz.hr/helper :as {:tag text})
+         (assert (?x :hr/helper* {:tag ?t})\n  (?x :hr/tag* ?t))\n",
     );
     for row in 0..rows {
         text.push_str(&format!("(assert (node:{row} :hr/base \"v{row}\"))\n"));
@@ -417,7 +433,8 @@ fn helper_chain_rows(depth: usize, rows: usize) -> String {
             _ => format!("(?x :hr/c{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(assert (?x :hr/c{at}* {{:v ?v}})\n  (?x :hr/helper* {{:tag \"t{at}\"}})\n  {premise}\n  (?x :hr/helper* {{:tag \"t{}\"}}))\n",
+            "(claim :hr/c{at}* :the xyz.hr/c{at} :as {{:v any}})
+             (assert (?x :hr/c{at}* {{:v ?v}})\n  (?x :hr/helper* {{:tag \"t{at}\"}})\n  {premise}\n  (?x :hr/helper* {{:tag \"t{}\"}}))\n",
             at / 2
         ));
     }
@@ -488,10 +505,10 @@ async fn two_deep_reads_polled_interleaved_answer_as_alone() -> Result<()> {
     let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     // The analyzer learns the claims of both programs before the selects.
     for text in [keyed_chain(depth), mixed_chain(depth)] {
-        analyzer.applied(&dialog_notation::check(&analyzer, &text));
+        analyzer.applied(&dialog_notation::compiler::check(&analyzer, &text));
     }
-    let keyed_checked = dialog_notation::check(&analyzer, &keyed);
-    let mixed_checked = dialog_notation::check(&analyzer, &mixed);
+    let keyed_checked = dialog_notation::compiler::check(&analyzer, &keyed);
+    let mixed_checked = dialog_notation::compiler::check(&analyzer, &mixed);
     let (a, b) = futures_util::future::join(
         asked(
             analyzer.clone(),
@@ -530,8 +547,11 @@ async fn deep_reads_spawned_on_many_threads_answer_as_alone() -> Result<()> {
     let keyed = format!("(select (?l :k{last}/item* {{?k ?v}}))");
     let alone = answers(&mut notebook, &keyed).await?;
     let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    analyzer.applied(&dialog_notation::check(&analyzer, &keyed_chain(depth)));
-    let checked = dialog_notation::check(&analyzer, &keyed);
+    analyzer.applied(&dialog_notation::compiler::check(
+        &analyzer,
+        &keyed_chain(depth),
+    ));
+    let checked = dialog_notation::compiler::check(&analyzer, &keyed);
     let tasks: Vec<_> = (0..4)
         .map(|_| {
             let (branch, operator, checked) = (

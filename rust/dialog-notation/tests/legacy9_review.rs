@@ -237,7 +237,7 @@ fn it_shows_each_restored_check_failing_on_what_it_forbids() {
         r#"(id:table/book/s1!E1 :table/cell {:at "E1" :content "Note" :sheet id:table/book/sheet1})"#
     ]));
     assert!(!e1(&[
-        r#"(concept.table c:1 cell: {:at "E1" :content "Note" :sheet id:table/book/sheet1})"#
+        r#"(concept.table {:of c:1 :cell {:at "E1" :content "Note" :sheet id:table/book/sheet1}})"#
     ]));
     assert!(e1(&[
         r#"(c:1 :table/cell {:at "E1" :content "Note" :sheet id:table/book/sheet1})"#
@@ -249,7 +249,7 @@ fn it_shows_each_restored_check_failing_on_what_it_forbids() {
     let found =
         |change: &str| change.contains(r#":task/tag* "home""#) && change.starts_with("(retract");
     assert!(found(r#"(retract (t:2 :task/tag* "home"))"#));
-    assert!(!found(r#"(retract (task t:2 tag: "home"))"#));
+    assert!(!found(r#"(retract (task {:of t:2 :tag "home"}))"#));
 }
 
 /// H1 (d342eaa7c and 253e225f4). A `float` sum and its `unless` split
@@ -319,8 +319,8 @@ async fn it_splits_a_float_sum_exactly_whatever_rows_come_first() -> Result<()> 
         let premises = "(?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r)";
         let all = answer(&mut notebook, &format!("(select {premises})")).await;
         for (holds, fails) in [(
-            "({:of ?x :with ?y} math/sum ?r)",
-            "(unless ({:of ?x :with ?y} math/sum ?r))",
+            "({:of ?x :with ?y} math-sum ?r)",
+            "(unless ({:of ?x :with ?y} math-sum ?r))",
         )] {
             let held = answer(&mut notebook, &format!("(select {premises} {holds})")).await;
             let failed = answer(&mut notebook, &format!("(select {premises} {fails})")).await;
@@ -429,6 +429,7 @@ async fn it_answers_every_float_join_spelling_in_every_premise_order() -> Result
         let def = format!(
             "(claim :hit{index}/v :the xyz.hit{index}/v :as any)
              (assert (?p :hit{index}/v ?v) {body})
+             (claim :c/hit{index} :the demo.c/hit{index} :as {{:v float}})
              (assert (?p :c/hit{index} {{:v ?v}}) {body})"
         );
         let (_, said) = nb.submit(&def).await?;

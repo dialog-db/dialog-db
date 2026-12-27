@@ -15,7 +15,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step};
 use dialog_query::DeductiveRule;
 
 #[path = "support/session.rs"]
@@ -129,6 +130,7 @@ async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<(
 /// The kind of a small thing, `:small`, as a concept reading the claim
 /// of a thing's size.
 const KIND: &str = r#"
+    (claim :thing/kind :the xyz.thing/kind :as {:is entity})
     (assert (?x :thing/kind {:is :small})
       (?x :thing/size ?n)
       (?n < 10))
@@ -136,6 +138,7 @@ const KIND: &str = r#"
 
 /// The concept of (c): a label for each thing, for the terminal.
 const TUI: &str = r#"
+    (claim :thing/label* :the xyz.thing/label :as {:display entity :label any})
     (assert (?x :thing/label* {:display :tui :label ?l})
       (?x :thing/kind {:is ?l}))
 "#;
@@ -249,6 +252,7 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
         (claim :window/width :the xyz.window/width :as integer)
         (assert (window:1 :window/width 1))
         (assert (window:2 :window/width 2))
+        (claim :window/page :the xyz.window/page :as integer)
         (assert (?w :window/page ?p)
           (?w :window/width ?p))
         "#,
@@ -268,6 +272,7 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
 /// The card of (f) and of (d) through a read: a concept passing its own
 /// `:display ?d` down to the label it reads.
 const CARD: &str = r#"
+    (claim :thing/card* :the xyz.thing/card :as {:card any :display any})
     (assert (?x :thing/card* {:display ?d :card {:label ?l}})
       (?x :thing/label* {:display ?d :label ?l}))
 "#;
@@ -395,6 +400,7 @@ async fn it_keeps_a_definition_written_twice_once() -> Result<()> {
 async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
     let mut notebook = holding(&format!(
         "{KIND}
+        (claim :thing/label* :the xyz.thing/label :as {{:display entity :label entity}})
         (assert (?x :thing/label* {{:display ?d :label ?l}})
           (?x :thing/kind {{:is ?l}})
           (?d = :tui))"

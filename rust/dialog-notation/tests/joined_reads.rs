@@ -14,7 +14,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use dialog_query::Value;
 
 #[path = "support/session.rs"]
@@ -34,6 +35,7 @@ const CLAIMS: &str = r#"
 (claim :a/y :the xyz.a/y :as bytes)
 (claim :a/n8 :the xyz.a/n8 :as natural8)
 (claim :a/n64 :the xyz.a/n64 :as natural64)
+(claim :c/w :the xyz.c/w :as {:v any})
 (claim :a/i8 :the xyz.a/i8 :as integer8)
 (claim :a/f2 :the xyz.a/f2 :as float)
 (claim :a/n16 :the xyz.a/n16 :as natural16)
@@ -318,8 +320,8 @@ async fn records() -> Result<Notebook> {
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     for concept in [
-        "(assert (?p :c/u {:v ?r}) (?p :a/any ?r))",
-        "(assert (?p :c/d {:v ?r}) (?p :a/f2 ?r))",
+        "(claim :c/u :the demo.c/u :as {:v any}) (assert (?p :c/u {:v ?r}) (?p :a/any ?r))",
+        "(claim :c/d :the demo.c/d :as {:v float}) (assert (?p :c/d {:v ?r}) (?p :a/f2 ?r))",
     ] {
         let (_, said) = notebook.submit(concept).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -405,5 +407,46 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A rule that ties a variable to a number that a read of it, or the relation
+/// it is concluded into, does not hold is refused at the check. The first two
+/// were taken and concluded `1`, of what holds `1.5` and of what holds `1`
+/// (#1758).
+#[dialog_common::test]
+fn it_refuses_a_number_written_out_that_a_read_does_not_hold() -> Result<()> {
+    for document in [
+        "(deduce {:when #{(?p :a/any ?x) (?x = 1.5)} :assert #{(?p :a/i ?x)}})",
+        "(deduce {:when #{(?p :a/any ?x) (?x = 1.5) (unless (?p :a/i8 ?x))} :assert #{(?p :a/i ?x)}})",
+        "(deduce {:when #{(?p :a/i8 ?x) (?x = 1.5)} :assert #{(?p :a/i ?x)}})",
+    ] {
+        let refused = refusals(document)?;
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [Error::Refused(why)] if why.contains("hold of nothing") || why.contains("holds of nothing")
+            ),
+            "{document}: {refused:?}"
+        );
+    }
+    for document in [
+        "(deduce {:when #{(?p :a/t ?t) (?x = 1.5)} :assert #{(?p :a/n ?x)}})",
+        "(deduce {:when #{(?p :a/t ?t) (?x = -1)} :assert #{(?p :a/n ?x)}})",
+    ] {
+        let refused = refusals(document)?;
+        assert!(
+            matches!(refused.as_slice(), [Error::Mistyped(_)]),
+            "{document}: {refused:?}"
+        );
+    }
+    for document in [
+        "(deduce {:when #{(?p :a/any ?x) (?x = 1)} :assert #{(?p :a/i ?x)}})",
+        "(deduce {:when #{(?p :a/t ?t) (?x = 1)} :assert #{(?p :a/n ?x)}})",
+        "(deduce {:when #{(?p :a/t ?t) (?x = 1.5)} :assert #{(?p :a/f ?x)}})",
+    ] {
+        let refused = refusals(document)?;
+        assert!(refused.is_empty(), "{document}: {refused:?}");
+    }
     Ok(())
 }

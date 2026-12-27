@@ -104,6 +104,7 @@ async fn compared(word: &str, many: &str) -> Result<Vec<String>> {
                  (assert (?p :o/r{name} true) {is} {test})\n\
                  (assert (?p :o/s{name} true) {test} {is})\n\
                  (assert (?p :o/u{name} true) {is} (unless {test}))\n\
+                 (claim :k/c{name} :the demo.k/c{name} :as {{:x entity}})
                  (assert (?p :k/c{name} {{:x ?p}}) {is} {test})\n"
             );
             for (select, expected) in [

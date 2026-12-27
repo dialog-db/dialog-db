@@ -39,6 +39,8 @@
 
 ; ---- Concepts ----
 
+(claim :todo/card :the app.todo/card
+  :as {:due (option text) :status [:done :todo] :tags any :title text})
 ; A todo as one record, with all its tags. The due date is left out when
 ; there is none.
 (assert (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags (distinct ?tags)})
@@ -47,15 +49,19 @@
          :todo/due (option ?due))
   (?todo :todo/tag* ?tags))
 
+(claim :todo/open :the app.todo/open :as {:title text})
 ; The todos still to do.
 (assert (?todo :todo/open {:title ?title})
   (?todo :todo/title ?title :todo/status :todo))
 
+(claim :list/entry* :the app.list/entry
+  :as {:position text :title text :todo entity})
 ; The todos of a list, with where each sits.
 (assert (?list :list/entry* {:position ?position :todo ?todo :title ?title})
   (?list :list/item {?position ?todo})
   (?todo :todo/title ?title))
 
+(claim :list/remaining :the app.list/remaining :as {:count any})
 ; How many todos of a list are still to do.
 (assert (?list :list/remaining {:count (count ?todo)})
   (?list :list/item {_ _})
@@ -73,24 +79,24 @@
 ; it needs none.
 
 ; Add a todo to a list.
-(claim (:todo/create {:list entity       ; The list it goes on.
-                        :title text        ; What has to be done.
-                        :position text})   ; Where in the list.
-  {:the :app.todo/create})
+(claim :todo/create :the app.todo/create
+  :as {:list entity                         ; The list it goes on.
+       :title text                          ; What has to be done.
+       :position text})                     ; Where in the list.
 
 ; Makes a new todo and puts it on the list. The todo is derived from the
 ; invocation, so sending the same command again makes the same todo.
 (effect (?task :todo/create! {:list ?list :title ?title :position ?position})
   @name :todo/add
 
-  ({:todo ?task} entity/from ?todo)
+  ({:todo ?task} entity-from ?todo)
   (assert (?todo :todo/title ?title :todo/status :todo))
   (assert (?list :list/item {?position ?todo}))
   (assert (?task :command/status! :done)))
 
 ; Mark a todo done.
-(claim (:todo/complete {:todo entity})   ; The todo.
-  {:the :app.todo/complete})
+(claim :todo/complete :the app.todo/complete
+  :as {:todo entity})                       ; The todo.
 
 ; No receipt is wanted, so the rule does not bind the invocation.
 (effect (_ :todo/complete! {:todo ?todo})
@@ -99,9 +105,9 @@
   (assert (?todo :todo/status :done)))
 
 ; Rename a todo.
-(claim (:todo/rename {:todo entity       ; The todo.
-                        :title text})      ; Its new title.
-  {:the :app.todo/rename})
+(claim :todo/rename :the app.todo/rename
+  :as {:todo entity                         ; The todo.
+       :title text})                        ; Its new title.
 
 (effect (?task :todo/rename! {:todo ?todo :title ?title})
   @name :todo/retitle

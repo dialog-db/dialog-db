@@ -1,5 +1,5 @@
 //! Layers through the notation, end to end: a document declares its
-//! layers, writes into them with the primitive `(layer claim/one {…})`,
+//! layers, writes into them with the primitive `(layer claim-one {…})`,
 //! reads them back by name with `select`, has rules read and write them,
 //! keeps a selection and a view of them live, and sends a command from a
 //! view's button that writes into one. Every write goes through a stack,
@@ -15,12 +15,13 @@ use anyhow::{Context, Result};
 use dialog_html::wire::{WireHost, WireOp};
 use dialog_html::{Binding, Fired, HtmlMount, HtmlNode, StringHost};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::live::Standing;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Checked, Step, Syntax, answer, check, stage};
+use dialog_notation::{Analyzer, Checked, Step, Syntax, answer, stage};
 use dialog_repository::{Branch, CommitError, Revision, Stack};
 
 /// The claims every case reads, and the document's durable layer,
@@ -32,7 +33,7 @@ const LAYERS: &str = r#"
 (claim :note/copy :the xyz.note/copy :as text)
 (claim :note/picked* :the xyz.note/picked :as text)
 (claim :note/layer :the xyz.note/layer :as entity)
-(induce {:assert #{(:memory claim/one {:the :dialog.layer/type :of memory:kept :is branch:})}})"#;
+(induce {:assert #{(:memory claim-one {:the :dialog.layer/type :of memory:kept :is branch:})}})"#;
 
 /// The branch, the stack over it, and the analyzer the documents are
 /// checked with.
@@ -169,26 +170,26 @@ fn said(answers: Option<Vec<Syntax>>) -> Option<Vec<String>> {
 
 /// A select of `xyz.note/text` in `layer`.
 fn texts_in(layer: &str) -> String {
-    format!("(select ({layer} claim/one {{:the :xyz.note/text :of ?n :is ?t}}))")
+    format!("(select ({layer} claim-one {{:the :xyz.note/text :of ?n :is ?t}}))")
 }
 
 /// A write of `xyz.note/text` of `of` into `layer`.
 fn text_into(layer: &str, of: &str, text: &str) -> String {
     format!(
-        r#"(induce {{:assert #{{({layer} claim/one {{:the :xyz.note/text :of {of} :is "{text}"}})}}}})"#
+        r#"(induce {{:assert #{{({layer} claim-one {{:the :xyz.note/text :of {of} :is "{text}"}})}}}})"#
     )
 }
 
 /// A retraction of `xyz.note/text` of `of` from `layer`.
 fn text_out_of(layer: &str, of: &str, text: &str) -> String {
     format!(
-        r#"(induce {{:retract #{{({layer} claim/one {{:the :xyz.note/text :of {of} :is "{text}"}})}}}})"#
+        r#"(induce {{:retract #{{({layer} claim-one {{:the :xyz.note/text :of {of} :is "{text}"}})}}}})"#
     )
 }
 
 /// The row a select of `xyz.note/text` answers.
 fn text_row(of: &str, text: &str) -> String {
-    format!(r#"(xyz.note {of} text: "{text}")"#)
+    format!(r#"(xyz.note {{:of {of} :text "{text}"}})"#)
 }
 
 /// Run `case` on a fresh volatile branch.
@@ -304,10 +305,10 @@ async fn runs_rules_that_name_layers<E: Writer>(branch: &Branch, operator: &E) -
     let mut layered = Layered::open(
         branch,
         operator,
-        r#"(deduce {:when   #{(session:a claim/one {:the :xyz.note/text :of ?n :is (text ?t)})}
-                   :assert #{(_ claim/many {:the :xyz.note/shown :of ?n :is ?t})}})
-           (induce {:when   #{(session:a claim/one {:the :xyz.note/text :of ?n :is (text ?t)})}
-                    :assert #{(session:b claim/one {:the :xyz.note/copy :of ?n :is ?t})}})"#,
+        r#"(deduce {:when   #{(session:a claim-one {:the :xyz.note/text :of ?n :is (text ?t)})}
+                   :assert #{(_ claim-many {:the :xyz.note/shown :of ?n :is ?t})}})
+           (induce {:when   #{(session:a claim-one {:the :xyz.note/text :of ?n :is (text ?t)})}
+                    :assert #{(session:b claim-one {:the :xyz.note/copy :of ?n :is ?t})}})"#,
     )
     .await?;
     layered.write(&text_into("session:a", "n:1", "one")).await?;
@@ -315,16 +316,16 @@ async fn runs_rules_that_name_layers<E: Writer>(branch: &Branch, operator: &E) -
     layered.write(&text_into(":memory", "n:3", "three")).await?;
     assert_eq!(
         layered
-            .rows("(select (_ claim/many {:the :xyz.note/shown :of ?n :is ?t}))")
+            .rows("(select (_ claim-many {:the :xyz.note/shown :of ?n :is ?t}))")
             .await?,
-        [r#"(xyz.note n:1 shown: "one")"#],
+        [r#"(xyz.note {:of n:1 :shown "one"})"#],
         "the deduction reads session:a alone"
     );
     let copies =
-        |layer: &str| format!("(select ({layer} claim/one {{:the :xyz.note/copy :of ?n :is ?t}}))");
+        |layer: &str| format!("(select ({layer} claim-one {{:the :xyz.note/copy :of ?n :is ?t}}))");
     assert_eq!(
         layered.rows(&copies("session:b")).await?,
-        [r#"(xyz.note n:1 copy: "one")"#],
+        [r#"(xyz.note {:of n:1 :copy "one"})"#],
         "the induction wrote into session:b"
     );
     assert!(layered.rows(&copies("session:a")).await?.is_empty());
@@ -341,15 +342,16 @@ on_both!(
 /// The rule whose premise reads the layer a row of the primary names:
 /// `cfg:1`'s `xyz.note/layer` binds `?l`, the layer the text is read in.
 const PICKED: &str = r#"
-(deduce {:when   #{(:memory claim/one {:the :xyz.note/layer :of cfg:1 :is ?l})
-                   (?l claim/one {:the :xyz.note/text :of ?n :is (text ?t)})}
-         :assert #{(_ claim/many {:the :xyz.note/picked :of ?n :is ?t})}})"#;
+(deduce {:when   #{(:memory claim-one {:the :xyz.note/layer :of cfg:1 :is ?l})
+                   (?l claim-one {:the :xyz.note/text :of ?n :is (text ?t)})}
+         :assert #{(_ claim-many {:the :xyz.note/picked :of ?n :is ?t})}})"#;
 
 /// A select of what [`PICKED`] derives.
-const PICKS: &str = "(select (_ claim/many {:the :xyz.note/picked :of ?n :is ?t}))";
+const PICKS: &str = "(select (_ claim-many {:the :xyz.note/picked :of ?n :is ?t}))";
 
 /// A concept of what [`PICKED`] derives.
-const PICKED_CONCEPT: &str = "(assert (?n :note/picks* ?t) (?n :note/picked* ?t))";
+const PICKED_CONCEPT: &str = "(claim :note/picks* :the xyz.note/picks :as text)
+                              (assert (?n :note/picks* ?t) (?n :note/picked* ?t))";
 
 /// A select of [`PICKED_CONCEPT`]: what is kept standing.
 const PICKED_SELECT: &str = "(select (?n :note/picks* ?t))";
@@ -357,7 +359,7 @@ const PICKED_SELECT: &str = "(select (?n :note/picks* ?t))";
 /// `cfg:1` pointed at `layer`.
 fn pick(layer: &str) -> String {
     format!(
-        "(induce {{:assert #{{(:memory claim/one {{:the :xyz.note/layer :of cfg:1 :is {layer}}})}}}})"
+        "(induce {{:assert #{{(:memory claim-one {{:the :xyz.note/layer :of cfg:1 :is {layer}}})}}}})"
     )
 }
 
@@ -375,12 +377,12 @@ async fn reads_the_layer_a_row_names<E: Writer>(branch: &Branch, operator: &E) -
     layered.write(&pick("session:a")).await?;
     assert_eq!(
         layered.rows(PICKS).await?,
-        [r#"(xyz.note n:1 picked: "in a")"#]
+        [r#"(xyz.note {:of n:1 :picked "in a"})"#]
     );
     layered.write(&pick("session:b")).await?;
     assert_eq!(
         layered.rows(PICKS).await?,
-        [r#"(xyz.note n:2 picked: "in b")"#]
+        [r#"(xyz.note {:of n:2 :picked "in b"})"#]
     );
     Ok(())
 }
@@ -453,9 +455,12 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     assert!(renamed[0].contains("Oat milk"), "{renamed:?}");
     for (layer, title) in [("memory:draft", "Oat milk"), (":memory", "Milk")] {
         let query =
-            format!("(select ({layer} claim/one {{:the :app.todo/title :of ?todo :is ?title}}))");
+            format!("(select ({layer} claim-one {{:the :app.todo/title :of ?todo :is ?title}}))");
         let rows = app.rows(&query).await?;
-        assert_eq!(rows, [format!(r#"(app.todo todo:milk title: "{title}")"#)]);
+        assert_eq!(
+            rows,
+            [format!(r#"(app.todo {{:of todo:milk :title "{title}"}})"#)]
+        );
     }
     app.write("(:todo/select-layer! {:layer :memory})").await?;
     app.write(r#"(:todo/rename! {:item todo:milk :title "Coffee"})"#)
@@ -484,7 +489,8 @@ on_both!(
 );
 
 /// A concept of the notes in `session:a`.
-const IN_A: &str = "(assert (?n :note/in-a ?t) (?n :note/text ?t :in session:a))";
+const IN_A: &str = "(claim :note/in-a :the xyz.note/in-a :as text)
+                    (assert (?n :note/in-a ?t) (?n :note/text ?t :in session:a))";
 
 /// A select of [`IN_A`].
 const IN_A_SELECT: &str = "(select (?n :note/in-a ?t))";
@@ -653,7 +659,7 @@ const STAMPED: &str = r#"
   (?n :note/text ?t :in session:a)
   (?view = [:li [:button {:onclick (:note/stamp! {:note ?n})}] ?t]))
 (induce {:when   #{(_ :note/stamp! {:note ?n})}
-         :assert #{(session:a claim/one {:the :xyz.note/text :of ?n :is "stamped"})}})"#;
+         :assert #{(session:a claim-one {:the :xyz.note/text :of ?n :is "stamped"})}})"#;
 
 /// Each text node `ops` create or set.
 fn texts(ops: &[WireOp]) -> Vec<String> {

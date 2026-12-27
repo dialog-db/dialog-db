@@ -4,10 +4,11 @@
 //! accepted (`design/views/facets.md`).
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::view::places::{PlaceError, Places};
 use dialog_notation::view::policy::Policies;
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::{Analyzer, Error, Step};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);

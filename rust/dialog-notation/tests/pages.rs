@@ -15,8 +15,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::Result;
 use dialog_html::Fired;
 use dialog_html::wire::{WireHost, WireOp};
+use dialog_notation::compiler::check;
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Error, Segment, check};
+use dialog_notation::{Analyzer, Error, Segment};
 
 #[path = "support/session.rs"]
 mod session;
@@ -33,7 +34,7 @@ const PLUMBER: &str = "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R";
 /// (`tests/relations.rs`).
 fn accepted() -> Result<String> {
     let analyzer = analyzer()?;
-    let checked = dialog_notation::check_forms(&analyzer, TODO);
+    let checked = dialog_notation::compiler::check_forms(&analyzer, TODO);
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -98,7 +99,8 @@ async fn it_gathers_the_tags_of_a_todo_into_a_set() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(&format!(
-            r#"(assert (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}})
+            r#"(claim :todo/tagged :the app.todo/tagged :as {{:tags any :title text}})
+               (assert (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}})
                  (?todo :todo/title ?title)
                  (?todo :todo/tag* ?tags))
                (assert ({MILK} :todo/tag* "dairy" :todo/tag* "cold"))"#
@@ -122,7 +124,8 @@ async fn it_answers_a_record_whose_member_may_be_missing() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(&format!(
-            r#"(assert (?todo :todo/dated {{:title ?title :due (option ?due)}})
+            r#"(claim :todo/dated :the app.todo/dated :as {{:due (option text) :title text}})
+               (assert (?todo :todo/dated {{:title ?title :due (option ?due)}})
                  (?todo :todo/title ?title :todo/due (option ?due)))
                (assert ({MILK} :todo/due "monday"))"#
         ))
@@ -183,8 +186,11 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
         ]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/card {:due ?d}))").await?,
-        [format!(r#"({MILK} :todo/card {{:due "monday"}})"#)]
+        rows(&mut notebook, "(select (?t :todo/card {:due (option ?d)}))").await?,
+        [
+            format!(r#"({MILK} :todo/card {{:due "monday"}})"#),
+            format!("({PLUMBER} :todo/card {{}})"),
+        ]
     );
     assert_eq!(
         rows(
@@ -202,7 +208,7 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
     // A concept reading another by fewer members.
     notebook
         .submit(
-            "(assert (?todo :todo/heading ?title)
+            "(claim :todo/heading :the app.todo/heading :as any) (assert (?todo :todo/heading ?title)
                (?todo :todo/card {:title ?title}))",
         )
         .await?;
@@ -531,6 +537,7 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
     notebook
         .submit(&format!(
             r#"(assert ({MILK} :todo/due "monday"))
+               (claim :todo/brief :the app.todo/brief :as {{:due (option any) :title any}})
                (assert (?todo :todo/brief {{:title ?title :due (option ?due)}})
                  (?todo :todo/card {{:title ?title :due (option ?due)}}))
                (claim :todo/card-page :the app.todo/card-page :as {{:html any}})

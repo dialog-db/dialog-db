@@ -8,7 +8,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -45,11 +46,11 @@ fn refusals(document: &str) -> Vec<Error> {
 async fn it_refuses_an_inexact_literal_reaching_a_formula_through_a_variable() -> Result<()> {
     for (rule, read) in [
         (
-            "(deduce {:when #{(?p :src/n ?x) (?k = 1.5) ({:of ?x :with ?k} math/sum ?r)} :assert #{(?p :dst/n ?r)}})",
+            "(deduce {:when #{(?p :src/n ?x) (?k = 1.5) ({:of ?x :with ?k} math-sum ?r)} :assert #{(?p :dst/n ?r)}})",
             "(select (?p :dst/n ?v))",
         ),
         (
-            "(deduce {:when #{(?p :src/n ?x) (?k = 1.5) ({:of ?x :with ?k} math/sum ?r)} :assert #{(?p :dst/any ?r)}})",
+            "(deduce {:when #{(?p :src/n ?x) (?k = 1.5) ({:of ?x :with ?k} math-sum ?r)} :assert #{(?p :dst/any ?r)}})",
             "(select (?p :dst/any ?v))",
         ),
     ] {
@@ -78,7 +79,7 @@ async fn it_refuses_an_inexact_literal_reaching_a_formula_through_a_variable() -
 /// concludes nothing.
 #[dialog_common::test]
 async fn a_quotient_of_any_by_a_whole_float_answers_as_before() -> Result<()> {
-    let rule = "(assert (?p :dst/f ?r) (?p :src/any ?x) ({:of ?x :by 2.0} math/quotient ?r))";
+    let rule = "(assert (?p :dst/f ?r) (?p :src/any ?x) ({:of ?x :by 2.0} math-quotient ?r))";
     let refused = refusals(rule);
     let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
     notebook.submit(CLAIMS).await?;
@@ -100,7 +101,10 @@ async fn a_quotient_of_any_by_a_whole_float_answers_as_before() -> Result<()> {
         .submit("(assert (e:1 :src/any 3)) (assert (e:2 :src/any 2.5))")
         .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/f ?v))").await?;
-    assert_eq!(rows, ["(xyz.dst e:1 f: 1.5)", "(xyz.dst e:2 f: 1.25)"]);
+    assert_eq!(
+        rows,
+        ["(xyz.dst {:of e:1 :f 1.5})", "(xyz.dst {:of e:2 :f 1.25})"]
+    );
     Ok(())
 }
 

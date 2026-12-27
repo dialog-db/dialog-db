@@ -137,7 +137,10 @@ async fn it_reads_a_number_in_a_read_by_its_value_in_every_form() -> Result<()> 
                 format!("(select (?p :d{at}/v ?q))"),
             ),
             (
-                format!("(assert (?p :c{at}/k {{:x ?p}}) {body})"),
+                format!(
+                    "(claim :c{at}/k :the demo.c{at}/k :as {{:x entity}})
+                         (assert (?p :c{at}/k {{:x ?p}}) {body})"
+                ),
                 format!("(select (?p :c{at}/k {{:x ?q}}))"),
             ),
         ] {
@@ -482,7 +485,8 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
              (assert (y:3 :a/f {k}))\n\
              (claim :c/member :the xyz.c/member :as {{:n float}})\n\
              (assert (?p :c/member {{:n ?n}}) (?p :a/f ?n))\n\
-             (assert (?p :c/unclaimed {{:n ?n}}) (?p :a/f ?n))"
+             (claim :c/untyped :the xyz.c/untyped :as {{:n any}})\n\
+             (assert (?p :c/untyped {{:n ?n}}) (?p :a/f ?n))"
         ))
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -496,9 +500,9 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
         // A member meets what the concept concluded, and its `float` read
         // concludes 2^53 of each.
         (format!("(?p :c/member {{:n {k}}})"), &every),
-        // With no claim the member has no type to take the literal as.
-        (format!("(?p :c/unclaimed {{:n {k}}})"), &none),
-        ("(?p :c/unclaimed {:n 9007199254740992})".into(), &every),
+        // Under a claim of `any` the member has no type to take the literal as.
+        (format!("(?p :c/untyped {{:n {k}}})"), &none),
+        ("(?p :c/untyped {:n 9007199254740992})".into(), &every),
         // What a `float` read gives of each is 2^53.
         (format!("(?p :a/f ?v) (?v = {k})"), &every),
     ]
@@ -507,7 +511,8 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(claim :d{at}/v* :the xyz.d{at}/v :as any)\n(assert (?p :d{at}/v* ?p) {body})\n\
+                "(claim :d{at}/v* :the xyz.d{at}/v :as any)\n(deduce {{:when #{{{body}}} :assert #{{(?p :d{at}/v* ?p)}}}})\n\
+                 (claim :c{at}/k :the demo.c{at}/k :as {{:x entity}})
                  (assert (?p :c{at}/k {{:x ?p}}) {body})"
             ))
             .await?;
@@ -564,6 +569,7 @@ async fn it_reads_a_decimal_as_the_float_nearest_it_in_every_premise_order() -> 
                 .submit(&format!(
                     "(claim :{name}/v* :the xyz.{name}/v :as any)\n\
                      (assert (?p :{name}/v* ?p) {body})\n\
+                     (claim :{name}/k :the xyz.{name}/k :as {{:x entity}})
                      (assert (?p :{name}/k {{:x ?p}}) {body})"
                 ))
                 .await?;
@@ -596,6 +602,7 @@ async fn it_concludes_the_float_a_concept_reads_and_a_fallback_as_written() -> R
     let (_, said) = notebook
         .submit(&format!(
             "(claim :a/t :the xyz.a/t :as text)\n(claim :h/v* :the xyz.h/v :as any)\n\
+             (claim :k/d :the xyz.k/d :as {{:x entity :v any}})\n\
              (assert (?p :k/d {{:x ?p :v ?v}}) (?p :a/f ?v) (?v = {k}))\n\
              (deduce {{:when #{{(?p :a/f ?v) (?v = {k})}} :assert #{{(?p :h/v* ?v)}}}})"
         ))
