@@ -93,6 +93,7 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
         let mut notebook = open(&[
             &format!("(deduce (?t :out/v* ?v) {read})"),
             &format!("(deduce (?t :out/done* ?v) {read})"),
+            "(claim (:k/v* {:v any}) :xyz.k/v)",
             &format!("(concept (?t :k/v* {{:v ?v}}) {read})"),
             &format!("(effect {read} @name :app/e (assert (?t :c/one ?v)))"),
         ])
@@ -345,8 +346,9 @@ fn it_checks_a_write_by_the_listing_read() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
     for text in [
-        "(concept (?t :k/v* {:s ([:done :todo] ?v)}) (?t :c/any ?v))",
-        "(concept (?t :k/v* ([:done :todo] ?v)) (?t :c/any ?v))",
+        "(claim (:k/v* {:s any}) :demo.k/v)
+         (concept (?t :k/v* {:s ([:done :todo] ?v)}) (?t :c/any ?v))",
+        "(claim (:k/v* any) :demo.k/v) (concept (?t :k/v* ([:done :todo] ?v)) (?t :c/any ?v))",
         "(select (?t :c/any ([1 2] ?v)))",
         "(select (?t :c/any ([] ?v)))",
         "(select (?t :c/any ([:done :todo] :done)))",
@@ -719,8 +721,8 @@ async fn it_reads_the_listing_of_a_variable_nothing_else_uses() -> Result<()> {
         "(deduce (?t :d/m* ?v) (?t :c/m* ?v))",
         "(deduce (?t :d/r* ?v) (?t :c/m* ?v))",
         "(deduce (?t :d/r* ?v) (?t :c/next* ?n) (?n :d/r* ?v))",
-        "(concept (?t :k/v* {:v ?v}) (?t :c/one ?v))",
-        "(concept (?t :k/d* {:v ?v}) (?t :d/one ?v))",
+        "(claim (:k/v* {:v any}) :demo.k/v) (concept (?t :k/v* {:v ?v}) (?t :c/one ?v))",
+        "(claim (:k/d* {:v any}) :demo.k/d) (concept (?t :k/d* {:v ?v}) (?t :d/one ?v))",
         "(assert (t:1 :c/n 1))",
         "(assert (t:1 :c/one :a))",
         "(assert (t:1 :c/any :a))",
@@ -763,7 +765,10 @@ async fn it_reads_the_listing_of_a_variable_nothing_else_uses() -> Result<()> {
             .await
             .map_err(|error| error.context(body.clone()))?;
         notebook
-            .submit(&format!("(concept (?t :k/c{at}* {{:n ?n}}) {body})"))
+            .submit(&format!(
+                "(claim (:k/c{at}* {{:n any}}) :demo.k/c{at})
+                              (concept (?t :k/c{at}* {{:n ?n}}) {body})"
+            ))
             .await
             .map_err(|error| error.context(body.clone()))?;
     }
@@ -886,7 +891,7 @@ async fn it_refuses_an_unless_that_reads_another_type_than_the_constant() -> Res
         for document in [
             format!("(select {tied})"),
             format!("(deduce (?t :out/v* ?v) {tied})"),
-            format!("(concept (?t :k/v* {{:v ?v}}) {tied})"),
+            format!("(claim (:k/v* {{:v any}}) :xyz.k/v) (concept (?t :k/v* {{:v ?v}}) {tied})"),
             format!("(effect {effect} (assert (?t :out/v* ?v)))"),
         ] {
             let refused = rules(&document)?;
@@ -966,12 +971,12 @@ async fn it_leaves_a_record_and_the_other_side_of_unless_to_the_elected_value() 
     Ok(())
 }
 
-/// A concept with no written claim gives its value no type, so a rule may
+/// A concept whose claim is of `any` gives its value no type, so a rule may
 /// not write one into a claim that lists cases. A listing written on what
 /// is read says the cases: the rule is taken, for a member and for a plain
 /// value, and a definition that comes later brings in no other case.
 #[dialog_common::test]
-async fn it_reads_the_cases_of_a_concept_with_no_claim() -> Result<()> {
+async fn it_reads_the_cases_of_a_concept_claimed_as_any() -> Result<()> {
     for (head, bare, read) in [
         ("(?t :k/w* ?v)", "(?t :k/w* ?v)", "(?t :k/w* (TYPE ?v))"),
         (
@@ -980,7 +985,11 @@ async fn it_reads_the_cases_of_a_concept_with_no_claim() -> Result<()> {
             "(?t :k/w* {:v (TYPE ?v)})",
         ),
     ] {
-        let first = format!("(concept {head} (?t :c/entity* ?v))");
+        let claim = format!(
+            "(claim ({}) :xyz.k/w)",
+            head[4..head.len() - 1].replace("?v", "any")
+        );
+        let first = format!("{claim} (concept {head} (?t :c/entity* ?v))");
         let refused = rules(&format!("{first} (deduce (?t :out/done* ?v) {bare})"))?;
         assert!(
             matches!(refused, Err(Some(Error::Unlisted(_)))),
@@ -1063,6 +1072,7 @@ async fn it_reads_outside_unless_as_without_the_type_within() -> Result<()> {
                         at += 1;
                         let lines = [
                             format!("(deduce (?t :out/v* [{at} ?v]) {body})"),
+                            format!("(claim (:k/c{at} {{:v any}}) :xyz.k/c{at})"),
                             format!("(concept (?t :k/c{at} {{:v ?v}}) {body})"),
                         ];
                         for line in &lines {
@@ -1194,7 +1204,7 @@ async fn it_reads_a_listing_in_an_induce_and_in_a_view() -> Result<()> {
             &["t:1"],
         ),
         (
-            format!("(induce when: #{{{read} {listed}}} assert: #{{(?t :out/v* :seen)}})"),
+            format!("(induce {{:when #{{{read} {listed}}} :assert #{{(?t :out/v* :seen)}}}})"),
             seen,
             &["t:1"],
         ),
