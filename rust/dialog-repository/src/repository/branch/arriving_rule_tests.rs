@@ -336,24 +336,25 @@ async fn trips(case: Case, count: usize) -> Result<[usize; 4]> {
     Ok(trips)
 }
 
-/// Asserts that the first rule to arrive takes no more trips than `allowed`,
-/// for 1, 300 and 3,000 held, and a second no more than `after`. Nor does the
+/// Asserts that of three rules that arrive one after another, none takes more
+/// trips than `allowed` says of it, for 1, 300 and 3,000 held. Nor does the
 /// commit before them take more than it did without a look.
-async fn assert_trips(case: Case, allowed: [usize; 3], after: [usize; 3]) -> Result<()> {
-    for (at, count) in [1, 300, 3_000].into_iter().enumerate() {
-        let [opens, first, second, third] = trips(case, count).await?;
-        println!("TRIPS {case:?} {count}: {first} {second} {third} after {opens}");
-        if std::env::var("COUNT").is_ok() {
-            continue;
-        }
+///
+/// What is allowed is what a version that read every body at the first arrival
+/// took, or less. With 300 effects on one relation the third takes one more
+/// than there, as that read held what it needs: 3, 2, 2 trips, and 5, 2, 1.
+async fn assert_trips(case: Case, allowed: [[usize; 3]; 3]) -> Result<()> {
+    for ((count, allowed), at) in [1, 300, 3_000].into_iter().zip(allowed).zip(0..) {
+        let [opens, taken @ ..] = trips(case, count).await?;
         let many = case.apart || case.rules == Rules::Deductions;
         let opened = [4, 6 + usize::from(many), 7][at];
         assert!(opens <= opened, "{case:?}, {count} held: {opens} to open");
         assert!(
-            first <= allowed[at] && second <= after[at],
-            "{case:?}, {count} held: the first in {first} trips where {} are allowed, the second in {second} where {} are",
-            allowed[at],
-            after[at],
+            taken
+                .iter()
+                .zip(&allowed)
+                .all(|(taken, allowed)| taken <= allowed),
+            "{case:?}, {count} held: three rules in {taken:?} trips where {allowed:?} are allowed",
         );
     }
     Ok(())
@@ -381,13 +382,13 @@ fn ways(case: Case) -> impl Iterator<Item = Case> {
 #[dialog_common::test]
 async fn it_receives_an_effect_in_no_more_round_trips_than_without_a_look() -> Result<()> {
     for case in ways(CASE) {
-        assert_trips(case, [2, 3, 3], [1, 2, 3]).await?;
+        assert_trips(case, [[2, 1, 1], [3, 2, 2], [3, 3, 3]]).await?;
     }
     for case in ways(Case {
         apart: true,
         ..CASE
     }) {
-        assert_trips(case, [2, 5, 4], [1, 2, 3]).await?;
+        assert_trips(case, [[2, 1, 1], [5, 2, 2], [4, 3, 2]]).await?;
     }
     Ok(())
 }
@@ -400,7 +401,7 @@ async fn it_receives_a_deductive_rule_in_no_more_round_trips_than_without_a_look
         rules: Rules::Deductions,
         ..CASE
     }) {
-        assert_trips(case, [2, 3, 3], [1, 2, 3]).await?;
+        assert_trips(case, [[2, 1, 1], [3, 2, 2], [3, 3, 3]]).await?;
     }
     Ok(())
 }
@@ -416,7 +417,7 @@ async fn it_looks_for_an_old_effect_in_one_round_trip_once() -> Result<()> {
             writes,
             ..CASE
         }) {
-            assert_trips(case, [2, 3, 4], [1, 1, 1]).await?;
+            assert_trips(case, [[2, 1, 1], [3, 1, 1], [4, 1, 1]]).await?;
         }
     }
     Ok(())
@@ -432,7 +433,7 @@ async fn it_looks_for_no_old_effect_where_none_reads_the_same_relation() -> Resu
         apart: true,
         ..CASE
     }) {
-        assert_trips(case, [2, 2, 2], [1, 1, 2]).await?;
+        assert_trips(case, [[2, 1, 1], [2, 1, 1], [2, 2, 1]]).await?;
     }
     Ok(())
 }
@@ -445,35 +446,41 @@ async fn it_receives_a_rule_through_a_stack_of_layers_in_no_more_round_trips() -
         stacked: true,
         ..CASE
     };
-    assert_trips(stacked, [3, 4, 4], [1, 1, 2]).await?;
     let ahead = Case {
         ahead: true,
         ..stacked
     };
-    assert_trips(ahead, [3, 5, 4], [1, 2, 2]).await?;
-    assert_trips(
-        Case {
-            apart: true,
-            ..ahead
-        },
-        [3, 5, 4],
-        [1, 2, 2],
-    )
-    .await?;
+    for case in [stacked, ahead] {
+        assert_trips(case, [[3, 1, 1], [4, 1, 1], [4, 2, 2]]).await?;
+    }
+    let apart = Case {
+        apart: true,
+        ..ahead
+    };
+    assert_trips(apart, [[3, 1, 1], [5, 2, 2], [4, 2, 2]]).await?;
     let old = Case {
         rules: Rules::OldEffects,
         writes: "entity:",
         ..stacked
     };
-    assert_trips(old, [3, 4, 4], [1, 1, 1]).await
+    assert_trips(old, [[3, 1, 1], [4, 1, 1], [4, 1, 1]]).await
 }
 
-/// A rule the application installs itself, on a branch that holds what the
-/// others do: a commit that fetched nothing waits for nothing.
+/// Rules the application installs itself, a commit each, on a branch that holds
+/// what the others do. Where effects of an earlier release are held on the
+/// relation they read, a round trip of the first is the look for one.
 #[dialog_common::test]
 async fn it_installs_a_rule_in_no_more_round_trips_than_without_a_look() -> Result<()> {
-    for rules in [Rules::Effects, Rules::Deductions, Rules::OldEffects] {
-        for (apart, ahead) in [(false, false), (false, true), (true, false), (true, true)] {
+    let none = [0, 0, 0];
+    for (rules, apart, allowed) in [
+        (Rules::Effects, false, [none, [1, 0, 0], [1, 1, 1]]),
+        (Rules::Effects, true, [none, [2, 1, 1], [2, 1, 1]]),
+        (Rules::Deductions, false, [none, [2, 0, 1], [3, 1, 1]]),
+        (Rules::Deductions, true, [none, [3, 1, 1], [3, 1, 1]]),
+        (Rules::OldEffects, false, [none, [1, 0, 0], [2, 0, 0]]),
+        (Rules::OldEffects, true, [none, none, none]),
+    ] {
+        for ahead in [false, true] {
             let case = Case {
                 rules,
                 apart,
@@ -481,7 +488,7 @@ async fn it_installs_a_rule_in_no_more_round_trips_than_without_a_look() -> Resu
                 installs: true,
                 ..CASE
             };
-            assert_trips(case, [2, 3, 3], [0, 0, 0]).await?;
+            assert_trips(case, allowed).await?;
         }
     }
     Ok(())

@@ -120,7 +120,7 @@ use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
     TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
-    sources_of, transient_attr,
+    source_selector, sources_of, transient_attr,
 };
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
@@ -993,7 +993,10 @@ where
                     {
                         continue;
                     }
-                    if let Some(rule) = dispatch.load(entity, named, &overlay, env).await? {
+                    if let Some(rule) = dispatch
+                        .load(entity, named, Find::Held, &overlay, env)
+                        .await?
+                    {
                         effects.insert(entity.clone(), rule.encode());
                     }
                 }
@@ -1011,7 +1014,12 @@ where
                 if unsettled.contains(&entity) {
                     continue;
                 }
-                let Some(rule) = dispatch.load(&entity, &named, &overlay, env).await? else {
+                let find = match installed.contains(&entity) {
+                    true => Find::Own,
+                    false => Find::Held,
+                };
+                let load = dispatch.load(&entity, &named, find, &overlay, env);
+                let Some(rule) = load.await? else {
                     continue;
                 };
                 // An effect fires on its trigger alone, whatever else its body
@@ -1867,7 +1875,8 @@ impl<'a> Dispatch<'a> {
                 let key = Value::Entity(key.clone());
                 Ok(rows.iter().any(|row| row.is == key))
             };
-            let (filed, bodies) = try_join(files, line.committed_bodies(rule, env)).await?;
+            let (filed, bodies) =
+                try_join(files, line.committed_bodies(rule, Find::Own, env)).await?;
             let own = filed && bodies.iter().any(|body| judge_body(rule, body).is_ok());
             Ok::<_, CommitError>(own.then_some((at, rule)))
         }));
@@ -2006,7 +2015,11 @@ impl<'a> Dispatch<'a> {
         overlay: &OverlayTriggers,
         env: &Env,
     ) -> Result<Option<dialog_query::DeductiveRule>, CommitError> {
-        Ok(match self.rule(entity, named, overlay, env).await? {
+        let find = match named.is_empty() {
+            true => Find::Own,
+            false => Find::Held,
+        };
+        Ok(match self.rule(entity, named, find, overlay, env).await? {
             Some(Hydrated::Deductive(body)) => Some(body),
             _ => None,
         })
@@ -2020,10 +2033,11 @@ impl<'a> Dispatch<'a> {
         &self,
         entity: &Entity,
         named: &Named,
+        find: Find,
         overlay: &OverlayTriggers,
         env: &Env,
     ) -> Result<Option<InductiveRule>, CommitError> {
-        Ok(match self.rule(entity, named, overlay, env).await? {
+        Ok(match self.rule(entity, named, find, overlay, env).await? {
             Some(Hydrated::Inductive(rule)) => Some(rule),
             _ => None,
         })
@@ -2055,6 +2069,7 @@ impl<'a> Dispatch<'a> {
         &self,
         entity: &Entity,
         named: &Named,
+        find: Find,
         overlay: &OverlayTriggers,
         env: &Env,
     ) -> Result<Option<Hydrated>, CommitError> {
@@ -2070,7 +2085,7 @@ impl<'a> Dispatch<'a> {
         let lines = self.lines().map(|(_, line)| line);
         if named.is_empty() {
             for line in lines {
-                if let Some(rule) = own(line.committed_bodies(entity, env).await?) {
+                if let Some(rule) = own(line.committed_bodies(entity, find, env).await?) {
                     return Ok(Some(rule));
                 }
             }
@@ -2078,14 +2093,14 @@ impl<'a> Dispatch<'a> {
         }
         let mut naming = lines.enumerate().filter(|(at, _)| named.contains(at));
         if let Some((_, first)) = naming.next()
-            && let Some(rule) = own(first.committed_bodies(entity, env).await?)
+            && let Some(rule) = own(first.committed_bodies(entity, find, env).await?)
         {
             return Ok(Some(rule));
         }
         let rest: Vec<_> = naming.collect();
         let read = rest
             .iter()
-            .map(|(_, line)| line.committed_bodies(entity, env));
+            .map(|(_, line)| line.committed_bodies(entity, find, env));
         Ok(together(read).await?.into_iter().find_map(own))
     }
 
@@ -2287,6 +2302,7 @@ impl<'a> Dispatch<'a> {
     async fn committed_bodies<Env>(
         &self,
         entity: &Entity,
+        find: Find,
         env: &Env,
     ) -> Result<Vec<Vec<u8>>, CommitError>
     where
@@ -2311,10 +2327,25 @@ impl<'a> Dispatch<'a> {
         if self.view.revision().is_none() {
             return Ok(Vec::new());
         }
-        let bodies = self.view.rule_cache().bodies_of(entity);
+        let bodies = match find {
+            Find::Own => source_selector(entity),
+            Find::Held => self.view.rule_cache().bodies_of(entity),
+        };
         let claims = committed(&self.view, bodies, env).await?;
         Ok(source_bodies(sources_of(entity, claims)))
     }
+}
+
+/// Where a commit looks for the body of a rule.
+#[derive(Clone, Copy)]
+enum Find {
+    /// Among the rule's own facts, for one this commit installs or saves:
+    /// they are where the commit writes it, or read them as it arrived, so
+    /// the block that holds them is held.
+    Own,
+    /// Where [`RuleCache::bodies_of`](crate::RuleCache::bodies_of) says, for
+    /// one that stood before it.
+    Held,
 }
 
 /// Whether induction drops facts under `the`: version-control records
@@ -2564,7 +2595,9 @@ async fn foresee<Env: RuleEnv>(
         return Ok(());
     }
     let loaded = woken.iter().map(async |(entity, named)| {
-        let rule = dispatch.load(entity, named, &overlay, env).await?;
+        let rule = dispatch
+            .load(entity, named, Find::Held, &overlay, env)
+            .await?;
         Ok(rule.map(|rule| (entity, rule)))
     });
     let mut dormancy = Dormancy::new(declarations);

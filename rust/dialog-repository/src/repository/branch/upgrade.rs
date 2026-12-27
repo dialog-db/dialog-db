@@ -332,7 +332,10 @@ impl Branch {
     ///
     /// Call it on a store an earlier release wrote, before the application
     /// installs its own rules or after. Neither fires a rule again over what
-    /// it had met.
+    /// it had met, but for one case: an effect and the deduction it reads
+    /// installed first, by a commit each and with a fact between them. That
+    /// effect meets again all the deduction derives, so an application that
+    /// installs first does it in one commit.
     pub fn upgrade_rules(&self) -> UpgradeRules<'_> {
         UpgradeRules { branch: self }
     }

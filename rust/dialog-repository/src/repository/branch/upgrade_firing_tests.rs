@@ -1044,6 +1044,8 @@ async fn derived_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
 /// derives, each by a commit of its own and in either order, before it
 /// upgrades. The earlier release ran the two together, so neither order fires
 /// one over what held then, and what came since fires it once both are here.
+/// Where a name comes between them the effect meets what held as well, which
+/// is not right yet (#2017) and not asserted.
 async fn installed_apart_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,

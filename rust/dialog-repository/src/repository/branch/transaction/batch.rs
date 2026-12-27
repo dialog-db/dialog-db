@@ -89,7 +89,7 @@ use dialog_query::query::Output as _;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::try_join3;
+use futures_util::future::{Either, try_join3};
 use futures_util::{StreamExt as _, TryFutureExt as _, stream};
 use std::iter::once;
 use std::iter::repeat_n;
@@ -2488,37 +2488,41 @@ where
     let writes = owing.woke || !owing.alone.installed.is_empty();
     let ahead = for_arriving(&view, env);
     let outcome = {
-        let mint = Mint {
-            view,
-            changes: changes.into_stream(),
-            entries: Vec::new(),
-            machinery,
-            scope,
-            allow_empty,
-            canonicalize,
-            amend,
-            told: asked.is_some().then_some(&mut told),
-            rebuild: None,
-            entry: names.filter(|_| writes).map(|names| Before {
-                names,
-                owing: owing.clone(),
-                wrote: durables
-                    .iter()
-                    .filter_map(|stood| {
-                        let revision = stood.revision.as_ref()?;
-                        Some((stood.layer.clone(), revision.tree.clone()))
-                    })
-                    .collect(),
-            }),
-        }
-        .perform(env, line);
-        let mut mint = pin!(mint);
+        let mint = pin!(
+            Mint {
+                view,
+                changes: changes.into_stream(),
+                entries: Vec::new(),
+                machinery,
+                scope,
+                allow_empty,
+                canonicalize,
+                amend,
+                told: asked.is_some().then_some(&mut told),
+                rebuild: None,
+                entry: names.filter(|_| writes).map(|names| Before {
+                    names,
+                    owing: owing.clone(),
+                    wrote: durables
+                        .iter()
+                        .filter_map(|stood| {
+                            let revision = stood.revision.as_ref()?;
+                            Some((stood.layer.clone(), revision.tree.clone()))
+                        })
+                        .collect(),
+                }),
+            }
+            .perform(env, line)
+        );
         // Where the write waits for a remote, what tells the earlier form of a rule
         // a later pull brings is asked for in the same round trips.
-        match ahead {
-            Some(ahead) => Box::pin(beside_asked(mint.as_mut(), ahead, env)).await?,
-            None => mint.await?,
-        }
+        // Awaited in one place: held across two, the write would take room of
+        // its own in every commit.
+        let write = match ahead {
+            Some(ahead) => Either::Left(Box::pin(beside_asked(mint, ahead, env))),
+            None => Either::Right(mint),
+        };
+        write.await?
     };
     if let Some(mut asked) = asked {
         for (fact, held) in told {

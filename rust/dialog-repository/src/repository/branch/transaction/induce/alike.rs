@@ -161,6 +161,38 @@ impl Rows<'_> {
         Ok(rows.next().await.transpose()?.is_some())
     }
 
+    /// Of `rules`, which `changes` installs, all but the deductive ones where
+    /// no other here derives what they do, by the rows they are filed under.
+    async fn deriving<'c>(
+        &self,
+        mut rules: BTreeSet<&'c Entity>,
+        changes: &'c Changes,
+    ) -> BTreeSet<&'c Entity> {
+        if rules.is_empty() {
+            return rules;
+        }
+        let the = derives_attr();
+        let mut derives: BTreeMap<&Entity, BTreeSet<Entity>> = BTreeMap::new();
+        for (rule, _, change) in changes.iter().filter(|(_, by, _)| **by == the) {
+            if let Value::Entity(key) = change.value()
+                && !matches!(change, Change::Retract(_))
+                && rules.contains(rule)
+            {
+                derives.entry(rule).or_default().insert(key.clone());
+            }
+        }
+        for (rule, keys) in derives {
+            // Where it is not held here, it may be.
+            if let Ok(mut others) = self.under(&the, &keys).await {
+                others.remove(rule);
+                if others.is_empty() {
+                    rules.remove(rule);
+                }
+            }
+        }
+        rules
+    }
+
     /// The deductive rules that may be `form`.
     async fn alike(&self, form: &Form) -> Result<BTreeSet<Entity>, DialogCorpusError> {
         let deriving = self.under(&derives_attr(), &form.derives).await?;
@@ -224,7 +256,8 @@ pub(super) async fn ask_earlier<Env: RuleEnv>(view: &View<'_>, env: &Env) {
 }
 
 /// Of the rules `changes` installs, those that read a relation another rule at
-/// the head of `view` reads, by the rows they are filed under. No other has an
+/// the head of `view` reads, by the rows they are filed under, and of the
+/// deductive ones those that derive what another derives. No other has an
 /// earlier form there, and most an application installs read what no rule here
 /// does. `all` of them where the old body of one may leave in what a pull
 /// brought, and where what the replica holds does not tell.
@@ -262,10 +295,15 @@ pub(super) async fn sharing<'c, Env: RuleEnv>(
         shared.map(|(rule, ..)| *rule).collect()
     };
     let cache = view.rule_cache();
-    if let Some(shared) = cache.of_footprint(head, shared) {
-        return shared;
-    }
     let (archive, local) = (view.archive(), Local(erased(env)));
+    let rows = Rows {
+        archive: &archive,
+        tree: &head.tree,
+        store: &local,
+    };
+    if let Some(shared) = cache.of_footprint(head, shared) {
+        return rows.deriving(shared, changes).await;
+    }
     let under = async |the: &Relation| {
         let rows = indexed(&archive, &head.tree, the, None, &local).await?;
         let keys = rows.into_iter().filter_map(|(_, is, _)| match is {
@@ -280,7 +318,7 @@ pub(super) async fn sharing<'c, Env: RuleEnv>(
             let shared = shared(&footprint);
             // The dispatch asks for it next.
             cache.record_footprint(head.clone(), footprint);
-            shared
+            rows.deriving(shared, changes).await
         }
         Err(_) => every(),
     }

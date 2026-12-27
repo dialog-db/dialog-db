@@ -2016,14 +2016,19 @@ What this changes for you:
 - An application may install its rules before `Branch::upgrade_rules`, in one
   commit or in several. A rule the store held under its earlier entity then
   fires nothing over what it had met. It used to count as new, and overwrote
-  what a person had changed since.
+  what a person had changed since. Install rules that read each other in one
+  commit, or upgrade first: with a commit for each and a fact between them, an
+  effect may still fire over an edit
+  ([#2017](https://github.com/dialog-db/dialog-db/issues/2017)).
 - A rule installed so and then withdrawn comes back with the upgrade
   ([#1958](https://github.com/dialog-db/dialog-db/issues/1958)).
 - The commit after a pull that brings a rule, and a sync of a stack that does,
   takes a round trip less where many rules are held.
 - Where effects of 0.5 or earlier are still held, the first effect to arrive on
-  a relation that another effect reads takes a round trip more, once in a
-  process.
+  a relation that another effect reads, or to be installed on one, takes a round
+  trip more, once in a process.
+- Installing rules a commit at a time costs less than half of what it did
+  beside 1,000 held, as a commit no longer reads the indexes of all rules again.
 
 Why: a pull should cost what it brings, not what the replica holds.
 
