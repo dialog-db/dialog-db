@@ -17,6 +17,7 @@ pub(crate) use plan::{apply_types, field_kind};
 
 use crate::attribute::query::AttributeQuery;
 use crate::attribute::query::all::pushes_interval;
+use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint;
 use crate::error::{Infeasible, TypeError};
 use crate::formula::query::FormulaQuery;
@@ -81,6 +82,14 @@ impl Planner {
             relative: None,
             sized: Vec::new(),
         }
+    }
+
+    /// `query`, a premise of a rule whose types were inferred as `types`, with
+    /// each variable of the type this premise reads it through, as a plan
+    /// types it. A caller that binds a fact into the premise itself reads the
+    /// fact's number through that type, as the premise reads one it finds.
+    pub fn typed(query: ConceptQuery, types: &TypeEnv) -> ConceptQuery {
+        plan::narrow_concept(query, types)
     }
 
     /// This planner, with `ranged` as the variables a caller narrows by a
