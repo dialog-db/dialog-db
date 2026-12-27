@@ -1633,7 +1633,9 @@ mod tests {
                     }
                     let values = standing(tree.clone(), blocks).await?;
                     match last {
-                        Instruction::Assert(fact, _) => assert!(values.contains(&fact.is)),
+                        Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _) => {
+                            assert!(values.contains(&fact.is))
+                        }
                         Instruction::Retract(fact) => assert!(!values.contains(&fact.is)),
                     }
                     left.push((tree.root().clone(), values));

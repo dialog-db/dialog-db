@@ -16,7 +16,6 @@
 //! reporting is uniform across both kinds.
 
 use crate::Constraint;
-use crate::attribute::layer::unlayered;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::{AnalysisError, TypeError};
@@ -404,6 +403,25 @@ enum Spelling {
     Deferred,
 }
 
+/// Refuses `premises` where one is a constraint holding a blank in a slot it
+/// needs a value of ([`Constraint::blank_input`]). A blank requires no
+/// binding, so the planner orders such a premise anywhere, and evaluating it
+/// would fail every read of what the premises are of.
+pub(crate) fn refuse_blank_inputs(premises: &[Premise]) -> Result<(), TypeError> {
+    for premise in premises {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+        if let Proposition::Constraint(constraint) = proposition
+            && let Some(input) = constraint.blank_input()
+        {
+            return Err(TypeError::BlankInput {
+                premise: Box::new(premise.clone()),
+                input,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// [`compile_rule`] for a rule the engine writes for itself: a
 /// concept's implicit rule, a selecting or covering rule, a head
 /// split from a source. Such a rule reads a field under whatever
@@ -439,20 +457,6 @@ pub(crate) fn compile_concept<T: Compile>(
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<T, TypeError> {
     compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred, None)
-}
-
-/// [`compile_concept`] for a rule rewritten within a layer
-/// ([`DeductiveRule::within_layer`](deductive::DeductiveRule::within_layer)):
-/// its head, the writes of the rule it was rewritten from where it has
-/// them, is kept, so a head split from it concludes what the source's
-/// did. It takes its canonical spelling on first ask, and runs as it was
-/// written.
-pub(crate) fn compile_within<T: Compile>(
-    conclusion: ConceptDescriptor,
-    premises: Vec<Premise>,
-    head: Option<(Writes, bool)>,
-) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Deferred, head)
 }
 
 #[cfg(test)]
@@ -530,10 +534,6 @@ fn compile_rule_as<T: Compile>(
     spelling: Spelling,
     head: Option<(Writes, bool)>,
 ) -> Result<T, TypeError> {
-    let premises = match T::KIND {
-        RuleKind::Inductive => unlayered(premises),
-        RuleKind::Deductive => premises,
-    };
     let shaped = head.as_ref().is_none_or(|(_, shaped)| *shaped);
     // A rule the engine writes for itself (no `head`) is a concept's head,
     // whose writes are its fields'; they are spelled out only where its
@@ -709,7 +709,17 @@ fn compile_rule_as<T: Compile>(
         }
     }
     let analysis =
-        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped) {
+        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped)
+            .and_then(|analysis| {
+                let authored = spelling == Spelling::Stored && T::KIND == RuleKind::Deductive;
+                let negated = authored.then(|| {
+                    analyzer::self_negation(&analysis.conclusion, &analysis.premises, unshaped)
+                });
+                match negated.flatten() {
+                    Some(error) => Err(error),
+                    None => Ok(analysis),
+                }
+            }) {
             Ok(analysis) => analysis,
             Err(err) => {
                 let rule = T::in_progress(conclusion, display_premises);
@@ -794,6 +804,8 @@ fn compile_rule_as<T: Compile>(
             });
         }
     }
+
+    refuse_blank_inputs(&analysis.premises)?;
 
     // Verify the rule is plannable: ordering at an empty scope
     // surfaces unsatisfiable premises (e.g. a formula whose
@@ -919,11 +931,10 @@ fn compile_rule_as<T: Compile>(
         // which the working spelling keeps as given.
         Some(writes) if writes.folds() => canonical::Canonical {
             reduce: authored_reduce.clone(),
-            ..canonical::canonicalize_writes(T::KIND, writes, spelled)?
+            ..canonical::canonicalize_writes(writes, spelled)?
         },
-        Some(writes) => canonical::canonicalize_writes(T::KIND, writes, spelled)?,
+        Some(writes) => canonical::canonicalize_writes(writes, spelled)?,
         None if authored_reduce.is_empty() => canonical::canonicalize_writes(
-            T::KIND,
             &Writes::of_concept(&conclusion, Polarity::Assert),
             spelled,
         )?,

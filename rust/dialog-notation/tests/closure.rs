@@ -166,7 +166,7 @@ fn it_lifts_nothing_through_a_negation_a_formula_or_a_comparison() -> Result<()>
     let head = identity(&small(":display :tui", ""))?;
     for body in [
         "(?d = ?n) (unless (?d = :tui))",
-        "({:of ?n :with 1} math/sum ?d)",
+        "({:of ?n :with 1} math-sum ?d)",
         "(?d = ?n) (unless (?d = 4))",
         "(?d = ?n) (?d <= 9)",
     ] {

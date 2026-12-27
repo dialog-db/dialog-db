@@ -546,8 +546,8 @@ async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
 /// such claim, does the same on both: what the stored rule says is all
 /// either has. A read by a typed variable says the type and finds the 4;
 /// one by a written number does not and finds nothing (#1592). A write says
-/// no type, whether of a number or a variable, and writes a 4 over the 4.3,
-/// which by the design (`guide/src/facts.md`) it leaves as it is (#1510).
+/// it, of a number and of a variable: a 4 leaves the 4.3, which is what an
+/// integer reads as 4 (`guide/src/facts.md`), and a 5 replaces it (#1510).
 #[dialog_common::test]
 async fn it_runs_a_stored_rule_over_a_number_without_the_claim_it_was_written_by() -> Result<()> {
     const THEIRS: &str = "(claim (:other/score any) :demo.p/score)
@@ -574,11 +574,11 @@ async fn it_runs_a_stored_rule_over_a_number_without_the_claim_it_was_written_by
             FOUND,
             vec![],
         ),
-        (touch("", "4"), STORED, vec!["(p:1 :other/score 4)"]),
+        (touch("", "4"), STORED, vec!["(p:1 :other/score 4.3)"]),
         (
             touch("(?p :p/score ?n)", "?n"),
             STORED,
-            vec!["(p:1 :other/score 4)"],
+            vec!["(p:1 :other/score 4.3)"],
         ),
         (touch("", "5"), STORED, vec!["(p:1 :other/score 5)"]),
     ] {

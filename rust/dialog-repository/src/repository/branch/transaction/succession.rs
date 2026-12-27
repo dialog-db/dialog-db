@@ -33,6 +33,7 @@
 //! the commit will leave.
 
 use super::batch::beside;
+use super::induce::held::HeldClaims;
 use crate::placement::{is_channel, is_session};
 use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
@@ -43,7 +44,7 @@ use dialog_capability::{Provider, Resume};
 use dialog_corpus::history::{Edition, Origin};
 use dialog_corpus::{
     Change, Changes, DialogCorpusError, Entity, Fact, FactView, Instruction,
-    Relation as CorpusRelation, Select, Selector, Value,
+    Relation as CorpusRelation, Select, Selector, Settled, Value, ValueDataType,
 };
 use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Keyed, Relation, The};
@@ -123,10 +124,10 @@ pub(crate) async fn settle<'a>(
 }
 
 /// What a cell's writes settled to.
-type Settled = Vec<((CorpusRelation, Entity), Vec<Change>)>;
+type SettledCells = Vec<((CorpusRelation, Entity), Vec<Change>)>;
 
 /// Put what `cells` settled to in place of their writes in `changes`.
-pub(crate) fn replace(changes: &mut Changes, cells: Settled) {
+pub(crate) fn replace(changes: &mut Changes, cells: SettledCells) {
     for ((the, of), settled) in cells {
         changes.take_cell(&the, &of);
         changes.put_cell(the, of, settled);
@@ -140,7 +141,7 @@ async fn settle_whole(
     overlay: &Ephemeral,
     staged: &Staged,
     env: &Erased,
-) -> Result<(Settled, Aside), CommitError> {
+) -> Result<(SettledCells, Aside), CommitError> {
     let line = QueryEnv::over(composite.clone(), overlay.clone(), env);
     // Some write needs the transactor: the settlement a read of the
     // transaction keeps, advanced over the whole log. A read under the
@@ -370,7 +371,7 @@ impl Deferred<'_> {
 
     /// Settle every write now, where a rule concludes some relation written.
     /// Answers nothing where none does: the writes stand as they are.
-    pub(crate) async fn settle(&mut self) -> Result<Option<(Settled, Aside)>, CommitError> {
+    pub(crate) async fn settle(&mut self) -> Result<Option<(SettledCells, Aside)>, CommitError> {
         let env = self.env;
         self.open = false;
         let line = QueryEnv::over(self.composite.clone(), self.overlay.clone(), env);
@@ -447,30 +448,34 @@ impl Deferred<'_> {
             )
             .await?;
         // What each cell settles to, over what the tree made of its other
-        // writes: a value it is settled to retract, which reads as the one
-        // written (4.369 as the `decimal:2` 4.36) or was kept in its place, and the value the tree
-        // did nothing for. A retraction the tree made already does nothing.
+        // writes: a value it is settled to retract, and the value the tree did
+        // nothing for, or the claim asserted again in its place (a 4.369 for
+        // the `decimal:2` 4.36). A retraction the tree made already does
+        // nothing.
         let mut landing = Vec::new();
         for Fact { the, of, .. } in &asked {
             // Once a cell, in the order they were written.
             let Some(cell) = settlement.cells.remove(&(the.clone(), of.clone())) else {
                 continue;
             };
+            let renewed = cell.renewed.clone();
             for change in cell.squashed() {
-                let is = match &change {
-                    Change::Assert(value, _) | Change::Retract(value) => value.clone(),
-                };
+                let is = change.value().clone();
                 let fact = Fact {
                     the: the.clone(),
                     of: of.clone(),
                     is,
                 };
                 match change {
-                    Change::Retract(_) => landing.push(Instruction::Retract(fact)),
-                    Change::Assert(..) if asked.contains(&fact) => {
+                    Change::Retract(_) | Change::RetractThrough(..) => {
+                        landing.push(Instruction::Retract(fact));
+                    }
+                    Change::Assert(..) | Change::AssertThrough(..)
+                        if asked.contains(&fact) || renewed.contains(&fact.is) =>
+                    {
                         landing.push(Instruction::Assert(fact, Cardinality::Many));
                     }
-                    Change::Assert(..) => {}
+                    Change::Assert(..) | Change::AssertThrough(..) => {}
                 }
             }
         }
@@ -660,6 +665,12 @@ impl ReadSettlement {
                 settlement.held.push(fact(value));
             }
         }
+        for value in &cell.renewed {
+            if live.contains(&value) && !held.contains(value) {
+                settlement.replaced.push(fact(value));
+                settlement.renewed.push(fact(value));
+            }
+        }
         Some(settlement)
     }
 }
@@ -668,8 +679,8 @@ impl ReadSettlement {
 /// an inductive rule fired on, which is what its head observed: the
 /// claims the view holds, the writes before it in the round included,
 /// and the candidates rules derive through it. A write the cell already
-/// reads as settles to nothing, and the claim it reads is noted as
-/// asserted in `held_claims`: the round asserted a claim that holds.
+/// reads as settles to nothing, and the claim it reads is noted in
+/// `held_claims` with the value written ([`HeldClaims::hold`]).
 ///
 /// `derives` keeps which rules derive the relations written, for as long as
 /// the view stands.
@@ -681,7 +692,7 @@ impl ReadSettlement {
 pub(crate) async fn resolve_against(
     view: &QueryEnv<'_>,
     head: &mut Changes,
-    held_claims: &mut Changes,
+    held_claims: &mut HeldClaims,
     derives: &mut Derives,
 ) -> Result<Vec<Fact>, CommitError> {
     let mut news = Vec::new();
@@ -710,26 +721,18 @@ pub(crate) async fn resolve_against(
         }
         for change in &list {
             let written = cell.write(change, &concluded, edition);
-            if let Change::Assert(value, cardinality) = change
-                && cardinality.elects()
-                && !written.is_empty()
-            {
-                news.push(Fact {
+            if change.elects() {
+                let asserted = written.iter().filter_map(Change::asserted);
+                news.extend(asserted.map(|value| Fact {
                     the: the.clone(),
                     of: of.clone(),
                     is: value.clone(),
-                });
+                }));
             }
             cell.settled.extend(written);
         }
-        for value in cell.kept.drain(..) {
-            dialog_corpus::Update::associate(
-                held_claims,
-                the.clone(),
-                of.clone(),
-                value,
-                dialog_corpus::Cardinality::Many,
-            );
+        for (held, written) in cell.kept.drain(..) {
+            held_claims.hold(None, &the, &of, held, &written);
         }
         head.put_cell(the, of, cell.squashed());
     }
@@ -860,23 +863,137 @@ async fn claims_in(
     Ok(claims)
 }
 
-/// Whether a read of one value of the cell of `fact` in `layer`, as
-/// `view` holds it, returns its value: whether a write of it there under
-/// cardinality one would change nothing.
-pub(crate) async fn reads_as(
+/// A retraction through a number type, by the layer it is made in, with
+/// whether it takes a fact out.
+pub(crate) type Named = (Entity, Fact, bool);
+
+/// Put in place of each retraction through a number type in `written`, the
+/// writes bound for the primary, and in `shares`, those into layers, the
+/// retraction of the fact it takes ([`Change::RetractThrough`]). A commit
+/// and a read of a transaction do so before anything else reads the writes.
+///
+/// The cells are read together, over the lines of `composite`, and nothing
+/// is read where no write is such a retraction. Returns each, as written.
+pub(crate) async fn name_retracted(
+    composite: &Composite,
+    overlay: &Ephemeral,
+    written: &mut Staged,
+    shares: &mut [(Entity, Changes)],
+    env: &Erased,
+) -> Result<Vec<Named>, CommitError> {
+    let primary = memory_layer();
+    let mut cells: Vec<(Entity, CorpusRelation, Entity)> = written
+        .cells_retracted_through()
+        .into_iter()
+        .map(|(the, of)| (primary.clone(), the, of))
+        .collect();
+    let own = cells.len();
+    for (layer, share) in shares.iter() {
+        let through = share.cells_retracted_through().into_iter();
+        cells.extend(through.map(|(the, of)| (layer.clone(), the, of)));
+    }
+    if cells.is_empty() {
+        return Ok(Vec::new());
+    }
+    let view = QueryEnv::over(composite.clone(), overlay.clone(), env);
+    let reads = cells.iter().map(|(layer, the, of)| {
+        let view = &view;
+        async move {
+            let held = held_in(view, layer, the, of);
+            if *layer == memory_layer() {
+                return held.await;
+            }
+            // The commit then asks whether what it retracts from a layer is
+            // held in any, which these rows answer: read together, that
+            // waits for nothing more.
+            Ok(try_join(held, claims_of(view, the, of)).await?.0)
+        }
+    });
+    let held = try_join_all(reads).await?;
+    let mut named = Vec::with_capacity(cells.len());
+    let mut note =
+        |layer: &Entity, the: &CorpusRelation, of: &Entity, change: &Change, held: &[Value]| {
+            if let Change::RetractThrough(number, _) = change {
+                let gone = change.clone().named(&mut held.to_vec());
+                let takes = held.contains(gone.value());
+                let fact = Fact {
+                    the: the.clone(),
+                    of: of.clone(),
+                    is: number.clone(),
+                };
+                named.push((layer.clone(), fact, takes));
+            }
+        };
+    let mut in_primary = HashMap::new();
+    for (at, ((layer, the, of), held)) in cells.into_iter().zip(held).enumerate() {
+        if at < own {
+            for change in written.cell(&the, &of) {
+                note(&layer, &the, &of, change, &held);
+            }
+            in_primary.insert((the, of), held);
+            continue;
+        }
+        for (_, share) in shares.iter_mut().filter(|(into, _)| *into == layer) {
+            for change in share.cell(None, &the, &of) {
+                note(&layer, &the, &of, change, &held);
+            }
+            share.name_retracted(&the, &of, held.clone());
+        }
+    }
+    written.name_retracted(in_primary);
+    Ok(named)
+}
+
+/// The numbers a retraction from the cell of `the` and `of` in `layer` may
+/// take, the one a read returns last: the ones the layer holds, and of the
+/// primary the ones the session overlay of its line does, which its commit
+/// takes out too, and which stand before every stored one. A session layer
+/// that holds none hides the ones beneath it, so there they are every
+/// layer's.
+pub(crate) async fn held_in(
+    view: &QueryEnv<'_>,
+    layer: &Entity,
+    the: &CorpusRelation,
+    of: &Entity,
+) -> Result<Vec<Value>, CommitError> {
+    let numbers = |claims: Vec<Candidate>| -> Vec<Value> {
+        let numbers = claims
+            .into_iter()
+            .filter(|claim| claim.value.data_type().is_number());
+        let standing = numbers.map(|claim| (claim.value, claim.standing));
+        Cardinality::ordered(standing.collect())
+    };
+    let mut held = numbers(claims_in(view, the, of, Some(layer)).await?);
+    if *layer == memory_layer() {
+        let mut overlaid = view.overlay_numbers(the, of);
+        overlaid.retain(|value| !held.contains(value));
+        held.splice(0..0, overlaid);
+    } else if held.is_empty() && is_session(layer) {
+        held = numbers(claims_of(view, the, of).await?);
+    }
+    Ok(held)
+}
+
+/// The value the cell of `fact` holds in `layer`, as `view` holds it, where
+/// a write of the fact there under cardinality one, through the number type
+/// `lens` if any, would change nothing: a read of it returns the fact's
+/// value already.
+pub(crate) async fn read_as(
     view: &QueryEnv<'_>,
     layer: &Entity,
     fact: &Fact,
-) -> Result<bool, CommitError> {
+    lens: Option<ValueDataType>,
+) -> Result<Option<Value>, CommitError> {
     let stratum = fact.is.stratum();
     let mut claims = claims_in(view, &fact.the, &fact.of, Some(layer)).await?;
     claims.retain(|claim| claim.value.stratum() == stratum);
-    let newest = Cardinality::One.elect(
-        claims
-            .iter()
-            .map(|claim| (&claim.value, claim.standing.as_ref())),
-    );
-    Ok(newest.is_some_and(|index| claims[index].value.reads_as(&fact.is)))
+    let contenders = claims
+        .iter()
+        .map(|claim| (&claim.value, claim.standing.as_ref()));
+    Ok(match Cardinality::settle(contenders, &fact.is, lens) {
+        Settled::Held(index) => Some(claims.swap_remove(index).value),
+        Settled::Succeeds(_) => None,
+    })
 }
 
 /// The stored claims a cell holds as `view` reads them, each with its
@@ -996,7 +1113,7 @@ impl Derives {
     /// relation a rule the prefix installs derives.
     fn gained(&mut self, the: &CorpusRelation, change: &Change) {
         if *the == derives_attr()
-            && let Change::Assert(Value::Entity(on), _) = change
+            && let Some(Value::Entity(on)) = change.asserted()
         {
             self.staged.insert(on.clone());
         }
@@ -1252,8 +1369,34 @@ struct Cell {
     restaged: Vec<Value>,
     /// The claims a write under one already read as, so that it settled
     /// to nothing: each is the claim the read returns, which the write
-    /// leaves standing.
-    kept: Vec<Value>,
+    /// leaves standing, and the value written.
+    kept: Vec<(Value, Value)>,
+    /// The claims a write under one asserted again as they are stored, in
+    /// place of the number written, which its writer reads them as.
+    renewed: Vec<Value>,
+}
+
+/// What a read of a cell returns, to one writing a value into it.
+enum Returned {
+    /// One of the cell's own claims, which reads as the value.
+    Claim,
+    /// The value, but not of a claim of the cell: a rule concludes it, or
+    /// another layer holds it.
+    Beside,
+    /// Another value.
+    Other,
+    /// It is not known, as a rule raised an error (see [`Concluded`]).
+    Unknown,
+}
+
+/// What `change`, a write under one, does to a cell holding `claims`.
+fn settle_among(claims: &[&Candidate], change: &Change) -> Settled {
+    let claims = claims.iter();
+    Cardinality::settle(
+        claims.map(|claim| (&claim.value, claim.standing.as_ref())),
+        change.value(),
+        change.lens(),
+    )
 }
 
 impl Cell {
@@ -1269,17 +1412,17 @@ impl Cell {
             settled: Vec::new(),
             restaged: Vec::new(),
             kept: Vec::new(),
+            renewed: Vec::new(),
         }
     }
 
     /// [`write`](Self::write), noting a value the write asserts.
     fn stage(&mut self, change: &Change, concluded: &Concluded, edition: Edition) -> Vec<Change> {
         let written = self.write(change, concluded, edition);
-        if let Change::Assert(value, _) = change
-            && !written.is_empty()
-            && !self.restaged.contains(value)
-        {
-            self.restaged.push(value.clone());
+        for value in written.iter().filter_map(Change::asserted) {
+            if !self.restaged.contains(value) {
+                self.restaged.push(value.clone());
+            }
         }
         written
     }
@@ -1295,17 +1438,49 @@ impl Cell {
         )
     }
 
+    /// The cell's own claim, if any, by which a read of those claims alone,
+    /// through the type `change` is written through, gives the value written.
+    fn held(&self, change: &Change) -> Option<&Candidate> {
+        let value = change.asserted()?;
+        let stratum = value.stratum();
+        let own = self.live.iter().filter(|claim| claim.claim);
+        let own: Vec<&Candidate> = own
+            .filter(|claim| claim.value.stratum() == stratum)
+            .collect();
+        match settle_among(&own, change) {
+            Settled::Held(index) => Some(own[index]),
+            Settled::Succeeds(_) => None,
+        }
+    }
+
+    /// What a read of the cell through the type `change` is written through
+    /// returns, over its own claims and what `concluded` offers beside them.
+    fn returned(&self, change: &Change, concluded: &Concluded) -> Returned {
+        if !concluded.raised.is_empty() {
+            return Returned::Unknown;
+        }
+        let stratum = change.value().stratum();
+        let pool = self.live.iter().chain(&concluded.candidates);
+        let pool: Vec<&Candidate> = pool
+            .filter(|candidate| candidate.value.stratum() == stratum)
+            .collect();
+        match settle_among(&pool, change) {
+            Settled::Held(index) if pool[index].claim => Returned::Claim,
+            Settled::Held(_) => Returned::Beside,
+            Settled::Succeeds(_) => Returned::Other,
+        }
+    }
+
     /// Whether what a read returns decides if `change` changes anything: it
-    /// writes, under one, the value the cell's newest claim reads as. Any
-    /// other write lands whatever a read returns. So does none of a claim
-    /// that stands at `edition`, the commit's own: writing it again makes it
-    /// no newer.
+    /// writes, under one, what the cell's own claims give already. Any other
+    /// write lands whatever a read returns. So does none of a claim that
+    /// stands at `edition`, the commit's own: writing it again makes it no
+    /// newer.
     fn asks(&self, change: &Change, edition: Edition) -> bool {
-        let Change::Assert(value, Cardinality::One) = change else {
-            return false;
-        };
-        self.newest(value)
-            .is_some_and(|newest| newest.value.reads_as(value) && !newest.stands_at(edition))
+        change.elects()
+            && self
+                .held(change)
+                .is_some_and(|held| !held.stands_at(edition))
     }
 
     /// Of `rows`, what every layer holds of the cell, those a read may
@@ -1330,10 +1505,12 @@ impl Cell {
     /// at the commit's edition, as every write of the transaction does;
     /// a retraction removes one; an assertion under one retracts the
     /// newest of the cell's own claims and adds its value. It adds nothing
-    /// where that claim reads as the value already and a read returns it,
-    /// over what `concluded` offers beside: what rules derive, and what
+    /// where a claim of the cell reads as the value already and a read returns
+    /// it, over what `concluded` offers beside: what rules derive, and what
     /// other layers hold. A value both claimed and offered beside stands
-    /// twice, and where the two stand equal the claim is returned.
+    /// twice, and where the two stand equal the claim is returned. Where the
+    /// read returns the number written, but not that claim, the claim is
+    /// asserted again in place of the value.
     /// Returns what the write settles to.
     fn write(&mut self, change: &Change, concluded: &Concluded, edition: Edition) -> Vec<Change> {
         // A staged claim stands as a reader sees it: at the commit's
@@ -1354,47 +1531,62 @@ impl Cell {
                 self.live.retain(|claim| claim.value != *value);
                 vec![change.clone()]
             }
-            Change::Assert(value, Cardinality::One) => {
-                let newest = self
-                    .newest(value)
-                    .map(|newest| (newest.value.clone(), newest.stands_at(edition)));
-                // The newest claim reads as the written value already (see
-                // `Value::reads_as`), as 4.0 does for the integer 4 and 4.3
-                // does not (#1145). Where a read returns it, the write changes
-                // nothing. Where a rule raised, what a read returns is not
-                // known, and the write lands (see [`Concluded`]).
-                if let Some((newest, committed)) = &newest
-                    && newest.reads_as(value)
-                {
-                    let stratum = value.stratum();
-                    let returned = || {
-                        elected(
-                            self.live
-                                .iter()
-                                .chain(&concluded.candidates)
-                                .filter(|candidate| candidate.value.stratum() == stratum),
-                        )
-                        .is_some_and(|read| read.claim && read.value.reads_as(value))
-                    };
-                    if *committed || concluded.raised.is_empty() && returned() {
-                        if !self.kept.contains(newest) {
-                            self.kept.push(newest.clone());
+            // The commit and a read name the fact it takes before they
+            // settle anything (see `name_retracted`): this is what naming
+            // leaves of the same cell.
+            Change::RetractThrough(..) => {
+                let live = self.live.iter();
+                let numbers = live.filter(|claim| claim.value.data_type().is_number());
+                let standing = numbers.map(|claim| (claim.value.clone(), claim.standing.clone()));
+                let mut held = Cardinality::ordered(standing.collect());
+                let named = change.clone().named(&mut held);
+                self.live.retain(|claim| claim.value != *named.value());
+                vec![named]
+            }
+            Change::Assert(value, Cardinality::One) | Change::AssertThrough(value, _) => {
+                let newest = self.newest(value).map(|newest| newest.value.clone());
+                // The claim of the cell a read through the write's type gives
+                // the written value by, as 4.0 and 4.3 do an integer 4 (#1510),
+                // and through no type 4.0 alone (#1145). The write changes
+                // nothing where a read of everything there is returns a claim
+                // that does.
+                let held = self
+                    .held(change)
+                    .map(|held| (held.value.clone(), held.stands_at(edition)));
+                let mut lands = value;
+                if let Some((held, committed)) = &held {
+                    let returned = self.returned(change, concluded);
+                    if *committed || matches!(returned, Returned::Claim) {
+                        let kept = (held.clone(), value.clone());
+                        if !self.kept.contains(&kept) {
+                            self.kept.push(kept);
                         }
                         return Vec::new();
                     }
+                    // The writer reads the number written, but as a rule or
+                    // another layer gives it, or may do: it writes back what it
+                    // read. The claim is asserted again as it is stored, so no
+                    // digit of it is lost. Where the writer reads another
+                    // number, the write is a change like any other.
+                    if !matches!(returned, Returned::Other) {
+                        lands = held;
+                        if !self.renewed.contains(held) {
+                            self.renewed.push(held.clone());
+                        }
+                    }
                 }
                 let mut settled = Vec::with_capacity(2);
-                if let Some((newest, _)) = newest.filter(|(newest, _)| newest != value) {
+                if let Some(newest) = newest.filter(|newest| newest != lands) {
                     self.live.retain(|claim| claim.value != newest);
                     settled.push(Change::Retract(newest));
                 }
-                // A claim of the written value a read does not return is
+                // A claim of the landing value a read does not return is
                 // asserted again: the tree folds the commit's version into
                 // it, so it stands past what the read returned.
                 self.live
-                    .retain(|claim| !(claim.claim && claim.value == *value));
-                self.live.push(staged(value));
-                settled.push(Change::Assert(value.clone(), Cardinality::Many));
+                    .retain(|claim| !(claim.claim && claim.value == *lands));
+                self.live.push(staged(lands));
+                settled.push(Change::Assert(lands.clone(), Cardinality::Many));
                 settled
             }
         }

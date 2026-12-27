@@ -139,7 +139,7 @@ pub enum SetPatternError {
     #[error(
         "a set pattern says `{part}` without `...`, and it holds a variable or a blank: a part \
          written without `...` is one member written out. Write `... {part}` to take every \
-         member that fits, or `... ?rest` and a premise `(?rest collection/member ?member)` \
+         member that fits, or `... ?rest` and a premise `(?rest collection-member ?member)` \
          to have a row for each member"
     )]
     VariablePart {

@@ -1,15 +1,15 @@
 //! Rules about syntax evaluated by the rule engine.
 //!
 //! A rule about syntax is a `deduce` over facts of a form. An author
-//! reads the form by a pattern, `(?f :syntax/form `pattern)`, and
+//! reads the form by a pattern, `(?f :syntax-form `pattern)`, and
 //! concludes, about the form `?f`, either
 //!
 //! - its results, each a core form given by a template:
-//!   `:syntax/claim*`, `:syntax/induction*` and `:syntax/deduction*`,
+//!   `:syntax-claim*`, `:syntax-induction*` and `:syntax-deduction*`,
 //!   reached through whatever relations of the author's own; an error,
-//!   `:syntax/error*`, which refuses the form, or a warning,
-//!   `:syntax/warning*`; or
-//! - its expansions, `:syntax/expansion*`, each a form compiled in its
+//!   `:syntax-error*`, which refuses the form, or a warning,
+//!   `:syntax-warning*`; or
+//! - its expansions, `:syntax-expansion*`, each a form compiled in its
 //!   place, which a rule may take again.
 //!
 //! Each of these relations holds as many values as rules conclude, and
@@ -104,17 +104,17 @@
 //! origin (`apart`).
 //!
 //! A member who means both says so once for the two rules,
-//! `(assert (rule:A :syntax/approved-with* rule:B))`, and no form warns of
+//! `(assert (rule:A :syntax-approved-with* rule:B))`, and no form warns of
 //! that pair again ([`Approvals`]). Approved or not, both rules take part.
 //!
 //! A rule leaves a shape to another by reading the form under `unless`,
-//! `(unless (?f :syntax/form `pattern))`: it takes no form that fits
+//! `(unless (?f :syntax-form `pattern))`: it takes no form that fits
 //! the pattern. The pattern is lowered to a rule of its own, which
 //! concludes that a form fits it, and the rule negates that one fact.
 //!
 //! # Which rule concluded
 //!
-//! Beside each conclusion the driver gives a row of `:syntax/origin*`
+//! Beside each conclusion the driver gives a row of `:syntax-origin*`
 //! on the form the conclusion is about ([`Origin`]): what was concluded,
 //! by which relation, and the entity of the rule ([`Rules::told`]). The
 //! rows are of one compile, held in no layer, and nothing concludes
@@ -122,9 +122,9 @@
 //! two rules that differ is decided from them.
 //!
 //! A rule reads them as it reads the form, with no `:in`:
-//! ``(?f :syntax/origin* {:concluded ?made :rule ?rule})``. By which
+//! ``(?f :syntax-origin* {:concluded ?made :rule ?rule})``. By which
 //! relation `?made` was concluded is read from that relation,
-//! `(?f :syntax/expansion* ?made)`, which is given beside the rows; a
+//! `(?f :syntax-expansion* ?made)`, which is given beside the rows; a
 //! rule may read it with no row too. Such a rule, and one that reads a relation such a rule concludes, is
 //! asked after the others in a round, with what the others concluded
 //! about the forms of that round given. It reads no row another such
@@ -205,6 +205,8 @@ mod approval;
 mod checked;
 mod engine;
 mod fit;
+mod names;
+pub(crate) use names::is_marked;
 mod reading;
 mod record;
 mod spelling;

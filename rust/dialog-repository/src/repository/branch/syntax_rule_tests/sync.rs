@@ -4,7 +4,8 @@
 use super::*;
 use crate::Download;
 use crate::helpers::{Order, levels};
-use crate::repository::branch::cold_lookup_tests::{Env, replica_of};
+use crate::repository::branch::cold_lookup_tests::{Env, REPLICA, replica_of};
+use dialog_peer::helpers::Seed;
 
 /// How many rules of other operators the branch stores.
 const OTHERS: usize = 1500;
@@ -68,7 +69,7 @@ async fn it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none() -> R
     }
     for order in Order::ALL {
         let written = all.clone();
-        let (env, branch) = replica_of(async |upstream, session| {
+        let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, session| {
             commit(upstream, session, Recorded(written)).await?;
             Ok(())
         })
@@ -94,7 +95,7 @@ async fn it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none() -> R
     }
     for order in Order::ALL {
         let written = all.clone();
-        let (env, branch) = replica_of(async |upstream, session| {
+        let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, session| {
             commit(upstream, session, Recorded(written)).await?;
             Ok(())
         })

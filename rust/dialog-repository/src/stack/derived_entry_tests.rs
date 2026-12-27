@@ -9,7 +9,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::{Context as _, Result};
 use dialog_common::Blake3Hash;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Selector, Statement as _, Value, ValueDataType,
+    Changes, DialogCorpusError, Entity, Selector, Statement as _, Update as _, Value, ValueDataType,
 };
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -2831,4 +2831,238 @@ async fn it_waits_for_no_block_it_only_read_ahead() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `the` of `doc:1` as `is`, written through `lens` under cardinality one, or
+/// beside what the cell holds where `many`.
+fn through(the: &str, is: Value, lens: Option<ValueDataType>, many: bool) -> Result<Changes> {
+    let mut changes = Changes::new();
+    let cardinality = if many {
+        Cardinality::Many
+    } else {
+        Cardinality::One
+    };
+    changes.associate_through(the.parse()?, entity("doc:1"), is, cardinality, lens);
+    Ok(changes)
+}
+
+/// A number written through its claim's type, over what the cell stores and
+/// what a rule concludes for it.
+struct Typed {
+    /// What the cell stores, oldest first, each written by a commit.
+    held: Vec<Value>,
+    /// What the rule then concludes.
+    concluded: Option<Value>,
+    kind: (&'static str, ValueDataType),
+    written: u128,
+    /// What the cell then stores.
+    stored: Vec<Value>,
+    /// The value that is the newest for the write, if it changes anything.
+    newest: Option<Value>,
+}
+
+fn typed() -> Vec<Typed> {
+    let (integer, byte, natural) = (
+        ("integer:", ValueDataType::SignedInt),
+        ("natural:8", ValueDataType::U8),
+        ("natural:", ValueDataType::UnsignedInt),
+    );
+    let float = Value::Float;
+    let whole = Value::UnsignedInt;
+    let row = |held: &[Value], concluded, kind, written, stored: &[Value], newest| Typed {
+        held: held.to_vec(),
+        concluded,
+        kind,
+        written,
+        stored: stored.to_vec(),
+        newest,
+    };
+    let label = Value::String("t".into());
+    vec![
+        // A read through the type gives the number already, by the cell's own
+        // claim: nothing changes, digits and all.
+        row(&[float(4.3)], None, integer, 4, &[float(4.3)], None),
+        // A newer claim that is another number to the type goes, and the older
+        // one stays beneath.
+        row(
+            &[float(4.3), whole(7)],
+            None,
+            integer,
+            4,
+            &[float(4.3), whole(4)],
+            Some(whole(4)),
+        ),
+        // A rule concludes another number: the write replaces the claim.
+        row(
+            &[float(4.3)],
+            Some(whole(7)),
+            integer,
+            4,
+            &[whole(4)],
+            Some(whole(4)),
+        ),
+        // A rule concludes what the type reads as the number written: the
+        // claim is written again as it is stored.
+        row(
+            &[float(4.3)],
+            Some(float(4.5)),
+            integer,
+            4,
+            &[float(4.3)],
+            Some(float(4.3)),
+        ),
+        // A newer value the type cannot see does not stand in the way.
+        row(
+            &[whole(4), whole(300)],
+            None,
+            byte,
+            4,
+            &[whole(300), whole(4)],
+            None,
+        ),
+        row(
+            &[whole(2), label.clone()],
+            None,
+            natural,
+            2,
+            &[label, whole(2)],
+            None,
+        ),
+    ]
+}
+
+/// The read of `cell` through the type `kind`.
+fn typed_read(cell: Cell, kind: &str) -> Result<ConceptQuery> {
+    Ok(ConceptQuery {
+        predicate: serde_json::from_value(json!({ "with": { "tag": {
+            "the": cell.concludes(), "as": kind, "cardinality": "one"
+        } } }))?,
+        ..cell.read()?
+    })
+}
+
+/// The rule that writes `cell` through `kind` as the number of a command.
+fn writing_number(cell: Cell, kind: &str) -> Result<InductiveRule> {
+    let mut with = json!({
+        "number": { "the": "cmd.write/number", "as": kind },
+        "target": { "the": "cmd.write/target", "as": "Entity" }
+    });
+    let mut bound = json!({
+        "this": var("command"), "number": var("tag"), "target": var("this")
+    });
+    if cell.key().is_some() {
+        with["key"] = json!({ "the": "cmd.write/key", "as": "Text" });
+        bound["key"] = var("tag/key");
+    }
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "tag": {
+            "the": cell.attribute(), "as": kind, "cardinality": "one"
+        } } },
+        "when": [{ "assert": { "with": with }, "where": bound }]
+    }))?)
+}
+
+/// A number written through a type is settled by what a read through the type
+/// gives, of everything there is, and by what the layer stores: see
+/// [`typed`]. A read of the transaction that stages the write answers as one
+/// after its commit does, and writing the number again changes nothing.
+async fn writes_a_number_through_its_type<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    for (cell, stacked, by_rule) in programs() {
+        for (index, row) in typed().into_iter().enumerate() {
+            let context = format!("row {index}, {cell:?}, stacked {stacked}, by rule {by_rule}");
+            let (kind, lens) = row.kind;
+            let line = line(&peers, cell, stacked).await?;
+            let the = cell.relation()?.to_string();
+            let mut rule = Changes::new();
+            writing_number(cell, kind)?.assert(&mut rule);
+            line.commit(env, rule).await?;
+            for value in row.held {
+                line.commit(env, through(&the, value, None, true)?).await?;
+            }
+            if let Some(value) = row.concluded {
+                line.commit(env, number("doc/label", value)?).await?;
+            }
+            let written = Value::UnsignedInt(row.written);
+            let branch = match &line {
+                Line::Branch(branch) => branch,
+                Line::Stack(stack) => stack.primary(),
+            };
+            let write = async || -> Result<()> {
+                if !by_rule {
+                    let write = through(&the, written.clone(), Some(lens), false)?;
+                    return line.commit(env, write).await;
+                }
+                // Without the text the other rule writes.
+                let text = "cmd.write/text".parse()?;
+                let mut command = cell.command("");
+                command.take_cell(&text, &entity("cmd:1"));
+                AttributeStatement {
+                    the: Relation::from("cmd.write/number".parse::<dialog_corpus::Relation>()?),
+                    of: entity("cmd:1"),
+                    is: written.clone(),
+                    cardinality: Some(Cardinality::One),
+                }
+                .assert(&mut command);
+                line.dispatch(env, command).await
+            };
+            let before = branch.revision();
+            let staged = match (&line, by_rule) {
+                (Line::Branch(branch), false) => {
+                    let changes = through(&the, written.clone(), Some(lens), false)?;
+                    let transaction = branch.transaction().assert(changes);
+                    let mut staged = Vec::new();
+                    for kind in [kind, "number:"] {
+                        let query = transaction.query();
+                        let read = typed_read(cell, kind)?;
+                        staged.push(tags(query.select(read).perform(env).try_vec().await?));
+                    }
+                    Some(staged)
+                }
+                _ => None,
+            };
+            write().await?;
+            let head = branch.revision();
+            assert_eq!(head != before, row.newest.is_some(), "{context}");
+            let mut stored = row.stored;
+            stored.sort_by_key(|value| format!("{value:?}"));
+            assert_eq!(line.stored(env, cell).await?, stored, "{context}");
+            let mut answers = Vec::new();
+            for kind in [kind, "number:"] {
+                let query = match &line {
+                    Line::Branch(branch) => branch.query(),
+                    Line::Stack(stack) => stack.query(),
+                };
+                let read = typed_read(cell, kind)?;
+                answers.push(tags(query.select(read).perform(env).try_vec().await?));
+            }
+            assert!(
+                matches!(&answers[0][..], [read] if read.same_number(&written)),
+                "{context}: {answers:?}"
+            );
+            if let Some(newest) = row.newest {
+                assert_eq!(answers[1], [newest], "{context}");
+            }
+            if let Some(staged) = staged {
+                assert_eq!(staged, answers, "{context}: staged, then committed");
+            }
+            write().await?;
+            assert_eq!(branch.revision(), head, "{context}: written again");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_writes_a_number_through_its_type() -> Result<()> {
+    writes_a_number_through_its_type(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_a_number_through_its_type_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    writes_a_number_through_its_type(filesystem_session_with_peer(root.path()).await?).await
 }

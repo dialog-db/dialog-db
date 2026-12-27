@@ -43,8 +43,9 @@ fn fields(count: usize) -> String {
 /// for one under which no form has what it wants, so it never applies.
 fn slow_rule() -> String {
     format!(
-        "(deduce {{:when   #{{(?form :syntax/form `(app/slow {{{} :never (no ?g) ... _}}))}}
-         :assert #{{(?form :syntax/expansion* `(assert (app:x :app/slow true)))}}
+        "(claim (:app/slow boolean) :demo.app/slow)
+         (deduce {{:when   #{{(?form :syntax-form `(app/slow {{{} :never (no ?g) ... _}}))}}
+         :assert #{{(?form :syntax-expansion* `(assert (app:x :app/slow true)))}}
          :name   :app/slow}})",
         absent(ABSENT)
     )
@@ -103,8 +104,8 @@ async fn it_refuses_a_template_whose_fill_costs_past_its_work() -> Result<()> {
         let numbers: Vec<String> = (0..count).map(|at| at.to_string()).collect();
         let numbers = numbers.join(" ");
         format!(
-            "(deduce {{:when #{{(?form :syntax/form `(app/q ?big ... ?x))}} \
-             :assert #{{(?form :syntax/expansion* `{template})}} :name :app/q}})\n\
+            "(deduce {{:when #{{(?form :syntax-form `(app/q ?big ... ?x))}} \
+             :assert #{{(?form :syntax-expansion* `{template})}} :name :app/q}})\n\
              (app/q [{numbers}] {numbers})"
         )
     };
@@ -131,10 +132,10 @@ async fn it_takes_many_uses_and_long_strings() -> Result<()> {
         .map(|at| format!("(claim (:g/f{at} text) :xyz.g/f{at})"))
         .collect();
     let conclusions: Vec<String> = (0..31)
-        .map(|at| format!("(?form :syntax/expansion* `(assert (?e :g/f{at} ?t)))"))
+        .map(|at| format!("(?form :syntax-expansion* `(assert (?e :g/f{at} ?t)))"))
         .collect();
     let rule = format!(
-        "{}\n(deduce {{:when #{{(?form :syntax/form `(app/ent ?e ?t))}} :assert #{{{}}}}})",
+        "{}\n(deduce {{:when #{{(?form :syntax-form `(app/ent ?e ?t))}} :assert #{{{}}}}})",
         claims.join("\n"),
         conclusions.join(" ")
     );
@@ -150,8 +151,8 @@ async fn it_takes_many_uses_and_long_strings() -> Result<()> {
         .collect();
     let refused = refusals(&format!(
         "(claim (:g/id text) :xyz.g/id)\n\
-         (deduce {{:when #{{(?form :syntax/form `(app/doc ?e ?t))}} \
-         :assert #{{(?form :syntax/expansion* `(assert (?e :g/id ?t)))}}}})\n{}",
+         (deduce {{:when #{{(?form :syntax-form `(app/doc ?e ?t))}} \
+         :assert #{{(?form :syntax-expansion* `(assert (?e :g/id ?t)))}}}})\n{}",
         uses.join("\n")
     ))
     .await?;

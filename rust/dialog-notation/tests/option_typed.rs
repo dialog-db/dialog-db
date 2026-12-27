@@ -278,12 +278,11 @@ async fn it_keeps_a_stored_rules_answers_and_gives_a_recompiled_one_a_new_identi
     Ok(())
 }
 
-/// Reads that all may be missing, of one value no `=` ties, are not
+/// Reads that all may be missing, of one value, are not
 /// refused whatever their types: a missing value matches a missing value,
 /// so they answer where every one is missing (`optional.rs`: "both
 /// absent, or both the same"). z:2 has neither a natural nor a boolean.
-/// Tied by `=`, which never holds of a missing value, the same pair
-/// matches nothing and is refused.
+/// Two names that `=` ties answer as one name does (#1094).
 #[dialog_common::test]
 async fn it_answers_option_reads_of_no_common_type_where_all_are_missing() -> Result<()> {
     let mut notebook = notebook().await?;
@@ -302,9 +301,8 @@ async fn it_answers_option_reads_of_no_common_type_where_all_are_missing() -> Re
     assert_eq!(rows, [r#"(z:2 :dst/any "two")"#], "{rows:?}");
     let tied = "(select (?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?w)) (?v = ?w))";
     let refused = refusals(tied);
-    assert!(
-        matches!(refused.as_slice(), [Error::Refused(why)] if why.contains("no value is both")),
-        "{tied}: {refused:?}"
-    );
+    assert!(refused.is_empty(), "{tied}: {refused:?}");
+    let rows = answered(&mut notebook, tied).await?;
+    assert_eq!(rows, [r#"(z:2 :a/t "two")"#], "{rows:?}");
     Ok(())
 }

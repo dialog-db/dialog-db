@@ -632,7 +632,7 @@ fn the_previous_release_identities_are_reproduced_for_migration() -> Result<()> 
 /// path, as on the commit path.
 #[dialog_common::test]
 async fn rule_facts_under_an_entity_that_is_not_their_address_derive_nothing() -> Result<()> {
-    use dialog_corpus::{Change, Changes};
+    use dialog_corpus::Changes;
     use dialog_query::Statement as _;
 
     let (operator, profile) = test_session_with_peer().await;
@@ -646,9 +646,9 @@ async fn rule_facts_under_an_entity_that_is_not_their_address_derive_nothing() -
     (&rule).assert(&mut changes);
     let facts: Vec<AttributeStatement> = changes
         .iter()
-        .filter_map(|(_, the, change)| match change {
-            Change::Assert(value, _) => Some(statement(the.as_str(), &forged, value.clone())),
-            Change::Retract(_) => None,
+        .filter_map(|(_, the, change)| {
+            let value = change.asserted()?;
+            Some(statement(the.as_str(), &forged, value.clone()))
         })
         .collect();
     install(&branch, &operator, facts).await?;
