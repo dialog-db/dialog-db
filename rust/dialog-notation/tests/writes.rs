@@ -1146,7 +1146,7 @@ fn retraction(analyzer: &mut Analyzer, document: &str) -> String {
         .iter()
         .filter_map(|step| match step {
             Step::Deduce(rule) => Some(format!(
-                "(retract {{:rule{}}})",
+                "(retract rule:{})",
                 rule.this().to_string().trim_start_matches("rule:")
             )),
             _ => None,

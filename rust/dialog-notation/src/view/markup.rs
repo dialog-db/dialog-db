@@ -337,7 +337,7 @@ fn node(
                 }
                 let Syntax::Reference(name) = key else {
                     return Err(refused(format!(
-                        "{key} as an attribute of [:{} …]: an attribute's name is a label",
+                        "{key} as an attribute of [:{} …]: an attribute's name is a keyword",
                         element.tag
                     )));
                 };
@@ -562,7 +562,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
     };
     if !operand.items.is_empty() {
         return Err(refused(format!(
-            ":on{kind} {value}: the command an event posts takes its fields by parameter name"
+            ":on{kind} {value}: the command an event posts takes its fields in a struct"
         )));
     }
     let fields = operand

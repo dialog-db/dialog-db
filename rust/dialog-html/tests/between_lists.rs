@@ -394,11 +394,11 @@ async fn it_holds_what_a_fresh_page_does_as_items_go_between_lists() -> Result<(
                 }
                 touched.extend([(from, item), (to, item)]);
                 if holds[from][item] {
-                    document.push_str(&format!("(retract ({} {{:e{}}}))", HOLDERS[from], item + 1));
+                    document.push_str(&format!("(retract ({} e:{}))", HOLDERS[from], item + 1));
                     holds[from][item] = false;
                 }
                 if from != to && !holds[to][item] {
-                    document.push_str(&format!("(assert ({} {{:e{}}}))", HOLDERS[to], item + 1));
+                    document.push_str(&format!("(assert ({} e:{}))", HOLDERS[to], item + 1));
                     holds[to][item] = true;
                 }
             }

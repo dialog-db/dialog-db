@@ -7010,7 +7010,7 @@ async fn it_integrates_a_first_contact_unscreened(s3: S3Address) -> Result<()> {
         covering_reads <= plain_reads + 12,
         "a first-contact pull carrying covering records must not scan the upstream \
          tree per record: {covering_reads} reads against {plain_reads} without them \
-         (serial {{:effects {covering_run:?}}})"
+         (serial effects: {covering_run:?})"
     );
     Ok(())
 }

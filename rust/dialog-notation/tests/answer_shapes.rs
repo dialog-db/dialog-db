@@ -204,7 +204,7 @@ async fn whatever_the_check_accepts_of_several_relations_answers() -> Result<()>
 }
 
 /// The first field label of the spelling before the agreed one, `name:`
-/// of `(xyz.t {:of x:1 :name "A"})`, outside a string in `printed`: a word
+/// of `(xyz.t x:1 name: "A")`, outside a string in `printed`: a word
 /// ending in `:`. An entity, `x:1`, a keyword, `:name`, and a relation,
 /// `:t/name`, are none.
 fn labelled(printed: &str) -> Option<String> {
@@ -240,11 +240,11 @@ fn labelled(printed: &str) -> Option<String> {
 #[dialog_common::test]
 fn it_tells_a_field_label_from_the_agreed_spelling() {
     assert_eq!(
-        labelled(r#"(xyz.t {:of x:1 :name "A"})"#).as_deref(),
+        labelled(r#"(xyz.t x:1 name: "A")"#).as_deref(),
         Some("name:")
     );
     assert_eq!(
-        labelled(r#"(xyz.t {:of x:1 :rec {:name "R" :a 1}})"#).as_deref(),
+        labelled(r#"(xyz.t x:1 rec: {:name "R" :a 1})"#).as_deref(),
         Some("rec:")
     );
     assert_eq!(labelled(r#"(x:1 :t/name "A" :t/num 7)"#), None);

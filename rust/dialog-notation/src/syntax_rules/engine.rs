@@ -68,7 +68,7 @@ pub struct Rules {
     eval: Eval,
     /// The attributes a form is kept under where the engine evaluates
     /// the rules whole ([`Eval::Engine`]): the word it applies, the
-    /// value it is, and each name of its named parts.
+    /// value it is, and each name of its fields.
     form: [AttributeDescriptor; 7],
     /// Whether a rule reads the keyword pairs of a form one at a time, and
     /// whether one reads the keys of its maps: neither is kept where none
@@ -3310,7 +3310,7 @@ impl Rules {
             };
             let row = |value: &Value| -> Result<BTreeMap<String, Cow<'_, Syntax>>, Error> {
                 data::entries(value)?
-                    .ok_or_else(|| unread("named parts"))?
+                    .ok_or_else(|| unread("fields"))?
                     .iter()
                     .map(|(label, term)| Ok((label.to_string(), tree(term)?)))
                     .collect()
@@ -3386,7 +3386,7 @@ impl Rules {
 
 /// The value the part `name` took in `way` is kept as, by what it
 /// `takes`: a form the value of its tree ([`Syntax::value`]), several a
-/// list of theirs, and named parts a record of theirs. `None` where the
+/// list of theirs, and fields a record of theirs. `None` where the
 /// way bound nothing for it.
 fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, Error> {
     let list = |trees: &[Cow<'_, Syntax>]| -> Result<Value, Error> {
@@ -4211,7 +4211,7 @@ fn tree(value: &Value) -> Result<Syntax, Error> {
                             }
                         }
                     }
-                    // The named parts of a call a template spreads in it.
+                    // The fields of a call a template spreads in it.
                     if let Some(terms) = node.get("terms") {
                         for (label, term) in
                             data::entries(terms)?.ok_or_else(|| unread("terms"))?.iter()

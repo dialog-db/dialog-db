@@ -67,7 +67,7 @@ async fn refused(case: &str, written: &str) -> Result<Error> {
 /// A select of the to-do titles, for a case that writes no title.
 const TITLES: &str = "(select (?t :todo/title ?x))";
 
-/// L1: the older concept head, a labelled read, a read of a concept as a
+/// L1: the older concept head, a read of its fields, a read of a concept as a
 /// record call, and a write through an older concept.
 #[dialog_common::test]
 async fn it_refuses_the_older_concept_head_and_its_reads_and_writes() -> Result<()> {
@@ -112,7 +112,7 @@ async fn it_refuses_the_older_command_concept() -> Result<()> {
     Ok(())
 }
 
-/// L3: the older send, a command applied to its fields by label.
+/// L3: the older send, a command applied to a struct of its fields.
 #[dialog_common::test]
 async fn it_refuses_the_older_send() -> Result<()> {
     let refusal = refused(
@@ -160,7 +160,7 @@ async fn it_refuses_the_domain_read() -> Result<()> {
     Ok(())
 }
 
-/// L6: a select of a concept by position and label.
+/// L6: a select of a concept by a struct of its fields.
 #[dialog_common::test]
 async fn it_refuses_the_positional_select() -> Result<()> {
     let refusal = refused("(select (todo/item {:of ?t :title ?x}))", TITLES).await?;
@@ -298,11 +298,11 @@ async fn it_refuses_id() -> Result<()> {
 
 /// L14: a write with premises that runs once. The older `rule` is
 /// unknown; an `assert` with premises is refused, `Error::PremisedWrite`;
-/// and `once: true` on an `assert` is a named part nothing takes,
-/// refused as `foo: 2` on a `deduce` is.
+/// and `{:once true}` on an `assert` is a part nothing takes,
+/// refused as `{:foo 2}` on a `deduce` is.
 #[dialog_common::test]
 async fn it_refuses_a_write_that_runs_once() -> Result<()> {
-    let case = r#"(rule (assert (todo:1 :todo/title "x")) (?l :todo/list _) once: true)"#;
+    let case = r#"(rule (assert (todo:1 :todo/title "x")) (?l :todo/list _) {:once true})"#;
     let refusal = refused(case, TITLES).await?;
     assert!(
         matches!(&refusal, Error::Unknown(form) if form == case),
@@ -310,23 +310,23 @@ async fn it_refuses_a_write_that_runs_once() -> Result<()> {
     );
     // With a premise, it is a top-level write with premises, retired
     // (R58) whatever else it says.
-    let case = r#"(assert (?t :todo/title "x") once: true (?t :todo/list _))"#;
+    let case = r#"(assert (?t :todo/title "x") {:once true} (?t :todo/list _))"#;
     let refusal = refused(case, TITLES).await?;
     assert!(matches!(&refusal, Error::PremisedWrite(_)), "{refusal:?}");
     for (case, label) in [
         (
-            r#"(assert {:of (todo:1 :todo/title "x") :once true})"#,
-            "once: true",
+            r#"(assert (todo:1 :todo/title "x") {:once true})"#,
+            "{:once true}",
         ),
         (
-            "(deduce (?t :todo/count 1) foo: 2 (?t :todo/list _))",
-            "foo: 2",
+            "(deduce (?t :todo/count 1) {:foo 2} (?t :todo/list _))",
+            "{:foo 2}",
         ),
     ] {
         let refusal = refused(case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
-                if why.starts_with(&format!("`{label}` is a named part, and nothing here takes one"))),
+                if why.starts_with(&format!("`{label}` is a field, and nothing here takes one"))),
             "{case}: {refusal:?}"
         );
     }

@@ -12,11 +12,11 @@
 //! | a bare head with premises, a field of it a fold, `(count ?t)` | nothing yet: Dialog-DB refuses a fold in a rule that derives |
 //! | `(assert A)`, `(retract A)` with premises | an [`InductiveRule`] |
 //! | `(assert A)` of claims on the channel, with premises | an [`InductiveRule`] over a concept marked to hold one round |
-//! | `(:id domain label: term …)` | the entity `entity-derive` makes of the domain and the record of its parts, each value under its parameter name: of the domain `entity.from`, the engine's `entity-from` of that record |
+//! | `(:id domain {:name term …})` | the entity `entity-derive` makes of the domain and the record of its parts, each value under its field's name: of the domain `entity.from`, the engine's `entity-from` of that record |
 //! | `(report A)` with one read as its premise | a [`ConceptQuery`] |
 //! | `(report A)` with any other premises | a [`DeductiveRule`] deriving the report, and a [`ConceptQuery`] of it |
 //! | `(report A)` whose premises ask `syntax-read` | a [`PremiseQuery`] of them, and no rule: a rule cannot hold it ([`crate::supplied`]) |
-//! | `description: "…"` on a rule Dialog-DB keeps | a [`ConceptStatement`] asserting `syntax.meta/description` of the rule's entity |
+//! | `:description "…"` on a rule Dialog-DB keeps | a [`ConceptStatement`] asserting `syntax.meta/description` of the rule's entity |
 //!
 //! A primitive rule has one head, as a Dialog-DB rule has. What Dialog-DB
 //! has no counterpart for comes back as [`Error::Unsupported`], never as
@@ -213,7 +213,7 @@ fn variables(term: &Term, into: &mut Vec<String>) {
 }
 
 /// `term` with each formula that computes a value lifted out of it into
-/// a premise of a write, `(+ ?v : 1 is: [once-0])`, and the variable it
+/// a premise of a write, `(?v + 1 = [once-0])`, and the variable it
 /// binds left in its place. A type, `(:integer …)`, and `(:id …)` stay:
 /// a write fills them from what its variables were bound to.
 fn computed(term: &Term, when: &mut Vec<Premise>, lifted: &mut usize) -> Term {
@@ -562,7 +562,7 @@ pub struct Query {
     /// it was written by.
     domain: String,
     entity: Slot,
-    /// Each field's parameter name, what its key is where it is an entry of a
+    /// Each field's name, what its key is where it is an entry of a
     /// collection, and its value.
     fields: Vec<(String, Option<Slot>, Slot)>,
     /// The relation the rule derives and the whole of the site it is
@@ -708,8 +708,8 @@ fn redomained(
 
 impl Query {
     /// Answer a report of a fold's relation as the relation folded, by
-    /// `folded` ([`crate::phase::Relations::folded`]): `(app.board b:1
-    /// score: 2)`, not the name the notation keeps the fold under.
+    /// `folded` ([`crate::phase::Relations::folded`]): `(app.board {:of
+    /// b:1 :score 2})`, not the name the notation keeps the fold under.
     pub(crate) fn answer_folds(&mut self, folded: &BTreeMap<String, (String, String)>) {
         if let Some((domain, name)) = folded.get(&self.domain) {
             self.domain = domain.clone();
@@ -719,7 +719,7 @@ impl Query {
         }
     }
 
-    /// The parameter names of the select's answer that a row may have
+    /// The field names of the select's answer that a row may have
     /// absent: each field of the relation it reads that the relation
     /// holds optionally, `{:is (option ?x)}`, in the order of their
     /// names. What a reader of the plan sees of a member that can be
@@ -898,9 +898,9 @@ impl Step {
 }
 
 impl Query {
-    /// A match, as each field the query reports, by its parameter name, and the
+    /// A match, as each field the query reports, by its field name, and the
     /// value it was bound to. A field that is an entry of a collection
-    /// is said under its parameter name, not its key.
+    /// is said under its field name, not its key.
     pub fn values(&self, conclusion: &ConceptConclusion) -> Result<BTreeMap<String, Value>, Error> {
         let value = |slot: &Slot| match slot {
             Slot::Bound(name) if absent(conclusion, name) => Ok(None),
@@ -967,7 +967,7 @@ impl Query {
         (self.premises.clone(), self.variables.clone(), entity)
     }
 
-    /// Each field's parameter name, and its key's, with the variable of the
+    /// Each field's name, and its key's, with the variable of the
     /// premises its value is: what a row of [`premised`](Self::premised)
     /// is read by. A constant or a built struct is no column.
     #[cfg(feature = "inspect")]
@@ -1040,7 +1040,7 @@ impl Query {
         })
     }
 
-    /// The variable the select binds a field to, by the field's parameter name,
+    /// The variable the select binds a field to, by the field's name,
     /// where the field is what a variable was bound to.
     pub fn bound(&self, label: &str) -> Option<&str> {
         self.fields.iter().find_map(|(field, _, slot)| match slot {
@@ -1049,7 +1049,7 @@ impl Query {
         })
     }
 
-    /// The parameter name of the field that is the entity a row is reported
+    /// The field name of the field that is the entity a row is reported
     /// under, where one is.
     pub fn about(&self) -> Option<&str> {
         let Slot::Bound(entity) = &self.entity else {
@@ -1291,7 +1291,7 @@ pub(crate) fn written(value: &Value) -> Syntax {
                 .entries()
                 .map(|(key, value)| {
                     let key = match key {
-                        // A key that reads as a name is the parameter name it was
+                        // A key that reads as a name is the field name it was
                         // written as; any other text is text.
                         // A key named as a type word is the keyword it was
                         // written as, `{:text "x"}`: the bare word is a
@@ -1566,7 +1566,7 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
         ))));
     }
     // A field is written as an attribute of the head's domain, or, where
-    // its parameter name holds a `/`, as the attribute the parameter name names: that must
+    // its field name holds a `/`, as the attribute the field name names: that must
     // be an attribute of a domain, and none of the notation's.
     read.fields.iter().find_map(|field| {
         if !field.label.contains('/') {
@@ -2682,7 +2682,7 @@ const ARITHMETIC: [&str; 7] = [
 
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
-/// as the part with no parameter name.
+/// as the part before the fields.
 pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 21] = [
     ("math-sum", &["of", "with"]),
     ("math-difference", &["of", "subtract"]),
@@ -3624,7 +3624,7 @@ impl Scope {
     }
 
     /// A formula as a premise. `result` is the variable its value goes
-    /// to when it stands where a term does; otherwise its `is:` part
+    /// to when it stands where a term does; otherwise its `:is` field
     /// says.
     fn formula(&mut self, formula: &Formula, result: Option<Json>) -> Result<Json, Error> {
         if let Some(asked) = crate::supplied::named(&formula.name) {
@@ -3639,7 +3639,7 @@ impl Scope {
             ))),
             "<" | "<=" | ">" | ">=" => {
                 let of = self.term(subject()?, None)?;
-                let with = self.term(formula.at("").ok_or_else(|| missing("`:` part"))?, None)?;
+                let with = self.term(formula.at("").ok_or_else(|| missing("second part"))?, None)?;
                 Ok(json!({ "assert": name, "where": { "of": of, "with": with } }))
             }
             // `(:entity-from {:of {:relation … :payload …} :is ?e})`: the
@@ -3681,7 +3681,7 @@ impl Scope {
                 let is = match (&result, formula.at("is")) {
                     (Some(result), None) => result.clone(),
                     (None, Some(is)) => self.term(is, None)?,
-                    _ => return Err(missing("`is:` part, or a place where its value stands")),
+                    _ => return Err(missing("`:is` field, or a place where its value stands")),
                 };
                 Ok(json!({ "assert": "entity/from", "where": { "of": of, "is": is } }))
             }
@@ -3694,7 +3694,7 @@ impl Scope {
                 for cell in ["source", "fallback", "is"] {
                     let term = formula
                         .at(cell)
-                        .ok_or_else(|| missing(&format!("`{cell}:` part")))?;
+                        .ok_or_else(|| missing(&format!("`:{cell}` field")))?;
                     let term = match (cell, formula.at("as")) {
                         ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &[])?,
                         _ => self.term(term, None)?,
@@ -3703,13 +3703,13 @@ impl Scope {
                 }
                 Ok(json!({ "assert": "coalesce", "where": cells }))
             }
-            // `(:collection-partition of: ?effects by: [:assert _] match:
-            // ?asserts rest: ?others)`: the engine's partition of a list
-            // or a set. `by:` is a pattern, written here and never a
+            // `(:collection-partition {:of ?effects :by [:assert _] :match
+            // ?asserts :rest ?others})`: the engine's partition of a list
+            // or a set. `:by` is a pattern, written here and never a
             // value read as one, and its variables are its own: none of
             // them is a variable of the rule.
             PARTITION if result.is_none() => {
-                let by = match formula.at("by").ok_or_else(|| missing("`by:` part"))? {
+                let by = match formula.at("by").ok_or_else(|| missing("`:by` field"))? {
                     Term::Struct(form) => {
                         // A record of the pattern is read as a record is
                         // where the rule stands: open, but in a rule of
@@ -3722,7 +3722,7 @@ impl Scope {
                     }
                     Term::Formula(_) | Term::Fold { .. } => {
                         return Err(Error::Refused(format!(
-                            "({name} …): `by:` is a pattern, the one every member that fits \
+                            "({name} …): `:by` is a pattern, the one every member that fits \
                              it is told by, and not a value computed"
                         )));
                     }
@@ -3731,7 +3731,7 @@ impl Scope {
                 };
                 let of = match (formula.at("of"), &formula.subject) {
                     (Some(of), _) | (None, Some(of)) => self.term(of, None)?,
-                    (None, None) => return Err(missing("`of:` part")),
+                    (None, None) => return Err(missing("`:of` field")),
                 };
                 let mut cells = Map::new();
                 cells.insert("of".into(), of);
@@ -3747,7 +3747,7 @@ impl Scope {
             }
             "value" | "==" if result.is_none() => {
                 let this = self.term(subject()?, None)?;
-                let is = self.term(formula.at("is").ok_or_else(|| missing("`is:` part"))?, None)?;
+                let is = self.term(formula.at("is").ok_or_else(|| missing("`:is` field"))?, None)?;
                 Ok(json!({ "assert": "==", "where": { "this": this, "is": is } }))
             }
             kind if TYPES.contains(&kind) && result.is_none() => {
@@ -3758,7 +3758,7 @@ impl Scope {
                 Ok(json!({ "assert": "type", "where": { "of": of, "is": is } }))
             }
             // One of Dialog-DB's own formulas, by its name: its parts
-            // are its cells, the one written without a parameter name
+            // are its cells, the one written before the fields
             // its one input, and `is:` its value.
             engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => {
                 let inputs = ENGINE_FORMULAS
@@ -3767,7 +3767,7 @@ impl Scope {
                     .unwrap_or_default();
                 let mut cells = Map::new();
                 if let Some(subject) = &formula.subject {
-                    // `of:` is read as the part with no parameter name,
+                    // `:of` is read as the part before the fields,
                     // as a line's is.
                     let input = match inputs {
                         [input] => Some(*input),
@@ -3812,7 +3812,7 @@ impl Scope {
                     }
                     (Some(result), None) => result.clone(),
                     (None, Some(is)) => self.term(is, None)?,
-                    (None, None) => return Err(missing("`is:` part")),
+                    (None, None) => return Err(missing("`:is` field")),
                 };
                 if engine == QUOTIENT
                     && let (Some(of), Some(by)) = (cells.remove("of"), cells.remove("by"))
@@ -3872,7 +3872,7 @@ impl Scope {
         }
         if formula.subject.is_some() {
             return Err(Error::Refused(format!(
-                "({name} …) has a part without a parameter name, and every part of it has one: `{}:`",
+                "({name} …) has a part that is no field, and takes fields alone: `:{}`",
                 match name {
                     crate::supplied::EXPAND => "tree",
                     _ => "text",
@@ -4155,7 +4155,7 @@ pub(crate) fn retracted(mut rule: Rule, form: &Syntax) -> Result<Vec<Rule>, Erro
         // field alone: a read of every field is a join, which matches
         // nothing once the entity holds nothing of one of them. Every
         // claim of the field is matched, and so retracted, not the one a
-        // read under `cardinality: :one` elects: two claims of one field
+        // read under `:cardinality :one` elects: two claims of one field
         // are what two replicas make.
         return Ok(read
             .fields
@@ -4220,7 +4220,7 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
                 field.label == variable || field.attribute.ends_with(&format!("/{variable}"))
             });
             // The key of a line's cell, `block/key`, is named by what was
-            // written for it, `?k` of `key: ?k`.
+            // written for it, `?k` of `:key ?k`.
             let key = read.fields.iter().find_map(|field| match &field.key {
                 Some((term, _)) if format!("{}/key", field.label) == variable => Some(term),
                 _ => None,
@@ -4236,7 +4236,7 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
         }
         TypeError::RequiredBindings { required } => {
             // A variable is named with its `?`, and a field of the
-            // head by its parameter name.
+            // head by its field name.
             let mut named: Vec<String> = required
                 .iter()
                 .filter(|name| !crate::syntax::unwritten(name))
@@ -5113,7 +5113,7 @@ mod tests {
             panic!("one assertion");
         };
         assert_eq!(statement.this.to_string(), "todo:1");
-        // A tree keeps no order of parameter names, so the fields come by parameter name.
+        // A tree keeps no order of field names, so the fields come by name.
         assert_eq!(statement.with[0].is, Value::UnsignedInt(3));
         assert_eq!(
             statement.with[0].cardinality,

@@ -34,7 +34,7 @@ fn optional_variable(term: &Syntax) -> Option<&str> {
 }
 
 /// Each field of a read in `tree`, wherever it stands, whose value is a
-/// variable written under `(:optional …)`: its parameter name and the
+/// variable written under `(:optional …)`: its field name and the
 /// variable.
 pub(crate) fn optional_fields(tree: &Syntax, found: &mut Vec<(String, String)>) {
     if let Syntax::Application(operator, operand) = tree {

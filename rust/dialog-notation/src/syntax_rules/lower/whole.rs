@@ -6,7 +6,7 @@
 //! the engine. A form is kept as facts of its entity: the word it
 //! applies, under [`OPERATOR`], the value its tree is kept as
 //! ([`Syntax::value`]), under [`VALUE`], and the name of each of its
-//! named parts, under [`KEY`]. The pattern is written as what it says of
+//! fields, under [`KEY`]. The pattern is written as what it says of
 //! that value:
 //!
 //! - the word the pattern applies is a premise of its own, read by the
@@ -44,7 +44,7 @@ pub const OPERATOR: &str = "syntax-form/operator";
 /// The relation the value a form's tree is kept as is kept under.
 pub const VALUE: &str = "syntax-form/value";
 
-/// The relation each name of a named part of a form is kept under, as
+/// The relation each name of a field of a form is kept under, as
 /// text: `(app/do {:effect … :when …})` has the keys `effect` and
 /// `when`. A rule that takes a form which leaves a key out says so by
 /// it, since the engine negates one premise and a pattern over the value
@@ -62,7 +62,7 @@ pub const VALUE_ATTRIBUTE: &str = "syntax.form/value";
 
 /// The relation a form is kept under with its keyword pairs as named
 /// parts: the value of the form's word applied to the parts before the
-/// pairs, each pair a named part, `(app/do #{…} :name :x (p))` kept as
+/// pairs, each pair a field, `(app/do #{…} :name :x (p))` kept as
 /// `(app/do {:of #{…} :name :x})` is. The pairs are worked out once, where the
 /// form is kept ([`keyed`]), and read by key as any record is:
 /// `(?f :syntax-form/keyed {:operand {:terms {:name ?name}}})`.
@@ -108,7 +108,7 @@ pub const FORM_CLAIMS: &str = r#"
 "#;
 
 /// A form with its keyword pairs read out of its parts: the form's word
-/// applied to the parts before the pairs with each pair a named part,
+/// applied to the parts before the pairs with each pair a field,
 /// the list of the parts after the pairs, and the list of the pairs in the
 /// order written, each a list of the keyword and its value.
 ///
@@ -221,7 +221,7 @@ pub fn map_keys(form: &Syntax) -> Vec<Syntax> {
 
 /// How often `node` says `... {?key ?value}` of these two names where that
 /// takes, or writes, the pairs together: among the parts of a call a pattern
-/// says, and in a struct of a call's named parts.
+/// says, and in a struct of a call's fields.
 fn pairs_together(node: &Syntax, key: &str, value: &str, pattern: bool) -> usize {
     let of = |rest: &Syntax| match rest {
         Syntax::Map(entries) => matches!(entries.as_slice(),
@@ -340,7 +340,7 @@ fn each_part(node: &Syntax) -> &Syntax {
 }
 
 /// `pattern` with what `shapes` says a variable is where one stands: the
-/// empty map for the named parts of a call that has none, and the shape
+/// empty map for the fields of a call that has none, and the shape
 /// of a set's entries for those of a set.
 fn shaped(pattern: &Syntax, shapes: &BTreeMap<String, Syntax>) -> Syntax {
     match pattern {
@@ -1255,7 +1255,7 @@ impl Lowering {
             (depth, Holds::Items) => Holds::Deep(depth + 1),
             (_, _) => {
                 return Err(unsupported(format!(
-                    "{at}: ?{name} taking named parts or members inside a pattern each part matches"
+                    "{at}: ?{name} taking entries or members inside a pattern each part matches"
                 )));
             }
         };
@@ -1722,7 +1722,7 @@ impl Lowering {
         // `... {?key ?value}` among the parts takes the keyword pairs
         // written after them, which the form keeps as parts in order, a
         // keyword and then its value: nothing reads a list two items at
-        // a time, while the first is a keyword, into named parts. The
+        // a time, while the first is a keyword, into fields. The
         // form a rule reads is kept with its pairs read out
         // ([`Lowering::paired`]); a form inside it is not.
         if let Some(pairs) = operand
@@ -1734,7 +1734,7 @@ impl Lowering {
             return Err(unsupported(format!(
                 "`... {}` among the parts of a call, the keyword pairs written after them (a \
                  form keeps them as parts in order, a keyword and then its value, and no \
-                 pattern reads a list two items at a time into named parts)",
+                 pattern reads a list two items at a time into fields)",
                 pairs
             )));
         }

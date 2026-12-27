@@ -3503,7 +3503,7 @@ async fn wide_apart<S: PeerSpace>(
                     }
                     Err(SyncError::Pull(error)) if lost[at] && !dropped[at] => {
                         let why: String = error.to_string().chars().take(60).collect();
-                        steps.push(format!("{name}: (the {{:of pull :failed {why}}})"));
+                        steps.push(format!("{name}: (the pull failed: {why})"));
                         Ok(())
                     }
                     Err(error) => Err(anyhow!("{name} syncs: {error} ({error:?})")),

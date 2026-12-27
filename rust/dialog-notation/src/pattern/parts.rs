@@ -415,7 +415,7 @@ impl Shape {
         Pattern::List(ListPattern::tuple(before).with_each(each).with_after(after))
     }
 
-    /// The named parts of a call, or the entries of a map: each key
+    /// The fields of a call, or the entries of a map: each key
     /// with what it holds, where `(option ?x)` is a member that may be
     /// absent. `None` where a part that may be absent is more than a
     /// variable, which no pattern of the engine says.

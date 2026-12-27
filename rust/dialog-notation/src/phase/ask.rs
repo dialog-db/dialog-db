@@ -126,7 +126,7 @@ fn lowered(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refus
         return Err((
             Path::new(),
             Error::Refused(format!(
-                "{tree} has named parts: a select takes a fact and its premises"
+                "{tree} is applied to a struct: a select takes a fact and its premises"
             )),
         ));
     }

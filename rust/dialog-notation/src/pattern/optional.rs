@@ -13,7 +13,7 @@
 //! Of a form with a nick, `:app/nick` holds it. Of a form without one,
 //! `:app/nick` is left out of what is asserted. The mark is read so only of
 //! a variable that may hold nothing, and only as the value of a key in what
-//! is asserted, or of the named parts of another form of an author's,
+//! is asserted, or of the fields of another form of an author's,
 //! `(app/log ?item {:note (option ?note)})`, where leaving the key out has a
 //! meaning. A form whose rules need the key does not fit without it, and is
 //! refused where it is used
@@ -70,7 +70,7 @@ fn pairs(node: &Syntax) -> Option<Vec<(&str, &Syntax)>> {
 pub(crate) enum Place {
     /// Among what is asserted: a key left out is a fact not written.
     Asserted,
-    /// Among the named parts of a form of an author's: a key left out is a
+    /// Among the fields of a form of an author's: a key left out is a
     /// part not given.
     Given,
     /// Anywhere else, a premise among them, where there is nothing to leave
@@ -95,7 +95,7 @@ fn authored(node: &Syntax) -> bool {
 }
 
 /// The parts of `node`, which itself stands at `place`: what `(assert …)`
-/// holds is asserted, and what a rule holds under `:assert`; the named parts
+/// holds is asserted, and what a rule holds under `:assert`; the fields
 /// of an author's form are given to it.
 pub(crate) fn parts(node: &Syntax, place: Place) -> Vec<Part<'_>> {
     let part = |key, node| Part { key, node, place };

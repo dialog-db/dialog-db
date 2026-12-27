@@ -36,7 +36,7 @@ pub enum Binding<'t> {
     /// they are written in one, a list or the parts of a call, they are
     /// put in the order a stored set keeps them in ([`rank`]) then.
     Set(Vec<Cow<'t, Syntax>>),
-    /// The named parts a `... ?rest` took. The parts with no parameter name
+    /// The entries a `... ?rest` took. The parts it took
     /// it took are [`Binding::Many`] under its name, and these are kept
     /// beside them, under a key of their own.
     Row(BTreeMap<String, Cow<'t, Syntax>>),
@@ -99,8 +99,8 @@ pub(crate) fn rest(form: Syntax) -> Syntax {
     )
 }
 
-/// What the named parts a `... ?name` took are kept under: a key no
-/// variable has, since the name holds the parts with no parameter name.
+/// What the entries a `... ?name` took are kept under: a key no
+/// variable has, since the name holds the parts it took.
 pub(crate) fn row_key(name: &str) -> String {
     format!("{REST}{name}")
 }
@@ -1424,8 +1424,7 @@ fn fill_repeat(
 }
 
 /// The entries a template's `... ?rest` stands for, where `?rest` took
-/// the named parts of a call or the entries of a map: each under its
-/// label.
+/// the entries of a map: each under its name.
 fn taken_row<'a>(
     rest: &Syntax,
     bindings: &'a Bindings<'a>,
@@ -1439,9 +1438,9 @@ fn taken_row<'a>(
     }
 }
 
-/// Refused where a run's `... ?rest` took named parts, `once: true`: a
-/// list or a set holds no named part, so filling one would drop it. Only
-/// a call puts them back, under their names.
+/// Refused where a run's `... ?rest` took the entries of a map, `:once
+/// true`: a list or a set holds none, so filling one would drop them. Only
+/// a map puts them back, under their names.
 fn unplaced(run: &[Syntax], bindings: &Bindings) -> Result<(), Error> {
     match rests(run)
         .filter_map(|rest| taken_row(rest, bindings))
@@ -1452,12 +1451,11 @@ fn unplaced(run: &[Syntax], bindings: &Bindings) -> Result<(), Error> {
     }
 }
 
-/// The refusal of `label: item`, a part written with a name where nothing
-/// takes one.
+/// The refusal of `:label item`, a field where nothing takes one.
 pub(crate) fn named_part(label: &str, item: &Syntax) -> Error {
     Error::Refused(format!(
-        "`{label}: {item}` is a named part, and nothing here takes one: a form's parts \
-         are written bare, and a record's fields as keys, `{{:{label} {item}}}`"
+        "`:{label} {item}` is a field, and nothing here takes one: a form's parts are \
+         written bare, and a field in a struct, `{{:{label} {item}}}`"
     ))
 }
 
@@ -1471,13 +1469,13 @@ fn rests(parts: &[Syntax]) -> impl Iterator<Item = &Syntax> {
 /// `fresh`, so no two expansions share it and it cannot capture a
 /// variable of the tree being expanded.
 ///
-/// A parameter name the template writes and a `... ?rest` also brings is refused:
-/// a tree says a parameter name once, and so is a key of a map.
+/// A key the template writes and a `... ?rest` also brings is refused: a map
+/// says a key once.
 ///
 /// A set is filled as a run, `#{?a ... ?r}`, and is the set of what it
 /// is filled with ([`set`]). A map's `... ?rest`, where `?rest` took
-/// named parts or entries, is filled with them, each under its label;
-/// a key filled with a label, `:name`, is the key `:name` is written as.
+/// entries, is filled with them, each under its name; a key filled with a
+/// keyword, `:name`, is the key `:name` is written as.
 /// A call whose one part is filled to a struct of field names is the
 /// call it reads as ([`called`]).
 ///
@@ -1843,7 +1841,7 @@ mod tests {
         }
     }
 
-    /// What does not come back: a named part the call left out. The
+    /// What does not come back: a field the call left out. The
     /// template names it with a variable of its own, and run backwards
     /// that variable stands where nothing was written.
     #[test]
@@ -2171,7 +2169,7 @@ mod tests {
         ));
     }
 
-    /// A key a pattern writes has to be in the map, and a named part in
+    /// A key a pattern writes has to be in the map, and a field in
     /// the call, whatever the pattern under it is; one written
     /// `(option PATTERN)` may be left out, and what `PATTERN` collects
     /// under `...` is then nothing: one definition takes `(do {:effect

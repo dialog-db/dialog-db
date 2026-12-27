@@ -1973,7 +1973,7 @@ mod tests {
 
     /// A concept's lines are declared as the primitive forms read them: a type,
     /// a cardinality, a variant's cases and an entry of a collection each give
-    /// the line its type, its cardinality and its parameter name.
+    /// the line its type, its cardinality and its field name.
     #[test]
     fn it_declares_every_line_as_its_primitive_read() -> Result<(), Error> {
         let checked = check(
@@ -2247,7 +2247,7 @@ mod tests {
         serde_json::to_value(descriptor).expect("a descriptor writes")["the"].clone()
     }
 
-    /// A line gives the parameter name its value goes by in the concept's head,
+    /// A line gives the field name its value goes by in the concept's head,
     /// and the attribute descriptor it compiles to, a line written as a
     /// read's field and one over a collection alike.
     #[dialog_common::test]

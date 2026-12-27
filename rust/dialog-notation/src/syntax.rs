@@ -7,8 +7,8 @@
 //! # fn main() -> Result<(), dialog_notation::Error> {
 //! use dialog_notation::{Syntax, read};
 //!
-//! // The notation as parsed: a head, a part with no parameter name, a named part.
-//! let form = &read("(todo ?t state: :open)")?[0];
+//! // The notation as parsed: a head and two parts, a variable and a struct.
+//! let form = &read("(todo ?t {:state :open})")?[0];
 //!
 //! // The syntax tree: an application of an operator to parameters.
 //! let syntax = Syntax::try_from(form)?;
@@ -17,16 +17,15 @@
 //! //
 //! // { type: :application
 //! //   operator: { type: :reference name: /todo }
-//! //   operand: { type: :parameters
-//! //              items: [{ type: :variable name: "t" }]
-//! //              terms: { state: { type: :constant value: :open } } } }
+//! //   operand: [{ type: :variable name: "t" }
+//! //             { type: :map entries: [[:state :open]] }] }
 //! let kept = syntax.value()?;
 //! assert_eq!(Syntax::try_from(&kept)?, syntax);
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! A [`Form`] keeps what was written: the order of named parts, a
+//! A [`Form`] keeps what was written: the order of a struct's fields, a
 //! number's digits, which bracket. A [`Syntax`] keeps what was said. The
 //! reader can change and the tree does not.
 //!
@@ -42,11 +41,10 @@
 //! any other, most often a [`Syntax::Reference`]; `todo` is a name until
 //! it is resolved.
 //!
-//! The parts of an application written with no parameter name stay in the order
-//! written, as [`Parameters::items`], so `A` and `A B`
-//! have one shape. `of:` is the parameter name of the part with no label: where
-//! no part is written without one, the part named `of:` is the
-//! first item, and `(todo {:of ?t :state :open})` and
+//! The parts of an application stay in the order written, as
+//! [`Parameters::items`], so `A` and `A B` have one shape. Where a call is
+//! applied to one struct alone, its fields are held by name for the forms of
+//! the notation to read ([`Parameters::terms`]) and what its `:of` holds is the `(todo {:of ?t :state :open})` and
 //! `(todo {:state :open :of ?t})` are one tree.
 
 use std::borrow::Cow;
@@ -91,7 +89,7 @@ pub const DERIVED_LENGTH: usize = DERIVED.len() + 1 + (DERIVED_BYTES * 8).div_ce
 /// reference of the list of the two, in lowercase base 32. A list of two
 /// texts is one value for one pair, so no other concept and attribute
 /// make it, whatever either holds, dots included; and it is one length,
-/// 37 bytes, so a parameter name has 26 of the 64 the engine allows a relation.
+/// 37 bytes, so a field name has 26 of the 64 the engine allows a relation.
 /// A function of the two alone: the same in every process, and nothing
 /// is kept.
 pub fn derived(concept: &str, name: &str) -> Result<String, Error> {
@@ -114,7 +112,7 @@ pub fn derived_read(concept: &str, field: &str) -> String {
 /// writes it holds, split at its last `/`: `dialog.n.c/nb/blocks/count`
 /// is `nb/blocks` and `count`. None where the name is no such one: the
 /// concept a name a document may declare ([`declares`]), the field a
-/// parameter name of one, neither empty.
+/// field name of one, neither empty.
 pub fn derived_parts(name: &str) -> Option<(&str, &str)> {
     let (concept, field) = name.strip_prefix(DERIVED_READ)?.rsplit_once('/')?;
     let label =
@@ -178,7 +176,7 @@ pub fn told(text: &str) -> String {
 
 /// `text` as an author is told it, in one pass: each derived attribute's
 /// domain `names` holds written as the name it was made of,
-/// `list/count-open` for its `/is` and `list/count status:` for a parameter name;
+/// `list/count-open` for its `/is` and `list/count status:` for a field name;
 /// a derived attribute as the analyzer names it, `dialog.n.c/list/label`,
 /// as `list/label`; each variable the notation tagged as the author wrote
 /// it, `?t[0]` and `?[q1]t` as `?t`, and one it made for none of theirs,
@@ -320,15 +318,15 @@ fn hashed(concept: &str, name: &str) -> Result<String, Error> {
 /// |---|---|---|
 /// | `x[3]`, a variable at a site | a variable and the site's number | the suffix is `[`, digits, `]`; the last `[` of the name is the suffix's, as digits hold none, so the name splits into one variable and one number |
 /// | `[q1]x`, a variable of a view's layer | the layer's number and a variable | the prefix ends at the first `]`, as digits hold none |
-/// | `[collect-0]`, `[collect-0-key]`, `[collect-0-value]` | a number | no parameter name or name of a document is in them |
-/// | `[once-0]`, a value a write with premises computes | a number | no parameter name or name of a document is in it |
-/// | `[retract-0]`, a `_` of a retract by pattern | a number | no parameter name or name of a document is in it |
-/// | `[source]label`, `[source-key]` | a parameter name, or nothing | a field's has `]` after `[source` and the key's has `-`, and `[source]` before a parameter name is a fixed prefix |
+/// | `[collect-0]`, `[collect-0-key]`, `[collect-0-value]` | a number | no field name or name of a document is in them |
+/// | `[once-0]`, a value a write with premises computes | a number | no field name or name of a document is in it |
+/// | `[retract-0]`, a `_` of a retract by pattern | a number | no field name or name of a document is in it |
+/// | `[source]label`, `[source-key]` | a field name, or nothing | a field's has `]` after `[source` and the key's has `-`, and `[source]` before a field name is a fixed prefix |
 /// | `[view-of]`, `[query-row]`, `[groups]`, `[inputs]` | nothing | constants, each spelled apart from the others and from the prefixes above |
 /// | `dialog.n.report.q12` | a site's number | digits only |
 /// | `c0`, `c1`, `row`, fields of a report | a column's number | the fields of the notation's own relations, never a document's |
 /// | `dialog.n.c.<hash>` | a concept's name and an attribute's, as written | 128 bits of the reference of the list of the two: one value for one pair, so a collision is a hash's, not a spelling's |
-/// | `<label>/key`, an entry's key in a rule's head | a field's parameter name | a head with a field named so beside the entry is refused |
+/// | `<label>/key`, an entry's key in a rule's head | a field's name | a head with a field named so beside the entry is refused |
 pub fn unwritten(name: &str) -> bool {
     name.contains('[')
 }
@@ -769,7 +767,7 @@ pub(crate) fn entity(uri: &str) -> Result<Value, Error> {
     Entity::from_str(uri).map(Value::Entity).map_err(|_| {
         Error::Refused(format!(
             "`{uri}` holds a `:`, so it is read as an entity, and it is none: an entity is a \
-             word, a `:` and what it names, `todo:1`, `list:home`; a label, a parameter name or a name \
+             word, a `:` and what it names, `todo:1`, `list:home`; a label, a field name or a name \
              holds no `:`"
         ))
     })
@@ -1342,7 +1340,7 @@ impl Syntax {
     }
 
     /// The names of the variables in the tree, in the order they occur:
-    /// the parts with no parameter name first, then the named parts by parameter name.
+    /// the parts in their places first, then the fields by name.
     pub fn variables(&self, into: &mut Vec<String>) {
         match self {
             Syntax::Variable(name) => into.push(name.clone()),
@@ -1409,7 +1407,7 @@ impl Syntax {
 
     /// What names the tree: the reference of the value it is kept as.
     /// Two forms that say one thing have one reference, whatever order
-    /// their parameter names were written in, and no layout has a part in it.
+    /// their field names were written in, and no layout has a part in it.
     pub fn reference(&self) -> Result<Reference, Error> {
         Ok(self.value()?.reference())
     }
@@ -1994,7 +1992,7 @@ mod tests {
     }
 
     /// A text is told in one pass: each derived attribute named as it is
-    /// written, under its parameter name or as its value, and each tagged variable
+    /// written, under its field name or as its value, and each tagged variable
     /// untagged, wherever they stand and however many there are.
     #[test]
     fn it_tells_a_text_in_the_authors_terms_in_one_pass() {

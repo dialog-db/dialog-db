@@ -75,7 +75,7 @@ pub(crate) fn several(fact: &Syntax) -> Option<Vec<Syntax>> {
 
 /// `form` with every fact of several relations in it read as the set of
 /// its facts, one a relation, in place: in a run of parts, a list and a
-/// set, and as the value of a map or a named part. What is quoted is
+/// set, and as the value of a map or a field. What is quoted is
 /// data, and is not read so.
 pub fn facts(form: &Syntax) -> Syntax {
     if let Some(each) = several(form) {

@@ -119,7 +119,7 @@ fn it_refuses_a_stray_comma_and_a_key_that_says_nothing() {
         ("(f @doc/tag* :a,)", comma(",")),
         ("(f @doc/tag* 1, @doc/note 2)", comma(",")),
         ("(f {:x , :of 1})", comma(",")),
-        ("(f {:of , :of 1})", comma(",")),
+        ("(f {:of , :x 1})", comma(",")),
         ("(f {:x ,})", comma(",")),
         ("'(a, b)", comma(",")),
         ("', a", comma(",")),

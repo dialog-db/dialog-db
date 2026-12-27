@@ -25,7 +25,7 @@
 //! - what each variable of the pattern took, where a premise or a
 //!   conclusion of the rule's own reads it ([`Pattern::part`]): one
 //!   form as the value its tree is kept as ([`Syntax::value`]), the
-//!   parts not named as a list of them, the named parts not named as a
+//!   parts not named as a list of them, the fields not named as a
 //!   record ([`Takes`]);
 //! - each way the form fits, an entity the parts are facts of, where a
 //!   pattern that fits in several ways binds several things that have to
@@ -897,7 +897,7 @@ pub enum Takes {
     /// The members of a set a variable alone took, `#{... ?rest}`: one
     /// set.
     Set,
-    /// The named parts of a call, or the entries of a map, that a
+    /// The fields of a call, or the entries of a map, that a
     /// struct does not name, each under its label.
     Row,
 }
@@ -2526,7 +2526,7 @@ impl Lowering {
                             held => {
                                 return Err(Error::Refused(format!(
                                     "{node}: `... ?{name}` among the entries of a struct, where \
-                                     ?{name} holds {}. What stands there is the named parts a \
+                                     ?{name} holds {}. What stands there is the fields a \
                                      pattern took by `... ?rest`, or a run of entries, `... \
                                      {{?key ?value}}`",
                                     holding(held)
@@ -2543,7 +2543,7 @@ impl Lowering {
                         other => {
                             return Err(Error::Refused(format!(
                                 "{node}: `... {other}` among the entries of a struct in a \
-                                 template. What stands there is the named parts a pattern took \
+                                 template. What stands there is the fields a pattern took \
                                  by `... ?rest`, or a run of entries, `... {{?key ?value}}`"
                             )));
                         }

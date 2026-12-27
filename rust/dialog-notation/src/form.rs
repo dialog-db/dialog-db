@@ -585,7 +585,7 @@ fn is_type_word(name: &str) -> bool {
 /// `list`, is refused with: the spelling to write.
 fn former_key(name: &str) -> Error {
     Error::Read(format!(
-        "a struct's key is written as a label, `:{name}`, and not `{name}:` or `{name}`: \
+        "a struct's key is written as a keyword, `:{name}`, and not `{name}:` or `{name}`: \
          `{{:of ?t :{name} ?x}}`"
     ))
 }
@@ -1262,7 +1262,7 @@ mod tests {
         ] {
             assert!(
                 matches!(read(text), Err(Error::Read(why))
-                    if why.contains(&format!("is written as a label, `:{name}`"))),
+                    if why.contains(&format!("is written as a keyword, `:{name}`"))),
                 "{text}: {:?}",
                 read(text)
             );

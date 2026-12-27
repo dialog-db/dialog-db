@@ -217,8 +217,8 @@ fn labelled(printed: &str) -> Option<String> {
 fn it_shows_each_restored_check_failing_on_what_it_forbids() {
     // answer_shapes.rs: `!printed.contains("dialog.n.") && labelled(&printed).is_none()`.
     let agreed = |printed: &str| !printed.contains("dialog.n.") && labelled(printed).is_none();
-    assert!(!agreed(r#"(xyz.t {:of x:1 :name "A"})"#));
-    assert!(!agreed(r#"(xyz.t {:of x:1 :num 7})"#));
+    assert!(!agreed(r#"(xyz.t x:1 name: "A")"#));
+    assert!(!agreed(r#"(xyz.t x:1 num: 7)"#));
     assert!(!agreed(r#"(x:1 :t/name "A" num: 7)"#));
     assert!(!agreed(r#"(dialog.n.report x:1 :t/name "A")"#));
     assert!(agreed(r#"(x:1 :t/name "A" :t/num 7)"#));

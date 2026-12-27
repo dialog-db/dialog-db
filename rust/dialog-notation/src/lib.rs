@@ -392,7 +392,7 @@ impl Error {
             Error::UnknownFormula(a, name, instead) => {
                 Error::UnknownFormula(say(&a), name, instead)
             }
-            // The parameter name is the head's, as written.
+            // The field name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
             Error::Unfolded(a) => Error::Unfolded(say(&a)),
@@ -1101,7 +1101,7 @@ pub enum Error {
     #[error("{0} applies `{1}`, which is no formula: {2}")]
     UnknownFormula(String, String, String),
     /// A write of a keyed concept that binds no key: the form, and the
-    /// parameter name of the head field that holds the key.
+    /// field name of the head field that holds the key.
     #[error("{0} writes no key: a keyed collection is written at its key, `{1}:`")]
     Unkeyed(String, String),
     /// A member of a positional relation keyed by what is no position:

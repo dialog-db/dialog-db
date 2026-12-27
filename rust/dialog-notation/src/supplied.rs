@@ -317,14 +317,14 @@ fn row(at: usize, severity: Severity, code: &str, message: String, path: &[Segme
     ]
 }
 
-/// A path as data: a list, each segment a natural for a part with no
-/// parameter name, its parameter name and `:` for a named part, `operator`, `key N` or
-/// `value N`. A parameter name always ends in `:`, so none is read as another.
+/// A path as data: a list, each segment a natural for a part
+/// by its place, `:` and the name for a field, `operator`, `key N` or
+/// `value N`. A field always begins with `:`, so none is read as another.
 fn way(path: &[Segment]) -> Value {
     let segments = path.iter().map(|segment| match segment {
         Segment::Item(at) => natural(*at),
         Segment::Operator => Value::String("operator".into()),
-        Segment::Term(label) => Value::String(format!("{label}:")),
+        Segment::Term(label) => Value::String(format!(":{label}")),
         Segment::Key(at) => Value::String(format!("key {at}")),
         Segment::Value(at) => Value::String(format!("value {at}")),
         Segment::Said(at, of) => Value::String(format!("said {at} {of}")),

@@ -100,7 +100,7 @@ pub(crate) fn is_marked(name: &str) -> bool {
 }
 
 /// `node` with each name in it that `rename` gives another written so: a
-/// keyword, wherever it stands, and the key of a map or of a named part.
+/// keyword, wherever it stands, and the key of a map or of a field.
 fn renamed(node: &Syntax, rename: &mut dyn FnMut(&str) -> Option<String>) -> Syntax {
     match node {
         Syntax::Constant(_) => match node.as_label().and_then(&mut *rename) {

@@ -111,7 +111,7 @@ pub struct Concept {
     pub description: Option<String>,
     /// The variable its head names the entity by, for a concept.
     pub entity: Option<String>,
-    /// Its head's fields, by parameter name, each with its variable.
+    /// Its head's fields, by name, each with its variable.
     pub fields: Vec<(String, Syntax)>,
     /// Its lines, in the order written.
     pub lines: Vec<Line>,
@@ -165,7 +165,7 @@ pub struct Key {
     pub term: Syntax,
     /// What a key is, `by:`: `name` or `position`.
     pub by: String,
-    /// The parameter name of the head field that holds the key, `key:` of
+    /// The field name of the head field that holds the key, `key:` of
     /// `(notebook/blocks {:of ?n :key ?k :block ?b})`: the field whose variable
     /// stands in the line's attribute name. `None` where the key is a
     /// constant of the line itself.

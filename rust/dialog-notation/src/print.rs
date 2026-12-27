@@ -3,7 +3,7 @@
 //! [`print()`] writes each token of a tree where the mapping says it was,
 //! in the order the mapping says the parts were written. A node the
 //! mapping does not know is written the one way a printer writes it:
-//! the parts with no parameter name, then the named parts by parameter name, a space
+//! the parts, then the fields of its struct by name, a space
 //! between tokens.
 
 use crate::Syntax;
