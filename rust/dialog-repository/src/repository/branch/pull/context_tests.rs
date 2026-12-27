@@ -24,7 +24,7 @@ use anyhow::Result;
 
 use dialog_capability::Subject;
 use dialog_corpus::history::{EDITION_CEILING, Edition, Origin, Watermark};
-use dialog_corpus::{DialogCorpusError, Fact, Instruction, Value, context_entry};
+use dialog_corpus::{Fact, Instruction, Value, context_entry};
 use dialog_effects::authority::Attest;
 use dialog_effects::storage::Location;
 use dialog_peer::helpers::{open_peer, test_session_with_peer, test_storage, unique_name};
@@ -32,7 +32,7 @@ use futures_util::stream;
 
 use super::super::context::{head_observes, region_agrees};
 use crate::helpers::Counting;
-use crate::{Branch, HeldCaches, PullError, RepositoryExt as _, Revision};
+use crate::{Branch, HeldCaches, RepositoryExt as _, Revision};
 use dialog_corpus::history::ContextCache;
 use dialog_corpus::history::context_of;
 use dialog_search_tree::Cache;
