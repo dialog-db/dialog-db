@@ -3,6 +3,11 @@
 //! types the key holds, whichever layers and replicas they were written by,
 //! and beside the rules that conclude entries (#1996). The first elects as
 //! it scans, the second by a look-up of each row's cell.
+//!
+//! Under a number type the second drops or repeats an entity where a key
+//! holds several numbers (#2114), so there the first is compared with a read
+//! of the key by a relation of its name. What a rule concludes for an entry
+//! is no fact of that relation, so only where no rule concludes one.
 
 use anyhow::{Context as _, Result, ensure};
 use dialog_corpus::{Cardinality, Changes, Statement as _, Update as _, Value};
@@ -22,15 +27,21 @@ const CLAIMS: &str = "
 (claim :m/f :the xyz.m.f :as {keyword any})
 (claim :m/n :the xyz.m.f :as {keyword natural})
 (claim :m/t :the xyz.m.f :as {keyword text})
-(claim :m/w* :the xyz.m.f :as {text any})
-(claim :m/after* :the xyz.m/after :as entity)
-(claim :m/from* :the xyz.m/from :as any)
+(claim :m/w :the xyz.m.f :as {text any})
+(claim :m/key :the xyz.m/key :as text)
+(claim :m/from :the xyz.m/from :as any)
+(claim :m/k0 :the xyz.m.f/k0 :as natural)
+(claim :m/k1 :the xyz.m.f/k1 :as natural)
+(claim :m/k2 :the xyz.m.f/k2 :as natural)
+(claim :m/none :the xyz.m.f/none :as natural)
 ";
 
 /// Rules that conclude entries: at a key written out, and at any key.
 const RULES: &str = "
-(assert (?x :xyz.m.f/k1 ?v) (?x :m/from* ?v))
-(assert (?x :m/w* {?k ?v}) (?y :m/w* {?k ?v}) (?x :m/after* ?y))
+(deduce {:when #{(?x :m/from ?v)}
+         :assert #{(?x :m/w {"k1" ?v})}})
+(deduce {:when #{(?x :m/key ?k) (?x :m/from ?v)}
+         :assert #{(?x :m/w {?k ?v})}})
 ";
 
 const LAYERS: [&str; 3] = ["memory:", "memory:kept", "session:"];
@@ -71,12 +82,12 @@ fn facts(dice: &mut Dice, count: usize) -> Result<Changes> {
     for _ in 0..count {
         let the = match dice.below(7) {
             0 => "xyz.m/from".to_string(),
-            1 => "xyz.m/after".to_string(),
+            1 => "xyz.m/key".to_string(),
             2..=4 => "xyz.m.f/k1".to_string(),
             _ => format!("xyz.m.f/k{}", dice.below(3)),
         };
         let is = match the.as_str() {
-            "xyz.m/after" => Value::Entity(format!("x:{}", dice.below(5)).parse()?),
+            "xyz.m/key" => Value::String(format!("k{}", dice.below(3))),
             _ => values[dice.below(values.len())].clone(),
         };
         let cardinality = [Cardinality::Many, Cardinality::One][dice.below(2)];
@@ -155,12 +166,11 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
             checked.refusals().next()
         );
         apply(&mut author, ours, &checked, &operator).await?;
-        // Only the rules conclude an entry of these two.
+        // Only the rules conclude entries of this one.
         let mut read_by_rules = Changes::new();
         for (the, of, is) in [
             ("xyz.m/from", "x:said", Value::UnsignedInt(160)),
-            ("xyz.m/after", "x:copy", Value::Entity("x:source".parse()?)),
-            ("xyz.m.f/k2", "x:source", Value::UnsignedInt(160)),
+            ("xyz.m/key", "x:said", Value::String("k2".into())),
         ] {
             read_by_rules.associate(the.parse()?, of.parse()?, is, Cardinality::One);
         }
@@ -180,41 +190,58 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
                     .await?;
             }
         }
-        for (entity, key) in [("x:said", "k1"), ("x:copy", "k2")] {
+        for key in ["k1", "k2"] {
             let one = format!("(select (?x :m/f {{:{key} ?v}}))");
             let one = rows(&stacks[1], &author, &one, &operator).await?;
-            concluded += one.iter().filter(|row| row.contains(entity)).count();
+            concluded += one.iter().filter(|row| row.contains("x:said")).count();
         }
         for within in ["", " :in _", " :in memory:kept", " :in session:", " :in ?l"] {
-            for claim in ["f", "n", "t"] {
+            for claim in ["f", "n", "t", "w"] {
                 let whole = format!("(select (?x :m/{claim} {{?k ?v}}{within}))");
                 let whole = rows(&stacks[1], &author, &whole, &operator).await?;
                 for key in ["k0", "k1", "k2", "none"] {
-                    let one = format!("(select (?x :m/{claim} {{:{key} ?v}}{within}))");
+                    // A text names an entry of its own, no keyword does.
+                    let key = match claim {
+                        "w" => format!("\"{key}\""),
+                        _ => format!(":{key}"),
+                    };
+                    let one = format!("(select (?x :m/{claim} {{{key} ?v}}{within}))");
                     let one = rows(&stacks[1], &author, &one, &operator).await?;
-                    let at = format!("{{:{key} ");
-                    let mut of: Vec<String> = whole
-                        .iter()
-                        .filter(|row| row.contains(&at))
-                        .cloned()
-                        .collect();
-                    of.sort();
+                    let name = key.trim_matches([':', '"']);
+                    let of = if claim == "n" {
+                        if ruled {
+                            continue;
+                        }
+                        let named = format!("(select (?x :m/{name} ?v{within}))");
+                        let named = rows(&stacks[1], &author, &named, &operator).await?;
+                        let (from, to) = (format!(":m/{name} "), format!(":m/n {{\"{name}\" "));
+                        let entries = named.iter().map(|row| {
+                            let row = row.replace(&from, &to);
+                            format!("{}}})", row.trim_end_matches(')'))
+                        });
+                        entries.collect()
+                    } else {
+                        // A row says its key as a text, however it was asked for.
+                        let at = format!("{{\"{name}\" ");
+                        let of = whole.iter().filter(|row| row.contains(&at));
+                        of.cloned().collect::<Vec<_>>()
+                    };
                     read += one.len();
                     if one != of {
                         differ.push(format!(
-                            "seed {seed} {claim} {key}{within}: {one:?}, and of the whole {of:?}"
+                            "seed {seed} {claim} {key}{within}: {one:?}, expected {of:?}"
                         ));
                     }
                 }
             }
         }
     }
+    assert!(differ.is_empty(), "{} differ: {differ:#?}", differ.len());
     assert_eq!(
         concluded,
         12 * 2,
         "the rules conclude entries the reads see"
     );
     assert!(read > 1_000, "{read} rows are read");
-    assert!(differ.is_empty(), "{differ:#?}");
     Ok(())
 }
