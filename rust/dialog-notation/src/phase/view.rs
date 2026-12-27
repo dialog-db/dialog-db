@@ -2268,9 +2268,16 @@ fn shape<'a>(
         "math-quotient" => kind.as_ref().map(|_| "float"),
         _ => kind.as_deref(),
     };
+    // What it makes is a number of that type whatever its size: the size of
+    // an operand is how it is read, so `255`, read as a `natural8`, and `1`
+    // make `256`.
     let mut written_out: Vec<(&Syntax, &str, &dialog_corpus::Value)> = Vec::new();
-    for (operand, read) in &operands {
+    for (at, (operand, read)) in operands.iter().enumerate() {
         if let (Read::Written(values), Some(word)) = (read, read_as) {
+            let word = match at < of {
+                true => word,
+                false => crate::primitive::sized(word).0,
+            };
             for value in values {
                 written_out.push((operand, word, value));
             }
@@ -2278,7 +2285,7 @@ fn shape<'a>(
     }
     if let (Read::Written(values), Some(makes)) = (&result, &makes) {
         for value in values {
-            written_out.push((is, makes, value));
+            written_out.push((is, crate::primitive::sized(makes).0, value));
         }
     }
     for (at, word, value) in written_out {
@@ -3283,6 +3290,10 @@ fn posted(
                 _ => BTreeSet::new(),
             })
             .collect();
+        if let Some(error) = relations.contested(command) {
+            refused.push(at(error));
+            continue;
+        }
         if claimed.is_empty() {
             refused.push(at(Error::Refused(format!(
                 ":on{} posts {}, which is no claim in the channel: a page posts a claim in the \

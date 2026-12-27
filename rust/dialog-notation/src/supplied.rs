@@ -274,7 +274,13 @@ fn said(analyzer: &Analyzer, forms: &[Value]) -> Vec<Output> {
             .keys()
             .filter_map(|at| Some((*at, BTreeSet::from(["rule:analyzed".parse().ok()?]))))
             .collect();
-        let (_, refused) = crate::relate::relate(&relations, &defined, &BTreeSet::new(), &analyzer);
+        let (_, refused) = crate::relate::relate(
+            &relations,
+            &defined,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &analyzer,
+        );
         diagnostics.extend(refused);
     }
     for diagnostic in &diagnostics {
@@ -399,6 +405,7 @@ fn word(error: &Error) -> &str {
         Error::FormLayer(..) => "form-layer",
         Error::InNoLayer(..) => "in-no-layer",
         Error::BangClaim(..) => "bang-claim",
+        Error::Contested(..) => "contested",
         Error::Misnamed(..) => "misnamed",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",

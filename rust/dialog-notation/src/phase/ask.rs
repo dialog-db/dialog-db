@@ -226,6 +226,7 @@ fn lowered(
         && let Some((Some(subject), relation, value)) = super::fact_parts(first)
         && let Some(name) = relation.as_label()
         && relations.claims(name).is_empty()
+        && relations.contested(name).is_none()
     {
         Some(Syntax::Application(
             Box::new(Syntax::Reference(crate::select::ROW.into())),
