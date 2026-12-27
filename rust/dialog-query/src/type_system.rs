@@ -220,7 +220,6 @@ impl Primitive {
             ValueType::I8 | ValueType::I16 | ValueType::I32 | ValueType::I64 | ValueType::I128 => {
                 1 << 3
             }
-            ValueType::F32 | ValueType::F64 => 1 << 4,
         }
     }
 
@@ -494,9 +493,9 @@ pub struct Refinement {
     /// the attribute string alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_shape: Option<NameShape>,
-    /// sized number types (`natural:8` .. `float:64`) the value is read through,
+    /// sized number types (`natural:8` .. `integer:128`) the value is read through,
     /// all of them: a row is read through each, which filters what is
-    /// out of its range and rounds what it reads less precisely, and is
+    /// out of its range, and is
     /// admitted when each holds what it reads. The meet unions the set
     /// (a `natural:16` field joined with an `integer:8` one reads 0 to 127), and a
     /// view another in the set nests in is dropped.
@@ -563,11 +562,11 @@ impl FromIterator<ConceptRef> for Conformance {
     }
 }
 
-/// A set of sized number types (`natural:8` .. `float:64`), one bit each, so a
+/// A set of sized number types (`natural:8` .. `integer:128`), one bit each, so a
 /// refinement carrying them stays small.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Views {
-    // The low twelve bits hold sized views. One more marks the scale
+    // The low ten bits hold sized views. One more marks the scale
     // present, so even u32::MAX is distinct from an absent scale. Byte
     // alignment keeps Views in the space beside the other refinement tags.
     bits: u16,
@@ -591,7 +590,7 @@ impl Views {
     }
 
     /// Every sized number type, in type order: what a set can hold.
-    const SIZED: [ValueType; 12] = [
+    const SIZED: [ValueType; 10] = [
         ValueType::U8,
         ValueType::U16,
         ValueType::U32,
@@ -602,8 +601,6 @@ impl Views {
         ValueType::I32,
         ValueType::I64,
         ValueType::I128,
-        ValueType::F32,
-        ValueType::F64,
     ];
 
     /// The views, in type order. It walks the sized number types alone,
@@ -643,54 +640,139 @@ impl Serialize for Views {
 impl<'de> Deserialize<'de> for Views {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let views = Vec::<ValueType>::deserialize(deserializer)?;
-        if let Some(view) = views.iter().find(|view| !view.is_view()) {
-            return Err(DeError::custom(format!(
-                "`{}` is not a sized number type",
-                view.uri()
-            )));
-        }
-        Ok(views.into_iter().collect())
+        // An earlier release's sized float is read as `float:`, which is no
+        // view of what the type holds.
+        let views = views.into_iter().filter(|view| *view != ValueType::Float);
+        views
+            .map(|view| {
+                view.is_view().then_some(view).ok_or_else(|| {
+                    DeError::custom(format!("`{}` is not a sized number type", view.uri()))
+                })
+            })
+            .collect()
     }
 }
 
-/// An interval over a single COMPARABLE value type, proved by
-/// comparison predicates on a variable: at most one lower and one
-/// upper bound.
+/// An interval over COMPARABLE values, proved by comparison predicates
+/// on a variable: at most one lower and one upper bound.
 ///
-/// Bounds are stored in the value's ORDER-PRESERVING encoding (see
-/// `dialog_corpus::encode_value_owned`), so within one
-/// `value_type` the lattice operations are plain byte comparisons and
-/// the struct stays `Eq`/`Ord`/`Hash` for the type lattice (a raw
-/// `Value` would not, floats being only partially ordered).
-///
-/// The interval records the LITERAL's own type. A NUMERIC comparison
-/// adapts its literal to each row's type, so an interval typed
-/// `UnsignedInt` still admits floats; consumers that cannot honor
+/// Each bound records its LITERAL's own type. A NUMERIC comparison
+/// adapts its literal to each row's type, so a bound typed
+/// `UnsignedInt` still admits floats, and the two bounds of one interval
+/// may be numbers of different types; consumers that cannot honor
 /// that (the scan pushdown) must gate on the variable's kind being
 /// exactly one comparable type and adapt the bound, as the comparison
 /// would.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
+#[serde(from = "StoredInterval")]
 pub struct Interval {
-    /// The numeric type the bound literals were written in.
-    pub value_type: ValueType,
     /// The lower bound, if one was proved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lower: Option<IntervalBound>,
     /// The upper bound, if one was proved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upper: Option<IntervalBound>,
 }
 
-/// One side of an [`Interval`]: the bound value's order-preserving
-/// encoding and whether the bound itself is admitted.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
+/// One side of an [`Interval`]: the bound value's type, its
+/// order-preserving encoding (see `dialog_corpus::encode_value_owned`) and
+/// whether the bound itself is admitted.
+///
+/// The encoding keeps the type lattice `Eq`/`Ord`/`Hash`, which a raw
+/// `Value` would not, floats being only partially ordered.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IntervalBound {
+    /// The type the bound literal was written in.
+    pub value_type: ValueType,
     /// The bound value's order-preserving encoding.
     pub encoded: Vec<u8>,
     /// Whether the bound is inclusive (`>=`/`<=`) rather than strict.
     pub inclusive: bool,
+}
+
+/// An interval as a release before named types stored it, its two bounds
+/// under one type.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct StoredInterval {
+    value_type: ValueType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lower: Option<StoredBound>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upper: Option<StoredBound>,
+}
+
+/// One side of a [`StoredInterval`].
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct StoredBound {
+    encoded: Vec<u8>,
+    inclusive: bool,
+}
+
+impl From<StoredInterval> for Interval {
+    fn from(stored: StoredInterval) -> Self {
+        let bound = |side: Option<StoredBound>| {
+            side.map(|StoredBound { encoded, inclusive }| IntervalBound {
+                value_type: stored.value_type,
+                encoded,
+                inclusive,
+            })
+        };
+        Interval {
+            lower: bound(stored.lower),
+            upper: bound(stored.upper),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Serialize for Interval {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut value_type = None;
+        let mut stored = |side: &Option<IntervalBound>| {
+            side.clone().map(|bound| {
+                let known = *value_type.get_or_insert(bound.value_type);
+                assert_eq!(
+                    known, bound.value_type,
+                    "that release had one type for both"
+                );
+                StoredBound {
+                    encoded: bound.encoded,
+                    inclusive: bound.inclusive,
+                }
+            })
+        };
+        let (lower, upper) = (stored(&self.lower), stored(&self.upper));
+        StoredInterval {
+            value_type: value_type.expect("an interval has a bound"),
+            lower,
+            upper,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl IntervalBound {
+    /// The value this bound was written as.
+    pub fn value(&self) -> Option<Value> {
+        match decode_value(self.value_type, &self.encoded) {
+            Some((value, [])) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// How the bounded value orders against `other`'s: two numbers by
+    /// value, whatever their types, two values of one type by their
+    /// encoding, and any other two by their type, as no value lies within
+    /// both. The order is total, so whichever of several bounds is picked by
+    /// it does not follow the order they are met in.
+    fn order(&self, other: &IntervalBound) -> Ordering {
+        self.value()
+            .zip(other.value())
+            .and_then(|(value, with)| value.cmp_number(&with))
+            .unwrap_or_else(|| {
+                (self.value_type, &self.encoded).cmp(&(other.value_type, &other.encoded))
+            })
+    }
 }
 
 /// Whether `literal` bounds nothing on its side: the infinity at the end
@@ -709,129 +791,96 @@ impl Interval {
     /// bound is left. An infinity at the other end, `>= inf` or `< -inf`,
     /// is a bound, and is kept.
     fn without_unbounding(self) -> Option<Interval> {
-        let value_type = self.value_type;
         let open = |bound: &IntervalBound, lower: bool| {
-            matches!(decode_value(value_type, &bound.encoded),
-                Some((literal, [])) if unbounding(&literal, lower))
+            bound
+                .value()
+                .is_some_and(|literal| unbounding(&literal, lower))
         };
         let lower = self.lower.filter(|bound| !open(bound, true));
         let upper = self.upper.filter(|bound| !open(bound, false));
-        (lower.is_some() || upper.is_some()).then_some(Interval {
-            value_type,
-            lower,
-            upper,
-        })
+        (lower.is_some() || upper.is_some()).then_some(Interval { lower, upper })
     }
 
     /// The interval a single comparison proves: one bound of one side.
-    fn bound(value_type: ValueType, encoded: Vec<u8>, inclusive: bool, lower: bool) -> Interval {
-        let bound = Some(IntervalBound { encoded, inclusive });
+    fn bound(bound: IntervalBound, lower: bool) -> Interval {
+        let (lower, upper) = match lower {
+            true => (Some(bound), None),
+            false => (None, Some(bound)),
+        };
+        Interval { lower, upper }
+    }
+
+    /// Meet: the conjunction. The higher lower bound and the lower upper
+    /// bound win, numbers compared by value whatever their types, so the
+    /// natural 4 and the integer -4 bound from above as -4 does.
+    ///
+    /// Each side of the meet is one of the bounds met, picked by a total
+    /// order: intervals met in any order, and any number of times, meet in
+    /// one interval, and typing a rule, which meets intervals until nothing
+    /// narrows, ends.
+    fn meet(&self, other: &Interval) -> Interval {
+        let side = |a: &Option<IntervalBound>, b: &Option<IntervalBound>, prefer| match (a, b) {
+            (Some(a), Some(b)) => Some(pick(a, b, prefer, true)),
+            (Some(bound), None) | (None, Some(bound)) => Some(bound.clone()),
+            (None, None) => None,
+        };
         Interval {
-            value_type,
-            lower: if lower { bound.clone() } else { None },
-            upper: if lower { None } else { bound },
+            lower: side(&self.lower, &other.lower, Ordering::Greater),
+            upper: side(&self.upper, &other.upper, Ordering::Less),
         }
     }
 
-    /// Meet: the conjunction. Same-typed intervals intersect
-    /// (byte order equals numeric order within one type: the higher
-    /// lower bound and the lower upper bound win; equal encodings
-    /// keep the STRICTER inclusivity). Differently-typed intervals
-    /// cannot be compared without per-row adaptation, so the meet
-    /// conservatively keeps neither — a weaker refinement is always
-    /// sound, because enforcement lives with the comparison premises
-    /// themselves.
-    fn meet(&self, other: &Interval) -> Option<Interval> {
-        if self.value_type != other.value_type {
-            return None;
-        }
-        let lower = match (&self.lower, &other.lower) {
-            (Some(a), Some(b)) => Some(pick(a, b, Ordering::Greater, true)),
-            (Some(bound), None) | (None, Some(bound)) => Some(bound.clone()),
-            (None, None) => None,
-        };
-        let upper = match (&self.upper, &other.upper) {
-            (Some(a), Some(b)) => Some(pick(a, b, Ordering::Less, true)),
-            (Some(bound), None) | (None, Some(bound)) => Some(bound.clone()),
-            (None, None) => None,
-        };
-        Some(Interval {
-            value_type: self.value_type,
-            lower,
-            upper,
-        })
-    }
-
-    /// Join: the weakest interval both sides imply — same-typed
-    /// intervals take the convex hull; differently-typed intervals
-    /// share no interval.
+    /// Join: the weakest interval both sides imply, the convex hull. Two
+    /// bounds of different types share none.
     fn join(&self, other: &Interval) -> Option<Interval> {
-        if self.value_type != other.value_type {
-            return None;
-        }
-        let lower = match (&self.lower, &other.lower) {
-            (Some(a), Some(b)) => Some(pick(a, b, Ordering::Less, false)),
+        let side = |a: &Option<IntervalBound>, b: &Option<IntervalBound>, prefer| match (a, b) {
+            (Some(a), Some(b)) if a.value_type == b.value_type => Some(pick(a, b, prefer, false)),
             _ => None,
         };
-        let upper = match (&self.upper, &other.upper) {
-            (Some(a), Some(b)) => Some(pick(a, b, Ordering::Greater, false)),
-            _ => None,
-        };
-        if lower.is_none() && upper.is_none() {
-            return None;
-        }
-        Some(Interval {
-            value_type: self.value_type,
-            lower,
-            upper,
-        })
+        let lower = side(&self.lower, &other.lower, Ordering::Less);
+        let upper = side(&self.upper, &other.upper, Ordering::Greater);
+        (lower.is_some() || upper.is_some()).then_some(Interval { lower, upper })
     }
 
-    /// True when `other` implies `self`: same type, and `other`'s
-    /// bounds sit within `self`'s. Conservative (differently-typed
-    /// intervals are treated as unrelated), which only weakens
-    /// subsumption, never soundness.
+    /// True when `other` implies `self`: `other`'s bounds sit within
+    /// `self`'s. Conservative (bounds of different types are treated as
+    /// unrelated), which only weakens subsumption, never soundness.
     fn implied_by(&self, other: &Interval) -> bool {
-        if self.value_type != other.value_type {
-            return false;
-        }
-        let lower_implied = match (&self.lower, &other.lower) {
-            (Some(a), Some(b)) => match a.encoded.cmp(&b.encoded) {
-                Ordering::Less => true,
-                Ordering::Equal => a.inclusive || !b.inclusive,
-                Ordering::Greater => false,
-            },
+        let implied = |a: &Option<IntervalBound>, b: &Option<IntervalBound>, wider| match (a, b) {
+            (Some(a), Some(b)) => {
+                a.value_type == b.value_type
+                    && match a.encoded.cmp(&b.encoded) {
+                        Ordering::Equal => a.inclusive || !b.inclusive,
+                        order => order == wider,
+                    }
+            }
             (Some(_), None) => false,
             (None, _) => true,
         };
-        let upper_implied = match (&self.upper, &other.upper) {
-            (Some(a), Some(b)) => match a.encoded.cmp(&b.encoded) {
-                Ordering::Greater => true,
-                Ordering::Equal => a.inclusive || !b.inclusive,
-                Ordering::Less => false,
-            },
-            (Some(_), None) => false,
-            (None, _) => true,
-        };
-        lower_implied && upper_implied
+        implied(&self.lower, &other.lower, Ordering::Less)
+            && implied(&self.upper, &other.upper, Ordering::Greater)
     }
 }
 
-/// Of two same-side bounds, the one whose encoding wins `prefer` (for
-/// a meet: the greater lower bound / the lesser upper bound; reversed
-/// for a join). Equal encodings resolve by inclusivity: a meet
-/// (`strict`) admits the bound only if BOTH sides do; a join admits
-/// it if EITHER does.
+/// Of two same-side bounds, the one that wins `prefer` (for a meet: the
+/// greater lower bound / the lesser upper bound; reversed for a join). Two
+/// at one value resolve by inclusivity: a meet (`strict`) admits the bound
+/// only if BOTH sides do; a join admits it if EITHER does. Of two numbers of
+/// different types at one value the lesser type is kept, so the pick is one
+/// whichever comes first.
 fn pick(a: &IntervalBound, b: &IntervalBound, prefer: Ordering, strict: bool) -> IntervalBound {
-    match a.encoded.cmp(&b.encoded) {
-        Ordering::Equal => IntervalBound {
-            encoded: a.encoded.clone(),
-            inclusive: if strict {
-                a.inclusive && b.inclusive
-            } else {
-                a.inclusive || b.inclusive
-            },
-        },
+    match a.order(b) {
+        Ordering::Equal => {
+            let kept = a.min(b);
+            IntervalBound {
+                inclusive: if strict {
+                    a.inclusive && b.inclusive
+                } else {
+                    a.inclusive || b.inclusive
+                },
+                ..kept.clone()
+            }
+        }
         ordering if ordering == prefer => a.clone(),
         _ => b.clone(),
     }
@@ -908,9 +957,7 @@ impl Refinement {
     /// jointly satisfiable iff one extends the other (the meet is
     /// the longer; disjoint prefixes admit nothing); conformance
     /// sets union — the value must satisfy both sides' concepts;
-    /// same-typed intervals intersect, and differently-typed ones
-    /// conservatively drop (the interval is advisory — see the field
-    /// doc — so a weaker meet is sound); listings intersect, and two that
+    /// intervals intersect, numbers of different types by value; listings intersect, and two that
     /// share no entity admit nothing; name shapes must agree (an
     /// attribute name is a symbol or a position, never both, so
     /// conflicting shapes admit nothing).
@@ -930,7 +977,7 @@ impl Refinement {
         };
         let conforms = self.conforms.union(&other.conforms).cloned().collect();
         let interval = match (&self.interval, &other.interval) {
-            (Some(a), Some(b)) => a.meet(b).map(Box::new),
+            (Some(a), Some(b)) => Some(Box::new(a.meet(b))),
             (Some(interval), None) | (None, Some(interval)) => Some(interval.clone()),
             (None, None) => None,
         };
@@ -1152,8 +1199,8 @@ impl Display for Refinement {
                         write!(f, " & ")?;
                     }
                     let relation = if bound.inclusive { inclusive } else { strict };
-                    match decode_value(interval.value_type, &bound.encoded) {
-                        Some((value, [])) => write!(f, "{relation} {value:?}")?,
+                    match bound.value() {
+                        Some(value) => write!(f, "{relation} {value:?}")?,
                         _ => write!(f, "{relation} <{} bytes>", bound.encoded.len())?,
                     }
                     *separate = true;
@@ -1290,9 +1337,8 @@ impl Type {
             || self.view(value.clone()).is_some()
     }
 
-    /// The sized number type this type reads its numbers through, a
-    /// sized float (see [`Self::float_view`]) or a sized natural or
-    /// integer, `natural:8` or `integer:16`, if it reads them through
+    /// The sized number type this type reads its numbers through, a sized
+    /// natural or integer, `natural:8` or `integer:16`, if it reads them through
     /// one: a number it reads is that type's value of it, a number past
     /// a sized integer's range none. An unrefined type reads through
     /// none.
@@ -1329,83 +1375,12 @@ impl Type {
         }
     }
 
-    /// The sized float type this type reads its numbers through,
-    /// `float:32` or `float:64`, if it reads them through one: a number
-    /// it reads is that float's value nearest it, so many stored numbers
-    /// read as one. An unrefined type reads through none, and is not
-    /// asked anything more.
-    pub(crate) fn float_view(&self) -> Option<ValueType> {
-        match self {
-            Type::Primitive(_) => None,
-            Type::Refined(_, refinement) => refinement
-                .views
-                .iter()
-                .find(|view| matches!(view, ValueType::F32 | ValueType::F64)),
-        }
-    }
-
-    /// The float type a number written out takes its nearest value of
-    /// where it is compared with a variable of this type, if any: the
-    /// sized float it reads through ([`Self::float_view`]), or a float
-    /// where it reads every number as one (`float:`, which reads the
-    /// natural 2^53 + 1 as 2^53). A literal compared with what such a
-    /// type reads is compared as the value that type would read of it,
-    /// so `0.1` is the `float:32` nearest it under `float:32`. `None`
-    /// for every other type, whose literal adapts as written.
-    pub(crate) fn literal_reading(&self) -> Option<ValueType> {
-        if let Some(view) = self.float_view() {
-            return Some(view);
-        }
-        (self.primitive_part().required() == Primitive::from(ValueType::Float))
-            .then_some(ValueType::Float)
-    }
-
-    /// The type of a scan's value pinned to `read`, a value this type
-    /// reads through its sized float ([`Self::float_view`]): this type's
-    /// members and views, narrowed to the one value `read`, so the scan
-    /// reads the interval of stored numbers that read as it and keeps
-    /// those that do ([`Self::pinned`]). `None` where this type reads
-    /// through no sized float, or `read` is no finite number of it.
-    pub fn pin(&self, read: &Value) -> Option<Type> {
-        let Type::Refined(primitive, refinement) = self else {
-            return None;
-        };
-        self.float_view()?;
-        if !matches!(read, Value::Float(float) if float.is_finite()) {
-            return None;
-        }
-        let bare = Type::Refined(
-            *primitive,
-            Refinement {
-                views: refinement.views,
-                ..Refinement::default()
-            },
-        );
-        bare.with_interval(read, true, true)?
-            .with_interval(read, true, false)
-    }
-
-    /// The value a scan's value is pinned to ([`Self::pin`]): a type
-    /// reading through a sized float whose interval holds that one value.
-    /// An interval is advisory where a comparison states it, which checks
-    /// each row itself; a pin has no comparison behind it, so the scan
-    /// checks it.
-    pub(crate) fn pinned(&self) -> Option<Value> {
-        let Type::Refined(_, refinement) = self else {
-            return None;
-        };
-        let interval = refinement.interval.as_deref()?;
-        let (Some(lower), Some(upper)) = (&interval.lower, &interval.upper) else {
-            return None;
-        };
-        if !(lower.inclusive && upper.inclusive && lower.encoded == upper.encoded) {
-            return None;
-        }
-        self.float_view()?;
-        match decode_value(interval.value_type, &lower.encoded) {
-            Some((value, [])) => Some(value),
-            _ => None,
-        }
+    /// Whether this type reads every number as a float, the natural
+    /// 2^53 + 1 as 2^53. A number written out is compared with what such a
+    /// type reads as the value the type would read of it. The literal
+    /// adapts as written to every other type.
+    pub(crate) fn reads_floats(&self) -> bool {
+        self.primitive_part().required() == Primitive::from(ValueType::Float)
     }
 
     /// True when the given runtime value inhabits this type: the
@@ -1511,7 +1486,12 @@ impl Type {
         if membership.required().is_empty() {
             return None;
         }
-        let interval = Interval::bound(value_type, encode_value_owned(bound), inclusive, lower);
+        let bound = IntervalBound {
+            value_type,
+            encoded: encode_value_owned(bound),
+            inclusive,
+        };
+        let interval = Interval::bound(bound, lower);
         let refinement = match &self {
             Type::Refined(_, existing) => existing.meet(&Refinement::interval(interval))?,
             _ => Refinement::interval(interval),
@@ -1635,7 +1615,7 @@ impl Type {
         let Some(lower) = &interval.lower else {
             return false;
         };
-        let Some((bound, _)) = decode_value(interval.value_type, &lower.encoded) else {
+        let Some(bound) = lower.value() else {
             return false;
         };
         match bound {
@@ -1682,6 +1662,34 @@ impl Type {
             Type::Primitive(_) => Type::Primitive(p),
             Type::Refined(_, r) => Type::Refined(p, r.clone()),
         }
+    }
+
+    /// `written`, a number written out, as a value of this type, where the
+    /// type holds it: a float the float nearest it, and every other type that
+    /// number alone, so a natural holds no `1.5` and a `natural:8` no `300`.
+    /// A type of several number types holds what one of them does. A stored
+    /// `1.5` is another thing: a natural reads it, as `1`.
+    pub(crate) fn holds_written(&self, written: &Value) -> Option<Value> {
+        let read = self.view(written.clone())?;
+        if read.same_number(written) {
+            return Some(read);
+        }
+        // Read through the first number type it lists, the number is another.
+        // A float is last, which holds the one nearest the number.
+        [
+            ValueType::SignedInt,
+            ValueType::UnsignedInt,
+            ValueType::Decimal,
+            ValueType::Float,
+        ]
+        .into_iter()
+        .filter(|number| self.primitive_part().contains(*number))
+        .find_map(|number| {
+            let held = written.clone().viewed_as(number)?;
+            let held = (held.data_type() == number).then_some(held)?;
+            let nearest = number == ValueType::Float || held.same_number(written);
+            (nearest && self.view(held.clone())? == held).then_some(held)
+        })
     }
 
     /// What this type reads a number as and nothing else of it: its number
@@ -1752,8 +1760,7 @@ impl Type {
             (None, None) => None,
         };
         Some(match refinement {
-            // A meet can leave nothing behind (mixed-type intervals drop
-            // conservatively); uphold the never-empty refinement invariant.
+            // Uphold the never-empty refinement invariant.
             Some(refinement) if !refinement.is_empty() => Type::Refined(p, refinement),
             _ => Type::Primitive(p),
         })
@@ -1821,6 +1828,7 @@ impl Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dialog_corpus::SizedFloat;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
@@ -1843,10 +1851,10 @@ mod tests {
         assert_eq!(Views::SIZED.to_vec(), sized);
         let all = Views::from_iter(sized.iter().copied());
         assert_eq!(all.iter().collect::<Vec<_>>(), sized);
-        let some = Views::from_iter([ValueType::U16, ValueType::F64]);
+        let some = Views::from_iter([ValueType::U16, ValueType::I8]);
         assert_eq!(
             some.iter().collect::<Vec<_>>(),
-            [ValueType::U16, ValueType::F64]
+            [ValueType::U16, ValueType::I8]
         );
     }
 
@@ -1992,28 +2000,38 @@ mod tests {
         assert!(unchanged.refinement().is_none());
     }
 
-    /// Differently-typed intervals cannot be compared without per-row
-    /// literal adaptation, so the lattice treats them conservatively:
-    /// the meet keeps neither (weaker is sound — enforcement lives with
-    /// the comparison premises) and inclusion says "unrelated".
+    /// Bounds of different number types meet by value, each kept as it was
+    /// written, in any order and however often. Inclusion says such bounds
+    /// are unrelated.
     #[dialog_common::test]
-    fn it_drops_mixed_type_intervals_conservatively() {
-        let base = Type::from(Primitive::NUMERIC);
-        let ge_int = base
-            .clone()
-            .with_interval(&Value::UnsignedInt(1), true, true)
-            .unwrap();
-        let le_float = base
-            .clone()
-            .with_interval(&Value::Float(10.5), true, false)
-            .unwrap();
-
-        let met = ge_int.clone().intersect(&le_float).expect("compatible");
-        assert!(
-            met.refinement().is_none(),
-            "mixed-type intervals drop rather than conflict: {met}"
+    fn it_meets_bounds_of_different_number_types_by_value() {
+        let bounded = |bound: Value, inclusive: bool, lower: bool| {
+            Type::from(Primitive::NUMERIC)
+                .with_interval(&bound, inclusive, lower)
+                .expect("a number bounds numbers")
+        };
+        let natural = |bound| bounded(Value::UnsignedInt(bound), false, false);
+        let integer = |bound| bounded(Value::SignedInt(bound), true, false);
+        let from = bounded(Value::UnsignedInt(1), true, true);
+        let to = bounded(Value::Float(10.5), true, false);
+        let met = from.intersect(&to).expect("they meet");
+        assert_eq!(
+            met.refinement().map(ToString::to_string).as_deref(),
+            Some(">= UnsignedInt(1) & <= Float(10.5)")
         );
-        assert!(!ge_int.includes(&le_float));
+        assert!(!from.includes(&to));
+
+        for (one, other, least) in [
+            (natural(4), integer(-4), integer(-4)),
+            // At one value the strict bound is the lesser.
+            (integer(4), natural(4), natural(4)),
+        ] {
+            let met = one.intersect(&other).expect("they meet");
+            assert_eq!(met, other.intersect(&one).expect("they meet"));
+            assert_eq!(met, met.intersect(&one).expect("met again"));
+            assert_eq!(met, met.intersect(&other).expect("met again"));
+            assert_eq!(met.refinement(), least.refinement());
+        }
     }
 
     #[dialog_common::test]
@@ -2606,12 +2624,6 @@ mod tests {
         assert_eq!(narrow, p(ValueType::U8));
         assert!(p(ValueType::U16).includes(&p(ValueType::U8)));
         assert!(!p(ValueType::U8).includes(&p(ValueType::U16)));
-
-        // `float:32` rounds what it reads.
-        assert_eq!(
-            p(ValueType::F32).view(Value::Float(0.1)),
-            Some(Value::Float(f64::from(0.1f32)))
-        );
     }
 
     /// Views survive the kind wire format.
@@ -2619,7 +2631,6 @@ mod tests {
     fn views_round_trip_through_the_wire() {
         for kind in [
             p(ValueType::U8),
-            p(ValueType::F32),
             p(ValueType::U16)
                 .intersect(&p(ValueType::I8))
                 .expect("overlap"),
@@ -2627,5 +2638,21 @@ mod tests {
             let json = wire::encode(&kind);
             assert_eq!(wire::decode(&json).expect("decodes"), kind, "{json}");
         }
+    }
+
+    /// The sized floats earlier releases wrote are read as `float:`, as a
+    /// type and among the views of one, and a type that sizes nothing is
+    /// no view.
+    #[dialog_common::test]
+    fn it_reads_the_sized_floats_of_earlier_releases() -> Result<(), serde_json::Error> {
+        for sized in [SizedFloat::Single, SizedFloat::Double] {
+            let views: Views = serde_json::from_value(serde_json::json!([sized.uri()]))?;
+            assert!(views.is_empty());
+            let kind: ValueType = serde_json::from_value(serde_json::json!(sized.uri()))?;
+            assert_eq!(kind, ValueType::Float);
+        }
+        let text: Result<Views, _> = serde_json::from_value(serde_json::json!(["text:"]));
+        assert!(text.is_err_and(|error| error.to_string().contains("not a sized number type")));
+        Ok(())
     }
 }

@@ -11,77 +11,78 @@ const HERE: u128 = 424_242;
 const PLACES: [(&str, &str); 17] = [
     (
         "a value read",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is 424242})} :assert #{(_ claim/one {:the :c/d :of ?0 :is true})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is 424242})} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}})",
     ),
     (
         "in a record read",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is {:n 424242 ... _}})} :assert #{(_ claim/one {:the :c/d :of ?0 :is true})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is {:n 424242 ... _}})} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}})",
     ),
     (
         "a key of a record read",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is {424242 ?1 ... _}})} :assert #{(_ claim/one {:the :c/d :of ?0 :is ?1})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is {424242 ?1 ... _}})} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is ?1})}})",
     ),
     (
         "in a tuple read",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is [424242 ?1]})} :assert #{(_ claim/one {:the :c/d :of ?0 :is ?1})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is [424242 ?1]})} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is ?1})}})",
     ),
     (
         "in a list read",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is `(424242 ?1)})} :assert #{(_ claim/one {:the :c/d :of ?0 :is ?1})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is `(424242 ?1)})} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is ?1})}})",
     ),
     (
         "in a set, a constant",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is '#{1000 424242}})} :assert #{(_ claim/one {:the :c/d :of ?0 :is true})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is '#{1000 424242}})} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}})",
     ),
     (
         "in a constant deeper",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is '(f [{:a 424242}])})} :assert #{(_ claim/one {:the :c/d :of ?0 :is true})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is '(f [{:a 424242}])})} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}})",
     ),
     (
         "an optional value",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is (option 424242)})} :assert #{(_ claim/one {:the :c/d :of ?0 :is true})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is (option 424242)})} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}})",
     ),
     (
         "what a variable equals",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is ?1}) (?1 = 424242)} :assert #{(_ claim/one {:the :c/d :of ?0 :is true})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is ?1}) (?1 dialog/= 424242)} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}})",
     ),
     (
         "a bound above",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is ?1}) (?1 <= 424242)} :assert #{(_ claim/one {:the :c/d :of ?0 :is true})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is ?1}) (?1 dialog/<= 424242)} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}})",
     ),
     (
         "a bound below, first",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is ?1}) (424242 < ?1)} :assert #{(_ claim/one {:the :c/d :of ?0 :is true})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is ?1}) (424242 dialog/< ?1)} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}})",
     ),
     (
         "an operand",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is ?1}) ({:of ?1 :with 424242} math/sum ?2)} :assert #{(_ claim/one {:the :c/d :of ?0 :is ?2})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is ?1}) ({:of ?1 :with 424242} dialog/math-sum ?2)} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is ?2})}})",
     ),
     (
         "what a formula gives",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is ?1}) (?1 text/length 424242)} :assert #{(_ claim/one {:the :c/d :of ?0 :is true})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is ?1}) (?1 dialog/text-length 424242)} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}})",
     ),
     (
         "under unless",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is ?1}) (unless (?1 = 424242))} :assert #{(_ claim/one {:the :c/d :of ?0 :is true})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is ?1}) (unless (?1 dialog/= 424242))} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}})",
     ),
     (
         "a value concluded",
-        "(deduce {:when #{(:memory claim/one {:the :a/b :of ?0 :is true})} :assert #{(_ claim/one {:the :c/d :of ?0 :is 424242})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is true})} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is 424242})}})",
     ),
     (
         "a value asserted",
-        "(induce {:when #{(:memory claim/one {:the :a/b :of ?0 :is true})} :assert #{(:memory claim/one {:the :c/d :of ?0 :is 424242})} :on :a/b})",
+        "(induce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is true})} :assert #{(:memory dialog/claim-one {:the :c/d :of ?0 :is 424242})} :on :a/b})",
     ),
     (
         "a value retracted",
-        "(induce {:when #{(:memory claim/one {:the :a/b :of ?0 :is true})} :retract #{(:memory claim/one {:the :c/d :of ?0 :is {:n 424242}})} :on :a/b})",
+        "(induce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is true})} :retract #{(:memory dialog/claim-one {:the :c/d :of ?0 :is {:n 424242}})} :on :a/b})",
     ),
 ];
 
 /// Numbers, each by its exact value: what is said of it in one line of digits,
-/// and the values that spell it. Those next to 2^24 and 2^53 are where a
-/// number read as a `float32` or a float is rounded to its neighbour.
+/// and the values that spell it. Those next to 2^53 are where a number
+/// read as a float is rounded to its neighbour, and those next to 2^24 where the
+/// `float:32` of an earlier release did.
 fn numbers() -> BTreeMap<String, Vec<Value>> {
     let mut numbers: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let whole = [

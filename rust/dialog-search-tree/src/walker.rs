@@ -83,6 +83,16 @@ pub enum KeyHandle {
     },
 }
 
+impl KeyHandle {
+    /// This key as a copy of its own, which keeps no leaf's arena alive.
+    pub fn detached(self) -> Self {
+        match self {
+            KeyHandle::Owned(_) => self,
+            KeyHandle::Arena { .. } => KeyHandle::Owned(self.as_ref().to_vec()),
+        }
+    }
+}
+
 impl AsRef<[u8]> for KeyHandle {
     fn as_ref(&self) -> &[u8] {
         match self {
@@ -1312,13 +1322,15 @@ mod walker_novelty_tests {
     #![allow(unexpected_cfgs)]
 
     use std::ops::Bound;
+    use std::sync::Arc;
 
     use crate::helpers::Blocks;
     use anyhow::Result;
     use dialog_common::Blake3Hash;
     use futures_util::StreamExt as _;
 
-    use crate::{Delta, HitchhikerTree, PersistentNode, PersistentTree};
+    use super::ScanKey as _;
+    use crate::{Delta, HitchhikerTree, KeyHandle, NodeBody, PersistentNode, PersistentTree};
 
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -1396,6 +1408,38 @@ mod walker_novelty_tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// A key of a warm leaf shares the decoded keys of the whole leaf, and
+    /// lets go of them once it is detached.
+    #[dialog_common::test]
+    async fn it_keeps_no_other_key_of_its_leaf_once_detached() -> Result<()> {
+        let storage: Store = Blocks::new();
+        let mut delta = Delta::zero();
+        let mut edit = Tree::empty_in(crate::helpers::test_subject()).edit();
+        for at in 0..20u32 {
+            edit = edit.insert(at.to_be_bytes(), vec![1], &storage).await?;
+        }
+        edit.persist(&mut delta)?;
+        let (_, leaf) = delta
+            .flush()
+            .find(|(_, node)| matches!(node.body(), NodeBody::Segment(_)))
+            .expect("a tree with keys has a leaf");
+        let keys = leaf.memoized_keys()?;
+        let shared = Arc::downgrade(&keys);
+        let handles = (0..keys.len())
+            .map(|at| KeyHandle::from_arena(&keys, at))
+            .collect::<Result<Vec<_>, _>>()?;
+        let before = shared.strong_count();
+        let detached: Vec<_> = handles.into_iter().map(KeyHandle::detached).collect();
+        assert_eq!(shared.strong_count(), before - detached.len());
+        assert!(
+            detached
+                .iter()
+                .all(|key| matches!(key, KeyHandle::Owned(_)))
+        );
+        assert_eq!(detached[7].as_ref(), 7u32.to_be_bytes());
         Ok(())
     }
 

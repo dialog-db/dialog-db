@@ -96,6 +96,10 @@ trace-hydration = []
 # Counts the rows built where members that answer once for each layer are
 # joined (`dialog_query::rows_built`), for the tests that bound them.
 count-rows = []
+# Lets a test set the limits a recursion is stopped at
+# (`dialog_query::concept::query::growth::Limits::set`), so that it need not
+# work out all that a release allows.
+set-limits = []
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 criterion = { version = "0.5", features = ["async_tokio"] }

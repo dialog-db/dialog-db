@@ -342,7 +342,8 @@ impl<'a> Ways<'a> {
     }
 
     /// What each of `parts` reads. `shown` is what each shows that no part
-    /// above it does, and `subject` is what the rule is of.
+    /// above it does, `writes` what it writes whether one above does or not,
+    /// and `subject` is what the rule is of.
     ///
     /// A part has ways of its own ([`Own`]): those that tie a thing it shows
     /// to another, or to the rows it stands in. Each other premise is asked
@@ -359,9 +360,10 @@ impl<'a> Ways<'a> {
         &self,
         parts: &[Part],
         shown: &[BTreeSet<String>],
+        writes: &[BTreeSet<String>],
         subject: &[String],
     ) -> Vec<Reads> {
-        let own = self.own(parts, shown, subject);
+        let own = self.own(parts, shown, writes, subject);
         let mut given: Vec<Reads> = Vec::new();
         for at in 0..parts.len() {
             let line: Vec<usize> = (0..parts.len())
@@ -403,13 +405,14 @@ impl<'a> Ways<'a> {
                 premises.extend(more);
             }
             // What a row shows is read by it, also where nothing ties it to
-            // another thing.
-            for name in &part.tells {
-                let reads =
-                    |premise: &&usize| self.binds[**premise] && self.read[**premise].contains(name);
-                if !premises.iter().chain(&taken).any(|premise| reads(&premise)) {
-                    premises.extend(self.of.get(name.as_str()).into_iter().flatten());
-                }
+            // another thing: first what nothing determines, as what reads
+            // that may give the rest, and each time all of them at once.
+            for names in [&part.counts, &part.tells] {
+                let bound = premises.union(&taken).copied();
+                let bound = self.names(&bound.filter(|premise| self.binds[*premise]).collect());
+                let open = names.iter().filter(|name| !bound.contains(*name));
+                let open = open.filter_map(|name| self.of.get(name.as_str()));
+                premises.extend(open.flatten().copied().collect::<Vec<_>>());
             }
             if at == 0 && premises.is_empty() {
                 premises = self.nearest(parts, shown, &own);
@@ -470,9 +473,20 @@ impl<'a> Ways<'a> {
     }
 
     /// What each of `parts` has by itself.
-    fn own(&self, parts: &[Part], shown: &[BTreeSet<String>], subject: &[String]) -> Vec<Own> {
+    fn own(
+        &self,
+        parts: &[Part],
+        shown: &[BTreeSet<String>],
+        writes: &[BTreeSet<String>],
+        subject: &[String],
+    ) -> Vec<Own> {
         let told = self.tells(parts, shown, subject);
-        let held = self.held(parts, shown, subject, &told);
+        // What a part stands for, to the rows around it: whether they write
+        // it too makes no difference.
+        let held = self.held(parts, writes, subject, &told);
+        let stands_for: Vec<BTreeSet<String>> = (0..parts.len())
+            .map(|at| &(&told[at] | &held[at]) | &writes[at])
+            .collect();
         let mut own: Vec<Own> = Vec::new();
         let subject: BTreeSet<String> = subject.iter().cloned().collect();
         // The parts above one stand before it.
@@ -493,7 +507,7 @@ impl<'a> Ways<'a> {
             from.extend(subject.iter().cloned());
             let free = self.free_of(&tells, &known);
             let inside = within(parts, at).into_iter().flat_map(|(part, far)| {
-                let names = told[part].iter().chain(&held[part]);
+                let names = stands_for[part].iter();
                 names.map(move |name| (name.clone(), far))
             });
             let mut inside = least(inside);
@@ -517,7 +531,7 @@ impl<'a> Ways<'a> {
             ways.extend(self.comes_by(&from, &on, &inside));
             let mut on_way = self.names(&ways);
             on_way.extend(tells.iter().cloned());
-            let stands_for = told[at].union(&held[at]).cloned().collect();
+            let stands_for = stands_for[at].clone();
             own.push(Own {
                 known,
                 tells,
