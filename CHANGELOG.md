@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### The check warns of a claim written in an older way
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+[#2109](https://github.com/dialog-db/dialog-db/pull/2109), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
 
 A claim names its parts, `(claim :post/tag :the demo.post/tag :as text)`. These
 are still read as that claim, and the check now warns of each with the claim to
