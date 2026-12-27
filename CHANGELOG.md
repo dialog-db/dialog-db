@@ -3999,6 +3999,13 @@ What this changes for you:
   again, up to the next one it changes. Before, it was found for each value
   written: ten values of a relation such a rule derives took 17 seconds in a
   debug build, and take 3.5.
+- A save that wakes an effect, and writes a value that a rule concludes from a
+  layer that is away, lands, and the effect waits for the layer as it does
+  where it reads the layer itself (#1782). Which value the effect is to read is
+  not known before. The effect fires at the first commit through a stack that
+  finds the layer back. Where it raises an error then, it is set aside under
+  `dialog.rule/set-aside` and waits no more. The save is refused, as in #1782,
+  where no later commit could make up for the effect.
 - A commit looks a rule up only for a write that would change nothing as
   stored, since only there can a rule's answer make it a change, or where a
   rule it fires reads what it wrote. What a write may need is read ahead, at

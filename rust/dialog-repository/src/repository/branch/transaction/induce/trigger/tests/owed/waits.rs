@@ -1,13 +1,16 @@
 //! A save that wakes an effect lands while a layer the effect reads is away,
 //! and the effect fires once the layer reads (#1598).
 
-use dialog_corpus::DialogCorpusError;
+use anyhow::Context as _;
+use dialog_corpus::{Composite, DialogCorpusError, MAX_DEPTH, Selector};
+use dialog_query::rule::DeduceDescriptor;
 
 use super::behind::{LOG, commit_without, root};
 use super::once::{NEXT, go_on, minted_as};
 use super::*;
+use crate::rules::error::set_aside_attr;
 use crate::rules::source_attr;
-use crate::{CommitError, WaitingEffect};
+use crate::{CommitError, WaitingEffect, session_layer};
 
 const CHANNEL: &str = "channel:";
 const SESSION: &str = "session:";
@@ -233,34 +236,123 @@ async fn derived<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
     Ok(())
 }
 
+/// [`effect`], which reads `probe/parts` of its document too.
+fn listing_effect() -> Result<InductiveRule> {
+    let mut rule = serde_json::to_value(effect(None, None)?)?;
+    let when = rule["when"].as_array_mut().context("premises")?;
+    when.push(json!({
+        "assert": { "with": { "parts": { "the": "probe/parts", "cardinality": "one" } } },
+        "where": {
+            "this": { "?": { "name": "this" } },
+            "parts": { "?": { "name": "parts" } }
+        }
+    }));
+    let rule: InductiveRule = serde_json::from_value(rule)?;
+    Ok(rule.labeled(Label {
+        trigger: Some("cmd/done".into()),
+    })?)
+}
+
+/// What makes every read of `probe/parts` raise: a rule that folds each
+/// `probe/part` into a list, and one that nests as deep as a value may.
+fn parts() -> Result<Changes> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let read = |the: &str, is: &str| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": var(is) }
+        })
+    };
+    let rule: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "probe/parts", "cardinality": "one" },
+            "of": var("this"),
+            "is": var("part"),
+            "fold": { "apply": "list", "by": var("place") }
+        }],
+        "when": [read("probe/part", "part"), read("probe/place", "place")]
+    }))?;
+    let mut changes = Changes::new();
+    rule.compile()?.assert(&mut changes);
+    let mut deepest = Value::UnsignedInt(1);
+    for _ in 0..MAX_DEPTH {
+        deepest = Value::Composite(Composite::list([deepest])?);
+    }
+    for (the, is) in [
+        ("probe/part", deepest),
+        ("probe/place", Value::UnsignedInt(1)),
+    ] {
+        changes.associate(the.parse()?, "id:d".parse()?, is, Cardinality::Many);
+    }
+    Ok(changes)
+}
+
 /// The save also writes a value that a rule concludes another of, and what the
 /// rule reads is in the layer that is away. What the effect is to read of that
 /// value is not known then, so the effect waits, and the save lands as it does
-/// where it wakes nothing.
+/// where it wakes nothing. The wait ends at the first commit that finds the
+/// layer back, whoever wrote the effect, also where it raises an error then: it
+/// is set aside with why, waits no more, and stops no save.
 async fn settles<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
-    for (case, fault) in [("away", Fault::Away), ("absent", Fault::Absent)] {
-        let effects = vec![effect(None, None)?];
-        let branch = holding(&repo, &operator, case, effects, &minted).await?;
-        stacked!(branch, &operator, copied("doc/state", "doc/draft", None)?);
-        let away = [(root(&minted), fault)];
-        for (of, wakes) in [("doc:1", true), ("doc:2", false)] {
-            let mut changes = match wakes {
-                true => done(&[of])?,
-                false => Changes::new(),
+    for (at, fault) in [("away", Fault::Away), ("absent", Fault::Absent)] {
+        for whose in ["own", "peers", "raises"] {
+            let case = &format!("{at}-{whose}");
+            let rule = match whose {
+                "raises" => listing_effect()?,
+                _ => effect(None, None)?,
             };
-            let state = Value::String("open".into());
-            changes.associate("doc/state".parse()?, of.parse()?, state, Cardinality::One);
-            let before = branch.revision();
-            commit_without(&repo, &operator, case, &away, changes).await?;
-            branch.refresh(&operator).await?;
-            assert_ne!(branch.revision(), before, "{case}, {of}: it landed");
+            let held = match whose {
+                "peers" => vec![],
+                _ => vec![rule.clone()],
+            };
+            let branch = holding(&repo, &operator, case, held, &minted).await?;
+            stacked!(branch, &operator, parts()?);
+            stacked!(branch, &operator, copied("doc/state", "doc/draft", None)?);
+            if whose == "peers" {
+                let mut saved = Changes::new();
+                rule.assert(&mut saved);
+                arrive(&branch, &operator, saved).await?;
+            }
+            let away = [(root(&minted), fault)];
+            for (of, wakes) in [("doc:1", true), ("doc:2", false)] {
+                let mut changes = match wakes {
+                    true => done(&[of])?,
+                    false => Changes::new(),
+                };
+                let state = Value::String("open".into());
+                changes.associate("doc/state".parse()?, of.parse()?, state, Cardinality::One);
+                branch.refresh(&operator).await?;
+                let before = branch.revision();
+                commit_without(&repo, &operator, case, &away, changes).await?;
+                branch.refresh(&operator).await?;
+                assert_ne!(branch.revision(), before, "{case}, {of}: it landed");
+            }
+            let waits = waiting(&repo, &operator, case, &away).await?;
+            let named = waits.iter().filter_map(|waiting| waiting.effect.as_ref());
+            let named: Vec<&Entity> = named.collect();
+            assert_eq!(named, [&rule.this()], "{case}: it waits");
+
+            HeldCaches::of(&operator).clear();
+            let branch = repo.branch(case).open().perform(&operator).await?;
+            assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: before");
+            let stack = branch.stack().perform(&operator).await?;
+            stack.assert(note("doc:60")?).perform(&operator).await?;
+            let own = stack.layer(&session_layer()).context("its own layer")?;
+            let own = own.ephemeral().context("a session layer")?;
+            let said = Selector::new().the(set_aside_attr()).of(rule.this());
+            let said = own.scan(&said).len();
+            let (fires, raised) = match whose {
+                "raises" => (vec![], 1),
+                _ => (vec![row("doc:1", "a")], 0),
+            };
+            assert_eq!(fired(&branch, &operator).await?, fires, "{case}");
+            assert_eq!(said, raised, "{case}: it says why it is set aside");
+            let waits = waiting(&repo, &operator, case, &[]).await?;
+            assert_eq!(waits, [], "{case}: it waits no more");
+            assert_eq!(after(&branch, &operator).await?, [NONE, NONE], "{case}");
         }
-        HeldCaches::of(&operator).clear();
-        assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: before");
-        let fires = after(&branch, &operator).await?;
-        assert_eq!(fires, [vec![row("doc:1", "a")], vec![]], "{case}");
     }
     Ok(())
 }
