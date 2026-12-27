@@ -197,3 +197,58 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
     );
     Ok(())
 }
+
+/// A select that reads a value that may be missing in every layer, `:in _`,
+/// beside one that is there, answers a row for each subject, written in
+/// either order and with the value bound or blank, of a relation of one
+/// value and of several. Each was accepted and failed as it ran, or was
+/// refused with a name of the engine's own (#1528).
+#[dialog_common::test]
+async fn it_answers_a_select_of_what_may_be_missing_in_every_layer() -> Result<()> {
+    const PROGRAM: &str = "(claim (:n/w* natural) :app.n/w) (claim (:h/one natural) :app.h/one)
+(claim (:h/many* natural) :app.h/many)
+(assert (n:1 :n/w* 1)) (assert (n:2 :n/w* 1))
+(assert (n:1 :h/one 7)) (assert (n:1 :h/many* 7))";
+    for relation in [":h/one", ":h/many*"] {
+        for value in ["?y", "_"] {
+            let optional = format!("(?t {relation} (option {value}) :in _)");
+            let plain = "(?t :n/w* ?x)";
+            // A row is shown as the first premise it answers.
+            for (select, found, missing) in [
+                (
+                    format!("(select {optional} {plain})"),
+                    format!("(n:1 {relation} 7)"),
+                    ["(n:2)".to_string(), format!("(n:2 {relation} 8)")],
+                ),
+                (
+                    format!("(select {plain} {optional})"),
+                    "(n:1 :n/w* 1)".to_string(),
+                    ["(n:2 :n/w* 1)".to_string(), "(n:2 :n/w* 1)".to_string()],
+                ),
+            ] {
+                let mut replica = Replica::open(PROGRAM).await?;
+                let mut standing = replica.keep(&select).await?;
+                let mut held = Vec::new();
+                for (write, second) in [
+                    ("", &missing[0]),
+                    (
+                        &*format!("(assert (n:2 {relation} 8 :in memory:a))"),
+                        &missing[1],
+                    ),
+                ] {
+                    if !write.is_empty() {
+                        replica.write(write).await?;
+                    }
+                    if let Some(rows) = standing.poll(&replica.operator).await? {
+                        held = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        held.sort();
+                    }
+                    let expected = [found.clone(), second.clone()];
+                    assert_eq!(replica.rows(&select).await?, expected, "{select} {write}");
+                    assert_eq!(held, expected, "live: {select} {write}");
+                }
+            }
+        }
+    }
+    Ok(())
+}

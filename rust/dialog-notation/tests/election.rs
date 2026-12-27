@@ -1667,6 +1667,37 @@ async fn a_kept_recursion_answers_as_a_fresh_one_whatever_its_table_holds() -> R
     Ok(())
 }
 
+/// A deduction from two layers that have no order is answered, and nothing
+/// is left out, asked anew and live: a live query went on naming it as left
+/// out after it was answered (#1342).
+#[dialog_common::test]
+async fn it_leaves_out_no_deduction_of_two_layers_without_an_order() -> Result<()> {
+    let mut replica = Replica::open(
+        "(claim (:n/w* text) :app.n/w) (claim (:n/v* text) :app.n/v)
+         (claim (:h/r* text) :demo.h/r)
+         (deduce (?t :h/r* ?x) (?t :n/v* ?x :in _) (?t :n/w* ?x :in _))",
+    )
+    .await?;
+    let mut kept = Kept::open(&replica, "(select (?t :h/r* ?x :in ?l))").await?;
+    for write in [
+        "(assert (n:1 :n/v* \"x\" :in memory:a)) (assert (n:1 :n/w* \"x\" :in memory:b))",
+        "(assert (n:1 :n/v* \"x\")) (assert (n:1 :n/w* \"x\"))",
+    ] {
+        replica.write(write).await?;
+        kept.poll(&replica).await?;
+        let (rows, warned) = replica.warned(&kept.select).await?;
+        assert_eq!(rows, ["(n:1 :h/r* \"x\")"], "{write}");
+        assert_eq!(kept.held, rows, "live: {write}");
+        assert_eq!(warned, Vec::<String>::new(), "{write}");
+        assert!(
+            kept.standing.left_out().is_empty(),
+            "live: {write}: {:?}",
+            kept.standing.left_out()
+        );
+    }
+    Ok(())
+}
+
 /// A member of every layer, `:in _`, beside one reading what a cycle of
 /// rules derives from every layer: `n:1` is named in one layer and has its
 /// edge in another, and `:n/far*` answers what it reaches, asked once and
