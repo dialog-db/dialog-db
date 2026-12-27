@@ -3853,7 +3853,7 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
         r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1))"#,
     )
     .await?;
-    let mut open: Vec<(Vec<String>, model::Page, &[&str; 4])> = Vec::new();
+    let mut open = Vec::new();
     for (premises, view, drawn) in &shown {
         for order in orders_of(premises) {
             let mut body: Vec<String> = order.iter().map(ToString::to_string).collect();
