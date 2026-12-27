@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule that rewrites the value it reads is kept
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2098](https://github.com/dialog-db/dialog-db/issues/2098).
+
+```clj
+(assert (?p :n/e "yes") (?p :n/e "open"))
+```
+
+This rule was set aside as one that closes a cycle through an absence test, and
+`:n/e` read `"open"`. It is kept, and `:n/e` reads `"yes"`.
+
+What this changes for you:
+
+- A rule that decides on the value of the cell it concludes answers: the same
+  relation of the same entity and, in a keyed collection, at the same key. That
+  holds for a rule saved alone, one beside rules that do close a cycle, and one
+  from a peer.
+- A value written after the one it read wins over what it concludes, as before.
+- Set aside as before: a rule that makes a new value of the one it reads, one
+  that decides on another entity's value or another entry, and one that reads
+  its own relation under `unless`.
+- What a rule concludes from premises of constants alone counts as new as the
+  newest of them. It counted as having read nothing.
+
+Why: such a rule was meant to be kept, and was where it reads a concept.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule that was set aside for this answers once
+  the replica runs this release. An older release still sets it aside.
+
 ### Breaking: a retraction through a plain name takes the last value alone
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).

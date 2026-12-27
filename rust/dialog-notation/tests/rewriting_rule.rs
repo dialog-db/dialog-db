@@ -75,7 +75,7 @@ async fn saved(rules: &[&str], pattern: &str) -> Result<(usize, Vec<String>)> {
 
 #[dialog_common::test]
 async fn it_keeps_a_rule_that_rewrites_the_value_it_reads() -> Result<()> {
-    let kept: [(&[&str], &str, &[&str]); 9] = [
+    let kept: [(&[&str], &str, &[&str]); 8] = [
         // By a constant, by a comparison, and one after the other.
         (
             &[OPENED],
@@ -214,6 +214,103 @@ async fn it_stands_as_new_as_a_premise_of_constants() -> Result<()> {
             let (aside, rows) = said(&mut notebook, "(a:2 :n/e ?v)").await?;
             assert_eq!(aside, 0, "{passing} {rule}");
             assert_eq!(rows, [r#"(a:2 :n/e "late")"#], "{passing} {rule}");
+        }
+    }
+    Ok(())
+}
+
+/// Every row a subscription holds, in an order of its own.
+fn held(read: &dialog_repository::Subscription<dialog_query::ConceptQuery>) -> Vec<String> {
+    let mut rows: Vec<String> = (read.results().iter())
+        .map(|row| format!("{row:?}"))
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// `into` takes what `from`, a branch beside it, holds.
+async fn pull(into: &Notebook, from: &Notebook) -> Result<()> {
+    let upstream = into.branch.set_upstream(&from.branch);
+    upstream.perform(&into.operator).await?;
+    let pull = into.branch.pull(dialog_repository::Download::MinimalRanges);
+    pull.perform(&into.operator).await?;
+    Ok(())
+}
+
+/// A subscription over a rewrite follows each write of the cell, and says
+/// what one begun afterwards says.
+#[dialog_common::test]
+async fn it_follows_the_cell_in_a_subscription() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(OPENED).await?;
+    let query = notebook.select("(select (?p :n/e ?v))")?;
+    let mut live = notebook.branch.subscribe(query.select.clone());
+    live.poll(&notebook.operator).await?;
+    let written = [
+        ("open", "yes"),
+        ("shut", "shut"),
+        ("open", "yes"),
+        ("yes", "yes"),
+        ("shut", "shut"),
+    ];
+    for (value, answer) in written {
+        let write = format!(r#"(assert (a:1 :n/e "{value}"))"#);
+        notebook.submit(&write).await?;
+        live.poll(&notebook.operator).await?;
+        let rows = held(&live);
+        assert_eq!(rows.len(), 1, "{value}: {rows:?}");
+        assert!(
+            rows[0].contains(&format!("{answer:?}")),
+            "{value}: {rows:?}"
+        );
+        let mut anew = notebook.branch.subscribe(query.select.clone());
+        anew.poll(&notebook.operator).await?;
+        assert_eq!(rows, held(&anew), "{value}");
+    }
+    Ok(())
+}
+
+/// Two replicas write the cell apart and take each other's write, either one
+/// first: both answer by the one value that won, rewritten, also where two
+/// rules rewrite each other's value.
+#[dialog_common::test]
+async fn it_answers_alike_on_two_replicas_that_wrote_the_cell_apart() -> Result<()> {
+    let back = r#"(assert (?p :n/e "open") (?p :n/e "yes"))"#;
+    for rules in [&[OPENED][..], &[OPENED, back]] {
+        for (mine, theirs) in [("open", "shut"), ("shut", "open"), ("open", "yes")] {
+            for first in [true, false] {
+                let (mut one, mut other) = Notebook::open_two().await?;
+                one.submit(CLAIMS).await?;
+                for rule in rules {
+                    one.submit(rule).await?;
+                }
+                pull(&other, &one).await?;
+                other.submit(CLAIMS).await?;
+                one.submit(&format!(r#"(assert (a:1 :n/e "{mine}"))"#))
+                    .await?;
+                other
+                    .submit(&format!(r#"(assert (a:1 :n/e "{theirs}"))"#))
+                    .await?;
+                match first {
+                    true => {
+                        pull(&other, &one).await?;
+                        pull(&one, &other).await?;
+                    }
+                    false => {
+                        pull(&one, &other).await?;
+                        pull(&other, &one).await?;
+                    }
+                }
+                let (aside, rows) = said(&mut one, "(a:1 :n/e ?v)").await?;
+                let case = format!("{rules:?} {mine} {theirs} {first}: {rows:?}");
+                assert_eq!((aside, rows.len()), (0, 1), "{case}");
+                let answer = said(&mut other, "(a:1 :n/e ?v)").await?;
+                assert_eq!(answer, (0, rows.clone()), "{case}");
+                if rules.len() == 1 {
+                    assert_ne!(rows, [r#"(a:1 :n/e "open")"#], "{case}");
+                }
+            }
         }
     }
     Ok(())

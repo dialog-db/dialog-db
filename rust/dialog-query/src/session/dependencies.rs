@@ -541,8 +541,8 @@ fn read_key(query: &ConceptQuery) -> By {
 /// the exit takes its conclusion back.
 ///
 /// One decision is exempt: a rule reading the cell it concludes
-/// ([`rewrites`]) is a rewrite. Its conclusion succeeds the value it read, and the exit ranks the cell's candidates
-/// by those successions.
+/// ([`rewrites`]) is a rewrite. Its conclusion succeeds the value it
+/// read, and the exit ranks the cell's candidates by those successions.
 ///
 /// A premise reading a concept of several fields decides when it
 /// decides on any field the concept reads one claim of: a field of
@@ -569,8 +569,9 @@ fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
         return false;
     };
     // What the rule was split from says what its head writes there: a
-    // constant, or a variable, which the body calls by the first operand it
-    // stands for.
+    // constant, or a variable. A variable of the head is renamed in the
+    // body to the first operand it stands for, and the body's others are
+    // numbered anew, so one name in both need not be one variable.
     let origin = rule.origin();
     let key = The::key_operand(name);
     let written = |operand: &str| {
