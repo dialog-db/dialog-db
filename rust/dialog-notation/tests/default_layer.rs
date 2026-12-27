@@ -159,12 +159,12 @@ async fn it_reads_the_primary_where_a_rule_premise_names_no_layer() -> Result<()
 /// follow the edge the session holds.
 #[dialog_common::test]
 async fn it_follows_the_primary_alone_on_a_cycle_naming_no_layer() -> Result<()> {
-    let graph = r#"(claim :g/edge* :the xyz.g/edge :as entity)
-        (claim :g/reach* :the xyz.g/reach :as entity)
+    let graph = r#"(claim :g/edge :the xyz.g/edge :as entity)
+        (claim :g/reach :the xyz.g/reach :as entity)
         (assert (?x :g/reach* ?y) (?x :g/edge* ?y))
         (assert (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))
         (claim :g/poke :the xyz.g/poke :as {:node entity})
-        (claim :g/seen* :the xyz.g/seen :as entity)
+        (claim :g/seen :the xyz.g/seen :as entity)
         (effect (_ :g/poke! {:node ?x}) @name :xyz.g/see
           (?x :g/reach* ?y)
           (assert (?x :g/seen* ?y)))"#;
@@ -245,7 +245,7 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
     let ping = r#"(claim :todo/poke :the app.todo/poke :as {:item entity})
-        (claim :todo/poked* :the app.todo/poked :as entity)
+        (claim :todo/poked :the app.todo/poked :as entity)
         (effect (_ :todo/poke! {:item ?t}) @name :app.todo/poked
           (assert (cfg:main :todo/poked* ?t)))"#;
     let mut notebook = titled().await?;
@@ -363,7 +363,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
 /// primary holds, as the read does: the session's tag is not counted.
 #[dialog_common::test]
 async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() -> Result<()> {
-    let tags = r#"(claim :todo/tag* :the app.todo/tag :as text)
+    let tags = r#"(claim :todo/tag :the app.todo/tag :as text)
         (claim :todo/poke :the app.todo/poke :as {:item entity})
         (claim :todo/counted :the app.todo/counted :as natural)
         (claim :todo/tagged :the app.todo/tagged :as any)
@@ -419,7 +419,7 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
 /// (`it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer`).
 #[dialog_common::test]
 async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
-    let document = r#"(claim :todo/tag* :the app.todo/tag :as text)
+    let document = r#"(claim :todo/tag :the app.todo/tag :as text)
         (claim :todo/poke :the app.todo/poke :as {:item entity})
         (claim :todo/counted :the app.todo/counted :as natural)
         (claim :todo/note :the app.todo/note :as text)

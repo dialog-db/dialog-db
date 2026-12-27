@@ -94,7 +94,7 @@ async fn it_tells_the_record_from_its_member() -> Result<()> {
 async fn it_sends_and_receives_the_record() -> Result<()> {
     let mut notebook = declared(
         "(claim :app/sum :the demo.app/sum :as {:of integer})
-         (claim :app/told* :the demo.app/told :as integer)
+         (claim :app/told :the demo.app/told :as integer)
          (effect (_ :app/sum! {:of ?v}) @name :app/tell (assert (t:9 :app/told* ?v)))",
     )
     .await?;

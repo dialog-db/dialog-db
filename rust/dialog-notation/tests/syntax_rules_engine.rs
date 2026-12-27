@@ -106,7 +106,7 @@ const TWO_PREMISES: &str = r#"(app/do {:effect #{(assert (?i :item/tag* ?b)) (re
 /// The relations the forms above read and write.
 const ITEMS: &str = r#"
 (claim :item/name :the xyz.item/name :as text)
-(claim :item/tag* :the xyz.item/tag :as text)
+(claim :item/tag :the xyz.item/tag :as text)
 (claim :item/retag :the xyz.item/retag :as {:item entity :from text :to text})
 (claim :item/add :the xyz.item/add :as {:name text})
 "#;
@@ -2114,7 +2114,7 @@ async fn the_example_of_the_core_form_compiles() -> Result<()> {
     let mut trees = dialog_notation::parse(
         r#"
 (claim :item/name :the xyz.item/name :as text)
-(claim :item/tag* :the xyz.item/tag :as text)
+(claim :item/tag :the xyz.item/tag :as text)
 (claim :item/fresh :the xyz.item/fresh :as text)
 (claim :item/named :the xyz.item/named :as text)
 (claim :item/known :the xyz.item/known :as text)
@@ -2937,7 +2937,7 @@ fn two_words(reversed: bool) -> String {
         words.reverse();
     }
     format!(
-        r#"(claim :pair/assert* :the pair.form/assert :as any)
+        r#"(claim :pair/assert :the pair.form/assert :as any)
 (claim :pair/asserts :the pair.form/asserts :as boolean)
 {}
 (assert (?f :pair/asserts true) @name :pair/asserts
@@ -3107,7 +3107,7 @@ async fn a_test_is_of_one_part_and_not_of_a_run() -> Result<()> {
         );
 
         let rules = Rules::read_by(
-            "(claim :app/key* :the app.form/key :as any)
+            "(claim :app/key :the app.form/key :as any)
              (assert (?f :app/key* ?one) (?f :syntax-form `(app/ask #{... ?w}))
                (?w collection-member ?one) (keyword ?one))
              (assert (?f :syntax-expansion* `(app/keys #{... ?keys}))
@@ -3225,7 +3225,7 @@ async fn a_test_follows_a_part_through_the_premises() -> Result<()> {
 fn a_test_of_what_is_no_part_of_the_form_is_refused() -> Result<()> {
     for test in ["(keyword ?x)", "(unless (keyword ?x))"] {
         let rules = format!(
-            "(claim :my/part* :the my.form/part :as any)
+            "(claim :my/part :the my.form/part :as any)
              (assert (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))
              (assert (?f :syntax-expansion* `(app/is))
                (?f :syntax-form `(app/a _)) (?f :my/part* ?x) {test})"
@@ -3250,7 +3250,7 @@ async fn a_member_of_the_rest_of_a_call_is_one_of_its_parts() -> Result<()> {
          (?f :syntax-form `(app/ask ... ?all)) (?all collection-member ?x))";
     let both = "(assert (?f :syntax-expansion* `(app/one ?x ... ?all))
          (?f :syntax-form `(app/ask ... ?all)) (?all collection-member ?x))";
-    let without = "(claim :my/has* :the my.form/has :as any)
+    let without = "(claim :my/has :the my.form/has :as any)
          (assert (?f :my/has* true)
            (?f :syntax-form `(app/ask ... ?all)) (?all collection-member 1))
          (assert (?f :syntax-expansion* `(app/one ... ?all))
@@ -3479,7 +3479,7 @@ async fn a_run_is_asked_for_what_a_rule_writes_out() -> Result<()> {
 /// never accepted as what holds of nothing.
 #[dialog_common::test]
 fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
-    let passed = "(claim :my/part* :the my.form/part :as any)
+    let passed = "(claim :my/part :the my.form/part :as any)
          (assert (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))";
     for (before, pattern, test, why) in [
         (
@@ -3543,7 +3543,7 @@ fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
 /// rule does.
 #[dialog_common::test]
 async fn a_value_another_rule_concludes_is_compared_as_a_value() -> Result<()> {
-    let rules = "(claim :my/way* :the my.form/way :as any)
+    let rules = "(claim :my/way :the my.form/way :as any)
          (assert (?f :my/way* 1) (?f :syntax-form `(app/a :k)))
          (assert (?f :my/way* 2) (?f :syntax-form `(app/a :l)))
          (deduce {:when #{(?f :syntax-form `(app/a _)) (?f :my/way* ?x) (?x = 1)}
@@ -3619,7 +3619,7 @@ async fn a_run_is_told_from_an_empty_one() -> Result<()> {
 async fn a_part_passed_on_is_read_as_no_value() -> Result<()> {
     let rules = |read: &str| {
         format!(
-            "(claim :my/part* :the my.form/part :as any)
+            "(claim :my/part :the my.form/part :as any)
              (assert (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))
              (assert (?f :syntax-expansion* `(app/is)) (?f :syntax-form `(app/a _)) {read})
              (assert (?f :syntax-expansion* `(app/any)) (?f :syntax-form `(app/a _)))"
@@ -3673,7 +3673,7 @@ async fn a_part_passed_on_is_read_as_no_value() -> Result<()> {
 async fn a_part_passed_on_is_compared_with_what_is_quoted() -> Result<()> {
     let rules = |test: &str| {
         format!(
-            "(claim :my/part* :the my.form/part :as any)
+            "(claim :my/part :the my.form/part :as any)
              (assert (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))
              (assert (?f :syntax-expansion* `(app/is))
                (?f :syntax-form `(app/a _)) (?f :my/part* ?p) {test})
@@ -3717,7 +3717,7 @@ async fn a_part_passed_on_is_compared_with_what_is_quoted() -> Result<()> {
 /// be a conclusion missing, so the form is refused, and why is said.
 #[dialog_common::test]
 async fn a_recursion_without_end_is_refused_and_not_left_out() -> Result<()> {
-    let counts = "(claim :my/depth* :the my.form/depth :as integer)
+    let counts = "(claim :my/depth :the my.form/depth :as integer)
          (assert (?f :my/depth* 0) (?f :syntax-form `(app/deep _)))
          (assert (?f :my/depth* ?n) @name :counts-on
            (?f :my/depth* ?m) ({:of ?m :with 1} math-sum ?n))

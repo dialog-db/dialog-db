@@ -25,8 +25,8 @@ const CLAIMS: &str = r#"
 (claim :grocery/name :the demo.grocery/name :as text)
 (claim :grocery/done :the demo.grocery/done :as boolean)
 (claim :grocery/count :the demo.grocery/count :as natural)
-(claim :grocery/note* :the demo.grocery/note :as text)
-(claim :list/title* :the demo.list/title :as text)
+(claim :grocery/note :the demo.grocery/note :as text)
+(claim :list/title :the demo.list/title :as text)
 (claim :list/slot :the demo.list.slot :as {text entity})
 (claim :grocery/add :the demo.grocery/add :as {:list entity :title text})
 (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
@@ -669,7 +669,7 @@ fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
     let forms = [
         "(claim :k/u :the app.k/s :as any)",
         refused,
-        "(claim :k/s* :the demo.k/s :as {:m integer :n integer})
+        "(claim :k/s :the demo.k/s :as {:m integer :n integer})
          (assert (?x :k/s* {:m ?v :n ?w}) (?x :c/i ?v) (?x :c/i ?w))",
         write,
     ];
