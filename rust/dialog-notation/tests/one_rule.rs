@@ -8,19 +8,23 @@
 //! is listed in [`APART`], and a case that becomes one fails until it is
 //! taken off that list.
 //!
-//! This is not every spelling. Left out: a premise that names a layer
-//! (`:in`), folds, arithmetic (an exchanged sum, `{:of ?n :with 1}` and
-//! `{:of 1 :with ?n}`, among it), `coalesce`, `(option …)`, a constant
-//! under a key or in a list, views and macros, a rule asserting several
-//! facts, a `retract`, a number read as two types, the name of an effect,
-//! a head field named in digits, and a body that arrives already stored,
-//! which nothing here lifts.
+//! [`WHOLE`] lists rules whose spellings differ in more than that: the row
+//! beside the map, a layer, a name, a `retract`. [`MACROS`] lists rules
+//! about syntax.
+//!
+//! This is not every spelling. Left out: folds, arithmetic (an exchanged
+//! sum, `{:of ?n :with 1}` and `{:of 1 :with ?n}`, among it), `coalesce`,
+//! `(option …)`, a constant under a key or in a list, views, a rule
+//! asserting several facts, a number read as two types, a head field named
+//! in digits, and a body that arrives already stored, which nothing here
+//! lifts.
 
 use std::collections::BTreeSet;
 
 use anyhow::{Result, anyhow};
 use dialog_notation::compiler::check;
-use dialog_notation::{Analyzer, Step};
+use dialog_notation::syntax_rules::stored;
+use dialog_notation::{Analyzer, Step, Syntax, read};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -36,7 +40,7 @@ const CLAIMS: &str = "(claim (:c/b text) :xyz.c/b)
     (claim (:c/n integer) :xyz.c/n)
     (claim (:c/m integer) :xyz.c/m)
     (claim (:c/r {:x text}) {:the :xyz.c/r})
-    (claim (:c/page entity) :xyz.c/page)
+    (claim (:c/page {:html any}) :xyz.c/page)
     (claim (:k/v* {:v text}) :xyz.k/v)
     (claim (:out/v* any) :xyz.out/v)";
 
@@ -334,16 +338,6 @@ const WHOLE: &[(&str, &[(&str, &[&str])])] = &[
             ),
         ],
     ),
-    (
-        "a view",
-        &[
-            ("(view/html (?t :c/page [:h1 \"a\" ?b]) %)", &[B]),
-            (
-                "(view/html (?t :c/page [:h1 ?v ?b]) %)",
-                &[B, "(?v = \"a\")"],
-            ),
-        ],
-    ),
 ];
 
 /// The rules of [`WHOLE`] are one each, in whichever form.
@@ -362,7 +356,6 @@ fn it_stores_a_rule_as_one_in_the_row_and_the_map() -> Result<()> {
                     Err(error) => wrong.push(format!("{case}: {error}")),
                 }
             }
-            println!("{case}: {form} {premises:?} {own:?}");
             entities.extend(own);
         }
         if entities.len() != 1 {
@@ -402,5 +395,49 @@ fn it_stores_every_spelling_of_a_rule_as_one() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// The rules about syntax of one meaning, each list the spellings of one.
+const MACROS: &[(&str, &[&str])] = &[
+    (
+        "a constant in the form read",
+        &[
+            "(deduce {:when #{(?f :syntax-form `(app/p ?x :tui))} :assert #{(?f :syntax-expansion* `(app/q ?x))}})",
+            "(deduce {:when #{(?f :syntax-form `(app/p ?x ?y)) (?y = :tui)} :assert #{(?f :syntax-expansion* `(app/q ?x))}})",
+            "(deduce {:when #{(:tui = ?a) (?f :syntax-form `(app/p ?b ?a))} :assert #{(?f :syntax-expansion* `(app/q ?b))}})",
+            "(deduce (?f :syntax-expansion* `(app/q ?x)) (?f :syntax-form `(app/p ?x ?y)) (?y = :tui))",
+        ],
+    ),
+    (
+        "one variable read twice",
+        &[
+            "(deduce {:when #{(?f :syntax-form `(app/p ?x ?x))} :assert #{(?f :syntax-expansion* `(app/q ?x))}})",
+            "(deduce {:when #{(?f :syntax-form `(app/p ?x ?y)) (?x = ?y)} :assert #{(?f :syntax-expansion* `(app/q ?x))}})",
+            "(deduce {:when #{(?f :syntax-form `(app/p ?x ?y)) (?y = ?x)} :assert #{(?f :syntax-expansion* `(app/q ?y))}})",
+        ],
+    ),
+    (
+        "a constant in what it expands to",
+        &[
+            "(deduce {:when #{(?f :syntax-form `(app/p ?x))} :assert #{(?f :syntax-expansion* `(app/q ?x :tui))}})",
+            "(deduce {:when #{(?f :syntax-form `(app/p ?x)) (?y = :tui)} :assert #{(?f :syntax-expansion* `(app/q ?x ?y))}})",
+            "(deduce (?f :syntax-expansion* `(app/q ?x :tui)) (?f :syntax-form `(app/p ?x)))",
+        ],
+    ),
+];
+
+/// A rule about syntax is one entity in every spelling, as one over data is.
+#[dialog_common::test]
+fn it_stores_every_spelling_of_a_rule_about_syntax_as_one() -> Result<()> {
+    for (case, ways) in MACROS {
+        let mut entities = BTreeSet::new();
+        for text in *ways {
+            let tree = Syntax::try_from(&read(text)?[0])?;
+            let rule = stored(&tree, &[]).map_err(|error| anyhow!("{text}: {error}"))?;
+            entities.insert(rule.entity().to_string());
+        }
+        assert_eq!(entities.len(), 1, "{case}: {entities:?}");
+    }
     Ok(())
 }

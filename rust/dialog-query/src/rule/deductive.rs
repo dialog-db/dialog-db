@@ -1007,12 +1007,6 @@ impl DeductiveRule {
         if canonical.identity != **self.canonical_spelling() {
             return None;
         }
-        // A rule decoded from a current body writes what the body holds. A
-        // number is a name an author may write too, so this is asked of
-        // the whole head, not of each name.
-        if canonical.identity.writes.as_ref() == writes {
-            return None;
-        }
         SourceMap::of_labels(&canonical.labels, &printed)
     }
 

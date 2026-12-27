@@ -463,10 +463,14 @@ fn it_builds_every_constraint() {
         vec![text("out").starts_with("a")],
         "(?out dialog/starts-with \"a\")",
     );
-    beside(
-        Pattern::from(var("made")).is(text("out")),
-        "(?made dialog/= ?out)",
+    // The notation stores a rule of two variables tied as the rule of one.
+    let tied = "(?made dialog/= ?out)";
+    beside_form(
+        vec![Pattern::from(var("made")).is(text("out")).into()],
+        tied,
     );
+    let tied = format!("(deduce {{:when #{{{NAMED} {tied}}} :assert {OUT}}})");
+    agree(deduced(out(), vec![named()]), &[written(&tied)]);
 }
 
 #[dialog_common::test]

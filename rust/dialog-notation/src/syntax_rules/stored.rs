@@ -93,6 +93,23 @@ pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
     stored_by(rule, claims, &relations)
 }
 
+/// `rule` with what its equalities tie put in its place, as a rule over data
+/// is stored ([`phase::closure`]), so one rule about syntax is one rule
+/// however its author wrote it.
+fn one_spelling(rule: &Syntax) -> Result<Syntax, Error> {
+    let written_out = rule.operand().is_some_and(|operand| {
+        operand.items.is_empty() || matches!(operand.items[0], Syntax::Map(_))
+    });
+    let closed = match written_out {
+        true => phase::closure::closed_core(rule),
+        false => phase::closure::closed_deduce(rule),
+    };
+    closed.map_err(|errors| match errors.into_iter().next() {
+        Some(error) => error,
+        None => Error::Refused(format!("{rule}: its equalities cannot hold together")),
+    })
+}
+
 /// [`stored`], the names its templates write by what `relations` say of them:
 /// those its author's document has, claimed there or before it.
 pub(super) fn stored_by(
@@ -100,6 +117,7 @@ pub(super) fn stored_by(
     claims: &[Syntax],
     relations: &Relations,
 ) -> Result<SyntaxRule, Error> {
+    let rule = &one_spelling(rule)?;
     let read = lower::read(rule, &phase::Words::new())?;
     let read = by_author(read, relations);
     // The name is no part of the rule, and is held to what any rule's is.
