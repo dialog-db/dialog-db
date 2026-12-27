@@ -9,35 +9,31 @@
 //! over a rule stored in an earlier release's form.
 
 use anyhow::Result;
-use dialog_capability::Subject;
 use dialog_corpus::{
     Cardinality, Changes, Entity, Fact, Instruction, Selector, Update as _, Value,
 };
 use dialog_credentials::Credential;
-use dialog_effects::storage::{Directory, Location};
-use dialog_peer::helpers::{test_grant, test_state, test_system};
-use dialog_peer::{OpenCredential, Peer, Session};
+use dialog_peer::{Peer, Session};
 use dialog_query::query::Output as _;
+use dialog_query::rule::canonical::Label;
 use dialog_query::{
-    ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters, Term,
+    Any, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters, Term,
 };
-use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
-use dialog_varsig::Principal as _;
+use dialog_storage::provider::storage::NativeSpace;
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
-use ruzstd::decoding::StreamingDecoder;
 use serde_json::{Value as Json, json};
-use std::collections::BTreeMap;
-use std::path::Path;
-use std::{fs, io};
-use tempfile::TempDir;
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::helpers::arrive;
 use crate::rules::source_attr;
 use crate::{
     Branch, CommitError, Download, Entry, Migrated, Migration, PushError, ReplicateError,
-    Replicated, Repository, RepositoryExt as _, RuleError, StoredRule,
+    Replicated, Repository, RepositoryExt as _, RuleError,
 };
+
+#[path = "transaction/fixtures/replica.rs"]
+mod replica;
+use replica::{Replica, SPACE};
 
 const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");
 const LAYERED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-layered.json.zst");
@@ -47,35 +43,18 @@ const COUNTED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-counted.json.
 struct Store {
     repo: Repository<Credential>,
     session: Peer<NativeSpace, Session>,
-    _root: TempDir,
+    _replica: Replica,
 }
 
 impl Store {
     async fn open(packed: &[u8]) -> Result<Self> {
-        let root = tempfile::tempdir()?;
-        unpack(packed, root.path())?;
-        let base = Directory::At(root.path().to_string_lossy().into_owned());
-        let credential = OpenCredential::open("peer")
-            .at(base.clone())
-            .perform(&CredentialStore::<NativeSpace>::default())
-            .await?;
-        let peer = Peer::new(credential.clone())
-            .at(Location::new(base.clone(), "peer"))
-            .with(Storage::<NativeSpace>::default().owned_by(test_system().await.did()))
-            .space(test_state(&credential.did()))
-            .grant(test_grant().await)
-            .base(base)
-            .await?;
-        let session = peer
-            .session(b"test")
-            .space(peer.state())
-            .allow(Subject::any())
-            .await?;
-        let repo = peer.space("moved").open().perform(&session).await?;
+        let replica = Replica::open(packed).await?;
+        let session = replica.session.clone();
+        let repo = replica.peer.space(SPACE).open().perform(&session).await?;
         Ok(Self {
             repo,
             session,
-            _root: root,
+            _replica: replica,
         })
     }
 
@@ -209,7 +188,7 @@ impl Store {
         Ok(said)
     }
 
-    /// What `user/alias`, which a rule derives, answers.
+    /// What `app.user/alias`, which a rule derives, answers.
     async fn aliases(&self, branch: &Branch) -> Result<usize> {
         let mut terms = Parameters::new();
         for name in ["this", "out"] {
@@ -219,27 +198,6 @@ impl Store {
         let rows = branch.select(ConceptQuery { predicate, terms });
         Ok(rows.perform(&self.session).try_vec().await?.len())
     }
-}
-
-fn unpack(packed: &[u8], root: &Path) -> Result<()> {
-    let mut unpacked = Vec::new();
-    io::copy(&mut StreamingDecoder::new(packed)?, &mut unpacked)?;
-    let files: BTreeMap<String, String> = serde_json::from_slice(&unpacked)?;
-    for (path, held) in files {
-        let bytes: Vec<u8> = (0..held.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&held[at..at + 2], 16))
-            .collect::<Result<_, _>>()?;
-        // Its peer recorded the replica in the directory it was written in. By
-        // a name it has no record of, it is looked for here.
-        let path = match path.strip_prefix("replica/") {
-            Some(path) => root.join("moved").join(path),
-            None => root.join(path),
-        };
-        fs::create_dir_all(path.parent().expect("a file is in a directory"))?;
-        fs::write(path, bytes)?;
-    }
-    Ok(())
 }
 
 fn text(is: &str) -> Value {
@@ -252,13 +210,13 @@ fn var(name: &str) -> Json {
 
 /// The concept 0.5.0's `alias` rule concludes, as this release names it.
 fn alias() -> Result<ConceptDescriptor> {
-    let alias = json!({ "with": { "out": { "the": "user/alias", "as": "text:" } } });
+    let alias = json!({ "with": { "out": { "the": "app.user/alias", "as": "text:" } } });
     Ok(serde_json::from_value(alias)?)
 }
 
 /// The relation the rule derives that came with a device on 0.5.0 still.
 fn seen(count: &str) -> Result<ConceptDescriptor> {
-    counted("see/name", count)
+    counted("app.see/name", count)
 }
 
 /// `the`, read as `one` value or `many`, as 0.5.0 declared each relation.
@@ -267,29 +225,32 @@ fn counted(the: &str, count: &str) -> Result<ConceptDescriptor> {
     Ok(serde_json::from_value(json!({ "with": { "out": field } }))?)
 }
 
-/// `writes` of whoever has `reads`, its premise one fact, as notation says it
-/// and as 0.5.0 could not store it.
+/// An effect that writes `writes` of whoever is named, its premise one fact, as
+/// notation says it and as 0.5.0 could not store it.
 fn library() -> Result<Vec<InductiveRule>> {
     let rule = |writes: &str| -> Result<InductiveRule> {
-        Ok(serde_json::from_value(json!({
+        let rule: InductiveRule = serde_json::from_value(json!({
             "assert!": { "with": { "out": { "the": writes, "as": "text:" } } },
             "when": [{
-                "assert": { "the": { "symbol:": "user/name" }, "as": "text:" },
+                "assert": { "the": { "symbol:": "app.user/name" }, "cardinality": "one" },
                 "where": { "of": var("this"), "is": var("out") }
             }]
-        }))?)
+        }))?;
+        Ok(rule.labeled(Label {
+            trigger: Some("app.user/name".into()),
+        })?)
     };
-    Ok(vec![rule("out/label")?, rule("out/later")?])
+    Ok(vec![rule("app.out/label")?, rule("app.out/later")?])
 }
 
 /// What `main` of [`DEVICES`] holds once it is migrated: Ann was named, the
 /// rules of 0.5.0 ran, and a person edited what they wrote. Bob came by a pull
 /// 0.5.0 ran no rule over.
 const KEPT: [(&str, &str, &[&str]); 4] = [
-    ("out/label", "user:ann", &["Edited"]),
-    ("out/later", "user:ann", &["Kept"]),
-    ("out/label", "user:bob", &["Bob"]),
-    ("out/later", "user:bob", &["Bob"]),
+    ("app.out/label", "user:ann", &["Edited"]),
+    ("app.out/later", "user:ann", &["Kept"]),
+    ("app.out/label", "user:bob", &["Bob"]),
+    ("app.out/later", "user:bob", &["Bob"]),
 ];
 
 /// The rules an application writes anew take the place of those 0.5.0 stored:
@@ -311,13 +272,15 @@ async fn it_keeps_what_a_person_wrote_where_an_application_replaces_its_rules() 
     store.holds(&main, &KEPT, "migrated").await?;
 
     store
-        .writes(&main, "out/label", "user:bob", "Changed")
+        .writes(&main, "app.out/label", "user:bob", "Changed")
         .await?;
-    store.writes(&main, "user/name", "user:cat", "Cat").await?;
+    store
+        .writes(&main, "app.user/name", "user:cat", "Cat")
+        .await?;
     store.holds(&main, &KEPT[..2], "after a commit").await?;
     let after: [(&str, &str, &[&str]); 2] = [
-        ("out/label", "user:bob", &["Changed"]),
-        ("out/label", "user:cat", &["Cat"]),
+        ("app.out/label", "user:bob", &["Changed"]),
+        ("app.out/label", "user:cat", &["Cat"]),
     ];
     store.holds(&main, &after, "after a commit").await
 }
@@ -341,16 +304,16 @@ async fn it_converts_the_rules_no_application_replaces() -> Result<()> {
     now.sort();
     assert_eq!(store.stored(&main).await?, now);
     store.holds(&main, &KEPT, "migrated").await?;
-    let nick: [(&str, &str, &[&str]); 1] = [("user/nick", "user:bob", &[])];
+    let nick: [(&str, &str, &[&str]); 1] = [("app.user/nick", "user:bob", &[])];
     store
         .holds(&main, &nick, "the rule that withdraws ran over Bob")
         .await?;
     assert_eq!(store.aliases(&main).await?, 2, "what derives answers");
 
     store
-        .writes(&main, "out/label", "user:bob", "Changed")
+        .writes(&main, "app.out/label", "user:bob", "Changed")
         .await?;
-    let bob: [(&str, &str, &[&str]); 1] = [("out/label", "user:bob", &["Changed"])];
+    let bob: [(&str, &str, &[&str]); 1] = [("app.out/label", "user:bob", &["Changed"])];
     store.holds(&main, &bob, "it ran once").await?;
     store.holds(&main, &KEPT[..2], "after a commit").await
 }
@@ -402,7 +365,9 @@ async fn it_refuses_a_commit_until_the_migration() -> Result<()> {
     let main = store.branch("main").await?;
     let head = main.revision();
     assert!(main.needs_migration(&store.session).await?);
-    let refused = store.writes(&main, "user/name", "user:cat", "Cat").await;
+    let refused = store
+        .writes(&main, "app.user/name", "user:cat", "Cat")
+        .await;
     assert!(
         matches!(refused, Err(CommitError::NeedsMigration(_))),
         "{refused:?}"
@@ -420,7 +385,9 @@ async fn it_refuses_a_commit_until_the_migration() -> Result<()> {
     );
     store.migrate(&main).await?;
     assert!(!main.needs_migration(&store.session).await?);
-    store.writes(&main, "user/name", "user:cat", "Cat").await?;
+    store
+        .writes(&main, "app.user/name", "user:cat", "Cat")
+        .await?;
     store.holds(&main, &KEPT, "after the pull").await
 }
 
@@ -460,11 +427,11 @@ async fn it_ends_the_same_wherever_the_process_ends() -> Result<()> {
         let main = store.branch("main").await?;
         assert!(!main.needs_migration(&store.session).await?, "{ends}");
         store
-            .writes(&main, "out/label", "user:bob", "Changed")
+            .writes(&main, "app.out/label", "user:bob", "Changed")
             .await?;
         store.writes(&main, "plain/note", "id:one", "after").await?;
         store.holds(&main, &KEPT[..2], ends).await?;
-        let bob: [(&str, &str, &[&str]); 1] = [("out/label", "user:bob", &["Changed"])];
+        let bob: [(&str, &str, &[&str]); 1] = [("app.out/label", "user:bob", &["Changed"])];
         store.holds(&main, &bob, ends).await?;
         let head = main.revision();
         let again = store.migrate(&main).await?;
@@ -529,7 +496,7 @@ async fn it_migrates_again_what_an_older_device_pushes() -> Result<()> {
             false => store.migrate(&main).await?,
         };
         store
-            .writes(&main, "out/label", "user:bob", "Changed")
+            .writes(&main, "app.out/label", "user:bob", "Changed")
             .await?;
 
         // On 0.5.0 still, its library was changed there, one rule for another
@@ -560,14 +527,14 @@ async fn it_migrates_again_what_an_older_device_pushes() -> Result<()> {
         assert_eq!(store.missed(&main, seen("one")?).await?, vec![]);
         // Eve came by a pull no rule had run over there either.
         let label: [(&str, &str, &[&str]); 4] = [
-            ("out/label", "user:ann", &["Edited"]),
-            ("out/label", "user:bob", &["Changed"]),
-            ("out/label", "user:dan", &["Dan"]),
-            ("out/label", "user:eve", &["Eve"]),
+            ("app.out/label", "user:ann", &["Edited"]),
+            ("app.out/label", "user:bob", &["Changed"]),
+            ("app.out/label", "user:dan", &["Dan"]),
+            ("app.out/label", "user:eve", &["Eve"]),
         ];
         store.holds(&main, &label, "migrated again").await?;
         let noted: &[&str] = if replaces { &[] } else { &["Eve"] };
-        let noted: [(&str, &str, &[&str]); 1] = [("out/noted", "user:eve", noted)];
+        let noted: [(&str, &str, &[&str]); 1] = [("app.out/noted", "user:eve", noted)];
         store
             .holds(&main, &noted, "the rule that came with it")
             .await?;
@@ -622,7 +589,7 @@ async fn it_tells_a_live_query_when_its_rules_no_longer_wait() -> Result<()> {
     let stack = main.stack().perform(&store.session).await?;
     let read = |of: &str| -> Result<ConceptQuery> {
         let mut terms = Parameters::new();
-        terms.insert("this".into(), Term::from(Value::Entity(of.parse()?)));
+        terms.insert("this".into(), Term::<Any>::constant(of.parse::<Entity>()?));
         terms.insert("out".into(), Term::var("out"));
         let predicate = alias()?;
         Ok(ConceptQuery { predicate, terms })
@@ -681,18 +648,18 @@ async fn it_reads_one_value_or_every_one_as_the_rule_did() -> Result<()> {
         ("user:bob", "green"),
     ];
     let last: &[(&str, &str)] = &[("user:ann", "amber"), ("user:bob", "green")];
-    let names: &[(&str, &str)] = &[("user:ann", "Ann"), ("user:bob", "Bob")];
+    let names: &[(&str, &str)] = &[("user:ann", "Anna"), ("user:bob", "Bob")];
     // What 0.5.0 answered on this branch, and for `out/`, which it had not
     // written for what the last pull brought, what its rules read.
     let answered = [
-        ("user/tag", "many", every),
-        ("user/tag", "one", last),
-        ("see/tag", "many", every),
-        ("see/last", "one", last),
-        ("out/tag", "many", every),
-        ("out/last", "one", last),
-        ("user/name", "one", names),
-        ("see/name", "one", names),
+        ("app.user/tag", "many", every),
+        ("app.user/tag", "one", last),
+        ("app.see/tag", "many", every),
+        ("app.see/last", "one", last),
+        ("app.out/tag", "many", every),
+        ("app.out/last", "one", last),
+        ("app.user/name", "one", names),
+        ("app.see/name", "one", names),
     ];
     for (the, count, expected) in answered {
         let rows = store.answers(&main, counted(the, count)?).await?;
@@ -703,17 +670,17 @@ async fn it_reads_one_value_or_every_one_as_the_rule_did() -> Result<()> {
     // And for what is written from now on.
     for tag in ["old", "new"] {
         let mut tags = Changes::new();
-        let (the, of) = ("user/tag".parse()?, "user:cat".parse()?);
+        let (the, of) = ("app.user/tag".parse()?, "user:cat".parse()?);
         tags.associate(the, of, text(tag), Cardinality::Many);
         let written = main.transaction().assert(tags).commit();
         written.publish().perform(&store.session).await?;
         main.refresh(&store.session).await?;
     }
     for (the, count, expected) in [
-        ("out/tag", "many", &["new", "old"][..]),
-        ("see/tag", "many", &["new", "old"]),
-        ("out/last", "one", &["new"]),
-        ("see/last", "one", &["new"]),
+        ("app.out/tag", "many", &["new", "old"][..]),
+        ("app.see/tag", "many", &["new", "old"]),
+        ("app.out/last", "one", &["new"]),
+        ("app.see/last", "one", &["new"]),
     ] {
         let rows = store.answers(&main, counted(the, count)?).await?;
         let cat = rows.iter().filter(|(of, _)| of == "user:cat");
@@ -797,23 +764,29 @@ async fn it_commits_beside_older_rules_in_a_head_of_this_release() -> Result<()>
     peer.refresh(&store.session).await?;
 
     let mine = store.branch("mine").await?;
-    store.writes(&mine, "user/name", "user:ann", "Ann").await?;
+    store
+        .writes(&mine, "app.user/name", "user:ann", "Ann")
+        .await?;
     for _ in 0..2 {
         store.pull(&mine, &peer).await?;
         assert!(!mine.needs_migration(&store.session).await?);
-        store.writes(&mine, "user/name", "user:cat", "Cat").await?;
+        store
+            .writes(&mine, "app.user/name", "user:cat", "Cat")
+            .await?;
     }
     let waits = |reason: &RuleError| matches!(reason, RuleError::Older { .. });
     let missed = store.missed(&mine, alias()?).await?;
     assert!(missed.iter().any(waits), "a read says so: {missed:?}");
-    let cat: [(&str, &str, &[&str]); 1] = [("out/label", "user:cat", &[])];
+    let cat: [(&str, &str, &[&str]); 1] = [("app.out/label", "user:cat", &[])];
     store.holds(&mine, &cat, "the rules wait").await?;
 
     let migrated = store.migrate(&mine).await?;
     assert_eq!(migrated.rules.reinstalled.len(), 5, "{migrated:?}");
     assert_eq!(store.missed(&mine, alias()?).await?, vec![]);
-    store.writes(&mine, "user/name", "user:eve", "Eve").await?;
-    let eve: [(&str, &str, &[&str]); 1] = [("out/label", "user:eve", &["Eve"])];
+    store
+        .writes(&mine, "app.user/name", "user:eve", "Eve")
+        .await?;
+    let eve: [(&str, &str, &[&str]); 1] = [("app.out/label", "user:eve", &["Eve"])];
     store.holds(&mine, &eve, "converted, they fire").await?;
     let again = store.migrate(&mine).await?;
     assert!(again.is_empty(), "{again:?}");
@@ -830,9 +803,9 @@ async fn it_asks_no_migration_of_a_device_that_joins_after() -> Result<()> {
     store.pull(&joined, &main).await?;
     assert!(!joined.needs_migration(&store.session).await?);
     store
-        .writes(&joined, "user/name", "user:cat", "Cat")
+        .writes(&joined, "app.user/name", "user:cat", "Cat")
         .await?;
-    let cat: [(&str, &str, &[&str]); 1] = [("out/label", "user:cat", &["Cat"])];
+    let cat: [(&str, &str, &[&str]); 1] = [("app.out/label", "user:cat", &["Cat"])];
     store.holds(&joined, &cat, "joined").await
 }
 
@@ -853,10 +826,12 @@ async fn it_reports_the_rules_of_a_layer() -> Result<()> {
         .flat_map(|rule| rule.concludes.iter().map(ToString::to_string))
         .collect();
     concludes.sort();
-    assert_eq!(concludes, ["out/label", "user/alias"]);
+    assert_eq!(concludes, ["app.out/label", "app.user/alias"]);
 
-    store.writes(&main, "user/name", "user:cat", "Cat").await?;
-    let later: [(&str, &str, &[&str]); 1] = [("out/later", "user:cat", &["Cat"])];
+    store
+        .writes(&main, "app.user/name", "user:cat", "Cat")
+        .await?;
+    let later: [(&str, &str, &[&str]); 1] = [("app.out/later", "user:cat", &["Cat"])];
     store
         .holds(&main, &later, "the branch's own rule was converted")
         .await
@@ -871,9 +846,9 @@ async fn it_answers_a_derived_relation_as_a_rule_installed_here_does() -> Result
     store.migrate(&main).await?;
     let rows = store.aliases(&main).await?;
     let same: DeductiveRule = serde_json::from_value(json!({
-        "deduce": { "with": { "out": { "the": "user/alias", "as": "text:" } } },
+        "deduce": { "with": { "out": { "the": "app.user/alias", "as": "text:" } } },
         "when": [{
-            "assert": { "with": { "name": { "the": "user/name", "as": "text:" } } },
+            "assert": { "with": { "name": { "the": "app.user/name", "as": "text:" } } },
             "where": { "this": var("this"), "name": var("out") }
         }]
     }))?;

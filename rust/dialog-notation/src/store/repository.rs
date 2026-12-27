@@ -5,7 +5,9 @@ use dialog_common::ConditionalSend;
 use dialog_query::DeductiveRule;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::Application;
-use dialog_repository::{Branch, Entry, Report, Stack, StackTransaction, Transaction};
+use dialog_repository::{
+    Branch, Entry, Report, Stack, StackTransaction, Transaction, TransactionBatch,
+};
 
 use super::{LeftOut, Read, Rows};
 use crate::live::Reader;
@@ -58,6 +60,29 @@ impl<E: Reader> Read<E> for Stack {
 
 /// A transaction on a branch, read with what it stages.
 impl<E: Reader> Read<E> for Transaction<&Branch> {
+    fn read<'a, Q>(
+        &'a self,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with_rule(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
+    }
+}
+
+/// A transaction of a chain of commits, a migration's among them, read with what it stages.
+impl<E: Reader> Read<E> for Transaction<TransactionBatch> {
     fn read<'a, Q>(
         &'a self,
         query: Q,

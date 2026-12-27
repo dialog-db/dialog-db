@@ -119,7 +119,7 @@ async fn seen(branch: &Branch, session: &Operator) -> Result<Vec<Entity>> {
 
 /// What the read asks: `:test/p` (`xyz.test/p`), which the left-out rule is
 /// reached from.
-const READ: &str = "(claim (:test/p boolean) :xyz.test/p)\n(select (?x :test/p ?p))";
+const READ: &str = "(claim :test/p :the xyz.test/p :as boolean)\n(select (?x :test/p ?p))";
 
 /// T1. A select whose read reaches the left-out rule answers the rows the
 /// rest of its read gave, and reports the rule left out.
@@ -245,7 +245,7 @@ async fn it_says_the_layer_of_a_rule_left_out_as_its_author_wrote_it() -> Result
 async fn it_applies_nothing_of_a_refused_document_whatever_was_left_out() -> Result<()> {
     let (session, branch, _) = seeded().await?;
     let text = format!(
-        "{READ}\n(claim (:out/seen boolean) :xyz.out/seen)\n(assert (id:bob :out/seen true))\n(select (?x :nowhere/seen ?y))"
+        "{READ}\n(claim :out/seen :the xyz.out/seen :as boolean)\n(assert (id:bob :out/seen true))\n(select (?x :nowhere/seen ?y))"
     );
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&analyzer, &text);
@@ -311,12 +311,12 @@ async fn it_reports_what_each_store_left_out_and_nothing_else() -> Result<()> {
 /// one reads only `xyz.test/base`, which reaches no rule, the other
 /// `xyz.test/p` too, which the left-out rule is reached from; and the
 /// select of each one's value, which its subscription answers.
-const SHAPED: &str = "(claim (:test/base boolean) :xyz.test/base)
-(claim (:test/p boolean) :xyz.test/p)
-(claim (:out/bases {:bases any}) :xyz.out/bases)
-(concept (?x :out/bases {:bases (distinct ?b)}) (?x :test/base _) (?x :test/base ?b))
-(claim (:out/ps {:ps any}) :xyz.out/ps)
-(concept (?x :out/ps {:ps (distinct ?p)}) (?x :test/base _) (?x :test/p ?p))
+const SHAPED: &str = "(claim :test/base :the xyz.test/base :as boolean)
+(claim :test/p :the xyz.test/p :as boolean)
+(claim :out/bases :the xyz.out/bases :as {:bases any})
+(assert (?x :out/bases {:bases (distinct ?b)}) (?x :test/base _) (?x :test/base ?b))
+(claim :out/ps :the xyz.out/ps :as {:ps any})
+(assert (?x :out/ps {:ps (distinct ?p)}) (?x :test/base _) (?x :test/p ?p))
 (select (?x :out/bases ?bases))
 (select (?x :out/ps ?ps))";
 

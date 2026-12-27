@@ -510,16 +510,16 @@ The rules in them, each over text:
 
 | name | what it says |
 |---|---|
-| `labels` | asserts `out/label` from `user/name` |
-| `later` | asserts `out/later` from `user/name` |
-| `noted` | asserts `out/noted` from `user/name` |
-| `titled` | asserts `out/label` from `user/title` |
-| `forgets` | withdraws `user/nick` of whoever has a name |
-| `alias` | derives `user/alias` from `user/name` |
-| `echoes` | asserts `out/echo` from `user/alias` |
-| `sees-names` | derives `see/name` from `user/name` |
-| `tags`, `tag` | assert `out/tag` and `out/last` from `user/tag`, read and written as many values and as one |
-| `sees-tags`, `sees-tag` | derive `see/tag` and `see/last` from it, the same two ways |
+| `labels` | asserts `app.out/label` from `app.user/name` |
+| `later` | asserts `app.out/later` from `app.user/name` |
+| `noted` | asserts `app.out/noted` from `app.user/name` |
+| `titled` | asserts `app.out/label` from `app.user/title` |
+| `forgets` | withdraws `app.user/nick` of whoever has a name |
+| `alias` | derives `app.user/alias` from `app.user/name` |
+| `echoes` | asserts `app.out/echo` from `app.user/alias` |
+| `sees-names` | derives `app.see/name` from `app.user/name` |
+| `tags`, `tag` | assert `app.out/tag` and `app.out/last` from `app.user/tag`, read and written as many values and as one |
+| `sees-tags`, `sees-tag` | derive `app.see/tag` and `app.see/last` from it, the same two ways |
 
 ## `v0.5.0-devices.json.zst`
 
