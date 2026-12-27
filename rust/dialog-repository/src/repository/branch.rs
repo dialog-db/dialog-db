@@ -242,6 +242,8 @@ mod read_amplification;
 mod read_deduced_tests;
 #[cfg(test)]
 mod repeated_term_tests;
+#[cfg(all(test, feature = "integration-tests"))]
+mod replicating_tests;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]
