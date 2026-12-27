@@ -13,17 +13,17 @@ use anyhow::Result;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:a/f float) :xyz.a/f)
-    (claim (:a/n natural) :xyz.a/n)
-    (claim (:a/i integer) :xyz.a/i)
-    (claim (:c/go any) :xyz.c/go)
-    (claim (:k/cell {:x any}) :xyz.k/cell)
-    (claim (:k/tie {:x any}) :xyz.k/tie)
-    (claim (:k/v {:x any}) :xyz.k/v)
-    (claim (:o/any* any) :xyz.o/any)
-    (claim (:o/int* integer) :xyz.o/int)
-    (claim (:o/one* any) :xyz.o/one)
-    (claim (:o/fired* any) :xyz.o/fired)";
+const CLAIMS: &str = "(claim :a/f :the xyz.a/f :as float)
+    (claim :a/n :the xyz.a/n :as natural)
+    (claim :a/i :the xyz.a/i :as integer)
+    (claim :c/go :the xyz.c/go :as any)
+    (claim :k/cell :the xyz.k/cell :as {:x any})
+    (claim :k/tie :the xyz.k/tie :as {:x any})
+    (claim :k/v :the xyz.k/v :as {:x any})
+    (claim :o/any* :the xyz.o/any :as any)
+    (claim :o/int* :the xyz.o/int :as integer)
+    (claim :o/one* :the xyz.o/one :as any)
+    (claim :o/fired* :the xyz.o/fired :as any)";
 
 /// What each relation holds of `t:0`, `t:1` and so on.
 const STORED: [(&str, &[&str]); 3] = [
@@ -103,11 +103,11 @@ async fn it_compares_a_number_written_as_the_result_by_value_in_every_form() -> 
                 let mut notebook = stored(
                     kind,
                     &[
-                        format!("(concept (?p :k/cell {{:x ?x}}) {read} {cell})"),
-                        format!("(concept (?p :k/tie {{:x ?x}}) {read} {bound} {tie})"),
-                        format!("(deduce (?p :o/one* 1) {read} {cell})"),
-                        format!("(deduce (?p :o/any* ?r) {read} {bound} {tie})"),
-                        format!("(deduce (?p :o/int* ?r) {read} {bound} {tie})"),
+                        format!("(assert (?p :k/cell {{:x ?x}}) {read} {cell})"),
+                        format!("(assert (?p :k/tie {{:x ?x}}) {read} {bound} {tie})"),
+                        format!("(assert (?p :o/one* 1) {read} {cell})"),
+                        format!("(assert (?p :o/any* ?r) {read} {bound} {tie})"),
+                        format!("(assert (?p :o/int* ?r) {read} {bound} {tie})"),
                         format!(
                             "(effect (?p :c/go _) @name :app/cell {read} {cell}
                                (assert (?p :o/fired* :cell)))"
@@ -171,8 +171,8 @@ async fn it_answers_the_same_in_every_order_of_the_premises() -> Result<()> {
         let mut notebook = stored(
             "f",
             &[
-                format!("(concept (?p :k/v {{:x ?x}}) {body})"),
-                format!("(deduce (?p :o/int* ?r) {body})"),
+                format!("(assert (?p :k/v {{:x ?x}}) {body})"),
+                format!("(assert (?p :o/int* ?r) {body})"),
             ],
         )
         .await?;

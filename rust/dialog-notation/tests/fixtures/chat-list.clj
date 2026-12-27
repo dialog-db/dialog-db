@@ -15,8 +15,7 @@
 ; opens it on the page. A channel is told apart by itself, and the
 ; channels are a set, `... #{…}`, standing in the order of their
 ; entities: an order of its own is a keyed collection the list would read.
-(claim (:chat/channels {:html any})
-  {:the :xyz.chat/channels})
+(claim :chat/channels :the xyz.chat/channels :as {:html any})
 
 (view/html (?p :chat/channels ?view)
   (?p :page/channel _ :in :session)
@@ -43,8 +42,7 @@
 
 ; A page: its list of channels, and the open channel's name, its lines,
 ; in the order of its log's keys, in a 1000px box, and a form to post.
-(claim (:chat/ui {:html any})
-  {:the :xyz.chat/ui})
+(claim :chat/ui :the xyz.chat/ui :as {:html any})
 
 (view/html (?p :chat/ui ?view)
   (?p :page/channel ?c :in :session)
