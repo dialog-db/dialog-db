@@ -1644,9 +1644,6 @@ What this changes for you:
   They were two.
 - A number the claim's type does not have is refused for that in a `concept`
   too, "`1.5` is no integer", and not for want of a claim of `float`.
-- A list where a claim says a number, a text or another plain type,
-  `(?a :n/out [1 2])`, is refused in every form. It was accepted, and answered
-  nothing.
 - A stored rule that concludes an integer is shown as `(integer 1)`. A bare `1`
   there is a natural.
 - Under a claim of `any` a number keeps the type it is spelled in.
