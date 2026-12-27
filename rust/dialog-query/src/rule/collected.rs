@@ -397,6 +397,7 @@ pub(crate) fn check(
             within: Vec::new(),
         };
         walk.term(&spec.of)?;
+        spec.with.iter().try_for_each(|with| walk.term(with))?;
     }
     Ok(())
 }

@@ -1884,3 +1884,185 @@ async fn a_standing_fold_takes_the_write_creating_a_layer_once() -> anyhow::Resu
     }
     Ok(())
 }
+
+/// `the` of `of`, `is` a variable or a blank, whatever number it holds.
+fn paid(the: &str, kind: &str, of: &str, is: Option<&str>) -> anyhow::Result<Premise> {
+    let is = match is {
+        Some(name) => serde_json::json!({ "?": { "name": name } }),
+        None => serde_json::json!({ "?": {} }),
+    };
+    let proposition: Proposition = serde_json::from_value(serde_json::json!({
+        "assert": { "with": { "value": { "the": the, "as": kind, "cardinality": "many" } } },
+        "where": { "this": { "?": { "name": of } }, "value": is }
+    }))?;
+    Ok(Premise::Assert(proposition.conformed()))
+}
+
+/// The third table of #1716: three items paid 100, 100 and 200, beside up to
+/// two relations of two values read by a blank, folded from Rust. A fold is
+/// over what its query selects: one that selects the item sums both that are
+/// paid the same, and one that selects the pay alone sums them once.
+#[dialog_common::test]
+async fn it_sums_the_same_whatever_a_blank_reads() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let page: Entity = "id:page".parse()?;
+    let mut writes = branch.transaction();
+    for (item, pay) in [("id:m1", 100u128), ("id:m2", 100), ("id:m3", 200)] {
+        let item: Entity = item.parse()?;
+        writes = writes
+            .assert(the!("z/item").of(page.clone()).is(item.clone()))
+            .assert(the!("z/pay").of(item).is(pay));
+    }
+    for value in ["x1", "x2"] {
+        writes = writes
+            .assert(the!("z/a").of(page.clone()).is(value.to_string()))
+            .assert(the!("z/b").of(page.clone()).is(value.to_string()));
+    }
+    writes.commit().publish().perform(&operator).await?;
+
+    let mut table = Vec::new();
+    for select in [&["page", "item", "pay"][..], &["page", "pay"][..]] {
+        for blanks in [&[][..], &["z/a"][..], &["z/a", "z/b"][..]] {
+            let mut premises = vec![
+                paid("z/item", "entity:", "page", Some("item"))?,
+                paid("z/pay", "natural:", "item", Some("pay"))?,
+            ];
+            for the in blanks {
+                premises.push(paid(the, "text:", "page", None)?);
+            }
+            let query = PremiseQuery::new(premises, select.iter().copied())?;
+            let fold = Fold::new(
+                query.clone(),
+                query,
+                Reduce::new(
+                    vec!["page".into()],
+                    [
+                        ("count", Aggregator::Count),
+                        ("sum", Aggregator::Sum),
+                        ("avg", Aggregator::Avg),
+                        ("kinds", Aggregator::CountDistinct),
+                    ]
+                    .map(|(field, with)| ReduceEntry::new(field, with, Term::var("pay")))
+                    .to_vec(),
+                ),
+            );
+            let anew = branch
+                .query()
+                .select(fold.clone())
+                .perform(&operator)
+                .try_vec()
+                .await?;
+            let mut live = branch.subscribe_fold(fold);
+            let live = live
+                .poll(&operator)
+                .await?
+                .expect("the first poll")
+                .asserted;
+            let said = |rows: &[FoldConclusion]| -> Vec<String> {
+                rows.iter()
+                    .map(|row| {
+                        ["count", "sum", "avg", "kinds"]
+                            .map(|field| format!("{:?}", row.get(field)))
+                            .join(" ")
+                    })
+                    .collect()
+            };
+            table.push((select.len(), blanks.len(), said(&anew), said(&live)));
+        }
+    }
+    for (select, blanks, anew, live) in &table {
+        assert_eq!(anew, live, "{select} selected, {blanks} blanks");
+    }
+    let mean = |sum: f64, of: f64| format!("{:?}", Some(Value::Float(sum / of)));
+    for (select, _, anew, _) in &table {
+        let (count, sum) = if *select == 3 { (3, 400) } else { (2, 300) };
+        let whole = |of: u128| format!("{:?}", Some(Value::UnsignedInt(of)));
+        let said = [
+            whole(count),
+            whole(sum),
+            mean(sum as f64, count as f64),
+            whole(2),
+        ];
+        assert_eq!(anew, &[said.join(" ")], "{select} selected");
+    }
+    Ok(())
+}
+
+/// A claim two replicas each wrote, merged, is one: `count`, `sum` and `avg`
+/// of a [`Fold`] take it once, anew and live, whichever replica pulls first.
+/// Two items paid the same are two, as the query selects the item.
+#[dialog_common::test]
+async fn it_folds_a_claim_two_replicas_wrote_once() -> anyhow::Result<()> {
+    const FIELDS: [&str; 3] = ["count", "sum", "avg"];
+    let page: Entity = "id:page".parse()?;
+    let query = PremiseQuery::new(
+        vec![
+            paid("z/item", "entity:", "page", Some("item"))?,
+            paid("z/pay", "natural:", "item", Some("pay"))?,
+        ],
+        ["page", "item", "pay"],
+    )?;
+    let folds = [Aggregator::Count, Aggregator::Sum, Aggregator::Avg];
+    let folds = FIELDS.into_iter().zip(folds);
+    let folds = folds.map(|(field, with)| ReduceEntry::new(field, with, Term::var("pay")));
+    let reduce = Reduce::new(vec!["page".into()], folds.collect());
+    let fold = Fold::new(query.clone(), query, reduce);
+    let said = |rows: &[FoldConclusion]| -> Vec<[Option<Value>; 3]> {
+        let rows = rows.iter();
+        rows.map(|row| FIELDS.map(|field| row.get(field).cloned()))
+            .collect()
+    };
+    let expected = [[
+        Some(Value::UnsignedInt(3)),
+        Some(Value::UnsignedInt(60)),
+        Some(Value::Float(20.0)),
+    ]];
+
+    for swapped in [false, true] {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let mut replicas = Vec::new();
+        // Both write two items, and one of them a third.
+        for (name, items) in [("main", 3), ("other", 2)] {
+            let branch = repo.branch(name).open().perform(&operator).await?;
+            let mut live = branch.subscribe_fold(fold.clone());
+            live.poll(&operator).await?;
+            let mut writes = branch.transaction();
+            for (item, pay) in [("id:m1", 10u128), ("id:m2", 40), ("id:m3", 10)]
+                .into_iter()
+                .take(items)
+            {
+                let item: Entity = item.parse()?;
+                writes = writes
+                    .assert(the!("z/item").of(page.clone()).is(item.clone()))
+                    .assert(the!("z/pay").of(item).is(pay));
+            }
+            writes.commit().publish().perform(&operator).await?;
+            let held = live.poll(&operator).await?.expect("its items").asserted;
+            replicas.push((branch, live, held));
+        }
+        let order = if swapped { [1, 0] } else { [0, 1] };
+        for into in order {
+            let from = replicas[1 - into].0.clone();
+            let branch = &replicas[into].0;
+            branch.set_upstream(&from).perform(&operator).await?;
+            let pull = branch.pull(crate::Download::MinimalRanges);
+            pull.perform(&operator).await?;
+        }
+        for (branch, mut live, mut held) in replicas {
+            if let Some(delta) = live.poll(&operator).await? {
+                held.retain(|row| !delta.retracted.contains(row));
+                held.extend(delta.asserted);
+            }
+            let anew = branch
+                .query()
+                .select(fold.clone())
+                .perform(&operator)
+                .try_vec()
+                .await?;
+            assert_eq!(said(&anew), expected, "swapped {swapped}");
+            assert_eq!(said(&held), expected, "live, swapped {swapped}");
+        }
+    }
+    Ok(())
+}
