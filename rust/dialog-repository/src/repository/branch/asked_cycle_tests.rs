@@ -406,3 +406,99 @@ async fn it_follows_whether_a_fact_of_a_cycle_was_deduced() -> Result<()> {
     }
     Ok(())
 }
+
+fn reads(the: &str, of: &str, is: &str) -> Json {
+    json!({
+        "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+        "where": { "of": variable(of), "is": variable(is) }
+    })
+}
+
+/// `one/value(this) = value` for each `from(this) = value` of a thing that
+/// has a `beside`.
+fn beside(from: &str, beside: &str) -> Result<DeductiveRule> {
+    concludes_one(vec![
+        reads(from, "this", "value"),
+        reads(beside, "this", "with"),
+    ])
+}
+
+/// A rule that derives nothing, as nothing is `one/up`, and puts `one/value`
+/// on a cycle.
+fn closes_the_cycle() -> Result<DeductiveRule> {
+    concludes_one(vec![
+        reads("one/up", "this", "above"),
+        reads("one/value", "above", "value"),
+    ])
+}
+
+fn concludes_one(when: Vec<Json>) -> Result<DeductiveRule> {
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "when": when,
+        "deduce": [{
+            "attribute": { "the": "one/value", "cardinality": "one" },
+            "of": variable("this"),
+            "is": variable("value")
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// Of a relation of one value that several rules derive, a read that asks
+/// picks the value a plain one does, and a rule that only closes a cycle moves
+/// neither (#2040). Random writes, each in a commit of its own, as which value
+/// is the newest is what a pick goes by.
+#[dialog_common::test]
+async fn it_picks_the_same_value_asked_or_not_on_a_cycle_or_off() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repository = test_repo(&session, &peer).await;
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut below = |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as usize % bound
+    };
+    let mut apart = Vec::new();
+    for program in 0..150 {
+        let mut writes = Vec::new();
+        for at in 0..3 {
+            writes.push((format!("one/from{at}"), "1"));
+            writes.push((format!("one/from{at}"), "2"));
+            writes.push((format!("one/beside{at}"), "0"));
+        }
+        for at in (1..writes.len()).rev() {
+            writes.swap(at, below(at + 1));
+        }
+        writes.truncate(4 + below(5));
+        let mut picked = Vec::new();
+        for cycle in [false, true] {
+            let name = format!("one-{program}-{cycle}");
+            let branch = repository.branch(name.as_str());
+            let branch = branch.open().perform(&session).await?;
+            let mut rules = Vec::new();
+            for at in 0..3 {
+                rules.push(beside(
+                    &format!("one/from{at}"),
+                    &format!("one/beside{at}"),
+                )?);
+            }
+            if cycle {
+                rules.push(closes_the_cycle()?);
+            }
+            install(&branch, &session, &rules).await?;
+            for (the, is) in &writes {
+                commit(&branch, &session, vec![claim(the, "a", is)]).await?;
+            }
+            for deduced in [Term::blank(), Term::from(true)] {
+                let read = asks("one/value", None, Cardinality::One, deduced, false);
+                picked.push(rows(&branch, &session, read).await?);
+            }
+        }
+        if picked.iter().any(|rows| *rows != picked[0]) {
+            apart.push(format!("{program}: {picked:?} of {writes:?}"));
+        }
+    }
+    assert!(apart.is_empty(), "{}", apart.join("\n"));
+    Ok(())
+}
