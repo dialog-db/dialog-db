@@ -3758,108 +3758,117 @@ async fn it_writes_beside_a_value_that_may_be_missing_what_the_page_writes() -> 
 /// along.
 #[dialog_common::test]
 async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> Result<()> {
-    let page = [
+    let premises = [
         "(?p :s/title _)",
         "(?p :s/name (option ?n))",
         "(?p :s/at (option ?m))",
     ];
-    let row = [
+    leaves_out_the_same(
+        &premises,
+        &[
+            (
+                "[:main [:em [:u ?n] [:b ?m]]]",
+                [
+                    "<main></main>",
+                    "<main></main>",
+                    "<main><em><u>N</u><b>M</b></em></main>",
+                    "<main></main>",
+                ],
+            ),
+            (
+                "[:main [:em [:b ?n ?m]]]",
+                [
+                    "<main></main>",
+                    "<main></main>",
+                    "<main><em><b>NM</b></em></main>",
+                    "<main></main>",
+                ],
+            ),
+            (
+                "[:main [:em ?n [:b ?m]]]",
+                [
+                    "<main></main>",
+                    "<main></main>",
+                    "<main><em>N<b>M</b></em></main>",
+                    "<main></main>",
+                ],
+            ),
+            (
+                "[:main [:em {:title ?n} [:i [:b ?m]]] [:u ?m]]",
+                [
+                    "<main></main>",
+                    "<main></main>",
+                    "<main><em title=\"N\"><i><b>M</b></i></em><u>M</u></main>",
+                    "<main><u>M</u></main>",
+                ],
+            ),
+            (
+                "[:main [:u ?n] [:b ?m]]",
+                [
+                    "<main></main>",
+                    "<main><u>N</u></main>",
+                    "<main><u>N</u><b>M</b></main>",
+                    "<main><b>M</b></main>",
+                ],
+            ),
+            (
+                "[:main ?n [:em [:b ?m]]]",
+                ["", "<main>N</main>", "<main>N<em><b>M</b></em></main>", ""],
+            ),
+        ],
+    )
+    .await
+}
+
+/// What a page leaves out for a missing value, a row of a list leaves out
+/// inside itself.
+#[dialog_common::test]
+async fn it_leaves_out_the_same_element_of_a_row_in_every_order() -> Result<()> {
+    let premises = [
         "(?p :s/title _)",
         "(?p :s/has* ?a)",
         "(?a :s/name (option ?n))",
         "(?a :s/at (option ?m))",
     ];
-    let three = [
+    leaves_out_the_same(
+        &premises,
+        &[
+            (
+                "[:main ... (distinct [:li ?a [:em [:u ?n] [:b ?m]]])]",
+                [
+                    "<main><li>e:1</li></main>",
+                    "<main><li>e:1</li></main>",
+                    "<main><li>e:1<em><u>N</u><b>M</b></em></li></main>",
+                    "<main><li>e:1</li></main>",
+                ],
+            ),
+            (
+                "[:main [:ul ... (distinct [:li ?a [:em [:b ?n ?m]]])]]",
+                [
+                    "<main><ul><li>e:1</li></ul></main>",
+                    "<main><ul><li>e:1</li></ul></main>",
+                    "<main><ul><li>e:1<em><b>NM</b></em></li></ul></main>",
+                    "<main><ul><li>e:1</li></ul></main>",
+                ],
+            ),
+        ],
+    )
+    .await
+}
+
+/// Of three values that may be missing, two shown in one element and one of
+/// those in another too, each is taken by itself.
+#[dialog_common::test]
+async fn it_leaves_out_the_same_element_for_three_missing_values_in_every_order() -> Result<()> {
+    let premises = [
         "(?p :s/one _)",
         "(?p :s/title (option ?t))",
         "(?p :s/name (option ?n))",
         "(?p :s/at (option ?m))",
     ];
-    let inner = [
-        "(?p :s/title _) (?p :s/has* ?a)",
-        "(?a :s/block* ?b)",
-        "(?b :s/name (option ?n))",
-        "(?b :s/at (option ?m))",
-    ];
-    // What is drawn with neither value, with `n`, with both, and with `m`.
-    let shown: [(&[&str], &str, [&str; 4]); 10] = [
-        (
-            &page,
-            "[:main [:em [:u ?n] [:b ?m]]]",
-            [
-                "<main></main>",
-                "<main></main>",
-                "<main><em><u>N</u><b>M</b></em></main>",
-                "<main></main>",
-            ],
-        ),
-        (
-            &page,
-            "[:main [:em [:b ?n ?m]]]",
-            [
-                "<main></main>",
-                "<main></main>",
-                "<main><em><b>NM</b></em></main>",
-                "<main></main>",
-            ],
-        ),
-        (
-            &page,
-            "[:main [:em ?n [:b ?m]]]",
-            [
-                "<main></main>",
-                "<main></main>",
-                "<main><em>N<b>M</b></em></main>",
-                "<main></main>",
-            ],
-        ),
-        (
-            &page,
-            "[:main [:em {:title ?n} [:i [:b ?m]]] [:u ?m]]",
-            [
-                "<main></main>",
-                "<main></main>",
-                "<main><em title=\"N\"><i><b>M</b></i></em><u>M</u></main>",
-                "<main><u>M</u></main>",
-            ],
-        ),
-        (
-            &page,
-            "[:main [:u ?n] [:b ?m]]",
-            [
-                "<main></main>",
-                "<main><u>N</u></main>",
-                "<main><u>N</u><b>M</b></main>",
-                "<main><b>M</b></main>",
-            ],
-        ),
-        (
-            &page,
-            "[:main ?n [:em [:b ?m]]]",
-            ["", "<main>N</main>", "<main>N<em><b>M</b></em></main>", ""],
-        ),
-        (
-            &row,
-            "[:main ... (distinct [:li ?a [:em [:u ?n] [:b ?m]]])]",
-            [
-                "<main><li>e:1</li></main>",
-                "<main><li>e:1</li></main>",
-                "<main><li>e:1<em><u>N</u><b>M</b></em></li></main>",
-                "<main><li>e:1</li></main>",
-            ],
-        ),
-        (
-            &row,
-            "[:main [:ul ... (distinct [:li ?a [:em [:b ?n ?m]]])]]",
-            [
-                "<main><ul><li>e:1</li></ul></main>",
-                "<main><ul><li>e:1</li></ul></main>",
-                "<main><ul><li>e:1<em><b>NM</b></em></li></ul></main>",
-                "<main><ul><li>e:1</li></ul></main>",
-            ],
-        ),
-        (
-            &three,
+    leaves_out_the_same(
+        &premises,
+        &[(
             "[:main [:em [:u ?n] [:b ?t ?m]] [:i ?n]]",
             [
                 "<main></main>",
@@ -3867,9 +3876,24 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
                 "<main><em><u>N</u><b>TM</b></em><i>N</i></main>",
                 "<main></main>",
             ],
-        ),
-        (
-            &inner,
+        )],
+    )
+    .await
+}
+
+/// What a page leaves out for a missing value, a row of a list in a list
+/// leaves out inside itself.
+#[dialog_common::test]
+async fn it_leaves_out_the_same_element_of_an_inner_row_in_every_order() -> Result<()> {
+    let premises = [
+        "(?p :s/title _) (?p :s/has* ?a)",
+        "(?a :s/block* ?b)",
+        "(?b :s/name (option ?n))",
+        "(?b :s/at (option ?m))",
+    ];
+    leaves_out_the_same(
+        &premises,
+        &[(
             "[:main ... (distinct [:ul ?a ... (distinct [:li ?b [:em [:u ?n] [:b ?m]]])])]",
             [
                 "<main><ul>e:1<li>e:1</li></ul></main>",
@@ -3877,8 +3901,15 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
                 "<main><ul>e:1<li>e:1<em><u>N</u><b>M</b></em></li></ul></main>",
                 "<main><ul>e:1<li>e:1</li></ul></main>",
             ],
-        ),
-    ];
+        )],
+    )
+    .await
+}
+
+/// Whether every view of `shown`, over `premises` with all but the first in
+/// every order, draws what stands beside it: with neither value, with `n`,
+/// with both, and with `m`.
+async fn leaves_out_the_same(premises: &[&str], shown: &[(&str, [&str; 4])]) -> Result<()> {
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, model::DOC).await?;
     write(
@@ -3888,7 +3919,7 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
     )
     .await?;
     let mut open = Vec::new();
-    for (premises, view, drawn) in &shown {
+    for (view, drawn) in shown {
         for order in orders_of(&premises[1..]) {
             let written = premises[..1].iter().chain(&order);
             let mut body: Vec<String> = written.map(ToString::to_string).collect();
