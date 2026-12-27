@@ -81,7 +81,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
         .into_iter()
         .map(|step| step.rule)
         .collect();
-    assert_eq!(steps, ["view/html", "bound", "concept"]);
+    assert_eq!(steps, ["view/html", "bound", "assert"]);
     let cores: Vec<String> = phase::expand_all(&view)
         .map_err(|(_, error)| error)?
         .iter()
@@ -98,7 +98,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
                   :assert #{(?list :list/view
                               {:html [:section [:h1 ?name]
                                        [:ul ... {?position [:li [:span ?status] ?title
-                                                  [:button {:on/click (todo/complete! todo: ?todo)} "Done"]]}]]})}
+                                                  [:button {:on/click (todo/complete! {:todo ?todo})} "Done"]]}]]})}
                   :name   :list/view})"#
         )
         .to_string()]
@@ -113,7 +113,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
             .into_iter()
             .map(|step| step.rule)
             .collect::<Vec<_>>(),
-        ["view/html", "bound", "concept"]
+        ["view/html", "bound", "assert"]
     );
     let cores: Vec<String> = phase::expand_all(&plain)
         .map_err(|(_, e)| e)?
@@ -635,13 +635,13 @@ fn identities(text: &str) -> Result<Vec<Entity>> {
 /// deduction folding the rows into `:list/rows`, and a view reading them.
 /// The rows hold no handler: markup a rule computes as a value is drawn
 /// by nothing, so a handler in it is refused (`Error::Handler`).
-const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :cardinality :one})
+const HAND_WRITTEN: &str = r#"(claim :list/rows :the app.list/rows :as any)
 (deduce {:when   #{(?list :list/item {?position ?todo})
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title
                             [:button "Done"]])}
-         :assert #{(?list :list/rows (list ?row by: ?position))}})
-(claim (:list/view {:html any}) {:the :app.list/view})
+         :assert #{(?list :list/rows (list ?row :by ?position))}})
+(claim :list/view :the app.list/view :as {:html any})
 (view/html (?list :list/view ?view)
   (?list :list/name ?name)
   (?list :list/rows ?rows)
@@ -655,7 +655,7 @@ const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :card
 #[dialog_common::test]
 fn it_stores_no_rule_of_a_view_that_repeats() -> Result<()> {
     let view = view()?.to_string();
-    let claim = "(claim (:list/view {:html any}) {:the :app.list/view})";
+    let claim = "(claim :list/view :the app.list/view :as {:html any})";
     assert_eq!(
         identities(&format!("{claim}\n{view}"))?,
         Vec::<Entity>::new()
@@ -696,7 +696,7 @@ async fn it_keeps_a_variable_written_apart_from_one_a_call_makes() -> Result<()>
         &mut analyzer,
         &branch,
         &operator,
-        "(claim (:list/screen {:html any}) {:the :app.list/screen})
+        "(claim :list/screen :the app.list/screen :as {:html any})
          (view/html (?list :list/screen ?html)
            (?list :list/view {:html ?shown})
            (?list :list/name ?title-call1)
@@ -740,7 +740,7 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
 /// two repeats side by side over the same premises, each the same rows.
 #[dialog_common::test]
 async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
-    let claim = "(claim (:list/view {:html any}) {:the :app.list/view})";
+    let claim = "(claim :list/view :the app.list/view :as {:html any})";
     let two = "(view/html (?list :list/view ?view)
                  (?list :list/name ?name)
                  (?list :list/item {?position ?todo})
@@ -791,7 +791,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(claim (:rule/source any) :dialog.rule/source) (select (?r :rule/source ?v))"
+                "(claim :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
             )
             .await?
             .0,
@@ -839,7 +839,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
 /// a row each.
 #[dialog_common::test]
 async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
-    let claim = "(claim (:list/view {:html any}) {:the :app.list/view})";
+    let claim = "(claim :list/view :the app.list/view :as {:html any})";
     let viewed = |markup: &str| {
         format!(
             "(view/html (?list :list/view ?view)
@@ -878,7 +878,7 @@ async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(claim (:rule/source any) :dialog.rule/source) (select (?r :rule/source ?v))"
+                "(claim :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
             )
             .await?
             .0,
@@ -933,13 +933,13 @@ async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
 
 /// A board's lists, kept as a shape, for the rules below to read.
 const BOARD_LISTS: &str = r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/open boolean) :app.board/open)
-(claim (:list/board entity) :app.list/board)
-(claim (:list/name text) :app.list/name)
-(claim (:board/lists any) :app.board/lists)
-(claim (:board/page any) :app.board/page)
-(deduce (?b :board/lists {:lists [... #{{:name ?ln}}]})
+(claim :board/name :the app.board/name :as text)
+(claim :board/open :the app.board/open :as boolean)
+(claim :list/board :the app.list/board :as entity)
+(claim :list/name :the app.list/name :as text)
+(claim :board/lists :the app.board/lists :as any)
+(claim :board/page :the app.board/page :as any)
+(assert (?b :board/lists {:lists [... #{{:name ?ln}}]})
   (?b :board/open true) (?l :list/board ?b) (?l :list/name ?ln))
 "#;
 
@@ -957,14 +957,14 @@ const BOARD_LISTS: &str = r#"
 /// first and is warned of, and the same rule again is no other rule.
 #[dialog_common::test]
 async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<()> {
-    let filtered = "(deduce (?b :board/page {:title ?bn :lists [... #{{:name ?ln}}]})
+    let filtered = "(assert (?b :board/page {:title ?bn :lists [... #{{:name ?ln}}]})
                       (?b :board/name ?bn) (?l :list/board ?b) (?l :list/name ?ln)
                       (?b :board/lists ?any))";
-    let own = "(deduce (?b :board/page {:title ?bn :seen [... #{{:title ?t}}]})
+    let own = "(assert (?b :board/page {:title ?bn :seen [... #{{:title ?t}}]})
                  (?b :board/name ?bn) (?b :board/page {:title ?t}))";
-    let page = "(deduce (?b :board/page {:lists [... #{{:name ?ln}}]})
+    let page = "(assert (?b :board/page {:lists [... #{{:name ?ln}}]})
                   (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
-    let other = "(deduce (?b :board/page {:names [... #{?ln}]})
+    let other = "(assert (?b :board/page {:names [... #{?ln}]})
                    (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
     let refused_as = |text: &str, refused: &[Error]| match text {
         _ if text == filtered => matches!(refused,
@@ -1006,7 +1006,7 @@ async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(claim (:rule/source any) :dialog.rule/source) (select (?r :rule/source ?v))"
+                "(claim :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
             )
             .await?
             .0,

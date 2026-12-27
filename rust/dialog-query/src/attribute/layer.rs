@@ -1,43 +1,88 @@
-//! Which layers a read reads, and whether it finds what rules deduce.
+//! Which layers a read reads, and which of what rules deduce it finds.
 //!
-//! What a rule deduces is in no layer. A read naming no layer finds it
-//! beside the facts of every layer, and a read naming the primary beside
-//! those of the primary. A read naming another layer, or binding the layer
-//! of each fact, finds the facts stored there and nothing deduced.
+//! What a rule deduces is in the layer its head says: the one it names, the
+//! one its body binds the head's layer variable to, or the primary where it
+//! says none. A read finds it as it finds a fact stored there: one naming no
+//! layer finds every layer's, one naming a layer that layer's, and one
+//! binding the layer binds it. A head bound to a channel, whose facts last
+//! one invocation, or to an entity that names no layer deduces nothing.
 
 use std::sync::Arc;
 
-use dialog_corpus::{Entity, LayerId, Value, memory_layer};
+use dialog_corpus::{Entity, LayerId, Value, is_channel, is_layer};
 
 use crate::Term;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::parameters::Parameters;
+use crate::recall::Recall;
+use crate::rule::deductive::DeductiveRule;
+use crate::selection::Match;
 
-/// Whether a read in `layer` finds what rules deduce (see the module).
-///
-/// A variable is one whatever it is bound to as the read runs: were it
-/// not, what a body answers would depend on the order its premises are
-/// planned in.
-pub(crate) fn finds_deduced(layer: &Term<Entity>) -> bool {
-    match layer {
-        Term::Constant(Value::Entity(layer)) => *layer == memory_layer(),
-        Term::Constant(_) => false,
-        Term::Variable { name, .. } => name.is_none(),
+/// Where a rule deduces what its head concludes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HeadLayer {
+    /// In the one it names, the primary where it says none.
+    In(LayerId),
+    /// In the one its body binds the variable to.
+    Bound(Term<Entity>),
+    /// In none: it names what no conclusion can be in.
+    Nowhere,
+}
+
+/// The id of `layer` where a conclusion can be in it: a layer, and no
+/// channel. Asked before the layer is entered in the process's table, which
+/// keeps every name, since a body may bind any entity.
+fn concluding(layer: &Entity) -> Option<LayerId> {
+    (is_layer(layer) && !is_channel(layer)).then(|| LayerId::of(layer))
+}
+
+impl HeadLayer {
+    /// The layer `rule` concludes in, a variable one by its name in the rows
+    /// of `rule`'s own body. A head split from a rule names the variables of
+    /// its body anew, so the rows of that rule's body are read by
+    /// [`recalled`](Self::recalled) instead.
+    pub(crate) fn of(rule: &DeductiveRule) -> Self {
+        let head = rule.conclusion().with().iter().next();
+        Self::said(head.and_then(|(_, field)| field.descriptor().layer()))
+    }
+
+    /// The layer the head `recall` evaluates concludes in, a variable one by
+    /// its name in the rows recalled.
+    pub(crate) fn recalled(recall: &Recall) -> Self {
+        Self::said(recall.layer.as_deref())
+    }
+
+    fn said(layer: Option<&Term<Entity>>) -> Self {
+        match layer {
+            Some(Term::Constant(Value::Entity(layer))) => {
+                concluding(layer).map_or(HeadLayer::Nowhere, HeadLayer::In)
+            }
+            Some(layer @ Term::Variable { name: Some(_), .. }) => HeadLayer::Bound(layer.clone()),
+            Some(_) => HeadLayer::Nowhere,
+            None => HeadLayer::In(LayerId::primary()),
+        }
+    }
+
+    /// The layer what `row`, a row of the rule's body, concludes is in, or
+    /// `None` where it is bound to none a conclusion can be in: a channel,
+    /// or what is no layer.
+    pub(crate) fn at(&self, row: &Match) -> Option<LayerId> {
+        match self {
+            HeadLayer::In(layer) => Some(*layer),
+            HeadLayer::Bound(layer) => match row.value_of(layer.name()?) {
+                Some(Value::Entity(layer)) => concluding(layer),
+                _ => None,
+            },
+            HeadLayer::Nowhere => None,
+        }
     }
 }
 
-/// Whether a read of `concept` with `terms` finds what rules deduce: every
-/// field of it names the primary or no layer.
-pub(crate) fn finds_deduced_in(concept: &ConceptDescriptor, terms: &Parameters) -> bool {
-    concept.with().iter().all(|(_, field)| {
-        let Some(layer) = field.descriptor().layer() else {
-            return true;
-        };
-        match layer.name().and_then(|slot| terms.get(slot)) {
-            Some(Term::Constant(Value::Entity(layer))) => *layer == memory_layer(),
-            _ => finds_deduced(layer),
-        }
-    })
+/// The parameter an attribute concept binds the layer of each fact it reads
+/// under, where it leaves it to a variable.
+pub(crate) fn layer_slot(concept: &ConceptDescriptor) -> Option<&str> {
+    let (_, field) = concept.attribute_field()?;
+    field.descriptor().layer()?.name()
 }
 
 /// How one field of a concept reads its layer.
@@ -49,10 +94,14 @@ enum LayerRead {
     In(LayerId),
     /// Each, bound to a variable.
     Each,
+    /// None: what it names is no layer.
+    Nothing,
 }
 
 /// The layers the fields of a concept are read in, in the order of the
 /// fields: what tells one read of a concept's stored facts from another.
+/// Empty where no field names one, as in most reads, so that such a read
+/// allocates nothing for it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LayersRead(Arc<[LayerRead]>);
 
@@ -73,26 +122,46 @@ impl LayersRead {
                     .and_then(Term::as_constant),
             };
             match named {
-                Some(Value::Entity(layer)) => LayerRead::In(LayerId::of(layer)),
-                _ => LayerRead::Each,
+                Some(Value::Entity(layer)) if is_layer(layer) => LayerRead::In(LayerId::of(layer)),
+                Some(_) => LayerRead::Nothing,
+                None => LayerRead::Each,
             }
         };
-        let fields = concept.with();
-        Self(
-            fields
-                .iter()
-                .map(|(_, field)| read(field.descriptor().layer()))
-                .collect(),
-        )
+        let layers = || {
+            let fields = concept.with().iter();
+            fields.map(|(_, field)| read(field.descriptor().layer()))
+        };
+        match layers().all(|read| read == LayerRead::Every) {
+            true => Self(Arc::default()),
+            false => Self(layers().collect()),
+        }
     }
 
-    /// Whether the read finds what rules deduce: every field names the
-    /// primary or no layer.
-    pub(crate) fn find_deduced(&self) -> bool {
+    /// Whether the read finds what is deduced in `layer`.
+    pub(crate) fn find(&self, layer: LayerId) -> bool {
         self.0.iter().all(|read| match read {
-            LayerRead::Every => true,
-            LayerRead::In(layer) => layer.is_primary(),
-            LayerRead::Each => false,
+            LayerRead::Every | LayerRead::Each => true,
+            LayerRead::In(read) => *read == layer,
+            LayerRead::Nothing => false,
         })
+    }
+
+    /// Whether the read may find what a head in `head` concludes.
+    pub(crate) fn may_find(&self, head: &HeadLayer) -> bool {
+        match head {
+            HeadLayer::In(layer) => self.find(*layer),
+            HeadLayer::Bound(_) => true,
+            HeadLayer::Nowhere => false,
+        }
+    }
+
+    /// Whether the read finds what is deduced in the primary layer.
+    pub(crate) fn find_primary(&self) -> bool {
+        self.find(LayerId::primary())
+    }
+
+    /// Whether a field of the read binds the layer of each fact.
+    pub(crate) fn binds(&self) -> bool {
+        self.0.contains(&LayerRead::Each)
     }
 }

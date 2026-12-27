@@ -1933,9 +1933,19 @@ fn random_rule(seed: &mut u64, held: &[&str]) -> String {
     }
 }
 
+/// Whether `rule`, a [`random_rule`], deduces in a layer a variable names.
+fn deduces_in_a_variable(rule: &str) -> bool {
+    let written = rule.split(":assert #{").nth(1);
+    rule.starts_with("(deduce")
+        && written.is_some_and(|written| {
+            (0..5).any(|at| written.contains(&format!("({{{at}}} dialog/claim-one")))
+        })
+}
+
 /// How many of `count` random rules have a canonical value, and one reference
-/// of the references of them all.
-fn names_of_random_rules(count: usize, held: &[&str]) -> (usize, String) {
+/// of the references of them all. A rule that `skip` says is left out counts
+/// as one with none.
+fn names_of_random_rules(count: usize, held: &[&str], skip: fn(&str) -> bool) -> (usize, String) {
     let mut seed = 7;
     let mut all = Vec::new();
     let mut taken = 0;
@@ -1954,6 +1964,7 @@ fn names_of_random_rules(count: usize, held: &[&str]) -> (usize, String) {
             Some(said.ok()?.reference())
         });
         assert_eq!(one, other, "{rule}");
+        let one = one.filter(|_| !skip(&rule));
         taken += usize::from(one.is_some());
         all.extend(one.map_or([0; 32], |reference| *reference.as_bytes()));
     }
@@ -1962,7 +1973,8 @@ fn names_of_random_rules(count: usize, held: &[&str]) -> (usize, String) {
 
 /// The names of the format do not move, over many rules, over many that hold
 /// sets and tuples in quoted lists, and over many that hold sets and maps with
-/// variables in them.
+/// variables in them. A rule that deduces in a layer a variable names had none
+/// before it was accepted, and moves none of the others.
 #[dialog_common::test]
 fn it_gives_random_rules_the_names_it_gave() {
     let held = [
@@ -1991,9 +2003,9 @@ fn it_gives_random_rules_the_names_it_gave() {
     ];
     assert_eq!(
         [
-            names_of_random_rules(4_000, &[]),
-            names_of_random_rules(2_000, &held),
-            names_of_random_rules(4_000, &HOLDING),
+            names_of_random_rules(4_000, &[], deduces_in_a_variable),
+            names_of_random_rules(2_000, &held, deduces_in_a_variable),
+            names_of_random_rules(4_000, &HOLDING, deduces_in_a_variable),
         ],
         [
             (
@@ -2007,6 +2019,27 @@ fn it_gives_random_rules_the_names_it_gave() {
             (
                 842,
                 "2760d79b200aef4f122a132e44d4b71cd004ec647b44de60bb5df1dbc902a8a4".into()
+            )
+        ]
+    );
+    assert_eq!(
+        [
+            names_of_random_rules(4_000, &[], |_| false),
+            names_of_random_rules(2_000, &held, |_| false),
+            names_of_random_rules(4_000, &HOLDING, |_| false),
+        ],
+        [
+            (
+                2_070,
+                "d62b7d1c9e70a3205ca8bced303648999ce905622a2a7677c27b2da476d52d92".into()
+            ),
+            (
+                1_077,
+                "ec7b606b181a013e39a1081a446c0158755561d382e39af26d75851275f9729c".into()
+            ),
+            (
+                978,
+                "e467f8c4fa94adc0d9c67d94876cadb95e8ac48a045b388f12055de587e92615".into()
             )
         ]
     );
