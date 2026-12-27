@@ -744,15 +744,18 @@ fn it_refuses_a_conclusion_its_claim_does_not_have() -> Result<()> {
                 "{way}: {form} under {kind}: {refused:?}"
             );
         }
-        let effect = format!(
-            "(claim (:p/touch {{:item entity}}) :demo.p/touch)
-             (effect (_ :p/touch! {{:item ?p}}) (assert (?p :o/is {is})))"
-        );
-        let refused = rule(&claims, &effect)?.err();
-        assert!(
-            matches!(refused.as_deref(), Some([Error::Refused(words)]) if *words == said),
-            "effect: {is} under {kind}: {refused:?}"
-        );
+        // A number that is none of the claim's is none to take out either.
+        for write in ["assert", "retract"] {
+            let effect = format!(
+                "(claim (:p/touch {{:item entity}}) :demo.p/touch)
+                 (effect (_ :p/touch! {{:item ?p}}) ({write} (?p :o/is {is})))"
+            );
+            let refused = rule(&claims, &effect)?.err();
+            assert!(
+                matches!(refused.as_deref(), Some([Error::Refused(words)]) if *words == said),
+                "{write}, by an effect: {is} under {kind}: {refused:?}"
+            );
+        }
     }
     Ok(())
 }
@@ -829,9 +832,9 @@ async fn it_answers_beside_a_rule_stored_with_the_spelled_type() -> Result<()> {
 }
 
 /// A whole number past 64 bits that the claim's type has is written by an
-/// assert and by an effect as a rule concludes it.
+/// assert and by an effect as a rule concludes it, and taken out by either.
 #[dialog_common::test]
-async fn it_writes_a_whole_number_past_64_bits() -> Result<()> {
+async fn it_writes_and_retracts_a_whole_number_past_64_bits() -> Result<()> {
     for (kind, is) in [
         ("integer", "9223372036854775808"),
         ("integer", "-1e19"),
@@ -860,6 +863,24 @@ async fn it_writes_a_whole_number_past_64_bits() -> Result<()> {
                 1,
                 "{form}, by {pinned}"
             );
+        }
+        // What takes it out names it in the same words.
+        for retract in [
+            format!("(retract (p:1 :o/is {is}))"),
+            format!(
+                "(claim (:p/touch {{:item entity}}) :demo.p/touch)
+                 (effect (_ :p/touch! {{:item ?p}}) (retract (?p :o/is {is})))
+                 (assert (touch:1 :p/touch! {{:item p:1}}))"
+            ),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(&claimed(kind)).await?;
+            notebook
+                .submit(&format!("(assert (p:1 :o/is {is}))"))
+                .await?;
+            notebook.submit(&retract).await?;
+            let left = notebook.submit("(select (p:1 :o/is ?n))").await?.0;
+            assert!(left.is_empty(), "{retract} under {kind} leaves {left:?}");
         }
         assert_eq!(found[0].len(), 1, "{is} under {kind}");
         assert!(

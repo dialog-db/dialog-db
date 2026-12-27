@@ -14,50 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a number a rule concludes is of its claim's type
-
-[#1937](https://github.com/dialog-db/dialog-db/pull/1937).
-
-```clj
-(claim (:n/out integer) :demo.n/out)
-(concept (?a :n/out 1) (?a :n/kind ?k))
-```
-
-This was refused, asking for `(claim (:n/out natural) …)`, since a number in
-what a rule concludes was of the type it is spelled in. It is now of the type
-the claim says, as a number an effect writes is.
-
-What this changes for you:
-
-- A `concept` that concludes a number, by itself or in a record, is accepted
-  where its claim's type has the number.
-- `1` and `1.0` under one claim are one rule, in a `deduce` and a `concept`.
-  They were two.
-- A number the claim's type does not have is refused for that in a `concept`
-  too, "`1.5` is no integer", and not for want of a claim of `float`.
-- A list where a claim says a number, a text or another plain type,
-  `(?a :n/out [1 2])`, is refused in every form. It was accepted, and answered
-  nothing.
-- A stored rule that concludes an integer is shown as `(integer 1)`. A bare `1`
-  there is a natural.
-- Under a claim of `any` a number keeps the type it is spelled in.
-- A whole number past 64 bits that the claim's type has, `1e30` under `integer`,
-  is taken in an effect and an assert too, which refused it.
-
-Why: how an author spells a number says nothing about the relation it goes
-into, and the claim does.
-
-#### Compatibility and migration
-
-- A `deduce` that concludes a number has another identity where the claim's type
-  is not the one its number was spelled in: `1` under `integer` or `float`,
-  `1.0` under `natural`. Submitting its text again stores a second rule beside
-  the one stored before. Both conclude the same number, so no answer read
-  through the claim changes; read through another claim of the relation, of
-  `any`, a `1.0` may read `1`. Nothing is rewritten, and the new rule is stored
-  in the form `(integer 1)` written there already was. To leave one, retract
-  the older by its entity, `(retract rule:…)`.
-
 ### A premise that needs a value refuses a blank
 
 [#1912](https://github.com/dialog-db/dialog-db/pull/1912), for [#1903](https://github.com/dialog-db/dialog-db/issues/1903).
@@ -1666,6 +1622,50 @@ accepted has to be one that is read back.
   stored it is a rule that answered nothing, such as `1 + 2` times `1.5`. 0.5.0
   also stores a body reads first, and typed it so before it took a rule, so no
   store of 0.5.0 holds one it could not read back.
+
+### Breaking: a number a rule concludes is of its claim's type
+
+[#1937](https://github.com/dialog-db/dialog-db/pull/1937).
+
+```clj
+(claim (:n/out integer) :demo.n/out)
+(concept (?a :n/out 1) (?a :n/kind ?k))
+```
+
+This was refused, asking for `(claim (:n/out natural) …)`, since a number in
+what a rule concludes was of the type it is spelled in. It is now of the type
+the claim says, as a number an effect writes is.
+
+What this changes for you:
+
+- A `concept` that concludes a number, by itself or in a record, is accepted
+  where its claim's type has the number.
+- `1` and `1.0` under one claim are one rule, in a `deduce` and a `concept`.
+  They were two.
+- A number the claim's type does not have is refused for that in a `concept`
+  too, "`1.5` is no integer", and not for want of a claim of `float`.
+- A list where a claim says a number, a text or another plain type,
+  `(?a :n/out [1 2])`, is refused in every form. It was accepted, and answered
+  nothing.
+- A stored rule that concludes an integer is shown as `(integer 1)`. A bare `1`
+  there is a natural.
+- Under a claim of `any` a number keeps the type it is spelled in.
+- A whole number past 64 bits that the claim's type has, `1e30` under `integer`,
+  is taken in an effect, an assert and a retraction too, which refused it.
+
+Why: how an author spells a number says nothing about the relation it goes
+into, and the claim does.
+
+#### Compatibility and migration
+
+- A `deduce` that concludes a number has another identity where the claim's type
+  is not the one its number was spelled in: `1` under `integer` or `float`,
+  `1.0` under `natural`. Submitting its text again stores a second rule beside
+  the one stored before. Both conclude the same number, so no answer read
+  through the claim changes; read through another claim of the relation, of
+  `any`, a `1.0` may read `1`. Nothing is rewritten, and the new rule is stored
+  in the form `(integer 1)` written there already was. To leave one, retract
+  the older by its entity, `(retract rule:…)`.
 
 ### A window over a keyed list reads the entries of the window, however it is written
 

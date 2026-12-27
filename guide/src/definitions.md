@@ -343,7 +343,6 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 | Claims are stored, and names are looked up in the database | Names are looked up in the texts this program has read | [#1484](https://github.com/dialog-db/dialog-db/issues/1484) |
 | The identity is `induce:1:…`, the hash of the canonical form | It is `rule:…`, the hash of an older form. A rule about syntax has the new one already | [#1613](https://github.com/dialog-db/dialog-db/issues/1613), [#1630](https://github.com/dialog-db/dialog-db/issues/1630) |
 | `( )` is a list and `[ ]` a tuple | They are two values, and `[ ]` writes a tuple. A list cannot be written as a value yet | [#1573](https://github.com/dialog-db/dialog-db/issues/1573) |
-| `1` and `1.0` are one rule where the type is `integer` | They are one in a premise, and still two in what a rule concludes | [#1592](https://github.com/dialog-db/dialog-db/issues/1592) |
 | A replica fetches only the rules it uses | It fetches something of every rule on its first read or commit | [#1305](https://github.com/dialog-db/dialog-db/issues/1305) |
 
 <div class="aside">
