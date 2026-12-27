@@ -24,8 +24,9 @@ went back to the rule's own value. Now an application replaces its rules in a
 migration, in which no rule fires for what was there before.
 
 ```rust
-if branch.needs_migration(&env).await? {
-    let migration = branch.migration().perform(&env).await?;
+if branch.needs_migration(&env).await?
+    && let Some(migration) = branch.migration().perform(&env).await?
+{
     // Withdraw the rules your application stored on 0.5.0, found by your own
     // record or in `migration.rules`, and install those that take their place.
     let batch = migration.batch.transaction()/* … */.commit().perform(&env).await?;
@@ -122,6 +123,17 @@ how a claim comes to hold.
 
 #### Compatibility and migration
 
+- A branch 0.5.0 wrote reads as it is, and is not written to until
+  `Branch::migrate` or `Branch::migration` has run on each replica that holds
+  it. Which it is, a replica reads from its own record of where its rules last
+  ran, so a head an older device pushes later brings back no refusal. A replica
+  that holds only a part of the branch fetches the rules it lacks, so it has to
+  be online once before it can save. Migrating rewrites the rules in the branch
+  and nothing else; 0.5.0 reads no rule this release writes. Two devices that
+  migrate apart and then sync agree, and a person's edit stands on both. What a
+  device on 0.5.0 pushes afterwards is set aside where it is a rule, and
+  `Branch::migrate`, called again, converts it. Stores written by builds between
+  0.5.0 and this release are not provided for.
 - Nothing stored is rewritten. A rule is one entity under either word, since
   the word is not in what is stored.
 - A macro whose template writes `concept` holds that word as data. Rewriting
