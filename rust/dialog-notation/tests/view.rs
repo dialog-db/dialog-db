@@ -3916,6 +3916,15 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
                 "[:main ?n [:em [:b ?m]]]",
                 ["", "<main>N</main>", "<main>N<em><b>M</b></em></main>", ""],
             ),
+            (
+                "[:main {:onclick (:s/both! {:n ?n :m ?m})} [:em [:b ?n ?m]] [:i ?m]]",
+                [
+                    "<main></main>",
+                    "<main></main>",
+                    "<main><em><b>NM</b></em><i>M</i></main>",
+                    "<main><i>M</i></main>",
+                ],
+            ),
         ],
     )
     .await
