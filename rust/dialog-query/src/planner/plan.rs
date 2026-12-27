@@ -1235,6 +1235,69 @@ mod tests {
         assert!(interval.upper.is_none());
     }
 
+    /// A bound the planner works out never becomes one an author wrote
+    /// (#1255). What a comparison proves reaches the term of a query it
+    /// plans as a hint, and nothing asks it of a row there: no premise
+    /// states a bound before the plan, no step of the plan is a type
+    /// predicate holding one, and a negated read of the same variable has
+    /// no hint to take for its own.
+    #[dialog_common::test]
+    fn it_keeps_a_hint_apart_from_a_written_bound() {
+        let concept = ConceptDescriptor::try_from(vec![(
+            "age",
+            AttributeDescriptor::new(the!("person/age"), "", Cardinality::One, None),
+        )])
+        .unwrap();
+        let read = |kind: Option<Kind>| {
+            let age = Term::<Any>::var("age");
+            let mut terms = Parameters::new();
+            terms.insert("this".to_string(), Term::var("person"));
+            terms.insert(
+                "age".to_string(),
+                match kind {
+                    Some(kind) => age.with_kind(kind),
+                    None => age,
+                },
+            );
+            Proposition::Concept(ConceptQuery {
+                terms,
+                predicate: concept.clone(),
+            })
+        };
+        let bounded = |proposition: &Proposition| match proposition {
+            Proposition::Concept(query) => query
+                .terms
+                .iter()
+                .any(|(_, term)| stated::interval(term).is_some()),
+            _ => false,
+        };
+
+        let premises = vec![
+            Premise::Assert(read(None)),
+            Term::<Any>::var("age").at_least(Term::constant(30u64)),
+            Premise::Unless(Negation(read(None))),
+        ];
+        assert!(!premises.iter().any(stated::states));
+        let plan = Planner::from(premises).plan(&Environment::new()).unwrap();
+        let mut hinted = 0;
+        for step in &plan.steps {
+            match step.as_premise() {
+                Premise::Assert(Proposition::Constraint(Constraint::TypeOf(asked))) => {
+                    panic!("a hint is asked of the rows: {asked:?}")
+                }
+                Premise::Assert(read) => hinted += usize::from(bounded(&read)),
+                Premise::Unless(Negation(read)) => assert!(!bounded(&read), "{read}"),
+            }
+        }
+        assert_eq!(hinted, 1, "the read is planned with the hint");
+
+        // The same bound as its author writes it is asked.
+        let kind = Kind::from(ValueType::UnsignedInt)
+            .with_interval(&Value::UnsignedInt(30), true, true)
+            .unwrap();
+        assert!(stated::states(&Premise::Assert(read(Some(kind)))));
+    }
+
     /// A standalone `Maybe` premise cannot be planned at empty
     /// scope: set-widening needs a known entity ("absent for
     /// whom?"), so its schema hard-requires `?this` and the planner
