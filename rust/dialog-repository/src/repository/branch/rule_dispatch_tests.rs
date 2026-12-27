@@ -2,7 +2,8 @@
 //! rules whose guard the entity's facts can meet (see `dispatch` in
 //! `dialog-query`), and answers what evaluating every rule answers, in
 //! each layer: the primary, the session, each layer bound, and none
-//! named.
+//! named. The rules' premises read the primary (`in: memory:`), or say no
+//! layer in what is stored and so read every one.
 //!
 //! The oracle is the engine itself. Rules are indexed by guard only
 //! where enough of them share one, so a branch holding the two rules
@@ -49,9 +50,10 @@ fn label(kind: &str) -> String {
 }
 
 /// `shown(this) := label :- kind(this) = kind, label-kind(this) = label`,
-/// its body naming no layer.
-fn rule(kind: &str) -> Result<DeductiveRule> {
-    Ok(serde_json::from_value(json!({
+/// its body reading every layer where `every_layer`, and the primary
+/// otherwise.
+fn rule(kind: &str, every_layer: bool) -> Result<DeductiveRule> {
+    let mut rule = json!({
         "deduce": { "with": { "shown": { "the": SHOWN, "as": "text:", "cardinality": "many" } } },
         "when": [
             {
@@ -63,7 +65,12 @@ fn rule(kind: &str) -> Result<DeductiveRule> {
                 "where": { "this": variable("this"), "label": variable("shown") }
             }
         ]
-    }))?)
+    });
+    if !every_layer {
+        rule["when"][0]["assert"]["with"]["kind"]["in"] = json!("memory:");
+        rule["when"][1]["assert"]["with"]["label"]["in"] = json!("memory:");
+    }
+    Ok(serde_json::from_value(rule)?)
 }
 
 /// A read of [`SHOWN`] of [`SUBJECT`], or of every entity, in the layer
@@ -147,6 +154,7 @@ async fn answers<S: PeerSpace>(
     peer: &Peer<S>,
     name: &str,
     kinds: &[&str],
+    every_layer: bool,
 ) -> Result<Vec<(String, Vec<String>)>> {
     let repo = test_repo(session, peer).await;
     let local = repo.branch(name).open().perform(session).await?;
@@ -166,7 +174,7 @@ async fn answers<S: PeerSpace>(
         .await?;
     let mut changes = Changes::new();
     for kind in kinds {
-        (&rule(kind)?).assert(&mut changes);
+        (&rule(kind, every_layer)?).assert(&mut changes);
     }
     arrive(&remote, session, changes).await?;
     local
@@ -208,57 +216,39 @@ async fn answers<S: PeerSpace>(
 }
 
 async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    // Two rules share the guard: too few to dispatch by, so every read
-    // evaluates both.
-    let every = answers(session, peer, "every", &["order", "invoice"]).await?;
-    // Five do: a read of the subject evaluates the rules for the kinds
-    // its layer holds.
-    let dispatched = answers(
-        session,
-        peer,
-        "dispatched",
-        &["order", "invoice", "quote", "receipt", "refund"],
-    )
-    .await?;
-    assert_eq!(dispatched, every, "leaving rules out changes no answer");
+    // What a rule deduces is in no layer: the primary and a read naming
+    // none find it, and a read of the session or of each layer bound finds
+    // stored facts alone.
+    for (every_layer, deduced) in [(false, vec!["purchase"]), (true, vec!["bill", "purchase"])] {
+        // Two rules share the guard: too few to dispatch by, so every read
+        // evaluates both.
+        let every = answers(
+            session,
+            peer,
+            &format!("every-{every_layer}"),
+            &["order", "invoice"],
+            every_layer,
+        )
+        .await?;
+        // Five do: a read of the subject evaluates the rules for the kinds
+        // the layers their premises read hold.
+        let dispatched = answers(
+            session,
+            peer,
+            &format!("dispatched-{every_layer}"),
+            &["order", "invoice", "quote", "receipt", "refund"],
+            every_layer,
+        )
+        .await?;
+        assert_eq!(dispatched, every, "leaving rules out changes no answer");
 
-    let session_name = session_layer().to_string();
-    let of = |read: &str| -> Vec<String> {
-        dispatched
-            .iter()
-            .find(|(name, _)| name == read)
-            .map(|(_, rows)| rows.clone())
-            .unwrap_or_default()
-    };
-    assert_eq!(
-        of("primary bound=true"),
-        ["purchase"],
-        "an order in the primary"
-    );
-    assert_eq!(
-        of("session bound=true"),
-        ["bill"],
-        "an invoice in the session"
-    );
-    assert_eq!(
-        of("each bound=true"),
-        [
-            format!("bill {session_name}"),
-            "purchase memory:".to_string()
-        ],
-        "each kind in its layer, and no quote in either"
-    );
-    assert_eq!(
-        of("none bound=true"),
-        ["bill", "purchase"],
-        "both kinds across the layers"
-    );
-    for layer in ["primary", "session", "each", "none"] {
-        assert_eq!(
-            of(&format!("{layer} bound=false")),
-            of(&format!("{layer} bound=true")),
-            "the one entity holding facts answers a free read as a bound one"
-        );
+        for (read, rows) in &dispatched {
+            let expected = match read.starts_with("primary") || read.starts_with("none") {
+                true => deduced.clone(),
+                false => Vec::new(),
+            };
+            assert_eq!(rows, &expected, "{read}, every layer: {every_layer}");
+        }
     }
     Ok(())
 }

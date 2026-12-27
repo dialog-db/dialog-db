@@ -145,6 +145,8 @@ mod cold_merge_tests;
 #[cfg(test)]
 mod cold_number_join_tests;
 #[cfg(test)]
+mod cold_report_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
 mod cycle_growth_tests;
@@ -325,6 +327,8 @@ mod unparsed_key_tests;
 mod untriggered_effect_tests;
 #[cfg(test)]
 mod upgrade_firing_tests;
+#[cfg(test)]
+mod upgrade_unsettled_tests;
 #[cfg(test)]
 mod variable_relation_tests;
 #[cfg(test)]
