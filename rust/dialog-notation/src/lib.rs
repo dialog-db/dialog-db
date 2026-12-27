@@ -16,9 +16,10 @@
 //! a macro that checks markup and expands to a concept.
 //!
 //! ```clj
-//! (claim (:todo/title text) :xyz.todo/title)
-//! (claim (:todo/done boolean) :xyz.todo/done)
-//! (concept (?t :todo/item {:title ?x :done ?d})
+//! (claim :todo/title :the xyz.todo/title :as text)
+//! (claim :todo/done :the xyz.todo/done :as boolean)
+//! (claim :todo/item :the xyz.todo/item :as {:done boolean :title text})
+//! (assert (?t :todo/item {:title ?x :done ?d})
 //!   (?t :todo/title ?x)
 //!   (?t :todo/done ?d))
 //! (assert (todo:1 :todo/title "Buy milk" :todo/done false))
@@ -47,9 +48,10 @@
 //! let checked = check(
 //!     &analyzer,
 //!     &branch,
-//!     r#"(claim (:todo/title text) :xyz.todo/title)
-//!        (claim (:todo/done boolean) :xyz.todo/done)
-//!        (concept (?t :todo/item {:title ?x :done ?d})
+//!     r#"(claim :todo/title :the xyz.todo/title :as text)
+//!        (claim :todo/done :the xyz.todo/done :as boolean)
+//!        (claim :todo/item :the xyz.todo/item :as {:done boolean :title text})
+//!        (assert (?t :todo/item {:title ?x :done ?d})
 //!          (?t :todo/title ?x)
 //!          (?t :todo/done ?d))
 //!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
@@ -127,7 +129,7 @@
 //! use dialog_notation::{Analyzer, compile, parse};
 //!
 //! let trees = parse(
-//!     "(claim (:todo/text text) :xyz.todo/text)
+//!     "(claim :todo/text :the xyz.todo/text :as text)
 //!      (select (?t :todo/text ?x))",
 //! )?;
 //! let analyzer = Analyzer::new()?;
@@ -159,11 +161,11 @@
 //! # let repo = test_repo(&operator, &profile).await;
 //! # let branch = repo.branch("main").open().perform(&operator).await?;
 //! let document = r#"
-//!   (claim (:list/name text) :xyz.list/name)
-//!   (claim (:item/title text) :xyz.item/title)
-//!   (claim (:list/item* entity) :xyz.list/item)
-//!   (claim (:list/titles {:all any :n any}) :xyz.list/titles)
-//!   (claim (:list/size {:items any}) :xyz.list/size)
+//!   (claim :list/name :the xyz.list/name :as text)
+//!   (claim :item/title :the xyz.item/title :as text)
+//!   (claim :list/item* :the xyz.list/item :as entity)
+//!   (claim :list/titles :the xyz.list/titles :as {:all any :n any})
+//!   (claim :list/size :the xyz.list/size :as {:items any})
 //!   (assert (list:a :list/name "chores"))
 //!   (assert (list:a :list/item* item:1))
 //!   (assert (list:a :list/item* item:2))
@@ -172,9 +174,9 @@
 //!   (assert (item:2 :item/title "same"))
 //!   (assert (item:3 :item/title "other"))
 //!
-//!   (concept (?l :list/titles {:all (distinct ?x) :n (count ?x)})
+//!   (assert (?l :list/titles {:all (distinct ?x) :n (count ?x)})
 //!     (?l :list/name _) (?l :list/item* ?t) (?t :item/title ?x))
-//!   (concept (?l :list/size {:items (count ?t)})
+//!   (assert (?l :list/size {:items (count ?t)})
 //!     (?l :list/name _) (?l :list/item* ?t))
 //!
 //!   (select (?l :list/titles ?v))
@@ -375,7 +377,6 @@ impl Error {
             // The fact is shown as written.
             Error::Forged(a) => Error::Forged(a),
             Error::Concluded(a) => Error::Concluded(say(&a)),
-            Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             // The word is shown as written.
             Error::SizedFloat(a) => Error::SizedFloat(a),
@@ -392,7 +393,7 @@ impl Error {
             Error::UnknownFormula(a, name, instead) => {
                 Error::UnknownFormula(say(&a), name, instead)
             }
-            // The parameter name is the head's, as written.
+            // The field name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unpositioned(a, key) => Error::Unpositioned(say(&a), say(&key)),
             Error::Unfolded(a) => Error::Unfolded(say(&a)),
@@ -466,11 +467,13 @@ impl Error {
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
+            Error::FormLayer(a, b) => Error::FormLayer(say(&a), b),
             Error::InNoLayer(relation, layer) => Error::InNoLayer(relation, layer),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
+            Error::ClaimlessConcept(a, b, c) => Error::ClaimlessConcept(say(&a), b, c),
             Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
             Error::ByName(a, b) => Error::ByName(a, b),
             // The attribute and Dialog-DB's reason are shown as written.
@@ -558,7 +561,7 @@ impl Mistyped {
         };
         format!(
             "{} writes {}, which the definitions of {concepts} known here bind as {}, where its \
-             claim takes {}: {why}; declare a claim for the concept, or define it with {}",
+             claim takes {}: {why}; declare a claim for it, or define it with {}",
             self.write,
             self.variable,
             self.bound,
@@ -725,10 +728,10 @@ fn by_name(name: &str, rules: &[String]) -> String {
 fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
     match concept {
         true => format!(
-            "{claim} would take the place of the claim a concept of {earlier} gave it: what \
-             reads {earlier} would stop reading what that concept derived or what was written \
-             under its claim; give the claim another name, or retract the concept's rules and \
-             write the claim and then the concept, in one text or in two, and any rule that \
+            "{claim} would take the place of the claim a rule for {earlier} gave it: what \
+             reads {earlier} would stop reading what that rule concluded or what was written \
+             under its claim; give the claim another name, or retract the rules for {earlier} and \
+             write the claim and then the rules, in one text or in two, and any rule that \
              reads {earlier} after them"
         ),
         false => format!(
@@ -739,12 +742,13 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
     }
 }
 
-/// A write of a relation a concept derives ([`Error::Derived`]).
+/// A write of a relation a view derives, or a concept no claim is declared
+/// for ([`Error::Derived`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Derived {
     /// The write, as written.
     pub write: String,
-    /// The relation written, `:todo/home`: the concept's name.
+    /// The relation written, `:todo/home`: the view's or the concept's name.
     pub relation: String,
     /// The relations the concept's body reads, each once, in the order
     /// it reads them: what a document writes instead. Empty where the
@@ -777,7 +781,7 @@ fn derived(derived: &Derived) -> String {
         ),
     };
     format!(
-        "{} writes `{}`, a concept: a concept is read and never written; {instead}",
+        "{} writes `{}`, which is only derived, and has no place for a fact: {instead}",
         derived.write, derived.relation
     )
 }
@@ -795,7 +799,7 @@ pub struct Unlisted {
     /// The type the premises read the variable as, `entity`.
     pub bound: String,
     /// The claim to write for the concept the variable is read through,
-    /// `(claim (:k/r {:a [:done :todo]}) :domain.name/r)`, where none is
+    /// `(claim :k/r :the domain.name/r :as {:a [:done :todo]})`, where none is
     /// written and its definitions give cases the listing lists.
     pub claim: Option<String>,
     /// Where a `coalesce` gives the value, which of its source and its
@@ -835,9 +839,10 @@ impl Unlisted {
     fn remedy(&self) -> String {
         match &self.claim {
             Some(claim) => format!(
-                "no claim says the type of the concept {} is read through: write one before it, \
-                 `{claim}`",
-                self.variable
+                "no claim says the type of the relation {} is read through: write one before its rule, \
+                 `{claim}`{}",
+                self.variable,
+                crate::phase::claim::used_by(claim)
             ),
             None => read_listed(&self.variable, &self.listing),
         }
@@ -888,10 +893,10 @@ fn declaration(relation: &str) -> String {
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
         Some((domain, rest)) if phase::claim::attribute_shape(name) => format!(
-            "(claim (:{}/{rest} text) :{name})",
+            "(claim :{}/{rest} :the {name} :as text)",
             domain.rsplit('.').next().unwrap_or(domain)
         ),
-        _ => format!("(claim ({relation} text) :domain.name/name)"),
+        _ => format!("(claim {relation} :the domain.name/name :as text)"),
     }
 }
 
@@ -938,7 +943,7 @@ pub enum Error {
     /// view kept as a shape.
     #[error(
         "`{0}` is said of no definition: a relation is written among the parts of the form it \
-         is about, `(concept (?t :todo/card {{…}}) @name :todo/card …)`"
+         is about, `(assert (?t :todo/card {{…}}) @name :todo/card …)`"
     )]
     MisplacedSaid(String),
     /// A rule given a name among its parts, `:name :app.todo/flip`, the
@@ -946,7 +951,8 @@ pub enum Error {
     /// said of it, `@name :app.todo/flip`.
     #[error(
         "`:name {0}` is no part of a rule: what a rule is called is said of its form, a \
-         keyword after `@name`, as in `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
+         keyword after `@name`, as in `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)` \
+         or `(deduce {{…}} @name :app.todo/overdue)`"
     )]
     NameWithin(String),
     /// No rule says what a form is.
@@ -968,7 +974,7 @@ pub enum Error {
          part of the form",
         claim = match .0.strip_suffix('!') {
             // A command is claimed without its `!`, by its fields.
-            Some(command) => format!("(claim ({command} {{:field text}}) :domain.name/name)"),
+            Some(command) => format!("(claim {command} :the domain.name/name :as {{:field text}})"),
             None => declaration(.0),
         }
     )]
@@ -1017,15 +1023,6 @@ pub enum Error {
         "{0} concludes a channel fact: a deduction holds while its premises hold, and a channel fact lasts one invocation"
     )]
     Concluded(String),
-    /// A deduction says where its conclusion goes, the fact as written
-    /// and the layer: a deduced fact is in no layer, so only an inductive
-    /// rule says where what it writes goes.
-    #[error(
-        "{0} says its conclusion goes into {1}: a deduction concludes a fact that holds while \
-         its premises hold and is in no layer; write `(assert …)` where a write goes into a \
-         layer"
-    )]
-    Placed(String, String),
     /// A fact written with no entity, the fact given as written: a send
     /// where a rule retracts. A send writes; a rule reads a fact as a
     /// fact of its subject, and may leave the subject out.
@@ -1102,7 +1099,7 @@ pub enum Error {
     #[error("{0} applies `{1}`, which is no formula: {2}")]
     UnknownFormula(String, String, String),
     /// A write of a keyed concept that binds no key: the form, and the
-    /// parameter name of the head field that holds the key.
+    /// field name of the head field that holds the key.
     #[error("{0} writes no key: a keyed collection is written at its key, `{1}:`")]
     Unkeyed(String, String),
     /// A member of a positional relation keyed by what is no position:
@@ -1119,7 +1116,7 @@ pub enum Error {
     /// written. A concept's field gathers `(distinct ?x)` or `(count ?x)`
     /// and elects `(max ?x)` or `(min ?x)`, and no other fold.
     #[error(
-        "{0} is no fold a field takes: a concept's field gathers the set of the values, \
+        "{0} is no fold a field takes: a field of a rule's head gathers the set of the values, \
          `(distinct ?x)`, or their count, `(count ?x)`, and elects one, `(max ?x)` or `(min ?x)`; \
          a sum or a mean is a formula over what a field holds"
     )]
@@ -1290,7 +1287,7 @@ pub enum Error {
     /// claim and the domain: its facts are kept under one attribute.
     #[error(
         "{0} keeps its facts under the domain {1}: a domain alone is a collection's, \
-         `(claim (:list/item {{text entity}}) :app.list.item)`; any other claim names the \
+         `(claim :list/item :the app.list.item :as {{text entity}})`; any other claim names the \
          attribute its facts are kept under, a domain and a name, `:app.todo/title`"
     )]
     AttributeDomain(String, String),
@@ -1311,7 +1308,7 @@ pub enum Error {
     #[error(
         "{0} elects by `{2}` where {1} has no star, and so holds one value a subject: take the \
          `{2}` away and keep the rest as it is, or claim the relation as `{claim}*` to hold many. \
-         The `{2}` of its values in several layers is elected in a head, `(concept (?e :my/pick \
+         The `{2}` of its values in several layers is elected in a head, `(assert (?e :my/pick \
          {{:v ({2} ?v)}}) (?e {claim} ?v :in ?layer))`",
         claim = .1.trim_end_matches('!')
     )]
@@ -1321,7 +1318,7 @@ pub enum Error {
     /// several of is a concept or a rule whose head holds the tree.
     #[error(
         "{0} is starred, and a view's relation holds one page a subject: name it without the \
-         star, or write a concept or a rule whose head holds the tree, which holds every one"
+         star, or write a rule whose head holds the tree, which holds every one"
     )]
     StarredView(String),
     /// An event handler's key not spelled as HTML spells it, `:on/click`,
@@ -1349,7 +1346,7 @@ pub enum Error {
     /// variant of its own, `:in (max ?layer)`.
     #[error("{0} is {1}, which is not built")]
     Unbuilt(String, String),
-    /// A listing at a variable in what is written, `(deduce (?t :out/v
+    /// A listing at a variable in what is written, `(assert (?t :out/v
     /// ([:done :todo] ?v)) …)`, or in a view's markup: it says which cases
     /// are read, and a write reads nothing. The listing, and what to write
     /// instead.
@@ -1365,11 +1362,19 @@ pub enum Error {
          into the primary and read there"
     )]
     ClaimLayer(String, String, String),
-    /// A read `:in` a layer of a relation only a concept or a view
-    /// concludes, `(?t :todo/open ?o :in :session)`: what is concluded is
-    /// in no layer. The relation and the layer, as written.
+    /// A fact in a rule about syntax that names a layer other than
+    /// `:memory`, `(?form :syntax-form ?tree :in :session)`: the fact and
+    /// the layer, as written.
     #[error(
-        "{0} holds only what a concept or a view concludes, which is in no layer, so no read of \
+        "{0} says `:in {1}`: a form being compiled is in `:memory` only, with all that rules \
+         about syntax say of it. Write `:in :memory`, or leave `:in` out"
+    )]
+    FormLayer(String, String),
+    /// A read `:in` a layer of a relation only a view concludes,
+    /// `(?t :todo/item ?o :in :session)`: what a view concludes is in the
+    /// primary. The relation and the layer, as written.
+    #[error(
+        "{0} holds only what a view concludes, which is in :memory, so no read of \
          it `:in {1}` finds any: write `:in {1}` on the premises of its definition, and read \
          {0} with no `:in`"
     )]
@@ -1399,6 +1404,16 @@ pub enum Error {
         read = .2.join(" and as ")
     )]
     Disjoint(String, String, Vec<String>),
+    /// A concept of a name no claim declares: the form, the name, and the
+    /// type its body gives the relation, for the claim to write. The claim
+    /// says where facts of the relation are kept; the concept only adds
+    /// what it concludes.
+    #[error(
+        "{0} concludes `:{1}`, a relation no claim declares: declare it, `{claim}`{used}",
+        claim = crate::phase::claim::to_declare(.1, .2),
+        used = crate::phase::claim::used_by(&crate::phase::claim::to_declare(.1, .2))
+    )]
+    ClaimlessConcept(String, String, String),
     /// A claim that would take the place of a claim of its name and value
     /// naming another attribute, declared by an earlier document or
     /// earlier in this one, or inferred by a concept: the claim as
@@ -1590,16 +1605,16 @@ pub enum Error {
          the same name, and a rule about it reads the name: claim one of them by another name"
     )]
     TwoMeanings(String, String),
-    /// A top-level `assert` or `retract` written with premises, the form
-    /// as written: retired once `effect` landed (R58). A top-level write
-    /// writes once, and what is written whenever a fact comes to hold is
-    /// an effect, which names the fact it fires on and is called by a name
-    /// a revoke takes.
+    /// A top-level `retract` written with premises, the form as written. An
+    /// `assert` with premises is a rule, whose head holds while they do; a
+    /// rule takes back nothing, and what is retracted whenever a fact comes
+    /// to hold is retracted by an effect.
     #[error(
-        "{0} writes at the top level with premises, and a top-level `assert` or `retract` \
-         writes once: write what is written when a fact comes to hold as an effect, \
-         `(effect (?todo :todo/toggle! {{}}) @name :app.todo/flip premise… (assert (?todo \
-         :todo/status ?next)))`"
+        "{0} has premises, and a `retract` outside an effect takes one fact back, once: to \
+         retract when a fact comes to hold, write an effect, `(effect (?todo :todo/drop! {{}}) \
+         premise… (retract (?todo :todo/status ?status)))`; for a fact that holds only while \
+         something else does, write `(assert (?todo :todo/status ?status) premise…)`, which \
+         ends by itself"
     )]
     PremisedWrite(String),
     /// A fact written on its own that is no command, the fact as written:
