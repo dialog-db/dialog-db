@@ -850,10 +850,10 @@ fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError
     if first != Ordering::Greater {
         return Ok(None);
     }
-    let proposition = Proposition::Constraint(Constraint::Equality(Equality {
-        this: is.clone().into(),
-        is: this.clone().into(),
-    }));
+    let proposition = Proposition::Constraint(Constraint::Equality(Equality::between(
+        is.clone(),
+        this.clone(),
+    )));
     Ok(Some(match premise {
         Premise::Assert(_) => Premise::Assert(proposition),
         Premise::Unless(_) => Premise::Unless(Negation(proposition)),

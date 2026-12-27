@@ -186,7 +186,7 @@ impl Constraint {
                 .unwrap_or_else(Term::blank)
         };
         match self {
-            Constraint::Equality(_) => {
+            Constraint::Equality(equality) => {
                 // A side may be a map or a list of terms, which
                 // no single term stands for.
                 let side = |name: &str| {
@@ -195,7 +195,7 @@ impl Constraint {
                         .or_else(|| current.pattern(name))
                         .unwrap_or_else(|| Pattern::Term(Term::blank()))
                 };
-                Constraint::Equality(Equality::between(side("this"), side("is")))
+                Constraint::Equality(equality.with_sides(side("this"), side("is")))
             }
             Constraint::Coalesce(_) => {
                 Constraint::Coalesce(Coalesce::new(slot("source"), slot("fallback"), slot("is")))

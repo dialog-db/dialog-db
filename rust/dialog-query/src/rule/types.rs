@@ -37,7 +37,7 @@ use crate::pattern::Pattern;
 use crate::planner::field_kind;
 use crate::planner::fit::{self, Typed};
 use crate::planner::plan::MET;
-use crate::rule::deductive::rename::{rename_premises, variables};
+use crate::rule::deductive::rename::{Rename, rename_premises, variables};
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
@@ -1750,6 +1750,10 @@ impl TypeEnv {
             *given > 1 && ways.len() > 1 && ways.iter().any(|way| reads_several(way))
         });
         let mut seen: BTreeMap<String, Kind> = BTreeMap::new();
+        // A concept read of a `float:` field gives a sized type of whole
+        // numbers none of its fractions, so that type sees them after it. A
+        // whole type of no size takes no `float:` read, and is refused.
+        let floats = Self::read_as_floats(premises);
         for (name, declared) in head {
             let Some(own) = declared.number_reading() else {
                 continue;
@@ -1773,7 +1777,9 @@ impl TypeEnv {
             };
             // Under `unless` a read gives the head nothing to look up by.
             let looked_up = || of(&held).contains(&own);
-            if !Self::sees(&own, &of(&read), &of(&made), looked_up, mentions) {
+            let sees = Self::sees(&own, &of(&read), &of(&made), looked_up, mentions);
+            let floats = || floats.iter().any(|name| tied.class(name) == class);
+            if !sees && (own.sized_view().is_none() || looked_up() || !floats()) {
                 continue;
             }
             // One written into two fields is seen through both types.
@@ -2316,9 +2322,18 @@ impl TypeEnv {
         if self.seen.is_empty() {
             return Ok(None);
         }
-        let met = |name: &str| format!("{name}{MET}");
-        let map = self.seen.keys().map(|name| (name.clone(), met(name)));
-        let map = map.collect();
+        // An author may have a variable of that name too.
+        let own = variables(premises);
+        let map: Rename = (self.seen.keys())
+            .map(|name| {
+                let mut met = format!("{name}{MET}");
+                while own.contains(&met) || self.seen.contains_key(&met) {
+                    met.push_str(MET);
+                }
+                (name.clone(), met)
+            })
+            .collect();
+        let met = |name: &str| map[name].clone();
         let mut lowered = Vec::with_capacity(premises.len() + self.seen.len());
         for premise in premises {
             match self.makes(premise) {
@@ -2328,7 +2343,7 @@ impl TypeEnv {
         }
         lowered.extend(self.seen.iter().map(|(name, kind)| {
             Premise::Assert(Proposition::Constraint(Constraint::Equality(
-                Equality::new(
+                Equality::seeing(
                     Term::typed_var(name.clone(), kind.clone()),
                     Term::var(met(name)),
                 ),

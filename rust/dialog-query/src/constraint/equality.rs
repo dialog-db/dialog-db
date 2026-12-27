@@ -13,7 +13,6 @@ use std::fmt;
 
 use crate::corpus::Type as ValueType;
 use crate::pattern::Pattern;
-use crate::planner::plan::MET;
 use crate::rule::types::TypeEnv;
 use crate::selection::Match;
 use crate::type_system::Type as Kind;
@@ -59,6 +58,11 @@ pub struct Equality {
     pub this: Pattern,
     /// The right-hand parameter of the equality constraint
     pub is: Pattern,
+    /// Whether the left is a variable of a head, given what its type sees of
+    /// the number in the right ([`Self::seeing`]). The engine alone makes
+    /// such a one, of a body it runs: no rule is written or stored with it.
+    #[serde(skip)]
+    sees: bool,
 }
 
 /// The kind a side of an equality has: a leaf's own, and any composite's
@@ -156,6 +160,7 @@ impl Equality {
         Self {
             this: side(self.this),
             is: side(self.is),
+            sees: false,
         }
     }
 
@@ -164,13 +169,9 @@ impl Equality {
     /// ([`TypeEnv::lowered`]). It goes that way alone: many numbers are seen
     /// as one, `3.5` and `3` as the integer `3`, so what is asked of the
     /// first says of the second only which to leave out.
-    fn sees(&self) -> Option<(&Term<Any>, &Term<Any>)> {
+    pub(crate) fn sees(&self) -> Option<(&Term<Any>, &Term<Any>)> {
         match (&self.this, &self.is) {
-            (Pattern::Term(this), Pattern::Term(is)) => is
-                .name()
-                .and_then(|name| name.strip_suffix(MET))
-                .is_some_and(|name| this.name() == Some(name))
-                .then_some((this, is)),
+            (Pattern::Term(this), Pattern::Term(is)) => self.sees.then_some((this, is)),
             _ => None,
         }
     }
@@ -221,6 +222,17 @@ impl Equality {
         Self {
             this: Pattern::Term(this),
             is: Pattern::Term(is),
+            sees: false,
+        }
+    }
+
+    /// What gives `head`, a variable of a head, what its type sees of the
+    /// number that `met` holds, which the premises meet in
+    /// ([`TypeEnv::lowered`]).
+    pub(crate) fn seeing(head: Term<Any>, met: Term<Any>) -> Self {
+        Self {
+            sees: true,
+            ..Self::new(head, met)
         }
     }
 
@@ -230,6 +242,16 @@ impl Equality {
         Self {
             this: this.into(),
             is: is.into(),
+            sees: false,
+        }
+    }
+
+    /// This equality between other sides.
+    pub(crate) fn with_sides(&self, this: Pattern, is: Pattern) -> Self {
+        Self {
+            this,
+            is,
+            sees: self.sees,
         }
     }
 

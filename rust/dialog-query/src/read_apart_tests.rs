@@ -553,6 +553,42 @@ async fn it_sees_what_two_reads_meet_in_through_the_type_concluded() -> Result<(
     ];
     let heads = &reads[..5];
     let mut wrong = Vec::new();
+
+    // No name an author gives a variable is one the engine takes for its own.
+    for head in heads {
+        for flip in [false, true] {
+            let tie = |name| {
+                if flip {
+                    equal(name, "o")
+                } else {
+                    equal("o", name)
+                }
+            };
+            let writings = |name| {
+                [
+                    vec![direct("m/c", "o", "any"), tie(name)],
+                    vec![direct("m/c", name, "any"), tie(name)],
+                    vec![
+                        direct("m/c", "o", "any"),
+                        direct("m/d", name, "any"),
+                        tie(name),
+                    ],
+                    vec![
+                        direct("m/c", "o", "any"),
+                        direct("m/d", "o", "float:"),
+                        tie(name),
+                    ],
+                ]
+            };
+            let plain = writings("y").into_iter().zip(writings("o~met"));
+            for (at, (plain, named)) in plain.enumerate() {
+                let plain = ask(head, plain).await?.map_err(anyhow::Error::msg)?;
+                let named = ask(head, named).await?.map_err(anyhow::Error::msg)?;
+                assert!(!plain.is_empty(), "{head} {at}");
+                assert_eq!(plain, named, "{head}, writing {at}, flipped {flip}");
+            }
+        }
+    }
     let (mut asked, mut refused) = (0, 0);
     for one in reads {
         let first = ask("any", vec![direct("m/c", "o", one)]).await?;
