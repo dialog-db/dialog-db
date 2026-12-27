@@ -265,8 +265,12 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         retract: Vec::new(),
         keys: core.keys.clone(),
     };
-    let demanded = demands(core, relations);
-    let guards = guards(core, relations);
+    // What a rule that keeps the candidates of a head that elects writes is
+    // judged as the head is, by the claim of the relation it concludes.
+    let electing = electing(core, relations);
+    let judging = electing.as_ref().unwrap_or(core);
+    let demanded = demands(judging, relations);
+    let guards = guards(judging, relations);
     // What each premise of `:when` that reads a claim is a value of.
     let mut read_as: Vec<(usize, Type)> = Vec::new();
     // A number written out that a comparison sets against a variable read
@@ -299,6 +303,7 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
             });
             let member = near.as_ref().unwrap_or(member);
             let (mut premise, used, kind) = narrowed_premise(member, relations, &demanded, &types)?;
+            let kind = kind.or_else(|| elects(&premise, core).then_some(Type::Any));
             if let (Premise::Fact(fact), Some(kind), "when") = (&mut premise, kind, set) {
                 fact.is = guarded(&fact.is, &kind, &guards, Guard::Open);
                 read_as.push((at, kind));
@@ -347,7 +352,7 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
                     bound: &demanded.bound,
                     read_as: &read_as,
                 };
-                written_misfits(core, &mut primitive.when, &guards, relations)
+                written_misfits(judging, &mut primitive.when, &guards, relations)
             }
             Err(refusals) => refusals,
         },
@@ -379,6 +384,74 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         uses,
         warnings: unmet(core, relations),
     })
+}
+
+/// Where `core` keeps the candidates of a head that elects a field
+/// (`super::expand::word::conclude`), the rule as the author wrote it, the
+/// head with its field a plain variable: its premises are theirs, and each
+/// record it keeps is a record of the relation the head concludes, which the
+/// attribute it is kept under names by a hash. `None` of any other rule.
+fn electing(core: &Core, relations: &Relations) -> Option<Core> {
+    let kept: Vec<(&Member, Fact, String)> = core
+        .assert
+        .iter()
+        .filter_map(|member| {
+            let fact = Fact::read(&member.form).ok()??;
+            let The::Attribute(attribute) = &fact.the else {
+                return None;
+            };
+            let attribute = attribute.clone();
+            attribute
+                .starts_with(crate::syntax::DERIVED)
+                .then_some((member, fact, attribute))
+        })
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    let mut asserted = Vec::new();
+    for name in relations.names() {
+        for (ranks, records) in super::expand::word::conclude::candidates(name) {
+            let of = |attribute: &str| kept.iter().find(|(_, _, the)| the == attribute);
+            if let (Some((_, rank, _)), Some((member, record, _))) = (of(&ranks), of(&records)) {
+                asserted.push(Member {
+                    form: Syntax::Application(
+                        Box::new(rank.of.clone()),
+                        crate::syntax::Parameters {
+                            items: vec![super::keyword(name), record.is.clone()],
+                            terms: Default::default(),
+                        },
+                    ),
+                    ..(*member).clone()
+                });
+            }
+        }
+    }
+    (!asserted.is_empty()).then(|| Core {
+        assert: asserted,
+        ..core.clone()
+    })
+}
+
+/// Whether `premise` reads the rank a head of `core` elects its record by
+/// among those its candidates are kept under.
+fn elects(premise: &Premise, core: &Core) -> bool {
+    let Premise::Fact(fact) = premise else {
+        return false;
+    };
+    let The::Attribute(attribute) = &fact.the else {
+        return false;
+    };
+    matches!(fact.selector, Selector::Max | Selector::Min)
+        && attribute.starts_with(crate::syntax::DERIVED)
+        && core
+            .assert
+            .iter()
+            .filter_map(|member| fact_parts(&member.form)?.1.as_label())
+            .any(|name| {
+                super::expand::word::conclude::candidates(name)
+                    .any(|(ranks, _)| ranks == *attribute)
+            })
 }
 
 /// What is wrong with the parts of `core` taken together, each of its

@@ -2361,6 +2361,11 @@ impl Relations {
             .collect()
     }
 
+    /// Every name a claim is declared under.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.claims.keys().map(String::as_str)
+    }
+
     /// Keep that a definition derives as `derivation` says, beside what
     /// others of its attribute read.
     pub(crate) fn derive(&mut self, derivation: &Derivation) {

@@ -449,6 +449,16 @@ impl Elector {
     }
 }
 
+/// The attribute a head of the relation `name` that elects a field keeps the
+/// ranks of its candidates under, and the one it keeps their records under.
+/// Of each elector, since a relation's definitions may use both.
+pub(crate) fn candidates(name: &str) -> impl Iterator<Item = (String, String)> {
+    [Elector::Max, Elector::Min].into_iter().filter_map(|by| {
+        let domain = crate::syntax::derived(by.domain(), name).ok()?;
+        Some((format!("{domain}/rank"), format!("{domain}/record")))
+    })
+}
+
 /// A concept whose head's record has a field written `(max ?rank)` or
 /// `(min ?rank)`: it elects one whole record a subject
 /// (`design/notation-integration.md`, A3).
