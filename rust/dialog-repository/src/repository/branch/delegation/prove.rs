@@ -23,16 +23,19 @@
 //!   tells whether it is one that serves the claim (see [`Record::add`]). So
 //!   one that is held nowhere asks no remote.
 //!
-//! Each audience is expanded once, the ones the fewest links away first. What
+//! Each audience is expanded once, the ones the fewest links away first. All
+//! that are as many links away are looked up together, and their delegations
+//! are considered in the order the audiences were met. What
 //! can prove the claim from an audience on does not depend on the links that
 //! led to it: each link is checked against the claim, not against the link
 //! before it. So the first way to an audience, which is a shortest one, stands
 //! for all of them, a cyclic graph cannot loop the walk, and `MAX_DEPTH` cuts
 //! off only what no chain of that many links proves.
 
+use async_stream::try_stream;
 use dialog_capability::access::{AuthorizeError, Certificate as _, Proof as _, TimeRange};
 use dialog_capability::{ANY_SUBJECT, Did, Fork, Provider};
-use dialog_common::{Blake3Hash as NodeHash, ConditionalSync};
+use dialog_common::{Blake3Hash as NodeHash, ConditionalSend, ConditionalSync};
 use dialog_corpus::tree::{CorpusNode, spilled_reference};
 use dialog_corpus::{
     AttributeKey, AttributeKeyPart, Datum, DialogCorpusError, Entity, EntityKey, EntityKeyPart,
@@ -49,9 +52,10 @@ use dialog_ucan::{Scope, UcanCertificate, UcanDelegation, UcanProof};
 use dialog_ucan_core::DelegationChain;
 use dialog_ucan_core::command::Command;
 use dialog_ucan_core::subject::Subject as UcanSubject;
-use futures_util::{StreamExt as _, stream};
+use futures_util::future::Either;
+use futures_util::{Stream, StreamExt as _, stream};
 use ipld_core::cid::Cid;
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::str::from_utf8;
 
@@ -472,7 +476,9 @@ struct Hop {
     chain: Vec<(UcanCertificate, TimeRange)>,
 }
 
-/// How many envelopes are asked for at once, after the first direct one.
+/// How many audiences of a level are looked up at once, how many delegations'
+/// facts beside them, and how many envelopes after those. A peer can write any
+/// number of delegations; what one wait asks for stays within these.
 const WIDTH: usize = 16;
 
 fn malformed(context: &str, error: impl Display) -> AuthorizeError {
@@ -546,105 +552,101 @@ impl ProveDelegation<'_> {
         let store = erased(env);
 
         let mut met = HashSet::from([self.principal.clone()]);
-        let mut queue = VecDeque::from([Hop {
+        let mut level = vec![Hop {
             audience: self.principal.clone(),
             chain: Vec::new(),
-        }]);
+        }];
 
-        while let Some(hop) = queue.pop_front() {
-            // The queue holds the shorter chains before the longer ones.
-            if hop.chain.len() >= MAX_DEPTH {
-                break;
-            }
+        for _ in 0..MAX_DEPTH {
+            level = {
+                // The candidates of the level, in the order of its hops. Their
+                // facts filter and order them without a single decode.
+                let candidates = self
+                    .addressed(&level, store)
+                    .map(|found| {
+                        let (walk, subject) = (&self, &subject);
+                        async move {
+                            let (hop, entity) = found?;
+                            let candidate = walk.candidate(branch, store, entity, subject).await?;
+                            Ok::<_, AuthorizeError>(candidate.map(|candidate| (hop, candidate)))
+                        }
+                    })
+                    .buffered(WIDTH);
+                futures_util::pin_mut!(candidates);
 
-            // One audience-scoped scan yields the hop's candidate entities;
-            // their facts filter and order them without a single decode.
-            let candidates = Select::new(
-                branch,
-                Selector::new()
-                    .the(DELEGATION_AUDIENCE.parse().expect("valid attribute"))
-                    .is(Value::String(hop.audience.to_string())),
-            )
-            .execute(store)
-            .await
-            .map_err(|error| malformed("candidate scan failed", error))?;
-            futures_util::pin_mut!(candidates);
-
-            let mut direct: Option<Vec<Candidate>> = None;
-            let mut indirect: Vec<Candidate> = Vec::new();
-
-            while let Some(item) = candidates.next().await {
-                let fact = match item.and_then(|view| view.to_owned()) {
-                    Ok(fact) => fact,
-                    Err(error) => {
-                        skip_unread(None, &format!("a delegation to {}", hop.audience), error)?;
+                let mut direct: Option<Vec<(&Hop, Candidate)>> = None;
+                let mut indirect: Vec<(&Hop, Candidate)> = Vec::new();
+                while let Some(candidate) = candidates.next().await {
+                    let Some((hop, candidate)) = candidate? else {
                         continue;
+                    };
+                    if candidate.issuer != subject {
+                        if !met.contains(&candidate.issuer) {
+                            indirect.push((hop, candidate));
+                        }
+                    } else if let Some(others) = &mut direct {
+                        others.push((hop, candidate));
+                    } else {
+                        // Direct grant: admit immediately. The first one whose
+                        // envelope verifies completes the chain.
+                        if let Some(admitted) = self
+                            .admit(branch, env, &candidate, &hop.audience, &subject)
+                            .await?
+                        {
+                            return Ok(self.proof(hop.chain.clone(), admitted));
+                        }
+                        direct = Some(Vec::new());
                     }
-                };
-                let Some(candidate) = self.candidate(branch, store, fact.of, &subject).await?
-                else {
-                    continue;
-                };
+                }
 
-                if candidate.issuer != subject {
-                    if !met.contains(&candidate.issuer) {
-                        indirect.push(candidate);
+                // The first direct grant did not serve: the others, together.
+                let admissions = direct.into_iter().flatten().map(|(hop, candidate)| {
+                    let (walk, subject) = (&self, &subject);
+                    async move {
+                        let admitted = walk
+                            .admit(branch, env, &candidate, &hop.audience, subject)
+                            .await;
+                        (hop, admitted)
                     }
-                } else if let Some(others) = &mut direct {
-                    others.push(candidate);
-                } else {
-                    // Direct grant: admit immediately. The first one whose
-                    // envelope verifies completes the chain.
-                    if let Some(admitted) = self
-                        .admit(branch, env, &candidate, &hop.audience, &subject)
-                        .await?
-                    {
-                        return Ok(self.proof(hop.chain, admitted));
+                });
+                let mut admissions = stream::iter(admissions).buffered(WIDTH);
+                while let Some((hop, admitted)) = admissions.next().await {
+                    if let Some(admitted) = admitted? {
+                        return Ok(self.proof(hop.chain.clone(), admitted));
                     }
-                    direct = Some(Vec::new());
                 }
-            }
 
-            // The first direct grant did not serve: the others, together.
-            let admissions = direct.into_iter().flatten().map(|candidate| {
-                let (walk, hop, subject) = (&self, &hop, &subject);
-                async move {
-                    walk.admit(branch, env, &candidate, &hop.audience, subject)
-                        .await
+                // No direct grant at this level: admit the indirect candidates,
+                // whose issuers are the next one.
+                let admissions = indirect.into_iter().map(|(hop, candidate)| {
+                    let (walk, subject) = (&self, &subject);
+                    async move {
+                        let admitted = walk
+                            .admit(branch, env, &candidate, &hop.audience, subject)
+                            .await;
+                        (hop, candidate.issuer, admitted)
+                    }
+                });
+                let mut admissions = stream::iter(admissions).buffered(WIDTH);
+                let mut next = Vec::new();
+                while let Some((hop, issuer, admitted)) = admissions.next().await {
+                    let Some(admitted) = admitted? else {
+                        continue;
+                    };
+                    if met.insert(issuer.clone()) {
+                        let mut chain = hop.chain.clone();
+                        chain.insert(0, admitted);
+                        next.push(Hop {
+                            audience: issuer,
+                            chain,
+                        });
+                    }
                 }
-            });
-            let mut admissions = stream::iter(admissions).buffered(WIDTH);
-            while let Some(admitted) = admissions.next().await {
-                if let Some(admitted) = admitted? {
-                    drop(admissions);
-                    return Ok(self.proof(hop.chain, admitted));
-                }
-            }
-
-            // No direct grant at this hop: admit the indirect candidates and
-            // queue the next hops.
-            let admissions = indirect.into_iter().map(|candidate| {
-                let (walk, hop, subject) = (&self, &hop, &subject);
-                async move {
-                    let admitted = walk
-                        .admit(branch, env, &candidate, &hop.audience, subject)
-                        .await;
-                    (candidate.issuer, admitted)
-                }
-            });
-            let mut admissions = stream::iter(admissions).buffered(WIDTH);
-            while let Some((issuer, admitted)) = admissions.next().await {
-                let Some(admitted) = admitted? else {
-                    continue;
-                };
-                if met.insert(issuer.clone()) {
-                    let mut chain = hop.chain.clone();
-                    chain.insert(0, admitted);
-                    queue.push_back(Hop {
-                        audience: issuer,
-                        chain,
-                    });
-                }
+                drop(admissions);
+                next
+            };
+            if level.is_empty() {
+                break;
             }
         }
 
@@ -652,6 +654,51 @@ impl ProveDelegation<'_> {
             claimed: self.principal.clone(),
             authorized: subject,
         })
+    }
+
+    /// The delegations to each audience of `level`, in its order. The
+    /// audiences are looked up together, so that a level costs the wait of one
+    /// of them. A single audience is read as far as is asked for: where one of
+    /// its first grants serves, the rest is not read.
+    fn addressed<'a>(
+        &'a self,
+        level: &'a [Hop],
+        store: &'a dyn TreeEnv,
+    ) -> impl Stream<Item = Result<(&'a Hop, Entity), AuthorizeError>> + ConditionalSend + 'a {
+        match level {
+            [hop] => Either::Left(self.addressed_to(hop, store)),
+            level => Either::Right(
+                stream::iter(level)
+                    .map(move |hop| self.addressed_to(hop, store).collect::<Vec<_>>())
+                    .buffered(WIDTH)
+                    .flat_map(stream::iter),
+            ),
+        }
+    }
+
+    /// The delegations to the audience of `hop`: one scan of its facts.
+    fn addressed_to<'a>(
+        &'a self,
+        hop: &'a Hop,
+        store: &'a dyn TreeEnv,
+    ) -> impl Stream<Item = Result<(&'a Hop, Entity), AuthorizeError>> + ConditionalSend + 'a {
+        try_stream! {
+            let selector = Selector::new()
+                .the(relation(DELEGATION_AUDIENCE)?)
+                .is(Value::String(hop.audience.to_string()));
+            let facts = Select::new(self.branch, selector)
+                .execute(store)
+                .await
+                .map_err(|error| malformed("candidate scan failed", error))?;
+            for await fact in facts {
+                match fact.and_then(|view| view.to_owned()) {
+                    Ok(fact) => yield (hop, fact.of),
+                    Err(error) => {
+                        skip_unread(None, &format!("a delegation to {}", hop.audience), error)?;
+                    }
+                }
+            }
+        }
     }
 
     /// The proof made of `chain` and of `admitted`, the direct grant that

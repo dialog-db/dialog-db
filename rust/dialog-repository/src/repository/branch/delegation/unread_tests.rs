@@ -1035,3 +1035,49 @@ async fn it_reads_each_delegation_once() -> Result<()> {
     assert_eq!(asked, [6, 6]);
     Ok(())
 }
+
+/// How many trips and how many requests a proof takes, on a replica that holds
+/// nothing yet, for a holder with `grantors` grants, each the end of a chain
+/// of its own of `links`, of which the last one reaches the space.
+async fn from_many<S: PeerSpace>(
+    served: &Served<S>,
+    peers: (&Peer<S, Session>, &Peer<S>),
+    grantors: usize,
+    links: usize,
+) -> Result<(Branch, Did, Did)> {
+    let (upstream, operator) = (&served.upstream, &served.operator);
+    let ends = signers(grantors + 2).await?;
+    let (holder, space) = (&ends[0], &ends[1]);
+    for (at, stranger) in ends[2..].iter().enumerate() {
+        let from = if at + 1 == grantors { space } else { stranger };
+        link(upstream, operator, from, &signers(links - 1).await?, holder).await?;
+    }
+    upstream.push().perform(operator).await?.context("push")?;
+    let branch = served.replica(peers.0, peers.1).await?;
+    Ok((branch, holder.did(), space.did()))
+}
+
+/// The grantors of a holder are asked about together: a proof through one of
+/// eight takes about the trips of a proof through the only one, and not the
+/// trips of one after the other.
+#[dialog_common::test]
+async fn it_looks_for_the_grantors_of_a_level_together() -> Result<()> {
+    let served = Served::new(test_session_with_peer().await).await?;
+    let mut trips = Vec::new();
+    for grantors in [1, 8] {
+        let mut sum = 0;
+        for _ in 0..4 {
+            let (session, peer) = test_session_with_peer().await;
+            let made = from_many(&served, (&session, &peer), grantors, 4).await?;
+            let (branch, holder, space) = made;
+            let env = Counting::new(session);
+            let walk = branch.delegations().prove(holder, storage(&space));
+            let proof = walk.perform(&env).await?;
+            assert_eq!(proof.proofs().len(), 4);
+            sum += env.fetch_chain();
+        }
+        trips.push(sum);
+    }
+    assert!(trips[1] < trips[0] * 2, "{trips:?}");
+    Ok(())
+}
