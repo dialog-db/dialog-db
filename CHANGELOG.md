@@ -4790,8 +4790,19 @@ What this changes for you:
   before, with `CommitError::LayerUnread`.
 - Where nothing holds a block of the layer any more, the effects that read it
   wait for good. `Stack::set_aside` names the layer and why it does not read.
+- A value too large for its row is stored beside the layer's tree. Where the tree
+  is here and only such a value is not, the save lands as well, and the effect
+  that asked for the value waits. It waits as a whole: a document it could read
+  that wakes it meanwhile fires with it later, once. The layer goes on being
+  read and written, and other effects over it fire. A stack that met the
+  missing value asks for it again after its next sync, and one opened anew at
+  its first commit.
 - New: `Stack::waiting` lists the effects that wait, each with the layer that
-  holds it and the layers it waits for, also in a stack opened again.
+  holds it and the layers it waits for, also in a stack opened again. One that
+  waits for a large value is listed there without the layer until the first
+  commit of that stack has asked for the value.
+- A read of a large value that no store holds says which:
+  `spilled value missing from store: blake3#…`.
 - `UnreadLayer` now comes out by its own variant where a commit's rules met the
   layer while probing or while settling a cell of one value, which gave
   `CommitError::Induction` or `CommitError::Succession` with the error as text.

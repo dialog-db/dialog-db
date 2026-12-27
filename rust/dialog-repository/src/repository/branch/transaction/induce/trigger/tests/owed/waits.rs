@@ -269,7 +269,68 @@ async fn too_large<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
         stacked!(branch, &operator, note("doc:60")?);
         fires.push(row("doc:9", &large));
         assert!(written().await? == fires, "{case}: once it is there");
+        lacking(&branch, &operator, case, &away, &large).await?;
     }
+    Ok(())
+}
+
+/// While one stack lacks a large value of `memory:other`, the layer is read and
+/// written as before, by a save that wakes the effect too, and the value is
+/// asked for once. What waited fires once in a stack that has it.
+async fn lacking<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    case: &str,
+    away: &[(Blake3Hash, Fault)],
+    large: &str,
+) -> Result<()> {
+    HeldCaches::of(operator).clear();
+    let mut gone = Changes::new();
+    gone.dissociate(
+        "log/seen".parse()?,
+        "doc:9".parse()?,
+        Value::String(large.into()),
+    );
+    gone.dissociate(
+        "cmd/done".parse()?,
+        "doc:9".parse()?,
+        Value::String("a".into()),
+    );
+    stacked!(branch, operator, gone);
+    HeldCaches::of(operator).clear();
+    let failing = Failing::new(operator.clone());
+    for (value, fault) in away {
+        failing.fault(value.clone(), *fault);
+    }
+    branch.refresh(&failing).await?;
+    let stack = branch.stack().perform(&failing).await?;
+    stack.assert(done(&["doc:9"])?).perform(&failing).await?;
+    let failed = failing.failed();
+    assert_ne!(failed, 0, "{case}: the effect asks for the value");
+    for changes in [
+        write(OTHER, "doc/title", "doc:4", "a")?,
+        write(OTHER, "cmd/done", "doc:4", "a")?,
+        write(OTHER, "doc/body", "doc:5", "a")?,
+    ] {
+        stack.assert(changes).perform(&failing).await?;
+    }
+    assert_eq!(failing.failed(), failed, "{case}: it is asked for once");
+    let named = effect(None, None)?.this();
+    let waits = stack.waiting().perform(&failing).await?;
+    let waits: Vec<_> = waits.into_iter().map(|it| (it.effect, it.layers)).collect();
+    assert_eq!(waits, [(Some(named), vec![OTHER.parse()?])], "{case}");
+    HeldCaches::of(operator).clear();
+    branch.refresh(operator).await?;
+    let read = branch.stack().perform(operator).await?;
+    let rows = seen(&read, operator, None).await?;
+    let fires = rows.iter().any(|row| row.starts_with("doc:4"));
+    assert!(!fires, "{case}: what wakes it now waits with it");
+    stacked!(branch, operator, note("doc:61")?);
+    let stack = branch.stack().perform(operator).await?;
+    let rows = seen(&stack, operator, None).await?;
+    let fires = ["doc:4", "doc:9"].map(|of| rows.iter().filter(|row| row.starts_with(of)).count());
+    assert_eq!(fires, [1, 1], "{case}: both, once the value is there");
+    assert_eq!(stack.waiting().perform(operator).await?, [], "{case}");
     Ok(())
 }
 

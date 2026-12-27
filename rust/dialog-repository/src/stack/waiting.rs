@@ -22,7 +22,9 @@ pub struct WaitingEffect {
     pub held_in: Entity,
     /// The layers that do not read, by name: it fires at the first commit
     /// through a stack at which they do. Empty where all of them read by now,
-    /// and the next such commit fires it.
+    /// and the next such commit fires it. A layer that reads but for a large
+    /// value the effect asked for is named too, by the stack that asked: that
+    /// stack asks again after its next sync, and one opened anew at once.
     /// [`Stack::set_aside`] says why each does not read.
     pub layers: Vec<Entity>,
 }
@@ -67,6 +69,7 @@ impl WaitingEffects<'_> {
             return Ok(Vec::new());
         }
         let durables = self.stack.durables();
+        let durables = &durables;
         let lines = durables.lines(&durables.pinned());
         let unread = |holder: &Entity| {
             // A layer's own effects wait for each claim of it.
@@ -82,10 +85,15 @@ impl WaitingEffects<'_> {
             let layers = unread(&layer);
             let named = marks.into_iter().flat_map(|mark| mark.rules).map(Some);
             let effects: Vec<_> = named.chain(rest.map(|_| None)).collect();
-            effects.into_iter().map(move |effect| WaitingEffect {
-                effect,
-                held_in: layer.clone(),
-                layers: layers.clone(),
+            effects.into_iter().map(move |effect| {
+                let lacks = effect.as_ref().and_then(|it| durables.lacks(it));
+                let mut layers = layers.clone();
+                layers.extend(lacks.filter(|layer| !layers.contains(layer)));
+                WaitingEffect {
+                    effect,
+                    held_in: layer.clone(),
+                    layers,
+                }
             })
         });
         let mut waiting: Vec<WaitingEffect> = waiting.collect();

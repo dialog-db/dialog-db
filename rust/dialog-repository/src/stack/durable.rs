@@ -530,35 +530,49 @@ pub(crate) fn corrupt(error: &CommitError) -> bool {
     }
 }
 
-/// The nodes `node` links to, or `None` where `named` holds of one of them, or
-/// of a value too large for its row that `node` holds a key of. What does not
-/// decode names nothing.
-fn below(node: &CorpusNode, named: &impl Fn(&NodeHash) -> bool) -> Option<Vec<NodeHash>> {
-    let spilled = |key: Vec<u8>| {
+/// The blocks a node of a tree names.
+#[derive(Default)]
+struct Names {
+    /// The nodes it links to.
+    links: Vec<NodeHash>,
+    /// The values too large for their rows that it holds a key of.
+    values: Vec<NodeHash>,
+}
+
+/// The nodes `node` links to. What does not decode names nothing.
+fn links(node: &CorpusNode) -> Names {
+    let NodeBody::Index(index) = node.body() else {
+        return Names::default();
+    };
+    let links = index.links().unwrap_or_default();
+    Names {
+        links: links.into_iter().map(|link| link.node).collect(),
+        values: Vec::new(),
+    }
+}
+
+/// What `node` links to, and the large values it holds a key of.
+fn links_and_values(node: &CorpusNode) -> Names {
+    let mut names = links(node);
+    let mut found = |key: Vec<u8>| {
         let key = Key::from(key);
         let hash = key.value_spill_hash();
         let hash = hash.and_then(|hash| <[u8; 32]>::try_from(hash).ok());
-        hash.is_some_and(|hash| named(&NodeHash::from(hash)))
+        names.values.extend(hash.map(NodeHash::from));
     };
     match node.body() {
         NodeBody::Segment(segment) => {
-            let mut found = false;
             let _ = segment.for_each_entry::<Key, _>(|key, _| {
-                found = found || spilled(key.to_vec());
+                found(key.to_vec());
                 Ok(())
             });
-            (!found).then(Vec::new)
         }
         NodeBody::Index(index) => {
             let buffered = index.all_novelty::<Key>().unwrap_or_default();
-            if buffered.into_iter().any(|entry| spilled(entry.key)) {
-                return None;
-            }
-            let links = index.links().unwrap_or_default();
-            let links: Vec<_> = links.into_iter().map(|link| link.node).collect();
-            (!links.iter().any(named)).then_some(links)
+            buffered.into_iter().for_each(|entry| found(entry.key));
         }
     }
+    names
 }
 
 /// A store answering from the local archive alone: every node read, block
@@ -1218,6 +1232,11 @@ pub(crate) struct Durables {
     /// were asked for. Their blocks may be on their way, so they are asked
     /// for again ([`mended`](Self::mended)) before the next sync.
     early: RwLock<HashSet<TreeReference>>,
+    /// The effects that met a value too large for its row that a layer holds a
+    /// key of and no store answers, by the layer. Its tree reads, so it is read
+    /// and written as before; the effect waits until the next sync forgets it
+    /// or the stack is opened again, and asks for the value once in each.
+    lacking: RwLock<HashMap<Entity, Entity>>,
 }
 
 /// The trees one write into a layer finds not to read through, kept beside
@@ -1305,6 +1324,7 @@ impl Durables {
             held: RwLock::new(HashMap::new()),
             faults: RwLock::new(HashMap::new()),
             early: RwLock::new(HashSet::new()),
+            lacking: RwLock::default(),
         }
     }
 
@@ -1339,6 +1359,17 @@ impl Durables {
         self.faults.read().contains_key(tree)
     }
 
+    /// Hold that `effect` waits for a large value of `layer` that no store
+    /// answers.
+    pub(crate) fn lack(&self, effect: Entity, layer: Entity) {
+        self.lacking.write().insert(effect, layer);
+    }
+
+    /// The layer whose value `effect` waits for.
+    pub(crate) fn lacks(&self, effect: &Entity) -> Option<Entity> {
+        self.lacking.read().get(effect).cloned()
+    }
+
     /// Forget every tree held as one that does not read through: what a
     /// sync does as it begins, so a claim whose blocks a peer has
     /// uploaded since, or a remote serves again, is read again. Answers
@@ -1348,6 +1379,7 @@ impl Durables {
         let held = !faults.is_empty();
         faults.clear();
         self.early.write().clear();
+        self.lacking.write().clear();
         held
     }
 
@@ -1386,14 +1418,37 @@ impl Durables {
     }
 
     /// Whether `tree` names a block `text`, the text of a failed read,
-    /// says could not be read: its root, a block a node of it this replica
-    /// holds links to, or a value too large for its row that such a node
-    /// holds a key of. Asks the local archive alone.
+    /// says could not be read: its root, or a block a node of it this
+    /// replica holds links to. Asks the local archive alone.
     pub(crate) async fn names(
         &self,
         tree: &TreeReference,
         text: &str,
         store: &dyn TreeEnv,
+    ) -> bool {
+        self.finds(tree, text, store, links).await
+    }
+
+    /// Whether a node of `tree` this replica holds has a key of a value too
+    /// large for its row that `text`, the text of a failed read, says could not
+    /// be read. The tree itself reads. Asks the local archive alone.
+    pub(crate) async fn holds_value(
+        &self,
+        tree: &TreeReference,
+        text: &str,
+        store: &dyn TreeEnv,
+    ) -> bool {
+        self.finds(tree, text, store, links_and_values).await
+    }
+
+    /// Whether `named_in` answers a name `text` holds for the root of `tree`,
+    /// or for a node of it this replica holds.
+    async fn finds(
+        &self,
+        tree: &TreeReference,
+        text: &str,
+        store: &dyn TreeEnv,
+        named_in: fn(&CorpusNode) -> Names,
     ) -> bool {
         let missing: Vec<&str> = text
             .split("blake3#")
@@ -1429,10 +1484,11 @@ impl Durables {
             else {
                 continue;
             };
-            match below(&node, &named) {
-                Some(links) => frontier.extend(links),
-                None => return true,
+            let Names { links, values } = named_in(&node);
+            if links.iter().chain(&values).any(named) {
+                return true;
             }
+            frontier.extend(links);
         }
         false
     }
