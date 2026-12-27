@@ -214,12 +214,11 @@ pub(crate) fn relate(
             diagnostics.push(Diagnostic::refused(diagnostic.form.clone(), path, error));
         }
     }
-    let functional = judge.functional();
     for (tree, of) in analysis.analyzed.iter().zip(&analysis.origin) {
         let Some((at, path)) = origin(*of) else {
             continue;
         };
-        match crate::compile::compiled_with(tree, judge.shapes(), &functional) {
+        match crate::compile::compiled_with(tree, judge.shapes()) {
             Ok(compiled) => steps.extend(compiled.into_iter().map(|step| (at, step))),
             Err(error) if !diagnostics.iter().any(|said| said.path == path) => {
                 diagnostics.push(Diagnostic::refused(Some(tree.clone()), path, error));
