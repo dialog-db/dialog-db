@@ -43,6 +43,8 @@
 
 use std::str::FromStr;
 
+#[cfg(feature = "repository")]
+use crate::names::META_DESCRIPTION;
 use base58::ToBase58;
 use dialog_corpus::tree::CLAIM_VALUE;
 use dialog_corpus::{Cardinality as Kept, Composite, Entity, Relation, Value};

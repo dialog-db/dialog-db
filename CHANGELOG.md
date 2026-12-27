@@ -2324,9 +2324,12 @@ What this changes for you:
   takes them with it. A host that commits a `stage` itself does the same with
   `CommitError::unfetched`, `Checked::only_claims`, `Analyzer::applied_unsaved`
   and `Analyzer::saved`. A document that writes anything else fails as before.
-- A block that a remote did not serve, because it could not be reached, is
+- A block that no remote answered for is
   `ArchiveError::Rejected(Rejection::Unavailable)`, where it was
-  `ArchiveError::Storage`.
+  `ArchiveError::Storage`: a connection that could not be made, and a request
+  that was sent and not answered. A refused access, a remote that answers with a
+  failure of its own and a store that fails on the device stay `Storage`.
+  `HydrationScheduler` shares an `ArchiveError`, which is `Clone`, and no text.
 - What a peer wrote under a name that is no claim is set aside:
   `Checked::set_aside`, and a warning at the first form that uses the name.
 - `@name` on a claim gives it another short name, and a document may use

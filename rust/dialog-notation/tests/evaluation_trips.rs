@@ -23,7 +23,8 @@ use dialog_peer::Peer;
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{
-    Branch, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress, contact,
+    Branch, CommitError, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress,
+    contact,
 };
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -960,7 +961,6 @@ async fn it_applies_no_claim_where_a_remote_answered_and_the_commit_failed() -> 
             }
         }
         let refused = apply(&mut analyzer, branch, &checked, session).await;
-        println!("{case}: {refused:?}");
         assert!(
             matches!(&refused, Err(ApplyError::Commit(error)) if !error.unfetched()),
             "{case}: {refused:?}"
@@ -972,6 +972,119 @@ async fn it_applies_no_claim_where_a_remote_answered_and_the_commit_failed() -> 
         offline(false);
     }
     Ok(())
+}
+
+/// The description of a claim that is read is the last one given, offline as
+/// online, whether the text that saves it writes a fact alone, gives another
+/// itself, or one before it did and wrote nothing. Every name given is one.
+/// These are all that is saved with a claim: `@app.k7/v`, a relation of the
+/// application, is a fact, and a text with one is not of claims alone.
+#[tokio::test(start_paused = true)]
+async fn it_reads_the_last_description_given_offline() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let fact = "(assert (new:7 :k7/v \"new\"))";
+    let says = |said: &str| format!("(claim (:k500/v text) :app.k500/v @description \"{said}\")");
+    let and = |said: &str| format!("{} {fact}", says(said));
+    // What is given offline, and online after it.
+    let cases: [(&[&str], Vec<String>, &str); 6] = [
+        (&["A", "B"], vec![fact.into()], "B"),
+        (&["B", "A"], vec![fact.into()], "A"),
+        (&["C", "A", "C"], vec![fact.into()], "C"),
+        (&["A"], vec![and("B")], "B"),
+        (&["B"], vec![and("A")], "A"),
+        (&["B", "A"], vec![and("A"), says("B"), fact.into()], "B"),
+    ];
+    for layers in [1, 3] {
+        for (given, after, last) in &cases {
+            let (device, mut analyzer) = cut_off(layers).await?;
+            let Device {
+                session, branch, ..
+            } = &device;
+            for (at, said) in given.iter().enumerate() {
+                let text = format!(
+                    "{} (claim (:k500/v text) :app.k500/v @name :k50{at}/w)",
+                    says(said)
+                );
+                let checked = check_on(&analyzer, branch, &text, session).await?;
+                assert_eq!(checked.refusals().next(), None);
+                assert!(
+                    submit(&mut analyzer, branch, &checked, layers, session)
+                        .await?
+                        .is_err()
+                );
+            }
+            offline(false);
+            for text in after {
+                let checked = check_on(&analyzer, branch, text, session).await?;
+                submit(&mut analyzer, branch, &checked, layers, session).await??;
+                branch.refresh(session).await?;
+            }
+            let claim = compiler::check(&Analyzer::new()?, &says("A"));
+            let this = claim
+                .steps()
+                .iter()
+                .find_map(|step| match step {
+                    dialog_notation::Step::Relate(said) => Some(said.of.clone()),
+                    _ => None,
+                })
+                .context("a description")?;
+            let read = format!(
+                "(claim (:meta/description text) :dialog.meta/description)
+                 (select ({this} :meta/description ?said))"
+            );
+            let checked = check_on(&Analyzer::new()?, branch, &read, session).await?;
+            assert_eq!(checked.refusals().next(), None);
+            let rows = answer(branch, &checked, session).await;
+            let rows = format!("{:?}", rows.forms.last().context("a select")?.answered);
+            for said in ["A", "B", "C"] {
+                assert_eq!(
+                    rows.contains(&format!("{said:?}")),
+                    said == *last,
+                    "{layers} layers, {given:?} then {after:?}: {rows}"
+                );
+            }
+            for at in 0..given.len() {
+                let read = format!("(select (new:7 :k50{at}/w ?x))");
+                assert_eq!(answered_anew(&device, &read).await?, 0);
+            }
+        }
+    }
+    let (device, analyzer) = cut_off(1).await?;
+    let tagged = "(claim (:k500/v text) :app.k500/v @k7/v \"a\")";
+    let checked = check_on(&analyzer, &device.branch, tagged, &device.session).await?;
+    assert_eq!(checked.refusals().next(), None);
+    assert!(!checked.only_claims());
+    offline(false);
+    Ok(())
+}
+
+/// Apply `checked` on the branch or, of several layers, as a host does that
+/// commits through their stack. The error is of a text whose claims hold and
+/// are not saved.
+async fn submit(
+    analyzer: &mut Analyzer,
+    branch: &Branch,
+    checked: &dialog_notation::Checked,
+    layers: usize,
+    session: &Peer<VolatileSpace, dialog_peer::Session>,
+) -> Result<std::result::Result<(), CommitError>> {
+    if layers == 1 {
+        return Ok(apply(analyzer, branch, checked, session).await?.saved);
+    }
+    let stack = branch.stack().perform(session).await?;
+    let (transaction, report) = stage(stack.transaction(), analyzer, checked, session).await?;
+    match transaction.commit().publish().perform(session).await {
+        Ok(_) => {
+            analyzer.applied(checked);
+            analyzer.saved(&report);
+            Ok(Ok(()))
+        }
+        Err(error) if error.unfetched() && checked.only_claims() => {
+            analyzer.applied_unsaved(checked);
+            Ok(Err(error))
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// A write that saves claims an earlier text left unsaved waits for no round

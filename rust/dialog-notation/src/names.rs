@@ -350,7 +350,7 @@ async fn warm<S: Read<E>, E: Reader>(
 }
 
 /// What `@description` and the comment above a form say of it.
-const META_DESCRIPTION: &str = "dialog.meta/description";
+pub(crate) const META_DESCRIPTION: &str = "dialog.meta/description";
 
 /// What a document says of claims that the database holds already, so it is
 /// not written again.
