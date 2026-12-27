@@ -1689,9 +1689,9 @@ async fn a_kept_recursion_answers_as_a_fresh_one_whatever_its_table_holds() -> R
 #[dialog_common::test]
 async fn it_leaves_out_no_deduction_of_two_layers_without_an_order() -> Result<()> {
     let mut replica = Replica::open(
-        "(claim (:n/w* text) :app.n/w) (claim (:n/v* text) :app.n/v)
-         (claim (:h/r* text) :demo.h/r)
-         (deduce (?t :h/r* ?x) (?t :n/v* ?x :in _) (?t :n/w* ?x :in _))",
+        "(claim :n/w* :the app.n/w :as text) (claim :n/v* :the app.n/v :as text)
+         (claim :h/r* :the demo.h/r :as text)
+         (assert (?t :h/r* ?x) (?t :n/v* ?x :in _) (?t :n/w* ?x :in _))",
     )
     .await?;
     let mut kept = Kept::open(&replica, "(select (?t :h/r* ?x :in ?l))").await?;

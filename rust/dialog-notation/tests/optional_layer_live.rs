@@ -207,8 +207,9 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
 /// refused with a name of the engine's own (#1528).
 #[dialog_common::test]
 async fn it_answers_a_select_of_what_may_be_missing_in_every_layer() -> Result<()> {
-    const PROGRAM: &str = "(claim (:n/w* natural) :app.n/w) (claim (:h/one natural) :app.h/one)
-(claim (:h/many* natural) :app.h/many)
+    const PROGRAM: &str =
+        "(claim :n/w* :the app.n/w :as natural) (claim :h/one :the app.h/one :as natural)
+(claim :h/many* :the app.h/many :as natural)
 (assert (n:1 :n/w* 1)) (assert (n:2 :n/w* 1))
 (assert (n:1 :h/one 7)) (assert (n:1 :h/many* 7))";
     for relation in [":h/one", ":h/many*"] {

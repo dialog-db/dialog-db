@@ -407,15 +407,16 @@ fn it_checks_a_long_chain_of_concepts_that_hold_the_one_before_twice() -> Result
 async fn it_compares_a_written_number_with_a_derived_float() -> Result<()> {
     let mut replicas = Replicas::open(
         &[
-            "(claim (:n/w* float) :xyz.n/w) (claim (:h/r* float) :xyz.h/r)
-             (claim (:o/read* text) :xyz.o/read) (claim (:o/tied* text) :xyz.o/tied)
-             (claim (:o/none* text) :xyz.o/none) (claim (:o/not* text) :xyz.o/not)",
+            "(claim :n/w* :the xyz.n/w :as float) (claim :h/r* :the xyz.h/r :as float)
+             (claim :o/read* :the xyz.o/read :as text) (claim :o/tied* :the xyz.o/tied :as text)
+             (claim :o/none* :the xyz.o/none :as text) (claim :o/not* :the xyz.o/not :as text)
+             (claim :k/read* :the xyz.k/read :as {:v text})",
             "(deduce {:when #{(?t :n/w* ?x)} :assert #{(?t :h/r* ?x)}})",
             r#"(deduce {:when #{(?t :h/r* 1.5)} :assert #{(?t :o/read* "y")}})"#,
             r#"(deduce {:when #{(?t :h/r* ?v) (?v = 1.5)} :assert #{(?t :o/tied* "y")}})"#,
             r#"(deduce {:when #{(?t :h/r* 0.5)} :assert #{(?t :o/none* "y")}})"#,
             r#"(deduce {:when #{(?t :n/w* _) (unless (?t :h/r* 1.5))} :assert #{(?t :o/not* "y")}})"#,
-            r#"(concept (?t :k/read* {:v "y"}) (?t :h/r* 1.5))"#,
+            r#"(assert (?t :k/read* {:v "y"}) (?t :h/r* 1.5))"#,
         ],
         &[
             ("xyz.n/w", "n:1", Value::Float(1.0)),
@@ -449,10 +450,14 @@ async fn it_reads_one_value_by_claim_one_as_the_facts_do() -> Result<()> {
     let float = |value: &str| format!("(_ claim-one {{:the :xyz.a/f :of ?q :is {value}}})");
     let mut replicas = Replicas::open(
         &[
-            "(claim (:a/n natural) :xyz.a/n) (claim (:a/f float) :xyz.a/f)
-           (claim (:o/plain* any) :xyz.o/plain) (claim (:o/option* any) :xyz.o/option)
-           (claim (:o/float* any) :xyz.o/float) (claim (:o/fact* any) :xyz.o/fact)
-           (claim (:out/any* any) :xyz.out/any)",
+            "(claim :a/n :the xyz.a/n :as natural) (claim :a/f :the xyz.a/f :as float)
+           (claim :o/plain* :the xyz.o/plain :as any) (claim :o/option* :the xyz.o/option :as any)
+           (claim :o/float* :the xyz.o/float :as any) (claim :o/fact* :the xyz.o/fact :as any)
+           (claim :out/any* :the xyz.out/any :as any)
+           (claim :k/plain* :the xyz.k/plain :as {:v any})
+           (claim :k/option* :the xyz.k/option :as {:v any})
+           (claim :k/float* :the xyz.k/float :as {:v any})
+           (claim :k/fact* :the xyz.k/fact :as {:v any})",
         ],
         &[
             ("xyz.a/n", "x:1", Value::UnsignedInt(4)),
@@ -474,7 +479,7 @@ async fn it_reads_one_value_by_claim_one_as_the_facts_do() -> Result<()> {
         replicas
             .write(&format!(
                 "(deduce {{:when #{{{body}}} :assert #{{(?q :o/{name}* ?y)}}}})
-                 (concept (?q :k/{name}* {{:v ?y}}) {body})"
+                 (assert (?q :k/{name}* {{:v ?y}}) {body})"
             ))
             .await?;
         for select in [
