@@ -16,7 +16,7 @@ use session::Notebook;
 const MODEL: &str = r#"
 (claim :grocery/name :the demo.grocery/name :as text)
 (claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/tag* :the demo.grocery/tag :as text)
+(claim :grocery/tag :the demo.grocery/tag :as text)
 (claim :grocery/shop :the demo.grocery/shop :as entity)
 (claim :shop/name :the demo.shop/name :as text)
 

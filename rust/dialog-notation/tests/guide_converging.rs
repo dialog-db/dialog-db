@@ -21,7 +21,7 @@ const CLAIMS: &str = r#"
   :as {:name text :shop text :done boolean})
 (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 (claim :grocery/quantity :the demo.grocery/quantity :as natural)
-(claim :grocery/want* :the demo.grocery/want :as natural)
+(claim :grocery/want :the demo.grocery/want :as natural)
 (claim :grocery/amount :the demo.grocery/amount :as natural)
 "#;
 

@@ -45,7 +45,7 @@ const LIST: &str = r#"
 /// Alice's recipe app: its claims, two recipes, and Saturday's dinner.
 const RECIPES: &str = r#"
 (claim :recipe/title :the app.recipe/title :as text)
-(claim :recipe/needs* :the app.recipe/needs :as entity)
+(claim :recipe/needs :the app.recipe/needs :as entity)
 (claim :food/name :the app.food/name :as text)
 (claim :dinner/cook :the app.dinner/cook :as entity)
 

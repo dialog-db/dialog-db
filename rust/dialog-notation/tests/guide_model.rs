@@ -26,7 +26,7 @@ const DONE: &str = r#"
 "#;
 
 const TAGS: &str = r#"
-(claim :grocery/tag* :the demo.grocery/tag :as text)
+(claim :grocery/tag :the demo.grocery/tag :as text)
 
 (assert (item:2 :grocery/tag* "breakfast"))
 (assert (item:2 :grocery/tag* "baking"))
@@ -233,6 +233,9 @@ async fn it_reads_the_newest_of_one_and_every_one_of_many() -> Result<()> {
             r#"(item:2 :grocery/tag* "breakfast")"#,
         ]
     );
+    // Named plainly, the same relation is one value: a read gives the last.
+    let last = run(&mut notebook, "(select (item:2 :grocery/tag ?tag))").await?;
+    assert_eq!(last.len(), 1, "{last:?}");
     run(
         &mut notebook,
         r#"(retract (item:2 :grocery/tag* "baking"))"#,
@@ -241,6 +244,17 @@ async fn it_reads_the_newest_of_one_and_every_one_of_many() -> Result<()> {
     assert_eq!(
         run(&mut notebook, tags).await?,
         [r#"(item:2 :grocery/tag* "breakfast")"#]
+    );
+
+    // A plain assert writes over the last value and leaves the others.
+    run(&mut notebook, r#"(assert (item:2 :grocery/tag* "baking"))"#).await?;
+    run(&mut notebook, r#"(assert (item:2 :grocery/tag "dinner"))"#).await?;
+    let all = run(&mut notebook, tags).await?;
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all.contains(&r#"(item:2 :grocery/tag* "dinner")"#.to_string()));
+    assert_eq!(
+        run(&mut notebook, "(select (item:2 :grocery/tag ?tag))").await?,
+        [r#"(item:2 :grocery/tag "dinner")"#]
     );
     Ok(())
 }

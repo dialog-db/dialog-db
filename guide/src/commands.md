@@ -169,7 +169,7 @@ Leaving the market, Bob wants everything he got there off the list in one go:
   (retract (?item :grocery/done _)))
 ```
 
-The command names a shop and no item. The condition is met by every item of that shop that is done, and the effect does its writes once for each. A `_` in a retraction takes back whatever value is there, and all the values of a relation that holds many.
+The command names a shop and no item. The condition is met by every item of that shop that is done, and the effect does its writes once for each. A `_` in a retraction takes back whatever value is there, and with a star every value there is.
 
 ```clj
 (:grocery/clear! {:shop shop:market})

@@ -66,7 +66,7 @@ The page should not assert facts by hand any more than it did for the list. Walk
 (:grocery/enter! {:shop shop:bakery})
 ```
 
-`:grocery/here` holds one value, so entering the market later replaces the bakery, as a second name replaced the first in the [data model](./model.md#changing-a-fact-and-taking-one-back). The difference from an effect of the list is one `:in`. This write is in no commit, and no history remembers which shops Bob walked through.
+`:grocery/here` is written plainly, as one value, so entering the market later replaces the bakery, as a second name replaced the first in the [data model](./model.md#changing-a-fact-and-taking-one-back). The difference from an effect of the list is one `:in`. This write is in no commit, and no history remembers which shops Bob walked through.
 
 ## A rule reads across layers
 
@@ -174,7 +174,7 @@ Two spellings read across layers, and both say so:
 (select (app:grocery :grocery/here ?shop :in _))        ; one value, out of all layers
 ```
 
-With a variable, the answer has a row for each layer that holds a value; the rows show the fact and not the layer. With `_`, a relation that holds one value gives one, picked between the layers as a read picks between two stored facts, and a relation that holds many gives them all.
+With a variable, the answer has a row for each layer that holds a value; the rows show the fact and not the layer. With `_`, a plain read gives one value, picked between the layers as a read picks between two stored facts, and a starred read gives every layer's.
 
 Both include the channel. A question with neither never sees a command.
 

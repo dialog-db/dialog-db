@@ -120,12 +120,12 @@ The oat milk should be the one litre carton. Bob asserts the name again:
 (assert (item:1 :grocery/name "Oat milk, 1 L"))
 ```
 
-`(select (item:1 :grocery/name ?name))` now answers `"Oat milk, 1 L"`. The claim has no star, so an item has one name, and a read gives the newest. The older fact is still in the history (see [Commits and History](./history.md)).
+`(select (item:1 :grocery/name ?name))` now answers `"Oat milk, 1 L"`. A relation named plainly means its last value: the assert wrote over the name, and a read gives the newest. The older fact is still in the history (see [Commits and History](./history.md)).
 
-Some relations hold several values at once. Eggs are for breakfast and for baking. A claim whose name ends in a star says so, and the star is part of the name wherever it is used:
+Of some things an item has several at once. Eggs are for breakfast and for baking. The claim says nothing about how many. That is said at each use, with a star after the name: a starred assert adds a value beside the others, and a starred read gives every value.
 
 ```clj
-(claim :grocery/tag* :the demo.grocery/tag :as text)
+(claim :grocery/tag :the demo.grocery/tag :as text)
 
 (assert (item:2 :grocery/tag* "breakfast"))
 (assert (item:2 :grocery/tag* "baking"))
@@ -140,7 +140,7 @@ Some relations hold several values at once. Eggs are for breakfast and for bakin
 (item:2 :grocery/tag* "breakfast")
 ```
 
-Here a second assert adds a value and replaces none. To take one away, retract it:
+Here the second assert added a value and replaced none. Without the star the same relation is read and written as one value: `(select (item:2 :grocery/tag ?tag))` gives one tag, the last, and a plain `(assert (item:2 :grocery/tag "dinner"))` would write dinner over that one and leave the others. To take one of several away, retract it:
 
 ```clj
 (retract (item:2 :grocery/tag* "baking"))
@@ -318,7 +318,7 @@ The whole data model is eight claims and three rules:
 ```clj
 (claim :grocery/name :the demo.grocery/name :as text)
 (claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/tag* :the demo.grocery/tag :as text)
+(claim :grocery/tag :the demo.grocery/tag :as text)
 (claim :grocery/shop :the demo.grocery/shop :as entity)
 (claim :shop/name :the demo.shop/name :as text)
 
@@ -354,7 +354,7 @@ So far every change was a line Bob typed. An app does not type. The next chapter
 | Form | What it does |
 |---|---|
 | `(claim :short/name :the domain/name :as type)` | Gives a relation a short name and says what its value is |
-| `(claim :short/name* …)` | The same, for a relation that holds many values |
+| `:short/name*` in a fact or a pattern | Every value of the relation, where the plain name means the last |
 | `(assert FACT)` | Writes a fact, which holds until it is retracted |
 | `(assert FACT condition…)` | A rule: the fact holds while the conditions are met |
 | `(retract FACT)` | Takes a written fact back |

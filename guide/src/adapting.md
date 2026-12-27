@@ -10,7 +10,7 @@ The recipe app has a vocabulary of its own, in a domain of its own:
 
 ```clj
 (claim :recipe/title :the app.recipe/title :as text)
-(claim :recipe/needs* :the app.recipe/needs :as entity)
+(claim :recipe/needs :the app.recipe/needs :as entity)
 (claim :food/name :the app.food/name :as text)
 (claim :dinner/cook :the app.dinner/cook :as entity)
 

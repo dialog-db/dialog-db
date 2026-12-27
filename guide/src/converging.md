@@ -22,7 +22,7 @@ answers with one name, and with the same one on Bob's phone and on Alice's lapto
 
 One of them finds their name gone from the page. That is the right outcome for a name. A list can only show one, any rule for choosing is as good as another as long as both devices use it, and the person who lost can see it and type again. When Bob then writes "Rye sourdough", his write has seen both earlier names, so it replaces the winner on both devices.
 
-This is what a relation with no star means once there are two writers: *the last word*, where "last" is something every replica works out alike.
+This is what a relation named plainly means once there are two writers: *the last word*, where "last" is something every replica works out alike.
 
 ## Two ticks
 
@@ -42,12 +42,12 @@ The list gets a quantity, and the first idea is a relation like the name:
 
 Bob wants two loaves, because his parents are coming. Alice wants three, because hers are. Each writes a quantity, they sync, and the election picks one of the two numbers. Both devices agree on it, and one family is a loaf short without anyone having been told.
 
-For a name, the last word was fine. For an amount it is wrong, and no better election would fix it: the trouble is that the model can hold only one of two things that are both true. Bob asked for two, *and* Alice asked for three.
+For a name, the last word was fine. For an amount it is wrong, and no better election would fix it: the trouble is that a plain write says *this in place of that*, and a plain read shows one of two things that are both true. Bob asked for two, *and* Alice asked for three.
 
-So the relation holds many values, and what to make of them is said where they are read:
+So both are kept. Each ask is written with a star, which adds a value beside the others, and what to make of them is said where they are read:
 
 ```clj
-(claim :grocery/want* :the demo.grocery/want :as natural)
+(claim :grocery/want :the demo.grocery/want :as natural)
 
 (assert (item:3 :grocery/want* 2))   ; on Bob's phone
 (assert (item:3 :grocery/want* 3))   ; on Alice's laptop
@@ -128,7 +128,7 @@ Each of these has an answer to *what if two people write it at once*, and Bob ch
 | the item itself | one item, when both added the same thing | its entity is made of what was asked for |
 | `:grocery/price` | one price, by election | an item shows one price, and either answer of the service will do |
 
-There are three tools in that table and no more. A relation of one value takes the last word. A relation of many keeps every word, to be read whole or through `max` or `min`. And an entity made of what a thing *is* makes two people's new things one thing.
+There are three tools in that table and no more. A plain write and a plain read take the last word. Starred, a relation keeps every word, to be read whole or through `max` or `min`. And an entity made of what a thing *is* makes two people's new things one thing.
 
 None of them is a way to resolve a conflict after it happened. Each is a decision about what the facts are, made before anyone was offline. A model that needs a conflict resolved has usually stored a conclusion, such as a total, where it should have stored what each person said and derived the total with a rule.
 
