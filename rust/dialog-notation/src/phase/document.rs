@@ -1252,7 +1252,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             && tree
                 .operand()
                 .and_then(|operand| operand.items.first())
-                .is_some_and(is_fact)
+                .is_some_and(|first| first.operand().is_some())
         {
             match super::closure::closed_effect(tree) {
                 Ok(closed) => *tree = closed,

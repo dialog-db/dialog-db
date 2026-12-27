@@ -20,10 +20,10 @@ const CLAIMS: &str = r#"
 (claim :item/list :the app.item/list :as entity)
 (claim :item/title :the app.item/title :as text)
 (claim :item/price :the app.item/price :as natural)
-(claim :item/tag* :the app.item/tag :as text)
+(claim :item/tag :the app.item/tag :as text)
 (claim :item/rank :the app.item/rank :as any)
 (claim :list/shape :the app.list/shape :as any)
-(claim :list/read* :the app.list/read :as any)
+(claim :list/read :the app.list/read :as any)
 "#;
 
 const FACTS: &str = r#"

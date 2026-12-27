@@ -108,7 +108,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
                                  (?done boolean-not ?flipped)}
                   :assert      #{(?item :grocery/done ?flipped)}
                   :retract     #{}
-                  :on          :grocery/toggle!
+                  :on          _
                   :description "Toggling an item flips whether it is done."})"#
         )
     );
@@ -269,7 +269,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
                                  (?done boolean-not ?flipped)}
                   :assert      #{(?item :grocery/done ?flipped)}
                   :retract     #{}
-                  :on          :grocery/toggle!
+                  :on          _
                   :description "Toggling an item flips whether it is done."})"#
         )]
     );

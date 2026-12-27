@@ -372,7 +372,7 @@ async fn it_answers_a_live_query_by_a_rule_that_syncs_later() -> Result<()> {
     let claims: String = LATER
         .iter()
         .map(|(name, _)| format!("(claim :list/{name} :the app.list/{name} :as any)\n"))
-        .chain(["(claim :item/tag* :the app.item/tag :as text)".to_string()])
+        .chain(["(claim :item/tag :the app.item/tag :as text)".to_string()])
         .collect();
     let select = |name: &str| format!("(select (?l :list/{name} ?v))");
     let origin = Origin::new().await?;
