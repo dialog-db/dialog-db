@@ -65,7 +65,7 @@ use dialog_storage::provider::storage::{Storage, VolatileSpace};
 #[cfg(not(target_arch = "wasm32"))]
 use dialog_storage::NativeTempSpace;
 use futures_util::TryStreamExt as _;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs::read_to_string;
 use std::mem::take;
@@ -82,7 +82,7 @@ use ::dialog_query::concept::query::ConceptRules;
 use ::dialog_query::error::EvaluationError;
 use ::dialog_query::recall::{BodyMemo, Memo};
 use ::dialog_query::source::{
-    AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
+    AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Settled, Unsettled, Verdict,
 };
 use ::dialog_query::{Concept, ConceptDescriptor, Entity, Output, Query, RuleRegistry, Term};
 
@@ -570,16 +570,21 @@ impl<Env: ConditionalSync> Provider<SetAside> for JoinEnv<'_, Env> {
     }
 }
 
-impl<Env: ConditionalSync> Provider<AsideEpoch> for JoinEnv<'_, Env> {
-    fn execute(&self, _: ()) -> ::dialog_capability::Resume<'_, u64> {
-        ::dialog_capability::Resume::now(0)
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<Settled> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: Settled) -> Result<Verdict, EvaluationError> {
+        Ok(Verdict::default())
     }
 }
 
-/// A join's environment reports nothing.
-impl<Env: ConditionalSync> Provider<LeaveOut> for JoinEnv<'_, Env> {
-    fn execute(&self, _: BTreeSet<Unplaced>) -> ::dialog_capability::Resume<'_, ()> {
-        ::dialog_capability::Resume::now(())
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<Unsettled> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: Unsettled) {}
+}
+
+impl<Env: ConditionalSync> Provider<AsideEpoch> for JoinEnv<'_, Env> {
+    fn execute(&self, _: ()) -> ::dialog_capability::Resume<'_, u64> {
+        ::dialog_capability::Resume::now(0)
     }
 }
 

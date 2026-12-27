@@ -106,6 +106,15 @@ pub fn derives_attr() -> CorpusRelation {
     THE.clone()
 }
 
+/// The `dialog.rule/operator` index attribute: one claim per operator whose
+/// forms a rule about syntax reads, valued `operator:<name>`
+/// ([`operator_entity`](crate::definition::syntax::operator_entity)). A compile
+/// finds the rules of a form by it.
+pub fn operator_attr() -> CorpusRelation {
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/operator").into());
+    THE.clone()
+}
+
 /// The `dialog.rule/quarantined` attribute: a rule the program analysis
 /// sets aside, valued with the concept whose cycle it closed. Never
 /// stored: a branch answers it from the rules its layers hold, so it

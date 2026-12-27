@@ -496,6 +496,25 @@ operator, plus the rules a review found failing the upgrade
 of each kind (`int <= inf`, `float < inf`, `uint? <= inf`, which move,
 and `float >= inf`, `float > inf`, which do not), 111 in all.
 
+## `v0.5.0-replica.json.zst`
+
+A replica on disk, every file of its directory by its path, in hex, as
+JSON, zstd-compressed. An unmodified `v0.5.0` (`875cc7f15`) wrote it, through
+the filesystem provider: a peer kept at `Location` `peer` of the directory,
+its keys in a `CredentialStore` there, and its space `replica`, whose branch
+`main` took these commits, each published on its own:
+
+1. install `labels` (`out/label` from `user/name`), `forgets` (withdraws
+   `user/nick` of whoever has a name), `alias` (derives `user/alias` from
+   `user/name`) and `echoes` (`out/echo` from `user/alias`);
+2. `user:ann` is named `Ann`, with a nick, which `forgets` withdraws;
+3. install `later` (`out/later` from `user/name`);
+4. `user:bob` is named `Bob`;
+5. a person writes `user:ann`'s label `Edited`, later `Kept` and echo `Mine`.
+
+It holds what no fact on a branch does: the cell in which 0.5.0 kept how far
+its rules had run. `../../upgrade_firing_tests.rs` upgrades it.
+
 # Fixtures of rules over a sized float
 
 `v0.5.0-sized-floats.json` is what 0.5.0 stores for rules that read or

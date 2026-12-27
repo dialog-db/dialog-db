@@ -10,8 +10,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, anyhow, ensure};
+use dialog_notation::compiler::check;
 use dialog_notation::live::{Live, Standing};
-use dialog_notation::{Analyzer, Query, Step, check};
+use dialog_notation::{Analyzer, Query, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -22,17 +23,17 @@ mod spellings;
 use spellings::spellings;
 
 const CLAIMS: &str = "
-    (claim (:c/v* integer) :xyz.c/v)
-    (claim (:c/w* integer) :xyz.c/w)
-    (claim (:c/f* float) :xyz.c/f)
-    (claim (:c/knows* entity) :xyz.c/knows)
-    (claim (:c/name text) :xyz.c/name)
-    (claim (:c/tag* any) :xyz.c/tag)
-    (claim (:out/m integer) :xyz.out/m)
-    (claim (:out/again integer) :xyz.out/m)
-    (claim (:out/k integer) :xyz.out/k)
-    (claim (:out/f float) :xyz.out/f)
-    (claim (:out/any natural) :xyz.out/m)";
+    (claim :c/v* :the xyz.c/v :as integer)
+    (claim :c/w* :the xyz.c/w :as integer)
+    (claim :c/f* :the xyz.c/f :as float)
+    (claim :c/knows* :the xyz.c/knows :as entity)
+    (claim :c/name :the xyz.c/name :as text)
+    (claim :c/tag* :the xyz.c/tag :as any)
+    (claim :out/m :the xyz.out/m :as integer)
+    (claim :out/again :the xyz.out/m :as integer)
+    (claim :out/k :the xyz.out/k :as integer)
+    (claim :out/f :the xyz.out/f :as float)
+    (claim :out/any :the xyz.out/m :as natural)";
 
 fn analyzer() -> Result<Analyzer> {
     let mut analyzer = Analyzer::new()?;
@@ -99,7 +100,7 @@ const SELECTS: &[(&str, &[&str])] = &[
         &[
             "(?t :c/v* ?a)",
             "(?t :c/w* ?b)",
-            "({:of ?a :with ?b} math/sum ?n)",
+            "({:of ?a :with ?b} math-sum ?n)",
         ],
     ),
     // Premises alike but for how their variables join them.
@@ -144,8 +145,8 @@ const SELECTS: &[(&str, &[&str])] = &[
         "(select (?t :out/m (max ?v)) %)",
         &[
             "(?t :c/v* ?v) (?t :c/f* ?f)",
-            "({:of ?f :with 1} math/sum ?a)",
-            "({:of ?f :with 1.0} math/sum ?b)",
+            "({:of ?f :with 1} math-sum ?a)",
+            "({:of ?f :with 1.0} math-sum ?b)",
         ],
     ),
     (
@@ -269,7 +270,7 @@ fn it_names_head_folds_of_different_meanings_apart() -> Result<()> {
 #[dialog_common::test]
 fn it_names_a_head_fold_by_the_type_of_its_claim() -> Result<()> {
     let analyzer = analyzer()?;
-    let natural = "(claim (:c/n* natural) :xyz.c/n)";
+    let natural = "(claim :c/n* :the xyz.c/n :as natural)";
     let folded = |out: &str| {
         let text = format!("{natural} (select (?t :out/{out} (max ?v)) (?t :c/n* ?v))");
         let queries = queries(&analyzer, &text)?;

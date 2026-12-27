@@ -1,0 +1,87 @@
+diff --git a/rust/dialog-repository/src/repository/branch/typed_recursion_tests/reach.rs b/rust/dialog-repository/src/repository/branch/typed_recursion_tests/reach.rs
+index 3de3e1fa..6fd4de97 100644
+--- a/rust/dialog-repository/src/repository/branch/typed_recursion_tests/reach.rs
++++ b/rust/dialog-repository/src/repository/branch/typed_recursion_tests/reach.rs
+@@ -62,6 +62,10 @@ struct Costs {
+     then_read: Fetched,
+ }
+ 
++fn chain(at: usize) -> String {
++    match std::env::var("SEED") { Ok(seed) => format!("c{seed}/r{at}"), _ => format!("c/r{at}") }
++}
++
+ async fn costs<S: PeerSpace>(
+     (owner, owner_profile): (Peer<S, Session>, Peer<S>),
+     replicas: Vec<(Peer<S, Session>, Peer<S>)>,
+@@ -78,7 +82,7 @@ async fn costs<S: PeerSpace>(
+         )?);
+     }
+     for at in 0..5 {
+-        rules.push(link(&format!("c/r{}", at + 1), &format!("c/r{at}"))?);
++        rules.push(link(&chain(at + 1), &chain(at))?);
+     }
+     install(&shared.main, &owner, &rules.iter().collect::<Vec<_>>()).await?;
+     shared.main.push().perform(&owner).await?;
+@@ -93,15 +97,16 @@ async fn costs<S: PeerSpace>(
+             .await?;
+         let cache = branch.rule_cache();
+         cache.uncompared.store(true, Ordering::Relaxed);
+-        let env = Counting::new(operator.clone()).in_rounds().on_demand();
++        let env = Counting::new(operator.clone()).in_rounds();
++        let env = if std::env::var("AHEAD").is_ok() { env } else { env.on_demand() };
+         let transaction = branch.transaction();
+         let transaction = match act {
+             0 => transaction.assert(the!("own/a").of("id:own".parse::<Entity>()?).is(1i64)),
+             1 => transaction.assert(link("own/a", "own/b")?),
+-            2 => transaction.assert(link("own/a", "c/r5")?),
++            2 => transaction.assert(link("own/a", &chain(5))?),
+             3 => transaction.assert(copy(Order::Written, "own/a", None, "z/any", None)?),
+             _ => {
+-                let rows = branch.select(query("c/r5", None, None)?);
++                let rows = branch.select(query(&chain(5), None, None)?);
+                 rows.perform(&env).try_vec().await?;
+                 fetched.push(Fetched::of(&env));
+                 continue;
+@@ -118,9 +123,11 @@ async fn costs<S: PeerSpace>(
+         fetched.push(Fetched::of(&env));
+         if act == 2 {
+             env.reset();
++            eprintln!("THENREAD");
+             let rows = branch.select(query("own/a", None, None)?);
+             rows.perform(&env).try_vec().await?;
+             then_read = Some(Fetched::of(&env));
++            eprintln!("THENREADEND {:?}", then_read);
+         }
+     }
+     let [fact, apart, chained, any, read] = fetched[..] else {
+@@ -166,12 +173,17 @@ fn bound(height: u64, rules: u64) -> u64 {
+ /// than assumed, and every tree has to hold to the bound of its own.
+ #[dialog_common::test]
+ async fn it_fetches_only_what_a_written_rule_can_reach() -> Result<()> {
+-    for held in [60, MANY] {
++    for held in [60, 300, MANY] {
+         let mut replicas = Vec::new();
+         for _ in 0..5 {
+             replicas.push(test_session_with_peer().await);
+         }
+         let costs = costs(test_session_with_peer().await, replicas, held).await?;
++        if std::env::var("SEED").is_ok() {
++            let t = |f: Fetched| format!("{}/{}", f.trips, f.blocks);
++            eprintln!("COST {} {held} h{} {} {} {} {} {} {}", std::env::var("MUT").unwrap_or_default(), costs.height, t(costs.fact), t(costs.apart), t(costs.chained), t(costs.any), t(costs.read), t(costs.then_read));
++            continue;
++        }
+         let more = |of: Fetched| of.blocks.saturating_sub(costs.fact.blocks);
+         for (name, of, rules) in [
+             ("apart", costs.apart, 0),
+--- a/rust/dialog-repository/src/rules.rs
++++ b/rust/dialog-repository/src/rules.rs
+@@ -1093,7 +1093,8 @@
+     ///
+     /// A reader takes the facts [`sources_of`] the rule alone.
+     pub(crate) fn bodies_of(&self, rule: &Entity) -> Selector<Constrained> {
+-        if self.bodies_ahead.load(Ordering::Relaxed) {
++        let old = std::env::var("MUT").as_deref() == Ok("entity");
++        if !old && self.bodies_ahead.load(Ordering::Relaxed) {
+             stored_source_selector(rule)
+         } else {
+             source_selector(rule)

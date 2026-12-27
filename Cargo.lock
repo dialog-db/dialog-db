@@ -2133,6 +2133,7 @@ dependencies = [
  "dialog-corpus",
  "dialog-credentials",
  "dialog-effects",
+ "dialog-notation",
  "dialog-peer",
  "dialog-query",
  "dialog-remote-fs",

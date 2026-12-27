@@ -8,8 +8,19 @@
 //! it. There is no permanent compatibility path, which no read would
 //! otherwise stop paying for.
 //!
-//! [`Branch::upgrade_rules`] is the migration. It reads every rule body
-//! the branch holds, and each one stored under an entity that is not
+//! [`Branch::upgrade_rules`] is the migration. The upgrade fires no rule
+//! for moving it: what a rule had met before, it has met. A peer that
+//! pulls the upgrade sees one body leave and a rule arrive, and asks this
+//! module where the body would have moved ([`moved_to`]); it reads the
+//! earlier formats in no other case, and keeps nothing of them.
+//!
+//! Run it when a store an earlier release wrote is first opened on this one,
+//! before the application installs its rules. A rule installed before it is
+//! new under its identity here, and fires over all that holds, also over what
+//! its earlier body had met: a value it had written, and a person had then
+//! changed, goes back to the rule's own.
+//!
+//! The migration reads every rule body the branch holds, and each one stored under an entity that is not
 //! its identity is retracted from that entity and asserted again, which
 //! writes it under its identity with every index a current install
 //! writes.
@@ -173,7 +184,7 @@ use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
 use crate::rules::transient_attr;
-use crate::{Branch, CommitError, RemoteSite, Revision, Transient};
+use crate::{Branch, CommitError, Entry, RemoteSite, Report, Revision, Transient};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
@@ -208,6 +219,7 @@ use crate::CHANNEL;
 const LEGACY_LOOPBACK: &str = "control:";
 
 /// What [`Branch::upgrade_rules`] did.
+#[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RulesUpgraded {
     /// Each rule re-installed: the entity it was stored under, and its
@@ -239,10 +251,9 @@ pub struct RulesUpgraded {
     /// each is also listed in [`reinstalled`](Self::reinstalled).
     pub renamed: Vec<Entity>,
     /// The identities of the rules the upgrade wrote that are no rule
-    /// here, a deduced fact being in no layer: an earlier release's
-    /// deduction into `control:`, which concludes into the channel once
-    /// renamed, or into another layer (`memory:`, `session:`, one a
-    /// variable binds), and one concluding a relation Dialog-DB keeps or
+    /// here: an earlier release's deduction into `control:`, which concludes
+    /// into the channel once renamed, or into what is no layer, and one
+    /// concluding a relation Dialog-DB keeps or
     /// only the notation lays. Each is written under its identity, as
     /// machinery, and the branch sets it aside and reports it under
     /// `dialog.rule/invalid` and `dialog.rule/error`
@@ -257,7 +268,8 @@ pub struct RulesUpgraded {
     /// ([`renamed`](Self::renamed)), with the first such layer: a rule an
     /// earlier release stored naming a layer it declared under another
     /// name, such as `mail:box`. A commit refuses such a rule
-    /// ([`CommitError::UnknownLayer`]), so the upgrade does not install it
+    /// ([`CommitError::UnknownLayer`], or [`RuleError::Placed`] for a
+    /// deduction's head), so the upgrade does not install it
     /// again: it is left as it is, and reads and writes nothing in that
     /// layer, until its author writes it naming a layer by its scheme. A
     /// rule naming both is left as it is too, `control:` unrenamed. Its
@@ -306,6 +318,21 @@ pub struct RulesUpgraded {
     /// Each transient marker moved: the concept identity the earlier
     /// release keyed it by, and the concept's identity now.
     pub remarked: Vec<(Entity, Entity)>,
+    /// The rules whose firings the upgrade set aside, by their identity now:
+    /// each rule that still derived in the last of the rounds a commit runs.
+    /// One feeds itself, or is of several that feed each other. One only
+    /// reads what such a rule writes, or ends a chain longer than the
+    /// rounds, and nothing is wrong with it: do not withdraw a rule for
+    /// being named here. Nothing such a rule derived in the upgrade landed.
+    /// It is moved as any other, or was no rule the upgrade had to move.
+    ///
+    /// It says what one upgrade did on one replica. Once the rule at fault is
+    /// withdrawn, a second upgrade finds nothing to do, so a rule that only
+    /// read what it wrote fires for new facts and stays without what it
+    /// missed. The branch says why under `dialog.rule/set-aside` of the rule,
+    /// and a later commit it still derives in at the last round sets it aside
+    /// again.
+    pub unsettled: Vec<Entity>,
     /// The revision the upgrade committed, or `None` when there was
     /// nothing to re-install.
     pub revision: Option<Revision>,
@@ -317,7 +344,11 @@ impl Branch {
     /// every body stored in an earlier format, the bodies spelling picks
     /// among them, and every body naming the earlier loopback,
     /// `control:`, as a layer, renamed `channel:`. See the
-    /// [module documentation](self) for when to run it.
+    /// [module documentation](self) for what it moves.
+    ///
+    /// Call it before the application installs its own rules on a store an
+    /// earlier release wrote: a rule installed first counts as new, and fires
+    /// again over what it had met.
     pub fn upgrade_rules(&self) -> UpgradeRules<'_> {
         UpgradeRules { branch: self }
     }
@@ -454,6 +485,16 @@ impl Decoded {
             Decoded::Deductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Deductive),
             Decoded::Inductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Inductive),
         }
+    }
+}
+
+/// The entity [`Branch::upgrade_rules`] moves the rule `body` holds to, or
+/// `None` where it leaves it. What a commit asks of a body a pull withdrew,
+/// to tell a rule a peer's upgrade moved from one installed anew.
+pub(crate) fn moved_to(body: &[u8]) -> Option<Entity> {
+    match Decoded::read(body) {
+        Read::Rule(rule) => Some(rule.renamed().unwrap_or(rule).identity()),
+        Read::Unmapped(_) | Read::Undecodable => None,
     }
 }
 
@@ -606,8 +647,10 @@ impl UpgradeRules<'_> {
         // twice were on the branch before the upgrade, which causes
         // nothing by moving them: they stop neither the upgrade nor any
         // other rule's, and a rule of the cycle is set aside and reported
-        // (`dialog.rule/quarantined`, `dialog.rule/error`).
-        let mut transaction = branch.transaction().restating();
+        // (`dialog.rule/quarantined`, `dialog.rule/error`). Nor does one
+        // whose firings do not settle, which `report` names.
+        let report = Report::default();
+        let mut transaction = branch.transaction().restating().reporting(&report);
         // What the upgrade withdraws past the gate, as machinery.
         let mut withdrawn: Vec<Instruction> = Vec::new();
         let mut conclusions: Vec<(ConceptDescriptor, SizedFloats)> = Vec::new();
@@ -684,10 +727,9 @@ impl UpgradeRules<'_> {
             // would refuse is not installed: one body must not fail the
             // upgrade of every other rule on the branch.
             //
-            // One that concludes into a layer, an earlier release's
-            // deduction into `control:` (now the channel) or into another
-            // layer, is no rule here (a deduced fact is in no layer), nor
-            // is one concluding a relation Dialog-DB keeps or only the
+            // One that concludes into the channel, an earlier release's
+            // deduction into `control:`, or into what is no layer, is no
+            // rule here, nor is one concluding a relation Dialog-DB keeps or only the
             // notation lays (`Reserved`). It
             // is moved or rewritten all the same, and written as
             // machinery, past the commit's check, as a peer's would
@@ -911,6 +953,14 @@ impl UpgradeRules<'_> {
         // Built from what this upgrade read: a lost race fails, for the
         // caller to upgrade again over the new head.
         upgraded.revision = Some(transaction.commit().publish().once(env).await?);
+        upgraded.unsettled = report
+            .entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Unsettled { rule } => Some(rule),
+                _ => None,
+            })
+            .collect();
         if !withdrawn.is_empty() {
             upgraded.revision = Some(
                 Box::pin(

@@ -17,23 +17,24 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:src/n natural) :xyz.src/n)
-(claim (:src/i integer) :xyz.src/i)
-(claim (:src/f float) :xyz.src/f)
-(claim (:src/g float) :xyz.src/g)
-(claim (:src/f2 float) :xyz.src/f2)
-(claim (:src/any any) :xyz.src/any)
-(claim (:src/t text) :xyz.src/t)
-(claim (:dst/f2 float) :xyz.dst/f2)
-(claim (:dst/n natural) :xyz.dst/n)
-(claim (:dst/any any) :xyz.dst/any)"#;
+(claim :src/n :the xyz.src/n :as natural)
+(claim :src/i :the xyz.src/i :as integer)
+(claim :src/f :the xyz.src/f :as float)
+(claim :src/g :the xyz.src/g :as float)
+(claim :src/f2 :the xyz.src/f2 :as float)
+(claim :src/any :the xyz.src/any :as any)
+(claim :src/t :the xyz.src/t :as text)
+(claim :dst/f2 :the xyz.dst/f2 :as float)
+(claim :dst/n :the xyz.dst/n :as natural)
+(claim :dst/any :the xyz.dst/any :as any)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -210,23 +211,23 @@ async fn it_computes_arithmetic_on_what_each_claim_reads_either_way() -> Result<
         // A result read through another `float` claim.
         (
             "(?p :src/g ?x) (?p :src/f2 ?r)",
-            "({:of ?x :with ?x} math/sum ?r)",
+            "({:of ?x :with ?x} math-sum ?r)",
         ),
         (
             "(?p :src/g ?x) (?p :src/f2 ?r)",
-            "({:of ?x :times 2} math/product ?r)",
+            "({:of ?x :times 2} math-product ?r)",
         ),
         (
             "(?p :src/g ?x) (?p :src/f ?r)",
-            "({:of ?x :with ?x} math/sum ?r)",
+            "({:of ?x :with ?x} math-sum ?r)",
         ),
         (
             "(?p :src/g ?x) (?p :src/f ?r)",
-            "({:of ?x :times 2} math/product ?r)",
+            "({:of ?x :times 2} math-product ?r)",
         ),
         (
             "(?p :src/f2 ?x) (?p :src/f2 ?r)",
-            "({:of ?x :with ?x} math/sum ?r)",
+            "({:of ?x :with ?x} math-sum ?r)",
         ),
     ] {
         let fails = vec![format!("(unless {holds})")];
@@ -238,21 +239,21 @@ async fn it_computes_arithmetic_on_what_each_claim_reads_either_way() -> Result<
         // A result read as `any` holding a natural, beside a fraction made.
         (
             "(?p :src/g ?x) (?p :src/any ?r)",
-            "({:of ?x :with 3} math/sum ?r)",
+            "({:of ?x :with 3} math-sum ?r)",
         ),
         // An `any` holding a fraction beside a natural operand.
         (
             "(?p :src/any ?x) (?p :src/n ?y) (?p :src/f ?r)",
-            "({:of ?x :with ?y} math/sum ?r)",
+            "({:of ?x :with ?y} math-sum ?r)",
         ),
         (
             "(?p :src/any ?x) (?p :src/n ?y) (?p :src/f ?r)",
-            "({:of ?x :by ?y} math/modulo ?r)",
+            "({:of ?x :by ?y} math-modulo ?r)",
         ),
         // Two `float` operands, of a natural result.
         (
             "(?p :src/f ?x) (?p :src/f2 ?y) (?p :src/n ?r)",
-            "({:of ?x :subtract ?y} math/difference ?r)",
+            "({:of ?x :subtract ?y} math-difference ?r)",
         ),
     ] {
         for form in [holds.to_string(), format!("(unless {holds})")] {
@@ -378,12 +379,15 @@ async fn it_reads_a_whole_number_written_with_a_point_as_the_number() -> Result<
 async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> {
     let mut wrong = Vec::new();
     for document in [
-        "(concept (?p :c/u {:x ?x}) (?p :src/any ?x) (?p :src/f2 ?x)) \
-         (deduce (?q :dst/f2 ?v) (?q :c/u {:x ?v}))",
-        "(concept (?p :c/u {:x ?x}) (?p :src/f2 ?x) (?p :src/any ?x)) \
-         (deduce (?q :dst/f2 ?v) (?q :c/u {:x ?v}))",
-        "(concept (?p :c/m {:x ?x}) (?p :src/any ?x) (?p :src/n ?x)) \
-         (deduce (?q :dst/n ?v) (?q :c/m {:x ?v}))",
+        "(claim :c/u :the app.c/u :as {:x float})
+         (assert (?p :c/u {:x ?x}) (?p :src/any ?x) (?p :src/f2 ?x)) \
+         (assert (?q :dst/f2 ?v) (?q :c/u {:x ?v}))",
+        "(claim :c/u :the app.c/u :as {:x float})
+         (assert (?p :c/u {:x ?x}) (?p :src/f2 ?x) (?p :src/any ?x)) \
+         (assert (?q :dst/f2 ?v) (?q :c/u {:x ?v}))",
+        "(claim :c/m :the app.c/m :as {:x natural})
+         (assert (?p :c/m {:x ?x}) (?p :src/any ?x) (?p :src/n ?x)) \
+         (assert (?q :dst/n ?v) (?q :c/m {:x ?v}))",
     ] {
         let refused = refusals(document);
         if !refused.is_empty() {
@@ -391,10 +395,10 @@ async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> 
         }
     }
     for document in [
-        "(claim (:c/t {:x text}) :app.c/t) (concept (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
-         (deduce (?q :dst/n ?v) (?q :c/t {:x ?v}))",
-        "(claim (:c/t {:x text}) :app.c/t) (concept (?p :c/t {:x ?x}) (?p :src/t ?x) (?p :src/any ?x)) \
-         (deduce (?q :dst/n ?v) (?q :c/t {:x ?v}))",
+        "(claim :c/t :the app.c/t :as {:x text}) (assert (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
+         (assert (?q :dst/n ?v) (?q :c/t {:x ?v}))",
+        "(claim :c/t :the app.c/t :as {:x text}) (assert (?p :c/t {:x ?x}) (?p :src/t ?x) (?p :src/any ?x)) \
+         (assert (?q :dst/n ?v) (?q :c/t {:x ?v}))",
     ] {
         let refused = refusals(document);
         if !matches!(refused.as_slice(), [Error::Mistyped(m)] if m.bound == "text") {
@@ -417,8 +421,8 @@ async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> 
     .await?;
     let submitted = notebook
         .submit(
-            "(claim (:c/t {:x text}) :app.c/t) (concept (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
-             (deduce (?q :dst/n ?v) (?q :c/t {:x ?v}))",
+            "(claim :c/t :the app.c/t :as {:x text}) (assert (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
+             (assert (?q :dst/n ?v) (?q :c/t {:x ?v}))",
         )
         .await;
     let refused = match &submitted {
@@ -441,9 +445,9 @@ async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> 
 async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result<()> {
     let mut wrong = Vec::new();
     for arithmetic in [
-        "({:of ?o :subtract 1} math/difference ?r)",
-        "({:of 2 :times ?o} math/product ?r)",
-        "({:of ?o :with 1} math/sum ?s) ({:of ?s :with 2} math/sum ?r)",
+        "({:of ?o :subtract 1} math-difference ?r)",
+        "({:of 2 :times ?o} math-product ?r)",
+        "({:of ?o :with 1} math-sum ?s) ({:of ?s :with 2} math-sum ?r)",
     ] {
         for stands in [arithmetic.to_string(), format!("(unless {arithmetic})")] {
             let document = format!("(select (?p :src/n ?r) (?p :src/t ?o) {stands})");
@@ -462,8 +466,8 @@ async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result
     let mut notebook = notebook(&["(assert (x:1 :src/n 3)) (assert (x:1 :src/t \"a\"))"]).await?;
     let submitted = notebook
         .submit(
-            "(deduce (?p :dst/any ?r) (?p :src/n ?n) (?p :src/t ?o) \
-             (unless ({:of ?o :subtract 1} math/difference ?r)) (?r = ?n))",
+            "(assert (?p :dst/any ?r) (?p :src/n ?n) (?p :src/t ?o) \
+             (unless ({:of ?o :subtract 1} math-difference ?r)) (?r = ?n))",
         )
         .await;
     let refused = match &submitted {
@@ -500,8 +504,11 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
     let forms = |reads: &str, tie: &str| {
         [
             format!("(select {reads} {tie})"),
-            format!("(deduce (?p :dst/any ?x) {reads} {tie})"),
-            format!("(concept (?p :c/v {{:x ?x}}) {reads} {tie})"),
+            format!("(assert (?p :dst/any ?x) {reads} {tie})"),
+            format!(
+                "(claim :c/v :the app.c/v :as {{:x any}})
+                     (assert (?p :c/v {{:x ?x}}) {reads} {tie})"
+            ),
         ]
     };
     for reads in [
@@ -561,8 +568,8 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         "(select (?p :src/any ?x) (?p :src/f2 ?x) (unless (?x = 0.1)))",
         "(select (?p :src/any ?x) (?p :src/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
         "(select (?p :src/any ?x) (?p :src/f2 ?y) (?x = 0.1))",
-        "(deduce (?p :dst/any ?x) (?p :src/f ?x) (?p :src/g ?x) (?x = 0.1))",
-        "(concept (?p :c/w {:x ?x}) (?p :src/any ?x) (?x = 0.1))",
+        "(deduce {:when #{(?p :src/f ?x) (?p :src/g ?x) (?x = 0.1)} :assert #{(?p :dst/any ?x)}})",
+        "(assert (?p :xyz.c/w {:x ?x}) (?p :src/any ?x) (?x = 0.1))",
     ] {
         let refused = refusals(document);
         if !refused.is_empty() {
@@ -598,7 +605,7 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
     )
     .await?;
     let submitted = notebook
-        .submit("(deduce (?p :dst/any ?x) (?p :src/n ?x) (?p :src/f ?x) (?x = 0.1))")
+        .submit("(deduce {:when #{(?p :src/n ?x) (?p :src/f ?x) (?x = 0.1)} :assert #{(?p :dst/any ?x)}})")
         .await;
     let refused = |error: &Error| matches!(error, Error::Unsupported(_) | Error::Refused(_));
     let refused = match &submitted {
@@ -612,7 +619,7 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
     assert!(rows.is_empty(), "{rows:?}");
     // Read as `any` and as `float`, it concludes x:1.
     notebook
-        .submit("(deduce (?p :dst/any ?x) (?p :src/any ?x) (?p :src/f2 ?x) (?x = 0.1))")
+        .submit("(deduce {:when #{(?p :src/any ?x) (?p :src/f2 ?x) (?x = 0.1)} :assert #{(?p :dst/any ?x)}})")
         .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -685,9 +692,9 @@ fn it_reads_back_a_stored_rule_of_arithmetic_as_the_rule_written() -> Result<()>
     // Arithmetic of an `any` read is no one number type, refused at the
     // check (the maintainer, 2026-12-16, "Approve narrowing").
     for mixed in [
-        "(deduce (?p :dst/any ?r) (?p :src/any ?x) (?p :src/n ?y) ({:of ?x :with ?y} math/sum ?r))",
-        "(deduce (?p :dst/n ?y) (?p :src/any ?x) (?p :src/n ?y) (?p :src/f ?r)
-           (unless ({:of ?x :subtract ?y} math/difference ?r)))",
+        "(assert (?p :dst/any ?r) (?p :src/any ?x) (?p :src/n ?y) ({:of ?x :with ?y} math-sum ?r))",
+        "(assert (?p :dst/n ?y) (?p :src/any ?x) (?p :src/n ?y) (?p :src/f ?r)
+           (unless ({:of ?x :subtract ?y} math-difference ?r)))",
     ] {
         let refused = stored_reads_back(mixed);
         assert!(
@@ -702,11 +709,11 @@ fn it_reads_back_a_stored_rule_of_arithmetic_as_the_rule_written() -> Result<()>
         );
     }
     let read = stored_reads_back(
-        "(deduce (?p :dst/any ?r) (?p :src/g ?x) (?p :src/f ?y) ({:of ?x :with ?y} math/sum ?r))
-         (deduce (?p :dst/n ?y) (?p :src/g ?x) (?p :src/n ?y) (?p :src/f ?r)
-           (unless ({:of ?x :subtract ?r} math/difference ?x)))
-         (deduce (?p :dst/any ?r) (?p :src/f ?x) (?p :src/f ?r) (unless ({:of ?x :times 2} math/product ?r)))
-         (deduce (?p :dst/any ?r) (?p :src/f ?x) (?p :src/f ?r) (unless ({:of ?x :subtract 1} math/difference ?r)))",
+        "(assert (?p :dst/any ?r) (?p :src/g ?x) (?p :src/f ?y) ({:of ?x :with ?y} math-sum ?r))
+         (assert (?p :dst/n ?y) (?p :src/g ?x) (?p :src/n ?y) (?p :src/f ?r)
+           (unless ({:of ?x :subtract ?r} math-difference ?x)))
+         (assert (?p :dst/any ?r) (?p :src/f ?x) (?p :src/f ?r) (unless ({:of ?x :times 2} math-product ?r)))
+         (assert (?p :dst/any ?r) (?p :src/f ?x) (?p :src/f ?r) (unless ({:of ?x :subtract 1} math-difference ?r)))",
     )?;
     assert_eq!(read, 4);
     Ok(())

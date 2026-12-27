@@ -2,7 +2,8 @@
 //! out, is refused where it is written, in every form and every order
 //! (#1849, #1274).
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use std::collections::BTreeSet;
 
 #[path = "support/spellings.rs"]
@@ -10,26 +11,31 @@ mod spellings;
 use spellings::orders;
 
 const CLAIMS: &str = "
-    (claim (:n/f float) :xyz.n/f)
-    (claim (:n/int integer) :xyz.n/int)
-    (claim (:n/nat natural) :xyz.n/nat)
-    (claim (:n/t text) :xyz.n/t)
-    (claim (:n/s [:a :b]) :xyz.n/s)
-    (claim (:out/f* any) :xyz.out/f)";
+    (claim :n/f :the xyz.n/f :as float)
+    (claim :n/int :the xyz.n/int :as integer)
+    (claim :n/nat :the xyz.n/nat :as natural)
+    (claim :n/t :the xyz.n/t :as text)
+    (claim :n/any :the xyz.n/any :as any)
+    (claim :n/s :the xyz.n/s :as [:a :b])
+    (claim :n/ab :the xyz.n/ab :as {:a text :b natural})
+    (claim :n/ba :the xyz.n/ba :as {:a natural :b text})
+    (claim :it/is :the xyz.it/is :as {:f float})
+    (claim :out/f* :the xyz.out/f :as any)";
 
 /// Each form that holds premises, `%` where they stand.
-const FORMS: [&str; 6] = [
+const FORMS: [&str; 7] = [
     "(select (?n :n/f ?f) %)",
-    "(deduce (?n :out/f* ?f) (?n :n/f ?f) %)",
+    "(assert (?n :out/f* ?f) (?n :n/f ?f) %)",
     "(deduce {:when #{(?n :n/f ?f) %} :assert #{(?n :out/f* ?f)}})",
     "(induce {:when #{(?n :n/f ?f) %} :assert #{(?n :out/f* ?f)}})",
-    "(concept (?n :it/is {:f ?f}) (?n :n/f ?f) %)",
+    "(assert (?n :it/is {:f ?f}) (?n :n/f ?f) %)",
+    "(view/html (?n :it/page [:p ?f]) (?n :n/f ?f) %)",
     "(effect (?n :n/f ?f) @name :app/effect % (assert (?n :out/f* ?f)))",
 ];
 
 /// What the check refuses `document` for.
 fn refused(document: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let claims = check(&analyzer, CLAIMS);
     let faults: Vec<_> = claims.refusals().collect();
     assert!(faults.is_empty(), "{faults:?}");
@@ -126,10 +132,93 @@ fn it_refuses_an_unless_that_leaves_nothing_out() -> Result<()> {
     )
 }
 
+/// So is one whose variable has a type written on it, by that type and by
+/// what its claim holds, and a subject tied to what is no entity.
+#[dialog_common::test]
+fn it_refuses_a_typed_read_or_a_subject_no_tied_value_is() -> Result<()> {
+    for (unless, constant, why) in [
+        ("(?n :n/nat (natural ?k))", "3.5", "`3.5` is no natural"),
+        ("(?n :n/int (natural ?k))", "3.5", "`3.5` is no integer"),
+        ("(?n :n/any (natural ?k))", "3.5", "`3.5` is no natural"),
+        ("(?n :n/any (natural8 ?k))", "300", "`300` is no natural8"),
+        ("(?n :n/any (text ?k))", "3", "`3` is no text"),
+        ("(?n :n/any (keyword ?k))", "3", "`3` is no keyword"),
+        ("(?n :n/any ([:a :b] ?k))", ":c", "`:c` is no "),
+        // A concept writes the constant in first, and says what it says of
+        // `(4 :n/nat _)`: it is no fact.
+        ("(?k :n/nat _)", "4", "4"),
+        ("(?k :n/nat _)", "\"a\"", "\"a\""),
+    ] {
+        let unless = format!("(unless {unless})");
+        assert_refused(&[&unless, &format!("(?k = {constant})")], &[why])?;
+        let tie = format!("({constant} = ?j)");
+        assert_refused(&[&unless, "(?j = ?k)", &tie], &[why])?;
+    }
+    Ok(())
+}
+
 /// An `unless` that may match is accepted.
 #[dialog_common::test]
 fn it_accepts_an_unless_that_may_match() -> Result<()> {
     assert_accepted(&["(unless (?n :n/int ?k))", "(?k = 3)"])?;
     assert_accepted(&["(unless (?n :n/int ?k))", "(?k = 3.0)"])?;
-    assert_accepted(&["(unless (?n :n/s ?k))", "(?k = :a)"])
+    assert_accepted(&["(unless (?n :n/s ?k))", "(?k = :a)"])?;
+    for (kind, constant) in [
+        ("natural", "3.0"),
+        ("integer", "-3"),
+        ("float", "3"),
+        ("keyword", ":a"),
+        ("entity", ":a"),
+        ("[:a :b]", ":a"),
+        ("any", "3"),
+    ] {
+        let unless = format!("(unless (?n :n/any ({kind} ?k)))");
+        assert_accepted(&[&unless, &format!("(?k = {constant})")])?;
+    }
+    assert_accepted(&["(unless (?k :n/nat _))", "(?k = x:1)"])
+}
+
+/// Each member of a record tied to the constant is asked, whichever member
+/// is named first and whichever of the tied variables it holds.
+#[dialog_common::test]
+fn it_refuses_a_record_with_a_member_no_tied_value_is() -> Result<()> {
+    for read in [":n/ab", ":n/ba"] {
+        for (constant, why) in [
+            ("3", "`3` is no text"),
+            ("\"u\"", "is no natural"),
+            ("3.5", "`3.5` is no "),
+        ] {
+            let tie = format!("(?k = {constant})");
+            let one = format!("(unless (?n {read} {{:a ?k :b ?k}}))");
+            assert_refused(&[&one, &tie], &[why])?;
+            let two = format!("(unless (?n {read} {{:a ?k :b ?j}}))");
+            assert_refused(&[&two, "(?j = ?k)", &tie], &[why])?;
+            let other = format!("(?j = {constant})");
+            assert_refused(&[&two, "(?j = ?k)", &other], &[why])?;
+        }
+    }
+    Ok(())
+}
+
+/// Two that leave nothing out over one constant are two problems, both
+/// said in every form, whichever is written first.
+#[dialog_common::test]
+fn it_says_each_unless_over_one_constant() -> Result<()> {
+    for (constant, natural, listed) in [
+        ("3.5", "`3.5` is no natural", "`3.5` is no "),
+        ("\"u\"", "is no natural", "`\"u\"` is no "),
+    ] {
+        let tie = format!("(?k = {constant})");
+        let one = "(unless (?n :n/nat ?k))";
+        for other in ["(unless (?n :n/s ?k))", "(unless (?n :n/s ?j)) (?j = ?k)"] {
+            assert_refused(&[one, other, &tie], &[natural, listed])?;
+        }
+        // Beside one that may match, which is no problem.
+        assert_refused(&[one, "(unless (?n :n/any ?k))", &tie], &[natural])?;
+    }
+    let text = "(unless (?n :n/t ?k))";
+    assert_refused(
+        &["(unless (?n :n/nat ?k))", text, "(?k = :c)"],
+        &["`:c` is no natural", "`:c` is no text"],
+    )
 }

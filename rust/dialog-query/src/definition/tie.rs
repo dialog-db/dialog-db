@@ -1,10 +1,10 @@
 //! A number that `=` ties to a variable, put in the variable's place.
 
 use super::settle::{premise_of, terms, terms_of};
-use super::word::is_number;
+use super::word::{OPTION, is_number, word};
 use super::{
-    Comparison, Constraint, Fact, Formula, Items, Kind, Layer, Member, Pick, Premise, Shape, Term,
-    The, Write, Written,
+    Comparison, Constraint, Fact, Formula, Gathered, Items, Kind, Layer, Member, Pick, Premise,
+    Shape, Term, The, Write, Written,
 };
 use crate::corpus::{Composite, CompositeError, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,7 +35,9 @@ pub(super) fn untied(
             continue;
         }
         let mut member = member.clone();
-        terms(premise_of(&mut member), &mut |term| place(term, &numbers));
+        terms(premise_of(&mut member), &mut |term, _| {
+            place(term, &numbers)
+        });
         if !itself(&member)? {
             kept.push(member);
         }
@@ -46,7 +48,7 @@ pub(super) fn untied(
     *when = kept;
     for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
         if let Written::Each(is) = &mut write.is {
-            terms_of(is, &mut |term| place(term, &numbers));
+            terms_of(is, false, &mut |term, _| place(term, &numbers));
         }
     }
     Ok(())
@@ -171,8 +173,9 @@ fn place(term: &mut Term, numbers: &BTreeMap<String, Value>) {
 /// The variables that a number cannot stand for everywhere.
 #[derive(Default)]
 struct Uses {
-    /// Those named as an entity, a layer, a key, a rest, under `option`, by a
-    /// fold, by a type alone, under `claim/max` or `claim/min`, which pick
+    /// Those named as an entity, a layer, a key, a rest, under `option`, in a
+    /// set, in the shape of each part after `...`, by a fold, by a type or a
+    /// kind of node alone, under `dialog/claim-max` or `dialog/claim-min`, which pick
     /// before they compare, or with a type that is of no number.
     open: BTreeSet<String>,
 }
@@ -182,6 +185,11 @@ impl Uses {
         if let Term::Variable { name, .. } = term {
             self.open.insert(name.clone());
         }
+    }
+
+    /// Every variable of `shape` stays.
+    fn every(&mut self, shape: &mut Shape) {
+        terms_of(shape, false, &mut |term, _| self.open(term));
     }
 
     fn relation(&mut self, the: &The) {
@@ -212,7 +220,7 @@ impl Uses {
                 deduced.iter().for_each(|deduced| self.open(deduced));
                 match pick {
                     Pick::One | Pick::Many => self.shape(is),
-                    Pick::Max | Pick::Min => terms_of(is, &mut |term| self.open(term)),
+                    Pick::Max | Pick::Min => self.every(is),
                 }
             }
             Premise::Constraint(Constraint { left, right, .. }) => {
@@ -223,7 +231,15 @@ impl Uses {
                 self.shape(input);
                 self.shape(output);
             }
-            Premise::Typed(term) => self.open(term),
+            Premise::Typed(term) | Premise::Node { of: term, .. } => self.open(term),
+            Premise::Gathered(Gathered {
+                layer, the, of, is, ..
+            }) => {
+                self.layer(layer);
+                self.relation(the);
+                self.open(of);
+                is.terms().into_iter().for_each(|term| self.open(term));
+            }
         }
     }
 
@@ -252,15 +268,34 @@ impl Uses {
                     self.open(term);
                 }
             }
-            Shape::Optional(held) => terms_of(held, &mut |term| self.open(term)),
-            Shape::Record { entries, rest } => {
+            Shape::Optional(_) | Shape::Spread(_) | Shape::Set(_) => self.every(shape),
+            Shape::Record {
+                entries,
+                each,
+                rest,
+            } => {
                 entries.iter_mut().for_each(|(_, held)| self.shape(held));
-                rest.iter().for_each(|rest| self.open(rest));
+                if let Some(each) = each {
+                    self.open(&each.0);
+                    self.shape(&mut each.1);
+                }
+                rest.iter_mut().for_each(|rest| self.every(rest));
             }
+            // What a backtick says may be left out is a list there.
+            Shape::List(items) if may_be_missing(items) => self.every(shape),
             Shape::Tuple(Items { first, rest }) | Shape::List(Items { first, rest }) => {
                 first.iter_mut().for_each(|held| self.shape(held));
                 rest.iter().for_each(|rest| self.open(rest));
             }
         }
     }
+}
+
+/// Whether `items`, of a list under a quasiquote, are what a form may leave
+/// out, `(option ?0)`: read as any other list there.
+fn may_be_missing(items: &Items) -> bool {
+    matches!(
+        items.first.first(),
+        Some(Shape::Term(Term::Constant(opens))) if word(opens) == Some(OPTION)
+    )
 }

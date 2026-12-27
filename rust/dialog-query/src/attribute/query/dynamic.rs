@@ -1,7 +1,6 @@
 use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
-use crate::attribute::layer::by_place;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::matching::{by_places, reads_several};
@@ -31,17 +30,13 @@ use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::nesting::Descent;
-use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
+use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED, LAYER};
 use crate::rule::statement::Reach;
 use crate::source::{DerivesRelation, SelectRules};
 use crate::try_stream;
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use dialog_corpus::Symbol;
-
-/// The parameter the attribute concept a read reads through binds a
-/// variable layer under.
-const LAYER: &str = "~in";
 
 /// The variables a query of an attribute binds the entity and the value
 /// of each row under when it leaves them blank, so a claim a row of the
@@ -266,7 +261,8 @@ impl DynamicAttributeQuery {
         }
     }
 
-    /// Whether this read takes written facts alone (`deduced: false`).
+    /// Whether this read finds written facts alone: one that asks for them
+    /// (`deduced: false`).
     pub(crate) fn written_only(&self) -> bool {
         self.every().written_only()
     }
@@ -702,11 +698,12 @@ impl DynamicAttributeQuery {
     /// inside a cycle of rules the relation is on
     /// ([`relation_read`](Self::relation_read)), which the fixpoint joins
     /// from its answer table. `None` for a read that asks for a fact's
-    /// layer, cause, pick or whether it was deduced, which the table's rows
-    /// do not keep, and for one of no relation.
+    /// cause, pick or whether it was deduced, which the table's rows do not
+    /// keep, and for one of written facts alone or of no relation.
     pub(crate) fn occurrence(&self) -> Option<ConceptQuery> {
         let (query, ranking) = self.relation_read()?;
-        let plain = ranking.is_none() && query.terms.iter().count() == 2 && query.layer_free();
+        let layered = usize::from(query.terms.get(LAYER).is_some());
+        let plain = ranking.is_none() && query.terms.iter().count() == 2 + layered;
         plain.then_some(query)
     }
 
@@ -747,14 +744,14 @@ impl DynamicAttributeQuery {
     /// collections rules conclude entries of
     /// ([`DeductiveRule::reading_derived`](crate::DeductiveRule::reading_derived)):
     /// a read whose attribute is a variable, or one asking for a fact's
-    /// cause, layer or whether it was deduced, which no rewrite turns into
+    /// cause, its layer or whether it was deduced, which no rewrite turns into
     /// a concept read. Any other read of an entry is rewritten wherever
     /// some rule concludes entries of its collection, so it reads the
     /// collection's attribute concept as a concept premise, and none is
     /// built for it here.
     pub(crate) fn unrewritten_collection_read(&self) -> Option<CollectionRead> {
         let asks =
-            !self.cause().is_blank() || !self.layer().is_blank() || !self.deduced().is_blank();
+            !self.cause().is_blank() || !self.deduced().is_blank() || self.layer().name().is_some();
         if matches!(self.the(), Term::Constant(_)) && !asks {
             return None;
         }
@@ -783,8 +780,7 @@ impl DynamicAttributeQuery {
                 descriptor = descriptor.in_layer(Term::var(LAYER));
                 terms.insert(LAYER.to_string(), Term::<Any>::from(layer));
             }
-            layer if by_place(layer) => descriptor = descriptor.in_layer(layer.clone()),
-            _ => {}
+            Term::Variable { name: None, .. } => {}
         }
         if !self.deduced().is_blank() {
             terms.insert(DEDUCED.to_string(), Term::<Any>::from(self.deduced()));

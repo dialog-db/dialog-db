@@ -20,14 +20,16 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::format_of;
+use dialog_query::rule::write::Write;
 use dialog_query::types::Any;
 use dialog_query::{
     ConceptConclusion, ConceptDescriptor, DeductiveRule, InductiveRule, MapPattern, Parameters,
-    Pattern, Premise, Proposition, Term, the,
+    Pattern, Premise, Proposition, SetPart, Term, the,
 };
 use futures_util::TryStreamExt as _;
 use futures_util::stream;
 use ipld_core::ipld::Ipld;
+use std::slice::from_ref;
 
 use crate::helpers::test_repo;
 use crate::rules::source_attr;
@@ -1132,6 +1134,327 @@ async fn it_leaves_a_body_in_a_later_format_inert() -> Result<()> {
         )]
     );
     Ok(())
+}
+
+/// A deductive rule concluding `note/others` from a set pattern:
+/// `note/tags` of `?this` is a set of `"pinned"` and the members
+/// `?others` holds, one set.
+fn tagged() -> Result<DeductiveRule> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.set(
+        "tags".into(),
+        Pattern::set([
+            SetPart::one(Pattern::Term(Term::Constant(text("pinned")))),
+            SetPart::run(Pattern::Term(Term::var("others"))),
+        ])?,
+    );
+    Ok(DeductiveRule::new(
+        concept("others", "note/others", "composite:list"),
+        vec![Premise::Assert(Proposition::Concept(ConceptQuery {
+            predicate: concept("tags", "note/tags", "composite:list"),
+            terms,
+        }))],
+    )?)
+}
+
+/// `bytes`, a stored body, with the runs of the one set pattern in it
+/// made what `forge` makes of the one variable they are.
+fn with_runs(bytes: &[u8], forge: impl Fn(Ipld) -> Vec<Ipld>) -> Result<Vec<u8>> {
+    fn walk(node: &mut Ipld, forge: &dyn Fn(Ipld) -> Vec<Ipld>, found: &mut usize) {
+        match node {
+            Ipld::Map(map) if map.contains_key("runs") => {
+                if let Some(Ipld::List(runs)) = map.get_mut("runs")
+                    && let [run] = runs.as_slice()
+                {
+                    *runs = forge(run.clone());
+                    *found += 1;
+                }
+            }
+            Ipld::Map(map) => map.values_mut().for_each(|value| walk(value, forge, found)),
+            Ipld::List(items) => items.iter_mut().for_each(|item| walk(item, forge, found)),
+            _ => {}
+        }
+    }
+    let mut body: Ipld = serde_ipld_dagcbor::from_slice(bytes)?;
+    let mut found = 0;
+    walk(&mut body, &forge, &mut found);
+    anyhow::ensure!(found == 1, "one set pattern in the body, found {found}");
+    Ok(serde_ipld_dagcbor::to_vec(&body)?)
+}
+
+/// The map of one entry, `{key value}`.
+fn keyed(key: &str, value: Ipld) -> Ipld {
+    Ipld::Map([(key.to_string(), value)].into())
+}
+
+/// [`tagged`]'s body with a second run beside its own, a variable alone
+/// as that is: two parts that hold the same members, neither the more
+/// specific, which no author can write.
+fn unparted(bytes: &[u8]) -> Result<Vec<u8>> {
+    with_runs(bytes, |run| {
+        let other = keyed("?", keyed("name", Ipld::String("other".into())));
+        vec![run, other]
+    })
+}
+
+/// [`tagged`]'s body with its run made `... ["assert" ?others]`, so that
+/// the variable it concludes holds what was taken of each member, which
+/// no author may conclude outside a run.
+fn collected(bytes: &[u8]) -> Result<Vec<u8>> {
+    with_runs(bytes, |run| {
+        let kind = keyed("text:", Ipld::String("assert".into()));
+        vec![keyed("tuple", Ipld::List(vec![kind, run]))]
+    })
+}
+
+/// `note/reached` of `?this` is the set of what the runs `...{ "email":
+/// ?e, .. }` and `...{ "phone": ?n, .. }` took of the members of
+/// `note/contacts`: each record takes other entries, so a member with
+/// both keys is in both runs.
+fn reached() -> Result<DeductiveRule> {
+    let run = |key: &str, taken: &str| -> Result<SetPart> {
+        Ok(SetPart::run(Pattern::Map(
+            MapPattern::new([(text(key), Pattern::Term(Term::var(taken)))])?
+                .with_rest(Term::<Any>::blank()),
+        )))
+    };
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.set(
+        "contacts".into(),
+        Pattern::set([run("email", "e")?, run("phone", "n")?])?,
+    );
+    Ok(DeductiveRule::deduce(
+        vec![Write::new(
+            serde_json::from_value(serde_json::json!({
+                "the": "note/reached", "as": "composite:list", "cardinality": "many"
+            }))?,
+            Term::<Any>::var("this"),
+            Pattern::set_of(["e", "n"].map(|taken| SetPart::run(Pattern::Term(Term::var(taken))))),
+        )],
+        vec![Premise::Assert(Proposition::Concept(ConceptQuery {
+            predicate: concept("contacts", "note/contacts", "composite:list"),
+            terms,
+        }))],
+    )?)
+}
+
+/// [`reached`], committed, runs from what is stored: a subscription
+/// reports what both runs took of a member with both keys, again where
+/// the set changes, and nothing where a member fits neither run, and a
+/// branch loaded afresh derives the same.
+async fn shared_member_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = &test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let milk: Entity = "id:milk".parse()?;
+    let contact = |entries: &[(&str, &str)]| -> Result<Value> {
+        Ok(Composite::map(entries.iter().map(|(key, value)| (text(key), text(value))))?.into())
+    };
+    let both = contact(&[("email", "e2"), ("phone", "p2")])?;
+    let first = Composite::set([contact(&[("email", "e1")])?, both.clone()])?;
+    let second = Composite::set([both.clone()])?;
+    let stray = Composite::set([both, contact(&[("fax", "f")])?])?;
+    #[allow(deprecated)]
+    branch
+        .transaction()
+        .assert(the!("note/contacts").of(milk.clone()).is(first.clone()))
+        .assert(&reached()?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("reached".into(), Term::var("reached"));
+    let asked = ConceptQuery {
+        predicate: concept("reached", "note/reached", "composite:list"),
+        terms,
+    };
+    let sets = |rows: &[ConceptConclusion]| -> Vec<Value> {
+        rows.iter()
+            .filter_map(|row| row.source().value_of("reached").cloned())
+            .collect()
+    };
+    let of = |members: &[&str]| -> Result<Value> {
+        Ok(Composite::set(members.iter().map(|member| text(member)))?.into())
+    };
+    let mut subscription = branch.subscribe(asked.clone());
+    let delta = subscription.poll(session).await?.expect("initial");
+    let all = of(&["e1", "e2", "p2"])?;
+    assert_eq!(sets(&delta.asserted), from_ref(&all));
+
+    let mut held = first;
+    let mut derived = vec![all];
+    for (next, expected) in [(second, vec![of(&["e2", "p2"])?]), (stray, vec![])] {
+        #[allow(deprecated)]
+        branch
+            .transaction()
+            .retract(the!("note/contacts").of(milk.clone()).is(held))
+            .assert(the!("note/contacts").of(milk.clone()).is(next.clone()))
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        let delta = subscription.poll(session).await?.expect("a change");
+        assert_eq!(sets(&delta.asserted), expected);
+        assert_eq!(sets(&delta.retracted), derived);
+        let loaded = repo.branch("main").load().perform(session).await?;
+        let rows: Vec<ConceptConclusion> = loaded
+            .query()
+            .select(asked.clone())
+            .perform(session)
+            .try_vec()
+            .await?;
+        assert_eq!(sets(&rows), expected, "loaded afresh");
+        (held, derived) = (next, expected);
+    }
+    assert!(invalid(&branch, session).await?.is_empty());
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn it_runs_a_stored_rule_that_puts_a_member_in_two_runs_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    shared_member_scenario(&session, &peer).await
+}
+
+/// On the filesystem provider.
+///
+/// Native only: the filesystem provider is the native one. In the browser
+/// a branch is kept in IndexedDB and OPFS, and the web run of
+/// `it_runs_a_stored_rule_that_puts_a_member_in_two_runs_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_runs_a_stored_rule_that_puts_a_member_in_two_runs_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    use crate::helpers::filesystem_session_with_peer;
+
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    shared_member_scenario(&session, &peer).await
+}
+
+/// Why the body [`unparted`] forges is refused.
+const UNPARTED: &str = "neither is the more specific";
+
+/// Why the body [`collected`] forges is refused.
+const COLLECTED: &str = "is taken of each member of a set by a run of a set pattern";
+
+/// A peer can store a rule no author could write: [`tagged`] with its
+/// body forged by `forge`, refused with what `says`. The rule is set
+/// aside: it derives nothing and is listed in `dialog.rule/invalid` with why, while the branch opens,
+/// another rule derives as it did, and a commit after it lands and is
+/// derived from. The body is written the way a peer's arrives, as a
+/// replica wrote it, never through the check an author's rule passes.
+async fn forged_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    forge: fn(&[u8]) -> Result<Vec<u8>>,
+    says: &str,
+) -> Result<()> {
+    let repo = &test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    seed(&branch, session).await?;
+    let milk: Entity = "id:milk".parse()?;
+    #[allow(deprecated)]
+    branch
+        .transaction()
+        .assert(
+            the!("note/tags")
+                .of(milk.clone())
+                .is(Composite::set([text("pinned"), text("Dairy")])?),
+        )
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let plain = deductive()?;
+    install_as(&branch, session, &plain, plain.encode()).await?;
+    let before = vec![(milk.clone(), text("Buy milk"))];
+    assert_eq!(derived(repo, "main", session).await?, before);
+
+    let rule = tagged()?;
+    install_as(&branch, session, &rule, forge(&rule.encode())?).await?;
+    assert_eq!(
+        derived(repo, "main", session).await?,
+        before,
+        "the other rule derives as it did, and the rule set aside derives nothing"
+    );
+    let set_aside = invalid(&branch, session).await?;
+    assert!(
+        matches!(
+            set_aside.as_slice(),
+            [(entity, Value::String(why))]
+                if *entity == rule.this() && why.contains(says)
+        ),
+        "{set_aside:?}"
+    );
+
+    // The branch still takes a commit, and derives from it.
+    let bread: Entity = "id:bread".parse()?;
+    write(&branch, session, &bread, "Buy bread").await?;
+    let mut after = vec![(bread, text("Buy bread")), (milk, text("Buy milk"))];
+    after.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(derived(repo, "main", session).await?, after);
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    forged_scenario(&session, &peer, unparted, UNPARTED).await
+}
+
+/// On the filesystem provider.
+///
+/// Native only: the filesystem provider is the native one. In the browser
+/// a branch is kept in IndexedDB and OPFS, and the web run of
+/// `it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_whose_set_pattern_has_two_parts_alike_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    use crate::helpers::filesystem_session_with_peer;
+
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    forged_scenario(&session, &peer, unparted, UNPARTED).await
+}
+
+/// A variable a set's part collected, concluded outside a run: on the
+/// volatile provider.
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_that_concludes_what_a_part_collected_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    forged_scenario(&session, &peer, collected, COLLECTED).await
+}
+
+/// On the filesystem provider.
+///
+/// Native only: the filesystem provider is the native one. In the browser
+/// a branch is kept in IndexedDB and OPFS, and the web run of
+/// `it_sets_aside_a_peers_rule_that_concludes_what_a_part_collected_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_that_concludes_what_a_part_collected_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    use crate::helpers::filesystem_session_with_peer;
+
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    forged_scenario(&session, &peer, collected, COLLECTED).await
 }
 
 /// `note/payload` of `?this` is `constant`, a map or a list with no

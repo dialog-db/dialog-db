@@ -221,7 +221,7 @@ pub(crate) fn meta_facts(members: usize) -> Result<Vec<Instruction>> {
 /// The concept the seeded rule derives: an open card, title and rank
 /// projected off the bug entity. No `open/*` fact is ever written, so
 /// every row exists only through the rule.
-fn open_card_descriptor() -> Result<ConceptDescriptor> {
+pub(crate) fn open_card_descriptor() -> Result<ConceptDescriptor> {
     Ok(serde_json::from_value(serde_json::json!({
         "with": {
             "title": { "the": "open/title", "as": "text:" },

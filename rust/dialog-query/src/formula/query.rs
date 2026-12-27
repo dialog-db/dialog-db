@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::concept::query::growth::{largest, outgrown, weight};
 use crate::corpus::Type as ValueType;
 use crate::error::EvaluationError;
 use crate::formula::bindings::Bindings;
@@ -72,6 +73,9 @@ macro_rules! define_formulas {
         }
 
         impl FormulaQuery {
+            /// The formal name of every formula a rule can hold.
+            pub const NAMES: &'static [&'static str] = &[ $( $name ),* ];
+
             /// Returns the formal notation name (e.g. `"math/sum"`).
             pub fn name(&self) -> &'static str {
                 match self { $( Self::$variant(_) => $name, )* Self::SyntaxRead(_) => READ, Self::SyntaxExpand(_) => EXPAND }
@@ -168,6 +172,8 @@ define_formulas! {
     "text/lower-case"         => Lowercase(Lowercase, super::string::LowercaseQuery),
     "text/like"               => Like(Like, super::string::LikeQuery),
 
+    "collection/member"       => CollectionMember(super::collection::Member, super::collection::MemberQuery),
+
     "boolean/and"             => And(And, super::logic::AndQuery),
     "boolean/or"              => Or(Or, super::logic::OrQuery),
     "boolean/not"             => Not(Not, super::logic::NotQuery),
@@ -196,6 +202,20 @@ impl FormulaQuery {
     /// Returns the schema for this formula.
     pub fn schema(&self) -> Schema {
         self.cells().into()
+    }
+
+    /// The first of the cells this formula needs a value in, by name, that
+    /// holds a blank.
+    pub(crate) fn blank_input(&self) -> Option<&'static str> {
+        let terms = self.parameters();
+        self.cells()
+            .iter()
+            .filter(|(name, cell)| {
+                cell.requirement().is_required()
+                    && matches!(terms.get(name), Some(Term::Variable { name: None, .. }))
+            })
+            .map(|(name, _)| name)
+            .min()
     }
 
     /// Estimate the cost of this formula given the current environment.
@@ -285,7 +305,14 @@ impl FormulaQuery {
             let Ok(literal) = Numeric::try_from(value.clone()) else {
                 continue;
             };
-            let instantiated = literal.adapt(*target)?;
+            // A natural and an integer compute as integers, so `-1` beside a
+            // natural is the integer it is.
+            let instantiated = match target {
+                ValueType::UnsignedInt => literal
+                    .adapt(ValueType::UnsignedInt)
+                    .or_else(|| literal.adapt(ValueType::SignedInt)),
+                target => literal.adapt(*target),
+            }?;
             adapted.push((slot.to_string(), Term::Constant(Value::from(instantiated))));
         }
         for (slot, term) in adapted {
@@ -352,6 +379,21 @@ impl FormulaQuery {
             // row is a non-match.
             return Ok(vec![]);
         };
+        // One that makes text makes no more than a few times what it reads.
+        let writes = matches!(
+            self,
+            FormulaQuery::Concatenate(_) | FormulaQuery::Uppercase(_) | FormulaQuery::Lowercase(_)
+        );
+        if writes {
+            let names = parameters.leaves().filter_map(|term| term.name());
+            let reads = names.filter_map(|name| matched.value_of(name));
+            if reads.map(weight).sum::<usize>() > largest(matched.is_bounded()) {
+                return match matched.is_bounded() {
+                    true => Err(outgrown()),
+                    false => Ok(vec![]),
+                };
+            }
+        }
         let mut bindings = Bindings::new(formula, matched, parameters).viewed(viewed);
         match self.resolve_with(&mut bindings, cache) {
             Ok(output) => Ok(output),
@@ -465,6 +507,39 @@ mod tests {
     use crate::term::Term;
     use crate::types::Any;
     use serde_json::json;
+
+    /// A `3` written bare as what a floor makes is read as the integer, the
+    /// same formula as one applied to it, and is read again from the body it
+    /// is stored as. A sum's numbers are of whichever type the row is, and
+    /// are read as they were written.
+    #[dialog_common::test]
+    fn it_reads_a_number_written_as_the_result_in_the_type_made() -> anyhow::Result<()> {
+        let mut terms = Parameters::new();
+        terms.insert("of".into(), Term::var("x"));
+        terms.insert("is".into(), Term::Constant(Value::UnsignedInt(3)));
+        let applied = FormulaQuery::from(Floor::<Numeric>::apply(terms)?);
+        assert_eq!(
+            applied.parameters().get("is"),
+            Some(&Term::Constant(Value::SignedInt(3)))
+        );
+        let written: FormulaQuery = serde_json::from_value(json!({
+            "assert": "math/floor",
+            "where": { "of": { "?": { "name": "x" } }, "is": 3 }
+        }))?;
+        assert_eq!(written, applied);
+        let stored = serde_json::to_value(&applied)?;
+        assert_eq!(serde_json::from_value::<FormulaQuery>(stored)?, applied);
+
+        let sum: FormulaQuery = serde_json::from_value(json!({
+            "assert": "math/sum",
+            "where": { "of": { "?": { "name": "x" } }, "with": 1, "is": 3 }
+        }))?;
+        assert_eq!(
+            sum.parameters().get("is"),
+            Some(&Term::Constant(Value::UnsignedInt(3)))
+        );
+        Ok(())
+    }
 
     fn assert_round_trip(fq: FormulaQuery, expected_name: &str, expected_fields: &[&str]) {
         let json = serde_json::to_value(&fq).unwrap();

@@ -110,10 +110,12 @@ each input was bound from, `min` and `max` by value, then by standing.
 A cell is one group among many: `last` in a head is a cardinality-one
 read over any group a body can name.
 
-A chosen value stands as the fact it was chosen from, so under `last`
-it competes with a stored claim of the head's relation as any derived
-value does. A computed value cites no fact and stands below every
-stored claim.
+Under `last` a folded value competes with a stored claim of the head's
+relation as any derived value does. A chosen value stands as the newest
+fact of the row it was chosen from, and a computed one as the newest fact
+of the rows it was computed from, so a claim stored before a later input
+gives way to the fold (#1852). An input taken back leaves no fact to stand
+as: the fold of what is left is no newer for it.
 
 A fold reads every row of a group, so a caller's bindings never
 restrict the rows within one: they join against the folded rows. A

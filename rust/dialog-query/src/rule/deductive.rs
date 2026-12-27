@@ -4,8 +4,6 @@ pub mod descriptor;
 pub mod head;
 /// Renaming a body's variables.
 pub(crate) mod rename;
-/// A rule evaluated within one layer.
-pub(crate) mod within;
 
 pub use head::Head;
 
@@ -309,14 +307,14 @@ impl DeductiveRule {
         let mut read =
             |query: &AttributeQuery, optional: bool, at: Option<usize>| -> Option<Proposition> {
                 // A read of written facts alone is the scan it is. A read
-                // asking for a fact's cause, layer or whether it was deduced
+                // asking for a fact's cause, its layer or whether it was deduced
                 // stays an attribute read, which reads the deduced facts
                 // beside the written ones as it is evaluated and binds what
                 // it asks of each (see `AttributeQuery::evaluate`).
                 if query.written_only()
                     || !query.cause().is_blank()
-                    || !query.layer().is_blank()
                     || !query.deduced().is_blank()
+                    || query.layer().name().is_some()
                 {
                     return None;
                 }
@@ -375,12 +373,12 @@ impl DeductiveRule {
                 if let Some(key) = key {
                     terms.insert(The::key_operand(ConceptDescriptor::VALUE), key);
                 }
-                let field = ConceptFieldDescriptor::required(AttributeDescriptor::over(
-                    relation,
-                    "",
-                    query.cardinality(),
-                    None,
-                ));
+                let mut attribute =
+                    AttributeDescriptor::over(relation, "", query.cardinality(), None);
+                if let layer @ Term::Constant(_) = query.layer() {
+                    attribute = attribute.in_layer(layer.clone());
+                }
+                let field = ConceptFieldDescriptor::required(attribute);
                 Some(Proposition::Concept(ConceptQuery {
                     terms,
                     predicate: ConceptDescriptor::of_attribute(&field),
@@ -442,7 +440,7 @@ impl DeductiveRule {
             return None;
         }
         let reduced = |name: &str| self.analysis.reduce.iter().any(|entry| entry.field == name);
-        let groups = iter::once("this".to_string())
+        let mut groups: Vec<String> = iter::once("this".to_string())
             .chain(
                 self.conclusion()
                     .with()
@@ -451,6 +449,20 @@ impl DeductiveRule {
                     .map(String::from),
             )
             .collect();
+        // What it concludes is in the layer its body binds, so it folds each
+        // layer by itself.
+        for layer in self
+            .concluded()
+            .iter()
+            .filter_map(|field| field.descriptor().layer())
+        {
+            if let Some(layer) = layer.name()
+                && !reduced(layer)
+                && !groups.iter().any(|group| group == layer)
+            {
+                groups.push(layer.to_string());
+            }
+        }
         Some(Reduce::new(groups, self.analysis.reduce.clone()))
     }
 
@@ -700,24 +712,11 @@ impl DeductiveRule {
         Some(self.identity())
     }
 
-    /// What this rule's plans are cached by: its identity and spelling,
-    /// or, for a rule rewritten within a layer, its source's and the
-    /// layer it reads in ([`within_layer`](Self::within_layer)). `None`
-    /// for any other rule with no identity, which is planned each time.
+    /// What this rule's plans are cached by: its identity and spelling.
+    /// `None` for a rule with no identity, which is planned each time.
     pub(crate) fn plan_key(&self) -> Option<(Entity, Vec<u8>)> {
-        match self.compiled_identity() {
-            Some(identity) => Some((identity, self.spelling())),
-            None => self.analysis.plan_key.as_deref().cloned(),
-        }
-    }
-
-    /// The identity of the stored rule this one runs for: its own, or,
-    /// for a head split from a rule concluding several, or a rule
-    /// rewritten within a layer, that rule's. `None` for a concept's own
-    /// rule, which the engine builds.
-    pub(crate) fn source_identity(&self) -> Option<Entity> {
-        let source = self.origin().map_or(self, |origin| &origin.rule);
-        source.plan_key().map(|(identity, _)| identity)
+        let identity = self.compiled_identity()?;
+        Some((identity, self.spelling()))
     }
 
     /// The rule's canonical spelling, which its identity hashes and its
@@ -804,9 +803,7 @@ impl DeductiveRule {
 
     /// The layer the write this head concludes spells (`in:`), when it
     /// spells one: a constant, or a variable of the body. `None` for a
-    /// write naming no layer, whose deduced facts lie where what they
-    /// were deduced from lies (see
-    /// [`deduced_layer`](crate::concept::query::deduced_layer)).
+    /// write naming no layer.
     pub(crate) fn write_layer(&self) -> Option<&Term<Entity>> {
         match self.origin() {
             Some(origin) => match origin.rule.writes() {
@@ -824,6 +821,24 @@ impl DeductiveRule {
         }
     }
 
+    /// The layer the head names where it can be none: a blank, or a variable
+    /// the body binds to values none of which is an entity. A rule whose head
+    /// names one would conclude nothing.
+    pub fn misplaced(&self) -> Option<&Term<Entity>> {
+        let layers = self.concluded().into_iter();
+        let mut layers = layers.filter_map(|field| field.descriptor().layer());
+        layers.find(|layer| match layer {
+            Term::Constant(value) => !matches!(value, Value::Entity(_)),
+            Term::Variable { name: None, .. } => true,
+            Term::Variable {
+                name: Some(name), ..
+            } => {
+                let bound = self.analysis.types.get(name);
+                bound.is_some_and(|bound| !bound.primitive_part().contains(crate::Type::Entity))
+            }
+        })
+    }
+
     /// This rule marked as a head split from `origin`.
     pub(crate) fn with_origin(mut self, origin: Origin) -> Self {
         self.origin = Some(Arc::new(origin));
@@ -831,13 +846,10 @@ impl DeductiveRule {
     }
 
     /// Bytes identifying this rule within one process: its content
-    /// address when it has one; for a rule rewritten to be read within
-    /// a layer, its source's address and what it was rewritten for
-    /// ([`plan_key`](Self::plan_key)); else the address of its
-    /// analysis, which every clone shares. A memo keyed by this never
-    /// confuses two rules, a rewritten rule freed from its cache and
-    /// another allocated in its place among them, and a built-in rule
-    /// without an encodable body still has a key.
+    /// address when it has one ([`plan_key`](Self::plan_key)); else the
+    /// address of its analysis, which every clone shares. A memo keyed by
+    /// this never confuses two rules, and a built-in rule without an
+    /// encodable body still has a key.
     pub fn memo_key(&self) -> Vec<u8> {
         match self.plan_key() {
             Some((entity, key)) => [entity.to_string().into_bytes(), key].concat(),
@@ -967,13 +979,15 @@ impl DeductiveRule {
     /// analysis where the written spelling is the working one) against the
     /// canonical labelling of that spelling. The labelling is not kept: it
     /// is taken again here, and only for a rule whose head names a layer
-    /// variable, the one name a report prints; it is checked to spell the
-    /// rule's identity, so the map names what the stored body holds.
-    /// `None` for every other rule, and for one decoded from a current
-    /// body, which holds no name as written.
+    /// variable that is no layer ([`misplaced`](Self::misplaced)), the one
+    /// name a report prints; it is checked to spell the rule's identity, so
+    /// the map names what the stored body holds. `None` for every other
+    /// rule, and for one decoded from a current body, which holds no name
+    /// as written.
     ///
     /// [`Authored`]: crate::rule::analyzer::Authored
     pub fn source_map(&self) -> Option<SourceMap> {
+        self.misplaced()?;
         let analysis = &*self.analysis;
         let authored = analysis.authored.as_deref();
         let writes = authored
@@ -1014,12 +1028,10 @@ fn spell(
     reduce: &[ReduceEntry],
 ) -> Result<Canonical, TypeError> {
     match writes {
-        Some(writes) => canonicalize_writes(RuleKind::Deductive, writes, premises),
-        None if reduce.is_empty() => canonicalize_writes(
-            RuleKind::Deductive,
-            &Writes::of_concept(conclusion, Polarity::Assert),
-            premises,
-        ),
+        Some(writes) => canonicalize_writes(writes, premises),
+        None if reduce.is_empty() => {
+            canonicalize_writes(&Writes::of_concept(conclusion, Polarity::Assert), premises)
+        }
         None => {
             let reduce: Vec<(String, ReduceSpec)> = reduce
                 .iter()
@@ -1393,7 +1405,10 @@ impl DeductiveRule {
                     | Constraint::AtMost(_)
                     | Constraint::GreaterThan(_)
                     | Constraint::AtLeast(_) => {}
-                    Constraint::Coalesce(_) | Constraint::TypeOf(_) | Constraint::StartsWith(_) => {
+                    Constraint::Coalesce(_)
+                    | Constraint::TypeOf(_)
+                    | Constraint::StartsWith(_)
+                    | Constraint::Partition(_) => {
                         return false;
                     }
                 },
@@ -1468,14 +1483,32 @@ impl DeductiveRule {
     /// type or cardinality than it is written), when a shared field is
     /// optional on either side (an optional concept field admits entities
     /// the rule derives nothing for), or when the rule folds.
-    pub fn covering(&self, concept: &ConceptDescriptor) -> Result<Option<Self>, TypeError> {
+    ///
+    /// `None` too when the re-headed body does not compile, whatever the
+    /// reason: this is a shortcut, and a read without one takes the rules'
+    /// own evaluation, so nothing a stored rule holds can fail a read here.
+    pub fn covering(&self, concept: &ConceptDescriptor) -> Option<Self> {
         use rename::{Rename, fresh_name, rename_premises, variables};
         use std::collections::BTreeSet;
 
         // A head of writes that is no concept's is read through its
         // writes, each its own relation.
         if !self.reduce().is_empty() || !self.is_shaped() {
-            return Ok(None);
+            return None;
+        }
+        // A head in the layer its body binds concludes nothing where that is
+        // a channel, which the body's rows do not say of themselves.
+        let bound = |field: &ConceptFieldDescriptor| {
+            let layer = field.descriptor().layer();
+            layer.is_some_and(|layer| layer.name().is_some())
+        };
+        if self
+            .conclusion()
+            .with()
+            .iter()
+            .any(|(_, field)| bound(field))
+        {
+            return None;
         }
         // A field read in a variable layer (`in: ?where`) asks each row's
         // layer, which the cover cannot give: as its head the field would
@@ -1483,13 +1516,8 @@ impl DeductiveRule {
         // binds it nowhere, so such a rule is refused (see
         // `TypeError::RequiredBindings`). The read takes the rules' own
         // evaluation, which gives a deduced row the layer it lies in.
-        if concept.with().iter().any(|(_, field)| {
-            field
-                .descriptor()
-                .layer()
-                .is_some_and(|layer| layer.name().is_some())
-        }) {
-            return Ok(None);
+        if concept.with().iter().any(|(_, field)| bound(field)) {
+            return None;
         }
         let premises: Vec<Premise> = self.analysis().premises().cloned().collect();
         let taken = variables(&premises);
@@ -1523,7 +1551,7 @@ impl DeductiveRule {
             // rule writes is not the head's field at all. The concept
             // selects each attribute of such a read instead.
             if deriving.next().is_some() || !same_attribute(head, field) || !paired.insert(mine) {
-                return Ok(None);
+                return None;
             }
             // A concept field the rule derives is exact only when it is
             // required: an optional one admits entities the rule derives
@@ -1531,7 +1559,7 @@ impl DeductiveRule {
             // body say which layer a row lies in, so a field naming one
             // layer is not its answer either.
             if field.is_optional() || head.is_optional() || field.descriptor().layer().is_some() {
-                return Ok(None);
+                return None;
             }
             shared.push(name);
             kept.insert(mine.to_string());
@@ -1546,7 +1574,7 @@ impl DeductiveRule {
             }
         }
         if shared.is_empty() {
-            return Ok(None);
+            return None;
         }
         // A body variable named like a concept operand it does not stand
         // for would be captured: move it aside.
@@ -1557,7 +1585,7 @@ impl DeductiveRule {
             }
         }
 
-        let mut body = rename_premises(&premises, &map)?;
+        let mut body = rename_premises(&premises, &map).ok()?;
         for (name, field) in concept.with().iter() {
             if shared.contains(&name) {
                 if let Some(target) = field.conforms() {
@@ -1572,7 +1600,7 @@ impl DeductiveRule {
                 body.extend(field_premises(name, field, false));
             }
         }
-        compile_internal::<Self>(concept.clone(), body).map(Some)
+        compile_internal::<Self>(concept.clone(), body).ok()
     }
 }
 
@@ -1681,7 +1709,6 @@ mod tests {
                 .compile()
                 .expect("the rule compiles")
                 .covering(&concept)
-                .expect("a cover compiles where there is one")
                 .is_some()
         };
 

@@ -13,7 +13,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use dialog_query::Value;
 
 #[path = "support/session.rs"]
@@ -24,25 +25,25 @@ use session::Notebook;
 const KINDS: [&str; 4] = ["n", "i", "f", "any"];
 
 const CLAIMS: &str = r#"
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:a/f float) :xyz.a/f)
-(claim (:a/f2 float) :xyz.a/f2)
-(claim (:a/any any) :xyz.a/any)
-(claim (:b/n natural) :xyz.b/n)
-(claim (:b/i integer) :xyz.b/i)
-(claim (:b/f float) :xyz.b/f)
-(claim (:b/any any) :xyz.b/any)
-(claim (:r/f float) :xyz.r/f)
-(claim (:r/n natural) :xyz.r/n)
-(claim (:r/any any) :xyz.r/any)
-(claim (:t/t text) :xyz.t/t)
-(claim (:dst/any any) :xyz.dst/any)
-(claim (:dst/f float) :xyz.dst/f)
-(claim (:dst/f2 float) :xyz.dst/f2)
-(claim (:dst/n natural) :xyz.dst/n)
-(claim (:dst/n8 natural8) :xyz.dst/n8)
-(claim (:app/page {:html any}) :xyz.app/page)"#;
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/i :the xyz.a/i :as integer)
+(claim :a/f :the xyz.a/f :as float)
+(claim :a/f2 :the xyz.a/f2 :as float)
+(claim :a/any :the xyz.a/any :as any)
+(claim :b/n :the xyz.b/n :as natural)
+(claim :b/i :the xyz.b/i :as integer)
+(claim :b/f :the xyz.b/f :as float)
+(claim :b/any :the xyz.b/any :as any)
+(claim :r/f :the xyz.r/f :as float)
+(claim :r/n :the xyz.r/n :as natural)
+(claim :r/any :the xyz.r/any :as any)
+(claim :t/t :the xyz.t/t :as text)
+(claim :dst/any :the xyz.dst/any :as any)
+(claim :dst/f :the xyz.dst/f :as float)
+(claim :dst/f2 :the xyz.dst/f2 :as float)
+(claim :dst/n :the xyz.dst/n :as natural)
+(claim :dst/n8 :the xyz.dst/n8 :as natural8)
+(claim :app/page :the xyz.app/page :as {:html any})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -252,17 +253,17 @@ async fn it_negates_every_formula_of_two_operands_as_its_exact_complement() -> R
     let mut notebook = operands().await?;
     let mut wrong = Vec::new();
     for (name, second) in [
-        ("math/sum", "with"),
-        ("math/difference", "subtract"),
-        ("math/product", "times"),
-        ("math/modulo", "by"),
-        ("math/quotient", "by"),
+        ("math-sum", "with"),
+        ("math-difference", "subtract"),
+        ("math-product", "times"),
+        ("math-modulo", "by"),
+        ("math-quotient", "by"),
     ] {
         for x in KINDS {
             for y in KINDS {
                 let premises = format!("(?p :a/{x} ?x) (?p :b/{y} ?y) (?p :r/any ?r)");
                 let mut results = vec!["5", "0", "0.0", "-0.0", "1.5", "3", "6"];
-                if name != "math/quotient" {
+                if name != "math-quotient" {
                     results.push("?r");
                 }
                 for result in results {
@@ -287,7 +288,7 @@ async fn it_negates_every_formula_of_two_operands_as_its_exact_complement() -> R
 async fn it_negates_every_formula_of_one_operand_as_its_exact_complement() -> Result<()> {
     let mut notebook = operands().await?;
     let mut wrong = Vec::new();
-    for name in ["math/floor", "math/round", "math/truncate"] {
+    for name in ["math-floor", "math-round", "math-truncate"] {
         for x in KINDS {
             let premises = format!("(?p :a/{x} ?x) (?p :r/any ?r)");
             for result in ["2", "0", "0.0", "-0.0", "3", "-3", "?r"] {
@@ -314,7 +315,7 @@ async fn it_negates_a_formula_of_a_nan_or_an_infinity_as_its_complement() -> Res
     for x in ["f", "any", "n"] {
         for y in ["f", "any"] {
             let premises =
-                format!("(?p :a/{x} ?x) (?p :b/{y} ?y) ({{:of ?x :by ?y}} math/quotient ?q)");
+                format!("(?p :a/{x} ?x) (?p :b/{y} ?y) ({{:of ?x :by ?y}} math-quotient ?q)");
             // A quotient of operands of two number types, or of an `any`
             // read, is refused at the check.
             if (x, y) != ("f", "f") {
@@ -325,12 +326,12 @@ async fn it_negates_a_formula_of_a_nan_or_an_infinity_as_its_complement() -> Res
                 continue;
             }
             for formula in [
-                "({:of ?q :with 1} math/sum 2)",
-                "({:of ?q :times 0} math/product 0)",
-                "({:of ?q :by 2} math/modulo 0)",
-                "({:of ?q} math/floor 1)",
-                "({:of ?q :by 2} math/quotient 1.5)",
-                "({:of ?q :by ?q} math/quotient 1)",
+                "({:of ?q :with 1} math-sum 2)",
+                "({:of ?q :times 0} math-product 0)",
+                "({:of ?q :by 2} math-modulo 0)",
+                "({:of ?q} math-floor 1)",
+                "({:of ?q :by 2} math-quotient 1.5)",
+                "({:of ?q :by ?q} math-quotient 1)",
             ] {
                 complement(&mut notebook, &premises, formula, &mut wrong).await?;
             }
@@ -345,8 +346,8 @@ async fn it_negates_a_formula_of_a_nan_or_an_infinity_as_its_complement() -> Res
     Ok(())
 }
 
-/// `(unless ({:of ?x :by ?y} math/quotient ?r))` is the exact complement of
-/// `({:of ?x :by ?y} math/quotient ?r)`, by a divisor written out or a
+/// `(unless ({:of ?x :by ?y} math-quotient ?r))` is the exact complement of
+/// `({:of ?x :by ?y} math-quotient ?r)`, by a divisor written out or a
 /// premise binds, whatever it holds.
 #[dialog_common::test]
 async fn it_negates_an_infix_quotient_by_unequal_as_its_complement() -> Result<()> {
@@ -357,12 +358,12 @@ async fn it_negates_an_infix_quotient_by_unequal_as_its_complement() -> Result<(
             let premises = format!("(?p :a/{x} ?x) (?p :b/f ?y) (?p :r/f ?r)");
             let equal = notebook
                 .submit(&format!(
-                    "(select {premises} ({{:of ?x :by {divisor}}} math/quotient ?r))"
+                    "(select {premises} ({{:of ?x :by {divisor}}} math-quotient ?r))"
                 ))
                 .await;
             let unequal = notebook
                 .submit(&format!(
-                    "(select {premises} (unless ({{:of ?x :by {divisor}}} math/quotient ?r)))"
+                    "(select {premises} (unless ({{:of ?x :by {divisor}}} math-quotient ?r)))"
                 ))
                 .await;
             // A quotient of a natural by a float, or of an `any` read, is
@@ -382,7 +383,7 @@ async fn it_negates_an_infix_quotient_by_unequal_as_its_complement() -> Result<(
                 let expected: BTreeSet<String> = ["e:3x7".to_string()].into();
                 if found.map(|(rows, _)| subjects(rows)) != Some(expected) {
                     wrong.push(format!(
-                        "{premises} ({{:of ?x :by ?y}} math/quotient ?r): {:?}",
+                        "{premises} ({{:of ?x :by ?y}} math-quotient ?r): {:?}",
                         equal
                             .as_ref()
                             .map(|(rows, _)| rows)
@@ -454,42 +455,42 @@ async fn it_refuses_exactly_the_quotients_unless_cannot_ask() -> Result<()> {
     for (document, unsupported) in [
         (
             "(select (?p :a/n ?x) (?p :b/n ?y) (?p :r/n ?r) \
-             (unless ({:of ?x :by ?y} math/quotient ?r)))",
+             (unless ({:of ?x :by ?y} math-quotient ?r)))",
             true,
         ),
         (
-            "(select (?p :a/f ?x) (?p :b/f ?y) (unless ({:of ?x :by ?y} math/quotient _)))",
+            "(select (?p :a/f ?x) (?p :b/f ?y) (unless ({:of ?x :by ?y} math-quotient _)))",
             true,
         ),
         (
-            "(select (?p :a/n ?x) (?p :b/n ?y) (unless ({:of 6 :by ?y} math/quotient ?x)))",
+            "(select (?p :a/n ?x) (?p :b/n ?y) (unless ({:of 6 :by ?y} math-quotient ?x)))",
             true,
         ),
         (
-            "(select (?p :a/n ?x) (?p :b/n ?y) (?p :r/n ?r) (unless ({:of ?x :by ?y} math/quotient ?r)))",
+            "(select (?p :a/n ?x) (?p :b/n ?y) (?p :r/n ?r) (unless ({:of ?x :by ?y} math-quotient ?r)))",
             true,
         ),
         (
-            "(select (?p :a/n ?x) (?p :b/n ?y) (unless ({:of ?x :by ?y} math/quotient 1.5)))",
+            "(select (?p :a/n ?x) (?p :b/n ?y) (unless ({:of ?x :by ?y} math-quotient 1.5)))",
             false,
         ),
         (
-            "(select (?p :a/n ?x) (?p :b/n ?y) (unless ({:of ?x :by ?y} math/quotient -0.0)))",
+            "(select (?p :a/n ?x) (?p :b/n ?y) (unless ({:of ?x :by ?y} math-quotient -0.0)))",
             false,
         ),
         (
-            "(select (?p :a/n ?x) (unless ({:of ?x :by 2} math/quotient _)))",
+            "(select (?p :a/n ?x) (unless ({:of ?x :by 2} math-quotient _)))",
             false,
         ),
         // A quotient is a float, so one into a natural is a mix of number
         // types, refused at the check (the maintainer, 2026-12-16,
         // "Approve narrowing").
         (
-            "(select (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :by 2} math/quotient ?r)))",
+            "(select (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :by 2} math-quotient ?r)))",
             true,
         ),
         (
-            "(select (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :by 0.0} math/quotient ?r)))",
+            "(select (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :by 0.0} math-quotient ?r)))",
             true,
         ),
     ] {
@@ -506,8 +507,9 @@ async fn it_refuses_exactly_the_quotients_unless_cannot_ask() -> Result<()> {
     let mut notebook = notebook(&["(assert (x:1 :a/n 3)) (assert (x:1 :b/n 2))"]).await?;
     let submitted = notebook
         .submit(
-            "(deduce (?p :dst/any ?x) (?p :a/n ?x) (?p :b/n ?y) \
-             (?r = 1.5) (unless ({:of ?x :by ?y} math/quotient ?r)))",
+            "(deduce {:when #{(?p :a/n ?x) (?p :b/n ?y) \
+             (?r = 1.5) (unless ({:of ?x :by ?y} math-quotient ?r))}
+                      :assert #{(?p :dst/any ?x)}})",
         )
         .await;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
@@ -528,7 +530,7 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
     let mut notebook = notebook(&[]).await?;
     let mut wrong = Vec::new();
     for step in [
-        "(deduce (?p :dst/any ?v) (?p :a/f2 ?v))",
+        "(assert (?p :dst/any ?v) (?p :a/f2 ?v))",
         "(assert (z:1 :a/n 0))",
         "(assert (z:2 :r/f 0.0))",
     ] {
@@ -569,7 +571,7 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
     // `float` product joined with a read of another number type.
     let mut narrowed: Vec<String> = Vec::new();
     for claim in ["f", "any"] {
-        let made = format!("(?p :a/{claim} ?x) ({{:of ?x :times 0.0}} math/product ?z)");
+        let made = format!("(?p :a/{claim} ?x) ({{:of ?x :times 0.0}} math-product ?z)");
         for (test, zeroes) in [
             ("(?z = 0)", true),
             ("(?z = 0.0)", true),
@@ -578,9 +580,9 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
             ("(?w = 0) (?z = ?w)", true),
             ("(z:2 :r/f ?z)", true),
             ("(unless (z:2 :r/f ?z))", false),
-            ("({:of ?z :with 0} math/sum 0)", true),
-            ("({:of ?z :with 0.0} math/sum 0.0)", true),
-            ("(unless ({:of ?z :with 0} math/sum 0))", false),
+            ("({:of ?z :with 0} math-sum 0)", true),
+            ("({:of ?z :with 0.0} math-sum 0.0)", true),
+            ("(unless ({:of ?z :with 0} math-sum 0))", false),
         ] {
             let read = format!("(select {made} {test})");
             if claim == "any" {
@@ -599,7 +601,7 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
     // A natural zero read joins a `-0.0` a formula makes of an `any` or a
     // `float` read, and `unless` of the same join is its complement.
     for claim in ["f", "any"] {
-        let made = format!("(?p :a/{claim} ?x) ({{:of ?x :times 0.0}} math/product ?z)");
+        let made = format!("(?p :a/{claim} ?x) ({{:of ?x :times 0.0}} math-product ?z)");
         narrowed.push(format!("(select {made} (z:1 :a/n ?z))"));
         let unless = format!("(select {made} (unless (z:1 :a/n ?z)))");
         match claim {
@@ -656,16 +658,16 @@ async fn it_answers_nothing_of_a_nan_and_keeps_the_row_under_unless() -> Result<
     let mut wrong = Vec::new();
     let premises = "(?p :a/f ?x) (?p :b/f ?y)";
     for (test, expected) in [
-        ("({:of ?x :by ?y} math/quotient ?q)", vec!["x:2"]),
-        ("({:of ?x :by ?y} math/quotient 0.5)", vec!["x:2"]),
-        ("(unless ({:of ?x :by ?y} math/quotient 0.5))", vec!["x:1"]),
+        ("({:of ?x :by ?y} math-quotient ?q)", vec!["x:2"]),
+        ("({:of ?x :by ?y} math-quotient 0.5)", vec!["x:2"]),
+        ("(unless ({:of ?x :by ?y} math-quotient 0.5))", vec!["x:1"]),
         (
-            "(unless ({:of ?x :by ?y} math/quotient 7))",
+            "(unless ({:of ?x :by ?y} math-quotient 7))",
             vec!["x:1", "x:2"],
         ),
-        ("({:of ?x :by ?y} math/quotient ?q) (?q = ?q)", vec!["x:2"]),
+        ("({:of ?x :by ?y} math-quotient ?q) (?q = ?q)", vec!["x:2"]),
         (
-            "({:of ?x :by ?y} math/quotient ?q) ({:of ?y :by ?x} math/quotient ?s) (unless (?q = ?s))",
+            "({:of ?x :by ?y} math-quotient ?q) ({:of ?y :by ?x} math-quotient ?s) (unless (?q = ?s))",
             vec!["x:2"],
         ),
     ] {
@@ -684,8 +686,8 @@ async fn it_answers_nothing_of_a_nan_and_keeps_the_row_under_unless() -> Result<
     }
     let concluded = notebook
         .submit(
-            "(deduce (?p :dst/any ?q) (?p :a/f ?x) (?p :b/f ?y) \
-             ({:of ?x :by ?y} math/quotient ?q))",
+            "(assert (?p :dst/any ?q) (?p :a/f ?x) (?p :b/f ?y) \
+             ({:of ?x :by ?y} math-quotient ?q))",
         )
         .await;
     let read = notebook.submit("(select (?p :dst/any ?v))").await;
@@ -721,18 +723,18 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
     let mut wrong = Vec::new();
     for (document, bound) in [
         (
-            "(deduce (?p :dst/n ?x) (?p :a/any ?x) (?p :t/t ?x))",
+            "(assert (?p :dst/n ?x) (?p :a/any ?x) (?p :t/t ?x))",
             Some("text"),
         ),
         (
-            "(deduce (?p :dst/f2 ?x) (?p :a/any ?x) (?p :a/f2 ?x) (?p :a/f ?x))",
+            "(assert (?p :dst/f2 ?x) (?p :a/any ?x) (?p :a/f2 ?x) (?p :a/f ?x))",
             None,
         ),
         (
-            "(deduce (?p :dst/f2 ?x) (?p :a/any ?x) (?p :a/f2 ?x))",
+            "(assert (?p :dst/f2 ?x) (?p :a/any ?x) (?p :a/f2 ?x))",
             None,
         ),
-        ("(deduce (?p :dst/any ?x) (?p :a/n ?x) (?p :a/f2 ?x))", None),
+        ("(assert (?p :dst/any ?x) (?p :a/n ?x) (?p :a/f2 ?x))", None),
     ] {
         let refused = refusals(document);
         let ok = match bound {
@@ -745,15 +747,15 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
     }
     // Read as a natural and as an integer, the value is a natural (#1078),
     // which a natural field holds.
-    let document = "(deduce (?p :dst/n ?x) (?p :a/any ?x) (?p :a/n ?x) (?p :a/i ?x))";
+    let document = "(assert (?p :dst/n ?x) (?p :a/any ?x) (?p :a/n ?x) (?p :a/i ?x))";
     let refused = refusals(document);
     if !refused.is_empty() {
         wrong.push(format!("{document}: {refused:?}"));
     }
     let concept = refusals(
-        "(claim (:c/v {:x natural}) :app.c/v) \
-         (concept (?p :c/v {:x ?x}) (?p :a/any ?x) (?p :a/n ?x)) \
-         (deduce (?q :dst/n8 ?v) (?q :c/v {:x ?v}))",
+        "(claim :c/v :the app.c/v :as {:x natural}) \
+         (assert (?p :c/v {:x ?x}) (?p :a/any ?x) (?p :a/n ?x)) \
+         (assert (?q :dst/n8 ?v) (?q :c/v {:x ?v}))",
     );
     if !matches!(concept.as_slice(), [Error::Mistyped(m)] if m.bound == "natural") {
         wrong.push(format!(
@@ -761,8 +763,8 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
         ));
     }
     let concept = refusals(
-        "(claim (:c/w {:x natural}) :app.c/w) (concept (?p :c/w {:x ?x}) (?p :a/n ?x)) \
-         (deduce (?q :dst/n8 ?v) (?q :c/w {:x ?v}))",
+        "(claim :c/w :the app.c/w :as {:x natural}) (assert (?p :c/w {:x ?x}) (?p :a/n ?x)) \
+         (assert (?q :dst/n8 ?v) (?q :c/w {:x ?v}))",
     );
     if !matches!(concept.as_slice(), [Error::Mistyped(m)] if m.bound == "natural") {
         wrong.push(format!(
@@ -821,7 +823,7 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
     // A rule concluding such a variable into an `any` field is accepted
     // and concludes what it reads.
     let concluded = notebook
-        .submitted("(deduce (?p :dst/any ?x) (?p :a/any ?x) (?p :a/f2 ?x))")
+        .submitted("(assert (?p :dst/any ?x) (?p :a/any ?x) (?p :a/f2 ?x))")
         .await
         .map(|(_, said)| {
             said.into_iter()
@@ -868,35 +870,35 @@ async fn it_accepts_arithmetic_of_every_number() -> Result<()> {
     let mut wrong = Vec::new();
     for (document, unsupported) in [
         (
-            "(deduce (?p :dst/any ?r) (?p :a/n ?x) ({:of ?x :with 2} math/sum ?r))",
+            "(assert (?p :dst/any ?r) (?p :a/n ?x) ({:of ?x :with 2} math-sum ?r))",
             false,
         ),
         (
-            "(deduce (?p :dst/any ?r) (?p :a/i ?x) ({:of ?x :subtract 2} math/difference ?r))",
+            "(assert (?p :dst/any ?r) (?p :a/i ?x) ({:of ?x :subtract 2} math-difference ?r))",
             false,
         ),
         (
-            "(deduce (?p :dst/any ?r) (?p :a/any ?x) ({:of ?x :times 2} math/product ?r))",
+            "(assert (?p :dst/any ?r) (?p :a/any ?x) ({:of ?x :times 2} math-product ?r))",
             true,
         ),
         (
-            "(deduce (?p :dst/any ?r) (?p :a/f2 ?x) ({:of ?x :by 2} math/modulo ?r))",
+            "(assert (?p :dst/any ?r) (?p :a/f2 ?x) ({:of ?x :by 2} math-modulo ?r))",
             false,
         ),
         (
-            "(deduce (?p :dst/any ?r) (?p :a/n _) (?o = 2) ({:of ?o :with 2} math/sum ?r))",
+            "(deduce {:when #{(?p :a/n _) (?o = 2) ({:of ?o :with 2} math-sum ?r)} :assert #{(?p :dst/any ?r)}})",
             false,
         ),
         (
-            "(deduce (?p :dst/any ?r) (?p :a/n _) (?o = -2.5) ({:of ?o} math/floor ?r))",
+            "(deduce {:when #{(?p :a/n _) (?o = -2.5) ({:of ?o} math-floor ?r)} :assert #{(?p :dst/any ?r)}})",
             false,
         ),
         (
-            "(deduce (?p :dst/any ?r) (?p :a/any ?o) ({:of ?o} math/round ?r))",
+            "(assert (?p :dst/any ?r) (?p :a/any ?o) ({:of ?o} math-round ?r))",
             true,
         ),
         (
-            "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?o = ?x) ({:of 2 :by ?o} math/quotient ?r))",
+            "(assert (?p :dst/any ?r) (?p :a/n ?x) (?o = ?x) ({:of 2 :by ?o} math-quotient ?r))",
             false,
         ),
     ] {
@@ -921,14 +923,14 @@ async fn it_accepts_arithmetic_of_every_number() -> Result<()> {
 async fn it_refuses_every_operand_that_holds_no_number() -> Result<()> {
     let mut wrong = Vec::new();
     for formula in [
-        "({:of ?o :with 2} math/sum ?r)",
-        "({:of 2 :with ?o} math/sum ?r)",
-        "({:of 2 :subtract ?o} math/difference ?r)",
-        "({:of 2 :times ?o} math/product ?r)",
-        "({:of 2 :by ?o} math/modulo ?r)",
-        "({:of ?o} math/floor ?r)",
-        "({:of ?o :by 2} math/quotient ?r)",
-        "({:of 2 :by ?o} math/quotient ?r)",
+        "({:of ?o :with 2} math-sum ?r)",
+        "({:of 2 :with ?o} math-sum ?r)",
+        "({:of 2 :subtract ?o} math-difference ?r)",
+        "({:of 2 :times ?o} math-product ?r)",
+        "({:of 2 :by ?o} math-modulo ?r)",
+        "({:of ?o} math-floor ?r)",
+        "({:of ?o :by 2} math-quotient ?r)",
+        "({:of 2 :by ?o} math-quotient ?r)",
     ] {
         for binding in [
             "(?p :t/t ?o)",
@@ -936,7 +938,7 @@ async fn it_refuses_every_operand_that_holds_no_number() -> Result<()> {
             "(?o = {:a 1})",
             "(?o = \"3\")",
         ] {
-            let document = format!("(deduce (?p :dst/any ?r) (?p :a/n _) {binding} {formula})");
+            let document = format!("(assert (?p :dst/any ?r) (?p :a/n _) {binding} {formula})");
             let refused = refusals(&document);
             // A deduce is closed over its `=` as a rule is (#1078), so a
             // refusal of `?o` tied by `=` names what it is tied to (#1147).
@@ -961,20 +963,20 @@ async fn it_refuses_every_operand_that_holds_no_number() -> Result<()> {
 async fn it_prints_the_identities_of_a_sample_of_rules() -> Result<()> {
     let mut lines = Vec::new();
     for rule in [
-        "(deduce (?p :dst/n ?n) (?p :a/n ?n))",
-        "(deduce (?p :dst/any ?m) (?p :a/n ?n) ({:of ?n :with 1} math/sum ?m))",
-        "(deduce (?p :dst/any ?m) (?p :a/i ?n) ({:of ?n :subtract 1} math/difference ?m))",
-        "(deduce (?p :dst/f ?m) (?p :a/f ?n) ({:of ?n :times 2.5} math/product ?m))",
-        "(deduce (?p :dst/any ?m) (?p :a/n ?n) ({:of ?n :by 3} math/modulo ?m))",
-        "(deduce (?p :dst/any ?m) (?p :a/f ?n) ({:of ?n} math/floor ?m))",
-        "(deduce (?p :dst/n ?n) (?p :a/n ?n) (unless ({:of ?n :with 1} math/sum 3)))",
-        "(deduce (?p :dst/f ?v) (?p :a/f ?v) (unless (?v = 0.0)))",
-        "(deduce (?p :dst/f2 ?v) (?p :a/f2 ?v) (?v = 0.5))",
-        "(deduce (?p :dst/any ?v) (?p :a/any ?v) (?p :a/n ?v))",
-        "(deduce (?p :dst/any ?v) (?p :a/any ?v) (?p :t/t ?v))",
-        "(deduce (?p :dst/f ?v) (?p :a/f ?v) (?p :a/any ?v))",
-        "(deduce (?p :dst/f2 ?v) (?p :a/f2 ?v) (?p :a/any ?v))",
-        "(deduce (?p :dst/f ?m) (?p :a/n ?n) ({:of ?n :by 2} math/quotient ?m))",
+        "(assert (?p :dst/n ?n) (?p :a/n ?n))",
+        "(assert (?p :dst/any ?m) (?p :a/n ?n) ({:of ?n :with 1} math-sum ?m))",
+        "(assert (?p :dst/any ?m) (?p :a/i ?n) ({:of ?n :subtract 1} math-difference ?m))",
+        "(assert (?p :dst/f ?m) (?p :a/f ?n) ({:of ?n :times 2.5} math-product ?m))",
+        "(assert (?p :dst/any ?m) (?p :a/n ?n) ({:of ?n :by 3} math-modulo ?m))",
+        "(assert (?p :dst/any ?m) (?p :a/f ?n) ({:of ?n} math-floor ?m))",
+        "(assert (?p :dst/n ?n) (?p :a/n ?n) (unless ({:of ?n :with 1} math-sum 3)))",
+        "(assert (?p :dst/f ?v) (?p :a/f ?v) (unless (?v = 0.0)))",
+        "(deduce {:when #{(?p :a/f2 ?v) (?v = 0.5)} :assert #{(?p :dst/f2 ?v)}})",
+        "(assert (?p :dst/any ?v) (?p :a/any ?v) (?p :a/n ?v))",
+        "(assert (?p :dst/any ?v) (?p :a/any ?v) (?p :t/t ?v))",
+        "(assert (?p :dst/f ?v) (?p :a/f ?v) (?p :a/any ?v))",
+        "(assert (?p :dst/f2 ?v) (?p :a/f2 ?v) (?p :a/any ?v))",
+        "(assert (?p :dst/f ?m) (?p :a/n ?n) ({:of ?n :by 2} math-quotient ?m))",
     ] {
         let mut analyzer = Analyzer::new()?;
         let landed = check(&analyzer, CLAIMS);

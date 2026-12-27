@@ -10,19 +10,20 @@
 //!   Of the other sides of an `=` the one with the lesser reference is first,
 //!   with each variable in it `?`.
 //! - A premise is said once, and a variable that is named once, in a premise,
-//!   is `_`. A layer stays a variable where the premise must hold and picks
-//!   one of the values (all but `claim/many`): it picks one in each layer, and
-//!   with `_` one of all of them.
+//!   is `_`. A layer stays a variable: a read in it finds what each
+//!   layer holds, and with `_` one elected across them. A variable in a set
+//!   keeps its name too: it is what tells its member from another, and two
+//!   members that are `_` are one.
 //! - `:deduced _` is left out.
-//!
 //! - A number tied to a variable by `=` stands in the place of the variable,
 //!   with the type the variable has in that place, and the `=` is left out:
 //!   `{:is (integer ?0)}` beside `(?0 = 4)` is `{:is (integer 4)}`. So is an
 //!   `=` of a number with itself. The variable stays where it stands anywhere
 //!   that is no place of a number: as an entity, a layer, a key or a rest,
-//!   under `option`, in a fold, in a type alone, with a type of no number, or
-//!   under `claim/max` or `claim/min`, which pick first and compare after. It
-//!   stays too where it is tied to two numbers, where its type is said in the
+//!   under `option`, in a set, in what each part after `...` is, in a fold, in
+//!   a type or a kind of node alone, with a type of no number, or under
+//!   `dialog/claim-max` or `dialog/claim-min`, which pick first and compare after. It stays
+//!   too where it is tied to two numbers, where its type is said in the
 //!   `=`, and where no premise would be left that must hold.
 //!
 //! Another constant that `=` ties, and two variables it ties, are not put in
@@ -38,7 +39,8 @@
 //!    `S = R((key member))`, where `key` is the text of the key it is under
 //!    and each variable in it is `?`.
 //! 2. A variable stands in a premise at a path, the tuple of the steps to it:
-//!    the index of an item, or the key of an entry. Its place is
+//!    the index of an item, or the key of an entry. Where the key is a
+//!    variable, the step to the key is `?=` and to its value `?`. Its place is
 //!    `P = h(S, R(path))`.
 //! 3. Its first colour is `h(P…)` over its places, sorted.
 //! 4. In a round each place gives `h(P, c(y)…)`, over the variables `y` of
@@ -70,6 +72,16 @@
 //! lesser of the two orders is taken. Once the variables have their numbers,
 //! the side with the lesser reference is first.
 //!
+//! A set in a premise has no order, so its members are told apart as variables
+//! are. Where a member of a set holds a variable, the premise (each side of an
+//! `=` as above) and the member are variables too in all of this, and are left
+//! out of the numbers in 8. The premise holds itself at the place `h(S, R("#"))`
+//! and not what is in the member. The member is a premise of its own, of the
+//! shape `S' = h(S, R(path), R(member))`, the path the one to the set and each
+//! variable in the member `?`: it holds what the set stands in at `R(0)`, itself
+//! at `R(1)`, and each variable at the path to it from the member. A member of a
+//! set in it is one such again, with the member in the premise's place.
+//!
 //! Colours and references are ordered as bytes. Two orders that say the same
 //! give one value, so of the variables that can be exchanged [`Graph`] tries
 //! one.
@@ -100,8 +112,10 @@ use super::number::{Atom, BOUND, Graph, Numbered};
 use super::settle::settled;
 use super::word::{self, symbol, word};
 use super::{CanonicalError, Definition, WriteError};
-use crate::corpus::{Composite, Draft, Value};
+use crate::corpus::{Composite, CompositeKind, Draft, Value};
+use merkle_reference::{Reference, Type};
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::{replace, swap, take};
 
 pub(super) type Colour = [u8; 32];
 
@@ -121,10 +135,11 @@ impl Definition {
     /// names of its variables, in the order of its parts, or in a way to say
     /// one of them that the module names, has the same.
     pub fn canonical(&self) -> Result<Value, CanonicalError> {
-        let value = settled(self)?.write()?;
-        let (value, shared) = numbered(&value, usize::MAX)?;
+        let mut parts = settled(self)?.draft()?;
+        let shared = numbered(&mut parts, usize::MAX)?;
+        let value = parts.value()?;
         if shared {
-            numbered(&value, BOUND)?;
+            numbered(&mut opened(&value), BOUND)?;
         }
         Ok(value)
     }
@@ -135,21 +150,51 @@ impl Definition {
     /// as the value is large, and numbers it within the bound.
     pub fn read_canonical(value: &Value) -> Result<Self, CanonicalError> {
         let definition = Self::read(value)?;
-        let settled = settled(&definition)?.write()?;
-        if numbered(&settled, BOUND)?.0 != *value {
+        let mut parts = opened(&settled(&definition)?.write()?);
+        numbered(&mut parts, BOUND)?;
+        if parts.value()? != *value {
             return Err(CanonicalError::Other);
         }
         Ok(definition)
     }
 }
 
-/// `value` with its variables numbered, and whether some of them had to be
+/// Numbers the variables of `value`, and gives whether some of them had to be
 /// told apart by more than their colours. All that is done looks at no more
 /// than `most`.
-pub(super) fn numbered(value: &Value, most: usize) -> Result<(Value, bool), CanonicalError> {
+///
+/// It goes over the parts of a value that is not made yet: each step into one
+/// that is made copies what it steps into.
+pub(super) fn numbered(value: &mut Draft, most: usize) -> Result<bool, CanonicalError> {
     let rule = Rule::new(value)?;
     let Numbered { order, shared } = rule.graph.number(most)?;
-    Ok((rule.written(value, &order)?, shared))
+    rule.write(value, &order)?;
+    Ok(shared)
+}
+
+/// `value` in its parts, the members of a set in the order it holds them in.
+pub(super) fn opened(value: &Value) -> Draft {
+    let Value::Composite(held) = value else {
+        return Draft::Value(value.clone());
+    };
+    let items = || held.items().map(|item| opened(&item)).collect();
+    match held.kind() {
+        CompositeKind::Map => {
+            let entries = held.entries();
+            Draft::Map(entries.map(|(key, held)| (key, opened(&held))).collect())
+        }
+        CompositeKind::Tuple => Draft::Tuple(items()),
+        CompositeKind::List => Draft::List(items()),
+        CompositeKind::Set => Draft::Set(items()),
+    }
+}
+
+/// The word `draft` is, where it is one.
+fn said(draft: &Draft) -> Option<&str> {
+    match draft {
+        Draft::Value(value) => word(value),
+        _ => None,
+    }
 }
 
 /// How the parts of a value are read.
@@ -161,181 +206,366 @@ enum Mode {
     Quoted,
 }
 
-/// A variable's name and the steps to it, to what stands in its place.
-type Named<'a> = &'a mut dyn FnMut(&str, &[Value]) -> Result<Draft, WriteError>;
+/// A step of a path.
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    Item(usize),
+    Key(&'a Value),
+    /// To a key that is a variable.
+    Name,
+    /// To what is under such a key.
+    Named,
+    /// To the member of a set that is at a place in it, and has a reference
+    /// with each variable as `?`. Its place among the others rests on the
+    /// names in it, so what it is beside them comes with it, and the reader
+    /// of the path takes the place for no more than one member apart from
+    /// another.
+    Member(usize, Colour),
+}
 
-/// `value`, a member of a set of a definition, with each variable replaced.
-fn renamed(
-    value: &Value,
-    mode: Mode,
-    path: &mut Vec<Value>,
-    name: Named<'_>,
-) -> Result<Draft, WriteError> {
-    let Value::Composite(composite) = value else {
-        return match word(value).and_then(|word| word.strip_prefix('?')) {
-            Some(variable) => name(variable, path),
-            None => Ok(Draft::Value(value.clone())),
-        };
-    };
-    if composite.is_map() {
-        let mut entries = Vec::new();
-        for (key, held) in composite.entries() {
-            path.push(key.clone());
-            entries.push((key, renamed(&held, mode, path, name)?));
-            path.pop();
-        }
-        return Ok(Draft::Map(entries));
+impl Step<'_> {
+    fn walked(self) -> Result<Walked, WriteError> {
+        Ok(Walked::Step(match self {
+            Step::Item(at) => Value::UnsignedInt(at as u128).reference(),
+            Step::Key(key) => key.reference(),
+            Step::Name => numbered_word("=")?.reference(),
+            Step::Named => numbered_word("")?.reference(),
+            Step::Member(at, shape) => {
+                let shape = Value::Bytes(shape.to_vec());
+                let held = reference(&shape);
+                let step = Composite::tuple([Value::UnsignedInt(at as u128), shape])?;
+                return Ok(Walked::Member(reference(&Value::Composite(step)), held));
+            }
+        }))
     }
-    let items: Vec<Value> = composite.items().collect();
-    let opens = items.first().and_then(word);
-    let inside = match (mode, opens) {
-        _ if !composite.is_list() => mode,
-        (Mode::Plain, Some(word::QUOTE)) => return Ok(Draft::Value(value.clone())),
-        (Mode::Plain, Some(word::QUASIQUOTE)) => Mode::Quoted,
+}
+
+/// The reference of a step of a path, and for the step to a member of a set
+/// also the one of what the member is beside its variables.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Walked {
+    Step(Reference),
+    Member(Colour, Colour),
+}
+
+/// The reference of the tuple of `steps`.
+fn path_of(steps: Vec<Reference>) -> Colour {
+    *Type::LIST.list(steps).as_bytes()
+}
+
+/// The name of the variable `value` is.
+fn variable(value: &Value) -> Option<&str> {
+    word(value).and_then(|word| word.strip_prefix('?'))
+}
+
+/// What is done with a variable, given the steps to it.
+type Each<'a> = &'a mut dyn FnMut(&mut Value, &[Step]) -> Result<(), WriteError>;
+
+/// Does `each` with every variable of `value`, a member of a set of a
+/// definition.
+fn variables<'a>(
+    value: &'a mut Draft,
+    mode: Mode,
+    path: &mut Vec<Step<'a>>,
+    each: Each<'_>,
+) -> Result<(), WriteError> {
+    if let Draft::Value(held @ Value::Composite(_)) = value {
+        *value = opened(held);
+    }
+    let mode = match value {
+        Draft::List(items) if mode == Mode::Plain => match items.first().and_then(said) {
+            Some(word::QUOTE) => return Ok(()),
+            Some(word::QUASIQUOTE) => Mode::Quoted,
+            _ => mode,
+        },
         _ => mode,
     };
-    let mut replaced = Vec::with_capacity(items.len());
-    for (at, item) in items.iter().enumerate() {
-        path.push(Value::UnsignedInt(at as u128));
-        replaced.push(renamed(item, inside, path, name)?);
-        path.pop();
+    match value {
+        Draft::Value(held) => {
+            if variable(held).is_some() {
+                each(held, path)?;
+            }
+        }
+        Draft::Map(entries) => {
+            for (key, held) in entries {
+                let step = match variable(key) {
+                    Some(_) => {
+                        path.push(Step::Name);
+                        each(key, path)?;
+                        path.pop();
+                        Step::Named
+                    }
+                    None => Step::Key(key),
+                };
+                path.push(step);
+                variables(held, mode, path, each)?;
+                path.pop();
+            }
+        }
+        Draft::Set(items) => {
+            for (at, item) in items.iter_mut().enumerate() {
+                // Nearly every member is a constant, which holds nothing to do
+                // and needs no reference.
+                if !holds_variable(item) {
+                    continue;
+                }
+                path.push(Step::Member(at, blanked_in(item, Mode::Quoted)?));
+                variables(item, mode, path, each)?;
+                path.pop();
+            }
+        }
+        Draft::Tuple(items) | Draft::List(items) => {
+            for (at, item) in items.iter_mut().enumerate() {
+                path.push(Step::Item(at));
+                variables(item, mode, path, each)?;
+                path.pop();
+            }
+        }
     }
-    Ok(match composite.is_list() {
-        true => Draft::List(replaced),
-        false => Draft::Tuple(replaced),
+    Ok(())
+}
+
+/// The members of the sets of a definition, each with the key it is under.
+fn members(value: &mut Draft) -> impl Iterator<Item = (&Value, &mut Draft)> {
+    let parts = match value {
+        Draft::List(parts) => parts.as_mut_slice(),
+        _ => &mut [],
+    };
+    let bodies = parts.iter_mut().filter_map(|part| match part {
+        Draft::Map(body) => Some(body),
+        _ => None,
+    });
+    bodies.flatten().flat_map(|(key, held)| {
+        let set = match held {
+            Draft::Set(set) => set.as_mut_slice(),
+            _ => &mut [],
+        };
+        let key = &*key;
+        set.iter_mut().map(move |member| (key, member))
     })
 }
 
-/// The value of a definition with each member of its sets as `change` makes
-/// it, given the key it is under.
-fn changed(
-    value: &Value,
-    mut change: impl FnMut(&Value, &Value) -> Result<Draft, WriteError>,
-) -> Result<Draft, WriteError> {
-    let Value::Composite(form) = value else {
-        return Ok(Draft::Value(value.clone()));
-    };
-    let mut parts = Vec::new();
-    for part in form.items() {
-        let Value::Composite(body) = &part else {
-            parts.push(Draft::Value(part));
-            continue;
-        };
-        let mut entries = Vec::new();
-        for (key, held) in body.entries() {
-            let held = match &held {
-                Value::Composite(set) => Draft::Set(
-                    set.items()
-                        .map(|member| change(&key, &member))
-                        .collect::<Result<_, _>>()?,
-                ),
-                _ => Draft::Value(held),
-            };
-            entries.push((key, held));
+/// Whether a symbol that reads as a variable stands anywhere in `value`.
+fn holds_variable(value: &Draft) -> bool {
+    let is_variable = |value: &Value| variable(value).is_some();
+    match value {
+        Draft::Value(Value::Composite(_)) => holds_variable(&opened_in(value)),
+        Draft::Value(held) => is_variable(held),
+        Draft::Map(entries) => entries
+            .iter()
+            .any(|(key, held)| is_variable(key) || holds_variable(held)),
+        Draft::Tuple(items) | Draft::List(items) | Draft::Set(items) => {
+            items.iter().any(holds_variable)
         }
-        parts.push(Draft::Map(entries));
     }
-    Ok(Draft::List(parts))
+}
+
+/// `value`, with the one it is where it is made opened.
+fn opened_in(value: &Draft) -> Draft {
+    match value {
+        Draft::Value(held) => opened(held),
+        parts => parts.clone(),
+    }
 }
 
 /// The reference of `value` with each variable in it as `?`.
-pub(super) fn blanked(value: &Value) -> Result<Colour, WriteError> {
-    let blank = renamed(value, Mode::Plain, &mut Vec::new(), &mut |_, _| blank())?;
-    Ok(reference(&blank.value()?))
+pub(super) fn blanked(value: &Draft) -> Result<Colour, WriteError> {
+    blanked_in(value, Mode::Plain)
 }
 
-fn blank() -> Result<Draft, WriteError> {
-    let blank = symbol("?").map(Draft::Value);
-    blank.ok_or_else(|| WriteError::Name(String::new()))
+fn blanked_in(value: &Draft, mode: Mode) -> Result<Colour, WriteError> {
+    let (mut value, blank) = (value.clone(), numbered_word("")?);
+    variables(&mut value, mode, &mut Vec::new(), &mut |held, _| {
+        *held = blank.clone();
+        Ok(())
+    })?;
+    Ok(reference(&value.value()?))
+}
+
+/// The variable `number`.
+fn numbered_word(number: &str) -> Result<Value, WriteError> {
+    symbol(&format!("?{number}")).ok_or_else(|| WriteError::Name(number.to_string()))
 }
 
 /// Where the sides of `member` are, if it is an `=` whose sides differ in
 /// their variables alone: under `unless`, or not.
-fn twins(member: &Value) -> Result<Option<usize>, WriteError> {
-    let parts = |value: &Value| match value {
-        Value::Composite(held) if held.is_list() => held.items().collect::<Vec<_>>(),
-        _ => Vec::new(),
+fn twins(member: &Draft) -> Result<Option<usize>, WriteError> {
+    fn parts(value: &Draft) -> &[Draft] {
+        match value {
+            Draft::List(held) => held,
+            _ => &[],
+        }
+    }
+    let (depth, held) = match parts(member) {
+        [opens, held] if said(opens) == Some(word::UNLESS) => (1, parts(held)),
+        held => (0, held),
     };
-    let (depth, held) = match parts(member).as_slice() {
-        [opens, held] if word(opens) == Some(word::UNLESS) => (1, parts(held)),
-        _ => (0, parts(member)),
-    };
-    Ok(match held.as_slice() {
-        [left, is, right] if word(is) == Some("=") && blanked(left)? == blanked(right)? => {
+    Ok(match held {
+        [left, Draft::Value(is), right]
+            if word::is_equality(is) && blanked(left)? == blanked(right)? =>
+        {
             Some(depth)
         }
         _ => None,
     })
 }
 
-/// A member that [`twins`] holds of, numbered, with its sides in one order.
-fn ordered(member: Draft) -> Result<Draft, WriteError> {
-    let Draft::List(mut parts) = member else {
-        return Ok(member);
-    };
-    match parts.len() {
-        2 => {
-            let held = parts.pop().map(ordered).transpose()?;
-            parts.extend(held);
-        }
-        3 if reference(&parts[2].value()?) < reference(&parts[0].value()?) => parts.swap(0, 2),
-        _ => {}
+/// Puts the sides of a member that [`twins`] holds of, numbered, in one order.
+fn order(member: &mut Draft) -> Result<(), WriteError> {
+    match member {
+        Draft::List(parts) => match parts.as_mut_slice() {
+            [_, held] => order(held),
+            [left, _, right] => {
+                if reference(&right.value()?) < reference(&left.value()?) {
+                    swap(left, right);
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        },
+        _ => Ok(()),
     }
-    Ok(Draft::List(parts))
 }
 
 /// A rule as what its variables are told apart by.
 struct Rule {
-    /// The names its author gave them. A variable is its index here.
-    variables: Vec<String>,
+    /// The variable at each place of the rule, in the order [`members`] and
+    /// [`variables`] meet them in.
+    places: Vec<usize>,
+    /// How many variables there are. What comes after them in the graph is
+    /// none ([`Node::Holder`]).
+    variables: usize,
     graph: Graph,
-    /// Which members of the sets [`twins`] holds of, in the order they are in.
+    /// Which of the members [`twins`] holds of.
     twins: Vec<bool>,
 }
 
+/// A place in an atom: its side, the reference of the path to it, and what
+/// stands there.
+type Slot = (usize, Colour, Node);
+
+/// What stands in the places of a rule: a variable, by its name, or, where a
+/// set holds variables, a premise (or a side of one) or a member, by the
+/// premise's number and the steps to it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Node {
+    Variable(String),
+    Holder(usize, usize, Vec<Colour>),
+}
+
+/// The variables of a premise, each with its side and the steps to it.
+type Places = Vec<(usize, Vec<Walked>, String)>;
+
+/// The atoms of the premise that is the `number`th: itself, of the shape
+/// `shape`, and one for each member of a set in it that leads to a variable.
+fn atoms_of(number: usize, shape: Colour, places: Places) -> Vec<(Colour, Vec<Slot>)> {
+    let mut whole: Vec<Slot> = Vec::with_capacity(places.len());
+    let mut members: BTreeMap<Node, (Colour, Vec<Slot>)> = BTreeMap::new();
+    for (side, steps, name) in places {
+        let mut holder: Option<Node> = None;
+        let mut met: Vec<Colour> = Vec::new();
+        let mut walked: Vec<Reference> = Vec::with_capacity(steps.len());
+        for step in steps {
+            let (step, held) = match step {
+                Walked::Step(step) => {
+                    walked.push(step);
+                    continue;
+                }
+                Walked::Member(step, held) => (step, held),
+            };
+            // The premise, or its side, holds the members of its sets.
+            let over = holder.unwrap_or_else(|| {
+                let premise = Node::Holder(number, side, Vec::new());
+                let slot = (side, reference(&Value::String("#".into())), premise.clone());
+                if !whole.contains(&slot) {
+                    whole.push(slot);
+                }
+                premise
+            });
+            let to = path_of(take(&mut walked));
+            met.extend([to, step]);
+            let member = Node::Holder(number, side, met.clone());
+            members.entry(member.clone()).or_insert_with(|| {
+                let shape = joined([&shape, &to, &held]);
+                let over = (0, reference(&Value::UnsignedInt(0)), over);
+                let itself = (0, reference(&Value::UnsignedInt(1)), member.clone());
+                (shape, vec![over, itself])
+            });
+            holder = Some(member);
+        }
+        let to = path_of(walked);
+        let variable = Node::Variable(name);
+        match holder.and_then(|holder| members.get_mut(&holder)) {
+            Some((_, slots)) => slots.push((0, to, variable)),
+            None => whole.push((side, to, variable)),
+        }
+    }
+    [(shape, whole)]
+        .into_iter()
+        .chain(members.into_values())
+        .collect()
+}
+
 impl Rule {
-    fn new(value: &Value) -> Result<Self, WriteError> {
-        type Slot = (usize, Colour, String);
-        let mut found: Vec<(Colour, Vec<Slot>)> = Vec::new();
+    /// The rule `value` is, which is left with each variable as `?`.
+    fn new(value: &mut Draft) -> Result<Self, WriteError> {
+        let blank = numbered_word("")?;
+        let mut premises: Vec<(Colour, Places)> = Vec::new();
         let mut twinned = Vec::new();
-        changed(value, |key, member| {
+        let mut names = Vec::new();
+        for (key, member) in members(value) {
             let twins = twins(member)?;
             twinned.push(twins.is_some());
-            let mut slots: Vec<Slot> = Vec::new();
-            let blanked = renamed(member, Mode::Plain, &mut Vec::new(), &mut |name, path| {
-                let mut path = path.to_vec();
-                let mut side = 0;
+            let mut places: Places = Vec::new();
+            variables(member, Mode::Plain, &mut Vec::new(), &mut |held, path| {
+                let name = variable(held).unwrap_or_default().to_string();
+                *held = blank.clone();
+                let (mut side, mut path) = (0, path.to_vec());
                 if let Some(at) = twins
-                    && path.get(at) == Some(&Value::UnsignedInt(2))
+                    && let Some(step @ Step::Item(2)) = path.get_mut(at)
                 {
-                    path[at] = Value::UnsignedInt(0);
+                    *step = Step::Item(0);
                     side = 1;
                 }
-                let path = Value::Composite(Composite::tuple(path)?);
-                slots.push((side, reference(&path), name.to_string()));
-                blank()
+                let path = path.into_iter().map(Step::walked);
+                names.push(name.clone());
+                places.push((side, path.collect::<Result<_, _>>()?, name));
+                Ok(())
             })?;
-            if !slots.is_empty() {
-                let shape = Draft::List(vec![Draft::Value(key.clone()), blanked]).value()?;
-                slots.sort();
-                found.push((reference(&shape), slots));
+            if !places.is_empty() {
+                let held = replace(member, Draft::Tuple(Vec::new()));
+                let said = Draft::List(vec![Draft::Value(key.clone()), held]);
+                let shape = said.value()?;
+                if let Draft::List(mut said) = said {
+                    said.pop().into_iter().for_each(|held| *member = held);
+                }
+                places.sort();
+                premises.push((reference(&shape), places));
             }
-            Ok(Draft::Value(member.clone()))
-        })?;
-        let names: BTreeSet<&String> = found
-            .iter()
-            .flat_map(|(_, slots)| slots.iter().map(|(_, _, name)| name))
-            .collect();
-        let variables: Vec<String> = names.into_iter().cloned().collect();
+        }
+        // A set holds a member once, and a draft of one may say it twice.
+        let mut held = BTreeSet::new();
+        premises.retain(|premise| held.insert(premise.clone()));
+        let mut found: Vec<(Colour, Vec<Slot>)> = Vec::new();
+        for (number, (shape, places)) in premises.into_iter().enumerate() {
+            found.extend(atoms_of(number, shape, places));
+        }
+        found.iter_mut().for_each(|(_, slots)| slots.sort());
+        // The variables sort before the others.
+        let nodes = found.iter().flat_map(|(_, slots)| slots);
+        let nodes: BTreeSet<&Node> = nodes.map(|(_, _, node)| node).collect();
+        let nodes: BTreeMap<&Node, usize> = nodes.into_iter().zip(0..).collect();
+        let named = nodes.iter().filter_map(|(node, at)| match node {
+            Node::Variable(name) => Some((name.as_str(), *at)),
+            Node::Holder(..) => None,
+        });
+        let variables: BTreeMap<&str, usize> = named.collect();
         let mut atoms = Vec::new();
         for (shape, slots) in &found {
             let mut sides: Vec<Vec<(usize, Colour)>> = Vec::new();
-            for (side, path, name) in slots {
-                let Ok(variable) = variables.binary_search(name) else {
-                    continue;
-                };
+            for (side, path, node) in slots {
                 sides.resize(sides.len().max(side + 1), Vec::new());
-                sides[*side].push((variable, joined([shape, path])));
+                sides[*side].push((nodes[node], joined([shape, path])));
             }
             atoms.push(Atom {
                 shape: *shape,
@@ -343,32 +573,32 @@ impl Rule {
             });
         }
         Ok(Rule {
-            graph: Graph::new(variables.len(), atoms),
-            variables,
+            graph: Graph::new(nodes.len(), atoms),
+            places: names.iter().map(|name| variables[name.as_str()]).collect(),
+            variables: variables.len(),
             twins: twinned,
         })
     }
 
-    /// `value`, which this is of, with its variables numbered in `order`.
-    fn written(&self, value: &Value, order: &[usize]) -> Result<Value, WriteError> {
-        let numbers: BTreeMap<&str, usize> = order
-            .iter()
-            .enumerate()
-            .map(|(number, at)| (self.variables[*at].as_str(), number))
-            .collect();
-        let mut twins = self.twins.iter();
-        let numbered = changed(value, |_, member| {
-            let numbered = renamed(member, Mode::Plain, &mut Vec::new(), &mut |name, _| {
-                let number = numbers.get(name).copied().unwrap_or_default();
-                symbol(&format!("?{number}"))
-                    .map(Draft::Value)
-                    .ok_or_else(|| WriteError::Name(name.to_string()))
+    /// Numbers the variables of `value`, which [`Self::new`] left, in `order`.
+    fn write(&self, value: &mut Draft, order: &[usize]) -> Result<(), WriteError> {
+        let mut words = vec![None; self.variables];
+        let named = order.iter().filter(|at| **at < self.variables);
+        for (number, at) in named.enumerate() {
+            words[*at] = Some(numbered_word(&number.to_string())?);
+        }
+        let mut places = self.places.iter();
+        for ((_, member), twins) in members(value).zip(&self.twins) {
+            variables(member, Mode::Plain, &mut Vec::new(), &mut |held, _| {
+                if let Some(word) = places.next().and_then(|at| words[*at].as_ref()) {
+                    *held = word.clone();
+                }
+                Ok(())
             })?;
-            match twins.next() {
-                Some(true) => ordered(numbered),
-                _ => Ok(numbered),
+            if *twins {
+                self::order(member)?;
             }
-        })?;
-        Ok(numbered.value()?)
+        }
+        Ok(())
     }
 }

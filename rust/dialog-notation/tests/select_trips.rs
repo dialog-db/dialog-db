@@ -16,7 +16,8 @@ use dialog_common::helpers::entropy;
 use dialog_corpus::{Cardinality, Changes, Statement as _, Update as _, Value};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, answer, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, answer};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{
@@ -25,10 +26,6 @@ use dialog_repository::{
 use dialog_storage::provider::FileSystem;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Principal as _;
-use tokio::sync::Mutex;
-
-/// The simulated remote's clock and counts are one for the process.
-static REMOTE: Mutex<()> = Mutex::const_new(());
 
 /// How many relations the database holds, and how many facts of each.
 const HELD: usize = 400;
@@ -41,7 +38,7 @@ fn relation(at: usize, of: usize) -> usize {
 
 fn claims() -> String {
     (0..HELD).fold(String::new(), |mut claims, at| {
-        let _ = writeln!(claims, "(claim (:k{at}/v* text) :app.k{at}/v)");
+        let _ = writeln!(claims, "(claim :k{at}/v* :the app.k{at}/v :as text)");
         claims
     })
 }
@@ -66,14 +63,14 @@ impl Kind {
                     Kind::Plain => writeln!(text, "(select (?t :k{at}/v* ?x))"),
                     Kind::View => writeln!(
                         text,
-                        "(claim (:v{at}/line {{:html any}}) :app.v{at}/line)
+                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* ?x)
                            (?line = [:li ... #{{[:b ?x]}} ... #{{[:i ?x]}}]))
                          (select (?t :v{at}/line {{:html ?line}}))"
                     ),
                     Kind::Page => writeln!(
                         text,
-                        "(claim (:v{at}/line {{:html any}}) :app.v{at}/line)
+                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (app:main :v{at}/line ?line)
                            (?a :k{at}/v* ?x) (?b :k{other}/v* ?y)
                            (?line = [:li ... #{{[:b {{:id ?a}} ?x]}} ... #{{[:i {{:id ?b}} ?y]}}]))
@@ -82,7 +79,7 @@ impl Kind {
                     ),
                     Kind::Folding => writeln!(
                         text,
-                        "(claim (:v{at}/line {{:html any}}) :app.v{at}/line)
+                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* (count ?n))
                            (?line = [:li ?n]))
                          (select (?t :v{at}/line {{:html ?line}}))"
@@ -288,7 +285,7 @@ async fn costs_failing(texts: &[(&str, Range<u64>)], layers: usize) -> Result<Ve
 /// once wait in as many rounds as it takes.
 #[tokio::test(start_paused = true)]
 async fn it_answers_many_selects_in_the_trips_of_the_slowest() -> Result<()> {
-    let _alone = REMOTE.lock().await;
+    let _alone = simulation::counting().await;
     let mut dearer = Vec::new();
     for layers in [1, 3] {
         for kind in [Kind::Plain, Kind::View, Kind::Page, Kind::Folding] {
@@ -325,7 +322,7 @@ async fn it_answers_many_selects_in_the_trips_of_the_slowest() -> Result<()> {
 /// of them, each on a page of its own.
 #[tokio::test(start_paused = true)]
 async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result<()> {
-    let _alone = REMOTE.lock().await;
+    let _alone = simulation::counting().await;
     let page = |lists: std::ops::Range<usize>| {
         let mut premises = String::new();
         let mut shown = String::new();
@@ -335,7 +332,7 @@ async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result
             let _ = write!(shown, " ... #{{[:b {{:id ?t{at}}} ?x{at}]}}");
         }
         format!(
-            "(claim (:page/line {{:html any}}) :app.page/line)
+            "(claim :page/line :the app.page/line :as {{:html any}})
              (view/html (app:main :page/line ?line){premises} (?line = [:li{shown}]))
              (select (?t :page/line {{:html ?line}}))"
         )
@@ -365,7 +362,7 @@ async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result
 /// flight beside, which is issued and brings nothing.
 #[tokio::test(start_paused = true)]
 async fn it_answers_every_select_where_one_request_is_dropped() -> Result<()> {
-    let _alone = REMOTE.lock().await;
+    let _alone = simulation::counting().await;
     for layers in [1, 3] {
         for (kind, selects) in [(Kind::Plain, 200), (Kind::Folding, 16)] {
             let text = kind.document((0..selects).map(|at| relation(at, selects)));
@@ -400,7 +397,7 @@ async fn it_answers_every_select_where_one_request_is_dropped() -> Result<()> {
 /// block they all wait for is asked for twice, not again and again.
 #[tokio::test(start_paused = true)]
 async fn it_asks_a_link_that_is_down_twice() -> Result<()> {
-    let _alone = REMOTE.lock().await;
+    let _alone = simulation::counting().await;
     const SELECTS: usize = 16;
     for kind in [Kind::Plain, Kind::Folding] {
         let text = kind.document((0..SELECTS).map(|at| relation(at, SELECTS)));

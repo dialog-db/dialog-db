@@ -1171,15 +1171,15 @@ async fn a_refused_typed_write_leaves_the_store_untouched() -> anyhow::Result<()
     Ok(())
 }
 
-/// A cardinality-one typed write of the number its cell holds is a
-/// no-op, and of another number a supersession, whatever the field's
-/// type reads (#1145): an `integer:` field over a stored `4.3` observes
-/// `4`, and asserting `4` through the field writes the integer `4`, as
-/// the cell holds the number `4.3` and not `4` (a float reader then sees
-/// `4.0`); asserting `5` supersedes it with `5`, which the integer reader observes as `5` and the float
-/// reader as `5.0`.
+/// A cardinality-one write through a field's type is a no-op where the
+/// field reads the number already, and a supersession where it does not
+/// (#1510): an `integer:` field over a stored `4.3` observes `4`, so
+/// asserting `4` through it changes nothing and a float reader still sees
+/// `4.3`; asserting `5` supersedes it with `5`, which the integer reader
+/// observes as `5` and the float reader as `5.0`.
 #[dialog_common::test]
-async fn a_typed_cardinality_one_write_is_a_no_op_only_over_its_number() -> anyhow::Result<()> {
+async fn a_typed_cardinality_one_write_is_a_no_op_where_its_type_reads_the_number()
+-> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -1217,12 +1217,12 @@ async fn a_typed_cardinality_one_write_is_a_no_op_only_over_its_number() -> anyh
         assert_eq!(field_values(&source, &whole).await?, vec![integer(4)]);
         assert_eq!(
             field_values(&source, &real).await?,
-            vec![float(4.0)],
-            "asserting 4 superseded 4.3"
+            vec![float(4.3)],
+            "asserting 4 left 4.3"
         );
         let claims = live_claims(&source, &the!("cell/value"), &who).await?;
         assert_eq!(claims.len(), 1);
-        assert_eq!(claims[0].is(), &natural(4), "4 superseded 4.3");
+        assert_eq!(claims[0].is(), &float(4.3), "4 left 4.3");
     }
 
     let other = whole.edit(who.clone()).with("value", 5i64).build()?;

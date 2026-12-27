@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use dialog_corpus::{Changes, Relation, Statement as _, Value};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use dialog_query::{AttributeStatement, Cardinality};
 
 #[path = "support/session.rs"]
@@ -18,17 +19,17 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:a/t text) :xyz.a/t)
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/b boolean) :xyz.a/b)
-(claim (:a/s text) :xyz.a/s)
-(claim (:a/m* text) :xyz.a/m)
-(claim (:b/t text) :xyz.b/t)
-(claim (:c/t text) :xyz.c/n)
-(claim (:c/n natural) :xyz.c/t)
-(claim (:c/title text) :xyz.c/ttl)
-(claim (:d/t text) :xyz.s/t)
-(claim (:e/t natural) :xyz.s/u)"#;
+(claim :a/t :the xyz.a/t :as text)
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/b :the xyz.a/b :as boolean)
+(claim :a/s :the xyz.a/s :as text)
+(claim :a/m* :the xyz.a/m :as text)
+(claim :b/t :the xyz.b/t :as text)
+(claim :c/t :the xyz.c/n :as text)
+(claim :c/n :the xyz.c/t :as natural)
+(claim :c/title :the xyz.c/ttl :as text)
+(claim :d/t :the xyz.s/t :as text)
+(claim :e/t :the xyz.s/u :as natural)"#;
 
 /// z:1 has a text and a natural; z:2 a text only.
 const FACTS: &str = r#"
@@ -235,9 +236,8 @@ fn it_refuses_a_select_that_says_not_which_subjects_to_list() -> Result<()> {
     ] {
         let checked = check(&analyzer, select);
         let refused = checked.refusals().next().map(|said| said.refusal.clone());
-        let words = format!("nothing says which {subject} to list");
         assert!(
-            matches!(&refused, Some(Some(Error::Refused(why))) if why.starts_with(&words)),
+            matches!(&refused, Some(Some(Error::OnlyOptional(_, named))) if named == subject),
             "{select}: {refused:?}"
         );
     }
@@ -252,7 +252,7 @@ fn it_refuses_a_select_that_says_not_which_subjects_to_list() -> Result<()> {
 async fn it_answers_a_tie_whose_first_read_may_be_missing_beside_a_peers_number() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit("(claim (:a/n8 natural8) :xyz.a/n8) (claim (:a/n natural) :xyz.a/n)")
+        .submit("(claim :a/n8 :the xyz.a/n8 :as natural8) (claim :a/n :the xyz.a/n :as natural)")
         .await?;
     notebook
         .submit(

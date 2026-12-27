@@ -191,7 +191,8 @@ impl Constraint {
             | Constraint::LessThan(_)
             | Constraint::AtMost(_)
             | Constraint::GreaterThan(_)
-            | Constraint::AtLeast(_) => {}
+            | Constraint::AtLeast(_)
+            | Constraint::Partition(_) => {}
         }
     }
 }

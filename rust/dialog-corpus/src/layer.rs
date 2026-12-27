@@ -14,7 +14,8 @@ use crate::Entity;
 /// A layer by its place in the process's table of the layers read: four
 /// bytes where the layer's name is a pointer, so a standing carrying one
 /// keeps its size. A process reads a handful of layers, and each is
-/// entered once.
+/// entered once and kept: an entity from data is asked whether it is one
+/// ([`is_layer`]) before it is entered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LayerId(NonZeroU32);
 
@@ -58,10 +59,15 @@ impl LayerId {
         layers[self.0.get() as usize - 1].clone()
     }
 
+    /// The id of the primary, [`MEMORY`].
+    pub fn primary() -> Self {
+        static PRIMARY: LazyLock<LayerId> = LazyLock::new(|| LayerId::of(&MEMORY_LAYER));
+        *PRIMARY
+    }
+
     /// Whether this is the id of the primary, [`MEMORY`].
     pub fn is_primary(self) -> bool {
-        static PRIMARY: LazyLock<LayerId> = LazyLock::new(|| LayerId::of(&MEMORY_LAYER));
-        self == *PRIMARY
+        self == Self::primary()
     }
 
     /// The id as a number, never zero: a key to tell layers apart by
@@ -77,6 +83,20 @@ pub const MEMORY: &str = "memory:";
 // Parsed once: a read binding each row's layer asks for it per row.
 static MEMORY_LAYER: LazyLock<Entity> =
     LazyLock::new(|| MEMORY.parse().expect("a bare scheme is an entity"));
+
+/// Whether `layer` is a channel, `channel:` or one of its own name,
+/// `channel:mail`: what it holds lasts one invocation.
+pub fn is_channel(layer: &Entity) -> bool {
+    layer.as_str().starts_with("channel:")
+}
+
+/// Whether `layer` names a layer at all: one under `memory:`, `session:` or
+/// `channel:`. A name under any other scheme names none.
+pub fn is_layer(layer: &Entity) -> bool {
+    ["memory:", "session:", "channel:"]
+        .iter()
+        .any(|scheme| layer.as_str().starts_with(scheme))
+}
 
 /// The entity of the primary, [`MEMORY`].
 pub fn memory_layer() -> Entity {
