@@ -1405,3 +1405,4 @@ cases!(
     root = tempfile::tempdir()?,
     filesystem_session_with_peer(root.path()).await?
 );
+mod zz;
