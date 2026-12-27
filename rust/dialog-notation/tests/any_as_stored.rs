@@ -117,6 +117,7 @@ async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
     let claims = "(claim (:a/n natural) :xyz.a/n) (claim (:a/f float) :xyz.a/f) \
                   (claim (:a/u any) :xyz.a/u) (claim (:a/t text) :xyz.a/t) \
                   (claim (:a/b natural8) :xyz.a/b) (claim (:a/m any) :xyz.a/m) \
+                  (claim (:c/u {:v any}) :demo.c/u)
                   (concept (?p :c/u {:v ?v}) (?p :a/u ?v))";
     let past = Value::UnsignedInt(9_007_199_254_740_993);
     let mut facts = Vec::new();
@@ -187,6 +188,7 @@ async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
                     .submit(&format!(
                         "(claim (:r{at}/x any) :xyz.r{at}/x) (deduce (?p :r{at}/x ?x) {body}) \
                          (claim (:c{at}/x any) :xyz.c{at}/x) \
+                         (claim (:c{at}/k {{:x any}}) :xyz.c{at}/k)
                          (concept (?p :c{at}/k {{:x ?x}}) {body})"
                     ))
                     .await?;
@@ -346,7 +348,7 @@ async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()>
         })
         .collect();
     let claims = "(claim (:a/u any) :xyz.a/u) (claim (:x/s float) :xyz.x/s) \
-                  (claim (:o/r any) :xyz.o/r)";
+                  (claim (:o/r any) :xyz.o/r) (claim (:c/z {:r any}) :xyz.c/z)";
     let (any, float) = ("(?p :a/u ?v)", "(?p :x/s ?v)");
     let mut wrong = Vec::new();
     for (last, made) in [
@@ -438,10 +440,15 @@ async fn it_meets_two_reads_that_round_by_the_number_each_reads() -> Result<()> 
     let claims = "(claim (:a/n8 natural8) :xyz.a/n8) (claim (:a/i8 integer8) :xyz.a/i8) \
                   (claim (:a/f float) :xyz.a/f) (claim (:a/u any) :xyz.a/u) \
                   (claim (:a/n natural) :xyz.a/n) \
+                  (claim (:k/n8 {:v natural8}) :demo.k/n8)
                   (concept (?p :k/n8 {:v ?v}) (?p :a/n8 ?v)) \
+                  (claim (:k/i8 {:v integer8}) :demo.k/i8)
                   (concept (?p :k/i8 {:v ?v}) (?p :a/i8 ?v)) \
+                  (claim (:k/f {:v float}) :demo.k/f)
                   (concept (?p :k/f {:v ?v}) (?p :a/f ?v)) \
+                  (claim (:k/u {:v any}) :demo.k/u)
                   (concept (?p :k/u {:v ?v}) (?p :a/u ?v)) \
+                  (claim (:k/n {:v natural}) :demo.k/n)
                   (concept (?p :k/n {:v ?v}) (?p :a/n ?v))";
     let mut facts = Vec::new();
     for (of, is) in [

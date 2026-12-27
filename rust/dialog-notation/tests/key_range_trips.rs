@@ -141,9 +141,13 @@ fn rule(at: usize, reversed: bool) -> String {
     if reversed {
         premises.reverse();
     }
+    let turned = if reversed { "-reversed" } else { "" };
+    // In the domain a concept no claim declared had, which the trees the
+    // limits are of were built with. A claim in another domain puts what is
+    // stored of it in another leaf, one block more to read.
     format!(
-        "(concept (?m :q/{name}{}* {{:k ?k :x ?x}}) {})\n",
-        if reversed { "-reversed" } else { "" },
+        "(claim (:q/{name}{turned}* {{:k text :x text}}) :concept.q/{name}{turned})
+         (concept (?m :q/{name}{turned}* {{:k ?k :x ?x}}) {})\n",
         premises.join(" ")
     )
 }
