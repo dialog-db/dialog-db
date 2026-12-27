@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: the parts of an `effect` stand in any order
 
-For [#2132](https://github.com/dialog-db/dialog-db/issues/2132).
+[#2135](https://github.com/dialog-db/dialog-db/pull/2135), for [#2132](https://github.com/dialog-db/dialog-db/issues/2132).
 
 The first fact of an `effect` was its trigger. Written with another read
 first, a toggle did nothing when it was toggled, and nothing was said of it.
