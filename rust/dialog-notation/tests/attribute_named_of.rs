@@ -8,7 +8,7 @@ use anyhow::Result;
 use dialog_corpus::Entity;
 use dialog_notation::live::{Live, Standing};
 use dialog_query::the;
-use dialog_repository::Download;
+use dialog_repository::{CommitError, Download};
 
 #[path = "support/session.rs"]
 mod session;
@@ -154,16 +154,14 @@ async fn it_reads_what_a_peer_wrote_and_follows_it() -> Result<()> {
     assert_eq!(answers(&mut fact, &ours).await?, [""; 0]);
     assert_eq!(answers(&mut said, &ours).await?, [""; 0]);
 
+    let of = "t:1".parse::<Entity>()?;
+    let theirs_said = the!("xyz.a/of").of(of).is("x".to_string());
     theirs
         .branch
-        .transaction()
-        .assert(
-            the!("xyz.a/of")
-                .of("t:1".parse::<Entity>()?)
-                .is("x".to_string()),
-        )
-        .commit()
-        .publish()
+        .transact(|transaction| {
+            let fact = theirs_said.clone();
+            async move { Ok::<_, CommitError>(transaction.assert(fact)) }
+        })
         .perform(&theirs.operator)
         .await?;
     let upstream = ours.branch.set_upstream(&theirs.branch);
