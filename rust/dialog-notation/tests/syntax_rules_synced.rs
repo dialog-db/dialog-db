@@ -549,7 +549,7 @@ async fn it_refuses_what_cannot_be_said_of_a_rule_about_syntax() -> Result<()> {
     let cases: [(&str, &str, Is); 4] = [
         ("}} @name 5)", "5", |e| matches!(e, Error::SaidType(..))),
         ("}} @my/none 5)", "5", |e| matches!(e, Error::Undeclared(_))),
-        ("}} @nmae :a/b)", ":a/b", |e| {
+        ("}} @nmae :a/b)", "@nmae", |e| {
             matches!(e, Error::UnknownSaid(_))
         }),
         (
