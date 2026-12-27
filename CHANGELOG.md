@@ -44,6 +44,9 @@ What this changes for you:
 - Two variables of a head tied to each other are one, in the row and in a
   `concept` too, and so are two that an effect writes. A head that folds,
   `(count ?v)`, keeps the two.
+- A map that repeats rows, `[... #{{:text ?x :kind ?y}}]`, answers as the row
+  does where a value of them is tied, `(?t :c/kind ?y) (?y = "a")`: a subject of
+  another kind has no answer. It had one with no rows.
 - A pair of variables that nothing else in a map says, `(?x = ?y)`, is no
   condition, as in a row. It was refused.
 

@@ -236,7 +236,9 @@ fn closed_keeping(
     if keep != Keep::ReadNumbers {
         folds(head, &mut folded);
     }
-    let gathers = !folded.is_empty();
+    let mut rows = Vec::new();
+    repeated(head, &mut rows);
+    let gathers = !folded.is_empty() || !rows.is_empty();
     // A rule that concludes a fold groups its rows by the variables of its
     // head, so what is concluded and what it is of stay variables.
     let mut grouping = Vec::new();
@@ -256,6 +258,15 @@ fn closed_keeping(
         .collect();
     let tied = classes.members(&order);
     fits(&tied, &classes, body)?;
+    // A row a head repeats is told by a variable it is of, so one whose every
+    // variable is tied to a constant keeps them.
+    let fixed: BTreeSet<&String> = tied
+        .iter()
+        .filter(|(root, _)| classes.constant(root).is_some())
+        .flat_map(|(_, members)| members)
+        .collect();
+    let held = (rows.into_iter()).filter(|row| row.iter().all(|name| fixed.contains(name)));
+    folded.extend(held.flatten());
     // What each tied variable becomes.
     let mut becomes: BTreeMap<String, Syntax> = BTreeMap::new();
     // The variable each stands for in a premise that keeps it where the
@@ -951,13 +962,31 @@ fn is_fold(word: &str) -> bool {
     FOLDS.contains(&word) || word == LIST || word == "distinct"
 }
 
-/// Into `found`, each variable `head` folds, `(count ?v)`, folds by,
-/// `(list ?v by: ?at)`, or spreads, `... #{[:li ?v]}`: its rows are told by
-/// the variable they are of.
+/// Into `found`, the variables of each row `head` repeats, `... #{[:li ?v]}`.
+fn repeated(head: &Syntax, found: &mut Vec<Vec<String>>) {
+    match head {
+        Syntax::Application(_, operand) => {
+            if is_rows(head) {
+                let mut row = Vec::new();
+                head.variables(&mut row);
+                found.push(row);
+            }
+            for part in operand.items.iter().chain(operand.terms.values()) {
+                repeated(part, found);
+            }
+        }
+        Syntax::Map(entries) => entries.iter().for_each(|(_, value)| repeated(value, found)),
+        Syntax::Tuple(items) => items.iter().for_each(|item| repeated(item, found)),
+        _ => {}
+    }
+}
+
+/// Into `found`, each variable `head` folds, `(count ?v)`, or folds by,
+/// `(list ?v by: ?at)`.
 fn folds(head: &Syntax, found: &mut Vec<String>) {
     match head {
         Syntax::Application(_, operand) => {
-            if Gather::of(head).is_some() || is_rows(head) || head.applies().is_some_and(is_fold) {
+            if Gather::of(head).is_some() || head.applies().is_some_and(is_fold) {
                 head.variables(found);
             }
             if !matches!(head.applies(), Some(QUASIQUOTE | QUOTE)) {

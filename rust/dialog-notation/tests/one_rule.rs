@@ -655,6 +655,60 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     Ok(())
 }
 
+/// A row a head repeats says the same with a constant in place and tied, in
+/// the row of premises and in the map: which rows there are does not turn on
+/// how a value was written.
+#[dialog_common::test]
+async fn it_repeats_the_same_rows_in_every_spelling() -> Result<()> {
+    let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
+        (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
+    let page = "(claim (:o/page any) :xyz.o/page)";
+    let head = "(?t :o/page {:title ?b :items [... #{{:text ?x :kind KIND}}]})";
+    let of = "(?t :o/page {:title ?b :items [... #{{:text ?x}}]})";
+    for (head, ways) in [
+        (
+            head,
+            [
+                (r#""x""#, r#"(?t :c/b ?b) (?t :c/other* ?x) (?t :c/s "x")"#),
+                (
+                    "?y",
+                    r#"(?t :c/b ?b) (?t :c/other* ?x) (?t :c/s ?y) (?y = "x")"#,
+                ),
+            ],
+        ),
+        (
+            of,
+            [
+                ("", r#"(?t :c/b ?b) (?t :c/s "x") (?x :c/other* "x")"#),
+                (
+                    "",
+                    r#"(?t :c/b ?b) (?t :c/s ?q) (?x :c/other* ?q) (?q = "x")"#,
+                ),
+            ],
+        ),
+    ] {
+        let mut answers = BTreeSet::new();
+        for (kind, premises) in ways {
+            let head = head.replace("KIND", kind);
+            for rule in [
+                format!("(deduce {head} {premises})"),
+                format!("(deduce {{:when #{{{premises}}} :assert #{{{head}}}}})"),
+            ] {
+                let mut notebook = Notebook::open().await?;
+                for text in [CLAIMS, page, facts, &rule] {
+                    notebook.submit(text).await?;
+                }
+                let rows = notebook.submitted("(select (?t :o/page ?r))").await?.0;
+                assert_eq!(rows.len(), 1, "{rule}: {rows:?}");
+                assert!(rows[0].starts_with("(t:1 "), "{rule}: {rows:?}");
+                answers.insert(rows);
+            }
+        }
+        assert_eq!(answers.len(), 1, "{answers:?}");
+    }
+    Ok(())
+}
+
 /// Code concluded as data, `'(app/x ?b)`, says no variable of the rule's, so
 /// what the rule ties to one of that name changes nothing of it.
 #[dialog_common::test]
