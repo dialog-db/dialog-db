@@ -60,10 +60,11 @@ use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use futures_util::TryStreamExt as _;
 
+use crate::attribute::LayersRead;
 use crate::attribute::{Cardinality, Relation};
 use crate::concept::descriptor::ConceptDescriptor;
+use crate::concept::query::ConceptQuery;
 use crate::concept::query::fixpoint::bind_changed;
-use crate::concept::query::{ConceptQuery, read_within};
 use crate::constraint::Constraint;
 use crate::corpus::{CorpusRelation, Fact};
 use crate::error::EvaluationError;
@@ -74,7 +75,6 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::query::{Body, about_head};
 use crate::rule::deductive::DeductiveRule;
-use crate::rule::deductive::within::Within;
 use crate::rule::statement::Reach;
 use crate::selection::{Binding, Match};
 use crate::source::{DerivesRelation, SelectRules};
@@ -195,7 +195,7 @@ async fn derived_concepts<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    let derived = derived_reads(premises, None, env).await?;
+    let derived = derived_reads(premises, env).await?;
     Ok(derived.into_iter().map(|read| read.target.concept))
 }
 
@@ -386,7 +386,7 @@ where
     }
 }
 
-/// The head entities of the concept `query` applies, read in the layer
+/// The head entities of the concept `query` applies, read in the layers
 /// it reads, that the changed facts can affect, or `None` when the set cannot be bounded and the caller
 /// must re-evaluate in full.
 ///
@@ -422,7 +422,7 @@ where
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
     Weigh: Fn(usize) -> bool + ConditionalSync,
 {
-    let root = Target::of(query, None);
+    let root = Target::of(query);
     let key = root.key();
     let states = States { before, after };
     let changes = changes_of(asserted, retracted);
@@ -462,20 +462,20 @@ where
 {
     let states = States { before, after };
     let changes = changes_of(asserted, retracted);
-    let derived = derived_reads(body.premises(), None, states.after).await?;
+    let derived = derived_reads(body.premises(), states.after).await?;
     let targets: Vec<Target> = body
         .premises()
         .iter()
         .filter_map(concept_premise)
-        .map(|(query, _)| Target::of(query, None))
+        .map(|(query, _)| Target::of(query))
         .chain(derived.iter().map(|read| read.target.clone()))
         .collect();
     let Some(readings) = Readings::from(targets, None, after).await? else {
         return Ok(None);
     };
     let (whole, facts) = readings.whole(&changes, after).await?;
-    if touches_all(body, None, &derived, &changes, &readings.written(), &whole)
-        && weigh(least_facts(body.premises(), None, &facts))
+    if touches_all(body, &derived, &changes, &readings.written(), &whole)
+        && weigh(least_facts(body.premises(), &facts))
     {
         return Ok(None);
     }
@@ -487,11 +487,9 @@ where
         local_heads(body.premises(), &changes, &mut heads);
         return Ok(Some(heads.into_union()));
     }
-    Ok(
-        body_heads(body, None, &derived, &changes, &affected, &states)
-            .await?
-            .map(Heads::into_union),
-    )
+    Ok(body_heads(body, &derived, &changes, &affected, &states)
+        .await?
+        .map(Heads::into_union))
 }
 
 /// The changed facts, each with the side it is readable on.
@@ -509,30 +507,28 @@ fn changes_of<'f>(asserted: &'f [Fact], retracted: &'f [Fact]) -> Vec<Change<'f>
         .collect()
 }
 
-/// A concept as some body reads it: its rules are evaluated within the
-/// layer the read names, so a change reaches different heads of it read in
-/// one layer and in another.
+/// A concept as some body reads it: in the layers its fields name, so one
+/// read finds what another does not.
 #[derive(Clone, Debug)]
 struct Target {
     concept: ConceptDescriptor,
-    within: Option<Within>,
+    layers: LayersRead,
 }
 
 /// What tells one [`Target`] from another.
-type TargetKey = (Entity, Option<Within>);
+type TargetKey = (Entity, LayersRead);
 
 impl Target {
-    /// The concept `query` applies, as a body evaluated within `outer`
-    /// reads it.
-    fn of(query: &ConceptQuery, outer: Option<&Within>) -> Self {
+    /// The concept `query` applies, as it is read.
+    fn of(query: &ConceptQuery) -> Self {
         Self {
             concept: query.predicate.clone(),
-            within: read_within(query, outer),
+            layers: LayersRead::of(&query.predicate, Some(&query.terms)),
         }
     }
 
     fn key(&self) -> TargetKey {
-        (self.concept.this(), self.within.clone())
+        (self.concept.this(), self.layers.clone())
     }
 
     /// Whether some field of the concept picks one of an entity's values.
@@ -587,41 +583,25 @@ impl Readings {
                 continue;
             }
             let (picks, one_valued) = (target.picks(), target.is_one_valued());
-            let bundle = Provider::<SelectRules>::execute(env, target.concept).await?;
+            let bundle = Provider::<SelectRules>::execute(env, target.concept)
+                .await?
+                .concluding_in(&target.layers);
             if bundle.recursion().is_some() {
                 return Ok(None);
             }
-            // The bodies the read evaluates, so that the joins below read each
-            // member in the layer the derivation reads it in.
-            let within = target.within;
-            let bodies = match &within {
-                Some(within) => {
-                    let (bodies, unbound) = bundle.bodies_within(within)?;
-                    // A body that reads such a rule answers by whether it has
-                    // bound the layer yet, which is its plan's to say, and the
-                    // plan of a read of one entity differs from the whole
-                    // read's: neither the joins below nor the entity's rows
-                    // read again say what the query answers. #1423 is to give
-                    // the two one answer, and this can go then.
-                    if unbound && asked != Some(&key) {
-                        return Ok(None);
-                    }
-                    bodies
-                }
-                None => bundle.rules().cloned().collect(),
-            };
+            let bodies: Vec<DeductiveRule> = bundle.rules().cloned().collect();
             let mut rules = Vec::with_capacity(bodies.len());
             let mut targets = HashSet::new();
             for rule in bodies {
                 for premise in rule.analysis().premises() {
                     if let Some((query, _)) = concept_premise(premise) {
-                        let target = Target::of(query, within.as_ref());
+                        let target = Target::of(query);
                         targets.insert(target.key());
                         queue.push(target);
                     }
                 }
                 let premises = &rule.analysis().premises;
-                let mut derived = derived_reads(premises, within.as_ref(), env).await?;
+                let mut derived = derived_reads(premises, env).await?;
                 // The relation's own read of what is stored under it reaches
                 // its heads by the facts changed, as any attribute read does.
                 derived.retain(|read| read.target.concept.this() != key.0);
@@ -687,15 +667,14 @@ impl Readings {
         let mut whole = HashSet::new();
         let mut facts = HashMap::new();
         'concepts: for entity in &self.order {
-            let within = entity.1.as_ref();
             let (touched, others): (Vec<_>, Vec<_>) =
                 self.rules[entity].0.iter().partition(|(rule, derived)| {
-                    touches_all(Body::of(rule), within, derived, changes, &written, &whole)
+                    touches_all(Body::of(rule), derived, changes, &written, &whole)
                 });
             let fewest = |rules: &[&Reading]| {
                 rules
                     .iter()
-                    .map(|(rule, _)| least_facts(&rule.analysis().premises, within, &facts))
+                    .map(|(rule, _)| least_facts(&rule.analysis().premises, &facts))
                     .min()
                     .unwrap_or(0)
             };
@@ -730,7 +709,7 @@ impl Readings {
                     .analysis()
                     .premises()
                     .filter_map(concept_premise)
-                    .all(|(query, _)| written.contains(&Target::of(query, entity.1.as_ref()).key()))
+                    .all(|(query, _)| written.contains(&Target::of(query).key()))
             {
                 written.insert(entity.clone());
             }
@@ -759,9 +738,8 @@ impl Readings {
                     local_heads(&rule.analysis().premises, changes, &mut heads);
                     continue;
                 }
-                let within = target.1.as_ref();
                 let body = Body::of(rule);
-                match body_heads(body, within, derived, changes, &affected, states).await? {
+                match body_heads(body, derived, changes, &affected, states).await? {
                     Some(found) => {
                         heads.before.extend(found.before);
                         heads.after.extend(found.after);
@@ -819,17 +797,13 @@ fn fixed_head(body: Body<'_>) -> Option<Entity> {
 /// The least number of facts a derivation through `premises` reads: one
 /// for each attribute they assert, and for each concept what its rows take
 /// at least.
-fn least_facts(
-    premises: &[Premise],
-    within: Option<&Within>,
-    concepts: &HashMap<TargetKey, usize>,
-) -> usize {
+fn least_facts(premises: &[Premise], concepts: &HashMap<TargetKey, usize>) -> usize {
     premises
         .iter()
         .map(|premise| match premise {
             Premise::Assert(Proposition::Attribute(_)) => 1,
             Premise::Assert(Proposition::Concept(query)) => {
-                let key = Target::of(query, within).key();
+                let key = Target::of(query).key();
                 concepts.get(&key).copied().unwrap_or(0)
             }
             _ => 0,
@@ -873,7 +847,6 @@ where
 /// What it answers decides the cost and never the rows.
 fn touches_all(
     body: Body<'_>,
-    within: Option<&Within>,
     derived: &[DerivedRead],
     changes: &[Change<'_>],
     written: &HashSet<TargetKey>,
@@ -881,7 +854,7 @@ fn touches_all(
 ) -> bool {
     let touched = body.premises().iter().enumerate().any(|(at, premise)| {
         let reads: Vec<TargetKey> = match premise {
-            Premise::Assert(Proposition::Concept(query)) => vec![Target::of(query, within).key()],
+            Premise::Assert(Proposition::Concept(query)) => vec![Target::of(query).key()],
             Premise::Assert(Proposition::Attribute(_)) => derived
                 .iter()
                 .filter(|read| read.premise == at)
@@ -1071,7 +1044,6 @@ fn concept_premise(premise: &Premise) -> Option<(&ConceptQuery, bool)> {
 /// already-computed affected heads, side by side.
 async fn body_heads<'a, Env, Before>(
     body: Body<'_>,
-    within: Option<&Within>,
     derived: &[DerivedRead],
     changes: &[Change<'_>],
     affected: &HashMap<TargetKey, Heads>,
@@ -1161,7 +1133,7 @@ where
         // `this` slot, joins sideways to candidate heads, on the
         // side the target's derivation is on.
         if let Some((query, negated)) = concept_premise(premise) {
-            let Some(target_heads) = affected.get(&Target::of(query, within).key()) else {
+            let Some(target_heads) = affected.get(&Target::of(query).key()) else {
                 return Ok(None);
             };
             let Some(this) = query.terms.get("this") else {
@@ -1266,10 +1238,9 @@ struct DerivedRead {
 /// that reads an entry of a keyed collection some rule concludes entries
 /// of as the read of the collection's attribute concept. A read of
 /// written facts alone, and one whose relation is a variable over no
-/// collection, are none. The body is evaluated within `within`.
+/// collection, are none.
 async fn derived_reads<'a, Env>(
     premises: &[Premise],
-    within: Option<&Within>,
     env: &'a Env,
 ) -> Result<Vec<DerivedRead>, EvaluationError>
 where
@@ -1299,7 +1270,7 @@ where
             if let Some((read, _)) = query.relation_read() {
                 reads.push(DerivedRead {
                     premise: at,
-                    target: Target::of(&read, within),
+                    target: Target::of(&read),
                 });
             }
         }
@@ -1311,7 +1282,7 @@ where
         {
             reads.push(DerivedRead {
                 premise: at,
-                target: Target::of(&read, within),
+                target: Target::of(&read),
             });
         }
     }
@@ -1520,12 +1491,12 @@ async fn reads_of<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    let mut reads = derived_reads(premises, None, env).await?;
+    let mut reads = derived_reads(premises, env).await?;
     for (premise, read) in premises.iter().enumerate() {
         if let Some((query, _)) = concept_premise(read) {
             reads.push(DerivedRead {
                 premise,
-                target: Target::of(query, None),
+                target: Target::of(query),
             });
         }
     }

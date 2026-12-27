@@ -15,12 +15,13 @@
 use anyhow::Result;
 use dialog_html::wire::{WireHost, WireOp};
 use dialog_html::{HtmlMount, HtmlNode, StringHost};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Broadcast, LevelRow, Mount, TextLog};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{Shape, ShapeError, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Error, Step, Syntax, check};
+use dialog_notation::{Analyzer, Error, Step, Syntax};
 
 #[path = "support/session.rs"]
 mod session;
@@ -1470,8 +1471,8 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
     let (report, diagnostics) = notebook
         .submit(
             r#"(claim (:card/title text) :xyz.card/title)
-               (deduce {:when #{(expand (app/view ?head ?premise))}
-                        :assert #{(syntax (concept ?head ?premise))}
+               (deduce {:when #{(?f :syntax-form `(app/view ?head ?premise))}
+                        :assert #{(?f :syntax-expansion* `(concept ?head ?premise))}
                         :name :app/view})
                (app/view (?c :card/heading {:title ?t}) (?c :card/title ?t))
                (assert (card:a :card/title "one"))
@@ -1509,14 +1510,19 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
 fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     let measure = |documents: &[&str]| -> Result<(usize, usize, usize)> {
         let text = documents.join("\n");
-        let checked = dialog_notation::check_forms(&analyzer()?, &text);
+        let checked = dialog_notation::compiler::check_forms(&analyzer()?, &text);
         for refused in checked.refusals() {
             session::spoken(&text, &refused.message);
         }
         let forms = dialog_notation::parse(&text)?.len();
         let compiled: std::collections::BTreeSet<usize> =
             checked.step_forms().iter().copied().collect();
-        Ok((forms, checked.refusals().count(), compiled.len()))
+        // A form refused for several problems is one form.
+        let refused: std::collections::BTreeSet<_> = checked
+            .refusals()
+            .map(|refused| refused.path.first().cloned())
+            .collect();
+        Ok((forms, refused.len(), compiled.len()))
     };
     assert_eq!(measure(&[NOTEBOOK, NOTEBOOK_VIEWS])?, (80, 8, 44));
     assert_eq!(measure(&[CORE, NOTEBOOK, NOTEBOOK_VIEWS])?, (98, 0, 52));
@@ -1808,8 +1814,8 @@ async fn it_repeats_a_field_read_through_its_starred_claim() -> Result<()> {
 async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()> {
     let notebook = people(
         r#"(induce {:when   #{(todo:1 :todo/label* "home")}
-                    :assert #{(:memory claim/many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
-                              (:memory claim/many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
+                    :assert #{(:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
+                              (:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
            (assert (todo:1 :todo/label* "home"))"#,
     )
     .await?;

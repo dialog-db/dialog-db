@@ -45,6 +45,7 @@ mod deepens;
 mod effects;
 mod graph;
 mod installs;
+mod itself;
 mod left_out;
 #[cfg(not(target_arch = "wasm32"))]
 mod offline;

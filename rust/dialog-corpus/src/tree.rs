@@ -41,11 +41,11 @@ use dialog_search_tree::{
     Value as TreeValue,
 };
 use futures_util::stream::Fuse;
-use futures_util::{Stream, StreamExt, TryStreamExt, poll};
+use futures_util::{Stream, StreamExt, poll};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::iter::repeat_n;
 use std::ops::RangeInclusive;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
@@ -54,7 +54,7 @@ use crate::key::value_payload as build_value_payload;
 use crate::{
     ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, CorpusWriter,
     Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart, Fact,
-    FactView, Instruction, Key, KeyView, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch,
+    FactView, Instruction, Key, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch, Settled,
     Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, decode_value_parts,
     encode_bytes, encode_value_owned, escape_bytes,
     key::varkey::{self, KeyLayout, KeyRef, ValuePayload, ValueRef, parse_key_layout},
@@ -310,6 +310,33 @@ where
             DialogCorpusError::InvalidValue("spilled value missing from store".to_string())
         })?;
     Ok(Some(blob.into_vec()))
+}
+
+/// The fact stored at `key`, or why this replica cannot read it: its value
+/// spilled to a block that is held nowhere or is another one than the key
+/// names, or it does not decode. A store that fails to answer is an error.
+async fn stored_record<S>(
+    store: &S,
+    archive: &ArchiveScope,
+    key: &Key,
+    datum: &Datum,
+) -> Result<Result<Fact, String>, DialogCorpusError>
+where
+    S: Provider<blob::Load> + ConditionalSync,
+{
+    let read = match fetch_spilled(store, archive, key).await {
+        Ok(spilled) => Fact::from_key_datum_with_value(key, datum, spilled),
+        Err(error) => Err(error),
+    };
+    match read {
+        Ok(fact) => Ok(Ok(fact)),
+        Err(
+            DialogCorpusError::CorruptEntry(reason)
+            | DialogCorpusError::InvalidKey(reason)
+            | DialogCorpusError::InvalidValue(reason),
+        ) => Ok(Err(reason)),
+        Err(error) => Err(error),
+    }
 }
 
 /// Like [`fetch_spilled`], but serves and populates a [`SpillCache`]: a hit
@@ -718,6 +745,10 @@ pub trait CorpusExt {
 
     /// Look up data at `(the, of)` through the attribute-ordered index,
     /// the ordering revision records are stored in.
+    ///
+    /// One this replica cannot read, such as one whose value spilled to a
+    /// block that is held nowhere, is passed over
+    /// ([`pass_over`](crate::pass_over)).
     async fn select_record<S>(
         &self,
         store: S,
@@ -1027,17 +1058,17 @@ impl CorpusExt for Corpus {
         // key carries only its reference and the bytes live as an archive
         // block. Reconstruct through the same path a fact scan uses so both
         // the inline and spilled cases resolve.
+        let archive = ArchiveScope::new(self.subject().clone());
         let mut records = Vec::new();
         while let Some(entry) = stream.next().await {
             let entry = entry?;
             if let State::Added(datum) = &entry.value {
-                let spilled = fetch_spilled(
-                    &storage,
-                    &ArchiveScope::new(self.subject().clone()),
-                    &entry.key,
-                )
-                .await?;
-                records.push(Fact::from_key_datum_with_value(&entry.key, datum, spilled)?);
+                match stored_record(&storage, &archive, &entry.key, datum).await? {
+                    Ok(record) => records.push(record),
+                    Err(reason) => {
+                        crate::pass_over(Some(entry.key.as_ref()), reason);
+                    }
+                }
             }
         }
         Ok(records)
@@ -1704,7 +1735,7 @@ pub fn selector_range(
 /// where the name of an effect was kept while it was part of the rule: no
 /// rule is stored with one now ([`META_NAME`]), and it is among these so
 /// that one stored so is withdrawn whole.
-pub const RULE_STORAGE: [&str; 8] = [
+pub const RULE_STORAGE: [&str; 9] = [
     "dialog.rule/source",
     "dialog.rule/conclusion",
     "dialog.rule/derives",
@@ -1713,6 +1744,7 @@ pub const RULE_STORAGE: [&str; 8] = [
     "dialog.rule/on",
     "dialog.rule/name",
     "dialog.rule/trigger",
+    "dialog.rule/operator",
 ];
 
 /// Whether `the` is one of the attributes a rule is stored as
@@ -1812,12 +1844,27 @@ pub fn is_engine_written(the: &str) -> bool {
 /// The names under `dialog.` an application still writes, each a
 /// declaration the engine reads rather than machinery it keeps: a
 /// durable memory layer's declaration (`dialog.layer/type`), what a
-/// command ended as (`dialog.command/status`), and what the parts of a
-/// page's path captured (`dialog.site.param/*`). Each is to move to a
+/// command ended as (`dialog.command/status`), that two rules about
+/// syntax may expand one form together ([`APPROVED_WITH`]), and what the
+/// parts of a page's path captured (`dialog.site.param/*`). Each is to move to a
 /// command the engine answers and writes itself (R39, the decision of
 /// 2026-12-19 recorded in `design/notation-handoff/2026-12-19-m1.2-prefixes/`),
 /// at which point it leaves this list.
-const DECLARED: [&str; 2] = ["dialog.layer/type", "dialog.command/status"];
+const DECLARED: [&str; 3] = ["dialog.layer/type", "dialog.command/status", APPROVED_WITH];
+
+/// The attribute a member approves two rules about syntax together by,
+/// `rule:A dialog.syntax/approved-with rule:B`: both may expand one form
+/// and nobody needs to be warned of it. A member writes it, and no rule
+/// does ([`is_withheld_from_rules`]).
+pub const APPROVED_WITH: &str = "dialog.syntax/approved-with";
+
+/// Whether no rule may conclude or write `the`: every attribute an
+/// application may not write ([`is_reserved`]), and the approval of two
+/// rules ([`APPROVED_WITH`]), which is a member's to give. A rule a peer
+/// wrote would else approve itself.
+pub fn is_withheld_from_rules(the: &str) -> bool {
+    is_reserved(the) || the == APPROVED_WITH
+}
 
 /// The domain of [`DECLARED`]'s page parameters.
 const DECLARED_DOMAIN: &str = "dialog.site.param/";
@@ -2086,15 +2133,29 @@ where
             + Provider<nodes::Preload<CorpusNode>>
             + ConditionalSync,
     {
+        let (start, end) = entity_key.cell();
         let held = Held(storage);
-        let (start, end) = cell_range(entity_key);
-        if let Ok(found) = target.scan(start..=end, &held).try_collect().await {
+        let range = start.clone()..=end.clone();
+        if let Ok(found) = collected(pin!(target.scan(range, &held))).await {
             return Ok(found);
         }
-        self.open(target, cell_range(entity_key), storage).await;
-        let (start, end) = cell_range(entity_key);
-        Ok(target.scan(start..=end, storage).try_collect().await?)
+        self.open(target, (start.clone(), end.clone()), storage)
+            .await;
+        Ok(collected(pin!(target.scan(start..=end, storage))).await?)
     }
+}
+
+/// Every entry of `scan`, or the error it ends at. It borrows the scan where
+/// it is pinned: the state of one is large, and whatever takes it by value
+/// copies it whole, for each fact a commit writes.
+async fn collected<T, E>(
+    mut scan: Pin<&mut impl Stream<Item = Result<T, E>>>,
+) -> Result<Vec<T>, E> {
+    let mut found = Vec::new();
+    while let Some(entry) = scan.next().await {
+        found.push(entry?);
+    }
+    Ok(found)
 }
 
 /// The nodes `S` holds itself: a read through it never goes to a remote, and
@@ -2122,25 +2183,11 @@ where
     }
 }
 
-/// The keys of every claim of the cell `entity_key` is in: its entity and
-/// attribute, with any value. Both ends are in the range.
-fn cell_range(entity_key: &EntityKey<Key>) -> (Key, Key) {
-    let start = <EntityKey<Key> as KeyViewConstruct>::min()
-        .set_entity(entity_key.entity())
-        .set_attribute(entity_key.attribute())
-        .into_key();
-    let end = <EntityKey<Key> as KeyViewConstruct>::max()
-        .set_entity(entity_key.entity())
-        .set_attribute(entity_key.attribute())
-        .into_key();
-    (start, end)
-}
-
 /// The relation `instruction` may not write under `scope`, if it names one.
 /// The `dialog.` namespace is reserved for machinery: see [`is_reserved`] for
 /// what of it an application may write.
 fn refused(instruction: &Instruction, scope: WriteScope) -> Option<&crate::Relation> {
-    let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = instruction;
+    let fact = instruction.fact();
     (scope == WriteScope::Application && is_reserved(fact.the.as_str())).then_some(&fact.the)
 }
 
@@ -2158,8 +2205,8 @@ fn cell_read(
             let key = EntityKey::from_fact(fact, manifest).into_key();
             Some((key.clone(), key))
         }
-        Instruction::Assert(fact, Cardinality::One) => {
-            Some(cell_range(&EntityKey::from_fact(fact, manifest)))
+        Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
+            Some(EntityKey::from_fact(fact, manifest).cell())
         }
     }
 }
@@ -2225,6 +2272,7 @@ where
         if let Some(relation) = refused(&instruction, scope) {
             return Err(DialogCorpusError::ReservedRelation(relation.to_string()));
         }
+        let lens = instruction.lens();
         match instruction {
             Instruction::Assert(fact, Cardinality::Many) => {
                 changed = true;
@@ -2289,7 +2337,7 @@ where
                     )
                     .await?;
             }
-            Instruction::Assert(fact, Cardinality::One) => {
+            Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
                 let entity_key = EntityKey::from_fact(&fact, manifest);
 
                 // Scan the cell's claims against the in-flight write target,
@@ -2377,23 +2425,22 @@ where
                     }
                 }
 
-                // The elected claim is the one a read
-                // returns over these priors, the written value's own claim
-                // among them when the cell holds it.
-                let elected = Cardinality::One.elect(
-                    priors
-                        .iter()
-                        .map(|(_, _, value, standing)| (value, Some(standing))),
-                );
-                // A read returns the written value already: nothing to
-                // succeed, and a fresh record would fork the claim's
-                // lineage away from the version the standing datum carries.
-                // The elected claim alone is asked, and whether it is the same
-                // number, in whatever type: the integer 4 asserted over an
-                // elected 4.0 is held, over an elected 4.3 it is not (#1145).
-                if elected.is_some_and(|index| priors[index].2.reads_as(&fact.is)) {
+                // A read through the write's type returns the written value
+                // already: nothing to succeed, and a fresh record would fork
+                // the claim's lineage away from the version the standing
+                // datum carries. The claim that read elects alone is asked,
+                // and whether the type reads both as one number: an integer 4
+                // is held over 4.0 and over 4.3 (#1510). Asserted through no
+                // type, it is held over 4.0 and not over 4.3 (#1145).
+                // Any other write succeeds the claim a read returns over these
+                // priors, the written value's own claim among them when the
+                // cell holds it.
+                let claims = priors
+                    .iter()
+                    .map(|(_, _, value, standing)| (value, Some(standing)));
+                let Settled::Succeeds(elected) = Cardinality::settle(claims, &fact.is, lens) else {
                     continue;
-                }
+                };
                 changed = true;
                 // From here the written value's own claim, when the cell
                 // holds one, is not the elected one: the write folds the

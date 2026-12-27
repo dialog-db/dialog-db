@@ -8,8 +8,9 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::live::LiveError;
-use dialog_notation::{Analyzer, ApplyError, Diagnostic, apply, check};
+use dialog_notation::{Analyzer, ApplyError, Diagnostic, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;
@@ -211,7 +212,8 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
     /// document checked and applied by the crate's own driver,
     /// [`apply`], and the answers said as text.
     pub async fn submitted(&mut self, text: &str) -> Result<(Vec<String>, Vec<Diagnostic>)> {
-        let checked = check(&self.analyzer, text);
+        let checked =
+            dialog_notation::check(&self.analyzer, &self.branch, text, &self.operator).await?;
         let applied = match apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await
         {
             Ok(applied) => applied,
@@ -244,7 +246,7 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
         Ok((report, applied.diagnostics))
     }
 }
-impl Notebook {
+impl<E> Notebook<E> {
     /// The select `text` of facts or of a concept, checked by what was
     /// submitted so far, as the query [`Live`](dialog_notation::live::Live)
     /// keeps standing or asks once.
@@ -263,7 +265,9 @@ impl Notebook {
             })
             .ok_or_else(|| anyhow::anyhow!("not a select of facts or a concept: {text}"))
     }
+}
 
+impl Notebook {
     /// The select `text` of a concept kept current as a page keeps it,
     /// [`Live::standing`](dialog_notation::live::Live::standing) on the
     /// branch, which lays the rules the query reads on the session's

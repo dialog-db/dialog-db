@@ -20,7 +20,8 @@ pub struct Retraction {
     /// [`memory_layer`](crate::memory_layer) where the retraction names
     /// none.
     pub layer: Entity,
-    /// The fact.
+    /// The fact, as the transaction names it: through an `integer` field,
+    /// `4`, where the fact it takes out holds `4.3`.
     pub fact: Fact,
     /// Whether the retraction took the fact out. For the primary and a
     /// durable layer, whether that layer stored it, or for the primary the
@@ -86,7 +87,9 @@ impl Asked {
     pub(super) fn wrote(&mut self, layer: &Entity, the: &Relation, of: &Entity, change: &Change) {
         let value = change.value();
         let at = (layer.clone(), the.clone(), of.clone(), value.clone());
-        if self.written.insert(at) && matches!(change, Change::Retract(_)) {
+        if self.written.insert(at)
+            && matches!(change, Change::Retract(_) | Change::RetractThrough(..))
+        {
             let fact = Fact {
                 the: the.clone(),
                 of: of.clone(),
