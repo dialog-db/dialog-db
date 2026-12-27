@@ -2507,8 +2507,10 @@ mod tests {
                 }
             }
         }
-        // The five people, and fewer where a shared variable leaves some out.
-        assert!(kept.len() > 2 && kept.contains(&5), "{kept:?}");
+        // The five people, one of them with a written nick and a deduced one,
+        // also where the read binds the layer; and fewer where a shared
+        // variable leaves some out.
+        assert!(kept.len() > 2 && kept.last() == Some(&6), "{kept:?}");
         Ok(())
     }
 

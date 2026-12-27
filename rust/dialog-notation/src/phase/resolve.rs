@@ -520,7 +520,7 @@ fn concluded(
     role: Role,
     relations: &Relations,
 ) -> Result<(Fact, Option<Use>), Refusal> {
-    if let Some(fact) = primitive_fact(member)? {
+    if let Some(mut fact) = primitive_fact(member)? {
         if matches!(role, Role::Write | Role::Retract) && fact.layer == Syntax::Blank {
             return Err((
                 member.written(&[Segment::Operator]),
@@ -529,11 +529,11 @@ fn concluded(
         }
         placed(&fact, member)?;
         if set == "assert" {
-            conclusion_layer(&fact, member, core.kind)?;
+            conclusion_layer(&mut fact, member, core.kind)?;
         }
         // A primitive fact names the attribute it writes in full: one a
-        // concept derives into is refused as a write through its claim
-        // is. Its retract is let through: it is how a fact an older
+        // view derives into is refused as a write through its claim is.
+        // Its retract is let through: it is how a fact an older
         // release stored under the attribute is taken away.
         if role == Role::Write
             && set == "assert"
@@ -567,7 +567,7 @@ fn concluded(
     }
     placed(&fact, member)?;
     if set == "assert" {
-        conclusion_layer(&fact, member, core.kind)?;
+        conclusion_layer(&mut fact, member, core.kind)?;
     }
     Ok((fact, Some(used)))
 }
@@ -684,24 +684,25 @@ pub(crate) fn unread_by_syntax(core: &Core) -> Option<Error> {
     }
 }
 
-/// A deduced fact is in no layer (the maintainer: "inductive rules may;
-/// a UI handler may not; a concept may not, since a deduced fact is in no
-/// layer"): a deduction that says where its conclusion goes, by `:in` or
-/// by the layer of the claim it concludes, is refused. Into a channel it
-/// is [`Error::Concluded`], since a channel fact lasts one invocation and
-/// a deduction holds while its premises hold; into any other layer, named
-/// or a variable, [`Error::Placed`].
-fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refusal> {
-    if kind != Kind::Deduce || fact.layer == Syntax::Blank {
+/// The layer a deduction concludes `fact` in (#1848): the one its `:in`
+/// names, and the primary where it says none, so one naming `:memory` is
+/// the rule that says none. Into a channel it is refused,
+/// [`Error::Concluded`], since a channel fact lasts one invocation and a
+/// deduction holds while its premises hold.
+fn conclusion_layer(fact: &mut Fact, member: &Member, kind: Kind) -> Result<(), Refusal> {
+    if kind != Kind::Deduce {
         return Ok(());
     }
-    let channel = matches!(&fact.layer, Syntax::Constant(Value::Entity(layer)) if layer.as_str().starts_with("channel:"))
-        || fact.layer.as_label() == Some(crate::primitive::CHANNEL);
-    let error = match channel {
-        true => Error::Concluded(member.form.to_string()),
-        false => Error::Placed(member.form.to_string(), fact.layer.to_string()),
-    };
-    Err((member.written(&[]), error))
+    if is_channel(&fact.layer) {
+        return Err((
+            member.written(&[]),
+            Error::Concluded(member.form.to_string()),
+        ));
+    }
+    if fact.layer.as_label() == Some(crate::primitive::MEMORY) {
+        fact.layer = Syntax::Blank;
+    }
+    Ok(())
 }
 
 /// The first write of `asserted` (or retracted) whose value, or a
@@ -3004,14 +3005,14 @@ fn resolved(
                 )),
             ));
         }
-        // What a concept or a view concludes is in no layer, so a read of
-        // it in one would find nothing: the layer is named on the premises
-        // that read stored facts.
+        // What a view concludes is in the primary, and nothing else is held
+        // under its relation, so a read of it in another layer would find
+        // nothing: the layer is named on the premises that read there.
         let everywhere = *at == Syntax::Blank || at.as_label() == Some(crate::primitive::MEMORY);
         if role == Role::Read
             && !everywhere
             && !is_channel(at)
-            && let Some(relation) = relations.concluded(&claim.the)
+            && let Some(relation) = relations.viewed(&claim.the)
         {
             return Err((at_layer(), Error::InNoLayer(relation, at.to_string())));
         }
@@ -3026,10 +3027,11 @@ fn resolved(
             (None, Role::Conclude) => Syntax::Blank,
         }
     };
-    // A concept is read and never written: a write of the attribute a
-    // concept or a view derives into is refused here, where the author
-    // can act on it, naming the relations it reads, which are what is
-    // written. A write into the channel, `(:item/card! {…})` or `:in
+    // A view, and a concept no claim is declared for, is read and never
+    // written: a write of the attribute it derives into is refused here,
+    // where the author can act on it, naming the relations it reads, which
+    // are what is written. One a claim is declared for is written as any
+    // relation is. A write into the channel, `(:item/card! {…})` or `:in
     // channel:…`, is not refused: a page's host checks a handler's send
     // again each time it fires, so refusing it would break a handler
     // accepted before the concept was defined. A read of the relation in
