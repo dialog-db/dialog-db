@@ -41,11 +41,11 @@ use dialog_search_tree::{
     Value as TreeValue,
 };
 use futures_util::stream::Fuse;
-use futures_util::{Stream, StreamExt, TryStreamExt, poll};
+use futures_util::{Stream, StreamExt, poll};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::iter::repeat_n;
 use std::ops::RangeInclusive;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
@@ -54,8 +54,8 @@ use crate::key::value_payload as build_value_payload;
 use crate::{
     ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, CorpusWriter,
     Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart, Fact,
-    FactView, Instruction, Key, KeyView, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch,
-    Settled, Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, decode_value_parts,
+    FactView, Instruction, Key, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch, Settled,
+    Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, decode_value_parts,
     encode_bytes, encode_value_owned, escape_bytes,
     key::varkey::{self, KeyLayout, KeyRef, ValuePayload, ValueRef, parse_key_layout},
     key::{EncodedValue, fact_index_keys, fact_index_keys_with, reproject_index_keys},
@@ -310,6 +310,33 @@ where
             DialogCorpusError::InvalidValue("spilled value missing from store".to_string())
         })?;
     Ok(Some(blob.into_vec()))
+}
+
+/// The fact stored at `key`, or why this replica cannot read it: its value
+/// spilled to a block that is held nowhere or is another one than the key
+/// names, or it does not decode. A store that fails to answer is an error.
+async fn stored_record<S>(
+    store: &S,
+    archive: &ArchiveScope,
+    key: &Key,
+    datum: &Datum,
+) -> Result<Result<Fact, String>, DialogCorpusError>
+where
+    S: Provider<blob::Load> + ConditionalSync,
+{
+    let read = match fetch_spilled(store, archive, key).await {
+        Ok(spilled) => Fact::from_key_datum_with_value(key, datum, spilled),
+        Err(error) => Err(error),
+    };
+    match read {
+        Ok(fact) => Ok(Ok(fact)),
+        Err(
+            DialogCorpusError::CorruptEntry(reason)
+            | DialogCorpusError::InvalidKey(reason)
+            | DialogCorpusError::InvalidValue(reason),
+        ) => Ok(Err(reason)),
+        Err(error) => Err(error),
+    }
 }
 
 /// Like [`fetch_spilled`], but serves and populates a [`SpillCache`]: a hit
@@ -718,6 +745,10 @@ pub trait CorpusExt {
 
     /// Look up data at `(the, of)` through the attribute-ordered index,
     /// the ordering revision records are stored in.
+    ///
+    /// One this replica cannot read, such as one whose value spilled to a
+    /// block that is held nowhere, is passed over
+    /// ([`pass_over`](crate::pass_over)).
     async fn select_record<S>(
         &self,
         store: S,
@@ -1027,17 +1058,17 @@ impl CorpusExt for Corpus {
         // key carries only its reference and the bytes live as an archive
         // block. Reconstruct through the same path a fact scan uses so both
         // the inline and spilled cases resolve.
+        let archive = ArchiveScope::new(self.subject().clone());
         let mut records = Vec::new();
         while let Some(entry) = stream.next().await {
             let entry = entry?;
             if let State::Added(datum) = &entry.value {
-                let spilled = fetch_spilled(
-                    &storage,
-                    &ArchiveScope::new(self.subject().clone()),
-                    &entry.key,
-                )
-                .await?;
-                records.push(Fact::from_key_datum_with_value(&entry.key, datum, spilled)?);
+                match stored_record(&storage, &archive, &entry.key, datum).await? {
+                    Ok(record) => records.push(record),
+                    Err(reason) => {
+                        crate::pass_over(Some(entry.key.as_ref()), reason);
+                    }
+                }
             }
         }
         Ok(records)
@@ -2102,15 +2133,29 @@ where
             + Provider<nodes::Preload<CorpusNode>>
             + ConditionalSync,
     {
+        let (start, end) = entity_key.cell();
         let held = Held(storage);
-        let (start, end) = cell_range(entity_key);
-        if let Ok(found) = target.scan(start..=end, &held).try_collect().await {
+        let range = start.clone()..=end.clone();
+        if let Ok(found) = collected(pin!(target.scan(range, &held))).await {
             return Ok(found);
         }
-        self.open(target, cell_range(entity_key), storage).await;
-        let (start, end) = cell_range(entity_key);
-        Ok(target.scan(start..=end, storage).try_collect().await?)
+        self.open(target, (start.clone(), end.clone()), storage)
+            .await;
+        Ok(collected(pin!(target.scan(start..=end, storage))).await?)
     }
+}
+
+/// Every entry of `scan`, or the error it ends at. It borrows the scan where
+/// it is pinned: the state of one is large, and whatever takes it by value
+/// copies it whole, for each fact a commit writes.
+async fn collected<T, E>(
+    mut scan: Pin<&mut impl Stream<Item = Result<T, E>>>,
+) -> Result<Vec<T>, E> {
+    let mut found = Vec::new();
+    while let Some(entry) = scan.next().await {
+        found.push(entry?);
+    }
+    Ok(found)
 }
 
 /// The nodes `S` holds itself: a read through it never goes to a remote, and
@@ -2138,20 +2183,6 @@ where
     }
 }
 
-/// The keys of every claim of the cell `entity_key` is in: its entity and
-/// attribute, with any value. Both ends are in the range.
-fn cell_range(entity_key: &EntityKey<Key>) -> (Key, Key) {
-    let start = <EntityKey<Key> as KeyViewConstruct>::min()
-        .set_entity(entity_key.entity())
-        .set_attribute(entity_key.attribute())
-        .into_key();
-    let end = <EntityKey<Key> as KeyViewConstruct>::max()
-        .set_entity(entity_key.entity())
-        .set_attribute(entity_key.attribute())
-        .into_key();
-    (start, end)
-}
-
 /// The relation `instruction` may not write under `scope`, if it names one.
 /// The `dialog.` namespace is reserved for machinery: see [`is_reserved`] for
 /// what of it an application may write.
@@ -2175,7 +2206,7 @@ fn cell_read(
             Some((key.clone(), key))
         }
         Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
-            Some(cell_range(&EntityKey::from_fact(fact, manifest)))
+            Some(EntityKey::from_fact(fact, manifest).cell())
         }
     }
 }

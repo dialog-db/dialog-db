@@ -180,6 +180,7 @@ pub(crate) mod test {
         rules: RuleRegistry,
         memo: Memo,
         streamed: Arc<AtomicUsize>,
+        selects: Arc<AtomicUsize>,
         /// Whether what it reads is held locally, as it says it is.
         at_hand: bool,
     }
@@ -211,6 +212,7 @@ pub(crate) mod test {
                 rules,
                 memo: Memo::default(),
                 streamed: Arc::default(),
+                selects: Arc::default(),
                 at_hand: true,
             }
         }
@@ -228,8 +230,15 @@ pub(crate) mod test {
             self.streamed.load(Ordering::SeqCst)
         }
 
-        /// Start counting streamed facts from zero.
+        /// How many selects were made through this env since it was made or
+        /// [`reset`](Self::reset).
+        pub fn selects(&self) -> usize {
+            self.selects.load(Ordering::SeqCst)
+        }
+
+        /// Start counting streamed facts and selects from zero.
         pub fn reset(&self) {
+            self.selects.store(0, Ordering::SeqCst);
             self.streamed.store(0, Ordering::SeqCst);
         }
     }
@@ -249,6 +258,7 @@ pub(crate) mod test {
             &self,
             input: Selector<Constrained>,
         ) -> Result<FactStream<'a>, DialogCorpusError> {
+            self.selects.fetch_add(1, Ordering::SeqCst);
             if input.layer().is_some_and(|layer| *layer != memory_layer()) {
                 let empty: FactStream<'a> = Box::pin(futures_util::stream::empty());
                 return Ok(empty);
