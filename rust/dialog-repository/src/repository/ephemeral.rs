@@ -414,6 +414,20 @@ impl Facts {
         self.scan_within(&Window::new(&selector), Row::clone)
     }
 
+    /// The numbers the cell `the` of `of` holds, the one a read returns last.
+    fn numbers(&self, the: &Relation, of: &Entity) -> Vec<Value> {
+        let rows = self.cell(of, the).into_iter();
+        let numbers = rows.filter(|row| row.fact.is.data_type().is_number());
+        Cardinality::ordered(
+            numbers
+                .map(|row| {
+                    let standing = row.standing();
+                    (row.fact.is, Some(standing))
+                })
+                .collect(),
+        )
+    }
+
     /// The held rows of the cell of `fact` a write of it under
     /// cardinality one is weighed against: those of its value's stratum.
     /// A claim of another is a claim of another relation, which the write
@@ -861,6 +875,17 @@ impl Frozen {
         }
     }
 
+    /// What `changes` does to the line, a retraction through a number type
+    /// as one of the fact held here that the type reads as the number.
+    /// Where the line holds none it hides the number itself beneath: a
+    /// commit, which reads what is beneath, names that fact before.
+    fn instructions(&self, mut changes: Changes) -> Vec<Instruction> {
+        for (the, of) in changes.cells_retracted_through() {
+            changes.name_retracted(&the, &of, self.facts.numbers(&the, &of));
+        }
+        changes.into_instructions()
+    }
+
     /// Mint an instant for a non-empty delta, advancing the sequence
     /// and the chained hash. Returns the instant, or `None` when
     /// nothing readers see changed.
@@ -963,7 +988,7 @@ impl Ephemeral {
         {
             let mut state = line.state.write();
             let mut delta = Delta::unrecorded(Moment::PENDING);
-            for instruction in changes.into_instructions() {
+            for instruction in state.now.instructions(changes) {
                 state.apply(instruction, &mut delta);
             }
             state.mint(delta);
@@ -989,7 +1014,7 @@ impl Ephemeral {
         changes.take_assets();
         let mut state = State::from(self.frozen());
         let mut delta = Delta::unrecorded(written);
-        for instruction in changes.into_instructions() {
+        for instruction in state.now.instructions(changes) {
             state.apply(instruction, &mut delta);
         }
         state.mint(delta);
@@ -1082,7 +1107,7 @@ impl Ephemeral {
     fn land(&self, changes: Changes, written: Moment) -> Option<Instant> {
         let mut state = self.state.write();
         let mut delta = Delta::recorded(written);
-        for instruction in changes.into_instructions() {
+        for instruction in state.now.instructions(changes) {
             state.apply(instruction, &mut delta);
         }
         state.mint(delta)
@@ -1103,7 +1128,7 @@ impl Ephemeral {
         let mut state = self.state.write();
         let mut delta = Delta::recorded(written);
         let mut cells: HashMap<(Relation, Entity), Vec<Fact>> = HashMap::new();
-        for instruction in changes.into_instructions() {
+        for instruction in state.now.instructions(changes) {
             match instruction {
                 Instruction::Assert(fact, Cardinality::Many) => cells
                     .entry((fact.the.clone(), fact.of.clone()))
@@ -1153,7 +1178,7 @@ impl Ephemeral {
         let mut state = self.state.write();
         let settled = state.now.settled.clone();
         let mut delta = Delta::recorded(Moment::next());
-        for instruction in changes.into_instructions() {
+        for instruction in state.now.instructions(changes) {
             state.apply(instruction, &mut delta);
         }
         let instant = state.mint(delta);
@@ -1352,6 +1377,11 @@ impl Ephemeral {
     /// For rows merged with a tree's, see [`select`](Self::select).
     pub fn scan(&self, selector: &Selector<Constrained>) -> Vec<Fact> {
         self.state.read().now.scan(selector)
+    }
+
+    /// The numbers the cell `the` of `of` holds, the one a read returns last.
+    pub(crate) fn numbers(&self, the: &Relation, of: &Entity) -> Vec<Value> {
+        self.state.read().now.facts.numbers(the, of)
     }
 
     /// What `take` makes of each fact of attribute `the` this line holds, in

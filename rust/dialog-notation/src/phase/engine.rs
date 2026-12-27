@@ -255,10 +255,7 @@ fn read(
     let is = cell("is")?;
     Ok(vec![Premise::Fact(Box::new(Fact {
         layer: match cells.get("in") {
-            Some(layer) => match term(layer)? {
-                Syntax::Blank => super::primitive::every(),
-                layer => layer,
-            },
+            Some(layer) => term(layer)?,
             None => Syntax::Blank,
         },
         selector: selector(
@@ -317,8 +314,7 @@ fn keyed(collection: &Map<String, Json>) -> crate::primitive::Keyed {
 /// A number is shown with the number type the write declares, `(integer 4)`
 /// or `(integer ?x)`, which an effect's write is compared through (#1510).
 /// `spelled_type` says that a number written out bare declares the type it is
-/// spelled in, as in a conclusion and a retraction, so one of that type is
-/// shown bare.
+/// spelled in, as in a conclusion, so one of that type is shown bare.
 fn written(write: &dialog_query::rule::Write, spelled_type: bool) -> Result<Fact, Error> {
     let spelled = serde_json::to_value(write).map_err(|error| refused("a write", error))?;
     let attribute = spelled.get("attribute").cloned().unwrap_or_default();
@@ -445,7 +441,7 @@ pub fn shown(
         writes.iter().map(|write| written(write, spelled)).collect()
     };
     let assert = facts(assert, deduces)?;
-    let retract = facts(retract, true)?;
+    let retract = facts(retract, false)?;
     let writes: Vec<Syntax> = assert.iter().chain(&retract).map(Fact::form).collect();
     let (when, unless) = unaliased(all(when)?, all(unless)?, &writes);
     Ok(super::Definition {
@@ -590,9 +586,7 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             let mut cells = Map::new();
             cells.insert("of".into(), value(&fact.of)?);
             cells.insert("is".into(), value(is)?);
-            if fact.layer == super::primitive::every() {
-                cells.insert("in".into(), value(&Syntax::Blank)?);
-            } else if fact.layer != Syntax::Blank {
+            if fact.layer != Syntax::Blank {
                 cells.insert("in".into(), value(&fact.layer)?);
             }
             if let Some(deduced) = &fact.deduced {

@@ -14,8 +14,7 @@
 //! saying `:in` in its map, is refused, [`Error::ClaimLayer`]. Where a
 //! fact is kept is said on the fact, `(?t :grocery/done ?d :in
 //! :session)`; a write naming none is written into the primary, and a
-//! read naming none reads where it is evaluated
-//! ([`super::resolve::Unmarked`]).
+//! read naming none reads the primary, in a definition as anywhere.
 //!
 //! A name that ends in `*`, `(:grocery/tag* text)`, holds many values a
 //! subject, and any other one: an `assert` of it adds a value, and of
@@ -361,7 +360,8 @@ impl Type {
     /// variable one of its type, a number one whose kind and size the
     /// type holds ([`number_holds`]); a constant fits by its own type, a
     /// number written out where it is a value of the type with nothing
-    /// lost ([`as_number`]).
+    /// lost ([`as_number`]). A tuple, a list and a map are values of no type a
+    /// word names.
     pub fn misfit(&self, value: &Syntax) -> Option<String> {
         if let Some(inner) = option(value) {
             return self.misfit(inner);
@@ -434,7 +434,9 @@ impl Type {
                     _ => "keyed collection's entry, `{key value}`,",
                 }
             )),
-            (_, Syntax::Map(_)) => Some(format!("{value} where {} stands", self.form())),
+            (_, Syntax::Map(_) | Syntax::Tuple(_)) => {
+                Some(format!("{value} where {} stands", self.form()))
+            }
             (kind, Syntax::Constant(constant)) => {
                 let fits = match (kind, constant) {
                     (Type::Word(word), Value::String(_)) => word == "text",
@@ -454,7 +456,14 @@ impl Type {
                 };
                 (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
-            _ => None,
+            // A quoted form, `'(1 2)`, is the form as data, a value of several
+            // parts, whatever kind of value a list is.
+            (_, quoted) if quoted.applies() == Some(crate::primitive::QUOTE) => {
+                Some(format!("{value} where {} stands", self.form()))
+            }
+            // No value written out: a name, or an application that is
+            // resolved or refused elsewhere.
+            (_, Syntax::Application(..) | Syntax::Reference(_) | Syntax::Said(..)) => None,
         }
     }
 }
@@ -2071,6 +2080,14 @@ impl Relations {
     /// derives into it any more.
     pub(crate) fn underive(&mut self, attribute: &str) {
         self.derived.remove(attribute);
+    }
+
+    /// The relation of `attribute`, `:todo/open`, where a concept or a view
+    /// derives into it ([`derive`](Self::derive)): it holds what is
+    /// concluded, and nothing written.
+    pub(crate) fn concluded(&self, attribute: &str) -> Option<String> {
+        let (name, _) = self.derived.get(attribute)?;
+        Some(format!(":{name}"))
     }
 
     /// The refusal of `write`, a write of `attribute`, where a concept or a
