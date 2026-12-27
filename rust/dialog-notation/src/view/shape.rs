@@ -2289,7 +2289,7 @@ pub(crate) fn undetermined(
 }
 
 /// The variables of `tree` outside any application: an aggregate,
-/// `(count ?todo)`, `(list ?title by: ?k)`, gathers its variables into
+/// `(count ?todo)`, `(list ?title :by ?k)`, gathers its variables into
 /// one value a subject.
 fn bare(tree: &Syntax, into: &mut Vec<String>) {
     match tree {

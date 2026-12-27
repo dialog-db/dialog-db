@@ -811,7 +811,7 @@ fn data(form: &Form) -> Result<Value, Error> {
             for part in parts {
                 match part {
                     Part::Bare(form) => run(&mut held, form)?,
-                    Part::Named(name, form) => {
+                    Part::Field(name, form) => {
                         named.push((Value::String(name.clone()), data(form)?));
                     }
                     Part::Said(key, _) => {

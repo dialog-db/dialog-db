@@ -133,7 +133,7 @@ pub const DISTINCT: &str = "distinct";
 pub const FOLDS: [&str; 6] = ["count", "count-distinct", "sum", "min", "max", "avg"];
 
 /// The fold that lists what it folds in the order of the positions read
-/// beside it, `(list ?t by: ?position)`, the one fold that takes a
+/// beside it, `(list ?t :by ?position)`, the one fold that takes a
 /// `by:`. It is a fold only where a term stands, and no word of the
 /// notation's own: `list` names a domain as well, `:list/item`.
 pub const LIST: &str = "list";
@@ -364,15 +364,14 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
                 .is_some_and(|word| FOLDS.contains(&word) || word == LIST || word == DISTINCT) =>
         {
             let apply = node.applies().unwrap_or_default();
-            let by = operand.terms.get("by");
-            let labelled = operand.terms.keys().all(|label| label == "by");
-            let (true, [of], true) = (
-                labelled,
-                operand.items.as_slice(),
-                by.is_some() == (apply == LIST),
-            ) else {
+            let read = match (operand.items.as_slice(), listed(node)) {
+                (_, Some((of, by))) => Some((of, Some(by))),
+                ([of], None) if operand.terms.is_empty() && apply != LIST => Some((of, None)),
+                _ => None,
+            };
+            let Some((of, by)) = read else {
                 return Err(Error::Refused(format!(
-                    "{node} folds one thing: `(count ?t)`, or `(list ?t by: ?position)`, the \
+                    "{node} folds one thing: `(count ?t)`, or `(list ?t :by ?position)`, the \
                      one fold that takes the position it orders by"
                 )));
             };
@@ -390,6 +389,18 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         }
         other => return Err(Error::Refused(format!("{other} is not a term"))),
     })
+}
+
+/// What the fold `node` lists and the position it orders it by, where it is
+/// `(list ?t :by ?position)`.
+pub(crate) fn listed(node: &Syntax) -> Option<(&Syntax, &Syntax)> {
+    let operand = node.operand().filter(|_| node.applies() == Some(LIST))?;
+    match operand.items.as_slice() {
+        [of, by, position] if operand.terms.is_empty() && by.as_label() == Some("by") => {
+            Some((of, position))
+        }
+        _ => None,
+    }
 }
 
 fn formula(node: &Syntax) -> Result<Formula, Error> {

@@ -78,7 +78,7 @@ use super::names;
 use super::spelling::{self, Kept};
 use crate::pattern::optional::expands;
 use crate::pattern::optional::of_syntax;
-use crate::pattern::{REST, collected, rest, rest_of};
+use crate::pattern::{REST, collected, field_name, rest, rest_of};
 use crate::phase::claim::{APPROVED, Claim};
 use crate::phase::primitive::CONSTRAINTS;
 use crate::phase::{self, Core, Kind};
@@ -715,6 +715,33 @@ fn held(part: &Syntax) -> Option<&Syntax> {
     }
 }
 
+/// `node` with what each backtick in it holds as a tree a form is matched
+/// with ([`Syntax::structured`]).
+fn as_parts(node: &Syntax) -> Syntax {
+    match node {
+        Syntax::Application(..) if node.applies() == Some(QUASIQUOTE) => node.structured(),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(as_parts(operator)),
+            Parameters {
+                items: operand.items.iter().map(as_parts).collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(name, term)| (name.clone(), as_parts(term)))
+                    .collect(),
+            },
+        ),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (as_parts(key), as_parts(value)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(as_parts).collect()),
+        other => other.clone(),
+    }
+}
+
 /// Whether a backtick stands anywhere in `node`.
 fn quoted(node: &Syntax) -> bool {
     match node {
@@ -843,21 +870,17 @@ fn run<'a>(parts: Vec<&'a Syntax>) -> Run<'a> {
     }
 }
 
-/// The struct of a call written as one struct of field names that says
-/// `...`, `(app/do {:effect ?e ... ?keys})`: the reader leaves it a
-/// struct, and it says the named parts of a call, as the reader makes
-/// of a struct that says no `...`.
+/// The entries of the struct of field names a call is applied to alone,
+/// `(app/do {:effect ?e ... ?keys})`.
 pub(super) fn struct_call(operand: &Parameters) -> Option<&[(Syntax, Syntax)]> {
-    let ([fields @ Syntax::Map(entries)], true) =
-        (operand.items.as_slice(), operand.terms.is_empty())
-    else {
+    let [fields @ Syntax::Map(entries)] = operand.items.as_slice() else {
         return None;
     };
     (!crate::select::is_set(fields)
         && !entries.is_empty()
         && entries
             .iter()
-            .all(|(key, _)| matches!(key, Syntax::Reference(name) if !name.is_empty())))
+            .all(|(key, _)| dots(key) || field_name(key).is_some()))
     .then_some(entries.as_slice())
 }
 
@@ -877,9 +900,6 @@ pub enum Takes {
     /// The named parts of a call, or the entries of a map, that a
     /// struct does not name, each under its label.
     Row,
-    /// The parts of a call after the ones named, and its named parts
-    /// beside them.
-    ManyRow,
 }
 
 /// How the value a rule concludes for a variable of a template is read
@@ -1110,6 +1130,16 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
         }
         None => return Err(Error::Refused(format!("{written} is no rule about syntax"))),
     };
+    // What a backtick holds is matched and filled with the struct a call is
+    // applied to alone as the one part it is.
+    for member in core
+        .when
+        .iter_mut()
+        .chain(&mut core.unless)
+        .chain(&mut core.assert)
+    {
+        member.form = as_parts(&member.form);
+    }
     let mut subjects = (core.when.iter())
         .filter_map(|member| form_premise(&member.form))
         .map(|(subject, _)| subject);
@@ -1686,15 +1716,6 @@ fn reads_member_of(premise: &Syntax, name: &str) -> bool {
         )
 }
 
-/// The variable a formula over a collection is asked of, `?xs` of
-/// `(?xs collection-member ?x)`.
-fn over_collection(premise: &Syntax) -> Option<&String> {
-    match phase::formula_parts(premise)? {
-        (Syntax::Variable(name), formula, _) if formula.starts_with("collection-") => Some(name),
-        _ => None,
-    }
-}
-
 /// The pattern a premise reads a form by, `(?f :syntax-form `pattern)`,
 /// with the form's variable.
 fn form_premise(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
@@ -1727,10 +1748,6 @@ struct Lowering {
     /// The variable that holds the way a form fits, for each pattern
     /// that keeps one.
     ways: BTreeMap<String, Syntax>,
-    /// For each variable that takes the rest of a call, which is kept as
-    /// its parts and its named parts beside them, the variable that holds
-    /// the parts alone: what a formula over a collection is asked of.
-    items: BTreeMap<String, String>,
     /// The runs kept member by member ([`Pattern::members`]): for each
     /// variable, what its members are facts of and the relation they
     /// are kept under.
@@ -1793,7 +1810,6 @@ impl Lowering {
             filled_about,
             carried: BTreeMap::new(),
             ways: BTreeMap::new(),
-            items: BTreeMap::new(),
             members: BTreeMap::new(),
             nothing: BTreeSet::new(),
             patterns: Vec::new(),
@@ -1817,10 +1833,8 @@ impl Lowering {
     }
 
     /// Note that the variable `name` of a pattern takes `takes` at
-    /// `at`. A rest names the parts of a call under its name and the
-    /// named parts beside them, so a variable may take both; one that
-    /// takes one form in one place and several in another fits no form,
-    /// since the matcher binds a name to one thing.
+    /// `at`. One that takes one form in one place and several in another
+    /// fits no form, since the matcher binds a name to one thing.
     fn take(&mut self, name: &str, takes: Takes, at: &Syntax) -> Result<(), Error> {
         let both = match (self.holds.get(name), takes) {
             (None | Some(Reads::Gathered | Reads::Other), takes) => takes,
@@ -1839,7 +1853,13 @@ impl Lowering {
                      fits the pattern"
                 )));
             }
-            (Some(Reads::Part(_)), _) => Takes::ManyRow,
+            (Some(Reads::Part(_)), _) => {
+                return Err(Error::Refused(format!(
+                    "{at}: ?{name} takes the entries of a struct in one place of a pattern and \
+                     the parts not named in another, and a variable is one thing wherever it \
+                     stands: give the two different names"
+                )));
+            }
         };
         self.holds.insert(name.to_string(), Reads::Part(both));
         Ok(())
@@ -1950,7 +1970,7 @@ impl Lowering {
             // be nothing: no fact says such a part, and the way still
             // says that the form fits.
             let each = kept.iter().any(|name| nothing.contains(name));
-            let mut takes = kept
+            let takes = kept
                 .iter()
                 .map(|name| match self.holds.get(name) {
                     Some(Reads::Part(takes)) => Ok(*takes),
@@ -1963,34 +1983,6 @@ impl Lowering {
                 !kept.iter().chain(&carried).any(|held| held == name)
                     && inside.iter().filter(|other| *other == name).count() == 1
             });
-            // The rest of a call is kept as its parts and its named parts
-            // beside them. A formula over a collection is asked of its
-            // parts, which are kept alone for it.
-            let mut alone = "";
-            for at in 0..kept.len() {
-                let name = kept[at].clone();
-                let asked = rule
-                    .when
-                    .iter()
-                    .chain(&rule.unless)
-                    .filter(|member| over_collection(&member.form) == Some(&name))
-                    .count();
-                if takes[at] != Takes::ManyRow || asked == 0 {
-                    continue;
-                }
-                alone = "\nparts alone";
-                let here = inside.iter().filter(|other| **other == name).count();
-                if self.uses.get(&name).copied().unwrap_or(0) == here + asked {
-                    takes[at] = Takes::Many;
-                } else {
-                    let Syntax::Variable(parts) = self.fresh("parts") else {
-                        continue;
-                    };
-                    self.items.insert(name.clone(), parts);
-                    kept.push(name);
-                    takes.push(Takes::Many);
-                }
-            }
             // A run the rule names once here and otherwise only as what
             // a premise reads a member of.
             let members: Vec<String> = kept
@@ -2014,9 +2006,9 @@ impl Lowering {
                 id: named_by(
                     'p',
                     match members.is_empty() {
-                        true => format!("{pattern}\n{read}\n{kept:?}\n{each}{alone}"),
+                        true => format!("{pattern}\n{read}\n{kept:?}\n{each}"),
                         false => {
-                            format!("{pattern}\n{read}\n{kept:?}\n{each}\n{members:?}{alone}")
+                            format!("{pattern}\n{read}\n{kept:?}\n{each}\n{members:?}")
                         }
                     },
                 ),
@@ -2053,13 +2045,7 @@ impl Lowering {
                         .insert(name.clone(), (holder.clone(), said.part(at)));
                     continue;
                 }
-                // The parts of the rest of a call alone go by a name of
-                // their own beside it.
-                let again = said.kept[..at].contains(name);
-                let part = match self.items.get(name).filter(|_| again) {
-                    Some(alone) => Syntax::Variable(alone.clone()),
-                    None => Syntax::Variable(name.clone()),
-                };
+                let part = Syntax::Variable(name.clone());
                 let part = match nothing.contains(name) {
                     true => phase::apply("option", vec![part]),
                     false => part,
@@ -2142,7 +2128,7 @@ impl Lowering {
                     premises.push(survey.placed(&member.form, folds));
                 }
                 (None, Some(_)) => premises.push(survey.placed(&member.form, folds)),
-                _ => premises.push(self.over_items(&member.form)),
+                _ => premises.push(member.form.clone()),
             }
         }
         for name in rule.when.iter().flat_map(|member| {
@@ -2249,20 +2235,8 @@ impl Lowering {
         }
         Ok(match reads {
             Some(_) => survey.placed(premise, folds),
-            None => self.over_items(premise),
+            None => premise.clone(),
         })
-    }
-
-    /// `premise`, a formula over the rest of a call in it asked of the
-    /// parts alone ([`Self::items`]).
-    fn over_items(&self, premise: &Syntax) -> Syntax {
-        let alone = over_collection(premise).and_then(|name| self.items.get(name));
-        match (alone, premise) {
-            (Some(alone), Syntax::Application(_, operand)) => {
-                Syntax::Application(Box::new(Syntax::Variable(alone.clone())), operand.clone())
-            }
-            _ => premise.clone(),
-        }
     }
 
     /// A conclusion as it is lowered: a template of a relation of the
@@ -2420,7 +2394,7 @@ impl Lowering {
                 }
                 self.surveyed(operator, repeated)?;
                 let items: Vec<&Syntax> = operand.items.iter().collect();
-                self.surveyed_run(&items, repeated, Among::Call, node)?;
+                self.surveyed_run(&items, repeated, Among::List, node)?;
                 operand
                     .terms
                     .values()
@@ -2461,13 +2435,12 @@ impl Lowering {
     }
 
     /// [`surveyed`](Self::surveyed), of a run of parts: those of a list,
-    /// the members of a set, or the parts of a call,
-    /// whose first rest that is a variable takes its named parts too.
+    /// the members of a set, or the parts of a call.
     fn surveyed_run(
         &mut self,
         parts: &[&Syntax],
         repeated: bool,
-        mut of_what: Among,
+        of_what: Among,
         of: &Syntax,
     ) -> Result<(), Error> {
         for part in parts {
@@ -2482,13 +2455,7 @@ impl Lowering {
                 Syntax::Variable(name) => match of_what {
                     Among::Set => self.take(name, Takes::Set, rest)?,
                     Among::List => self.take(name, Takes::Many, rest)?,
-                    Among::Call => {
-                        self.take(name, Takes::Many, rest)?;
-                        self.take(name, Takes::Row, rest)?;
-                        of_what = Among::List;
-                    }
                 },
-                Syntax::Blank if of_what == Among::Call => of_what = Among::List,
                 Syntax::Blank => {}
                 other => self.surveyed(other, true)?,
             }
@@ -2554,7 +2521,7 @@ impl Lowering {
                     }
                     match value {
                         Syntax::Variable(name) => match self.holds.get(name) {
-                            Some(Reads::Part(Takes::Row | Takes::ManyRow)) => {}
+                            Some(Reads::Part(Takes::Row)) => {}
                             Some(Reads::Other) => rows.push(name.clone()),
                             held => {
                                 return Err(Error::Refused(format!(
@@ -2633,7 +2600,7 @@ impl Lowering {
             matches!(
                 self.holds.get(name),
                 Some(
-                    Reads::Part(Takes::Many | Takes::Set | Takes::ManyRow)
+                    Reads::Part(Takes::Many | Takes::Set)
                         | Reads::Gathered
                         | Reads::Other
                 )
@@ -2695,45 +2662,14 @@ impl Lowering {
                     return Err(unsupported(format!("{node}: a quote inside a template")));
                 }
                 let operator = self.template(operator)?;
-                let (items, terms) = match struct_call(operand) {
-                    Some(fields) => {
-                        let mut named = Vec::new();
-                        let mut rest = None;
-                        for (key, value) in fields {
-                            let Syntax::Reference(key) = key else {
-                                unreachable!("a struct of field names");
-                            };
-                            if key == REST {
-                                rest =
-                                    Some(self.spliced(value, &[Reads::Part(Takes::Row)], node)?);
-                                continue;
-                            }
-                            named.push((key.as_str(), self.template(value)?));
-                        }
-                        (list(Vec::new(), None), record(named, rest))
-                    }
-                    None => {
-                        let items = self.built(
-                            operand.items.iter().collect(),
-                            &[Reads::Part(Takes::Many)],
-                            node,
-                        )?;
-                        let mut named = Vec::new();
-                        for (label, term) in &operand.terms {
-                            named.push((label.as_str(), self.template(term)?));
-                        }
-                        (items, record(named, None))
-                    }
-                };
+                let items = self.built(
+                    operand.items.iter().collect(),
+                    &[Reads::Part(Takes::Many)],
+                    node,
+                )?;
                 Ok(kept(
                     "application",
-                    vec![
-                        ("operator", operator),
-                        (
-                            "operand",
-                            kept("parameters", vec![("items", items), ("terms", terms)]),
-                        ),
-                    ],
+                    vec![("operator", operator), ("operand", items)],
                 ))
             }
             // A set is kept as its entries, each a member. A member is
@@ -2854,9 +2790,7 @@ impl Lowering {
 /// What a run of parts is of, as a pattern says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Among {
-    /// The parts of a call, whose first rest takes its named parts too.
-    Call,
-    /// The parts of a list, or of a call after such a rest.
+    /// The parts of a call or of a list.
     List,
     /// The members of a set.
     Set,
@@ -2868,8 +2802,7 @@ fn holding(held: Option<&Reads>) -> &'static str {
         Some(Reads::Part(Takes::One)) => "one form",
         Some(Reads::Part(Takes::Many)) => "the parts of a list or of a call",
         Some(Reads::Part(Takes::Set)) => "the members of a set",
-        Some(Reads::Part(Takes::Row)) => "the named parts of a struct",
-        Some(Reads::Part(Takes::ManyRow)) => "the parts of a call",
+        Some(Reads::Part(Takes::Row)) => "the entries of a struct",
         Some(Reads::Gathered) => "the set a premise gathers",
         Some(Reads::Other) => "what a premise that is no pattern binds",
         None => "nothing, being a variable only a template names",

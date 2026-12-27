@@ -36,7 +36,7 @@ use crate::pattern::{Binding, Bindings, Order, bounded, fill_in, optional, rest_
 use crate::phase;
 use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, several};
-use crate::primitive::{FOLDS, LIST, QUASIQUOTE, QUOTE};
+use crate::primitive::{FOLDS, QUASIQUOTE, QUOTE, listed};
 use crate::store::LeftOut;
 use crate::syntax::{Parameters, Syntax, numbered, tagged};
 use crate::{Analyzer, Error, Path, Segment, Step, data, select};
@@ -1543,7 +1543,7 @@ impl Rules {
             with.push(resolved(value, form.value()?)?);
             // The keyword pairs among its parts, read out once.
             if let Some((form, last, each)) = keyed(form) {
-                with.push(resolved(named, form.value()?)?);
+                with.push(resolved(named, keywords_apart(&form)?)?);
                 with.push(resolved(after, last.value()?)?);
                 if keywords {
                     with.push(resolved(pairs, each.value()?)?);
@@ -1554,12 +1554,8 @@ impl Rules {
                     with.push(resolved(map_key, pair.value()?)?);
                 }
             }
-            for name in form
-                .operand()
-                .into_iter()
-                .flat_map(|operand| operand.terms.keys())
-            {
-                with.push(resolved(key, Value::String(name.clone()))?);
+            for name in lower::whole::fields(form) {
+                with.push(resolved(key, Value::String(name))?);
             }
             held.facts.push(ConceptStatement { this, with });
             if self.words.contains(word) && !held.forms.words.contains(word) {
@@ -2295,6 +2291,14 @@ impl Rules {
                 false => (Cow::Borrowed(*form), Marked::default()),
             })
             .unzip();
+        // The matcher reads a struct as the one part it is.
+        let plain: Vec<Cow<'_, Syntax>> = match self.eval {
+            Eval::Engine => plain,
+            Eval::Inverted => plain
+                .into_iter()
+                .map(|form| Cow::Owned(form.structured()))
+                .collect(),
+        };
         let plain: Vec<&Syntax> = plain.iter().map(AsRef::as_ref).collect();
         let forms = plain.as_slice();
         let (memory, held) = self.stored(self.held(forms)?)?;
@@ -2561,6 +2565,8 @@ impl Rules {
     /// those and fits otherwise.
     fn unfit(&self, form: &Syntax) -> Error {
         let patterns = self.written.read.iter().flat_map(lower::Read::patterns);
+        let written = form;
+        let form = &written.structured();
         for pattern in patterns.filter(|pattern| pattern.applies() == form.applies()) {
             let mut keys = Vec::new();
             let without = lacking(form, pattern, &mut keys);
@@ -2569,10 +2575,10 @@ impl Rules {
             }
             let (fits, _) = bounded(FORM_WORK, || every(form, &without, Order::Written));
             if fits.is_ok_and(|ways| !ways.is_empty()) {
-                return Error::Lacking(form.to_string(), keys.join(" and "));
+                return Error::Lacking(written.to_string(), keys.join(" and "));
             }
         }
-        Error::Unknown(form.to_string())
+        Error::Unknown(written.to_string())
     }
 
     /// Take what the rules concluded about the whole form `chain` of
@@ -3322,14 +3328,6 @@ impl Rules {
                 Reads::Part(Takes::Row) => {
                     bindings.insert(row_key(name), Binding::Row(row(value)?));
                 }
-                Reads::Part(Takes::ManyRow) => {
-                    let both = data::entries(value)?.ok_or_else(|| unread("parts of a call"))?;
-                    let (Some(items), Some(terms)) = (both.get(ITEMS), both.get(TERMS)) else {
-                        return Err(unread("parts of a call"));
-                    };
-                    bindings.insert(name.clone(), Binding::Many(trees(items, "list of parts")?));
-                    bindings.insert(row_key(name), Binding::Row(row(terms)?));
-                }
                 Reads::Gathered => {
                     let mut members = trees(value, "set of members")?;
                     members.retain(|member| **member != Syntax::Blank);
@@ -3379,19 +3377,12 @@ impl Rules {
             fill_in(template, &bindings, "", Order::Written)
         });
         match (filled, ran_out) {
-            (Ok(filled), _) => Ok(filled),
+            (Ok(filled), _) => Ok(filled.folded()),
             (Err(_), true) => Err(spent(form, &[])),
             (Err(error), false) => Err(error),
         }
     }
 }
-
-/// The field a call's parts with no name are kept under, where a
-/// variable took them and its named parts ([`Takes::ManyRow`]).
-const ITEMS: &str = "items";
-
-/// The field a call's named parts are kept under beside [`ITEMS`].
-const TERMS: &str = "terms";
 
 /// The value the part `name` took in `way` is kept as, by what it
 /// `takes`: a form the value of its tree ([`Syntax::value`]), several a
@@ -3438,13 +3429,20 @@ fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, E
             _ => None,
         },
         Takes::Row => row.map(record).transpose()?,
-        Takes::ManyRow => match (many, row) {
-            (Some(trees), Some(row)) => {
-                Some(data::map([(ITEMS, list(trees)?), (TERMS, record(row)?)])?)
-            }
-            _ => None,
-        },
     })
+}
+
+/// The value the parts of a form before its keyword pairs and the pairs are
+/// kept as ([`keyed`]).
+fn keywords_apart(form: &Syntax) -> Result<Value, Error> {
+    let no_parts = Parameters::default();
+    let Parameters { items, terms } = form.operand().unwrap_or(&no_parts);
+    let items = items.iter().map(Syntax::value).collect::<Result<Vec<_>, _>>()?;
+    let terms = terms
+        .iter()
+        .map(|(label, term)| Ok((label.clone(), term.value()?)))
+        .collect::<Result<Vec<_>, Error>>()?;
+    data::map([("items", data::tuple(items)?), ("terms", data::map(terms)?)])
 }
 
 /// Whether `part` stands anywhere in `form`.
@@ -3458,8 +3456,7 @@ fn gathered(form: &Syntax) -> bool {
     let folds = form.applies().is_some_and(|word| {
         FOLDS.contains(&word)
             || word == "distinct"
-            || (word == LIST && form.operand().is_some_and(|of| of.terms.contains_key("by")))
-    });
+    }) || listed(form).is_some();
     folds || parts_of(form).any(gathered)
 }
 
@@ -3495,18 +3492,7 @@ fn lacking(form: &Syntax, pattern: &Syntax, keys: &mut Vec<String>) -> Syntax {
                     _ => item.clone(),
                 });
             }
-            let mut terms = BTreeMap::new();
-            for (label, term) in &asked.terms {
-                let term = match given.terms.get(label) {
-                    Some(part) => lacking(part, term, keys),
-                    None if phase::option(term).is_none() => {
-                        keys.push(format!("`:{label}`"));
-                        continue;
-                    }
-                    None => term.clone(),
-                };
-                terms.insert(label.clone(), term);
-            }
+            let terms = BTreeMap::new();
             Syntax::Application(operator.clone(), Parameters { items, terms })
         }
         (Syntax::Map(given), Syntax::Map(asked)) if !select::is_set(pattern) => {
@@ -4146,21 +4132,14 @@ fn tree(value: &Value) -> Result<Syntax, Error> {
             };
             Ok(match kind.trim_end_matches(':') {
                 "application" => {
-                    let operand =
-                        data::entries(part("operand")?)?.ok_or_else(|| unread("operand"))?;
-                    let items = members(operand.get("items").ok_or_else(|| unread("items"))?)?;
-                    let mut terms = BTreeMap::new();
-                    let named =
-                        data::entries(operand.get("terms").ok_or_else(|| unread("terms"))?)?
-                            .ok_or_else(|| unread("terms"))?;
-                    for (label, term) in named.iter() {
-                        terms.insert(label.to_string(), tree(term)?);
-                    }
-                    // A call of one struct is the call of its fields, as
-                    // the reader makes of one a text writes.
+                    // The struct a call is applied to alone is held by its
+                    // fields, as the reader holds one a text writes.
                     crate::pattern::called(Syntax::Application(
                         Box::new(tree(part("operator")?)?),
-                        Parameters { items, terms },
+                        Parameters {
+                            items: members(part("operand")?)?,
+                            terms: BTreeMap::new(),
+                        },
                     ))
                 }
                 // A variable that is the expansion's own is named with

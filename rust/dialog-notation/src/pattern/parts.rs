@@ -24,7 +24,7 @@ use dialog_query::{
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::{dots, field_name, rank, rest_of};
+use super::{dots, rank, rest_of};
 use crate::syntax::Syntax;
 use dialog_corpus::Value;
 
@@ -384,30 +384,8 @@ impl Shape {
             }
             Syntax::Application(operator, operand) => {
                 let operator = self.of(operator);
-                // A call of one struct of field names takes a call's
-                // named parts as well as its one part.
-                if is_struct_call(pattern) {
-                    let untold = self.untold();
-                    return Self::tagged("(", [operator, untold]);
-                }
-                let items = self.sequence(&operand.items);
-                // The first rest that is a variable or `_` takes the
-                // named parts the pattern does not name.
-                let open = operand
-                    .items
-                    .iter()
-                    .filter_map(rest_of)
-                    .any(|rest| matches!(rest, Syntax::Variable(_) | Syntax::Blank));
-                let named = operand
-                    .terms
-                    .iter()
-                    .map(|(label, value)| (Value::String(label.clone()), value))
-                    .collect();
-                let named = match self.keyed(named, open) {
-                    Some(named) => named,
-                    None => self.untold(),
-                };
-                Self::tagged("(", [operator, items, named])
+                let items = self.sequence(&operand.parts());
+                Self::tagged("(", [operator, items])
             }
         }
     }
@@ -477,23 +455,6 @@ fn is_entry(repeated: &Syntax) -> bool {
         }
         _ => false,
     }
-}
-
-/// Whether `pattern` is a call of one struct of field names
-/// ([`super::struct_call`]).
-fn is_struct_call(pattern: &Syntax) -> bool {
-    let Syntax::Application(_, operand) = pattern else {
-        return false;
-    };
-    let ([fields @ Syntax::Map(entries)], true) =
-        (operand.items.as_slice(), operand.terms.is_empty())
-    else {
-        return false;
-    };
-    !crate::select::is_set(fields)
-        && entries
-            .iter()
-            .all(|(key, _)| field_name(key).is_some_and(|name| !name.is_empty()))
 }
 
 #[cfg(test)]

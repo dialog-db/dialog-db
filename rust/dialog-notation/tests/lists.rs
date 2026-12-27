@@ -640,7 +640,7 @@ const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :card
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title
                             [:button "Done"]])}
-         :assert #{(?list :list/rows (list ?row by: ?position))}})
+         :assert #{(?list :list/rows (list ?row :by ?position))}})
 (claim (:list/view {:html any}) {:the :app.list/view})
 (view/html (?list :list/view ?view)
   (?list :list/name ?name)

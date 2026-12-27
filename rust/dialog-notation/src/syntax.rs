@@ -49,6 +49,7 @@
 //! first item, and `(todo ?t state: :open)` and
 //! `(todo state: :open of: ?t)` are one tree.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
@@ -529,7 +530,7 @@ pub(crate) fn reserved(tree: &Syntax) -> Option<(&Syntax, String)> {
             }
             Syntax::Application(..) if part.applies() == Some(crate::primitive::QUOTE) => {}
             Syntax::Application(operator, operand) => {
-                // A parameter name is a name like any other: one under the
+                // A field name is a name like any other: one under the
                 // namespace would conclude or read what the notation keeps.
                 if let Some(label) = operand.terms.keys().find(|label| reserved_name(label)) {
                     return Some((part, format!("{label}:")));
@@ -694,10 +695,40 @@ impl Said {
 /// What an operator is applied to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parameters {
-    /// The parts written with no parameter name, in the order written.
+    /// The parts, in the order written.
     pub items: Vec<Syntax>,
-    /// The named parts. The order they were written in is not kept.
+    /// The fields of the struct the operator is applied to alone,
+    /// `(todo {:of ?t :state :done})`, held by name for the forms of the
+    /// notation to read, with what its `:of` holds in `items`. The order
+    /// they were written in is not kept. To a pattern, to a printer and in
+    /// the value a form is kept as it is the one struct it was written as.
     pub terms: BTreeMap<String, Syntax>,
+}
+
+impl Parameters {
+    /// The parts as a form has them, a struct the one part it is.
+    pub(crate) fn parts(&self) -> Cow<'_, [Syntax]> {
+        if self.terms.is_empty() {
+            return Cow::Borrowed(&self.items);
+        }
+        let mut entries: Vec<(Syntax, Syntax)> = self
+            .terms
+            .iter()
+            .map(|(name, held)| (crate::phase::member_key(name), held.clone()))
+            .collect();
+        Cow::Owned(match self.items.as_slice() {
+            [] => vec![Syntax::Map(entries)],
+            [of] => {
+                entries.insert(0, (Syntax::Reference("of".to_string()), of.clone()));
+                vec![Syntax::Map(entries)]
+            }
+            items => {
+                let mut items = items.to_vec();
+                items.push(Syntax::Map(entries));
+                items
+            }
+        })
+    }
 }
 
 fn refused(what: &str, error: impl Display) -> Error {
@@ -863,11 +894,10 @@ fn made<'a>(
         Form::Application(head, parts) => {
             let mut relations = Vec::new();
             let mut operand = Parameters::default();
-            // Whether `of:` has been written: a second is a parameter name twice.
+            // Whether `:of` has been written: a second is a field twice.
             let mut of_said = false;
             let mut bare: Vec<(&Form, Option<&Mark>)> = Vec::new();
             let mut order = Vec::new();
-            // `of:` is the part with no parameter name, written with one.
             let primary = form.of().is_some();
             for (at, part) in parts.iter().enumerate() {
                 let part_mark = inside(at + 1);
@@ -876,11 +906,8 @@ fn made<'a>(
                     .and_then(Option::as_ref);
                 match part {
                     Part::Bare(part) => {
-                        // Where `of:` is written out it is the first
-                        // item, and a part with no parameter name beside it,
-                        // `...`, comes after it.
                         order.push(Slot::Item {
-                            at: bare.len() + usize::from(primary),
+                            at: bare.len(),
                             of: None,
                         });
                         bare.push((part, part_mark));
@@ -911,7 +938,7 @@ fn made<'a>(
                             values: nodes,
                         });
                     }
-                    Part::Named(label, part) => {
+                    Part::Field(label, part) => {
                         let item = primary && label == "of";
                         path.push(if item {
                             Segment::Item(0)
@@ -919,8 +946,7 @@ fn made<'a>(
                             Segment::Term(label.clone())
                         });
                         let term = tree(part, part_mark, false, path, written);
-                        // A comment above a parameter name is about the part
-                        // under it.
+                        // A comment above a field name is about what it holds.
                         if let (Some((at, comments)), Some(noted)) =
                             (label_mark, written.notes.get_mut(path.as_slice()))
                         {
@@ -941,19 +967,18 @@ fn made<'a>(
                         let term = term?;
                         if item {
                             if of_said {
-                                return Err(Error::Refused(format!("{form} says `of:` twice")));
+                                return Err(Error::Refused(format!("{form} says `:of` twice")));
                             }
                             of_said = true;
                             operand.items.push(term);
                         } else if operand.terms.insert(label.clone(), term).is_some() {
-                            return Err(Error::Refused(format!("{form} says `{label}:` twice")));
+                            return Err(Error::Refused(format!("{form} says `:{label}` twice")));
                         }
                     }
                 }
             }
             if !bare.is_empty() {
-                let from = operand.items.len();
-                operand.items.extend(run(bare, path, written, from)?);
+                operand.items = run(bare, path, written, 0)?;
             }
             path.push(Segment::Operator);
             let operator = tree(head, inside(0), false, path, written);
@@ -1046,10 +1071,8 @@ struct Names {
     operator: Value,
     operand: Value,
     items: Value,
-    terms: Value,
     entries: Value,
     application: Value,
-    parameters: Value,
     variable: Value,
     blank: Value,
     constant: Value,
@@ -1072,10 +1095,8 @@ static NAMES: LazyLock<Names> = LazyLock::new(|| {
         operator: data::text("operator"),
         operand: data::text("operand"),
         items: data::text("items"),
-        terms: data::text("terms"),
         entries: data::text("entries"),
         application: kind("application"),
-        parameters: kind("parameters"),
         variable: kind("variable"),
         blank: kind("blank"),
         constant: kind("constant"),
@@ -1110,25 +1131,6 @@ fn list(nodes: &[Syntax]) -> Result<CompositePart, Error> {
     Ok(CompositeDraft::tuple(items).map_err(refusal)?.into())
 }
 
-impl Parameters {
-    fn draft(&self) -> Result<CompositeDraft, Error> {
-        // A parameter name is held once, so the map holds each once.
-        let terms = self
-            .terms
-            .iter()
-            .map(|(label, term)| Ok((data::text(label.as_str()), term.draft()?)))
-            .collect::<Result<Vec<_>, Error>>()?;
-        let terms = CompositeDraft::map(terms).map_err(refusal)?;
-        node(
-            &NAMES.parameters,
-            [
-                (&NAMES.items, list(&self.items)?),
-                (&NAMES.terms, terms.into()),
-            ],
-        )
-    }
-}
-
 /// The value `draft` is written as.
 fn built(draft: &CompositeDraft) -> Result<Composite, Error> {
     draft.build().map_err(refusal)
@@ -1140,8 +1142,7 @@ impl Syntax {
     ///
     /// | node | fields |
     /// |---|---|
-    /// | `:application` | `operator`, a node; `operand`, a `:parameters` |
-    /// | `:parameters` | `items`, a list of nodes; `terms`, a map from parameter name to node |
+    /// | `:application` | `operator`, a node; `operand`, a list of nodes |
     /// | `:variable` | `name`, text |
     /// | `:blank` | |
     /// | `:constant` | `value` |
@@ -1166,7 +1167,7 @@ impl Syntax {
                 &NAMES.application,
                 [
                     (&NAMES.operator, operator.draft()?.into()),
-                    (&NAMES.operand, operand.draft()?.into()),
+                    (&NAMES.operand, list(&operand.parts())?),
                 ],
             ),
             Syntax::Variable(name) => {
@@ -1527,8 +1528,79 @@ impl Syntax {
         }
     }
 
-    /// The notation that says this. The parts with no parameter name come first,
-    /// then the named parts by parameter name.
+    /// The tree with the struct a call in it is applied to alone as the one
+    /// part it is, in place of its fields ([`Parameters::terms`]): the tree
+    /// a pattern is matched with, and a template fills.
+    pub(crate) fn structured(&self) -> Syntax {
+        match self {
+            Syntax::Application(operator, operand) => Syntax::Application(
+                Box::new(operator.structured()),
+                Parameters {
+                    items: operand.parts().iter().map(Syntax::structured).collect(),
+                    terms: BTreeMap::new(),
+                },
+            ),
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.structured(), value.structured()))
+                    .collect(),
+            ),
+            Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(Syntax::structured).collect()),
+            Syntax::Said(form, said) => Syntax::Said(
+                Box::new(form.structured()),
+                said.iter()
+                    .map(|said| Said {
+                        key: said.key.clone(),
+                        values: said.values.iter().map(Syntax::structured).collect(),
+                    })
+                    .collect(),
+            ),
+            atom => atom.clone(),
+        }
+    }
+
+    /// The tree as the reader holds it, the struct a call is applied to
+    /// alone by its fields: [`structured`](Self::structured) undone.
+    pub(crate) fn folded(self) -> Syntax {
+        match self {
+            Syntax::Application(operator, operand) => {
+                crate::pattern::called(Syntax::Application(
+                    Box::new(operator.folded()),
+                    Parameters {
+                        items: operand.items.into_iter().map(Syntax::folded).collect(),
+                        terms: operand
+                            .terms
+                            .into_iter()
+                            .map(|(name, held)| (name, held.folded()))
+                            .collect(),
+                    },
+                ))
+            }
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key.folded(), value.folded()))
+                    .collect(),
+            ),
+            Syntax::Tuple(items) => {
+                Syntax::Tuple(items.into_iter().map(Syntax::folded).collect())
+            }
+            Syntax::Said(form, said) => Syntax::Said(
+                Box::new(form.folded()),
+                said.into_iter()
+                    .map(|said| Said {
+                        key: said.key,
+                        values: said.values.into_iter().map(Syntax::folded).collect(),
+                    })
+                    .collect(),
+            ),
+            atom => atom,
+        }
+    }
+
+    /// The notation that says this. The fields of a struct a call is applied
+    /// to alone come by name, its `:of` first.
     pub fn form(&self) -> Form {
         match self {
             // A spread of rows as the check reads it is written as the
@@ -1551,50 +1623,15 @@ impl Syntax {
             Syntax::Application(..) if crate::view::shape::spread::is_rows(self) => {
                 Form::Vector(vec![spread_form(self)])
             }
-            // A relation applied to a record, `(:todo/add! {:list ?l})`,
-            // which the reader keeps as the call of its fields, is said
-            // as the record it was written as, never by labels (F10): it
-            // reads back as the same call.
-            Syntax::Application(operator, operand)
-                if operator.as_label().is_some()
-                    && operand.items.is_empty()
-                    && !operand.terms.is_empty() =>
-            {
-                let mut parts: Vec<Part> = Vec::new();
-                let record = Syntax::Map(
-                    operand
-                        .terms
-                        .iter()
-                        .map(|(label, term)| {
-                            // As a record's key is said in an answer
-                            // (`compile::written`): a type word as the
-                            // keyword, which a bare word, a dictionary's
-                            // key type, is not.
-                            let key = match crate::phase::is_type_word(label) {
-                                true => entity(&format!("{label}:"))
-                                    .map(Syntax::Constant)
-                                    .unwrap_or_else(|_| Syntax::Reference(label.clone())),
-                                false => Syntax::Reference(label.clone()),
-                            };
-                            (key, term.clone())
-                        })
-                        .collect(),
-                );
-                parts.push(Part::Bare(record.form()));
-                Form::Application(Box::new(operator.form()), parts)
-            }
             Syntax::Application(operator, operand) => {
-                let mut parts: Vec<Part> = operand
-                    .items
-                    .iter()
-                    .map(|item| Part::Bare(item.form()))
-                    .collect();
-                parts.extend(
-                    operand
-                        .terms
-                        .iter()
-                        .map(|(label, term)| Part::Named(label.clone(), term.form())),
-                );
+                let field =
+                    |(name, held): (&String, &Syntax)| Part::Field(name.clone(), held.form());
+                let mut parts: Vec<Part> = match operand.items.as_slice() {
+                    // What the `:of` of the struct holds.
+                    [of] if !operand.terms.is_empty() => vec![Part::Field("of".into(), of.form())],
+                    items => items.iter().map(|item| Part::Bare(item.form())).collect(),
+                };
+                parts.extend(operand.terms.iter().map(field));
                 Form::Application(Box::new(operator.form()), parts)
             }
             Syntax::Said(form, said) => {
@@ -1798,29 +1835,6 @@ fn kind(node: &data::Entries) -> Result<&str, Error> {
     }
 }
 
-impl TryFrom<&Value> for Parameters {
-    type Error = Error;
-
-    fn try_from(value: &Value) -> Result<Self, Error> {
-        let node = fields(value)?;
-        if kind(&node)? != "parameters" {
-            return Err(unread("parameters"));
-        }
-        let terms = data::field(&node, "terms")
-            .map(data::entries)
-            .transpose()?
-            .flatten()
-            .ok_or_else(|| unread("terms"))?
-            .iter()
-            .map(|(label, term)| Ok((label.to_string(), from_value(term)?)))
-            .collect::<Result<_, Error>>()?;
-        Ok(Parameters {
-            items: nodes(&node, "items")?,
-            terms,
-        })
-    }
-}
-
 impl TryFrom<&Value> for Syntax {
     type Error = Error;
 
@@ -1842,10 +1856,13 @@ fn from_value(value: &Value) -> Result<Syntax, Error> {
         let node = fields(value)?;
         let part = |field: &str| data::field(&node, field).ok_or_else(|| unread(field));
         Ok(match kind(&node)? {
-            "application" => Syntax::Application(
+            "application" => crate::pattern::called(Syntax::Application(
                 Box::new(from_value(part("operator")?)?),
-                Parameters::try_from(part("operand")?)?,
-            ),
+                Parameters {
+                    items: nodes(&node, "operand")?,
+                    terms: BTreeMap::new(),
+                },
+            )),
             "variable" => Syntax::Variable(text(&node, "name")?),
             "blank" => Syntax::Blank,
             "constant" => match part("value")? {

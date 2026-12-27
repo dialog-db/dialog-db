@@ -337,14 +337,14 @@ fn written(write: &dialog_query::rule::Write, spelled_type: bool) -> Result<Fact
     };
     let mut is = term(spelled.get("is").unwrap_or(&Json::Null))?;
     // A folded value is shown as the fold it is written as: `(count ?x)`,
-    // `(list ?x by: ?position)`.
+    // `(list ?x :by ?position)`.
     if let Some(fold) = spelled.get("fold") {
         let Some(apply) = fold.get("apply").and_then(Json::as_str) else {
             return Err(Error::Refused(format!("a fold of {fold}")));
         };
         let mut folded = super::apply(apply, vec![is]);
         if let (Some(by), Syntax::Application(_, operand)) = (fold.get("by"), &mut folded) {
-            operand.terms.insert("by".into(), term(by)?);
+            operand.items.extend([super::keyword("by"), term(by)?]);
         }
         is = folded;
     }

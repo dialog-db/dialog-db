@@ -117,7 +117,7 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
             .submit(
                 "(claim (:t/g any) :xyz.t/g) (claim (:t/k any) :xyz.t/k) \
                  (claim (:t/p any) :xyz.t/p) (claim (:o/u any) :xyz.o/u) \
-                 (deduce (?g :o/u (list ?v by: ?k)) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
+                 (deduce (?g :o/u (list ?v :by ?k)) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
             )
             .await?;
         for (at, item) in items.iter().enumerate() {
