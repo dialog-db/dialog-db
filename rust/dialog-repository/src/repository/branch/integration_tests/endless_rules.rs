@@ -3,6 +3,7 @@
 use super::*;
 use crate::helpers::Order;
 use dialog_corpus::{Cardinality, Statement as _};
+use dialog_peer::helpers::Seed;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{ConceptQuery, DeductiveRule, Parameters, Term};
@@ -13,6 +14,11 @@ const THINGS: usize = 400;
 
 /// The round trips of a first read of the counts, judging included.
 const JUDGING_TRIPS: usize = 3;
+
+/// What every key and identifier of these branches derives from. Where a tree
+/// is cut follows them, and with it how many trips a read of it takes: over
+/// fixed keys the trees are the same in every run.
+const SEED: u64 = 1921;
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -54,9 +60,18 @@ fn asking(the: &str) -> Result<ConceptQuery> {
 /// then again, and then `n/count` after a commit that it does not read:
 /// blocks, and the round trips they take.
 async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usize); 3]> {
-    let (operator, profile) = test_session_with_peer().await;
+    let seed = Seed::new(SEED);
+    let _entropy = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
     let name = format!("endless-{endless}-{}", the.replace('/', "-"));
-    let (alice_repo, alice) = setup_repo_with_s3_remote(&operator, &profile, s3, &name).await?;
+    // A key for each, since they share a bucket.
+    let alice_repo = profile
+        .space(seed.name(&name))
+        .create()
+        .with_credential(seed.signer(&name).await?)
+        .perform(&operator)
+        .await?;
+    let alice = track_s3_remote(&operator, &profile, s3, &alice_repo).await?;
     let mut held = Changes::new();
     counts(json!([read("n/start", "n")]))?.assert(&mut held);
     let mut when = vec![
@@ -95,8 +110,9 @@ async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usiz
 
     let env = Counting::new(operator.clone());
     let bob_repo = profile
-        .space(unique_name(&format!("{name}-b")))
-        .open()
+        .space(seed.name(&name))
+        .create()
+        .with_credential(seed.signer(&format!("{name} replica")).await?)
         .perform(&env)
         .await?;
     let origin = connect("origin", s3_site_address(s3), alice_repo.did(), &env).await?;

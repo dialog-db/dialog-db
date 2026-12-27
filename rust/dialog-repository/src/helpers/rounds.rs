@@ -7,7 +7,7 @@ use std::mem::take;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::{Context, Wake, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 
 use dialog_common::Blake3Hash;
 use dialog_common::time::{Duration, sleep};
@@ -26,8 +26,13 @@ const STILL: usize = 3;
 const STILL_RUNNING: usize = 100;
 
 /// Holds each remote block read until the program can go no further, then
-/// answers all it holds: one round trip. See
+/// makes all it holds and gives their answers: one round trip. See
 /// [`Counting::rounds`](super::Counting::rounds).
+///
+/// The answers are given once each of the round is here, in the order they
+/// were asked for. Given as they come, the store decides which is first, and
+/// a program that acts on the first, as a preload does that starts another
+/// where one ends, asks for something else from run to run.
 #[derive(Debug, Default)]
 pub(super) struct Gate(Mutex<State>);
 
@@ -39,19 +44,64 @@ struct State {
     moves: u64,
     /// How many effects run now, those held left out.
     running: usize,
-    held: Vec<(Blake3Hash, oneshot::Sender<()>)>,
+    held: Vec<Held>,
     /// The blocks answered already. One asked for again joins that answer.
     answered: HashSet<Blake3Hash>,
 }
 
+/// A read of a block that waits for its round.
+#[derive(Debug)]
+struct Held {
+    block: Blake3Hash,
+    /// Lets the read be made. None once it was let.
+    make: Option<oneshot::Sender<()>>,
+    /// Lets its reader have the answer.
+    give: oneshot::Sender<()>,
+    /// Whether the answer is here.
+    here: Arc<AtomicBool>,
+}
+
+impl Held {
+    /// Whether nothing of the read is left to wait for: its answer is here,
+    /// or its reader dropped it.
+    fn settled(&self) -> bool {
+        self.here.load(Ordering::SeqCst) || self.give.is_closed()
+    }
+}
+
 /// An effect that runs, until it is dropped, answered or not.
-pub(super) struct Running<'a>(&'a Gate);
+pub(super) struct Running<'a> {
+    gate: &'a Gate,
+    /// Of the read of a block, how its answer waits for those of its round.
+    answer: Option<(Arc<AtomicBool>, oneshot::Receiver<()>)>,
+    ended: bool,
+}
+
+impl Running<'_> {
+    fn end(&mut self) {
+        if !self.ended {
+            self.ended = true;
+            let mut state = self.gate.0.lock();
+            state.moves += 1;
+            state.running -= 1;
+        }
+    }
+
+    /// End the effect, whose answer is here, and wait until its reader may
+    /// have it.
+    pub(super) async fn answered(mut self) {
+        self.end();
+        if let Some((here, given)) = self.answer.take() {
+            here.store(true, Ordering::SeqCst);
+            // A gate that closes gives what it held by dropping it.
+            let _ = given.await;
+        }
+    }
+}
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        let mut state = self.0.0.lock();
-        state.moves += 1;
-        state.running -= 1;
+        self.end();
     }
 }
 
@@ -81,25 +131,42 @@ impl Gate {
             if !state.on || state.answered.contains(&block) {
                 return None;
             }
-            let (sender, answer) = oneshot::channel();
+            let ((make, made), (give, given)) = (oneshot::channel(), oneshot::channel());
+            let here = Arc::default();
             state.moves += 1;
-            state.held.push((block, sender));
-            Some(answer)
+            state.held.push(Held {
+                block,
+                make: Some(make),
+                give,
+                here: Arc::clone(&here),
+            });
+            Some((made, (here, given)))
         });
-        if let Some(answer) = held {
-            // A gate that closes answers what it held by dropping it.
-            let _ = answer.await;
+        let mut answer = None;
+        if let Some((made, given)) = held {
+            // A gate that closes lets go of what it held by dropping it.
+            let _ = made.await;
+            answer = Some(given);
         }
         let mut state = self.0.lock();
         state.moves += 1;
         state.running += 1;
-        Running(self)
+        Running {
+            gate: self,
+            answer,
+            ended: false,
+        }
     }
 
     /// Poll `work` until it is done, or waits for nothing but what is held.
     /// One that asks to be polled again, as a join of many reads does after
-    /// some of them, goes on, however long each poll takes.
-    async fn settle<W: Future + Unpin>(&self, work: &mut W) -> Option<W::Output> {
+    /// some of them, goes on, however long each poll takes. It is polled no
+    /// further once `round`, where there is one, is all here.
+    async fn settle<W: Future + Unpin>(
+        &self,
+        work: &mut W,
+        round: Option<&[Held]>,
+    ) -> Option<W::Output> {
         let mut still = 0;
         let mut enough = STILL;
         let mut last = self.0.lock().moves;
@@ -110,10 +177,16 @@ impl Gate {
                     asked: asked.clone(),
                     program: cx.waker().clone(),
                 }));
-                Pin::new(&mut *work).poll(&mut Context::from_waker(&waker))
+                match Pin::new(&mut *work).poll(&mut Context::from_waker(&waker)) {
+                    Poll::Ready(done) => Poll::Ready(Some(done)),
+                    Poll::Pending if round.is_some_and(|all| all.iter().all(Held::settled)) => {
+                        Poll::Ready(None)
+                    }
+                    Poll::Pending => Poll::Pending,
+                }
             });
             if let Either::Left((done, _)) = select(program, pin!(sleep(LOOK))).await {
-                return Some(done);
+                return done;
             }
             let state = self.0.lock();
             enough = match state.running {
@@ -140,19 +213,19 @@ impl Gate {
         let mut rounds = Vec::new();
         self.0.lock().on = true;
         let done = 'work: loop {
-            if let Some(done) = self.settle(&mut work).await {
+            if let Some(done) = self.settle(&mut work, None).await {
                 break done;
             }
             let mut held = {
                 let mut state = self.0.lock();
                 let mut held = take(&mut state.held);
-                held.retain(|(_, answer)| !answer.is_closed());
+                held.retain(|read| !read.give.is_closed());
                 assert!(
                     !held.is_empty(),
                     "nothing is left to answer, and the program neither ends nor goes on: it \
                      waits for a timer, or for an effect the counter does not see"
                 );
-                let blocks: HashSet<_> = held.iter().map(|(block, _)| block.clone()).collect();
+                let blocks: HashSet<_> = held.iter().map(|read| read.block.clone()).collect();
                 rounds.push(blocks.len());
                 state.answered.extend(blocks);
                 held
@@ -160,11 +233,22 @@ impl Gate {
             if matches!(order, Order::LastFirst | Order::LastFirstAlone) {
                 held.reverse();
             }
-            for (_, answer) in held {
-                let _ = answer.send(());
-                if matches!(order, Order::Alone | Order::LastFirstAlone)
-                    && let Some(done) = self.settle(&mut work).await
-                {
+            let alone = matches!(order, Order::Alone | Order::LastFirstAlone);
+            let together = if alone { 1 } else { held.len() };
+            while !held.is_empty() {
+                let mut round: Vec<Held> = held.drain(..together).collect();
+                for read in &mut round {
+                    if let Some(make) = read.make.take() {
+                        let _ = make.send(());
+                    }
+                }
+                if let Some(done) = self.settle(&mut work, Some(&round)).await {
+                    break 'work done;
+                }
+                for read in round {
+                    let _ = read.give.send(());
+                }
+                if alone && let Some(done) = self.settle(&mut work, None).await {
                     break 'work done;
                 }
             }
@@ -203,8 +287,10 @@ impl Order {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::future::join;
+    use futures_util::StreamExt as _;
+    use futures_util::future::{join, join3};
     use futures_util::poll;
+    use futures_util::stream::FuturesUnordered;
 
     /// A program that computes for long between two reads, and lets others
     /// run as it does, is not taken to wait: what it then asks for is of the
@@ -287,5 +373,44 @@ mod tests {
         };
         let ((), rounds) = gate.rounds(Order::Together, work).await;
         assert_eq!(rounds, [1]);
+    }
+
+    /// What a program asks for may go by which of two answers it has first.
+    /// How soon the store makes each is chance, and does not decide that: they
+    /// are given in the order asked for, or in the one a test names.
+    #[dialog_common::test]
+    async fn it_gives_the_answers_of_a_round_in_one_order_whatever_the_store_does() {
+        let block = |name: &str| Some(Blake3Hash::hash(name.as_bytes()));
+        for slow in ["first", "second"] {
+            for (order, expected) in [
+                (Order::Together, vec![2, 1, 2]),
+                (Order::LastFirst, vec![2, 3]),
+            ] {
+                let gate = Gate::default();
+                let fetch = async |name: &'static str| {
+                    let running = gate.begin(block(name)).await;
+                    if name == slow {
+                        sleep(LOOK * 5).await;
+                    }
+                    running.answered().await;
+                    name
+                };
+                let work = async {
+                    let both = FuturesUnordered::from_iter([fetch("first"), fetch("second")]);
+                    let answers: Vec<_> = both.collect().await;
+                    match answers[0] {
+                        "first" => {
+                            fetch("alone").await;
+                            join(fetch("left"), fetch("right")).await;
+                        }
+                        _ => {
+                            join3(fetch("alone"), fetch("left"), fetch("right")).await;
+                        }
+                    }
+                };
+                let ((), rounds) = gate.rounds(order, work).await;
+                assert_eq!(rounds, expected, "{order:?}, the {slow} one slow");
+            }
+        }
     }
 }

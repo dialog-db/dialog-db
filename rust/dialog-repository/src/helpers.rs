@@ -558,17 +558,19 @@ impl<P> Counting<P> {
 
     /// Runs `work`, a read over this env, and counts the round trips it
     /// takes by what waits for what: each remote block read is held until
-    /// the program can go no further, then all that is held is answered, in
-    /// `order`. Returns how many blocks each round fetched, one asked for
-    /// twice counted once.
+    /// the program can go no further, then all that is held is made, and
+    /// once all of it is here the answers are given, in `order`. Returns how
+    /// many blocks each round fetched, one asked for twice counted once.
     ///
     /// Unlike [`fetch_chain`](Self::fetch_chain), this does not count two
-    /// reads as two because chance answered one of them first. What a
-    /// program asks for may still depend on the order of the answers, so a
-    /// test asks in each ([`Order::ALL`]).
+    /// reads as two because chance answered one of them first. Nor does
+    /// chance decide which answer the program has first. That matters where
+    /// a program goes on by the first: it may then ask for other blocks, in
+    /// more trips or in fewer. The count is that of the `order` given, so a
+    /// test of such a program asks in each ([`Order::ALL`]).
     ///
     /// That a program can go no further is seen by looking, so it goes by
-    /// time in three cases, none of which counts too few:
+    /// time in three cases:
     ///
     /// - A wait of some 6 ms with no effect running and nothing waking the
     ///   program, as for a timer, ends a round. Where no read is held then,
@@ -576,6 +578,9 @@ impl<P> Counting<P> {
     /// - So does a local read that takes 200 ms.
     /// - A timer that wakes the program every few milliseconds keeps the
     ///   round open, and the count never ends.
+    ///
+    /// The first two put a read that waited for nothing in a round of its
+    /// own, which counts a trip too many.
     pub async fn rounds<T>(&self, order: Order, work: impl Future<Output = T>) -> (T, Vec<usize>) {
         self.gate.rounds(order, work).await
     }
@@ -763,7 +768,7 @@ impl<P> Counting<P> {
                 fetched.push(block.clone());
             }
         }
-        drop(running);
+        running.answered().await;
         let mut open = gauge.lock();
         open.current -= 1;
         open.answered = open.answered.max(depth);
