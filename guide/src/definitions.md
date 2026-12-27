@@ -223,7 +223,7 @@ The rule takes the same steps. It expands to a `deduce`, since what it derives h
 
 The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in `:memory` unless its conclusion names [another layer](./layers.md), and the canonical form writes `_` there for `:memory`.
 
-If a head holds `(max ?x)`, the rule picks: `(assert (?shop :grocery/newest {:at (max ?at) :item ?item}) …)` gives each shop the one record with the greatest `:at`. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather.
+If a head holds `(max ?x)`, the rule picks: `(assert (?shop :grocery/newest {:at (max ?at) :item ?item}) …)` gives each shop the one record with the greatest `:at`. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. What is picked by needs an order. The cases of a listed type have none, so `(max ?state)` over `[:open :done]` is refused: give each case a number, `{:rank 0 :state :open}`, and pick by that.
 
 The view becomes a rule first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to the rule, with the claim of `:grocery/row` that a view brings with it:
 

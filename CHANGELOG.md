@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: the greatest or the least of a listing's cases is refused
+
+[#0000](https://github.com/dialog-db/dialog-db/pull/0000), for [#1195](https://github.com/dialog-db/dialog-db/issues/1195).
+
+`(max ?p)` and `(min ?p)`, where `?p` is one of the cases `[:low :mid :high]`,
+are refused at the check, in a head, a premise, a select, an effect and a view.
+They were taken, and answered by the names: `:mid` was the greatest of the
+three. A listing means the same in any order, so it does not say which of its
+cases is the greatest.
+
+What this changes for you:
+
+- To show the first case that holds, give each case a number. One rule for each
+  case concludes it into a starred relation, and one rule elects by the number:
+
+  ```clj
+  (claim :space/case* :the my.space/case :as {:rank natural :state entity})
+  (claim :space/picked :the my.space/picked :as {:rank natural :state entity})
+  (claim :space/state :the my.space/state :as [:seeding :held :remote])
+  (assert (?s :space/case* {:rank 0 :state :seeding}) (?s :space/seeding true))
+  (assert (?s :space/case* {:rank 1 :state :held}) (?s :space/held true))
+  (assert (?s :space/picked {:rank (min ?r) :state ?c}) (?s :space/case* {:rank ?r :state ?c}))
+  (assert (?s :space/state ?c) (?s :space/picked {:state ([:seeding :held :remote] ?c)}))
+  ```
+
+- The new error is `Error::Unranked`, `unranked` where a check reports its kind.
+- What is claimed as `entity` or `keyword` is elected by its name, as before.
+- Nothing is refused through a concept no claim is written for: its cases are
+  not known where it is read.
+
+Why: a program that expects the order of the listing got a wrong answer and no
+error. A ranking by the listing may be written later, and what is refused now
+leaves its meaning open.
+
 ### Breaking: a retraction through a plain name takes the last value alone
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).

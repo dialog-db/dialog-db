@@ -70,8 +70,9 @@ pub fn type_uri(word: &str) -> String {
 /// The picks a term may be read under: `(:last ?x)`. `last` and `all`
 /// say what a cardinality does, one and many; `max` and `min` are a
 /// concept field's electors, which choose one of the claims a field of
-/// cardinality many holds. Over a listed type they rank by the listing,
-/// written least first.
+/// cardinality many holds. The check refuses them over a listed type
+/// ([`Error::Unranked`](crate::Error::Unranked)); a field compiled with one
+/// ranks by the listing, written least first.
 pub const PICKS: [&str; 4] = ["last", "all", "max", "min"];
 
 /// The electors a concept's head may choose a field's claim by:

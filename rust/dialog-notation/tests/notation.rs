@@ -1495,9 +1495,9 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
 /// read gives the least or the greatest of what is held. A concept with
 /// no elector chooses nothing: the read gives every claim. The elector
 /// written on a premise's value is
-/// `it_elects_by_the_elector_on_a_premise_over_a_listed_type`.
+/// `it_elects_by_the_elector_on_a_premise_as_the_head_does`.
 #[dialog_common::test]
-#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type rank the cases by name, not by the listing"]
+#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type are refused until a ranking by the listing is written (#1195)"]
 async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
@@ -1543,27 +1543,23 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     Ok(())
 }
 
-/// The elector of `it_elects_a_claim_by_the_elector_in_a_concepts_head`
-/// written on the value of the concept's premise, `(?a :account/status*
-/// (min ?s))`, is accepted, its member typed by the claim the premise
-/// reads, and elects alike: one row an account, the claim the head's
-/// elector chooses. Before, the member was typed `entity` and the
-/// concept refused, `Error::Mistyped`. Which case `min` and `max` choose
-/// over a listing waits for A2 and is pinned by the head's test; this
-/// one holds whichever they choose. A rule writing the elected value
-/// where text stands is still refused, `Error::Mistyped` (a guard: that
-/// write check typed the elected read before this fix too), and the
-/// concepts answer after it as they did before it.
+/// An elector on the value of a concept's premise, `(?a :account/status*
+/// (min ?s))`, is accepted, its member typed by the claim the premise reads,
+/// and elects as the head's does: one row an account. Before, a member typed by
+/// a claim narrower than `entity` was typed `entity` and the concept refused,
+/// `Error::Mistyped`. A rule writing the elected value where text stands is
+/// refused so, and the concepts answer after it as they did before it. Over a
+/// listing of cases both are refused (`unranked_listing.rs`).
 #[dialog_common::test]
-async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()> {
+async fn it_elects_by_the_elector_on_a_premise_as_the_head_does() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
             "(claim :account/status* :the xyz.account/status
-               :as [:suspended :active :registered :archived])
-             (claim :account/standing :the xyz.account/standing :as {:status [:active :archived :registered :suspended]})
+               :as entity)
+             (claim :account/standing :the xyz.account/standing :as {:status entity})
              (assert (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))
-             (claim :account/topmost :the xyz.account/topmost :as {:status [:active :archived :registered :suspended]})
+             (claim :account/topmost :the xyz.account/topmost :as {:status entity})
              (assert (?a :account/topmost {:status ?s}) (?a :account/status* (max ?s)))
              (claim :account/least :the xyz.account/least :as {:status any})
              (assert (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
@@ -1622,8 +1618,8 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()
 }
 
 /// An elector on a premise's value over a `keyword` claim, `(?a
-/// :badge/tag* (min ?k))`, is accepted and runs as one over a listed
-/// type does: the member is typed `keyword`, the claim's, where before it
+/// :badge/tag* (min ?k))`, is accepted and runs as one over an entity
+/// does: the member is typed `keyword`, the claim's, where before it
 /// was taken for `entity` and the concept refused, `Error::Mistyped`.
 /// Each account answers once, with the claim the head's elector chooses.
 #[dialog_common::test]
