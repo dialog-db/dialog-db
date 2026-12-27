@@ -2384,6 +2384,104 @@ async fn finds_in(facts: &str, body: &[&str], expected: &str) -> Result<()> {
     Ok(())
 }
 
+/// A quarter of what a test draws. A case is drawn in up to 120 orders of
+/// its premises, and a browser takes longer over all the cases of one of
+/// these tests than one test may, so each is four: every fourth case is of
+/// one part, and each case of one of them.
+struct Part {
+    at: usize,
+    seen: usize,
+}
+
+impl Part {
+    const ALL: usize = 4;
+
+    fn new(at: usize) -> Self {
+        assert!(at < Self::ALL);
+        Self { at, seen: 0 }
+    }
+
+    /// As [`finds_in`], where the case is of this part.
+    async fn finds_in(&mut self, facts: &str, body: &[&str], expected: &str) -> Result<()> {
+        let mine = self.seen % Self::ALL == self.at;
+        self.seen += 1;
+        if mine {
+            finds_in(facts, body, expected).await?;
+        }
+        Ok(())
+    }
+}
+
+/// The four tests of each of these.
+macro_rules! in_parts {
+    ($($cases:ident: [$first:ident, $second:ident, $third:ident, $fourth:ident $(,)?],)*) => {$(
+        #[dialog_common::test]
+        async fn $first() -> Result<()> {
+            $cases(Part::new(0)).await
+        }
+
+        #[dialog_common::test]
+        async fn $second() -> Result<()> {
+            $cases(Part::new(1)).await
+        }
+
+        #[dialog_common::test]
+        async fn $third() -> Result<()> {
+            $cases(Part::new(2)).await
+        }
+
+        #[dialog_common::test]
+        async fn $fourth() -> Result<()> {
+            $cases(Part::new(3)).await
+        }
+    )*};
+}
+
+in_parts! {
+    takes_nothing_away_for_a_condition_that_holds: [
+        it_takes_nothing_away_for_a_condition_that_holds_first,
+        it_takes_nothing_away_for_a_condition_that_holds_second,
+        it_takes_nothing_away_for_a_condition_that_holds_third,
+        it_takes_nothing_away_for_a_condition_that_holds_fourth,
+    ],
+    keeps_what_a_list_ties_together_whatever_other_lists_use: [
+        it_keeps_what_a_list_ties_together_whatever_other_lists_use_first,
+        it_keeps_what_a_list_ties_together_whatever_other_lists_use_second,
+        it_keeps_what_a_list_ties_together_whatever_other_lists_use_third,
+        it_keeps_what_a_list_ties_together_whatever_other_lists_use_fourth,
+    ],
+    keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside: [
+        it_keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside_first,
+        it_keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside_second,
+        it_keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside_third,
+        it_keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside_fourth,
+    ],
+    asks_nothing_of_a_row_that_only_a_list_inside_it_needs: [
+        it_asks_nothing_of_a_row_that_only_a_list_inside_it_needs_first,
+        it_asks_nothing_of_a_row_that_only_a_list_inside_it_needs_second,
+        it_asks_nothing_of_a_row_that_only_a_list_inside_it_needs_third,
+        it_asks_nothing_of_a_row_that_only_a_list_inside_it_needs_fourth,
+    ],
+    draws_a_ring_of_premises_the_same_under_other_names: [
+        it_draws_a_ring_of_premises_the_same_under_other_names_first,
+        it_draws_a_ring_of_premises_the_same_under_other_names_second,
+        it_draws_a_ring_of_premises_the_same_under_other_names_third,
+        it_draws_a_ring_of_premises_the_same_under_other_names_fourth,
+    ],
+    leaves_both_ways_to_what_a_list_inside_goes_through_to_the_list: [
+        it_leaves_both_ways_to_what_a_list_inside_goes_through_to_the_list_first,
+        it_leaves_both_ways_to_what_a_list_inside_goes_through_to_the_list_second,
+        it_leaves_both_ways_to_what_a_list_inside_goes_through_to_the_list_third,
+        it_leaves_both_ways_to_what_a_list_inside_goes_through_to_the_list_fourth,
+    ],
+    asks_a_row_of_a_key_what_is_said_of_its_entry: [
+        it_asks_a_row_of_a_key_what_is_said_of_its_entry_first,
+        it_asks_a_row_of_a_key_what_is_said_of_its_entry_second,
+        it_asks_a_row_of_a_key_what_is_said_of_its_entry_third,
+        it_asks_a_row_of_a_key_what_is_said_of_its_entry_fourth,
+    ],
+}
+
 /// Which rows a set has does not depend on the order of the premises, and
 /// an item stands once whether a relation of one value or of many leads to
 /// it, shown or not, with what the page shows or without.
@@ -2874,8 +2972,9 @@ async fn it_draws_a_row_once_whether_the_page_shows_a_thing_or_its_name() -> Res
 /// through one of them, each or none. It stands once, and never where the
 /// page does not lead to it: with a list on one way the other finds it, and
 /// with a list on each both do.
-#[dialog_common::test]
-async fn it_keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside() -> Result<()> {
+async fn keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside(
+    mut part: Part,
+) -> Result<()> {
     let mut facts = String::new();
     for (of, relation, is) in [
         ("page:1", "title", "\"Home\""),
@@ -2958,7 +3057,8 @@ async fn it_keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside() -> Re
                 })
                 .collect();
             let body: Vec<&str> = body.iter().map(String::as_str).collect();
-            finds_in(&facts, &body, &format!("<main><div>{rows}</div></main>")).await?;
+            part.finds_in(&facts, &body, &format!("<main><div>{rows}</div></main>"))
+                .await?;
         }
     }
     Ok(())
@@ -3045,8 +3145,7 @@ async fn it_ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show() -> R
 /// The premises between two rows form a ring, so a row can be found from
 /// either side. It asks for both, and what the variables are called does
 /// not choose one.
-#[dialog_common::test]
-async fn it_draws_a_ring_of_premises_the_same_under_other_names() -> Result<()> {
+async fn draws_a_ring_of_premises_the_same_under_other_names(mut part: Part) -> Result<()> {
     let namings = [
         ["r", "m", "a", "t", "n", "u", "b", "c", "x"],
         ["a", "x", "m", "n", "r", "b", "c", "t", "u"],
@@ -3071,7 +3170,7 @@ async fn it_draws_a_ring_of_premises_the_same_under_other_names() -> Result<()> 
             ),
         ];
         let premises: Vec<&str> = premises.iter().map(String::as_str).collect();
-        finds_in(
+        part.finds_in(
             r#"(assert (page:1 :s/title "Home")) (assert (e:2 :s/by e:4)) (assert (e:3 :s/by e:2))"#,
             &premises,
             "<main><div></div></main>",
@@ -3080,7 +3179,7 @@ async fn it_draws_a_ring_of_premises_the_same_under_other_names() -> Result<()> 
         let found = r#"(assert (page:1 :s/title "Home")) (assert (e:2 :s/by e:4)) (assert (e:3 :s/by e:2))
             (assert (e:5 :s/has* e:3)) (assert (e:5 :s/has* e:6))"#;
         let drawn = "<main><div><p><b>e:3</b><div></div></p></div></main>";
-        finds_in(found, &premises, drawn).await?;
+        part.finds_in(found, &premises, drawn).await?;
     }
     Ok(())
 }
@@ -3273,8 +3372,9 @@ async fn it_draws_the_rows_that_the_four_sentences_say() -> Result<()> {
 /// inside goes on from there. Both are the list's, whatever holds one value,
 /// whatever the list goes on by, and whether it shows an entity or a text:
 /// every room stands, and the list holds what both lead to.
-#[dialog_common::test]
-async fn it_leaves_both_ways_to_what_a_list_inside_goes_through_to_the_list() -> Result<()> {
+async fn leaves_both_ways_to_what_a_list_inside_goes_through_to_the_list(
+    mut part: Part,
+) -> Result<()> {
     let mut facts = r#"(assert (page:1 :s/title "Home")) (assert (a:1 :s/has* m:1))
         (assert (a:1 :s/by m:1)) (assert (a:1 :s/one m:1)) (assert (a:1 :s/tag* "m"))
         (assert (a:1 :s/name "m")) (assert (m:1 :s/tag* "t"))"#
@@ -3329,7 +3429,8 @@ async fn it_leaves_both_ways_to_what_a_list_inside_goes_through_to_the_list() ->
                     format!("<p>c:{room}<div>{inside}</div></p>")
                 })
                 .collect();
-            finds_in(&facts, &body, &format!("<main>{}</main>", rows.concat())).await?;
+            part.finds_in(&facts, &body, &format!("<main>{}</main>", rows.concat()))
+                .await?;
         }
     }
     Ok(())
@@ -3366,8 +3467,7 @@ async fn it_asks_a_row_what_leads_nowhere_from_a_thing_that_it_determines() -> R
 /// A row that shows an entry's key has the entry, one at each key: what is
 /// said of the entry is asked by the row, whatever list stands inside it, as
 /// where the row shows the entry too, and as in a keyed spread.
-#[dialog_common::test]
-async fn it_asks_a_row_of_a_key_what_is_said_of_its_entry() -> Result<()> {
+async fn asks_a_row_of_a_key_what_is_said_of_its_entry(mut part: Part) -> Result<()> {
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/log {"a" m:1}))
         (assert (page:1 :s/log {"b" m:2})) (assert (page:1 :s/log {"c" m:3}))
         (assert (m:1 :s/name "x")) (assert (m:3 :s/name "y"))
@@ -3402,7 +3502,8 @@ async fn it_asks_a_row_of_a_key_what_is_said_of_its_entry() -> Result<()> {
                     drawn += &format!("<p>{key}{of}{inner}</p>");
                 }
                 drawn += "</main>";
-                finds_in(facts, &[&read[..], &[asks, &view]].concat(), &drawn).await?;
+                part.finds_in(facts, &[&read[..], &[asks, &view]].concat(), &drawn)
+                    .await?;
             }
         }
     }
@@ -3776,8 +3877,7 @@ async fn it_asks_the_same_where_the_page_writes_what_it_determines() -> Result<(
 /// way to them, straight or through something hidden, is of the list that
 /// goes on from them all the same, and the page stands with it empty. One
 /// that does not hold leaves the page out.
-#[dialog_common::test]
-async fn it_takes_nothing_away_for_a_condition_that_holds() -> Result<()> {
+async fn takes_nothing_away_for_a_condition_that_holds(mut part: Part) -> Result<()> {
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one r:1))
         (assert (page:1 :s/by a:1)) (assert (a:1 :s/tag* "t")) (assert (a:1 :s/to* g:1))
         (assert (a:1 :s/name "ann"))"#;
@@ -3811,8 +3911,8 @@ async fn it_takes_nothing_away_for_a_condition_that_holds() -> Result<()> {
                         String::new()
                     }
                 };
-                finds_in(facts, &body, &expected(&empty)).await?;
-                finds_in(&met, &body, &expected(&drawn)).await?;
+                part.finds_in(facts, &body, &expected(&empty)).await?;
+                part.finds_in(&met, &body, &expected(&drawn)).await?;
             }
         }
     }
@@ -3916,8 +4016,7 @@ async fn it_leaves_both_ways_from_a_page_to_what_its_list_goes_through_to_the_li
 /// asks nothing of an owner, whatever stands beside it and whatever a list
 /// inside its rows asks: its rows stand, with nothing inside, on a page
 /// without one.
-#[dialog_common::test]
-async fn it_asks_nothing_of_a_row_that_only_a_list_inside_it_needs() -> Result<()> {
+async fn asks_nothing_of_a_row_that_only_a_list_inside_it_needs(mut part: Part) -> Result<()> {
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/has* e:2))
         (assert (page:1 :s/to* e:1)) (assert (e:1 :s/has* e:2)) (assert (e:3 :s/name "ann"))
         (assert (e:3 :s/has* e:4))"#;
@@ -3956,8 +4055,10 @@ async fn it_asks_nothing_of_a_row_that_only_a_list_inside_it_needs() -> Result<(
             "(?o :s/has* ?m)",
         ];
         let body = [&page[..], named, &[&view]].concat();
-        finds_in(facts, &body, &format!("<main>{none}{without}</main>")).await?;
-        finds_in(&owned, &body, &format!("<main>{one}{with}</main>")).await?;
+        part.finds_in(facts, &body, &format!("<main>{none}{without}</main>"))
+            .await?;
+        part.finds_in(&owned, &body, &format!("<main>{one}{with}</main>"))
+            .await?;
         let view = format!("(?view = [:main ... #{{[:p ?q {beside} {list}]}}])");
         let row = [
             "(?p :s/title _)",
@@ -3968,9 +4069,9 @@ async fn it_asks_nothing_of_a_row_that_only_a_list_inside_it_needs() -> Result<(
         ];
         let body = [&row[..], named, &[&view]].concat();
         let drawn = format!("<main><p>e:1{none}{without}</p></main>");
-        finds_in(facts, &body, &drawn).await?;
+        part.finds_in(facts, &body, &drawn).await?;
         let drawn = format!("<main><p>e:1{one}{with}</p></main>");
-        finds_in(&owned, &body, &drawn).await?;
+        part.finds_in(&owned, &body, &drawn).await?;
     }
     Ok(())
 }
@@ -4140,8 +4241,7 @@ async fn it_keeps_the_page_whatever_stands_beside_an_empty_list() -> Result<()> 
 /// Rows whose variables hang together through what a list inside or beside
 /// uses: each program is the smallest that once drew a row too many, or one
 /// too few, or was refused.
-#[dialog_common::test]
-async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result<()> {
+async fn keeps_what_a_list_ties_together_whatever_other_lists_use(mut part: Part) -> Result<()> {
     let cases: [(&str, &[&str], &str); 22] = [
         // What a row shows is tied together by a message alone, and by
         // nothing to the page.
@@ -4530,7 +4630,7 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
     ];
     let mut wrong = Vec::new();
     for (at, (facts, body, drawn)) in cases.into_iter().enumerate() {
-        if let Err(why) = finds_in(facts, body, drawn).await {
+        if let Err(why) = part.finds_in(facts, body, drawn).await {
             wrong.push(format!("{at}: {why}"));
         }
     }
