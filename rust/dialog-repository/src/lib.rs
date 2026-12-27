@@ -63,7 +63,7 @@ pub use stack::invoke::{Attempt, Invocation, InvocationReport, MAX_RERUNS};
 pub use stack::{
     Arrivals, Backup, Durable, Layer, LayerBackup, OpenStack, OpenStackEnv, QueryHash, Stack,
     StackBatch, StackBatchPublish, StackCommit, StackEnv, StackPublish, StackTransaction,
-    Subscriber, SyncEnv, SyncError, SyncStack,
+    Subscriber, SyncEnv, SyncError, SyncStack, WaitingEffect, WaitingEffects,
 };
 
 /// Streaming-merge and tombstone helpers used by the query-session

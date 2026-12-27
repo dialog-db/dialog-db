@@ -82,52 +82,52 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // it one, one expansion of two forms, and one rule written twice.
     (
         "origin/two-expansions",
-        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/overdue
+        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
            (?f :syntax-form `(app/overdue ?t)))
-         (deduce (?f :syntax-expansion* `(?t :todo/late true)) :name :app/late
+         (deduce (?f :syntax-expansion* `(?t :todo/late true)) @name :app/late
            (?f :syntax-form `(app/overdue ?t)))",
         &["(app/overdue todo:1)"],
     ),
     (
         "origin/one-expansion-of-two-rules",
-        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/overdue
+        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
            (?f :syntax-form `(app/overdue ?t)))
-         (deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/narrowed
+         (deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/narrowed
            (?f :syntax-form `(app/overdue ?t))
            (unless (?f :syntax-form `(app/overdue :never))))",
         &["(app/overdue todo:1)", "(app/overdue :never)"],
     ),
     (
         "origin/one-expansion-of-two-forms",
-        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/overdue
+        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
            (?f :syntax-form `(app/overdue ?t)))
-         (deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/behind
+         (deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/behind
            (?f :syntax-form `(app/behind ?t)))",
         &["(app/overdue todo:1)", "(app/behind todo:1)"],
     ),
     (
         "origin/one-rule-written-twice",
-        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/overdue
+        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
            (?f :syntax-form `(app/overdue ?t)))
-         (deduce (?form :syntax-expansion* `(?todo :todo/overdue true)) :name :app/behind
+         (deduce (?form :syntax-expansion* `(?todo :todo/overdue true)) @name :app/behind
            (?form :syntax-form `(app/overdue ?todo)))",
         &["(app/overdue todo:1)"],
     ),
     (
         "origin/every-kind",
-        "(deduce (?f :syntax-claim* `(claim (?name text) ?the)) :name :app/claim
+        "(deduce (?f :syntax-claim* `(claim (?name text) ?the)) @name :app/claim
            (?f :syntax-form `(app/text ?name ?the)))
          (deduce (?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}}))
-           :name :app/induce
+           @name :app/induce
            (?f :syntax-form `(app/when ?when ?then)))
          (deduce (?f :syntax-deduction* `(deduce {:when #{?when} :assert #{?then}}))
-           :name :app/deduce
+           @name :app/deduce
            (?f :syntax-form `(app/when ?when ?then)))
-         (deduce (?f :syntax-error* \"app/no is refused\") :name :app/no
+         (deduce (?f :syntax-error* \"app/no is refused\") @name :app/no
            (?f :syntax-form `(app/no ?x)))
-         (deduce (?f :syntax-warning* \"app/old is old\") :name :app/old
+         (deduce (?f :syntax-warning* \"app/old is old\") @name :app/old
            (?f :syntax-form `(app/old ?x)))
-         (deduce (?f :syntax-expansion* `(app/text ?x :demo.item/name)) :name :app/old-expand
+         (deduce (?f :syntax-expansion* `(app/text ?x :demo.item/name)) @name :app/old-expand
            (?f :syntax-form `(app/old ?x)))",
         &[
             "(app/text :item/name :demo.item/name)",
@@ -142,9 +142,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?f :syntax-form `(app/head ?first ... ?rest)))",
         &["(app/head 1 2 3)", "(app/head 1)"],
     ),
-    // `... _` is anything else a use has, its named parts too. A map is the
-    // named parts where it is all a use has, and a part as any other beside
-    // another.
+    // `... _` is anything else a use has. A struct is one part, alone in a
+    // use or beside another.
     (
         "rest/anything-else",
         "(deduce (?f :syntax-expansion* `(app/seen 1)) (?f :syntax-form `(app/any ... _)))
@@ -180,12 +179,29 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?f :syntax-form `(app/each ... (g ?x ... _))))",
         &["(app/each (g 1 {:a 1}) (g 2))"],
     ),
-    // `... ?rest` is a list of parts, and named parts are none.
+    // `... ?rest` is the list of the parts, and a struct is one of them, so it
+    // fits what `... _` fits.
     (
-        "rest/named-is-no-part",
+        "rest/struct-is-a-part",
         "(deduce (?f :syntax-expansion* `(app/list ... ?rest))
            (?f :syntax-form `(app/some ... ?rest)))",
         &["(app/some 1)", "(app/some 1 {:a 1})", "(app/some {:a 1})"],
+    ),
+    // A variable for one part takes the struct a use is applied to alone, and
+    // an entry of a struct pattern takes what it holds, whatever else it has.
+    (
+        "part/struct-alone",
+        "(deduce (?f :syntax-expansion* `(app/list ?x))
+           (?f :syntax-form `(app/one ?x)))
+         (deduce (?f :syntax-expansion* `(app/list ?a))
+           (?f :syntax-form `(app/some {:a ?a ... _})))",
+        &[
+            "(app/one {:a 1 :b 2})",
+            "(app/one 1)",
+            "(app/some {:a 1})",
+            "(app/some {:a 1 :b 2})",
+            "(app/some {:b 2})",
+        ],
     ),
     (
         "rest/part-after",
@@ -895,9 +911,9 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // entity, the same both ways.
     (
         "told/one-rule-two-names",
-        "(deduce (?f :syntax-expansion* `(app/list ?x)) :name :app/one
+        "(deduce (?f :syntax-expansion* `(app/list ?x)) @name :app/one
            (?f :syntax-form `(app/wrap ?x)))
-         (deduce (?form :syntax-expansion* `(app/list ?part)) :name :app/other
+         (deduce (?form :syntax-expansion* `(app/list ?part)) @name :app/other
            (?form :syntax-form `(app/wrap ?part)))",
         &["(app/wrap 1)"],
     ),
@@ -911,9 +927,9 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "told/two-rules-one-name",
-        "(deduce (?f :syntax-expansion* `(app/list ?x)) :name :app/one
+        "(deduce (?f :syntax-expansion* `(app/list ?x)) @name :app/one
            (?f :syntax-form `(app/wrap ?x)))
-         (deduce (?f :syntax-expansion* `(app/pair ?x ?x)) :name :app/one
+         (deduce (?f :syntax-expansion* `(app/pair ?x ?x)) @name :app/one
            (?f :syntax-form `(app/wrap ?x)))",
         &["(app/wrap 1)"],
     ),
@@ -929,19 +945,19 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "told/a-rule-twice-and-another",
         "(deduce (?f :syntax-expansion* `(app/list ?x))
            (?f :syntax-form `(app/wrap ?x)))
-         (deduce (?f :syntax-expansion* `(app/pair ?x ?x)) :name :app/pair
+         (deduce (?f :syntax-expansion* `(app/pair ?x ?x)) @name :app/pair
            (?f :syntax-form `(app/wrap ?x)))
-         (deduce (?form :syntax-expansion* `(app/list ?part)) :name :app/list
+         (deduce (?form :syntax-expansion* `(app/list ?part)) @name :app/list
            (?form :syntax-form `(app/wrap ?part)))",
         &["(app/wrap 1)"],
     ),
     (
         "told/premises-in-another-order",
         "(claim (:t/member* any) :app.t/member)
-         (deduce (?f :t/member* ?m) :name :app/member
+         (deduce (?f :t/member* ?m) @name :app/member
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))
-         (deduce (?f :syntax-expansion* `(app/members #{... ?all})) :name :app/gather
+         (deduce (?f :syntax-expansion* `(app/members #{... ?all})) @name :app/gather
            (?f :syntax-form `(app/set ?any))
            (?f :t/member* (distinct ?all)))
          (deduce (?form :syntax-expansion* `(app/members #{... ?every}))
@@ -956,7 +972,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "told/an-expansion-and-a-result",
         "(deduce (?f :syntax-expansion* `(app/list ?x))
            (?f :syntax-form `(app/wrap ?x)))
-         (deduce (?f :syntax-induction* `(induce {:assert #{(?x :t/seen true)}})) :name :app/seen
+         (deduce (?f :syntax-induction* `(induce {:assert #{(?x :t/seen true)}})) @name :app/seen
            (?f :syntax-form `(app/wrap ?x)))",
         &["(app/wrap t:1)"],
     ),
@@ -985,11 +1001,6 @@ const PAIRS_BY_PATTERN: &str = "13. keyword pairs read from where the pattern sa
 /// such a part is told by more than one.
 const PART_HOLDS_A_MAP: &str = "14. a part of a set that holds a map or a set";
 
-/// `... ?rest` against a use that is all named parts: the inversion's
-/// `?rest` holds them and writes them again, the engine's is a list of
-/// parts, which they are not, so the use does not fit.
-const NAMED_AS_REST: &str = "named parts as `... ?rest`";
-
 /// A rule one way accepts and the other refuses, found by the review of
 /// the set pattern (its F9): `...` inside a pattern written after `...`,
 /// which the notation's matcher does not say and the engine does.
@@ -1015,7 +1026,6 @@ const GAPS: &[(&str, &str)] = &[
     ("own/parted/map-of-both", PART_HOLDS_A_MAP),
     ("own/accepted/run-inside-a-run", ONE_WAY_ACCEPTS),
     ("own/rest/anything-else-in-each", ONE_WAY_ACCEPTS),
-    ("own/rest/named-is-no-part/2", NAMED_AS_REST),
     ("own/set/of-a-map-in-parts", ONE_WAY_ACCEPTS),
     (
         "what_a_rule_may_not_mean_is_refused_by_name#10/rules",

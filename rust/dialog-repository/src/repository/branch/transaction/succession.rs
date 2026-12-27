@@ -357,6 +357,14 @@ async fn claims_of(
     claims_in(view, the, of, None).await
 }
 
+/// The commit's error where a read of a cell failed with `error`.
+fn unsettled(error: DialogCorpusError) -> CommitError {
+    match error {
+        unread @ DialogCorpusError::UnreadLayer { .. } => CommitError::Fact(unread),
+        error => CommitError::Succession(error.to_string()),
+    }
+}
+
 /// The claims a cell holds as `view` reads them in `layer`, or in every
 /// layer when none is named: the stored claims a write can succeed, the
 /// commit's own writes bound for the primary among them (an earlier
@@ -368,17 +376,16 @@ async fn claims_in(
     of: &Entity,
     layer: Option<&Entity>,
 ) -> Result<Vec<Candidate>, CommitError> {
-    let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
     let mut selector = Selector::new().the(the.clone()).of(of.clone());
     if let Some(layer) = layer {
         selector = selector.in_layer(layer.clone());
     }
     let rows = Provider::<Select<'_>>::execute(view, selector)
         .await
-        .map_err(|error| failed(&error))?
+        .map_err(unsettled)?
         .try_collect::<Vec<_>>()
         .await
-        .map_err(|error| failed(&error))?;
+        .map_err(unsettled)?;
     // A durable layer's copy of a claim comes out in place of the
     // primary's where it stands higher, and the write lands in the primary:
     // the claim is one it can succeed where the primary holds it too.
@@ -394,16 +401,16 @@ async fn claims_in(
             .in_layer(memory_layer());
         let mut held = Provider::<Select<'_>>::execute(view, selector)
             .await
-            .map_err(|error| failed(&error))?;
-        while let Some(row) = held.try_next().await.map_err(|error| failed(&error))? {
+            .map_err(unsettled)?;
+        while let Some(row) = held.try_next().await.map_err(unsettled)? {
             if row.key().is_some() {
-                primary.insert(row.to_owned().map_err(|error| failed(&error))?.is);
+                primary.insert(row.to_owned().map_err(unsettled)?.is);
             }
         }
     }
     let mut claims = Vec::with_capacity(rows.len());
     for row in rows {
-        let fact = row.to_owned().map_err(|error| failed(&error))?;
+        let fact = row.to_owned().map_err(unsettled)?;
         // A row the commit's own writes hold is a claim the commit
         // makes: a later write under one succeeds it, as a transaction's
         // later write succeeds its earlier one.

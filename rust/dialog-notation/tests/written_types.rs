@@ -114,7 +114,8 @@ async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
             notebook.submit(&claims(one, other)).await?;
             notebook
                 .submit(&format!(
-                    "(concept (?x :k/v* {{:a ?v}}) (?x :c/v* ({one} ?v)))
+                    "(claim (:k/v* {{:a any}}) :xyz.k/v)
+                     (concept (?x :k/v* {{:a ?v}}) (?x :c/v* ({one} ?v)))
                      (deduce (?t :out/v* ?v) (?t :c/v* ({one} ?v)))
                      (effect (?t :c/v* ({one} ?v)) @name :app/e (assert (?t :out/w* ?v)))"
                 ))
@@ -251,8 +252,11 @@ fn it_types_the_value_of_a_concept_no_claim_is_written_for() -> Result<()> {
     const CONCEPTS: &str = "(claim (:c/any any) :xyz.c/any) (claim (:c/t text) :xyz.c/t)
         (claim (:out/any* any) :xyz.out/any) (claim (:out/text* text) :xyz.out/text)
         (claim (:out/done* [:done]) :xyz.out/done) (claim (:out/key {text [:done]}) :xyz.out.key)
+        (claim (:k/v any) :xyz.k/v)
         (concept (?t :k/v ?v) (?t :c/any ?v))
+        (claim (:k/r {:m any}) :xyz.k/r)
         (concept (?t :k/r {:m ?v}) (?t :c/any ?v))
+        (claim (:k/own {:m any}) :xyz.k/own)
         (concept (?t :k/own {:m ?v}) (?t :c/any ?v))";
     let refusal =
         |text: &str| -> Result<Option<Error>> { Ok(rules(CONCEPTS, text)?.err().flatten()) };
@@ -309,6 +313,7 @@ async fn it_takes_a_value_written_a_keyword_into_a_claim_of_keyword() -> Result<
     const BASE: &str = "(claim (:c/k* keyword) :xyz.c/k) (claim (:c/any* any) :xyz.c/k)
         (claim (:c/r* {:m any}) :xyz.c/r) (claim (:c/go text) :xyz.c/go)
         (claim (:out/k* keyword) :xyz.out/k) (claim (:k/z* {:m keyword}) :xyz.k/z)
+        (claim (:k/p* any) :xyz.k/p) (claim (:k/r* {:m any}) :xyz.k/r)
         (concept (?x :k/p* ?v) (?x :c/k* ?v)) (concept (?x :k/r* {:m ?v}) (?x :c/k* ?v))
         (assert (c:1 :c/k* :done)) (assert (c:1 :c/r* {:m :done})) (assert (c:1 :c/go \"go\"))";
     for read in [

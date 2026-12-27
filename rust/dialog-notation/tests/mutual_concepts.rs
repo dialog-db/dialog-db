@@ -20,12 +20,12 @@ const CLAIMS: &str = "(claim (:rule/quarantined* entity) :dialog.rule/quarantine
 
 /// The concepts' own relations: named by their definitions where those come
 /// in one document, and claimed where a document reads one defined later.
-const NAMES: &str = "(claim (:k/b {:m keyword}) :xyz.k/b) (claim (:k/r {:m keyword}) :xyz.k/r)";
+const NAMES: &str = "(claim (:k/b {:m any}) :xyz.k/b) (claim (:k/r {:m any}) :xyz.k/r)";
 
 const DEFINITIONS: [&str; 3] = [
-    "(concept (?x :k/b {:m ?v}) (?x :c/k ?v))",
-    "(concept (?x :k/r {:m ?v}) (?x :k/b {:m ?v}))",
-    "(concept (?x :k/b {:m ?v}) (?x :k/r {:m ?v}))",
+    "(claim (:k/b {:m any}) :xyz.k/b) (concept (?x :k/b {:m ?v}) (?x :c/k ?v))",
+    "(claim (:k/r {:m any}) :xyz.k/r) (concept (?x :k/r {:m ?v}) (?x :k/b {:m ?v}))",
+    "(claim (:k/b {:m any}) :xyz.k/b) (concept (?x :k/b {:m ?v}) (?x :k/r {:m ?v}))",
 ];
 
 const ORDERS: [[usize; 3]; 6] = [
