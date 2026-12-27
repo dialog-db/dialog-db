@@ -53,8 +53,9 @@ const SETS: &[&str] = &[
 ];
 const RUNS: &[&str] = &[
     "(?t :k/e [... {:a ?x}])",
-    "(?t :k/e [... {:a ?x}]) (?x = [4 5])",
-    "(?t :k/e ?v) (?v = [... {:a ?x}]) (?x = [4 ?y])",
+    "(?t :k/e [... {:a (integer ?x)}])",
+    "(?t :k/e ?v) (?v = [... {:a ?x}])",
+    "(?t :k/e ?v) (?v = [{:a 4} ... {:a ?x}])",
 ];
 /// A claim of a type is read by its type, whatever the shape leaves open.
 const TYPED: &[&str] = &["(?t :k/e [4 (integer ?x)])", "(?t :k/e [4 ?x]) (_ :k/w ?x)"];
