@@ -10,6 +10,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::helpers::test_repo;
+use crate::repository::branch::transaction::quarantine::quarantined;
 use crate::rules::{TriggerFootprint, on_attr, reads_attr};
 use crate::{Branch, CommitError, Download, PublishError};
 use anyhow::Result;
@@ -72,27 +73,28 @@ fn read(the: &str) -> Json {
 }
 
 /// One of the rules a program installs and withdraws. Several are filed under
-/// one key, and the last denies what it concludes, so it is set aside.
+/// one key, and the last two go round a cycle, one of them by denying what the
+/// other concludes, so a rule is set aside where both are.
 enum Rule {
     Deduces(DeductiveRule),
     Induces(InductiveRule),
 }
 
-const RULES: usize = 9;
+const RULES: usize = 10;
 
 fn rule(at: usize) -> Result<Rule> {
     let head = |the: &str| json!({ "with": { "is": { "the": the, "as": "text:" } } });
     let premise = format!("raw/r{}", at % 2);
-    let (concludes, premise) = match at {
-        8 => ("view/v8".to_owned(), "view/v8".to_owned()),
-        _ => (format!("view/v{at}"), premise),
-    };
+    let concludes = format!("view/v{at}");
     Ok(match at {
         0..=3 => Rule::Deduces(serde_json::from_value(json!({
             "deduce": head(&concludes), "when": [read(&premise)]
         }))?),
         8 => Rule::Deduces(serde_json::from_value(json!({
-            "deduce": head(&concludes), "when": [read("raw/r0")], "unless": [read(&premise)]
+            "deduce": head(&concludes), "when": [read("raw/r0")], "unless": [read("view/v9")]
+        }))?),
+        9 => Rule::Deduces(serde_json::from_value(json!({
+            "deduce": head(&concludes), "when": [read("view/v8")]
         }))?),
         _ => Rule::Induces(serde_json::from_value(json!({
             "assert!": head(&format!("log/l{at}")), "when": [read(&premise)]
@@ -128,7 +130,7 @@ fn step(random: &mut Random) -> Result<Changes> {
 /// at the head is the tree's.
 #[dialog_common::test]
 async fn it_carries_what_a_scan_of_the_tree_finds() -> Result<()> {
-    let (mut held, mut lost) = (0, 0);
+    let (mut held, mut lost, mut aside) = (0, 0, 0);
     for seed in 0..12 {
         let mut random = Random(1953 + seed);
         let (operator, peer) = test_session_with_peer().await;
@@ -176,11 +178,13 @@ async fn it_carries_what_a_scan_of_the_tree_finds() -> Result<()> {
             };
             held += 1;
             let tree = scanned(branch, &operator).await?;
+            aside += usize::from(!quarantined(branch, &operator).await?.is_empty());
             assert_eq!(carried.on, tree.on, "seed {seed}, turn {turn}: watched");
             assert_eq!(carried.reads, tree.reads, "seed {seed}, turn {turn}: read");
         }
     }
     assert!(held > 100, "a footprint was held at {held} heads alone");
+    assert!(aside > 10, "a rule was set aside at {aside} heads alone");
     assert!(lost > 10, "a commit lost its race {lost} times alone");
     Ok(())
 }

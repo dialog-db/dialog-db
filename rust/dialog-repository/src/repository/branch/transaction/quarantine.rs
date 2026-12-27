@@ -264,7 +264,7 @@ async fn replicas_installing_a_cycle_concurrently_set_aside_the_same_rule() -> R
 }
 
 /// The rules `branch` sets aside, read as `dialog.rule/quarantined`.
-async fn quarantined<S: PeerSpace>(
+pub(super) async fn quarantined<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
 ) -> Result<Vec<Entity>> {
