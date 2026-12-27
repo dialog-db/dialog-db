@@ -36,7 +36,8 @@ impl Definition {
         Ok(self.draft()?.value()?)
     }
 
-    fn draft(&self) -> Result<Draft, WriteError> {
+    /// [`Self::write`], not made yet: a set in it may say a member twice.
+    pub(super) fn draft(&self) -> Result<Draft, WriteError> {
         let (opens, when, assert, retract, on) = match self {
             Definition::Deduce(rule) => ("deduce", &rule.when, &rule.assert, [].as_slice(), None),
             Definition::Induce(rule) => (
