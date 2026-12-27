@@ -1559,10 +1559,8 @@ What this changes for you:
 - A bound written out narrows the read as one that a variable holds does, from
   either side of the comparison and under `<`, `<=`, `>` and `>=`. That window
   reads 100 rows, and 450.
-- The order of the premises decides less of what such a rule reads. It still
-  does where two ways to go on cost the same by the planner's count. The
-  premises that lead to a bound of the key are read before the list, unless they
-  read the entries' own members. So are those that name the list, where the
+- The premises that lead to a bound of the key are read before the list, unless
+  they read the entries' own members. So are those that name the list, where the
   bound is written out or is of the same thing: the page a window is of names
   its list and holds its bounds. Where the two have nothing to do with each
   other, the window of every list is read, as before, and not once for each pair.
@@ -1718,6 +1716,37 @@ Why: how many rows there are is not part of the question.
 - Nothing stored or synced changes, and there is nothing to run. A rule that
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
+
+### A rule costs the same to run however it is written and whatever it is called
+
+[#1704](https://github.com/dialog-db/dialog-db/pull/1704), for [#1560](https://github.com/dialog-db/dialog-db/issues/1560), [#1190](https://github.com/dialog-db/dialog-db/issues/1190) and [#1227](https://github.com/dialog-db/dialog-db/issues/1227).
+
+Of premises that cost the same, the planner takes the one after which the rest
+of the rule costs least. Where that is the same too, it goes by what the
+premises are. It took the one listed first: the first one written or, in a rule
+read back from storage, the one whose relation's name sorts first.
+
+What this changes for you:
+
+- The order you write premises in no longer changes what a rule costs. It did
+  for a rule in six of the fixtures, one of them by nearly two to one, and for
+  one in five of random rules over a window of a keyed list.
+- A concept electing in its head, `(concept (?x :k/c {:v (max ?v)}) (?x :k/m* ?v))`,
+  is read as fast whatever it is called. At 1,500 subjects one name in two or
+  three took seconds, and the others less than a tenth of one.
+- A live query over a recursive rule follows a change for less. It planned the
+  rule's body again for each row it holds, and now once for each round of what
+  the change derives.
+- A rule that goes from one thing by two relations of many values, and on from
+  what each finds, follows the one to its end before it starts the other. Under
+  some names of the relations it read every pair of the two, in 10 s where 12 ms
+  is enough. Which of the two it starts still goes by their names, as nothing
+  says how many facts each holds.
+- Answers are the same, and so is what is stored. A query with no order of its
+  own may give its rows in another one than it did.
+
+Why: neither the order premises are listed in nor the name of what they read
+says anything of what they cost.
 
 ### A refusal of tied variables names what you wrote, in one order
 
@@ -8780,6 +8809,30 @@ Why: the maintainer's call that a command must not be many with no star (the sta
 #### Compatibility and migration
 
 - A command's facts in the channel hold for one tick and are not kept, so nothing stored is rewritten. A rule an unreleased build stored that reads or writes a command through `claim/many` keeps its identity and is left as it is; this release compiles the same definition to a rule of another identity, so storing the document again adds the new rule beside the old one. v0.5.0 has no notation, so no released replica holds such a rule, and nothing need be run.
+
+### A write into a layer lands after a commit through the branch
+
+[#1906](https://github.com/dialog-db/dialog-db/pull/1906), for [#1886](https://github.com/dialog-db/dialog-db/issues/1886).
+
+A `StackTransaction` that wrote into a durable layer was refused once after
+any commit through the branch, when the same stack had written the layer
+before, though the layer had not moved. It lands at the first try now.
+
+What this changes for you:
+
+- `stack.transaction()` no longer fails with `PublishError::VersionMismatch`
+  for that reason. A layer that did move still refuses it. A claim that a pull
+  put beside the layer's own does not move it while the layer stands at its
+  own: the write lands, and the next sync merges the two.
+- A loop that tries such a write again runs it once.
+
+Why: the check compared the layer's revision as the stack wrote it with the
+same revision read back, which has no signature. It compares the version and
+the tree.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes.
 
 ### Breaking: a set is a value Dialog-DB keeps, and a `distinct` gives one wherever it is read
 
