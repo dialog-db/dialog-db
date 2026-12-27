@@ -2536,7 +2536,7 @@ async fn it_groups_things_under_the_text_they_have_in_common() -> Result<()> {
 /// the value it is given.
 #[dialog_common::test]
 async fn it_draws_a_computed_value_for_each_holder_of_what_gives_it() -> Result<()> {
-    for (gives, drawn) in [("(?t text/length ?n)", "3"), ("(?n = ?t)", "red")] {
+    for (gives, drawn) in [("(?t text-length ?n)", "3"), ("(?n = ?t)", "red")] {
         finds_in(
             NAMESAKES,
             &[
@@ -3585,6 +3585,33 @@ async fn it_leaves_to_a_list_what_it_writes_whether_or_not_the_page_does() -> Re
             let drawn = format!("<main>{own}<ul></ul></main>");
             finds_in(facts, &[&read[..], &[&view]].concat(), &drawn).await?;
         }
+    }
+    Ok(())
+}
+
+/// A list that nothing ties to the page is found by the entry its row is,
+/// whatever the names of the variables: a log whose holder has another
+/// entry of another kind is no matter of the outer list.
+#[dialog_common::test]
+async fn it_finds_the_rows_of_a_list_by_no_order_of_names() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (m:1 :s/name "one"))
+        (assert (r:1 :s/log {"a" m:1}))"#;
+    for [room, key, entry, name] in [
+        ["?a", "?b", "?c", "?d"],
+        ["?z", "?b", "?c", "?d"],
+        ["?c", "?z", "?a", "?b"],
+        ["?b", "?a", "?z", "?c"],
+    ] {
+        let read = [
+            "(?p :s/title _)".to_string(),
+            format!("({room} :s/log {{{key} {entry}}})"),
+            format!("({entry} :s/name {name})"),
+            format!("({entry} :s/by {room})"),
+            format!("({room} :s/tag* ?t)"),
+            format!("(?view = [:main ... {{{key} [:li {name} ... #{{[:b ?t]}}]}}])"),
+        ];
+        let read: Vec<&str> = read.iter().map(String::as_str).collect();
+        finds_in(facts, &read, "<main><li>one</li></main>").await?;
     }
     Ok(())
 }

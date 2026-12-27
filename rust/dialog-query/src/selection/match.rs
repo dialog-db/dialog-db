@@ -387,10 +387,10 @@ impl Match {
     }
 
     /// What this row binds, in the order of the names, where that is all
-    /// there is to it: `None` for a row that cites a fact or was read from
-    /// a layer, which another row binding the same need not have been.
+    /// there is to it: `None` for a row that cites a fact, which another row
+    /// binding the same need not.
     pub(crate) fn uncited(&self) -> Option<Vec<(&str, &Binding)>> {
-        if !self.all_claims().is_empty() || self.layers() != Layers::default() {
+        if !self.all_claims().is_empty() {
             return None;
         }
         let mut bindings: Vec<(&str, &Binding)> = self

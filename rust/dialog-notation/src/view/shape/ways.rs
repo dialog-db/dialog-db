@@ -405,13 +405,14 @@ impl<'a> Ways<'a> {
                 premises.extend(more);
             }
             // What a row shows is read by it, also where nothing ties it to
-            // another thing.
-            for name in &part.tells {
-                let reads =
-                    |premise: &&usize| self.binds[**premise] && self.read[**premise].contains(name);
-                if !premises.iter().chain(&taken).any(|premise| reads(&premise)) {
-                    premises.extend(self.of.get(name.as_str()).into_iter().flatten());
-                }
+            // another thing: first what nothing determines, as what reads
+            // that may give the rest, and each time all of them at once.
+            for names in [&part.counts, &part.tells] {
+                let bound = premises.union(&taken).copied();
+                let bound = self.names(&bound.filter(|premise| self.binds[*premise]).collect());
+                let open = names.iter().filter(|name| !bound.contains(*name));
+                let open = open.filter_map(|name| self.of.get(name.as_str()));
+                premises.extend(open.flatten().copied().collect::<Vec<_>>());
             }
             if at == 0 && premises.is_empty() {
                 premises = self.nearest(parts, shown, &own);
