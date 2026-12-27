@@ -1546,6 +1546,34 @@ async fn it_renames_an_effect_in_either_order_on_a_filesystem_branch() -> Result
     renames(operator, branch).await
 }
 
+/// An effect changed and applied again under its name stands beside the one it
+/// was changed from, and both fire (#1774): a name is a fact about each. A
+/// revoke by the name takes both.
+#[dialog_common::test]
+async fn it_keeps_an_effect_beside_a_changed_one_of_its_name() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    let flip = desk.install(FLIP).await?;
+    let changed = desk
+        .install(&SEEN.replace(":app.todo/seen", ":app.todo/flip"))
+        .await?;
+    assert_ne!(flip, changed);
+    desk.apply("(assert (todo:1 :todo/status false))").await?;
+    desk.apply("(:todo/toggle! {:item todo:1})").await?;
+    assert_eq!(
+        desk.rows("(select (todo:1 :todo/status ?s))").await?,
+        vec!["(todo:1 :todo/status true)"]
+    );
+    assert!(desk.seen("todo:1").await?);
+    let (did, _) = desk
+        .apply("(retract (effect :todo/toggle! @name :app.todo/flip))")
+        .await?;
+    let gone: std::collections::BTreeSet<_> = revoked(&did).into_iter().collect();
+    assert_eq!(gone, [flip, changed].into());
+    Ok(())
+}
+
 /// An `induce` given a name and no trigger is taken with a warning: a
 /// revoke finds an effect by its trigger, so none finds it by the name.
 #[dialog_common::test]

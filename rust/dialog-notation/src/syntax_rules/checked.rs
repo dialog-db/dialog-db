@@ -973,7 +973,7 @@ fn compiled(
                 // What the text says of each form it came to.
                 let about = match &trees[*at] {
                     Syntax::Said(_, about) if !as_written => {
-                        match about_each(&expanded.forms, about, &words) {
+                        match about_each(&expanded.forms, about, words) {
                             Ok(about) => about,
                             Err((relation, error)) => {
                                 said.push(Diagnostic::refused(
