@@ -20,8 +20,8 @@ const FACTS: &str = r#"(assert (p:1 :r/best {"x" 7})) (assert (p:1 :p/key "k"))"
 /// The rule that worked before the last was saved, after the one it tests
 /// for.
 const OLDER: [&str; 2] = [
-    r#"(deduce (?p :r/c ?v) (?p :r/best {"z" ?v}))"#,
-    r#"(deduce (?p :r/best {"y" ?v}) (?p :r/best {"x" ?v}) (unless (?p :r/c ?v)))"#,
+    r#"(assert (?p :r/c ?v) (?p :r/best {"z" ?v}))"#,
+    r#"(assert (?p :r/best {"y" ?v}) (?p :r/best {"x" ?v}) (unless (?p :r/c ?v)))"#,
 ];
 
 /// How many rules are set aside, and the entry `y`.
@@ -59,14 +59,14 @@ async fn keeps_the_older(newer: &[&str]) -> Result<()> {
 
 #[dialog_common::test]
 async fn it_keeps_an_older_rule_of_a_collection() -> Result<()> {
-    keeps_the_older(&["(deduce (?p :r/best {?k ?v}) (?p :p/key ?k) (?p :r/c ?v))"]).await
+    keeps_the_older(&["(assert (?p :r/best {?k ?v}) (?p :p/key ?k) (?p :r/c ?v))"]).await
 }
 
 #[dialog_common::test]
 async fn it_keeps_an_older_rule_where_another_passes_the_value_along() -> Result<()> {
     keeps_the_older(&[
-        "(deduce (?p :r/b ?v) (?p :r/c ?v))",
-        "(deduce (?p :r/best {?k ?v}) (?p :p/key ?k) (?p :r/b ?v))",
+        "(assert (?p :r/b ?v) (?p :r/c ?v))",
+        "(assert (?p :r/best {?k ?v}) (?p :p/key ?k) (?p :r/b ?v))",
     ])
     .await
 }

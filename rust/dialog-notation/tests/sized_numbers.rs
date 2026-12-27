@@ -44,7 +44,7 @@ async fn holding(kind: &str, stored: &str) -> Result<Notebook> {
 /// What a rule concludes of `body`, `?out`.
 async fn concluded(notebook: &mut Notebook, body: &str) -> Result<Vec<String>> {
     notebook
-        .submit(&format!("(deduce (?p :c/out ?out) {body})"))
+        .submit(&format!("(assert (?p :c/out ?out) {body})"))
         .await?;
     Ok(notebook.submit("(select (?p :c/out ?v))").await?.0)
 }
@@ -154,7 +154,7 @@ async fn it_leaves_what_it_divides_as_it_is() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook.submit(STORED).await?;
         notebook
-            .submit(&format!("(deduce (?p :c/out {out}) {body})"))
+            .submit(&format!("(assert (?p :c/out {out}) {body})"))
             .await?;
         let mut rows = notebook.submit("(select (?p :c/out ?v))").await?.0;
         rows.sort();
@@ -182,7 +182,7 @@ async fn it_divides_nothing_by_a_zero() -> Result<()> {
                     ))
                     .await?;
                 notebook
-                    .submit(&format!("(deduce (?p :c/out ?r) (?p :c/n ?x) {quotient})"))
+                    .submit(&format!("(assert (?p :c/out ?r) (?p :c/n ?x) {quotient})"))
                     .await?;
                 let rows = notebook.submit("(select (?p :c/out ?v))").await?.0;
                 assert_eq!(rows, Vec::<String>::new(), "{kind}: {quotient}");
@@ -284,7 +284,7 @@ fn it_keeps_the_identity_of_a_quotient() {
     ] {
         let text = format!(
             "(claim :c/n :the xyz.c/n :as {kind}) (claim :c/out :the xyz.c/out :as any)
-             (deduce (?p :c/out ?r) (?p :c/n ?x) ({{:of ?x :by 2}} math-quotient ?r))"
+             (assert (?p :c/out ?r) (?p :c/n ?x) ({{:of ?x :by 2}} math-quotient ?r))"
         );
         let checked = check(&analyzer, &text);
         let rule = checked.steps().iter().find_map(|step| match step {

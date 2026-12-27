@@ -97,8 +97,8 @@ const SHAPES: &[Shape] = &[
     (
         "a short deduce",
         &[
-            "(deduce (?t :n/out ?x) (?t :n/a ?x) (?t :n/b ?y))",
-            "(deduce (?u :n/out ?a) (?u :n/b ?b) (?u :n/a ?a))",
+            "(assert (?t :n/out ?x) (?t :n/a ?x) (?t :n/b ?y))",
+            "(assert (?u :n/out ?a) (?u :n/b ?b) (?u :n/a ?a))",
             "(deduce {:when #{(?t :n/a ?x) (?t :n/b ?y)} :assert #{(?t :n/out ?x)}})",
         ],
         &["deduce rule:5RD1sXx7cinjpwY5xSwpopaNAnug2rCYJgCeA3KSrmzu"],
@@ -106,8 +106,8 @@ const SHAPES: &[Shape] = &[
     (
         "a short deduce that negates",
         &[
-            "(deduce (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x)) (unless (?t :n/c ?x)))",
-            "(deduce (?u :n/out ?y) (unless (?u :n/c ?y)) (unless (?u :n/b ?y)) (?u :n/a ?y))",
+            "(assert (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x)) (unless (?t :n/c ?x)))",
+            "(assert (?u :n/out ?y) (unless (?u :n/c ?y)) (unless (?u :n/b ?y)) (?u :n/a ?y))",
             "(deduce {:when #{(unless (?t :n/b ?x)) (?t :n/a ?x) (unless (?t :n/c ?x))}
                       :assert #{(?t :n/out ?x)}})",
         ],
@@ -116,24 +116,24 @@ const SHAPES: &[Shape] = &[
     (
         "one unless of two premises",
         &[
-            "(deduce (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x) (?t :n/c ?x)))",
-            "(deduce (?u :n/out ?y) (unless (?u :n/c ?y) (?u :n/b ?y)) (?u :n/a ?y))",
+            "(assert (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x) (?t :n/c ?x)))",
+            "(assert (?u :n/out ?y) (unless (?u :n/c ?y) (?u :n/b ?y)) (?u :n/a ?y))",
         ],
         &["deduce rule:dEF5FumRdeGR5Doz6DKfLPyb5JmMrbYQhVc9KkJYsFN"],
     ),
     (
         "a deduce* of two facts",
         &[
-            "(deduce* [(?t :n/out ?x) (?t :n/more ?x)] (?t :n/a ?x) (unless (?t :n/b ?x)))",
-            "(deduce* [(?u :n/more ?y) (?u :n/out ?y)] (unless (?u :n/b ?y)) (?u :n/a ?y))",
+            "(deduce {:when #{(?t :n/a ?x) (unless (?t :n/b ?x))} :assert #{(?t :n/out ?x) (?t :n/more ?x)}})",
+            "(deduce {:when #{(unless (?u :n/b ?y)) (?u :n/a ?y)} :assert #{(?u :n/more ?y) (?u :n/out ?y)}})",
         ],
         &["deduce rule:6SrDzjcTVP6YcDf8GDvG2pg2ypxSRNzcWCUYmQT7v9vK"],
     ),
     (
         "a deduce of a fact with no subject, its value a record",
         &[
-            "(deduce (:n/note {:x ?x}) (?t :n/a ?x))",
-            "(deduce (:n/note {:x ?y}) (?invocation :n/a ?y))",
+            "(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
+            "(deduce {:when #{(?invocation :n/a ?y)} :assert #{(:n/note {:x ?y})}})",
             "(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
         ],
         &["deduce rule:6Ym5WEWba54EXRdXNitAakgfEUKG7r5vCzDZ35qNtziK"],
@@ -141,21 +141,21 @@ const SHAPES: &[Shape] = &[
     (
         "a deduce of a fact with no subject, its value a variable",
         &[
-            "(deduce (:n/out ?x) (?t :n/a ?x))",
-            "(deduce (:n/out ?y) (?invocation :n/a ?y))",
+            "(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/out ?x)}})",
+            "(deduce {:when #{(?invocation :n/a ?y)} :assert #{(:n/out ?y)}})",
         ],
         &["deduce rule:ypCixAXZXezdTU2cGjdY5AwyM1HEBoDn7vyeML713S6"],
     ),
     (
         "a deduce of a fact with no subject, its value a constant",
-        &["(deduce (:n/out \"some\") (?t :n/a ?x))"],
+        &["(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/out \"some\")}})"],
         &["deduce rule:AThyqmfuseXHn78rGELaYEgYAxpnBR5PcQuWTUsRTPDw"],
     ),
     (
         "a deduce of two facts with no subject",
         &[
-            "(deduce* [(:n/out ?x) (:n/note {:x ?x})] (?t :n/a ?x))",
-            "(deduce* [(:n/note {:x ?y}) (:n/out ?y)] (?t :n/a ?y))",
+            "(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/out ?x) (:n/note {:x ?x})}})",
+            "(deduce {:when #{(?t :n/a ?y)} :assert #{(:n/note {:x ?y}) (:n/out ?y)}})",
         ],
         &["deduce rule:2hPXHPf3DyA2YwMsGrE7X98oicBL7h1SmLG7NyS7L244"],
     ),
@@ -180,31 +180,31 @@ const SHAPES: &[Shape] = &[
     (
         "a concept of a declared claim",
         &[
-            "(concept (?t :n/pair {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y) (unless (?t :n/c ?x)))",
-            "(concept (?u :n/pair {:y ?b :x ?a}) (unless (?u :n/c ?a)) (?u :n/b ?b) (?u :n/a ?a))",
+            "(assert (?t :n/pair {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y) (unless (?t :n/c ?x)))",
+            "(assert (?u :n/pair {:y ?b :x ?a}) (unless (?u :n/c ?a)) (?u :n/b ?b) (?u :n/a ?a))",
         ],
         &["deduce rule:9ZPyaTj5S5xJntW12tnVEkmMB171Jsj2zyCJFrCyoB5y"],
     ),
     (
         "a concept of an inferred claim",
         &["(claim :n/fresh :the concept.n/fresh :as {:x text :y text})
-           (concept (?t :n/fresh {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y))"],
+           (assert (?t :n/fresh {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y))"],
         &["deduce rule:B7PVMBG8F2RSgr2E6YsvqCR6yH9XZXRJHfBqFz8649ga"],
     ),
     (
         "a concept named in full",
-        &["(concept (?t :xyz.n/full {:x ?x}) (?t :n/a ?x) (unless (?t :n/b ?x)))"],
+        &["(assert (?t :xyz.n/full {:x ?x}) (?t :n/a ?x) (unless (?t :n/b ?x)))"],
         &["deduce rule:FpQG5u12eEMkGXXnTEw6LkZuUARFtVGCW2CLoegSzRnh"],
     ),
     (
         "a concept whose field is bound to a list",
         &["(claim :n/listed :the concept.n/listed :as {:x any})
-           (concept (?t :n/listed {:x ?l}) (?t :n/a ?x) (?t :n/b ?y) (?l = [?x ?y]))"],
+           (assert (?t :n/listed {:x ?l}) (?t :n/a ?x) (?t :n/b ?y) (?l = [?x ?y]))"],
         &["deduce rule:5MyVi2HuDRPZnNEnuNbyNp4rqEMbrr29Uuce7boU6x4x"],
     ),
     (
         "a concept of the greatest",
-        &["(concept (?t :xyz.n/best {:x ?x :rank (max ?r)})
+        &["(assert (?t :xyz.n/best {:x ?x :rank (max ?r)})
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
         &[
             "deduce rule:9aMzQ1WtPxJCY25CwLQMJpKCJq7s8WpkqKz9V3doDJSQ",
@@ -213,7 +213,7 @@ const SHAPES: &[Shape] = &[
     ),
     (
         "a concept of the least",
-        &["(concept (?t :xyz.n/best {:x ?x :rank (min ?r)})
+        &["(assert (?t :xyz.n/best {:x ?x :rank (min ?r)})
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
         &[
             "deduce rule:G39wR1ewCtgzy2xJhx3TvCFXVWtMHgTf6a7GVY74pZqE",
@@ -263,11 +263,11 @@ fn it_keeps_the_identity_of_a_rule_of_each_prelude_shape() -> Result<()> {
 /// hexadecimal.
 const STORED: &[(&str, &str)] = &[
     (
-        "(deduce (?t :n/out ?x) (?t :n/a ?x :in _) (unless (?t :n/b ?x :in _)) (unless (?t :n/c ?x :in _)))",
+        "(assert (?t :n/out ?x) (?t :n/a ?x :in _) (unless (?t :n/b ?x :in _)) (unless (?t :n/c ?x :in _)))",
         "a26472756c65a3647768656e81a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e6566646564756365a1627e30a1637468656978797a2e6e2f6f757466756e6c65737382a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f626b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f636b63617264696e616c697479636f6e6566666f726d617406",
     ),
     (
-        "(deduce (:n/note {:x ?x}) (?t :n/a ?x :in _))",
+        "(deduce {:when #{(?t :n/a ?x :in _)} :assert #{(:n/note {:x ?x})}})",
         "a26472756c65a2647768656e82a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a0626f66a1656d61746368a1636d61708282a165746578743a677061796c6f6164a1636d61708182a165746578743a6178a1613fa1646e616d65627e3082a165746578743a6872656c6174696f6ea167656e746974793a6b78797a2e6e2f6e6f74653a666173736572746b656e746974792f66726f6d6664656475636581a3626973a1656d61746368a1636d61708182a165746578743a6178a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a1637468656a78797a2e6e2f6e6f746566666f726d617406",
     ),
     (

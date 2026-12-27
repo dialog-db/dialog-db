@@ -17,7 +17,7 @@ Here is everything Bob writes for his grocery list:
 (claim :grocery/item :the demo.grocery/item :as {:name text :done boolean})
 
 ; Something on the list.
-(concept (?item :grocery/item {:name ?name :done ?done})
+(assert (?item :grocery/item {:name ?name :done ?done})
   (?item :grocery/name ?name)
   (?item :grocery/done ?done))
 
@@ -46,7 +46,7 @@ How many is said where the relation is used. `:grocery/tag` is the last value wr
 (assert (item:1 :grocery/tag* "dairy"))   ; dairy is added beside the others
 ```
 
-A definition whose head holds one value refuses a premise that may give several: `(concept (?item :grocery/label {:tag ?tag}) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag. The values one rule writes are written at once, so none of them is the last: a rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
+A definition whose head holds one value refuses a premise that may give several: `(assert (?item :grocery/label {:tag ?tag}) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag. The values one rule writes are written at once, so none of them is the last: a rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
 
 The third claim is of a **command**, which nothing in the claim shows. A command is any relation written into the channel, with a `!` after its name (see [Layers and Commands](./layers.md)).
 
@@ -149,7 +149,7 @@ Expanding is itself done by rules. A **rule about syntax** is an ordinary rule t
 
 ```clj
 (claim :app/greeting :the demo.app/greeting :as text)
-(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+(assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))
 ```
 
@@ -159,7 +159,7 @@ No order decides between rules about syntax. Every one that fits a form is in fo
 
 ```clj
 (claim :app/greeted :the demo.app/greeted :as text)
-(concept (?form :syntax-expansion* `(assert (?who :app/greeted ?text)))
+(assert (?form :syntax-expansion* `(assert (?who :app/greeted ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))
 ```
 
@@ -241,15 +241,15 @@ The concept takes the same steps. It expands to a `deduce`, since what it derive
 
 The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in `:memory` unless its conclusion names [another layer](./layers.md), and the canonical form writes `_` there for `:memory`.
 
-If a head holds `(max ?x)`, the concept picks: `(concept (?shop :grocery/newest {:at (max ?at) :item ?item}) …)` gives each shop the one record with the greatest `:at`. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather.
+If a head holds `(max ?x)`, the concept picks: `(assert (?shop :grocery/newest {:at (max ?at) :item ?item}) …)` gives each shop the one record with the greatest `:at`. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather.
 
 The view becomes a concept first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to `concept`, with the claim of `:grocery/row` that a view brings with it:
 
 ```clj
-(concept (?item :grocery/row {:html [:li
-                                     [:input {:type "checkbox" :checked ?done
-                                              :onchange (:grocery/toggle! {:item ?item})}]
-                                     ?name]})
+(assert (?item :grocery/row {:html [:li
+                                    [:input {:type "checkbox" :checked ?done
+                                             :onchange (:grocery/toggle! {:item ?item})}]
+                                    ?name]})
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 

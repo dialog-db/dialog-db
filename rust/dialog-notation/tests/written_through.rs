@@ -363,7 +363,8 @@ async fn it_retracts_what_an_effect_reads_until_nothing_fires_it() -> Result<()>
         for pulled in [false, true] {
             let (mut ours, mut theirs) = Notebook::open_two().await?;
             ours.submit(CLAIMS).await?;
-            ours.submit("(claim :t/label :the demo.t/label :as text)").await?;
+            ours.submit("(claim :t/label :the demo.t/label :as text)")
+                .await?;
             if pulled {
                 ours.submit(rule).await?;
                 theirs.submit(CLAIMS).await?;

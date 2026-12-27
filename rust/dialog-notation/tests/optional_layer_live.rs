@@ -116,29 +116,29 @@ const CLAIMS: &str = "(claim :n/w* :the app.n/w :as natural) (claim :h/one :the 
 /// with the value that may be missing left out and kept.
 const RULES: [(&str, &str); 6] = [
     (
-        "(deduce (?a :h/r* ?x) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(assert (?a :h/r* ?x) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :h/r* ?x",
     ),
     (
-        "(deduce (?a :h/r* ?x) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(assert (?a :h/r* ?x) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :h/r* ?x",
     ),
     (
         "(claim :k/r* :the demo.k/r :as {:x natural})
-         (concept (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+         (assert (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
         "(claim :k/r* :the demo.k/r :as {:x natural})
-         (concept (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+         (assert (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
-        "(deduce (?a :h/o* {:x ?x :y (option ?y)}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(assert (?a :h/o* {:x ?x :y (option ?y)}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :h/o* ?r",
     ),
     (
-        "(deduce (?a :h/o* {:x ?x :y (option ?y)}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(assert (?a :h/o* {:x ?x :y (option ?y)}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :h/o* ?r",
     ),
 ];

@@ -27,12 +27,12 @@ const CLAIMS: &str = r#"
 
 /// The board's view, kept as a shape.
 const VIEW: &str = r#"
-(deduce (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
+(assert (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))"#;
 
 /// A rule reading the board's view as stored.
-const BUSY: &str = "(deduce (?b :board/busy true) (?b :board/view ?v))";
+const BUSY: &str = "(assert (?b :board/busy true) (?b :board/view ?v))";
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
@@ -103,7 +103,7 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
 (claim :list/item* :the app.list/item :as entity)
 (claim :card/title :the app.card/title :as text)
 (claim :list/view :the app.list/view :as any)
-(deduce (?l :list/view {:items [... #{{:title ?t}}]})
+(assert (?l :list/view {:items [... #{{:title ?t}}]})
   (?l :list/name _)
   (?l :list/item* ?i)
   (?i :card/view {:html ?h})
@@ -210,7 +210,10 @@ fn it_tells_a_check_from_before_another_document_landed() -> Result<()> {
 fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     checked(&mut analyzer, CLAIMS)?;
-    checked(&mut analyzer, "(claim :board/tag* :the app.board/tag :as text)")?;
+    checked(
+        &mut analyzer,
+        "(claim :board/tag* :the app.board/tag :as text)",
+    )?;
     let waiting = check(&analyzer, VIEW);
     for facts in [
         r#"(assert (b:1 :board/name "Home"))"#,
@@ -265,7 +268,7 @@ async fn it_answers_a_rule_folding_what_a_select_folded() -> Result<()> {
         (assert (b:1 :board/tag* "a"))
         (assert (b:1 :board/tag* "b"))"#;
     let select = "(select (?b :board/tag* (count ?n)))";
-    let rule = "(concept (?b :board/tags {:n ?n}) (?b :board/tag* (count ?n)))";
+    let rule = "(assert (?b :board/tags {:n ?n}) (?b :board/tag* (count ?n)))";
     let mut answered = Vec::new();
     for first in ["", select] {
         let mut notebook = Notebook::open().await?;

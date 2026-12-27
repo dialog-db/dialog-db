@@ -54,7 +54,7 @@ fn writes() -> [(&'static str, &'static str); 3] {
         ("an assert", r#"(assert (x:1 :kept/v "v"))"#),
         (
             "a rule's conclusion",
-            "(deduce (?t :kept/v ?n) (?t :t/n ?n))",
+            "(assert (?t :kept/v ?n) (?t :t/n ?n))",
         ),
         (
             "a command's rule",
@@ -66,7 +66,8 @@ fn writes() -> [(&'static str, &'static str); 3] {
 
 /// What `notebook` holds of `:t/n` and of the kept name.
 async fn held(notebook: &mut Notebook, attribute: &str) -> Result<(Vec<String>, Vec<String>)> {
-    let claims = format!("(claim :t/n :the xyz.t/n :as text) (claim :kept/v :the {attribute} :as text)");
+    let claims =
+        format!("(claim :t/n :the xyz.t/n :as text) (claim :kept/v :the {attribute} :as text)");
     Ok((
         notebook
             .submit(&format!("{claims} (select (?t :t/n ?n))"))
@@ -170,7 +171,7 @@ async fn it_refuses_a_claim_and_a_concept_of_a_name_that_is_dialogs() -> Result<
     for name in ["title", "title*", "dialog/title"] {
         for document in [
             format!("(claim :{name} :the xyz.t/title :as text)"),
-            format!("(concept (?t :{name} {{:n ?n}}) (?t :t/n ?n))"),
+            format!("(assert (?t :{name} {{:n ?n}}) (?t :t/n ?n))"),
         ] {
             let mut notebook = Notebook::open().await?;
             let refused = notebook

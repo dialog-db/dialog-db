@@ -43,7 +43,7 @@ Most facts do not name one. Three rules say what they mean, and they are the sam
 
 So with no `:in`, a fact is in `:memory`. With a `!` at the end of the relation's name, it is in `:channel`. A fact cannot have both a `!` and an `:in`.
 
-What a [rule](./queries.md#rules) derives is stored nowhere, and is in the layer its conclusion names: `:memory`, unless it says another. A read finds it as it finds a fact stored there. `(concept (?item :grocery/item {:name ?name} :in ?layer) (?item :grocery/name ?name :in ?layer))` concludes each item in the layer that holds its name. A `:memory` conclusion may read other layers, and the other way round.
+What a [rule](./queries.md#rules) derives is stored nowhere, and is in the layer its conclusion names: `:memory`, unless it says another. A read finds it as it finds a fact stored there. `(assert (?item :grocery/item {:name ?name} :in ?layer) (?item :grocery/name ?name :in ?layer))` concludes each item in the layer that holds its name. A `:memory` conclusion may read other layers, and the other way round.
 
 A premise of a [concept](./definitions.md), a view or a rule follows the same table, whoever reads the definition. One that should see the session says `:in :session` itself. Where `:todo/open` is a concept that concludes in `:memory`, `(select (?t :todo/open {:title ?x} :in :session))` finds nothing. What a view derives is always in `:memory`, and a read of it in another layer is refused.
 

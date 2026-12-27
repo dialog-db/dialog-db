@@ -52,10 +52,10 @@ const NOTEBOOKS: &str = r#"
 /// The same outline as a concept answering each entry, gathered.
 const ANSWERED: &str = r#"
     (claim :nb/entry* :the xyz.nb/entry :as {:block entity :key text})
-    (concept (?n :nb/entry* {:key ?k :block ?b})
+    (assert (?n :nb/entry* {:key ?k :block ?b})
       (?n :nb/blocks* {?k ?b}))
     (claim :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
-    (concept (?n :nb/outline {:title ?t :blocks (distinct ?e)})
+    (assert (?n :nb/outline {:title ?t :blocks (distinct ?e)})
       (?n :nb/title ?t)
       (?n :nb/entry* ?e))
 "#;
@@ -89,7 +89,7 @@ async fn it_collects_a_reads_variable_as_a_set() -> Result<()> {
     assert_eq!(
         outline(
             r#"(claim :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
-               (concept (?n :nb/outline {:title ?t :blocks (distinct ?b)})
+               (assert (?n :nb/outline {:title ?t :blocks (distinct ?b)})
                  (?n :nb/title ?t)
                  (?n :nb/blocks* {?k ?b}))"#
         )
@@ -113,7 +113,7 @@ async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
     let error = refused(
         &mut notebook,
         r#"(claim :nb/leak :the xyz.nb/leak :as {:blocks any :key text})
-           (concept (?n :nb/leak {:key ?k :blocks (distinct ?b)})
+           (assert (?n :nb/leak {:key ?k :blocks (distinct ?b)})
              (?n :nb/title ?t)
              (?n :nb/blocks* {?k ?b}))"#,
     )
@@ -129,7 +129,7 @@ async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
 /// read's term, at every key, `{_ (distinct ?b)}`.
 const FOLDED: &str = r#"
     (claim :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
-    (concept (?n :nb/outline {:title ?t :blocks ?b})
+    (assert (?n :nb/outline {:title ?t :blocks ?b})
       (?n :nb/title ?t)
       (?n :nb/blocks* {_ (distinct ?b)}))
 "#;
@@ -185,7 +185,7 @@ async fn it_refuses_a_distinct_over_two_reads() -> Result<()> {
     let error = refused(
         &mut notebook,
         r#"(claim :nb/two :the xyz.nb/two :as {:blocks any :title text})
-           (concept (?n :nb/two {:title ?t :blocks ?b})
+           (assert (?n :nb/two {:title ?t :blocks ?b})
              (?n :nb/title ?t)
              (?n :nb/blocks* {_ (distinct ?b)})
              (?n :nb/title (distinct ?b)))"#,
@@ -208,7 +208,7 @@ async fn it_points_a_keyed_read_collecting_its_value_at_the_named_read() -> Resu
     let error = refused(
         &mut notebook,
         r#"(claim :nb/old :the xyz.nb/old :as {:blocks any :title text})
-           (concept (?n :nb/old {:title ?t :blocks ?b})
+           (assert (?n :nb/old {:title ?t :blocks ?b})
              (?n :nb/title ?t)
              (?n :nb/blocks* (distinct ?b)))"#,
     )

@@ -93,7 +93,7 @@ async fn a_subscription_over_several_relations_with_a_pattern_answers_as_the_sel
 {
     let definitions = format!(
         "(claim :t/card :the xyz.t/card :as {{:name text :tags any}})
-                 (concept (?x :t/card {{:name ?a :tags (distinct ?g)}}) {FACT} (?x :t/tag* ?g))"
+                 (assert (?x :t/card {{:name ?a :tags (distinct ?g)}}) {FACT} (?x :t/tag* ?g))"
     );
     let mut notebook = holding(&definitions).await?;
     let plain = plain(&mut notebook).await?;

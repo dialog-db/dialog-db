@@ -49,9 +49,9 @@ const CLAIMS: &str = r#"(claim :c/done :the app.c/done :as text)
 (claim :o/out* :the app.o/out :as text)
 (claim :o/count :the app.o/count :as integer)
 (claim :c/ready :the app.c/ready :as {:done text :note text})
-(concept (?t :c/ready {:done ?d :note ?n}) (?t :c/done ?d) (?t :c/note ?n))
+(assert (?t :c/ready {:done ?d :note ?n}) (?t :c/done ?d) (?t :c/note ?n))
 (claim :o/open* :the app.o/open :as text)
-(concept (?t :o/open* ?v) (?t :o/v* ?v) (unless (?t :o/hold true)))"#;
+(assert (?t :o/open* ?v) (?t :o/v* ?v) (unless (?t :o/hold true)))"#;
 
 /// The effect of #1339: what is done is taken out of `:o/v`.
 const TAKES: &str = r#"(effect (?x :c/done ?v) @name :app/e
@@ -480,7 +480,7 @@ where
   (?x :order/address ?a)
   (assert (?x :order/shipping ?a)))";
     let on_ready = "(claim :order/ready :the app.order/ready :as {:address text})
-                    (concept (?x :order/ready {:address ?a})
+                    (assert (?x :order/ready {:address ?a})
   (?x :order/paid true)
   (?x :order/address ?a))
 (effect (?x :order/ready {:address ?a}) @name :app/ship
@@ -642,7 +642,7 @@ where
         ("(?x :o/any* ?k :in _)", "app.o/tag"),
     ];
     let derives =
-        "(claim :o/any* :the app.o/any :as text)\n(deduce (?t :o/any* ?v) (?t :o/tag* ?v :in _))";
+        "(claim :o/any* :the app.o/any :as text)\n(assert (?t :o/any* ?v) (?t :o/tag* ?v :in _))";
     for (head, the) in heads {
         for ours in ["none", "before", "after", "both"] {
             let case = format!("{head}, this replica writes the layer: {ours}");
@@ -744,7 +744,7 @@ where
     use dialog_repository::{LayerDeclaration, LayerType};
     let claims = "(claim :m/text :the app.m/v :as text)
         (claim :o/any :the app.o/any :as text)
-        (deduce (?t :o/any ?v) (?t :m/text ?v :in _))";
+        (assert (?t :o/any ?v) (?t :m/text ?v :in _))";
     let written = |is: &str| Value::String(is.into());
     for head in ["(?x :m/text ?k :in _)", "(?x :o/any ?k :in _)"] {
         for layer in [None, Some("memory:a"), Some("session:"), Some("session:s")] {
@@ -830,10 +830,10 @@ where
     Peer<S, Session>: Writer,
 {
     let claims = "(claim :o/blocked :the app.o/blocked :as text)";
-    let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
-    let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
+    let noted = "(assert (?t :o/blocked ?v) (?t :c/note ?v))";
+    let done = "(assert (?t :o/blocked ?v) (?t :c/done ?v))";
     let free = r#"(claim :o/free* :the app.o/free :as text)
-                  (concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
+                  (assert (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
         (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     for into in ["", done] {
         let rules = format!("{claims}\n{noted}\n{free}");
@@ -883,8 +883,8 @@ where
 {
     let claims = "(claim :o/blocked :the app.o/blocked :as text)";
     let effect = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";
-    let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
-    let both = "(deduce (?t :o/blocked ?v) (?t :c/note ?v) (?t :o/v* ?v))";
+    let noted = "(assert (?t :o/blocked ?v) (?t :c/note ?v))";
+    let both = "(assert (?t :o/blocked ?v) (?t :c/note ?v) (?t :o/v* ?v))";
     // The second rule concludes what the first one did: nothing is new.
     for (held, arrives, fired) in [("", noted, true), ("", both, true), (noted, both, false)] {
         let rules = format!("{claims}\n{held}\n{effect}");
@@ -1072,10 +1072,10 @@ where
     Peer<S, Session>: Writer,
 {
     let claims = "(claim :o/blocked :the app.o/blocked :as text)";
-    let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
-    let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
+    let noted = "(assert (?t :o/blocked ?v) (?t :c/note ?v))";
+    let done = "(assert (?t :o/blocked ?v) (?t :c/done ?v))";
     let free = r#"(claim :o/free* :the app.o/free :as text)
-                  (concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
+                  (assert (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
         (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     let blocked = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";
     let commits = async |n: &mut Notebook<Peer<S, Session>>, changes| -> Result<()> {
@@ -1166,7 +1166,8 @@ async fn reads_the_newer_side_until_they_merge<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let derived = "(claim :o/any* :the app.o/any :as text)\n(deduce (?t :o/any* ?v) (?t :c/done ?v))";
+    let derived =
+        "(claim :o/any* :the app.o/any :as text)\n(assert (?t :o/any* ?v) (?t :c/done ?v))";
     for head in ["(?x :c/done ?k :in _)", "(?x :o/any* ?k :in _)"] {
         // Either replica's side of the layer the newer. The side with more
         // commits is, by far enough: with about as many on each, the hash of

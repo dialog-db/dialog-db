@@ -267,7 +267,7 @@ fn it_refuses_a_misplaced_fact_with_no_subject() -> Result<()> {
         }),
         (
             "(claim :demo/k :the demo.demo/k :as {:html any})
-             (concept (?t :demo/k {:html [:p {:onclick (:demo/ping {:n ?n} :in channel:outbox)} ?n]})
+             (assert (?t :demo/k {:html [:p {:onclick (:demo/ping {:n ?n} :in channel:outbox)} ?n]})
                (?t :demo/m ?n))",
             |e| matches!(e, Error::Handler(..)),
         ),
@@ -334,10 +334,13 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     );
     // A `!` before the star is a `!` name too: declare the plain starred
     // name, `:demo/go*`.
-    let errors: Vec<Error> = check(&Analyzer::new()?, "(claim :demo/go!* :the demo.go/go :as text)")
-        .refusals()
-        .filter_map(|said| said.refusal.clone())
-        .collect();
+    let errors: Vec<Error> = check(
+        &Analyzer::new()?,
+        "(claim :demo/go!* :the demo.go/go :as text)",
+    )
+    .refusals()
+    .filter_map(|said| said.refusal.clone())
+    .collect();
     assert!(
         matches!(errors.as_slice(), [Error::BangClaim(_, name, plain)]
             if name == ":demo/go!*" && plain == ":demo/go*"),
@@ -364,7 +367,7 @@ fn it_reads_no_bang_of_a_concept() -> Result<()> {
     let checked = check(
         &Analyzer::new()?,
         "(claim :demo/n :the demo.n/n :as text)
-         (concept (?t :app.demo/named {:n ?n}) (?t :demo/n ?n))
+         (assert (?t :app.demo/named {:n ?n}) (?t :demo/n ?n))
          (claim :demo/seen* :the demo.seen/seen :as text)
          (induce {:when   #{(?t :app.demo/named! {:n ?n})}
                   :assert #{(?t :demo/seen* ?n)}})",
@@ -433,12 +436,12 @@ async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> 
     const CLAIM: &str = "(claim :demo/ping :the demo.ping/ping :as {:n text})";
     const M: &str = "(claim :demo/m :the demo.m/m :as text)";
     for definition in [
-        "(concept (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
-        "(concept (?t :demo/ping! ?n) (?t :demo/m ?n))",
-        "(concept (?t :demo/ping*! {:n ?n}) (?t :demo/m ?n))",
-        "(concept (?t :demo/ping!* {:n ?n}) (?t :demo/m ?n))",
+        "(assert (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
+        "(assert (?t :demo/ping! ?n) (?t :demo/m ?n))",
+        "(assert (?t :demo/ping*! {:n ?n}) (?t :demo/m ?n))",
+        "(assert (?t :demo/ping!* {:n ?n}) (?t :demo/m ?n))",
         "(view/html (?t :demo/ping! [:p ?n]) (?t :demo/m ?n))",
-        "(deduce (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
+        "(assert (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
     ] {
         let mut documents = vec![
             format!("{CLAIM} {M} {definition}"),

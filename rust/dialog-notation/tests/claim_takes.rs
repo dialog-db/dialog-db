@@ -37,7 +37,7 @@ fn claims(star: &str, kind: &str) -> String {
 fn ways(star: &str, value: &str) -> [String; 4] {
     [
         format!("(assert (c:1 :c/v{star} {value}))"),
-        format!("(deduce (?e :c/v{star} {value}) (?e :c/go _))"),
+        format!("(assert (?e :c/v{star} {value}) (?e :c/go _))"),
         format!("(induce {{:when #{{(?e :c/go _)}} :assert #{{(?e :c/v{star} {value})}}}})"),
         format!("(effect (?e :c/go _) (assert (?e :c/v{star} {value})))"),
     ]
@@ -105,7 +105,10 @@ fn it_refuses_one_in_a_member_and_under_several_claims() -> Result<()> {
                 "{write}: {found:?}"
             );
         }
-        let two = format!("{} (claim :c/v :the xyz.c/w :as text)", claims("", "natural"));
+        let two = format!(
+            "{} (claim :c/v :the xyz.c/w :as text)",
+            claims("", "natural")
+        );
         for write in ways("", value) {
             let found = refusals(&format!("{two} {write}"))?;
             assert!(

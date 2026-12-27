@@ -112,7 +112,7 @@ async fn read(
         let body = body.join(" ");
         book.submit(&format!(
             "(claim :q/{name}-{at}* :the demo.q/{name}-{at} :as {{:k text}})
-                              (concept (?m :q/{name}-{at}* {{:k ?k}}) {body})"
+                              (assert (?m :q/{name}-{at}* {{:k ?k}}) {body})"
         ))
         .await?;
         let (_, _standing, mut live) =
@@ -247,8 +247,10 @@ async fn it_reads_a_window_alone_whose_bounds_are_facts_or_computed() -> Result<
 #[dialog_common::test]
 async fn it_reads_no_list_once_for_each_pair() -> Result<()> {
     let mut book = lists().await?;
-    book.submit("(claim :u/reads* :the eg.u/reads :as entity) (claim :m/key :the eg.m/key :as text)")
-        .await?;
+    book.submit(
+        "(claim :u/reads* :the eg.u/reads :as entity) (claim :m/key :the eg.m/key :as text)",
+    )
+    .await?;
     let users: String = (0..20)
         .map(|at| {
             format!(
@@ -327,7 +329,7 @@ async fn it_answers_as_the_comparison_does_whatever_the_bound() -> Result<()> {
                 let submitted = book
                     .submit(&format!(
                         "(claim ({name} {{:k text}}) :eg.q/of-{at}-{by}-{side})
-                         (concept (?c {name} {{:k ?k}}) (?c :l/log {{?k ?m}}) {comparison})"
+                         (assert (?c {name} {{:k ?k}}) (?c :l/log {{?k ?m}}) {comparison})"
                     ))
                     .await;
                 // A key given by `=` that no entry can have is refused.

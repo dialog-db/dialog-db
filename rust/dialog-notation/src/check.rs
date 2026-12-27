@@ -2109,17 +2109,17 @@ mod tests {
                 "(claim :todo/text :the xyz.todo/text :as text)",
                 "(claim :out/n :the xyz.out/n :as text)",
                 "(claim :task/item :the demo.task/item :as {:title text})
-                 (concept (?t :task/item {:title ?x}) (?t :todo/text ?x))",
-                "(deduce (?t :out/n ?x) (?t :task/item {:title ?x}))",
+                 (assert (?t :task/item {:title ?x}) (?t :todo/text ?x))",
+                "(assert (?t :out/n ?x) (?t :task/item {:title ?x}))",
                 "(select (?t :task/item {:title ?x}))",
             ],
             // A concept over another concept beside what reads it.
             vec![
                 "(claim :alt/text :the xyz.alt/text :as text)",
                 "(claim :alt/card :the xyz.alt/card :as {:text text})
-                 (concept (?a :alt/card {:text ?x}) (?a :alt/text ?x))",
+                 (assert (?a :alt/card {:text ?x}) (?a :alt/text ?x))",
                 "(claim :doc/plain :the demo.doc/plain :as {:text any})
-                 (concept (?d :doc/plain {:text ?x}) (?d :alt/card {:text ?x}))",
+                 (assert (?d :doc/plain {:text ?x}) (?d :alt/card {:text ?x}))",
                 "(select (?d :doc/plain {:text ?x}))",
             ],
         ];
@@ -2150,7 +2150,7 @@ mod tests {
                (claim :todo/state* :the xyz.todo/state :as [:open :done])
                (claim :todo/list :the xyz.todo/list :as entity)
                (claim :todo/card* :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
-               (concept (?t :todo/card* {:text ?x :state ?s :list ?l})
+               (assert (?t :todo/card* {:text ?x :state ?s :list ?l})
                  (?t :todo/text ?x)
                  (?t :todo/state* ?s)
                  (?t :todo/list ?l))"#,
@@ -2217,11 +2217,11 @@ mod tests {
   (assert (?t :todo/text ?x :todo/done false))) ; and that is all
 
 ; What is left to do.
-(deduce (?t :todo/pending ?x)
+(assert (?t :todo/pending ?x)
   (?t :todo/text ?x)
   (?t :todo/done false))
 
-(deduce (?t :todo/completed ?x)
+(assert (?t :todo/completed ?x)
   (?t :todo/text ?x)
   (?t :todo/done true))
 ",
@@ -2402,13 +2402,13 @@ mod tests {
     const LIST: &str = "(claim :todo/text :the xyz.todo/text :as text)
 (claim :todo/list :the xyz.todo/list :as entity)
 (claim :todo/item :the xyz.todo/item :as {:list entity :text text})
-(concept (?t :todo/item {:text ?x :list ?l})
+(assert (?t :todo/item {:text ?x :list ?l})
   (?t :todo/text ?x)
   (?t :todo/list ?l))
 
 (claim :list/items* :the xyz.list :as {position entity})
 (claim :list/entry* :the demo.list/entry :as {:item entity :key text})
-(concept (?l :list/entry* {:key ?k :item ?i})
+(assert (?l :list/entry* {:key ?k :item ?i})
   (?l :list/items* {?k ?i}))
 ";
 
@@ -2469,7 +2469,7 @@ mod tests {
 (assert (todo:1 :todo/text \"milk\" :todo/list list:1))
 
 ; What is on a list.
-(deduce (?t :listed/text ?x) (?t :todo/item {{:text ?x :list ?l}}))
+(assert (?t :listed/text ?x) (?t :todo/item {{:text ?x :list ?l}}))
 "
         );
         let checked = check(&Analyzer::new()?, &text);
@@ -2499,7 +2499,7 @@ mod tests {
 (nowhere ?t)
 
 ; What is on a list.
-(deduce (?t :listed/text ?x) (?t :todo/item {{:text ?x :list ?l}}))
+(assert (?t :listed/text ?x) (?t :todo/item {{:text ?x :list ?l}}))
 "
         );
         let whole = check(&Analyzer::new()?, &text);
@@ -2606,13 +2606,13 @@ mod tests {
         let claims = "(claim :b/n :the xyz.b/n :as text)
                       (claim :b/m :the xyz.b/m :as text)
                       (claim :b/o :the xyz.b/o :as text)";
-        let counts = "(concept (?t :app.c/n ?n) (?t :b/n ?n) (?t :b/m (count ?m)))";
+        let counts = "(assert (?t :app.c/n ?n) (?t :b/n ?n) (?t :b/m (count ?m)))";
         // Two rules, the second of which the compiler refuses.
         let refused = "(select (?t :b/n ?n) (?t :b/m (count ?m)) (unless (?t :b/o ?q)))";
-        let plain = "(concept (?t :app.c/o ?o) (?t :b/o ?o))";
+        let plain = "(assert (?t :app.c/o ?o) (?t :b/o ?o))";
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.
-        let shape = "(concept (?t :app.c/v {:l [... #{?n}]}) (?t :b/m _) (?t :b/n ?n))";
+        let shape = "(assert (?t :app.c/v {:l [... #{?n}]}) (?t :b/m _) (?t :b/n ?n))";
         let steps = |checked: &Checked, at: usize| -> Vec<String> {
             let steps = checked.steps.iter().zip(&checked.step_forms);
             let of = steps.filter(|(_, form)| **form == at);

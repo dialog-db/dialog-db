@@ -19,7 +19,7 @@
 //! (claim :todo/title :the xyz.todo/title :as text)
 //! (claim :todo/done :the xyz.todo/done :as boolean)
 //! (claim :todo/item :the xyz.todo/item :as {:done boolean :title text})
-//! (concept (?t :todo/item {:title ?x :done ?d})
+//! (assert (?t :todo/item {:title ?x :done ?d})
 //!   (?t :todo/title ?x)
 //!   (?t :todo/done ?d))
 //! (assert (todo:1 :todo/title "Buy milk" :todo/done false))
@@ -51,7 +51,7 @@
 //!     r#"(claim :todo/title :the xyz.todo/title :as text)
 //!        (claim :todo/done :the xyz.todo/done :as boolean)
 //!        (claim :todo/item :the xyz.todo/item :as {:done boolean :title text})
-//!        (concept (?t :todo/item {:title ?x :done ?d})
+//!        (assert (?t :todo/item {:title ?x :done ?d})
 //!          (?t :todo/title ?x)
 //!          (?t :todo/done ?d))
 //!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
@@ -174,9 +174,9 @@
 //!   (assert (item:2 :item/title "same"))
 //!   (assert (item:3 :item/title "other"))
 //!
-//!   (concept (?l :list/titles {:all (distinct ?x) :n (count ?x)})
+//!   (assert (?l :list/titles {:all (distinct ?x) :n (count ?x)})
 //!     (?l :list/name _) (?l :list/item* ?t) (?t :item/title ?x))
-//!   (concept (?l :list/size {:items (count ?t)})
+//!   (assert (?l :list/size {:items (count ?t)})
 //!     (?l :list/name _) (?l :list/item* ?t))
 //!
 //!   (select (?l :list/titles ?v))
@@ -1335,7 +1335,7 @@ pub enum Error {
     /// variant of its own, `:in (max ?layer)`.
     #[error("{0} is {1}, which is not built")]
     Unbuilt(String, String),
-    /// A listing at a variable in what is written, `(deduce (?t :out/v
+    /// A listing at a variable in what is written, `(assert (?t :out/v
     /// ([:done :todo] ?v)) …)`, or in a view's markup: it says which cases
     /// are read, and a write reads nothing. The listing, and what to write
     /// instead.

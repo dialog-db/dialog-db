@@ -29,7 +29,7 @@ async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTree
         ("select", String::new(), format!("(select {premises})")),
         (
             "deduce",
-            format!("(deduce (?p :hit/yes true) {premises})"),
+            format!("(assert (?p :hit/yes true) {premises})"),
             "(select (?p :hit/yes ?y))".to_string(),
         ),
         (
@@ -44,7 +44,7 @@ async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTree
             "concept",
             format!(
                 "(claim :hit/one :the xyz.hit/one :as {{:x any}})
-                     (concept (?p :hit/one {{:x ?x}}) {premises})"
+                     (assert (?p :hit/one {{:x ?x}}) {premises})"
             ),
             "(select (?p :hit/one {:x ?x}))".to_string(),
         ),

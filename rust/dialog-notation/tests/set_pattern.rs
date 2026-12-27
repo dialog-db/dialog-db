@@ -36,18 +36,18 @@ const ORDERS: &str = r#"
 (assert (order:7 :order/note "pinned"))
 (assert (order:8 :order/tag "other"))
 (assert (order:8 :order/note "n"))
-(deduce (?o :order/tags #{"pinned" ?t})
+(assert (?o :order/tags #{"pinned" ?t})
   (?o :order/tag ?t))
-(deduce (?o :order/pair #{?t ?n})
+(assert (?o :order/pair #{?t ?n})
   (?o :order/tag ?t)
   (?o :order/note ?n))
-(deduce (?o :order/all #{"seen" ... ?a})
+(assert (?o :order/all #{"seen" ... ?a})
   (?o :order/effects #{... ["assert" ?a] ...}))
-(deduce (?o :order/asserted #{... ?a})
+(assert (?o :order/asserted #{... ?a})
   (?o :order/effects #{... ["assert" ?a] ... [?op ?x]}))
-(deduce (?o :order/kinds #{... ?op})
+(assert (?o :order/kinds #{... ?op})
   (?o :order/effects #{... [?op ?x] ... ["assert" ?a]}))
-(deduce (?o :order/open #{... ?a})
+(assert (?o :order/open #{... ?a})
   (?o :order/effects #{... ["assert" ?a] ...}))
 (claim :order/each* :the app.order/each :as any)
 (claim :order/turned :the app.order/turned :as any)
@@ -78,12 +78,12 @@ const ORDERS: &str = r#"
          :assert #{(?o :order/both ?b)}})
 (deduce {:when   #{(?o :order/record {:a ?a :b (option ?b)})}
          :assert #{(?o :order/with-a ?a)}})
-(deduce (?o :order/others ?others)
+(assert (?o :order/others ?others)
   (?o :order/effects #{... ["assert" ?a] ... ?others}))
-(deduce (?o :order/kept ?kept)
+(assert (?o :order/kept ?kept)
   (?o :order/effects ?effects)
   ({:of ?effects :by ["assert" _]} collection-partition {:match ?kept :rest ?left}))
-(deduce (?o :order/left ?left)
+(assert (?o :order/left ?left)
   (?o :order/effects ?effects)
   ({:of ?effects :by ["assert" _]} collection-partition {:match _ :rest ?left}))"#;
 
@@ -228,7 +228,7 @@ async fn a_premise_does_not_hold_of_what_a_record_leaves_out() -> Result<()> {
         ),
     ] {
         let rule = format!(
-            "(deduce (?o :order/open :yes)\n  \
+            "(assert (?o :order/open :yes)\n  \
              (?o :order/record {{:a 1 :b (option ?b)}})\n  {premise})\n\
              (select (?o :order/open :yes))"
         );
@@ -319,7 +319,7 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
         ("#{... {:a ?b ...} ... {:a ?a ...}}", equal),
     ] {
         let checked = checked(&format!(
-            "(deduce (?o :order/first 1) (?o :order/effects {pattern}))"
+            "(assert (?o :order/first 1) (?o :order/effects {pattern}))"
         ))?;
         let refused: Vec<_> = checked
             .refusals()
@@ -347,7 +347,7 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
         r#"#{... ["assert" ?a] ... ?rest}"#,
     ] {
         let checked = checked(&format!(
-            "(deduce (?o :order/first 1) (?o :order/effects {pattern}))"
+            "(assert (?o :order/first 1) (?o :order/effects {pattern}))"
         ))?;
         let refused: Vec<_> = checked.refusals().map(|refused| &refused.message).collect();
         assert!(refused.is_empty(), "{pattern}: {refused:?}");
@@ -399,7 +399,7 @@ async fn a_member_with_the_keys_of_two_records_is_in_both() -> Result<()> {
         "#{... {:email ?e ...} ... {:phone ?n ...}}",
     ] {
         let taken = contacts(&format!(
-            "(deduce (?p :t/out* [#{{... ?e}} #{{... ?n}}]) (?p :person/contacts {pattern}))"
+            "(assert (?p :t/out* [#{{... ?e}} #{{... ?n}}]) (?p :person/contacts {pattern}))"
         ))
         .await?;
         assert_eq!(
@@ -421,7 +421,7 @@ async fn a_member_with_the_keys_of_two_records_is_in_both() -> Result<()> {
 async fn a_member_in_two_records_beside_other_parts() -> Result<()> {
     assert_eq!(
         contacts(
-            "(deduce (?p :t/out* [#{... ?e} #{... ?n} ?rest])
+            "(assert (?p :t/out* [#{... ?e} #{... ?n} ?rest])
                (?p :person/contacts #{... {:email ?e} ... {:phone ?n} ... ?rest}))"
         )
         .await?,
@@ -433,7 +433,7 @@ async fn a_member_in_two_records_beside_other_parts() -> Result<()> {
     );
     assert_eq!(
         contacts(
-            "(deduce (?p :t/out* [#{... ?e} #{... ?n} #{... [?x ?y]}])
+            "(assert (?p :t/out* [#{... ?e} #{... ?n} #{... [?x ?y]}])
                (?p :person/contacts #{... {:email ?e} ... {:phone ?n}
                                       ... {:email ?x :phone ?y}}))"
         )
@@ -446,7 +446,7 @@ async fn a_member_in_two_records_beside_other_parts() -> Result<()> {
     // The more specific of two records takes the member, as before.
     assert_eq!(
         contacts(
-            "(deduce (?p :t/out* [#{... ?e} #{... ?x}])
+            "(assert (?p :t/out* [#{... ?e} #{... ?x}])
                (?p :person/contacts #{... {:email ?e} ... {:email ?x :phone ?y} ...}))"
         )
         .await?,
@@ -461,7 +461,7 @@ async fn a_member_in_two_records_beside_other_parts() -> Result<()> {
         "(person:3 :t/out* [#{} #{}])",
     ];
     for rule in [
-        "(deduce (?p :t/out* [#{... ?e} #{... ?n}])
+        "(assert (?p :t/out* [#{... ?e} #{... ?n}])
            (?p :person/contacts ?all)
            (?all = #{... {:email ?e ...} ... {:phone ?n ...}}))",
         "(deduce {:when #{(?p :person/contacts #{... {:email ?e} ... {:phone ?n}})}

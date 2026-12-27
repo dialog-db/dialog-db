@@ -647,7 +647,7 @@ const BOARDS: &str = r#"
 (claim :tag/card :the app.tag/card :as entity)
 (claim :tag/text :the app.tag/text :as text)
 (claim :board/view :the app.board/view :as any)
-(deduce (?b :board/view {:name  ?bn
+(assert (?b :board/view {:name  ?bn
                            :lists [... #{{:name  ?ln
                                         :cards [... #{{:title ?ct
                                                      :items [... {?k {:text ?it :done ?id}}]
@@ -867,7 +867,7 @@ fn variables(trees: &[Syntax], into: &mut Vec<String>) {
 
 /// What a shaped rule means for one subject, read without its levels,
 /// its mount, its host or the shape's own reading of its premises: each
-/// part's rows are the answers of a plain rule, `(deduce (b:1 :oracle/p2*
+/// part's rows are the answers of a plain rule, `(assert (b:1 :oracle/p2*
 /// {:bn ?bn …}) …)`, over the premises the test writes for that part and
 /// the parts above it ([`Level`]), and the value is put together here:
 /// each repeat's rows those that agree with the row it stands in, told
@@ -919,7 +919,7 @@ impl Oracle {
                 .collect();
             rules.push_str(&format!(
                 "(claim :oracle/p{at}* :the app.oracle/p{at} :as any)\n\
-                 (deduce ({subject} :oracle/p{at}* {{:oracle true {}}})\n  {reads})\n",
+                 (assert ({subject} :oracle/p{at}* {{:oracle true {}}})\n  {reads})\n",
                 head.join(" "),
             ));
             fields.push(names);
@@ -1393,7 +1393,7 @@ const DEEP: &str = r#"
 (claim :n/name :the app.n/name :as text)
 (claim :n/parent :the app.n/parent :as entity)
 (claim :root/deep :the app.root/deep :as any)
-(deduce (?r :root/deep {:name ?rn
+(assert (?r :root/deep {:name ?rn
                       :kids [... #{{:name ?an
                                   :kids [... #{{:name ?bn
                                               :kids [... #{{:name ?cn
@@ -1506,10 +1506,10 @@ const CALLED: &str = r#"
 (claim :list/name :the app.list/name :as text)
 (claim :board/lists :the app.board/lists :as any)
 (claim :board/page :the app.board/page :as any)
-(deduce (?b :board/lists {:lists [... #{{:name ?ln}}]})
+(assert (?b :board/lists {:lists [... #{{:name ?ln}}]})
   (?b :board/open true)
   (?l :list/board ?b) (?l :list/name ?ln))
-(deduce (?b :board/page {:title ?bn :lists ?lists})
+(assert (?b :board/page {:title ?bn :lists ?lists})
   (?b :board/name ?bn)
   (?b :board/lists {:lists ?lists}))
 "#;
@@ -1589,7 +1589,7 @@ const RECORDS: &str = r#"
 (claim :tag/card :the app.tag/card :as entity)
 (claim :tag/text :the app.tag/text :as text)
 (claim :board/view :the app.board/view :as any)
-(deduce (?b :board/view {:name  ?bn
+(assert (?b :board/view {:name  ?bn
                        :lists [... #{{:name  ?ln
                                     :cards [... #{{:title ?ct
                                                  :items [... #{{:text ?it}}]
@@ -1667,7 +1667,7 @@ const OWNED: &str = r#"
 (claim :item/owner :the app.item/owner :as entity)
 (claim :item/text :the app.item/text :as text)
 (claim :board/mine :the app.board/mine :as any)
-(deduce (?b :board/mine {:owner ?n :items [... #{{:text ?it}}]})
+(assert (?b :board/mine {:owner ?n :items [... #{{:text ?it}}]})
   (?b :board/owner ?o) (?o :user/name ?n)
   (?i :item/owner ?o) (?i :item/text ?it))
 "#;
@@ -1759,7 +1759,7 @@ const KEYED: &str = r#"
 (claim :app/items :the app.app.items :as {text entity})
 (claim :item/title :the app.item/title :as text)
 (claim :app/ranked :the app.app/ranked :as any)
-(deduce (?a :app/ranked {:items [... {?k {:title ?t}}]})
+(assert (?a :app/ranked {:items [... {?k {:title ?t}}]})
   (?a :app/name _)
   (?a :app/items {?k ?i}) (?i :item/title ?t))
 "#;
@@ -1872,7 +1872,7 @@ const POSITIONED: &str = r#"
 (claim :todo/position :the app.todo/position :as text)
 (claim :todo/title :the app.todo/title :as text)
 (claim :app/ordered :the app.app/ordered :as any)
-(deduce (?l :app/ordered {:items [... {?pos {:title ?title}}]})
+(assert (?l :app/ordered {:items [... {?pos {:title ?title}}]})
   (?l :app/name _)
   (?l :list/todo* ?t) (?t :todo/position ?pos) (?t :todo/title ?title))
 "#;

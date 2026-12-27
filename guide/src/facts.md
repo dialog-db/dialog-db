@@ -103,7 +103,7 @@ A variable in the form is the value it is bound to. Where a form is read, a vari
 ```clj
 (claim :shop/wanted :the demo.shop/wanted :as entity)
 
-(concept (?note :shop/wanted ?item)
+(assert (?note :shop/wanted ?item)
   (?note :shop/request `(shop/buy ?item ... _)))
 ```
 

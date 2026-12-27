@@ -16,7 +16,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 async fn it_reads_a_rule_in_memory_as_one_that_names_no_layer() -> Result<()> {
     let rule = |layer: &str| {
         format!(
-            "(deduce (?f :syntax-expansion* `(assert (?i :app/bought true)){layer}) \
+            "(assert (?f :syntax-expansion* `(assert (?i :app/bought true)){layer}) \
                      (?f :syntax-form `(app/buy ?i){layer}))"
         )
     };

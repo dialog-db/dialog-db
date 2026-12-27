@@ -41,7 +41,7 @@ async fn answers(head: &str, premises: &[&str]) -> Result<Vec<String>> {
                 body.reverse();
             }
             let concept = format!(
-                "(claim :c/read :the demo.c/read :as any) (concept (?t :c/read {head}) {})",
+                "(claim :c/read :the demo.c/read :as any) (assert (?t :c/read {head}) {})",
                 body.join(" ")
             );
             let mut notebook = Notebook::open().await?;
@@ -159,7 +159,7 @@ async fn it_concludes_a_member_a_premise_requires() -> Result<()> {
     notebook
         .submit(
             "(claim :todo/copy :the app.todo/copy :as text)
-             (deduce (?t :todo/copy (text ?y))
+             (assert (?t :todo/copy (text ?y))
                (?t :todo/flag (option ?y)) (?t :todo/raw {:y ?y}))",
         )
         .await?;
@@ -325,14 +325,12 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
         notebook.submit(TODOS).await?;
         notebook
             .submit(
-                "(concept (?t :app.c/opt {:x ?x :y (option ?y)})
+                "(assert (?t :app.c/opt {:x ?x :y (option ?y)})
                    (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
             )
             .await?;
         notebook
-            .submit(&format!(
-                "(concept (?t :app.c/read {{:x ?x :y ?y}}) {body})"
-            ))
+            .submit(&format!("(assert (?t :app.c/read {{:x ?x :y ?y}}) {body})"))
             .await?;
         let mut rows = notebook.submit("(select (?t :app.c/read ?v))").await?.0;
         rows.sort();
@@ -351,7 +349,7 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
 /// every order of its premises and whichever concept is defined first.
 #[dialog_common::test]
 async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
-    let concept = "(concept (?t :app.c/oth {:x ?x :y (option ?y)})
+    let concept = "(assert (?t :app.c/oth {:x ?x :y (option ?y)})
            (?t :todo/title ?x) (?t :todo/other (option ?y)))";
     let premises = [
         "(?t :todo/title ?x)",
@@ -367,7 +365,7 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
         [2, 1, 0],
     ] {
         let when = order.map(|at: usize| premises[at]).join(" ");
-        let reader = format!("(concept (?t :app.c/read {{:x ?x :y ?y}}) {when})");
+        let reader = format!("(assert (?t :app.c/read {{:x ?x :y ?y}}) {when})");
         for documents in [
             vec![format!("{concept} {reader}")],
             vec![format!("{reader} {concept}")],

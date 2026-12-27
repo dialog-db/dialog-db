@@ -23,11 +23,11 @@ const CLAIMS: &str = "(claim :c/n* :the xyz.c/n :as integer) (claim :c/up :the x
 /// of its parent.
 const DEFINITIONS: [(&str, [&str; 2]); 2] = [
     (
-        "(concept (?x :k/r* ?v) (?x :k/r* ?v) (?x :c/n* ?v))",
+        "(assert (?x :k/r* ?v) (?x :k/r* ?v) (?x :c/n* ?v))",
         ["(p:1 :out/any* 5)", "(p:2 :out/any* 3)"],
     ),
     (
-        "(concept (?x :k/r* ?v) (?x :c/up ?y) (?y :k/r* ?v))",
+        "(assert (?x :k/r* ?v) (?x :c/up ?y) (?y :k/r* ?v))",
         ["(p:1 :out/any* 5)", "(p:2 :out/any* 5)"],
     ),
 ];
@@ -49,10 +49,10 @@ const SELECT: &str = "(select (?x :out/any* ?v))";
 
 #[dialog_common::test]
 async fn it_picks_of_a_concept_that_reads_itself_in_any_order() -> Result<()> {
-    let base = "(concept (?x :k/r* ?v) (?x :c/n* ?v))";
+    let base = "(assert (?x :k/r* ?v) (?x :c/n* ?v))";
     for (recursive, expected) in DEFINITIONS {
         for (pick, expected) in [("max", expected), ("min", ["(p:1 :out/any* 1)", ""])] {
-            let reader = format!("(deduce (?x :out/any* ?v) (?x :k/r* ({pick} ?v)))");
+            let reader = format!("(assert (?x :out/any* ?v) (?x :k/r* ({pick} ?v)))");
             for order in ORDERS {
                 let forms = order.map(|at| [base, recursive, reader.as_str()][at]);
                 // In one document, and each form in one of its own.
@@ -91,10 +91,10 @@ async fn it_ranks_every_value_stored_under_the_relation() -> Result<()> {
                 notebook
                     .submit(&format!(
                         "{CLAIMS}
-                         (deduce (?x :k/r* ?v) (?x :c/n* ?v)) {recursive}
-                         (deduce (?x :out/any* ?v) (?x :k/r* ({pick} ?v)))
+                         (assert (?x :k/r* ?v) (?x :c/n* ?v)) {recursive}
+                         (assert (?x :out/any* ?v) (?x :k/r* ({pick} ?v)))
                          (claim :out/head :the app.out/head :as {{:at any}})
-                         (concept (?x :out/head {{:at ({pick} ?v)}}) (?x :k/r* ?v))
+                         (assert (?x :out/head {{:at ({pick} ?v)}}) (?x :k/r* ?v))
                          (assert (p:1 :c/n* 5)) (assert (p:2 :c/up p:1))"
                     ))
                     .await?;
@@ -155,8 +155,8 @@ async fn picks_live<E: Writer>(mut notebook: Notebook<E>, select: &str) -> Resul
         if write == FACTS {
             notebook
                 .submit(&format!(
-                    "{CLAIMS} (concept (?x :k/r* ?v) (?x :c/n* ?v)) {}
-                     (deduce (?x :out/any* ?v) (?x :k/r* (max ?v)))",
+                    "{CLAIMS} (assert (?x :k/r* ?v) (?x :c/n* ?v)) {}
+                     (assert (?x :out/any* ?v) (?x :k/r* (max ?v)))",
                     DEFINITIONS[1].0
                 ))
                 .await?;
@@ -196,7 +196,7 @@ async fn it_refuses_last_in_a_premise_where_it_is_written() -> Result<()> {
         .submit(&format!("{CLAIMS} {}", DEFINITIONS[0].0))
         .await?;
     let error = notebook
-        .submit("(deduce (?x :out/any* ?v) (?x :k/r* (last ?v)))")
+        .submit("(assert (?x :out/any* ?v) (?x :k/r* (last ?v)))")
         .await
         .expect_err("a premise takes no last")
         .downcast::<Error>()?;

@@ -76,7 +76,7 @@ async fn holding(kind: &str, stored: &[&str]) -> Result<Notebook> {
 /// What a rule concludes of `body`, `out`.
 async fn concluded(notebook: &mut Notebook, out: &str, body: &str) -> Result<Vec<String>> {
     notebook
-        .submit(&format!("(deduce (?p :c/out {out}) {body})"))
+        .submit(&format!("(assert (?p :c/out {out}) {body})"))
         .await?;
     Ok(notebook.submit("(select (?p :c/out ?v))").await?.0)
 }

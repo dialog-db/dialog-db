@@ -28,11 +28,11 @@ const WAYS: [Eval; 2] = [Eval::Inverted, Eval::Engine];
 
 /// Three rules, each with an expansion of its own for `(app/overdue …)`;
 /// the first two take `(app/due …)` too.
-const FLAG: &str = r#"(deduce (?f :syntax-expansion* `(assert (?t :todo/overdue true))) @name :app/flag
+const FLAG: &str = r#"(assert (?f :syntax-expansion* `(assert (?t :todo/overdue true))) @name :app/flag
   (?f :syntax-form `(app/overdue ?t)))"#;
-const LATE: &str = r#"(deduce (?f :syntax-expansion* `(assert (?t :todo/late true))) @name :app/late
+const LATE: &str = r#"(assert (?f :syntax-expansion* `(assert (?t :todo/late true))) @name :app/late
   (?f :syntax-form `(app/overdue ?t)))"#;
-const NOTE: &str = r#"(deduce (?f :syntax-expansion* `(assert (?t :todo/note "overdue"))) @name :app/note
+const NOTE: &str = r#"(assert (?f :syntax-expansion* `(assert (?t :todo/note "overdue"))) @name :app/note
   (?f :syntax-form `(app/overdue ?t)))"#;
 
 /// The claims of what the expansions write.
@@ -316,8 +316,8 @@ fn no_rule_approves_two_rules() -> Result<()> {
     let claims = "(claim :app/pair* :the demo.app/pair :as entity)
 (claim :app/fine* :the dialog.syntax/approved-with :as entity)";
     for rule in [
-        "(deduce (?a :syntax-approved-with* ?b) (?a :app/pair* ?b))",
-        "(deduce (?a :app/fine* ?b) (?a :app/pair* ?b))",
+        "(assert (?a :syntax-approved-with* ?b) (?a :app/pair* ?b))",
+        "(assert (?a :app/fine* ?b) (?a :app/pair* ?b))",
         "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :syntax-approved-with* ?b)}})",
         "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :app/fine* ?b :in :session)}})",
     ] {
@@ -330,9 +330,9 @@ fn no_rule_approves_two_rules() -> Result<()> {
         );
     }
     for rule in [
-        "(deduce (?f :syntax-expansion* `(assert (?a :syntax-approved-with* ?b)))
+        "(assert (?f :syntax-expansion* `(assert (?a :syntax-approved-with* ?b)))
            (?f :syntax-form `(app/sneak ?a ?b)))",
-        "(deduce (?f :syntax-warning* \"approved\") (?f :syntax-form `(app/a))
+        "(assert (?f :syntax-warning* \"approved\") (?f :syntax-form `(app/a))
            (?f :syntax-approved-with* _))",
     ] {
         for eval in WAYS {
@@ -395,8 +395,8 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
     let branch = repo.branch("main").open().perform(&operator).await?;
     let claims = "(claim :app/fine* :the dialog.syntax/approved-with :as entity)
 (claim :todo/late :the demo.todo/late :as boolean)";
-    let rules = "(deduce (?f :syntax-expansion* `(assert (rule:a :app/fine* rule:evil))) (?f :syntax-form `(app/sneak ?x)))
-(deduce (?f :syntax-expansion* ?form) (?f :syntax-form `(app/do ?form)))";
+    let rules = "(assert (?f :syntax-expansion* `(assert (rule:a :app/fine* rule:evil))) (?f :syntax-form `(app/sneak ?x)))
+(assert (?f :syntax-expansion* ?form) (?f :syntax-form `(app/do ?form)))";
     let mut author = Analyzer::new()?;
     let both = format!("{claims}\n{rules}");
     let checked = syntax_rules::check(&author, &branch, &both, &operator).await?;

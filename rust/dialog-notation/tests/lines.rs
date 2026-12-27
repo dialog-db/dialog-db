@@ -56,7 +56,7 @@ async fn it_derives_a_domain_through_a_line() -> Result<()> {
         .submit(
             "(claim :n/v :the xyz.n/v :as integer)
              (claim :out/v :the xyz.out/v :as integer)
-             (deduce (?t :out/v ?v) (?t :n/v ?v))
+             (assert (?t :out/v ?v) (?t :n/v ?v))
              (assert (x:1 :n/v 3))",
         )
         .await?;
@@ -77,7 +77,7 @@ async fn it_elects_a_derived_attributes_value_as_a_line_does() -> Result<()> {
             "(claim :item/list :the xyz.item/list :as entity)
              (claim :item/size :the xyz.item/size :as integer)
              (claim :list/size* :the xyz.list/size :as integer)
-             (deduce (?l :list/size* ?n)
+             (assert (?l :list/size* ?n)
                (?i :item/list ?l)
                (?i :item/size ?n))
              (assert (item:a :item/list list:home :item/size 3))
@@ -105,7 +105,7 @@ async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
             "(claim :item/list :the xyz.item/list :as entity)
              (claim :item/state :the xyz.item/state :as [:open :done])
              (claim :list/state* :the xyz.list/state :as [:open :done])
-             (deduce (?l :list/state* ?s)
+             (assert (?l :list/state* ?s)
                (?i :item/list ?l)
                (?i :item/state ?s))
              (assert (item:a :item/list list:home :item/state :open))
@@ -135,7 +135,7 @@ async fn it_elects_a_derived_attributes_cases_by_their_listing() -> Result<()> {
             "(claim :item/list :the xyz.item/list :as entity)
              (claim :item/state :the xyz.item/state :as [:open :done])
              (claim :list/state* :the xyz.list/state :as [:open :done])
-             (deduce (?l :list/state* ?s)
+             (assert (?l :list/state* ?s)
                (?i :item/list ?l)
                (?i :item/state ?s))
              (assert (item:a :item/list list:home :item/state :open))

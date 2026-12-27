@@ -522,10 +522,9 @@ impl Election {
     /// value. With no candidate there is no record.
     ///
     /// ```clj
-    /// (deduce* [(_ claim-many {:the ranks :of ?subject :is ?rank})
-    ///           (_ claim-many {:the records :of ?slot :is record})]
-    ///   premise…
-    ///   ({:subject ?subject :rank ?rank} entity-from ?slot))
+    /// (deduce {:when #{///   premise…
+    ///   ({:subject ?subject :rank ?rank} entity-from ?slot)}
+    ///          :assert #{(_ claim-many {:the ranks :of ?subject :is ?rank}) /// (_ claim-many {:the records :of ?slot :is record})}})
     /// (assert (?subject relation record) :key value…
     ///   (_ claim-max {:the ranks :of ?subject :is ?rank})
     ///   ({:subject ?subject :rank ?rank} entity-from ?slot)

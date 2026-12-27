@@ -44,7 +44,7 @@ const DOCUMENT: &str = r#"
 const ASKED: &str = r#"
     (claim :task/title :the xyz.task/title :as text)
     (claim :task/named :the xyz.task/named :as text)
-    (concept (?t :task/named ?title) (?t :task/title ?title))
+    (assert (?t :task/named ?title) (?t :task/title ?title))
     (select (?t :task/named ?n) (?t :task/title ?n))
     (claim :task/row :the xyz.task/row :as {:html any})
     (view/html (?t :task/row ?row)

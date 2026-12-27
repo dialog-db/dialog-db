@@ -155,7 +155,7 @@ pub struct Line {
     /// What the comment right above the line says.
     pub description: Option<String>,
     /// The field the concept's head gives the line's value, `title` for
-    /// `(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x))`: the
+    /// `(assert (?t :todo/item {:title ?x}) (?t :todo/title ?x))`: the
     /// name a field goes by. None where the value is no head field.
     pub parameter_name: Option<String>,
     /// The attribute descriptor the line compiles to, as Dialog-DB reads
@@ -313,7 +313,7 @@ fn fact_concept(
     }))
 }
 
-/// The concept a `(concept head line…)` tree at `at` declares, with the
+/// The concept a `(assert head line…)` tree at `at` declares, with the
 /// descriptors a read of it compiles to through `analyzer`.
 pub(crate) fn concept(
     tree: &Syntax,

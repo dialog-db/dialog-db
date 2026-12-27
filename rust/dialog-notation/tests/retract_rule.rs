@@ -38,7 +38,7 @@ const CONCEPTS: &str = r#"
     (claim :todo/loud :the xyz.todo.loud/title :as text)
     (claim :todo/seen :the xyz.todo.seen/title :as text)"#;
 
-const DEDUCE: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x))";
+const DEDUCE: &str = "(assert (?t :todo/loud ?x) (?t :todo/title ?x))";
 const INDUCE: &str = "(induce {:when   #{(?t :todo/title ?x)}
                                :assert #{(?t :todo/seen ?x)}})";
 
@@ -774,7 +774,7 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
 async fn it_keeps_the_claim_of_a_concept_the_text_retracts() -> Result<()> {
     const BASE: &str = "(claim :c/k :the xyz.c/k :as natural) (assert (c:1 :c/k 1))
                         (claim :k/a :the demo.k/a :as {:x natural})";
-    const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
+    const CONCEPT: &str = "(assert (?t :k/a {:x ?x}) (?t :c/k ?x))";
     let select = "(select (?t :k/a ?v))";
     let claim = "(claim :k/a :the xyz.k/a :as {:x natural})";
     let mut analyzer = Analyzer::new()?;
@@ -825,7 +825,7 @@ async fn it_takes_a_claim_of_a_retracted_concepts_name() -> Result<()> {
         &operator,
         "(claim :c/k :the xyz.c/k :as natural)
          (assert (c:1 :c/k 1))
-         (concept (?t :demo.k/a {:x ?x}) (?t :c/k ?x))",
+         (assert (?t :demo.k/a {:x ?x}) (?t :c/k ?x))",
     )
     .await?;
     let rule = rule_of(&mut analyzer, &branch, &operator, "derives").await?;
@@ -876,7 +876,7 @@ const KEPT: &str = r#"
     (assert (x:1 :c/k "a")) (assert (x:1 :c/n 3)) (assert (x:1 :c/any "z"))
     (assert (x:2 :c/k "b"))"#;
 /// A concept written in full, which no claim is written for.
-const W: &str = "(concept (?x :demo.k/w {:m ?v}) (?x :c/k ?v))";
+const W: &str = "(assert (?x :demo.k/w {:m ?v}) (?x :c/k ?v))";
 
 /// A view, whose claim is always its own.
 const VIEW: &str = "(view/html (?x :k/w [:p ?v]) (?x :c/k ?v))";
@@ -912,9 +912,9 @@ fn retraction(definition: &str) -> Result<String> {
 fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
     let retract = retraction(W)?;
     for used in [
-        "(deduce (?x :o/v* true) (?x :c/n _) (unless (?x :demo.k/w _)))",
-        "(deduce (?x :o/v* ?v) (?x :demo.k/w {:m ?v}))",
-        "(concept (?x :demo.k/b {:m ?v}) (?x :demo.k/w {:m ?v}))",
+        "(assert (?x :o/v* true) (?x :c/n _) (unless (?x :demo.k/w _)))",
+        "(assert (?x :o/v* ?v) (?x :demo.k/w {:m ?v}))",
+        "(assert (?x :demo.k/b {:m ?v}) (?x :demo.k/w {:m ?v}))",
         "(select (?x :demo.k/w ?v))",
         r#"(assert (x:9 :demo.k/w {:m "c"}))"#,
     ] {
@@ -1018,10 +1018,10 @@ async fn it_refuses_a_view_and_a_claim_that_share_a_member_in_either_order() -> 
 /// It says nothing where the rule reads on.
 #[dialog_common::test]
 fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
-    const BOTH: &str = "(concept (?x :demo.k/w {:m ?v :n ?v}) (?x :c/any ?v))";
-    const READS_M: &str = "(deduce (?x :o/v* ?v) (?x :demo.k/w {:m ?v}))";
-    const READS_N: &str = "(deduce (?x :o/v* ?v) (?x :demo.k/w {:n ?v}))";
-    const MAY_N: &str = "(deduce (?x :o/v* ?v) (?x :demo.k/w {:m ?v :n (option ?n)}))";
+    const BOTH: &str = "(assert (?x :demo.k/w {:m ?v :n ?v}) (?x :c/any ?v))";
+    const READS_M: &str = "(assert (?x :o/v* ?v) (?x :demo.k/w {:m ?v}))";
+    const READS_N: &str = "(assert (?x :o/v* ?v) (?x :demo.k/w {:n ?v}))";
+    const MAY_N: &str = "(assert (?x :o/v* ?v) (?x :demo.k/w {:m ?v :n (option ?n)}))";
     for (definition, reader, anew, warned) in [
         (W, READS_M, "", true),
         (W, READS_M, W, false),
@@ -1065,7 +1065,7 @@ fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
 /// refused, `Undeclared`, where the retraction is, with nothing written.
 #[dialog_common::test]
 async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
-    const READER: &str = "(deduce (?x :o/v* ?v) (?x :demo.k/w {:m ?v}))";
+    const READER: &str = "(assert (?x :o/v* ?v) (?x :demo.k/w {:m ?v}))";
     const ROWS: [&str; 2] = ["(x:1 :o/v* \"a\")", "(x:2 :o/v* \"b\")"];
     const READ: &str = "(select (?x :demo.k/w {:m ?v}))";
     let retract = retraction(W)?;
@@ -1152,8 +1152,8 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Result<()> {
     const BOTH: &str = "(deduce {:when #{(?form :syntax-form `(app/both ?a ?b))}
-                                 :assert #{(?form :syntax-expansion* `(concept (?t ?a {:m ?y}) (?t :c/k ?y)))
-                                           (?form :syntax-expansion* `(concept (?t ?b {:m ?y}) (?t :c/k ?y)))}})";
+                                 :assert #{(?form :syntax-expansion* `(assert (?t ?a {:m ?y}) (?t :c/k ?y)))
+                                           (?form :syntax-expansion* `(assert (?t ?b {:m ?y}) (?t :c/k ?y)))}})";
     const FORM: &str = "(app/both :demo.k/w :demo.k/z)";
     const READS: [&str; 2] = [
         "(select (?x :demo.k/w {:m ?v}))",
@@ -1272,8 +1272,8 @@ fn it_retracts_no_claim() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_retract_by_a_name() -> Result<()> {
     let claim = "(claim :k/w* :the xyz.k/w :as text)";
-    let one = "(concept (?t :k/w* ?x) (?t :todo/title ?x))";
-    let other = "(concept (?t :k/w* ?x) (?t :todo/seen ?x))";
+    let one = "(assert (?t :k/w* ?x) (?t :todo/title ?x))";
+    let other = "(assert (?t :k/w* ?x) (?t :todo/seen ?x))";
     let mut told = Vec::new();
     for order in [[one, other], [other, one]] {
         let (operator, peer) = test_session_with_peer().await;

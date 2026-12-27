@@ -314,9 +314,9 @@ async fn it_reports_what_each_store_left_out_and_nothing_else() -> Result<()> {
 const SHAPED: &str = "(claim :test/base :the xyz.test/base :as boolean)
 (claim :test/p :the xyz.test/p :as boolean)
 (claim :out/bases :the xyz.out/bases :as {:bases any})
-(concept (?x :out/bases {:bases (distinct ?b)}) (?x :test/base _) (?x :test/base ?b))
+(assert (?x :out/bases {:bases (distinct ?b)}) (?x :test/base _) (?x :test/base ?b))
 (claim :out/ps :the xyz.out/ps :as {:ps any})
-(concept (?x :out/ps {:ps (distinct ?p)}) (?x :test/base _) (?x :test/p ?p))
+(assert (?x :out/ps {:ps (distinct ?p)}) (?x :test/base _) (?x :test/p ?p))
 (select (?x :out/bases ?bases))
 (select (?x :out/ps ?ps))";
 

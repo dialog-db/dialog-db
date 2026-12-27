@@ -61,10 +61,10 @@ async fn it_elects_among_the_values_of_a_written_constants_kind_in_every_form() 
                     CLAIMS.to_string(),
                     format!("(assert (t:1 :c/v {first}))"),
                     format!("(assert (t:1 :c/v {second}))"),
-                    format!("(deduce (?t :out/rule* true) {read})"),
+                    format!("(assert (?t :out/rule* true) {read})"),
                     format!(
                         "(claim :k/v :the xyz.k/v :as {{:g any}})
-                             (concept (?t :k/v {{:g ?g}}) (?t :c/go ?g) {read})"
+                             (assert (?t :k/v {{:g ?g}}) (?t :c/go ?g) {read})"
                     ),
                     format!("(effect {read} @name :app/h (assert (?t :out/head* true)))"),
                     format!(
@@ -153,20 +153,21 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
                     "(claim :c/go :the xyz.c/go :as any) (claim :out/v* :the xyz.out/v :as any)
                      (claim :k/e :the xyz.k/e :as any) (claim :k/x :the xyz.k/x :as any)
                      (claim :k/y :the xyz.k/y :as any)
-                     (deduce (?x :k/e ?v) (?x :k/x ?v))
-                     (deduce (?x :k/e ?v) (?x :k/y ?v))",
+                     (assert (?x :k/e ?v) (?x :k/x ?v))
+                     (assert (?x :k/e ?v) (?x :k/y ?v))",
                 );
                 let mut selects = Vec::new();
                 for (at, term) in [first, second, one, other].into_iter().enumerate() {
                     let read = format!("(?t :k/e {term})");
                     for form in ["rule", "effect", "induce"] {
-                        text += &format!("(claim :out/{form}{at}* :the xyz.out/{form}{at} :as any)");
+                        text +=
+                            &format!("(claim :out/{form}{at}* :the xyz.out/{form}{at} :as any)");
                         selects.push(format!("(select (?t :out/{form}{at}* ?v))"));
                     }
                     text += &format!(
-                        "(deduce (?t :out/rule{at}* true) {read})
+                        "(assert (?t :out/rule{at}* true) {read})
                          (claim :k/v{at} :the xyz.k/v{at} :as {{:t entity}})
-                         (concept (?t :k/v{at} {{:t ?t}}) {read})
+                         (assert (?t :k/v{at} {{:t ?t}}) {read})
                          (effect (?t :c/go ?g) @name :app/e{at} {read}
                            (assert (?t :out/effect{at}* true)))
                          (induce {{:when #{{(?t :c/go ?g) {read}}}
@@ -251,10 +252,10 @@ const READS: [&str; 20] = [
 /// Rules that conclude into the field, on no cycle, and on one through another
 /// relation and through the field itself.
 const RULES: [&str; 3] = [
-    "(deduce (?x :k/e ?v) (?x :k/x ?v))",
-    "(deduce (?x :k/e ?v) (?x :k/x ?v)) (deduce (?x :k/x ?v) (?x :k/e ?v))",
-    "(deduce (?x :k/e ?v) (?x :k/x ?v))
-     (deduce (?x :k/e ?v) (?x :k/up ?y) (?y :k/e ?v))",
+    "(assert (?x :k/e ?v) (?x :k/x ?v))",
+    "(assert (?x :k/e ?v) (?x :k/x ?v)) (assert (?x :k/x ?v) (?x :k/e ?v))",
+    "(assert (?x :k/e ?v) (?x :k/x ?v))
+     (assert (?x :k/e ?v) (?x :k/up ?y) (?y :k/e ?v))",
 ];
 
 /// A rule that concludes a field of another entity changes no answer about
@@ -280,19 +281,20 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
                 let mut selects = Vec::new();
                 for (at, read) in READS.iter().enumerate() {
                     for form in ["rule", "unless", "effect"] {
-                        text += &format!("(claim :out/{form}{at}* :the xyz.out/{form}{at} :as any)");
+                        text +=
+                            &format!("(claim :out/{form}{at}* :the xyz.out/{form}{at} :as any)");
                         selects.push(format!("(select (?t :out/{form}{at}* ?v))"));
                     }
                     text += &format!(
-                        "(deduce (?t :out/rule{at}* true) {read})
+                        "(assert (?t :out/rule{at}* true) {read})
                          (claim :k/v{at} :the xyz.k/v{at} :as {{:t entity}})
-                         (concept (?t :k/v{at} {{:t ?t}}) {read})
+                         (assert (?t :k/v{at} {{:t ?t}}) {read})
                          (effect (?t :c/go ?g) @name :app/e{at} {read}
                            (assert (?t :out/effect{at}* true)))"
                     );
                     if !read.contains("?v") {
                         text += &format!(
-                            "(deduce (?t :out/unless{at}* true) (?t :c/go ?g) (unless {read}))"
+                            "(assert (?t :out/unless{at}* true) (?t :c/go ?g) (unless {read}))"
                         );
                     }
                     selects.push(format!("(select {read})"));
@@ -351,7 +353,7 @@ async fn it_reads_a_value_of_a_type_the_cycle_did_not_conclude_from() -> Result<
     let mut notebook = Notebook::open().await?;
     for line in [
         "(claim :k/e :the xyz.k/e :as any) (claim :k/x :the xyz.k/x :as any)
-         (deduce (?x :k/e ?v) (?x :k/x ?v)) (deduce (?x :k/x ?v) (?x :k/e ?v))",
+         (assert (?x :k/e ?v) (?x :k/x ?v)) (assert (?x :k/x ?v) (?x :k/e ?v))",
         "(assert (t:1 :k/e 1))",
         "(assert (t:1 :k/e \"x\"))",
     ] {

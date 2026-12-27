@@ -23,9 +23,9 @@ const CLAIMS: &str = "(claim :rule/quarantined* :the dialog.rule/quarantined :as
 const NAMES: &str = "(claim :k/b :the xyz.k/b :as {:m any}) (claim :k/r :the xyz.k/r :as {:m any})";
 
 const DEFINITIONS: [&str; 3] = [
-    "(claim :k/b :the xyz.k/b :as {:m any}) (concept (?x :k/b {:m ?v}) (?x :c/k ?v))",
-    "(claim :k/r :the xyz.k/r :as {:m any}) (concept (?x :k/r {:m ?v}) (?x :k/b {:m ?v}))",
-    "(claim :k/b :the xyz.k/b :as {:m any}) (concept (?x :k/b {:m ?v}) (?x :k/r {:m ?v}))",
+    "(claim :k/b :the xyz.k/b :as {:m any}) (assert (?x :k/b {:m ?v}) (?x :c/k ?v))",
+    "(claim :k/r :the xyz.k/r :as {:m any}) (assert (?x :k/r {:m ?v}) (?x :k/b {:m ?v}))",
+    "(claim :k/b :the xyz.k/b :as {:m any}) (assert (?x :k/b {:m ?v}) (?x :k/r {:m ?v}))",
 ];
 
 const ORDERS: [[usize; 3]; 6] = [

@@ -14,7 +14,7 @@
 //! another rule:
 //!
 //! ```clj
-//! (deduce (?s :dialog.n.f.<hash>/count (count ?v)) (?s :board/score* ?v))
+//! (assert (?s :dialog.n.f.<hash>/count (count ?v)) (?s :board/score* ?v))
 //! ```
 //!
 //! and the premise reads that relation in its place. Where another
@@ -778,7 +778,7 @@ fn made_by_a_formula(variable: &str, others: &[&Syntax]) -> bool {
 /// ?v))` lays
 ///
 /// ```clj
-/// (deduce (?t :fold-<hash>/max* ?v) (?t :c/v* ?v))
+/// (assert (?t :fold-<hash>/max* ?v) (?t :c/v* ?v))
 /// ```
 ///
 /// and reads `(?t :fold-<hash>/max* (max ?m))`, an election over the
@@ -1394,7 +1394,7 @@ fn folding(
     let claim = parsed(&format!(
         "(claim :{folded} :the {attribute} :as {identity})"
     ))?;
-    let rule = parsed(&format!("(deduce (?s :{folded} ({word} ?v)) {read})"))?;
+    let rule = parsed(&format!("(assert (?s :{folded} ({word} ?v)) {read})"))?;
     if !lifted.claims.contains(&claim) {
         lifted.claims.push(claim);
         lifted.rules.push(rule);

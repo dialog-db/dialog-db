@@ -43,7 +43,7 @@
 (claim :todo/pending :the xyz.todo/pending :as {:text text})
 
 ; What is left to do, derived and never stored.
-(concept (?t :todo/pending {:text ?x})
+(assert (?t :todo/pending {:text ?x})
   (?t :todo/text ?x :todo/state :open))
 
 (:todo/add! {:list list:home :text "Buy milk"})

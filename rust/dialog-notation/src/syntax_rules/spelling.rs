@@ -358,19 +358,19 @@ mod tests {
     #[dialog_common::test]
     fn a_rule_as_written_has_one_spelling() -> Result<(), Error> {
         let first = spelled(
-            "(deduce (?f :syntax-expansion* `(a/made ?x ?y)) @name :a/one
+            "(assert (?f :syntax-expansion* `(a/made ?x ?y)) @name :a/one
                (?f :syntax-form `(a/b ?x ?y))
                (?x :a/next ?z)
                (?z :a/next ?y)
                (unless (?f :syntax-form `(a/b :never :never))))",
         )?;
         for text in [
-            "(deduce (?g :syntax-expansion* `(a/made ?a ?b)) @name :a/two
+            "(assert (?g :syntax-expansion* `(a/made ?a ?b)) @name :a/two
                (unless (?g :syntax-form `(a/b :never :never)))
                (?c :a/next ?b)
                (?a :a/next ?c)
                (?g :syntax-form `(a/b ?a ?b)))",
-            "(deduce (?f :syntax-expansion* `(a/made ?x ?y))
+            "(assert (?f :syntax-expansion* `(a/made ?x ?y))
                (?z :a/next ?y)
                (?f :syntax-form `(a/b ?x ?y))
                (?x :a/next ?z)
@@ -380,13 +380,13 @@ mod tests {
         }
         for text in [
             // The chain the other way round.
-            "(deduce (?f :syntax-expansion* `(a/made ?x ?y))
+            "(assert (?f :syntax-expansion* `(a/made ?x ?y))
                (?f :syntax-form `(a/b ?x ?y))
                (?y :a/next ?z)
                (?z :a/next ?x)
                (unless (?f :syntax-form `(a/b :never :never))))",
             // Nothing left out.
-            "(deduce (?f :syntax-expansion* `(a/made ?x ?y))
+            "(assert (?f :syntax-expansion* `(a/made ?x ?y))
                (?f :syntax-form `(a/b ?x ?y))
                (?x :a/next ?z)
                (?z :a/next ?y))",
@@ -402,7 +402,7 @@ mod tests {
     fn the_members_of_a_set_are_in_no_order() -> Result<(), Error> {
         let made_of = |made: &str, pattern: &str| {
             spelled(&format!(
-                "(deduce (?f :syntax-expansion* `(a/made {made}))
+                "(assert (?f :syntax-expansion* `(a/made {made}))
                    (?f :syntax-form `(a/b {pattern})))"
             ))
         };
@@ -430,7 +430,7 @@ mod tests {
         let count = 12;
         let rule = |premises: Vec<String>| {
             spelled(&format!(
-                "(deduce (?f :syntax-warning* \"W\") (?f :syntax-form `(a/b ?t))\n{})",
+                "(assert (?f :syntax-warning* \"W\") (?f :syntax-form `(a/b ?t))\n{})",
                 premises.join("\n")
             ))
         };
@@ -466,7 +466,7 @@ mod tests {
         let reading = |name: &str, the: &str| {
             spelled(&format!(
                 "(claim :{name} :the {the} :as any)
-                 (deduce (?f :syntax-warning* \"W\") (?f :syntax-form `(a/b ?t)) (?t :{name} ?z))"
+                 (assert (?f :syntax-warning* \"W\") (?f :syntax-form `(a/b ?t)) (?t :{name} ?z))"
             ))
         };
         let one = reading("app/m*", "demo.app/one")?;
@@ -476,7 +476,7 @@ mod tests {
         let made = |name: &str| {
             spelled(&format!(
                 "(claim :{name} :the demo.app/one :as any)
-                 (deduce (?f :syntax-expansion* `(?t :{name} 1)) (?f :syntax-form `(a/b ?t)))"
+                 (assert (?f :syntax-expansion* `(?t :{name} 1)) (?f :syntax-form `(a/b ?t)))"
             ))
         };
         assert_ne!(made("app/m*")?, made("app/n*")?);

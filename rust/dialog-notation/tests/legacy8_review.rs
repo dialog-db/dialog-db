@@ -250,10 +250,10 @@ fn it_refuses_a_result_tied_into_another_number_type() {
 fn it_accepts_a_result_tied_into_its_own_number_type() {
     let mut wrong = Vec::new();
     for document in [
-        "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?s) (?r = ?s))",
-        "(deduce (?p :c/n ?r) (?p :a/n ?x) (?r = ?t) ({:of ?x :with 1} math-sum ?t))",
-        "(deduce (?p :c/f2 ?r) (?p :a/n ?x) ({:of ?x :by 2} math-quotient ?s) (?r = ?s))",
-        "(deduce (?p :dst/any ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?s) (?r = ?s))",
+        "(assert (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?s) (?r = ?s))",
+        "(assert (?p :c/n ?r) (?p :a/n ?x) (?r = ?t) ({:of ?x :with 1} math-sum ?t))",
+        "(assert (?p :c/f2 ?r) (?p :a/n ?x) ({:of ?x :by 2} math-quotient ?s) (?r = ?s))",
+        "(assert (?p :dst/any ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?s) (?r = ?s))",
         "(select (?p :a/n ?x) (?p :r/n ?a) (?a = ?b) ({:of ?x :with 1} math-sum ?b))",
         "(view/html (?p :app/page [:h1 {:onclick (:app/n8! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?s) (?n = ?s))",
     ] {
@@ -363,7 +363,7 @@ async fn it_concludes_nothing_past_any_sized_width() -> Result<()> {
     ] {
         let read_claim = from.trim_start_matches("xyz.");
         let mut notebook = notebook(&[(from, "x:1", past), (from, "x:2", inside)]).await?;
-        let rule = format!("(deduce (?p :{to} ?r) (?p :{read_claim} ?x) {formula})");
+        let rule = format!("(assert (?p :{to} ?r) (?p :{read_claim} ?x) {formula})");
         let refused = refusals(&rule);
         if !refused.is_empty() {
             wrong.push(format!("{rule}: refused {refused:?}"));
@@ -410,7 +410,7 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
             "12",
         ),
         (
-            "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?s) (?r = ?s))",
+            "(assert (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?s) (?r = ?s))",
             vec!["(select (?p :c/n8 ?v))", "(select (?p :c/n8-any ?v))"],
             "106",
         ),
@@ -463,7 +463,7 @@ async fn it_concludes_nothing_past_the_range_in_an_inferred_concept() -> Result<
     notebook
         .submit(
             "(claim :c/z :the xyz.c/z :as {:v any})
-                 (concept (?p :c/z {:v ?r}) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))",
+                 (assert (?p :c/z {:v ?r}) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))",
         )
         .await?;
     let found = rows(&mut notebook, "(select (?p :c/z ?v))")

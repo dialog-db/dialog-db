@@ -33,10 +33,12 @@ fn ways(absent: &str) -> [(String, String); 5] {
     [
         (String::new(), format!("(select {body})")),
         (
-            format!("(claim :k/c* :the xyz.k/c :as {{:v any}}) (concept (?x :k/c* {{:v ?v}}) {body})"),
+            format!(
+                "(claim :k/c* :the xyz.k/c :as {{:v any}}) (assert (?x :k/c* {{:v ?v}}) {body})"
+            ),
             "(select (?x :k/c* {:v ?v}))".into(),
         ),
-        (format!("(deduce (?x :o/x* ?v) {body})"), read()),
+        (format!("(assert (?x :o/x* ?v) {body})"), read()),
         (
             format!("(induce {{:when #{{{body}}} :assert #{{(?x :o/x* ?v)}}}})"),
             read(),
@@ -111,8 +113,8 @@ async fn it_answers_by_the_entries_there_are() -> Result<()> {
     notebook
         .submit(&format!(
             "{CLAIMS} (claim :m/from* :the xyz.m/from :as natural)
-             (deduce (?x :o/x* ?v) (?x :m/b* ?v) (unless (?x :m/e* {{_ 3}})))
-             (deduce (?x :m/e* {{:d ?v}}) (?x :m/from* ?v))"
+             (assert (?x :o/x* ?v) (?x :m/b* ?v) (unless (?x :m/e* {{_ 3}})))
+             (assert (?x :m/e* {{:d ?v}}) (?x :m/from* ?v))"
         ))
         .await?;
     for (write, left) in [
@@ -139,7 +141,7 @@ async fn it_answers_a_rule_a_peer_stored() -> Result<()> {
     let (mut main, mut other) = Notebook::open_two().await?;
     other
         .submit(&format!(
-            "{CLAIMS} (deduce (?x :o/x* ?v) (?x :m/b* ?v) (unless (?x :m/e* {{_ 3}})))"
+            "{CLAIMS} (assert (?x :o/x* ?v) (?x :m/b* ?v) (unless (?x :m/e* {{_ 3}})))"
         ))
         .await?;
     other.submit(FACTS).await?;
@@ -163,9 +165,9 @@ async fn it_answers_a_rule_a_peer_stored() -> Result<()> {
 fn it_gives_a_rule_one_identity() -> Result<()> {
     let mut rules = Vec::new();
     for rule in [
-        "(deduce (?x :o/x* ?v) (?x :m/b* ?v) (unless (?x :m/e* {_ 3})))",
-        "(deduce (?x :o/x* ?v) (unless (?x :m/e* {_ 3})) (?x :m/b* ?v))",
-        "(deduce (?b :o/x* ?a) (?b :m/b* ?a) (unless (?b :m/e* {_ 3})) (unless (?b :m/e* {_ 3})))",
+        "(assert (?x :o/x* ?v) (?x :m/b* ?v) (unless (?x :m/e* {_ 3})))",
+        "(assert (?x :o/x* ?v) (unless (?x :m/e* {_ 3})) (?x :m/b* ?v))",
+        "(assert (?b :o/x* ?a) (?b :m/b* ?a) (unless (?b :m/e* {_ 3})) (unless (?b :m/e* {_ 3})))",
     ] {
         let checked = check(&Analyzer::new()?, &format!("{CLAIMS} {rule}"));
         rules.extend(checked.steps().iter().filter_map(|step| match step {
@@ -193,7 +195,7 @@ async fn it_sets_aside_a_rule_that_denies_what_it_concludes() -> Result<()> {
         notebook
             .submit(&format!(
                 "{CLAIMS} (claim :m/d* :the xyz.m.e/d :as any)
-                 (deduce (?x :m/e* {{:d ?v}}) (?x :m/b* ?v) (unless {absent}))"
+                 (assert (?x :m/e* {{:d ?v}}) (?x :m/b* ?v) (unless {absent}))"
             ))
             .await?;
         notebook

@@ -58,13 +58,13 @@
 (claim :chat/channel :the xyz.chat/channel
   :as {:name text :head natural :last text})
 ; A channel, as one record.
-(concept (?c :chat/channel {:name ?name :head ?head :last ?last})
+(assert (?c :chat/channel {:name ?name :head ?head :last ?last})
   (?c :channel/name ?name :channel/head ?head :channel/last ?last))
 
 (claim :chat/message :the xyz.chat/message
   :as {:channel entity :author entity :time natural :text text})
 ; A message, as one record.
-(concept (?m :chat/message {:channel ?c :author ?a :time ?t :text ?x})
+(assert (?m :chat/message {:channel ?c :author ?a :time ?t :text ?x})
   (?m :message/channel ?c :message/author ?a :message/time ?t :message/text ?x))
 
 
@@ -180,7 +180,7 @@
 ; The entries of the channel a page shows that its window holds: each
 ; key, who posted it and what it says. The window's bounds are facts on
 ; the page, in `session:`, which the premises read.
-(concept (?p :chat/visible* {:key ?k :author ?name :text ?x})
+(assert (?p :chat/visible* {:key ?k :author ?name :text ?x})
   (?p :page/channel ?c :in :session)
   (?p :window/from ?lo :in :session)
   (?p :window/to ?hi :in :session)

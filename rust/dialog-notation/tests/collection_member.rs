@@ -19,10 +19,10 @@ const POSTS: &str = r#"
 (assert (post:1 :post/tags ["rust" "datalog" "rust"]))
 (assert (post:2 :post/tags ["notes"]))
 (assert (post:3 :post/tags []))
-(deduce (?p :post/tag* ?tag)
+(assert (?p :post/tag* ?tag)
   (?p :post/tags ?tags)
   (?tags collection-member ?tag))
-(deduce (?p :post/pinned true)
+(assert (?p :post/pinned true)
   (?p :post/tags ?tags)
   (?tags collection-member "datalog"))"#;
 

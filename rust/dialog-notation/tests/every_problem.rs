@@ -103,10 +103,10 @@ fn it_says_every_relation_no_claim_declares() -> Result<()> {
     ];
     let parts = [":no/a", ":no/b", ":no/c", ":no/d"];
     assert_refused("(select (?c :c/n ?n) %)", &premises, &parts)?;
-    assert_refused("(deduce (?c :out/t ?t) %)", &premises, &parts)?;
-    assert_refused("(concept (?c :it/text {:t ?t}) %)", &premises, &parts)?;
+    assert_refused("(assert (?c :out/t ?t) %)", &premises, &parts)?;
+    assert_refused("(assert (?c :it/text {:t ?t}) %)", &premises, &parts)?;
     assert_refused(
-        "(deduce (?c :no/e ?t) %)",
+        "(assert (?c :no/e ?t) %)",
         &premises,
         &[&parts[..], &[":no/e"]].concat(),
     )
@@ -134,7 +134,7 @@ fn it_says_problems_of_several_kinds() -> Result<()> {
 #[dialog_common::test]
 fn it_says_the_cause_alone() -> Result<()> {
     assert_refused(
-        "(deduce (?c :out/n ?x) %)",
+        "(assert (?c :out/n ?x) %)",
         &[
             "(?c :no/a ?x)",
             "(?c :c/t ?t)",
@@ -185,7 +185,7 @@ fn it_says_every_handler_of_a_view() -> Result<()> {
 #[dialog_common::test]
 fn it_says_the_part_as_written_of_a_form_read_as_another() -> Result<()> {
     assert_refused(
-        "(concept (?c :it/counts {:n ?n :all ?s}) %)",
+        "(assert (?c :it/counts {:n ?n :all ?s}) %)",
         &[
             "(?c :no/name _)",
             "(?c :c/score* (count ?n))",
@@ -194,7 +194,7 @@ fn it_says_the_part_as_written_of_a_form_read_as_another() -> Result<()> {
         &[":no/name", ":no/score*"],
     )?;
     assert_refused(
-        "(deduce (?c :out/t ?t) %)",
+        "(assert (?c :out/t ?t) %)",
         &[
             "(?k = \"a\")",
             "(?c :c/t ?t)",
@@ -233,8 +233,8 @@ fn it_says_every_contradiction() -> Result<()> {
     let premises = ["(?a = 1)", "(?a = 2)", "(?b = 3)", "(?b = 4)"];
     for form in [
         "(select (?c :c/n ?n) %)",
-        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
-        "(concept (?c :xyz.it/is {:n ?n}) (?c :c/n ?n) %)",
+        "(assert (?c :out/n ?n) (?c :c/n ?n) %)",
+        "(assert (?c :xyz.it/is {:n ?n}) (?c :c/n ?n) %)",
     ] {
         for order in orders(&premises) {
             let document = form.replace('%', &order.join(" "));
@@ -271,7 +271,7 @@ fn it_says_every_value_of_two_types_and_every_mixed_sum() -> Result<()> {
     for (p, q) in [("?p", "?q"), ("?q", "?p")] {
         for form in [
             "(select (?c :c/tag ?g) %)",
-            "(deduce (?c :c/tag ?g) (?c :c/tag ?g) %)",
+            "(assert (?c :c/tag ?g) (?c :c/tag ?g) %)",
         ] {
             let reads = [
                 format!("(?c :c/t {p})"),
@@ -313,7 +313,7 @@ fn it_says_every_value_of_two_types_and_every_mixed_sum() -> Result<()> {
 fn it_says_every_type_and_spelling_not_built() -> Result<()> {
     for form in [
         "(select (?c :c/n ?n) %)",
-        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+        "(assert (?c :out/n ?n) (?c :c/n ?n) %)",
     ] {
         assert_refused(
             form,
@@ -341,8 +341,8 @@ fn it_says_every_type_and_spelling_not_built() -> Result<()> {
 fn it_says_what_stands_beside_a_contradiction() -> Result<()> {
     for form in [
         "(select (?c :c/n ?n) %)",
-        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
-        "(concept (?c :xyz.it/is {:n ?n}) (?c :c/n ?n) %)",
+        "(assert (?c :out/n ?n) (?c :c/n ?n) %)",
+        "(assert (?c :xyz.it/is {:n ?n}) (?c :c/n ?n) %)",
     ] {
         assert_refused(
             form,
@@ -389,7 +389,7 @@ fn it_says_every_value_that_may_be_missing() -> Result<()> {
     ];
     let parts = ["(?c :c/nick ?k)", "(?c :c/alias ?a)", ":no/a"];
     assert_refused("(select (?c :c/n ?n) %)", &premises, &parts)?;
-    assert_refused("(deduce (?c :out/n ?n) (?c :c/n ?n) %)", &premises, &parts)?;
+    assert_refused("(assert (?c :out/n ?n) (?c :c/n ?n) %)", &premises, &parts)?;
     assert_refused(
         "(effect (?c :c/n ?n) @name :app/e % (assert (?c :out/n (option ?n))))",
         &premises,
@@ -404,7 +404,7 @@ fn it_says_every_member_that_may_be_missing() -> Result<()> {
     let card = "(?c :c/card {:name ?m :nick ?k :age ?a})";
     for form in [
         "(select (?c :c/n ?n) %)",
-        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+        "(assert (?c :out/n ?n) (?c :c/n ?n) %)",
     ] {
         assert_refused(form, &[card, "(?c :no/a ?x)"], &[card, ":no/a"])?;
         let said = refused(&form.replace('%', card))?;
@@ -434,7 +434,7 @@ fn it_says_every_pick_by_an_old_name() -> Result<()> {
 /// each other's subject, each is.
 #[dialog_common::test]
 fn it_says_every_subject_only_an_optional_read_names() -> Result<()> {
-    let form = "(deduce (?c :out/n ?n) (?c :c/n ?n) %)";
+    let form = "(assert (?c :out/n ?n) (?c :c/n ?n) %)";
     assert_refused(
         form,
         &[
@@ -455,7 +455,7 @@ fn it_says_a_circle_of_optional_reads_beside_another_read() -> Result<()> {
     let circle = ["(?a :c/pal (option ?b))", "(?b :c/pal (option ?a))"];
     for form in [
         "(select (?c :c/n ?n) %)",
-        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+        "(assert (?c :out/n ?n) (?c :c/n ?n) %)",
     ] {
         for other in ["(?d :c/alias (option ?l))", "(?d :c/pal (option ?d))"] {
             let each = [&circle[..], &[other]].concat();

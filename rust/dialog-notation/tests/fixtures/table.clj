@@ -82,7 +82,7 @@
 
 (claim :table/sheet :the demo.table/sheet :as {:name text :order text :table entity})
 ; One sheet of a table workbook.
-(concept (?s :table/sheet {:table ?table :name ?name :order ?order})
+(assert (?s :table/sheet {:table ?table :name ?name :order ?order})
   (?s :sheet/table ?table :sheet/name ?name :sheet/order ?order))
 
 ; GAP: a concept pinned to an entity, `this: tonk:table/cell`. YAML 121.
@@ -91,7 +91,7 @@
 
 (claim :table/cell :the demo.table/cell :as {:at text :content text :sheet entity})
 ; One non-empty cell of a sheet.
-(concept (?c :table/cell {:sheet ?sheet :at ?at :content ?content})
+(assert (?c :table/cell {:sheet ?sheet :at ?at :content ?content})
   (?c :cell/sheet ?sheet :cell/at ?at :cell/content ?content))
 
 ; Sizing claims: only explicitly sized columns and rows have one. Every
@@ -102,14 +102,14 @@
 
 (claim :table/column :the demo.table/column :as {:at text :sheet entity :width text})
 ; An explicitly-sized column of a sheet.
-(concept (?k :table/column {:sheet ?sheet :at ?at :width ?width})
+(assert (?k :table/column {:sheet ?sheet :at ?at :width ?width})
   (?k :column/sheet ?sheet :column/at ?at :column/width ?width))
 
 ; GAP: a concept pinned to an entity, `this: tonk:table/row`. YAML 162.
 
 (claim :table/row :the demo.table/row :as {:at text :height text :sheet entity})
 ; An explicitly-sized row of a sheet.
-(concept (?r :table/row {:sheet ?sheet :at ?at :height ?height})
+(assert (?r :table/row {:sheet ?sheet :at ?at :height ?height})
   (?r :row/sheet ?sheet :row/at ?at :row/height ?height))
 
 ; Commands: domain-shaped, each a relation of its own so one can never

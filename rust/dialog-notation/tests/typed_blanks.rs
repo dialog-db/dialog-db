@@ -287,7 +287,7 @@ async fn it_reads_an_empty_value_as_a_value_beside_a_blank() -> Result<()> {
                     .await?;
                 derived
                     .submit(&format!(
-                        "(deduce (?x :out/o* true) (?x :m/b* ?n) {fact})
+                        "(assert (?x :out/o* true) (?x :m/b* ?n) {fact})
                          (effect (?x :m/b* ?n) @name :app/e {fact} (assert (?x :out/f* true)))"
                     ))
                     .await?;

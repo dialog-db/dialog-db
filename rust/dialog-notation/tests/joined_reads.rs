@@ -96,7 +96,7 @@ fn it_accepts_one_value_read_as_two_number_types() -> Result<()> {
         "(select (?p :a/n ?x) (?q :a/i ?x))",
         "(select (?p :a/i ?x) (?q :a/f ?x))",
         "(select (?p :a/n ?x) (?q :a/f ?x))",
-        "(concept (?p :c/w {:v ?x}) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
+        "(assert (?p :c/w {:v ?x}) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
         "(select (?p :a/n ?x :a/t ?y) (?q :a/i ?x))",
         "(select (?p :a/t ?y :a/n ?x) (?q :a/i ?z) (?x = ?z))",
         "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?c))",
@@ -320,8 +320,8 @@ async fn records() -> Result<Notebook> {
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     for concept in [
-        "(claim :c/u :the demo.c/u :as {:v any}) (concept (?p :c/u {:v ?r}) (?p :a/any ?r))",
-        "(claim :c/d :the demo.c/d :as {:v float}) (concept (?p :c/d {:v ?r}) (?p :a/f2 ?r))",
+        "(claim :c/u :the demo.c/u :as {:v any}) (assert (?p :c/u {:v ?r}) (?p :a/any ?r))",
+        "(claim :c/d :the demo.c/d :as {:v float}) (assert (?p :c/d {:v ?r}) (?p :a/f2 ?r))",
     ] {
         let (_, said) = notebook.submit(concept).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -417,9 +417,9 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
 #[dialog_common::test]
 fn it_refuses_a_number_written_out_that_a_read_does_not_hold() -> Result<()> {
     for document in [
-        "(deduce (?p :a/i ?x) (?p :a/any ?x) (?x = 1.5))",
-        "(deduce (?p :a/i ?x) (?p :a/any ?x) (?x = 1.5) (unless (?p :a/i8 ?x)))",
-        "(deduce (?p :a/i ?x) (?p :a/i8 ?x) (?x = 1.5))",
+        "(deduce {:when #{(?p :a/any ?x) (?x = 1.5)} :assert #{(?p :a/i ?x)}})",
+        "(deduce {:when #{(?p :a/any ?x) (?x = 1.5) (unless (?p :a/i8 ?x))} :assert #{(?p :a/i ?x)}})",
+        "(deduce {:when #{(?p :a/i8 ?x) (?x = 1.5)} :assert #{(?p :a/i ?x)}})",
     ] {
         let refused = refusals(document)?;
         assert!(
@@ -431,8 +431,8 @@ fn it_refuses_a_number_written_out_that_a_read_does_not_hold() -> Result<()> {
         );
     }
     for document in [
-        "(deduce (?p :a/n ?x) (?p :a/t ?t) (?x = 1.5))",
-        "(deduce (?p :a/n ?x) (?p :a/t ?t) (?x = -1))",
+        "(deduce {:when #{(?p :a/t ?t) (?x = 1.5)} :assert #{(?p :a/n ?x)}})",
+        "(deduce {:when #{(?p :a/t ?t) (?x = -1)} :assert #{(?p :a/n ?x)}})",
     ] {
         let refused = refusals(document)?;
         assert!(
@@ -441,9 +441,9 @@ fn it_refuses_a_number_written_out_that_a_read_does_not_hold() -> Result<()> {
         );
     }
     for document in [
-        "(deduce (?p :a/i ?x) (?p :a/any ?x) (?x = 1))",
-        "(deduce (?p :a/n ?x) (?p :a/t ?t) (?x = 1))",
-        "(deduce (?p :a/f ?x) (?p :a/t ?t) (?x = 1.5))",
+        "(deduce {:when #{(?p :a/any ?x) (?x = 1)} :assert #{(?p :a/i ?x)}})",
+        "(deduce {:when #{(?p :a/t ?t) (?x = 1)} :assert #{(?p :a/n ?x)}})",
+        "(deduce {:when #{(?p :a/t ?t) (?x = 1.5)} :assert #{(?p :a/f ?x)}})",
     ] {
         let refused = refusals(document)?;
         assert!(refused.is_empty(), "{document}: {refused:?}");

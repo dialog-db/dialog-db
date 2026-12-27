@@ -100,7 +100,7 @@ async fn it_gathers_the_tags_of_a_todo_into_a_set() -> Result<()> {
     notebook
         .submit(&format!(
             r#"(claim :todo/tagged :the app.todo/tagged :as {{:tags any :title text}})
-               (concept (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}})
+               (assert (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}})
                  (?todo :todo/title ?title)
                  (?todo :todo/tag* ?tags))
                (assert ({MILK} :todo/tag* "dairy" :todo/tag* "cold"))"#
@@ -125,7 +125,7 @@ async fn it_answers_a_record_whose_member_may_be_missing() -> Result<()> {
     notebook
         .submit(&format!(
             r#"(claim :todo/dated :the app.todo/dated :as {{:due (option text) :title text}})
-               (concept (?todo :todo/dated {{:title ?title :due (option ?due)}})
+               (assert (?todo :todo/dated {{:title ?title :due (option ?due)}})
                  (?todo :todo/title ?title :todo/due (option ?due)))
                (assert ({MILK} :todo/due "monday"))"#
         ))
@@ -208,7 +208,7 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
     // A concept reading another by fewer members.
     notebook
         .submit(
-            "(claim :todo/heading :the app.todo/heading :as any) (concept (?todo :todo/heading ?title)
+            "(claim :todo/heading :the app.todo/heading :as any) (assert (?todo :todo/heading ?title)
                (?todo :todo/card {:title ?title}))",
         )
         .await?;
@@ -538,7 +538,7 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
         .submit(&format!(
             r#"(assert ({MILK} :todo/due "monday"))
                (claim :todo/brief :the app.todo/brief :as {{:due (option any) :title any}})
-               (concept (?todo :todo/brief {{:title ?title :due (option ?due)}})
+               (assert (?todo :todo/brief {{:title ?title :due (option ?due)}})
                  (?todo :todo/card {{:title ?title :due (option ?due)}}))
                (claim :todo/card-page :the app.todo/card-page :as {{:html any}})
                (view/html (?todo :todo/card-page ?view)

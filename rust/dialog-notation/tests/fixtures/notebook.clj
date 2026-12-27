@@ -91,7 +91,7 @@
 ; encoding), and neither can bind. YAML 129-132.
 
 ; A block's entry is stray when another of its entries sorts first.
-(deduce (?b :block/stray-at* ?at)
+(assert (?b :block/stray-at* ?at)
   (?n :notebook/at* {?at ?b})
   (?other :notebook/at* {?first ?b})
   (?other <= ?n)
@@ -110,7 +110,7 @@
 
 (claim :notebook/block :the demo.notebook/block :as {:notebook entity :source text})
 ; One markdown block of a notebook, read whole.
-(concept (?b :notebook/block {:notebook ?n :source ?s})
+(assert (?b :notebook/block {:notebook ?n :source ?s})
   (?b :block/notebook ?n :block/source ?s))
 
 ; A block and the block that follows it, or `case:none` at the document
@@ -290,7 +290,7 @@
 (claim :notebook/index-route :the xyz.tonk.notebook/index-route :as {:repo text :branch text})
 ; The notebook index (`/space/{repo}/notebook`): the space repository and
 ; branch, picked off the site entity.
-(concept (?site :notebook/index-route {:repo ?repo :branch ?branch})
+(assert (?site :notebook/index-route {:repo ?repo :branch ?branch})
   (?site :site/repo ?repo :site/branch ?branch))
 
 ; The index is a notebook, a draft one: the same <tonk-notebook> opened on
@@ -314,7 +314,7 @@
 (claim :notebook/route :the xyz.tonk.notebook/route :as {:entity entity :repo text :branch text})
 ; A single notebook page (`/space/{repo}/notebook/{entity}`): the notebook
 ; entity, the space repository and branch, picked off the site entity.
-(concept (?site :notebook/route {:entity ?entity :repo ?repo :branch ?branch})
+(assert (?site :notebook/route {:entity ?entity :repo ?repo :branch ?branch})
   (?site :site/entity ?entity :site/repo ?repo :site/branch ?branch))
 
 ; Its view, `(view notebook/route :ui …)` as it was, is a view in notebook-views.clj.
@@ -386,11 +386,11 @@
 (claim :retitle/subject :the xyz.example.notebook.retitle/subject :as entity)
 
 ; The notebook a page shows is the one a retitle from its palette renames.
-(deduce (?i :retitle/subject ?n)
-  (?i :intent/command :notebook/retitle! :intent/expression ?e)
+(deduce {:when #{(?i :intent/command :notebook/retitle! :intent/expression ?e)
   (?e :expression/site ?site)
   (?site :site/concept tonk:notebook/route)
-  (?site :notebook/route {:entity ?n}))
+  (?site :notebook/route {:entity ?n})}
+         :assert #{(?i :retitle/subject ?n)}})
 
 ; A retitle someone follows (the command palette) gets the notebook it
 ; renamed as its output, so they are told it took. Its claim is in
@@ -458,7 +458,7 @@
 ; constraint binds nothing, so the key is the position here.
 
 ; A placed block's position.
-(deduce (?b :block/at* ?k)
+(assert (?b :block/at* ?k)
   (?n :notebook/at* {?k ?b})
   (unless (?b :block/stray-at* ?k)))
 
@@ -467,8 +467,8 @@
 ; YAML 738.
 
 ; Record an inserted block's successor.
-(deduce (?b :block/next* ?x)
-  (?b :block/insert! {:notebook ?n :source ?s :next ?x :prev ?p}))
+(deduce {:when #{(?b :block/insert! {:notebook ?n :source ?s :next ?x :prev ?p})}
+         :assert #{(?b :block/next* ?x)}})
 
 ; The document's edge has a position: the empty one, which `position`
 ; reads as an open bound. That keeps the tail rule to one rule.
@@ -487,18 +487,18 @@
 ; YAML 773.
 
 ; Position the last new block after the placed block it follows.
-(deduce (?b :block/inserted-at* ?at)
-  (?b :block/next* case:none)
+(deduce {:when #{(?b :block/next* case:none)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/at* ?lo)
-  ({:member ?b :after ?lo :before ""} position ?at))
+  ({:member ?b :after ?lo :before ""} position ?at)}
+         :assert #{(?b :block/inserted-at* ?at)}})
 
 ; Position the last new block after the inserted block it follows.
-(deduce (?b :block/inserted-at* ?at)
-  (?b :block/next* case:none)
+(deduce {:when #{(?b :block/next* case:none)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/inserted-at* ?lo)
-  ({:member ?b :after ?lo :before ""} position ?at))
+  ({:member ?b :after ?lo :before ""} position ?at)}
+         :assert #{(?b :block/inserted-at* ?at)}})
 
 ; ...and every other block sits before its successor. The rule reads its own
 ; conclusion for the successor; it ends at `case:none`, which the rules above
@@ -509,36 +509,36 @@
 ; YAML 811.
 
 ; Position a block before its placed successor, after a placed block.
-(deduce (?b :block/inserted-at* ?at)
-  (?b :block/next* ?x)
+(deduce {:when #{(?b :block/next* ?x)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/at* ?lo)
   (?x :block/at* ?hi)
-  ({:member ?b :after ?lo :before ?hi} position ?at))
+  ({:member ?b :after ?lo :before ?hi} position ?at)}
+         :assert #{(?b :block/inserted-at* ?at)}})
 
 ; Position a block before its inserted successor, after a placed block.
-(deduce (?b :block/inserted-at* ?at)
-  (?b :block/next* ?x)
+(deduce {:when #{(?b :block/next* ?x)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/at* ?lo)
   (?x :block/inserted-at* ?hi)
-  ({:member ?b :after ?lo :before ?hi} position ?at))
+  ({:member ?b :after ?lo :before ?hi} position ?at)}
+         :assert #{(?b :block/inserted-at* ?at)}})
 
 ; Position a block before its placed successor, after an inserted block.
-(deduce (?b :block/inserted-at* ?at)
-  (?b :block/next* ?x)
+(deduce {:when #{(?b :block/next* ?x)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/inserted-at* ?lo)
   (?x :block/at* ?hi)
-  ({:member ?b :after ?lo :before ?hi} position ?at))
+  ({:member ?b :after ?lo :before ?hi} position ?at)}
+         :assert #{(?b :block/inserted-at* ?at)}})
 
 ; Position a block before its inserted successor, after an inserted block.
-(deduce (?b :block/inserted-at* ?at)
-  (?b :block/next* ?x)
+(deduce {:when #{(?b :block/next* ?x)
   (?b :block/insert! {:notebook ?n :source ?s :next _ :prev ?p})
   (?p :block/inserted-at* ?lo)
   (?x :block/inserted-at* ?hi)
-  ({:member ?b :after ?lo :before ?hi} position ?at))
+  ({:member ?b :after ?lo :before ?hi} position ?at)}
+         :assert #{(?b :block/inserted-at* ?at)}})
 
 ; The derived position becomes the block's entry in the sequence. YAML 835.
 

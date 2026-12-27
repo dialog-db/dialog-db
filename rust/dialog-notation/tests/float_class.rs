@@ -106,7 +106,7 @@ async fn one(notebook: &mut Notebook, read: &str) -> Result<String> {
 #[dialog_common::test]
 async fn it_keeps_a_formula_result_concluded_into_a_float_field() -> Result<()> {
     let mut notebook = notebook(&[
-        "(deduce (?p :dst/f2 ?y) (?p :src/f2 ?x) ({:of ?x :with 0.1} math-sum ?y))",
+        "(assert (?p :dst/f2 ?y) (?p :src/f2 ?x) ({:of ?x :with 0.1} math-sum ?y))",
         "(induce {:when   #{(?p :src/f2 ?x)
                             ({:of ?x :with 0.1} math-sum ?y)}
                   :assert #{(?p :dst/g2 ?y)}})",
@@ -142,7 +142,7 @@ async fn it_refuses_a_wider_read_flowing_into_a_sized_field() -> Result<()> {
         ("(?p :src/n16 ?x)", "natural16"),
     ] {
         for document in [
-            format!("(deduce (?p :dst/n8 ?x) {read})"),
+            format!("(assert (?p :dst/n8 ?x) {read})"),
             format!("(induce {{:when #{{{read}}} :assert #{{(?p :dst/n8 ?x)}}}})"),
             format!("(induce {{:when #{{{read}}} :assert #{{(?p :app/n! {{:n ?x}})}}}})"),
             format!(
