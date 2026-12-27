@@ -1185,6 +1185,49 @@ Why: it is what a set pattern is made of, said as a premise for a rule that
 wants one part and what is left, and for a collection a rule has bound some
 other way than by a pattern.
 
+### A record whose only member is `:of` is stored as that record
+
+[#1916](https://github.com/dialog-db/dialog-db/pull/1916), for [#1865](https://github.com/dialog-db/dialog-db/issues/1865).
+
+`(assert (:app/sum {:of 3}))` stored `3`. A record of any other member, and
+the same record written with a subject, was kept. What a fact, a command, a
+rule's conclusion or a rule about syntax says is now what is written.
+
+What this changes for you:
+
+- Under `(claim (:app/sum {:of integer}) …)`, `(:app/sum {:of 3})` stores
+  `{:of 3}`, and `(:app/sum 3)` is refused. The claim was taken as one of an
+  `integer`, so the record was refused where a subject was written.
+- Under a claim of `integer`, `(:app/sum {:of 3})` is refused. It was taken
+  as `3`.
+- `(todo {:of 3})`, a call of anything but a relation, is `(todo 3)` as
+  before.
+- In a rule about syntax, the pattern `(?w {:of ?v})`, and `(_ {:of ?v})`,
+  takes a relation's record and a word's one part, and no longer the bare
+  value of a relation, `(:app/sum 3)`: write `(?w ?v)` for it. Inside a set
+  or after `...` such a call is refused when the rule is written.
+- `(?w ... ?rest)` no longer takes `(:app/sum {:of 3})`, as it takes no
+  other record.
+
+Why: a value that is changed on its way in is found wrong only when it is
+read.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A value stored as `3` where `{:of 3}` was
+  written stays `3`.
+- A claim whose record has the one member `:of` was stored as a claim of that
+  member's type. Submitting it again adds the claim as written beside the old
+  one, and from then on `(select (?e :app/sum ?v))` is refused as fitting both:
+  say the type, `(integer ?v)`, or the record, `{:of ?v}`.
+- The entity of a fact with no subject is derived from its value, so the
+  record's is another than the bare value's.
+- A rule about syntax written with `(:app/sum {:of ?v})` or `(?w {:of ?v})`,
+  and a quoted form that holds either, is another value now, under another
+  name. One stored before is kept as `(:app/sum ?v)` or `(?w ?v)`, which
+  takes no record of a relation, so a form that writes one is refused:
+  submit the rule again and retract the old one.
+
 ### A list pattern says what each item of a list is
 
 A list pattern (`dialog-query`, `ListPattern`) may give a pattern for each
@@ -2453,6 +2496,35 @@ select and in a rule.
   nothing to run. A stored rule that ties two values that may both be missing
   derives more once this release opens the branch: the subjects where both are.
   An older release beside it, on the same data, does not derive them.
+
+### A form that can never hold, or whose `unless` leaves nothing out, is refused in every form
+
+[#1867](https://github.com/dialog-db/dialog-db/pull/1867), for [#1849](https://github.com/dialog-db/dialog-db/issues/1849) and [#1274](https://github.com/dialog-db/dialog-db/issues/1274).
+
+`(?y = 1) (?y = 2)` was refused in a select, a short `deduce` and a concept,
+and accepted in an `induce`, which then never fired. A constant tied to what a
+read under `unless` cannot hold, `(unless (?n :n/int ?k)) (?k = 3.5)`, was
+refused in a select and a concept and accepted in the others, where the
+`unless` left nothing out. Both are refused in every form.
+
+What this changes for you:
+
+- An `induce`, an effect or a `deduce` with such premises gives
+  `Error::Refused` at the check. Take the equality or the `unless` out.
+- That holds where another premise reads the variable too: `(?p :a/i ?x)
+  (unless (?p :a/n ?x)) (?x = -3)` was answered by a select and a `deduce`.
+- So is an `unless` read of what is no entity, `(unless (?k :n/int _)) (?k = 4)`.
+- So is one of a type written there that the constant is not of, `(unless (?n
+  :n/any (text ?k))) (?k = 3)`, which every form took.
+
+Why: each is almost always a slip, and its author heard of it in one form and
+not in the next.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule already stored, or a peer's, is kept and runs as
+  before. Nothing reports it yet
+  ([#1228](https://github.com/dialog-db/dialog-db/issues/1228)).
 
 ### Breaking: a rule saved again keeps its place in the order of installs
 
@@ -4517,35 +4589,6 @@ anything it reads changed wrote at times its author did not name.
   on every premise. While replicas of both releases share a space, what the
   older one writes that way syncs to the others. Upgrade them together
   where that matters.
-
-### A form that can never hold, or whose `unless` leaves nothing out, is refused in every form
-
-[#1867](https://github.com/dialog-db/dialog-db/pull/1867), for [#1849](https://github.com/dialog-db/dialog-db/issues/1849) and [#1274](https://github.com/dialog-db/dialog-db/issues/1274).
-
-`(?y = 1) (?y = 2)` was refused in a select, a short `deduce` and a concept,
-and accepted in an `induce`, which then never fired. A constant tied to what a
-read under `unless` cannot hold, `(unless (?n :n/int ?k)) (?k = 3.5)`, was
-refused in a select and a concept and accepted in the others, where the
-`unless` left nothing out. Both are refused in every form.
-
-What this changes for you:
-
-- An `induce`, an effect or a `deduce` with such premises gives
-  `Error::Refused` at the check. Take the equality or the `unless` out.
-- That holds where another premise reads the variable too: `(?p :a/i ?x)
-  (unless (?p :a/n ?x)) (?x = -3)` was answered by a select and a `deduce`.
-- So is an `unless` read of what is no entity, `(unless (?k :n/int _)) (?k = 4)`.
-- So is one of a type written there that the constant is not of, `(unless (?n
-  :n/any (text ?k))) (?k = 3)`, which every form took.
-
-Why: each is almost always a slip, and its author heard of it in one form and
-not in the next.
-
-#### Compatibility and migration
-
-- Nothing is rewritten. A rule already stored, or a peer's, is kept and runs as
-  before. Nothing reports it yet
-  ([#1228](https://github.com/dialog-db/dialog-db/issues/1228)).
 
 ### A sized number type is held to its size wherever a rule writes it
 
