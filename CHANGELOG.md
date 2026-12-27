@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule is written `(assert HEAD premise…)`
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1982](https://github.com/dialog-db/dialog-db/issues/1982).
+[#1995](https://github.com/dialog-db/dialog-db/pull/1995), for [#1982](https://github.com/dialog-db/dialog-db/issues/1982).
 
 ```clj
 ; Holds while its premises do: a rule.
