@@ -2285,7 +2285,7 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    let (induced, rounds, ran, mut aside, asserted, owing, withdrawn) = induce(
+    let (induced, rounds, ran, mut aside, asserted, owing, gone) = induce(
         &view,
         Reads {
             composite: &composite,
@@ -2395,13 +2395,13 @@ where
     // overlay. It lands with the commit, a query sees it once the commit
     // lands, and it is read by no rule of this commit. What an earlier commit
     // said of a cycle a rule of which is withdrawn is taken back.
-    if !aside.is_empty() || !withdrawn.is_empty() {
+    if !aside.is_empty() || !gone.is_empty() {
         let source = view.to_source();
         let session = match stack {
             Some(stack) => &stack.own,
             None => source.overlay(),
         };
-        let report = set_aside_report(aside, &withdrawn, session);
+        let report = set_aside_report(aside, &gone, session);
         if !report.is_empty() {
             ticks.push(vec![(session_layer(), report)]);
         }

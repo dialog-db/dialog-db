@@ -14,13 +14,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dialog_corpus::Entity;
+use dialog_corpus::{Entity, Instruction};
 use dialog_query::InductiveRule;
 use dialog_query::concept::query::Installed;
 use dialog_query::rule::statement::Reach;
 
 use super::trigger::Trigger;
-use super::{MAX_ROUNDS, Named, PremiseReach, premise_reach};
+use super::{MAX_ROUNDS, Named, PremiseReach, SOURCE, premise_reach};
 
 /// How a report begins of a rule set aside because its firings did not settle.
 /// Such a report is of the rules of its cycle, and is taken back once one of
@@ -256,9 +256,15 @@ pub(super) fn reason(rule: &Entity, beside: &[Entity], rounds: u32) -> String {
 pub(crate) struct Withdrawn(BTreeSet<Entity>);
 
 impl Withdrawn {
-    /// Note that `rule` left.
-    pub(super) fn note(&mut self, rule: &Entity) {
-        self.0.insert(rule.clone());
+    /// Note the rules whose bodies `rows` retract. A merge that dates a body
+    /// anew says it left and came, and one may move to another layer: neither
+    /// withdraws the rule.
+    pub(super) fn note<'a>(&mut self, rows: impl Iterator<Item = &'a Instruction>) {
+        let bodies = rows.filter(|row| row.fact().the == *SOURCE);
+        let (came, left): (Vec<_>, Vec<_>) = bodies.partition(|row| row.asserted().is_some());
+        let left = left.into_iter().map(|row| &row.fact().of);
+        let left = left.filter(|rule| !came.iter().any(|row| row.fact().of == **rule));
+        self.0.extend(left.cloned());
     }
 
     /// Whether the report `reason` of `rule` is of a cycle that is no more.

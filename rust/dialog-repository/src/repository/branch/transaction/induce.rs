@@ -671,11 +671,14 @@ where
             };
             if !take(&mut rerun) {
                 let ran = round - 1;
-                let overlay = OverlayTriggers::scan(changes);
-                let turning = firings.turning().into_iter();
-                let links = try_join_all(
-                    turning.map(|(rule, named)| dispatch.link(rule, named, &overlay, env)),
-                );
+                // Boxed, so a commit whose rounds settle does not carry it.
+                let links = Box::pin(async {
+                    let overlay = OverlayTriggers::scan(changes);
+                    let turning = firings.turning().into_iter();
+                    let links =
+                        turning.map(|(rule, named)| dispatch.link(rule, named, &overlay, env));
+                    try_join_all(links).await
+                });
                 let mut broken = broken(links.await?.into_iter().flatten().collect());
                 changes.undo(take(&mut folded));
                 if broken.is_empty() {
@@ -896,18 +899,8 @@ where
                 _ => false,
             };
             let installable = 0..stimulus.installable;
+            gone.note(stimulus.placed(&installable).map(|(_, row)| row));
             let installable = stimulus.placed(&installable);
-            // A merge that dates a rule's body anew says it left and came, and
-            // one may move to another layer: neither withdraws it.
-            let bodies = installable.clone().map(|(_, row)| row);
-            let bodies = bodies.filter(|row| row.fact().the == *SOURCE);
-            let (came, left): (Vec<_>, Vec<_>) = bodies.partition(|row| row.asserted().is_some());
-            let came: BTreeSet<&Entity> = came.into_iter().map(|row| &row.fact().of).collect();
-            for row in left {
-                if !came.contains(&row.fact().of) {
-                    gone.note(&row.fact().of);
-                }
-            }
             for (at, (layer, instruction)) in installable.enumerate() {
                 match instruction {
                     Instruction::Assert(a, _) if a.the == on => {
