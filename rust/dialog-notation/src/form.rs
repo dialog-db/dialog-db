@@ -67,6 +67,17 @@ pub fn said_relation(key: &str) -> String {
     }
 }
 
+/// Whether a call of `head` with one named part is a record of one member: of
+/// a relation it is a fact's value, and what a variable or `_` of a rule about
+/// syntax stands for is not known yet.
+fn holds_a_record(head: &Form) -> bool {
+    match head {
+        Form::Label(name) => crate::phase::relation_name(name),
+        Form::Variable(_) | Form::Blank => true,
+        _ => false,
+    }
+}
+
 /// What kind of thing a symbol names, told from its spelling alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -132,8 +143,21 @@ impl Form {
     }
 
     /// The part named `of:`, where no part is written without a
-    /// label: the primary, spelled out.
+    /// label: the primary, spelled out. The one member of a fact's record,
+    /// `(:app/sum {:of 3})`, is none: it would read as `(:app/sum 3)`, a fact
+    /// of another value.
     pub(crate) fn of(&self) -> Option<&Form> {
+        let mut parts = self
+            .parts()
+            .iter()
+            .filter(|part| !matches!(part, Part::Said(..)));
+        if let (Some(Part::Named(..)), None) = (parts.next(), parts.next())
+            && self
+                .as_application()
+                .is_some_and(|(head, _)| holds_a_record(head))
+        {
+            return None;
+        }
         // `...` and what follows it are the parts not named, and no
         // part with no parameter name of their own.
         let mut bare = self
