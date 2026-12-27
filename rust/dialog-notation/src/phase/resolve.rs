@@ -751,6 +751,37 @@ pub(crate) fn claim_of<'a>(
 /// number read as one of the type written. Of a claim that lists its cases,
 /// each case known that it does not list is said, as it is not concluded.
 fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
+    let said: std::collections::BTreeSet<String> = each_unmet(core, relations)
+        .into_iter()
+        .map(|unmet| unmet.message)
+        .collect();
+    said.into_iter().collect()
+}
+
+/// What [`unmet`] says of each write no definition known fits, by the write
+/// and the variable it is of. A write that only leaves cases out concludes the
+/// others, and is not among them.
+pub(crate) fn unmet_writes(
+    core: &Core,
+    relations: &Relations,
+) -> std::collections::BTreeMap<(String, String), String> {
+    let each = each_unmet(core, relations).into_iter();
+    each.filter(|unmet| unmet.nothing)
+        .map(|unmet| (unmet.of, unmet.message))
+        .collect()
+}
+
+/// What is to be said of one write ([`unmet`]).
+struct Unmet {
+    /// The write, and the variable it is of.
+    of: (String, String),
+    message: String,
+    /// Whether no definition known fits it, and not only some case of one.
+    nothing: bool,
+}
+
+/// What [`unmet`] says, each apart.
+fn each_unmet(core: &Core, relations: &Relations) -> Vec<Unmet> {
     let premises: Vec<Syntax> = core.when.iter().map(|member| member.form.clone()).collect();
     let concepts: std::collections::BTreeSet<String> = premises
         .iter()
@@ -759,12 +790,12 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
         .map(|name| format!("`:{name}`"))
         .collect();
     let asked = written_types(core, &[], relations).asked;
+    let mut said = Vec::new();
     if concepts.is_empty() || asked.is_empty() {
-        return Vec::new();
+        return said;
     }
     let concepts = concepts.into_iter().collect::<Vec<_>>().join(" and ");
     let types = super::view::types_checked(&premises, relations, Claim::reads);
-    let mut said = std::collections::BTreeSet::new();
     for (name, writes) in asked {
         for (kind, write) in writes {
             let Some(bound) = types
@@ -783,7 +814,11 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
                 given: None,
             };
             if misfit.never() {
-                said.insert(misfit.unmet(&concepts));
+                said.push(Unmet {
+                    of: (misfit.write.clone(), misfit.variable.clone()),
+                    message: misfit.unmet(&concepts),
+                    nothing: true,
+                });
                 continue;
             }
             // What the read leaves out ([`guarded`]).
@@ -794,11 +829,15 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
                     .iter()
                     .filter(|case| !listing.contains(case))
                     .collect();
-                said.insert(misfit.left_out(&concepts, &left));
+                said.push(Unmet {
+                    of: (misfit.write.clone(), misfit.variable.clone()),
+                    message: misfit.left_out(&concepts, &left),
+                    nothing: false,
+                });
             }
         }
     }
-    said.into_iter().collect()
+    said
 }
 
 /// Each part of `value`, written where a value of `kind` stands, that a
