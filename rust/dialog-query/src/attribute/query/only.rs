@@ -1,5 +1,6 @@
 use super::Pipelined;
-use super::all::{AttributeQueryAll, Placed, Placement, ask_ahead};
+use super::all::{AttributeQueryAll, Placed, Placement};
+use super::ends::ends;
 use crate::Claim;
 use crate::Value;
 use crate::attribute::Relation;
@@ -861,7 +862,7 @@ impl AttributeQueryOnly {
                 if let Some((scan, input)) = windowed {
                     // Sliding window path.
                     let electing = selector.reading(&resolved, &base);
-                    ask_ahead(env, &input).await;
+                    let mut ends = ends(env, &input).await;
 
                     // A read still binding each row's layer, `in` a
                     // variable the row leaves unbound, reads each row
@@ -880,15 +881,15 @@ impl AttributeQueryOnly {
                             input,
                             ranking.as_ref(),
                         ));
-                        while let Some(extension) = selection.during(layered.next()).await {
+                        while let Some(extension) = selection.during(ends.beside(layered.next())).await {
                             yield extension?;
                         }
                     } else {
                         let pinned = scan.pinned_layer();
                         let opening = Provider::<Select<'_>>::execute(env, input);
-                        let mut stream = selection.during(opening).await?;
+                        let mut stream = selection.during(ends.beside(opening)).await?;
                         let mut window: Option<FactView> = None;
-                        while let Some(fact) = selection.during(stream.next()).await {
+                        while let Some(fact) = selection.during(ends.beside(stream.next())).await {
                             let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
                                 continue;
                             };

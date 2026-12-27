@@ -4,6 +4,8 @@ pub mod all;
 mod beside;
 /// Type-erased attribute query dispatching between cardinality variants.
 pub mod dynamic;
+/// Reading both ends of a scan's range beside the scan.
+mod ends;
 /// Winner-selecting attribute query (Cardinality::One).
 pub mod only;
 /// Typed attribute query wrapping a single `Attribute` type.

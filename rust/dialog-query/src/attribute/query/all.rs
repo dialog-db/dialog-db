@@ -2,6 +2,7 @@ use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
 use crate::attribute::query::Pipelined;
+use crate::attribute::query::ends::ends;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::formula::number::Numeric;
@@ -24,7 +25,6 @@ use dialog_corpus::{
     CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn, ValueDataType,
     memory_layer,
 };
-use dialog_corpus::{Estimate, Holding, Lookahead};
 use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -1006,7 +1006,7 @@ impl AttributeQueryAll {
                 }
                 let input = selector.selecting(&resolved, &base)?;
                 let reading = selector.reading(&resolved, &base);
-                ask_ahead(env, &input).await;
+                let mut ends = ends(env, &input).await;
 
                 // A scan still binding each row's layer, `in` a variable
                 // the row leaves unbound, reads each row with where it
@@ -1017,14 +1017,14 @@ impl AttributeQueryAll {
                 // its.
                 if resolved.binds_layer() {
                     let mut layered = Box::pin(reading.extend_layered(env, &base, input));
-                    while let Some(extension) = selection.during(layered.next()).await {
+                    while let Some(extension) = selection.during(ends.beside(layered.next())).await {
                         yield extension?;
                     }
                 } else {
                     let pinned = resolved.pinned_layer();
                     let opening = Provider::<Select<'_>>::execute(env, input);
-                    let mut stream = selection.during(opening).await?;
-                    while let Some(fact) = selection.during(stream.next()).await {
+                    let mut stream = selection.during(ends.beside(opening)).await?;
+                    while let Some(fact) = selection.during(ends.beside(stream.next())).await {
                         if let Some(extension) = reading.extend(&mut placement, &base, fact?, pinned)? {
                             yield extension;
                         }
@@ -1219,30 +1219,6 @@ impl Application for AttributeQueryAll {
 
     fn bindings(&self, claim: &Claim) -> Option<Match> {
         AttributeQueryAll::bindings(self, claim)
-    }
-}
-
-/// Reads both ends of the range of a scan of one attribute over every entity,
-/// just before it is read, where a block that is not held is fetched. Such a
-/// scan reads the first block of its range before it knows of the others:
-/// where that block is not held, it waits once more than a scan of a wider
-/// range that begins at one that is. The two ends come beside each other, in
-/// the round trips the first takes alone, and a range that lies in them is
-/// whole.
-///
-/// Only the ends: a join may leave the scan after a few rows, and what it
-/// fetches must not grow with what the attribute holds.
-pub(super) async fn ask_ahead<'a, Env>(env: &'a Env, input: &Selector<Constrained>)
-where
-    Env: crate::Scope<'a>,
-{
-    if !input.spans_one_attribute() {
-        return;
-    }
-    let outlook = Provider::<Lookahead>::execute(env, Holding::default()).await;
-    if outlook.likelihood.is_some() {
-        // An error is met again by the read, which reports it.
-        let _ = Provider::<Estimate>::execute(env, input.clone()).await;
     }
 }
 
