@@ -62,9 +62,9 @@ const PATTERNS: [&str; 18] = [
     "({:k 1 ... _} = _)",
 ];
 
-/// The same under `unless` alone, where a map is open and so holds a blank
-/// for the entries it does not name.
-const OPEN: [&str; 4] = [
+/// Records whose every member has a value, or may have none, are values: an `=`
+/// of one and a blank is taken under `unless` as it is where it must hold.
+const CLOSED: [&str; 4] = [
     "({:k ?a} = _)",
     "({:k ?a} = {:k _})",
     "({:k ?m} = _)",
@@ -102,10 +102,7 @@ fn it_refuses_a_blank_where_a_value_is_needed() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_an_equality_with_a_blank_in_both_sides() -> Result<()> {
     let asserted = PATTERNS.iter().map(|premise| premise.to_string());
-    let unless = PATTERNS
-        .iter()
-        .chain(&OPEN)
-        .map(|premise| format!("(unless {premise})"));
+    let unless = PATTERNS.iter().map(|premise| format!("(unless {premise})"));
     let mut wrong = Vec::new();
     for premise in asserted.chain(unless) {
         for form in FORMS {
@@ -127,6 +124,20 @@ fn it_refuses_an_equality_with_a_blank_in_both_sides() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+#[dialog_common::test]
+fn it_takes_an_equality_of_a_record_that_is_a_value_and_a_blank() -> Result<()> {
+    for premise in CLOSED {
+        for premise in [premise.to_string(), format!("(unless {premise})")] {
+            for form in FORMS {
+                let read = format!("(?e :c/m (option ?m)) {premise}");
+                let text = form.replace('%', &read);
+                assert_eq!(refusals(&text)?, Vec::new(), "{text}");
+            }
+        }
+    }
     Ok(())
 }
 
