@@ -5013,16 +5013,16 @@ impl<'a> QueryEnv<'a> {
                     None => vec![reason],
                 };
                 for reason in reasons {
-                let row = Fact {
-                    the: INVALID.clone(),
-                    is: Value::String(reason),
-                    of: entity.clone(),
-                };
+                    let row = Fact {
+                        the: INVALID.clone(),
+                        is: Value::String(reason),
+                        of: entity.clone(),
+                    };
                     if input.value().is_none_or(|is| *is == row.is) {
-                    rows.push(row);
+                        rows.push(row);
+                    }
                 }
             }
-        }
         }
         rows.sort_by(|a, b| a.of.cmp(&b.of));
         Ok(Box::pin(stream::iter(

@@ -539,7 +539,7 @@ and what they conclude has to have a place a reader can name.
   is rewritten, and there is nothing to run.
 - A rule whose head names a layer, which this release set aside until now, runs
   once it is read. 0.5.0 commits such a rule too, but passes over the layer and
-  answers in every one. Once `Branch::upgrade_rules` has run, it answers only in
+  answers in every one. Once `Branch::migrate` has run, it answers only in
   the layer its head names: a read of `:memory` no longer finds what a head in
   `session:` or `memory:b` concludes. If it is to be found there, retract the
   rule and write it again with no layer in its head, or read the layer it names.
@@ -2221,8 +2221,8 @@ read.
 
 [#2150](https://github.com/dialog-db/dialog-db/pull/2150), for [#2057](https://github.com/dialog-db/dialog-db/issues/2057), [#2158](https://github.com/dialog-db/dialog-db/issues/2158) and [#2168](https://github.com/dialog-db/dialog-db/issues/2168).
 
-`Branch::upgrade_rules` cannot carry every rule of an earlier release. One it
-leaves was reported under `dialog.rule/error` as a body that `upgrade_rules`
+`Branch::migrate` cannot carry every rule of an earlier release. One it
+leaves was reported under `dialog.rule/error` as a body that `migrate`
 rewrites, before the upgrade and after it. And one whose head writes a relation
 under `dialog.`, which no commit takes, stopped the upgrade of every rule on the
 branch.
@@ -2232,7 +2232,7 @@ What this changes for you:
 - `dialog.rule/error` and `dialog.rule/invalid` say why the upgrade leaves the
   rule, and to retract it and write it again. A rule the upgrade carries is
   reported as before.
-- `Branch::upgrade_rules` no longer fails for a rule whose head no commit takes:
+- `Branch::migrate` no longer fails for a rule whose head no commit takes:
   it leaves that rule as it is, lists it in `RulesUpgraded::undecodable`, and
   moves the others.
 - A commit refuses a rule whose head writes an entry of a collection under
@@ -2249,7 +2249,7 @@ one rule a peer wrote is not to keep a replica from moving its own.
 #### Compatibility and migration
 
 - Nothing stored changes shape. A branch whose upgrade failed over one rule is
-  upgraded by running `Branch::upgrade_rules` again.
+  upgraded by running `Branch::migrate` again.
 - A stored rule of this release whose head writes such an entry stands as it is,
   and its firings are set aside as before.
 

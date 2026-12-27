@@ -287,12 +287,12 @@ impl DocumentReport {
                         let (mut stored, mut absent, mut passed) = (vec![], vec![], vec![]);
                         for fact in facts.with {
                             let layer = layer(&fact);
-                                let cell = (layer.clone(), fact.the.clone(), this.clone());
-                                let at = (cell, fact.is.clone());
-                                let told = found.get(&at);
-                                let made = made.entry(at).or_default();
-                                let said = told.and_then(|told| *told.each.get(*made)?);
-                                *made += 1;
+                            let cell = (layer.clone(), fact.the.clone(), this.clone());
+                            let at = (cell, fact.is.clone());
+                            let told = found.get(&at);
+                            let made = made.entry(at).or_default();
+                            let said = told.and_then(|told| *told.each.get(*made)?);
+                            *made += 1;
                             let took = said.map(|said| said == RetractionOutcome::Taken);
                             let left = written.retract(&layer, &this, &fact, took);
                             let took = left.or_else(|| told.map(|told| told.held));

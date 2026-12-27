@@ -188,7 +188,8 @@ use crate::{CommitError, Revision, TransactionBatch, Transient};
 use dialog_corpus::Instruction;
 use dialog_corpus::tree::{META_NAME, is_engine_written, is_reserved, is_rule_storage};
 use dialog_corpus::{
-    Cardinality, Change, Changes, Entity, Fact, FactView, Relation as CorpusRelation, Selector, Statement as _, Value,
+    Cardinality, Change, Changes, Entity, Fact, FactView, Relation as CorpusRelation, Selector,
+    Statement as _, Value,
 };
 use dialog_query::ConceptDescriptor;
 use dialog_query::attribute::The;
