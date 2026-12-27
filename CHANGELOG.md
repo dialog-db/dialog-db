@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: what is said of a use of a macro is stored
+
+PRLINK, for [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
+
+`@name` and any other `@key value` on a form that a rule about syntax takes, or
+that has a part one takes, was dropped, and nothing said so. It is now a fact about
+each definition the form comes to.
+
+What this changes for you:
+
+- `(app/toggle :grocery/toggle! :grocery/done @name :demo.grocery/flip)` names the
+  effect the form gives, and `(retract (effect :grocery/toggle! @name
+  :demo.grocery/flip))` finds it. So does an effect with a premise that a rule about
+  syntax takes.
+- A form that comes to several definitions has the fact stored of each.
+- On a form that comes to no definition, such as one that gives an `assert`, it is
+  `Error::MisplacedSaid`, as on an `assert` written by hand.
+- Where the rule about syntax says a relation of one value of what it writes, and
+  the form says it too, what the form says stands.
+
+Why: who writes a form says what it is called, and no rule about syntax has to pass
+that along.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity.
+- A name that was dropped before is stored when its document is applied again. An
+  effect applied again under a name replaces an effect of that name on the same
+  trigger, as one written by hand does.
+- An older release reads the new facts as it reads those of any other definition.
+
 ### Breaking: a rule is named with `@name`, and `:name` in one is refused
 
 [#1993](https://github.com/dialog-db/dialog-db/pull/1993), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481) and the first part of [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
@@ -36,7 +67,7 @@ What this changes for you:
   where it is written.
 - The warning about a `:name` in a rule is gone.
 - An `@name` on a form that stands in the same document as a rule about syntax is
-  stored, where no rule about syntax takes the form or a part of it.
+  stored.
 
 Why: the same rule under two names is one rule, and one way to write the name says
 so.

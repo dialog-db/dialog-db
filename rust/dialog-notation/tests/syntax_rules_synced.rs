@@ -692,6 +692,151 @@ async fn it_keeps_the_name_of_a_form_no_rule_takes() -> Result<()> {
     Ok(())
 }
 
+/// Bob's list, and the rule that writes his effects.
+const LIST: &str = "(claim (:grocery/done boolean) :demo.grocery/done)
+  (claim (:grocery/note* text) :demo.grocery/note)
+  (claim (:grocery/toggle {:item entity}) :demo.grocery/toggle)";
+const TOGGLE: &str = "(concept (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
+                                      (?item ?flag ?value)
+                                      (?value boolean-not ?flipped)
+                                      (assert (?item ?flag ?flipped))))
+  (?form :syntax-form `(app/toggle ?command ?flag)))";
+/// One that gives a premise, and one that gives two concepts.
+const OPEN: &str = "(concept (?form :syntax-expansion* `(?item :grocery/done false))
+  (?form :syntax-form `(app/open ?item)))";
+const BOTH: &str = "(deduce {
+  :when   #{(?form :syntax-form `(app/both ?one ?two))}
+  :assert #{(?form :syntax-expansion* `(concept (?a ?one ?x) (?a :grocery/done ?x)))
+            (?form :syntax-expansion* `(concept (?b ?two ?y) (?b :grocery/done ?y)))}})";
+
+/// The facts `checked` writes of Dialog's own relations, `@name` and
+/// `@description`, by what each is about.
+fn told_of(checked: &Checked) -> Vec<(Entity, String)> {
+    let facts = checked.steps().iter().filter_map(|step| match step {
+        Step::Relate(said) => Some((said.of.clone(), format!("{:?}", said.is))),
+        _ => None,
+    });
+    facts.collect()
+}
+
+/// What is said of a form that a rule about syntax takes is said of what the
+/// form came to, whether the text defines the rule or the branch stores it: a
+/// name written there finds the effect, and a retraction by it takes it.
+#[dialog_common::test]
+async fn it_says_of_what_a_form_came_to_what_is_said_of_the_form() -> Result<()> {
+    let written = "(effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
+      (?item :grocery/done ?value) (?value boolean-not ?flipped)
+      (assert (?item :grocery/done ?flipped)))";
+    let used = "(app/toggle :grocery/toggle! :grocery/done @name :demo.grocery/flip)";
+    let (reader, branch) = replica(vec![stored(&tree(TOGGLE)?, &[])?]).await?;
+    let mut analyzer = Analyzer::new()?;
+    let by_hand = check(&analyzer, &branch, &format!("{LIST} {written}"), &reader).await?;
+    let expected = told_of(&by_hand);
+    assert_eq!(expected.len(), 1);
+    for text in [format!("{LIST} {used}"), format!("{LIST} {TOGGLE} {used}")] {
+        for checked in [
+            check(&analyzer, &branch, &text, &reader).await?,
+            check_forms(&analyzer, &branch, &text, &reader).await?,
+        ] {
+            assert!(
+                checked.diagnostics().is_empty(),
+                "{:?}",
+                checked.diagnostics()
+            );
+            assert_eq!(told_of(&checked), expected, "{text}");
+        }
+    }
+    run(&mut analyzer, &branch, &format!("{LIST} {used}"), &reader).await?;
+    assert_eq!(held(&branch, "dialog.meta/name", &reader).await?.len(), 1);
+    let gone = "(retract (effect :grocery/toggle! @name :demo.grocery/flip))";
+    run(&mut analyzer, &branch, gone, &reader).await?;
+    assert_eq!(held(&branch, "dialog.meta/name", &reader).await?.len(), 0);
+    Ok(())
+}
+
+/// A form that a rule takes only a part of keeps what is said of it too.
+#[dialog_common::test]
+async fn it_keeps_the_name_of_a_form_a_rule_takes_a_part_of() -> Result<()> {
+    let (reader, branch) = replica(vec![stored(&tree(OPEN)?, &[])?]).await?;
+    let analyzer = Analyzer::new()?;
+    let flip = |premise: &str| {
+        format!(
+            "{LIST} (effect (_ :grocery/toggle! {{:item ?item}}) @name :app/finish
+               {premise} (assert (?item :grocery/done true)))"
+        )
+    };
+    let by_hand = check(
+        &analyzer,
+        &branch,
+        &flip("(?item :grocery/done false)"),
+        &reader,
+    )
+    .await?;
+    let by_rule = check(&analyzer, &branch, &flip("(app/open ?item)"), &reader).await?;
+    assert_eq!(told_of(&by_hand).len(), 1);
+    assert_eq!(told_of(&by_rule), told_of(&by_hand));
+    Ok(())
+}
+
+/// A form that comes to several definitions says it of each: Dialog's own
+/// relations and an author's.
+#[dialog_common::test]
+async fn it_says_of_each_definition_what_is_said_of_the_form() -> Result<()> {
+    let (reader, branch) = replica(vec![stored(&tree(BOTH)?, &[])?]).await?;
+    let mut analyzer = Analyzer::new()?;
+    let text = format!(
+        "{LIST} (app/both :app/one* :app/two* @name :app/pair @grocery/note* \"a\", \"b\")"
+    );
+    let (checked, _) = run(&mut analyzer, &branch, &text, &reader).await?;
+    assert!(
+        checked.diagnostics().is_empty(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let named: BTreeSet<Entity> = told_of(&checked).into_iter().map(|(of, _)| of).collect();
+    let by_hand = format!(
+        "{LIST} (concept (?a :app/one* ?x) @name :app/pair (?a :grocery/done ?x))
+         (concept (?b :app/two* ?y) @name :app/pair (?b :grocery/done ?y))"
+    );
+    let by_hand = check(&Analyzer::new()?, &branch, &by_hand, &reader).await?;
+    let expected: BTreeSet<Entity> = told_of(&by_hand).into_iter().map(|(of, _)| of).collect();
+    assert!(expected.len() >= 2, "{:?}", by_hand.diagnostics());
+    assert_eq!(named, expected);
+    let notes = held(&branch, "demo.grocery/note", &reader).await?;
+    assert_eq!(notes.len(), 2 * expected.len());
+    Ok(())
+}
+
+/// What is said of a form that comes to no definition is refused where it is
+/// written, as it is of a write made by hand, and nothing lands.
+#[dialog_common::test]
+async fn it_refuses_what_is_said_of_a_form_that_comes_to_no_definition() -> Result<()> {
+    let (reader, branch) = replica(vec![stored(&tree(GREET)?, &[tree(GREETING)?])?]).await?;
+    let before = branch.revision();
+    let text = format!("{GREETING} (app/greet person:1 \"hi\" @name :app/x)");
+    let mut analyzer = Analyzer::new()?;
+    for checked in [
+        check(&analyzer, &branch, &text, &reader).await?,
+        check_forms(&analyzer, &branch, &text, &reader).await?,
+    ] {
+        let refusals: Vec<_> = checked.refusals().collect();
+        assert!(
+            matches!(refusals.as_slice(), [said]
+                if matches!(&said.refusal, Some(Error::MisplacedSaid(key)) if key == "@name")),
+            "{refusals:?}"
+        );
+        assert_eq!(refusals[0].path.first(), Some(&Segment::Item(1)));
+        let said = refusals[0].span.and_then(|span| span.text(&text));
+        assert_eq!(said, Some(":app/x"), "{refusals:?}");
+        assert!(told_of(&checked).is_empty());
+    }
+    let checked = check(&analyzer, &branch, &text, &reader).await?;
+    let applied = apply(&mut analyzer, &branch, &checked, &reader).await;
+    assert!(matches!(applied, Err(ApplyError::Refused(_))));
+    assert_eq!(branch.revision(), before);
+    Ok(())
+}
+
 /// A stored rule leaves out a key it asserts by `(option ?nick)`, as one
 /// of the text does. Beside a claim that now says the key is always there it
 /// still means what it says, so it takes part and the form is warned of it.

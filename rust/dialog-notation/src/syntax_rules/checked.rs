@@ -22,6 +22,7 @@ use crate::declare::{Declaration, DeclarationSource};
 use crate::live::Reader;
 use crate::phase;
 use crate::phase::claim::{APPROVED, Claim, Relations};
+use crate::syntax::Said;
 use crate::view::shape::ShapeError;
 use crate::{
     Analyzer, Checked, Diagnostic, Error, Parsed, Query, Segment, Severity, Step, Syntax, Written,
@@ -963,7 +964,7 @@ fn compiled(
                     ));
                 }
                 // What is said of a form is no part of what the rules are
-                // given, and stays with one that none of them took.
+                // given: it is said of what the form came to.
                 let bare = trees[*at].bare();
                 let as_written = expanded.forms.as_slice() == std::slice::from_ref(bare);
                 let from = made.len();
@@ -972,7 +973,20 @@ fn compiled(
                     read: place_names(&one.read),
                     ..one
                 }));
-                for form in expanded.forms {
+                let defines: Vec<bool> = (expanded.forms.iter()).map(is_definition).collect();
+                if let (true, Syntax::Said(_, about)) = (defines.is_empty(), &trees[*at])
+                    && let Some(about) = about.first()
+                {
+                    said.push(Diagnostic::refused(
+                        Some(trees[*at].clone()),
+                        vec![Segment::Item(*at), Segment::Said(0, 0)],
+                        Error::MisplacedSaid(format!("@{}", about.key)),
+                    ));
+                }
+                // Where no form it came to is a definition, the first is
+                // refused for what is said of it, as one written is.
+                let none = !defines.contains(&true);
+                for (nth, form) in expanded.forms.into_iter().enumerate() {
                     let form = if as_written {
                         trees[*at].clone()
                     } else if let Some(name) = phase::expand::named(&form) {
@@ -990,6 +1004,14 @@ fn compiled(
                         phase::expand::unnamed(&form)
                     } else {
                         form
+                    };
+                    let form = match &trees[*at] {
+                        Syntax::Said(_, said)
+                            if !as_written && (defines[nth] || (none && nth == 0)) =>
+                        {
+                            also_said(form, said)
+                        }
+                        _ => form,
                     };
                     origin.push((*at, as_written));
                     made.push(place_names(&form));
@@ -1047,11 +1069,18 @@ fn compiled(
             continue;
         };
         if let Some((from, as_written)) = origin.get(at) {
-            if !as_written {
+            // What the text says of the form is said first ([`also_said`]).
+            let of_text = match (diagnostic.path.get(1), &trees[*from]) {
+                (Some(Segment::Said(relation, _)), Syntax::Said(_, said)) => *relation < said.len(),
+                _ => false,
+            };
+            if !as_written && !of_text {
                 let part =
                     written_part(&trees[*from], &made[at], &diagnostic.path[1..], diagnostic);
                 diagnostic.path.truncate(1);
                 diagnostic.path.extend(part);
+            }
+            if !as_written {
                 diagnostic.span = None;
             }
             diagnostic.path[0] = Segment::Item(*from);
@@ -1394,6 +1423,33 @@ fn by_form(
         }
         without.extend(beside);
     }
+}
+
+/// Whether `form`, one a form of a text came to, gives a definition, which
+/// something can be said of: a rule, a concept or a claim, and no write or
+/// question.
+fn is_definition(form: &Syntax) -> bool {
+    match form.bare().applies() {
+        Some("deduce" | "deduce*" | "induce" | "effect" | "concept" | "claim" | "view") => true,
+        _ => phase::expand::several(form).is_some_and(|parts| parts.iter().any(is_definition)),
+    }
+}
+
+/// `form`, which a form of a text came to, with `said`, what the text says of
+/// that form, before what the rule that made it says. Of a relation of one
+/// value the text's word stands alone.
+fn also_said(form: Syntax, said: &[Said]) -> Syntax {
+    let mut all = said.to_vec();
+    let form = match form {
+        Syntax::Said(form, theirs) => {
+            let several = |theirs: &Said| theirs.key.ends_with('*');
+            let new = |theirs: &Said| said.iter().all(|said| said.key != theirs.key);
+            all.extend((theirs.into_iter()).filter(|theirs| several(theirs) || new(theirs)));
+            form
+        }
+        form => Box::new(form),
+    };
+    Syntax::Said(form, all)
 }
 
 /// The way into `written`, a form of the text, to what its author wrote of
