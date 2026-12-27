@@ -1,13 +1,17 @@
 //! [`Read`] for the repository's branch, stack and transactions.
 
+use std::pin::pin;
+
 use dialog_capability::Pending;
 use dialog_common::ConditionalSend;
 use dialog_query::DeductiveRule;
+use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::Application;
 use dialog_repository::{
     Branch, Entry, Report, Stack, StackTransaction, Transaction, TransactionBatch,
 };
+use futures_util::StreamExt;
 
 use super::{LeftOut, Read, Rows};
 use crate::live::Reader;
@@ -33,6 +37,12 @@ impl<E: Reader> Read<E> for Branch {
             Ok(rows_of(rows, &report))
         })
     }
+
+    fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let _ = pin!(self.query().select(query).perform(env)).next().await;
+        })
+    }
 }
 
 /// A stack as it stands: its primary and every layer it holds.
@@ -54,6 +64,12 @@ impl<E: Reader> Read<E> for Stack {
             }
             let (rows, report) = layer.select(query).perform(env).try_report().await?;
             Ok(rows_of(rows, &report))
+        })
+    }
+
+    fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let _ = pin!(self.query().select(query).perform(env)).next().await;
         })
     }
 }
@@ -79,6 +95,16 @@ impl<E: Reader> Read<E> for Transaction<&Branch> {
             Ok(rows_of(rows, &report))
         })
     }
+
+    fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let _ = pin!(self.query().select(query).perform(env)).next().await;
+        })
+    }
+
+    fn begin_commit<'a>(&'a self, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(self.read_ahead(env))
+    }
 }
 
 /// A transaction of a chain of commits, a migration's among them, read with what it stages.
@@ -100,6 +126,12 @@ impl<E: Reader> Read<E> for Transaction<TransactionBatch> {
             }
             let (rows, report) = layer.select(query).perform(env).try_report().await?;
             Ok(rows_of(rows, &report))
+        })
+    }
+
+    fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let _ = pin!(self.query().select(query).perform(env)).next().await;
         })
     }
 }
@@ -124,6 +156,16 @@ impl<E: Reader> Read<E> for StackTransaction<&Branch> {
             let (rows, report) = layer.select(query).perform(env).try_report().await?;
             Ok(rows_of(rows, &report))
         })
+    }
+
+    fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let _ = pin!(self.query().select(query).perform(env)).next().await;
+        })
+    }
+
+    fn begin_commit<'a>(&'a self, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(self.read_ahead(env))
     }
 }
 

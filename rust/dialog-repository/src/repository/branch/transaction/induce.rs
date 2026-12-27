@@ -103,7 +103,7 @@ use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term, Type,
 };
-use futures_util::future::{self, Either, join, try_join, try_join_all, try_join3};
+use futures_util::future::{self, Either, join, join_all, try_join, try_join_all, try_join3};
 use futures_util::{StreamExt as _, TryStreamExt};
 
 use super::{DurableLayer, StackContext};
@@ -1580,6 +1580,23 @@ pub(crate) async fn probe_lines<Env: RuleEnv>(
     Ok(faulted)
 }
 
+/// Read what a dispatch over `composite`, with the primary at `view`,
+/// resolves first ([`Dispatch::over`]), every line together: the relations
+/// the stored rules watch and read. What is found is kept for the head, so
+/// the dispatch that follows reads nothing for a line read here, and this
+/// reads nothing where it is kept already. A line that does not read is left
+/// to the dispatch, which says why.
+pub(crate) async fn ahead<Env: RuleEnv>(view: View<'_>, composite: Option<&Composite>, env: &Env) {
+    let layers = composite.into_iter().flat_map(|composite| {
+        let lines = composite.sources.iter().zip(&composite.names).skip(1);
+        lines
+            .filter(|(_, name)| name.is_some())
+            .map(|(source, _)| source.as_view())
+    });
+    let lines = once(view).chain(layers);
+    join_all(lines.map(|line| Dispatch::resolve(line, env))).await;
+}
+
 /// The trigger-index attributes, built once.
 static ON: LazyLock<Relation> = LazyLock::new(on_attr);
 static READS: LazyLock<Relation> = LazyLock::new(reads_attr);
@@ -2084,7 +2101,7 @@ impl<'a> Dispatch<'a> {
         let marker = claims(&archive, &head.tree, &TRANSIENT, Some(concept), store);
         let marker = marker
             .await
-            .map_err(|error| CommitError::Induction(format!("committed probe: {error}")))?;
+            .map_err(|error| CommitError::probing("committed", error))?;
         let verdict = !marker.is_empty();
         let cache = self.view.rule_cache();
         cache.record_transient(concept.clone(), head.clone(), verdict);
@@ -2275,12 +2292,12 @@ where
     let stream = crate::Select::from_view(view.clone(), selector)
         .perform(env)
         .await
-        .map_err(|error| CommitError::Induction(format!("committed probe: {error}")))?;
+        .map_err(|error| CommitError::probing("committed", error))?;
     stream
         .map(|item| item.and_then(|view| view.to_owned()))
         .try_collect()
         .await
-        .map_err(|error| CommitError::Induction(format!("committed probe: {error}")))
+        .map_err(|error| CommitError::probing("committed", error))
 }
 
 /// Collect the facts a selector matches in the layered view.
@@ -2290,12 +2307,12 @@ async fn select<'a>(
 ) -> Result<Vec<Fact>, CommitError> {
     let stream = Provider::<Select<'_>>::execute(view, selector)
         .await
-        .map_err(|error| CommitError::Induction(format!("dispatch probe: {error}")))?;
+        .map_err(|error| CommitError::probing("dispatch", error))?;
     stream
         .map(|item| item.and_then(|view| view.to_owned()))
         .try_collect()
         .await
-        .map_err(|error| CommitError::Induction(format!("dispatch probe: {error}")))
+        .map_err(|error| CommitError::probing("dispatch", error))
 }
 
 /// Where a firing writes what its matches derive, and how each match is
@@ -6085,6 +6102,12 @@ mod tests {
             branch.rule_cache().footprint(&head).is_none(),
             "a rule install invalidates the footprint; the next dispatch rescans"
         );
+
+        // Read ahead of a commit, it is kept for the commit of that head.
+        branch.transaction().read_ahead(&operator).await;
+        let ahead = branch.rule_cache().footprint(&head);
+        let ahead = ahead.expect("what was read ahead is kept");
+        assert_eq!((ahead.on.len(), ahead.reads.len()), (1, 0));
         Ok(())
     }
 
