@@ -245,8 +245,8 @@ async fn it_refuses_a_layer_only_optional_reads_name() -> Result<()> {
         let mut said = BTreeSet::new();
         for body in bodies {
             for form in [
-                format!("(concept (?d :row/r* {{:t ?t :n (option ?n) :m (option ?m)}}) {body})"),
-                format!("(deduce (?d :doc/memo ?t) {body})"),
+                format!("(assert (?d :row/r* {{:t ?t :n (option ?n) :m (option ?m)}}) {body})"),
+                format!("(assert (?d :doc/memo ?t) {body})"),
                 format!("(induce {{:when #{{{body}}} :assert #{{(?d :doc/memo ?t)}}}})"),
             ] {
                 let error = match notebook.submit(&form).await {
@@ -274,7 +274,7 @@ async fn it_refuses_a_layer_only_optional_reads_name() -> Result<()> {
     {
         let (rows, _) = notebook
             .submit(&format!(
-                "(concept (?d :row/r{at}* {{:t ?t :n (option ?n) :m (option ?m)}}) {title} {body})
+                "(assert (?d :row/r{at}* {{:t ?t :n (option ?n) :m (option ?m)}}) {title} {body})
                  (select (?d :row/r{at}* ?r))"
             ))
             .await?;
@@ -285,6 +285,45 @@ async fn it_refuses_a_layer_only_optional_reads_name() -> Result<()> {
             .collect();
         assert_eq!(documents.len(), 5, "{body}: {rows:?}");
     }
+    Ok(())
+}
+
+/// The program of #1628: a document with a note in the session and an aside in
+/// memory answered the one or the other by which read was written first. It is
+/// refused in every order, and nothing is written.
+#[dialog_common::test]
+async fn it_refuses_a_note_and_an_aside_in_a_layer_neither_has_to_say() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim :doc/title :the app.doc/title :as text)
+               (claim :doc/note :the app.doc/note :as text)
+               (claim :doc/aside :the app.doc/aside :as text)
+               (assert (doc:1 :doc/title "one")) (assert (doc:1 :doc/note "s1" :in :session))
+               (assert (doc:4 :doc/title "four")) (assert (doc:4 :doc/note "s4" :in :session))
+               (assert (doc:4 :doc/aside "am4"))"#,
+        )
+        .await?;
+    let before = notebook.branch.revision();
+    for body in orders([
+        "(?d :doc/title ?t)",
+        "(?d :doc/note (option ?n) :in ?l)",
+        "(?d :doc/aside (option ?a) :in ?l)",
+    ]) {
+        let rule = format!("(assert (?d :row/r* {{:n (option ?n) :a (option ?a)}}) {body})");
+        let Err(error) = notebook.submit(&rule).await else {
+            panic!("{rule} is taken");
+        };
+        let Some(Error::SharedOptional(layer, first, second)) = error.downcast_ref() else {
+            panic!("{rule}: {error:#}");
+        };
+        assert_eq!(
+            [layer, first, second],
+            [":in ?l", "app.doc/aside", "app.doc/note"],
+            "{rule}"
+        );
+    }
+    assert_eq!(notebook.branch.revision(), before);
     Ok(())
 }
 
@@ -303,7 +342,7 @@ async fn it_answers_one_optional_read_in_a_free_layer_the_same_in_every_order() 
     for (at, body) in orders(premises).into_iter().enumerate() {
         let (mut rows, _) = notebook
             .submit(&format!(
-                "(concept (?d :row/r{at}* {{:t ?t :n (option ?n) :l (option ?l) :p ?p}}) {body})
+                "(assert (?d :row/r{at}* {{:t ?t :n (option ?n) :l (option ?l) :p ?p}}) {body})
                  (select (?d :row/r{at}* ?r))"
             ))
             .await?;

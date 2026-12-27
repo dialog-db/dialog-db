@@ -3380,7 +3380,7 @@ switched off what worked before the peer's rule came.
 
 ### Breaking: two optional reads may not share a layer that nothing else says
 
-[#1963](https://github.com/dialog-db/dialog-db/pull/1963), for [#1929](https://github.com/dialog-db/dialog-db/issues/1929).
+[#1963](https://github.com/dialog-db/dialog-db/pull/1963), fixes [#1929](https://github.com/dialog-db/dialog-db/issues/1929) and [#1628](https://github.com/dialog-db/dialog-db/issues/1628).
 
 A read of what may be missing can name the layer it reads by a variable. Where
 two such reads share the variable and nothing else binds it, the first says
@@ -3391,7 +3391,7 @@ refused when it is compiled.
 What this changes for you:
 
 - `(?p :app/nick (option ?n) :in ?l) (?p :app/email (option ?e) :in ?l)` is
-  refused in a `deduce`, a `concept` and an `induce`, with
+  refused in the body of an `assert`, a `deduce` and an `induce`, with
   `Error::SharedOptional`, in the same words in every order. In the Rust API
   it is `TypeError::Unsettled`. Add a premise that says `?l`, or use two
   variables.
