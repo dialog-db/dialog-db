@@ -16,10 +16,10 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:a/any any) :xyz.a/any)
-(claim (:r/f2 float) :xyz.r/f2)
-(claim (:one/f2 float) :xyz.one/f2)
-(claim (:k/t text) :xyz.k/t)"#;
+(claim :a/any :the xyz.a/any :as any)
+(claim :r/f2 :the xyz.r/f2 :as float)
+(claim :one/f2 :the xyz.one/f2 :as float)
+(claim :k/t :the xyz.k/t :as text)"#;
 
 /// The subject of each row, `(x:1 :a/any 0.1)`'s `x:1`.
 fn subjects(rows: &[String]) -> BTreeSet<String> {
@@ -237,7 +237,7 @@ fn it_shows_each_restored_check_failing_on_what_it_forbids() {
         r#"(id:table/book/s1!E1 :table/cell {:at "E1" :content "Note" :sheet id:table/book/sheet1})"#
     ]));
     assert!(!e1(&[
-        r#"(concept.table c:1 cell: {:at "E1" :content "Note" :sheet id:table/book/sheet1})"#
+        r#"(concept.table {:of c:1 :cell {:at "E1" :content "Note" :sheet id:table/book/sheet1}})"#
     ]));
     assert!(e1(&[
         r#"(c:1 :table/cell {:at "E1" :content "Note" :sheet id:table/book/sheet1})"#
@@ -249,7 +249,7 @@ fn it_shows_each_restored_check_failing_on_what_it_forbids() {
     let found =
         |change: &str| change.contains(r#":task/tag* "home""#) && change.starts_with("(retract");
     assert!(found(r#"(retract (t:2 :task/tag* "home"))"#));
-    assert!(!found(r#"(retract (task t:2 tag: "home"))"#));
+    assert!(!found(r#"(retract (task {:of t:2 :tag "home"}))"#));
 }
 
 /// H1 (d342eaa7c and 253e225f4). A `float` sum and its `unless` split
@@ -287,8 +287,8 @@ async fn it_splits_a_float_sum_exactly_whatever_rows_come_first() -> Result<()> 
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(
-                "(claim (:a/f2 float) :xyz.a/f2) (claim (:b/f2 float) :xyz.b/f2)
-                 (claim (:r/f2 float) :xyz.r/f2)",
+                "(claim :a/f2 :the xyz.a/f2 :as float) (claim :b/f2 :the xyz.b/f2 :as float)
+                 (claim :r/f2 :the xyz.r/f2 :as float)",
             )
             .await?;
         let mut statements = Vec::new();
@@ -427,9 +427,10 @@ async fn it_answers_every_float_join_spelling_in_every_premise_order() -> Result
     for (index, body) in bodies.iter().enumerate() {
         let mut nb = notebook(&facts).await?;
         let def = format!(
-            "(claim (:hit{index}/v any) :xyz.hit{index}/v)
-             (deduce (?p :hit{index}/v ?v) {body})
-             (concept (?p :c/hit{index} {{:v ?v}}) {body})"
+            "(claim :hit{index}/v :the xyz.hit{index}/v :as any)
+             (assert (?p :hit{index}/v ?v) {body})
+             (claim :c/hit{index} :the demo.c/hit{index} :as {{:v float}})
+             (assert (?p :c/hit{index} {{:v ?v}}) {body})"
         );
         let (_, said) = nb.submit(&def).await?;
         if let Some(refused) = said.iter().find_map(|said| said.refusal.clone()) {

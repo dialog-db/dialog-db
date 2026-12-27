@@ -20,23 +20,30 @@ mod session;
 
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:k/r integer) :mx.k/r)
-    (claim (:k/s* integer) :mx.k/s)
-    (claim (:o/m* integer) :mx.o/m)
-    (claim (:o/page {:html any}) :mx.o/page)
-    (concept (?x :k/one {:v ?v}) (?x :k/s* (max ?v)))";
+const CLAIMS: &str = "(claim :k/r :the mx.k/r :as integer)
+    (claim :k/s* :the mx.k/s :as integer)
+    (claim :o/m* :the mx.o/m :as integer)
+    (claim :o/page :the mx.o/page :as {:html any})
+    (claim :k/one :the mx.k/one :as {:v integer})
+    (assert (?x :k/one {:v ?v}) (?x :k/s* (max ?v)))";
 
 /// Every form that holds a premise, with `premise` in it, which binds
 /// `?v` of `?x`.
 fn forms(premise: &str) -> Vec<String> {
     vec![
         format!("(select {premise})"),
-        format!("(deduce (?x :o/m* ?v) {premise})"),
-        format!("(concept (?x :o/held {{:v ?v}}) {premise})"),
-        format!("(concept (?x :o/held {{:v (max ?v)}}) {premise})"),
+        format!("(assert (?x :o/m* ?v) {premise})"),
+        format!(
+            "(claim :o/held :the mx.o/held :as {{:v integer}})
+                 (assert (?x :o/held {{:v ?v}}) {premise})"
+        ),
+        format!(
+            "(claim :o/held :the mx.o/held :as {{:v any}})
+                 (assert (?x :o/held {{:v (max ?v)}}) {premise})"
+        ),
         format!("(effect (?x :k/s* _) @name :app.k/pick {premise} (assert (?x :o/m* ?v)))"),
         format!("(view/html (?x :o/page [:p ?v]) {premise})"),
-        format!("(deduce (?x :o/m* ?v) (?x :k/s* ?v) (unless {premise}))"),
+        format!("(assert (?x :o/m* ?v) (?x :k/s* ?v) (unless {premise}))"),
         format!("(select (?x :k/s* ?v) (unless {premise}))"),
     ]
 }
@@ -123,9 +130,9 @@ async fn pulled(ours: &mut Notebook, theirs: &Notebook) -> Result<()> {
 fn stored_before() -> Result<DeductiveRule> {
     let checked = check(
         &Analyzer::new()?,
-        "(claim (:k/r* integer) :mx.k/r)
-         (claim (:o/m* integer) :mx.o/m)
-         (deduce (?x :o/m* ?v) (?x :k/r* (max ?v)))",
+        "(claim :k/r* :the mx.k/r :as integer)
+         (claim :o/m* :the mx.o/m :as integer)
+         (assert (?x :o/m* ?v) (?x :k/r* (max ?v)))",
     );
     checked
         .steps()
@@ -169,7 +176,10 @@ async fn it_elects_over_layers_in_a_head() -> Result<()> {
     for notebook in [&mut ours, &mut theirs] {
         notebook.submit(CLAIMS).await?;
         notebook
-            .submit("(concept (?x :k/top {:v (max ?v)}) (?x :k/r ?v :in ?layer))")
+            .submit(
+                "(claim :k/top :the mx.k/top :as {:v any})
+                     (assert (?x :k/top {:v (max ?v)}) (?x :k/r ?v :in ?layer))",
+            )
             .await?;
     }
     ours.submit("(assert (p:1 :k/r 5))").await?;
@@ -204,18 +214,19 @@ async fn it_reads_the_layer_a_pick_named_once_the_pick_is_taken_away() -> Result
 /// concept stands between the two.
 #[dialog_common::test]
 fn it_reads_a_pick_over_layers_under_a_rules_unless_through_a_deduce() -> Result<()> {
-    let pick = "(concept (?x :k/top {:v (max ?v)}) (?x :k/r ?v :in ?layer))";
+    let pick = "(claim :k/top :the mx.k/top :as {:v any})
+                (assert (?x :k/top {:v (max ?v)}) (?x :k/r ?v :in ?layer))";
     let (errors, _) = checked(&format!(
-        "{pick} (deduce (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/top {{:v ?v}})))"
+        "{pick} (assert (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/top {{:v ?v}})))"
     ))?;
     assert!(
         matches!(errors.as_slice(), [Error::Refused(_)]),
         "{errors:?}"
     );
     let (errors, kept) = checked(&format!(
-        "{pick} (claim (:k/most* integer) :mx.k/most)
-         (deduce (?x :k/most* ?v) (?x :k/top {{:v ?v}}))
-         (deduce (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/most* ?v)))"
+        "{pick} (claim :k/most* :the mx.k/most :as integer)
+         (assert (?x :k/most* ?v) (?x :k/top {{:v ?v}}))
+         (assert (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/most* ?v)))"
     ))?;
     assert!(errors.is_empty() && kept, "{errors:?}");
     Ok(())
