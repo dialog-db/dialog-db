@@ -747,6 +747,34 @@ under `dialog/`, so a formula added later takes no name of an author's.
   warning, and an approval that names it names nothing. Store it again from its
   text. No release stored one.
 
+### A false claim in a head no longer makes one replica look like two
+
+[#2006](https://github.com/dialog-db/dialog-db/pull/2006), for [#1968](https://github.com/dialog-db/dialog-db/issues/1968).
+
+A pull refuses two heads written under one key by two replicas. It took a head
+that has seen another, and lacks something the other says it has seen, as proof
+of that. A head can say it has seen commits that do not exist, and then the
+proof is none: a replica with two remotes was refused for good, though nobody
+else wrote with its key.
+
+What a head says it has seen now counts only where its tree holds a signed
+commit behind it.
+
+What this changes for you:
+
+- A replica that merged a head with a false claim takes the same head from a
+  second remote, and one that stands at such a head takes the next head of its
+  writer, which has given the claim up. Both ended in "two replicas wrote with
+  one key" before, on every pull.
+- Two replicas that do write with one key are refused as before.
+
+Why: a peer must not be able to stop a replica with what it writes.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or sends changes. A replica that is refused today
+  goes on with its next pull.
+
 ### A cold read of what the rules report takes a few round trips
 
 [#1902](https://github.com/dialog-db/dialog-db/pull/1902), for [#1822](https://github.com/dialog-db/dialog-db/issues/1822).
@@ -2376,6 +2404,44 @@ What this changes for you:
 
 Why: a live query is a read that is kept, and must hold what the read answers.
 
+### Breaking: a replacement takes out the value it replaced, and none that was written with it
+
+[#1794](https://github.com/dialog-db/dialog-db/pull/1794), the second half of [#1419](https://github.com/dialog-db/dialog-db/issues/1419).
+
+A record of a replacement named what it took out by commit. Where one commit
+had written several values of a cell and another replaced one of them, every
+replica that merged the replacement lost the others, while the one that made
+it kept them. The record now says which value it replaced.
+
+What this changes for you:
+
+- A merge takes out of a cell what the commit took out of it where it was
+  made, also where the commit replaces a value and then retracts the one it put
+  there, or retracts a value and writes it again.
+- One case is left. Where one commit wrote two values of the same bytes and
+  different types, such as the text `"id:a"` and the entity `id:a`, retracting
+  the one can still take the other out in a merge
+  ([#1834](https://github.com/dialog-db/dialog-db/issues/1834)).
+- A commit that takes out several claims to assert one value records a
+  retraction for each of them, so its history shows those retractions too.
+- `EntrySummary::reserved` is 32 for a record that says what it takes out.
+
+Why: two replicas with the same commits must answer the same.
+
+#### Compatibility and migration
+
+- The record of a replacement and its coverage record fill 32 bytes that every
+  record has held empty so far, so neither gets longer, and a tree splits where
+  it did. Nothing stored is rewritten, and there is nothing to run.
+- What an earlier build of 0.6 stored is read as it was. Such a build reads the
+  records of this one as if they did not say it, so it still loses the other
+  values; do not mix the two.
+- 0.5 refuses the heads of this release already (see the format level, below),
+  so it never merges such a record.
+- A replacement that 0.5.0 stored, or an earlier build of 0.6, does not say which
+  value it took out. It is read as before, so a merge of it can still take out
+  the values written with that one. What a merge has already lost stays lost.
+
 ### An `unless` hides the same rows however many rows it is asked of
 
 [#1594](https://github.com/dialog-db/dialog-db/pull/1594), for [#1437](https://github.com/dialog-db/dialog-db/issues/1437).
@@ -2704,6 +2770,36 @@ What this changes for you:
 
 Why: no layer's answer depends on another's, so a stack this replica has not
 read yet was as slow as it is deep.
+
+### A head that claims commits that do not exist stops no one from committing
+
+[#1941](https://github.com/dialog-db/dialog-db/pull/1941), for [#1915](https://github.com/dialog-db/dialog-db/issues/1915).
+
+A head says how far it has seen each writer, and a peer can sign one that
+claims more commits of another writer than there are. Taking such a head over
+made that writer's next commit fail, or panic in a debug build, or land under a
+version the claim already named and be dropped by the next pull. No head has
+seen anything at or past its own edition, so an entry that says it has is now
+read as that edition.
+
+A replica that took such a head over also says it has seen commits it does not
+hold. When the real ones arrive its claim now gives way to them; before, the
+pull was refused as two writers under one key, or dropped them.
+
+What this changes for you:
+
+- A commit after a pull of such a head lands, and is kept.
+- `Watermark::believed_of` and `Context::believed_of` cut what a head claims
+  down to what a head at that edition can have seen, and
+  `Revision::context_from_region` applies it.
+
+Why: what a peer writes must not stop a replica from committing.
+
+#### Compatibility and migration
+
+- No format changes, and no honest head reads differently. A replica whose head
+  is such a peer's commits again once it runs this release, and its next head
+  states the entry as it was read, which older releases then read too.
 
 ### A quotient of a sized whole number is the quotient of the number
 
@@ -4535,6 +4631,58 @@ be acted on.
   earlier check accepted from a concept-first document of the refused
   kind stays stored and keeps deriving; only checking such a document
   again is refused.
+
+### Breaking: a pull between two writers under one key is refused at any edition
+
+[#1847](https://github.com/dialog-db/dialog-db/pull/1847), for [#1832](https://github.com/dialog-db/dialog-db/issues/1832).
+
+Two replicas that write under one key, a backup restored on a second machine
+and its original, say, mint the same versions for commits of their own. A pull
+between them was refused only where both heads were at one version. At unequal
+ones each side took the other's commits for its own, and the commits of the
+side that had fewer were lost on both and on the remote, while every pull and
+push answered that it had succeeded. A pull now compares the commits both heads
+claim under one key, and refuses when they are not the same.
+
+What this changes for you:
+
+- A pull that would have lost commits this way answers
+  `PullError::WriterRacedItself`, and changes nothing. Its two heads may be of
+  different versions now, and `theirs` may be the head of another writer that
+  merged the other replica's commits.
+- A replica of another writer that holds one side's commits, and pulls a head
+  that holds the other's, answers the same, whoever wrote either head.
+- To go on, keep one of the two replicas. In the other, read what it wrote
+  since they parted, and write that again in a replica that has pulled the
+  remote. Give every machine a key of its own.
+- A backup that has written nothing since it was made is no second writer: it
+  pulls and goes on.
+- A head of another writer can claim commits under your key that your key did
+  not sign. Such a pull goes on: it sets the claim aside, keeps and merges the
+  commits you have not pushed, and logs a warning. Before, those commits were
+  dropped without an error. It is remembered with the sync base, so the next
+  pull does not believe that head either.
+- A peer can copy a record your key did sign, from another remote, and put a
+  false claim beside it. Pulls of the remote that holds such a head, and pushes
+  to it, are refused until its head is replaced; nothing is lost, and reads,
+  commits and other remotes go on
+  ([#1920](https://github.com/dialog-db/dialog-db/issues/1920)).
+- A pull that merges takes no more round trips than it did. A pull of a remote
+  that stands at an older head, which this replica has seen by another way and
+  whose tree it never read, takes up to three, once for each such head.
+
+Why: a commit that was reported as written and pushed must not go away without
+an error, and a peer must not be able to stop a replica.
+
+#### Compatibility and migration
+
+- Nothing a replica sends changes, and nothing is rewritten. Beside the sync
+  base of an upstream a replica now keeps, in the branch's own cell, what it
+  did not believe of that head. An older release ignores it and leaves it out
+  of what it writes, and then believes that head, as it does today.
+- Commits lost this way before are not brought back. A replica that an older
+  release let pull past the other writer has the other's head recorded as its
+  base, and its next push still replaces that head.
 
 ### Breaking: revoking a claim makes the effects firing on it dormant, and declaring it again wakes them
 
@@ -6422,14 +6570,11 @@ replica that merged the retraction, and then on the one that had made it.
 
 What this changes for you:
 
-- A retraction takes out the value it retracts, and no other value that the
-  same commit wrote.
-- Replacing a value is not covered. When one commit wrote two values of a cell
-  that both stand and a cardinality one write then replaces one of them, a
-  merge can still take out both. The record of a replacement does not say
-  which value it replaced.
-- Nor is a value that one commit retracts and writes again: its record reads as
-  a replacement, so a merge can still take out the other values beside it.
+- A retraction takes out the value it retracts, and leaves the other values
+  that the same commit wrote. Two values of the same bytes and different types
+  can still go together, see the entry above.
+- Replacing a value, and retracting one that the same commit writes again, are
+  the entry above, "a replacement takes out the value it replaced".
 - A commit that replaces a value and then takes the new one out again, by
   retracting it or by replacing it too, now records a retraction of the
   replaced value as well. Without it that value would come back in a merge.
@@ -8982,12 +9127,9 @@ What this changes for you:
 
 - Neither fault happens from now on, in whichever order replicas pull. No API
   changes.
-- One way to lose a fact is left,
-  [#1419](https://github.com/dialog-db/dialog-db/issues/1419): when one
-  commit writes two values of one attribute of an entity and a cardinality
-  one write replaces one of them, or a commit retracts one and writes it
-  again, a merge can take the other away too. Written in two commits, both
-  are safe.
+- Where one commit wrote two values of one attribute of an entity, a merge
+  could still take one away with the other. The two entries above on
+  [#1419](https://github.com/dialog-db/dialog-db/issues/1419) close that.
 - Nothing is repaired. A fact already lost is not brought back by the
   upgrade: assert it again. A retracted fact that stayed is there until it is
   retracted again.

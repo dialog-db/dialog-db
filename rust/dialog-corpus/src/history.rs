@@ -29,6 +29,7 @@ pub use dialog_capability::history::{
 };
 mod cause;
 pub use cause::*;
+pub(crate) mod named;
 
 // A LEGACY revision type predating the split into the signed head
 // (`dialog_capability::Revision`) and the in-tree `RevisionRecord`. It
