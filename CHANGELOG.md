@@ -39,6 +39,9 @@ What this changes for you:
 - Until a branch 0.5.0 wrote is migrated, a commit on it is refused with
   `CommitError::NeedsMigration`. Reads and pulls go on. Its rules answer
   nothing and fire for nothing meanwhile.
+- After a pull ask `needs_migration` again. It answers from what the replica
+  holds, with no round trip. A read of what such a rule concludes reports it,
+  `Entry::RuleSkipped` with `RuleError::Older`.
 - `Branch::upgrade_rules` is gone. `Branch::migrate` does what it did, and is
   enough for a branch whose application stores no rules.
 - `Branch::migration` begins one your application adds its own commits to. All
@@ -126,13 +129,14 @@ how a claim comes to hold.
 - A branch 0.5.0 wrote reads as it is, and is not written to until
   `Branch::migrate` or `Branch::migration` has run on each replica that holds
   it. Which it is, a replica reads from its own record of where its rules last
-  ran, so a head an older device pushes later brings back no refusal. A replica
+  ran. A replica
   that holds only a part of the branch fetches the rules it lacks, so it has to
   be online once before it can save. Migrating rewrites the rules in the branch
   and nothing else; 0.5.0 reads no rule this release writes. Two devices that
-  migrate apart and then sync agree, and a person's edit stands on both. What a
-  device on 0.5.0 pushes afterwards is set aside where it is a rule, and
-  `Branch::migrate`, called again, converts it. Stores written by builds between
+  migrate apart and then sync agree, and a person's edit stands on both. A
+  device on 0.5.0 can go on pushing until a migrated branch has been pushed once,
+  and then can neither pull nor push. A pull of what it wrote meanwhile puts the
+  replica back to not migrated: run the same migration again. Stores written by builds between
   0.5.0 and this release are not provided for.
 - Nothing stored is rewritten. A rule is one entity under either word, since
   the word is not in what is stored.

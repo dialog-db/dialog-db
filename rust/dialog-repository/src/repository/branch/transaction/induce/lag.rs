@@ -40,7 +40,7 @@ use crate::placement::{
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::induction::{
-    Asleep, Behind, Debt, Lagging, Outstanding, Owes, Owing, Stand,
+    Asleep, Behind, Debt, Lagging, Outstanding, OwedCell, Owes, Owing, Stand,
 };
 use crate::repository::source::{Source, View};
 use crate::rules::{derives_attr, on_attr, source_attr};
@@ -192,7 +192,8 @@ impl Moved<'_> {
 /// puts none of its reads behind the primary's.
 ///
 /// Refused with [`CommitError::NeedsMigration`] where the rules last ran on
-/// the release before this one, unless `migrating`: the rules it stored are
+/// the release before this one, or a pull brought what it wrote since, unless
+/// `migrating`: the rules it stored are
 /// inert here, and a commit would move the mark past what they have yet to
 /// run over.
 pub(crate) async fn arrivals<'a, Env: RuleEnv>(
@@ -209,7 +210,7 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
     let mark = owed
         .beside(branch.induction_cell(), Some(head), env)
         .await?;
-    if !migrating && stored_before(mark.as_ref().map_or(head, |(mark, _)| mark)) {
+    if !migrating && awaits_migration(owed, mark.as_ref().map(|(mark, _)| mark), head) {
         return Err(CommitError::NeedsMigration(
             "the release before this one wrote it, and stored rules in a form that is inert here"
                 .to_string(),
@@ -338,8 +339,14 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
     Ok(arrivals)
 }
 
-/// Whether `at`, where the rules last ran, or the head where they never did,
-/// was minted by a release before this one: at format level 0.
+/// Whether the rules an earlier release stored have yet to be migrated on a
+/// branch whose rules last ran at `mark`: that release ran them, or wrote the
+/// `head` where they never ran, or a pull brought a head it wrote since.
+pub(crate) fn awaits_migration(owed: &OwedCell, mark: Option<&Revision>, head: &Revision) -> bool {
+    stored_before(mark.unwrap_or(head)) || owed.awaits_migration(mark)
+}
+
+/// Whether `at` was minted by a release before this one: at format level 0.
 pub(crate) fn stored_before(at: &Revision) -> bool {
     matches!(at.format.level(), Ok(0))
 }

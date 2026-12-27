@@ -33,7 +33,8 @@ use tempfile::TempDir;
 
 use crate::rules::source_attr;
 use crate::{
-    Branch, CommitError, Download, Migrated, Migration, Repository, RepositoryExt as _, StoredRule,
+    Branch, CommitError, Download, Entry, Migrated, Migration, Repository, RepositoryExt as _,
+    RuleError, StoredRule,
 };
 
 const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");
@@ -170,6 +171,25 @@ impl Store {
         rules.sort();
         rules.dedup();
         Ok(rules)
+    }
+
+    /// Why a read of `user/alias` leaves out the rules it does.
+    async fn missed(&self, branch: &Branch) -> Result<Vec<RuleError>> {
+        let mut terms = Parameters::new();
+        for name in ["this", "out"] {
+            terms.insert(name.to_string(), Term::var(name));
+        }
+        let predicate = alias()?;
+        let rows = branch.select(ConceptQuery { predicate, terms });
+        let answered = rows.perform(&self.session);
+        let report = answered.report().clone();
+        answered.try_vec().await?;
+        let entries = report.entries().into_iter();
+        let missed = entries.filter_map(|entry| match entry {
+            Entry::RuleSkipped { reason, .. } => Some(reason),
+            _ => None,
+        });
+        Ok(missed.collect())
     }
 
     /// What `user/alias`, which a rule derives, answers.
@@ -469,33 +489,65 @@ async fn it_agrees_on_two_devices() -> Result<()> {
     Ok(())
 }
 
-/// A device still on 0.5.0 pushes after this one migrated: a commit here is not
-/// refused for it, its rules are reported and set aside, and a second migration
-/// converts them.
+/// A device still on 0.5.0 pushes after this one migrated and before it pushed:
+/// what it brings is migrated by the same step, over what came since, and a
+/// rule that waits for it is named by the read that misses it.
 #[dialog_common::test]
-async fn it_commits_whatever_an_older_device_pushes() -> Result<()> {
-    let store = Store::open(DEVICES).await?;
-    let fresh = store.branch("fresh").await?;
-    store.writes(&fresh, "user/name", "user:dan", "Dan").await?;
-    let other = store.branch("other").await?;
-    store.pull(&fresh, &other).await?;
-    assert!(!fresh.needs_migration(&store.session).await?);
-    store.writes(&fresh, "user/name", "user:cat", "Cat").await?;
-    let edits: [(&str, &str, &[&str]); 3] = [
-        ("out/label", "user:ann", &["Edited"]),
-        ("out/label", "user:cat", &[]),
-        ("out/label", "user:dan", &[]),
-    ];
-    store
-        .holds(&fresh, &edits, "set aside, no rule fires")
-        .await?;
+async fn it_migrates_again_what_an_older_device_pushes() -> Result<()> {
+    for replaces in [false, true] {
+        let store = Store::open(DEVICES).await?;
+        let main = store.branch("main").await?;
+        match replaces {
+            true => store.replace(&main, library()?).await?,
+            false => store.migrate(&main).await?,
+        };
+        store
+            .writes(&main, "out/label", "user:bob", "Changed")
+            .await?;
 
-    let migrated = store.migrate(&fresh).await?;
-    assert_eq!(migrated.rules.reinstalled.len(), 5, "{migrated:?}");
-    assert!(migrated.revision.is_some());
-    store.writes(&fresh, "user/name", "user:eve", "Eve").await?;
-    let eve: [(&str, &str, &[&str]); 1] = [("out/label", "user:eve", &["Eve"])];
-    store.holds(&fresh, &eve, "converted, they fire").await
+        // On 0.5.0 still, its library was changed there, one rule for another
+        // and one more, and it names Dan and Eve.
+        let late = store.branch("late").await?;
+        store.pull(&main, &late).await?;
+        let head = main.revision();
+        assert!(main.needs_migration(&store.session).await?);
+        let refused = store.writes(&main, "a/b", "id:one", "c").await;
+        assert!(
+            matches!(refused, Err(CommitError::NeedsMigration(_))),
+            "{refused:?}"
+        );
+        main.refresh(&store.session).await?;
+        assert_eq!(main.revision(), head, "nothing is written");
+        // The replica as another process opens it.
+        let main = store.branch("main").await?;
+        assert!(main.needs_migration(&store.session).await?);
+        let missed = store.missed(&main).await?;
+        let waits = |reason: &RuleError| matches!(reason, RuleError::Older { .. });
+        assert!(missed.iter().any(waits), "a read says so: {missed:?}");
+
+        match replaces {
+            true => store.replace(&main, library()?).await?,
+            false => store.migrate(&main).await?,
+        };
+        assert!(!main.needs_migration(&store.session).await?);
+        assert_eq!(store.missed(&main).await?, vec![]);
+        // Eve came by a pull no rule had run over there either.
+        let label: [(&str, &str, &[&str]); 4] = [
+            ("out/label", "user:ann", &["Edited"]),
+            ("out/label", "user:bob", &["Changed"]),
+            ("out/label", "user:dan", &["Dan"]),
+            ("out/label", "user:eve", &["Eve"]),
+        ];
+        store.holds(&main, &label, "migrated again").await?;
+        let noted: &[&str] = if replaces { &[] } else { &["Eve"] };
+        let noted: [(&str, &str, &[&str]); 1] = [("out/noted", "user:eve", noted)];
+        store
+            .holds(&main, &noted, "the rule that came with it")
+            .await?;
+        let again = store.migrate(&main).await?;
+        assert!(again.is_empty(), "{again:?}");
+    }
+    Ok(())
 }
 
 /// A device that joins a migrated space has nothing to migrate.

@@ -19,7 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{Firing, Reads, RuleEnv, arrivals, induce, read_triggers, stored_before};
+use super::induce::{Firing, Reads, RuleEnv, arrivals, induce, read_triggers, awaits_migration};
 use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
@@ -274,7 +274,8 @@ impl TransactionBatch {
         let mark = branch
             .owed()
             .beside(branch.induction_cell(), Some(&tip), env);
-        let needed = stored_before(mark.await?.as_ref().map_or(&tip, |(mark, _)| mark));
+        let mark = mark.await?.map(|(mark, _)| mark);
+        let needed = awaits_migration(branch.owed(), mark.as_ref(), &tip);
         let arrived = arrivals(&view, reads, &Changes::new(), true, env).await?;
         let mut owing = arrived.owing;
         // A head a migration landed is one the rules ran up to, though the

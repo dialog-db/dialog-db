@@ -30,6 +30,7 @@ use super::context::{full_context, head_observes, held, own_count, published_con
 use super::fetch::fetch_one;
 use super::migrate::aligned;
 use super::resolve::resolve;
+use super::transaction::stored_before;
 use crate::repository::archive::persist;
 use crate::repository::archive::routes;
 use crate::repository::archive::{TreeEnv, erased};
@@ -2118,8 +2119,16 @@ impl PreparedPull<'_> {
                 settled.await.map_err(PullError::from)
             })
             .await?;
+            // The head says which release wrote it, so a pull from this one
+            // reads and writes nothing for this.
+            let older = stored_before(&merges);
+            if older {
+                owed.await_migration(branch.induction_cell(), env).await?;
+            }
             head.publish(new_revision.clone(), env).await?;
-            owed.pass(&new_revision);
+            if !older {
+                owed.pass(&new_revision);
+            }
             // Remembered for this writer's commits: a fast-forward adopts
             // a head another writer issued, and a merging commit through
             // another handle must still know it moved by this writer's

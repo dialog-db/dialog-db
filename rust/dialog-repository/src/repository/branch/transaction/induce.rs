@@ -128,7 +128,7 @@ use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn};
-pub(crate) use lag::{arrivals, stored_before};
+pub(crate) use lag::{arrivals, awaits_migration, stored_before};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;

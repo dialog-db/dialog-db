@@ -24,7 +24,8 @@
 //! whole move for a branch such a release wrote, and until it ran a commit on
 //! the branch is refused with [`CommitError::NeedsMigration`], while reads and
 //! pulls go on. Whether it has to run is said by this replica's own record of
-//! where its rules last ran, not by the head, which a peer may push.
+//! where its rules last ran, and of a pull that brought what such a release
+//! wrote since: the migration runs again then, over what came.
 //!
 //! An application that brings rules of its own begins it with
 //! [`Branch::migration`] and adds its commits: it withdraws the rules it
@@ -71,7 +72,7 @@ use crate::placement::{Declared, branch_tree_attr, declared, layer_type_attr};
 use crate::repository::archive::persist;
 use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::commit::Commit;
-use crate::repository::branch::transaction::stored_before;
+use crate::repository::branch::transaction::awaits_migration;
 use crate::repository::branch::upgrade::{Decoded, Read, convert};
 use crate::rules::{is_rule_attribute, source_attr};
 use crate::stack::durable::{claims, on_entity, tree_named};
@@ -229,11 +230,14 @@ impl Branch {
     /// Whether a write fails with [`CommitError::NeedsMigration`] until
     /// [`migrate`](Self::migrate) or a [`migration`](Self::migration) runs:
     /// where this replica's rules last ran on the release before this one, or
-    /// never ran and that release wrote the head, or where the head's tree is
-    /// laid out as a release before that wrote it.
+    /// never ran and that release wrote the head, or where a pull brought a
+    /// head that release wrote since they ran, or where the head's tree is laid
+    /// out as a release before that wrote it.
     ///
-    /// Only this replica's own mark says where its rules ran, so a peer still
-    /// on the earlier release brings back no refusal by pushing a head.
+    /// So a device still on the earlier release that pushes after this one
+    /// migrated brings the refusal back, and the same migration runs again over
+    /// what it brought. Once a migrated head is pushed that release can neither
+    /// pull nor push, and it is over.
     pub async fn needs_migration<Env>(&self, env: &Env) -> Result<bool, CommitError>
     where
         Env: Provider<Get>
@@ -255,7 +259,8 @@ impl Branch {
             return Ok(false);
         };
         let mark = self.owed().beside(self.induction_cell(), Some(&head), env);
-        if stored_before(mark.await?.as_ref().map_or(&head, |(mark, _)| mark)) {
+        let mark = mark.await?.map(|(mark, _)| mark);
+        if awaits_migration(self.owed(), mark.as_ref(), &head) {
             return Ok(true);
         }
         Ok(self
