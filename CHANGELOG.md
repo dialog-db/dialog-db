@@ -4022,6 +4022,26 @@ What this changes for you:
 Why: a row that says nothing of the value learned that it is missing, so
 which premise ran first decided whether there was an answer.
 
+### A concept asked for a number finds what its rule reads down to it
+
+[#1997](https://github.com/dialog-db/dialog-db/pull/1997)
+
+A rule that reads a size of 4.3 as the natural 4 concludes the size 4. A read
+of several fields that asked for the size 4 left that item out, though the
+same read gave it the size 4 when it asked for no size.
+
+What this changes for you:
+
+- A concept of several fields that one rule concludes, asked for a number,
+  answers every row that holds the number when none is asked for. A live query
+  does the same.
+- It still reads only the numbers its type reads as the one asked for. A
+  decimal written with its places (`4.36` as a `decimal2`) is the exception:
+  it is looked for among all the rows the rule concludes.
+
+Why: the number was put into the rule's body as one written there, which is
+met by the number stored. What is asked for is the number the rule concludes.
+
 ### Breaking: a count, a length and any other number a premise makes equals a stored number of its value
 
 [#1740](https://github.com/dialog-db/dialog-db/pull/1740), for [#1440](https://github.com/dialog-db/dialog-db/issues/1440).
