@@ -762,12 +762,12 @@ struct Candidate {
 }
 
 impl Candidate {
-    /// Whether it stands at `edition`.
+    /// Whether it, a stored claim, stands at `edition`: at a version of it,
+    /// whichever that is.
     fn stands_at(&self, edition: Edition) -> bool {
-        self.standing
-            .as_ref()
-            .and_then(|standing| standing.version)
-            .is_some_and(|(stands, _)| stands == edition)
+        let at = |hash| Standing::new(Some((edition, hash)));
+        let standing = self.standing.as_ref();
+        standing.is_some_and(|standing| (at([0; 32])..=at([u8::MAX; 32])).contains(standing))
     }
 }
 
