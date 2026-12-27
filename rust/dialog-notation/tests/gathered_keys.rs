@@ -13,7 +13,8 @@ use session::Notebook;
 const CLAIMED: &str = "
     (claim (:z/title text) :app.z/title)
     (claim (:z/log {text entity}) :app.z.log)
-    (claim (:z/tag* text) :app.z/tag)";
+    (claim (:z/tag* text) :app.z/tag)
+    (claim (:z/keys any) :app.z/keys)";
 
 /// `page:1` holds `e:1` under two keys, and `e:2` under one.
 const HELD: &str = "

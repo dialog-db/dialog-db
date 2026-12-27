@@ -377,7 +377,7 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
                 if message.contains("names the relation :demo.grocery/done in full")
                     && message.contains("a claim names a short relation")
                     && message.contains("`:the`")
-                    && message.contains("(claim (:grocery/done boolean)")
+                    && message.contains("(claim :grocery/done :the demo.grocery/done :as boolean)")
                     && !message.contains("(entity")),
             "{refused:?}"
         );
@@ -509,23 +509,27 @@ fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
             (36, "accepted"),  // claim :todo/tag
             (41, "accepted"),  // claim :list/item {text entity}
             (45, "accepted"),  // claim :list/name
-            (53, "accepted"),  // query :todo/card, asked in tests/pages.rs
-            (60, "accepted"),  // query :todo/open
-            (64, "accepted"),  // query :list/entry
-            (69, "accepted"),  // query :list/remaining: (?count count ?todo)
-            (85, "accepted"),  // claim :todo/create, its subject derived
-            (92, "accepted"),  // assert* :todo/add, under the invocation
-            (101, "accepted"), // claim :todo/complete
-            (105, "accepted"), // assert :todo/mark-done, the invocation left out
-            (111, "accepted"), // claim :todo/rename
-            (115, "accepted"), // assert* :todo/retitle
-            (130, "accepted"), // claim :list/page
-            (133, "accepted"), // view :list/page: ... #{X} repeats markup
-            (142, "accepted"), // claim :todo/page
-            (145, "accepted"), // view :todo/page, a handler in its markup
-            (155, "accepted"), // list:home's name
-            (157, "accepted"), // send :todo/create!
-            (158, "accepted"), // send :todo/create!
+            (51, "accepted"),  // claim :todo/card
+            (55, "accepted"),  // query :todo/card, asked in tests/pages.rs
+            (61, "accepted"),  // claim :todo/open
+            (64, "accepted"),  // query :todo/open
+            (67, "accepted"),  // claim :list/entry
+            (70, "accepted"),  // query :list/entry
+            (74, "accepted"),  // claim :list/remaining
+            (77, "accepted"),  // query :list/remaining: (?count count ?todo)
+            (93, "accepted"),  // claim :todo/create, its subject derived
+            (100, "accepted"), // send :todo/create!
+            (109, "accepted"), // claim :todo/complete
+            (113, "accepted"), // effect :todo/complete!
+            (119, "accepted"), // claim :todo/rename
+            (123, "accepted"), // effect :todo/rename!
+            (138, "accepted"), // claim :list/page
+            (141, "accepted"), // view :list/page: ... #{X} repeats markup
+            (150, "accepted"), // claim :todo/page
+            (153, "accepted"), // view :todo/page, a handler in its markup
+            (163, "accepted"), // assert :list/name
+            (165, "accepted"), // send :todo/create!
+            (166, "accepted"), // send :todo/create!
         ]
     );
     assert!(

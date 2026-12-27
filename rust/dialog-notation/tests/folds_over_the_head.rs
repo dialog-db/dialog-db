@@ -15,13 +15,13 @@ mod session;
 use session::Notebook;
 
 const CLAIMED: &str = r#"
-    (claim (:z/item* entity) :app.z/item)
-    (claim (:z/a* text) :app.z/a)
-    (claim (:z/b* text) :app.z/b)
-    (claim (:z/tag* text) :app.z/tag)
-    (claim (:z/shared* entity) :app.z/shared)
-    (claim (:z/friend* text) :app.z/friend)
-    (claim (:z/log {text entity}) :app.z.log)"#;
+    (claim :z/item* :the app.z/item :as entity)
+    (claim :z/a* :the app.z/a :as text)
+    (claim :z/b* :the app.z/b :as text)
+    (claim :z/tag* :the app.z/tag :as text)
+    (claim :z/shared* :the app.z/shared :as entity)
+    (claim :z/friend* :the app.z/friend :as text)
+    (claim :z/log :the app.z.log :as {text entity})"#;
 
 /// `page:1` holds three items, two of one item in its log, and two of each
 /// other thing. One of each two is written where `LAYER` says.
@@ -132,7 +132,9 @@ async fn it_counts_what_the_head_names_whatever_else_is_read() -> Result<()> {
                 let body = body.join(" ");
                 let rule = format!("(deduce (?p :z/{name} (count ?m)) {body})");
                 notebook
-                    .submit(&format!("(claim (:z/{name} natural) :app.z/{name}) {rule}"))
+                    .submit(&format!(
+                        "(claim :z/{name} :the app.z/{name} :as natural) {rule}"
+                    ))
                     .await?;
                 let select = format!("(select (page:1 :z/{name} ?n))");
                 asked.push((Asked::new(&mut notebook, &rule, select)?, *counts));
@@ -189,7 +191,8 @@ async fn it_counts_the_combinations_of_two_folds_in_one_head() -> Result<()> {
                 heads.join(" ")
             );
             let claims = names.each_ref();
-            let claims = claims.map(|name| format!("(claim (:z/{name} natural) :app.z/{name})"));
+            let claims =
+                claims.map(|name| format!("(claim :z/{name} :the app.z/{name} :as natural)"));
             notebook
                 .submit(&format!("{} {rule}", claims.join(" ")))
                 .await?;
@@ -229,9 +232,9 @@ async fn it_counts_the_combinations_of_two_folds_in_one_head() -> Result<()> {
 async fn it_counts_a_claim_two_replicas_wrote_once() -> Result<()> {
     const SELECT: &str = "(select (firm:1 :s/{} ?n))";
     let claims = r#"
-        (claim (:s/works* entity) :app.s/works) (claim (:s/pay natural) :app.s/pay)
-        (claim (:s/count natural) :app.s/count) (claim (:s/pays natural) :app.s/pays)
-        (claim (:s/paid natural) :app.s/paid) (claim (:s/heads natural) :app.s/heads)
+        (claim :s/works* :the app.s/works :as entity) (claim :s/pay :the app.s/pay :as natural)
+        (claim :s/count :the app.s/count :as natural) (claim :s/pays :the app.s/pays :as natural)
+        (claim :s/paid :the app.s/paid :as natural) (claim :s/heads :the app.s/heads :as natural)
         (deduce (?f :s/count (count ?w)) (?f :s/works* ?w))
         (deduce (?f :s/pays (count ?p)) (?f :s/works* ?w) (?w :s/pay ?p))
         (deduce {:when #{(?f :s/works* ?w) (?w :s/pay ?p)}

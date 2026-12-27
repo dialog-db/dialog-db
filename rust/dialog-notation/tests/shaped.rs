@@ -161,7 +161,9 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
     const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)
         (claim (:k/held* any) :app.k/held) (claim (:k/board entity) :app.k/board)
         (claim (:k/r* {:n natural :s text}) :app.k/r)
-        (claim (:k/e* {text natural}) :app.k.e)";
+        (claim (:k/e* {text natural}) :app.k.e) (claim (:k/size {:n any}) :app.k/size)
+        (claim (:k/one* any) :app.k/one) (claim (:k/each* any) :app.k/each)
+        (claim (:k/two {:n any}) :app.k/two)";
     const FACTS: &str = r#"(assert (x:1 :k/on true)) (assert (x:2 :k/on false))
         (assert (x:1 :k/m* 1)) (assert (x:1 :k/m* 5)) (assert (x:2 :k/m* 1))
         (assert (t:1 :k/board x:1)) (assert (t:2 :k/board x:1)) (assert (t:3 :k/board x:2))
@@ -183,7 +185,7 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
             ] {
                 let checked = check(&Analyzer::new()?, &format!("{HELD} {gathers} {refused}"));
                 let refusal = checked.refusals().find_map(|said| said.refusal.clone());
-                let each = "`(concept (?s :name/each* ?x) \u{2026})`";
+                let each = "`(assert (?s :name/each* ?x) \u{2026})`";
                 let instead = format!("`(?s :name/each* ({word} ?n))`");
                 assert!(
                     matches!(&refusal, Some(Error::Unsupported(why))
@@ -240,9 +242,9 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
 fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
     const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)
         (claim (:k/board entity) :app.k/board)";
-    let refusal = |head: &str, premises: &str| -> Result<String> {
+    let refusal = |claim: &str, head: &str, premises: &str| -> Result<String> {
         let text = format!(
-            "{HELD} (concept (?x :k/size {head}) {premises}) (select (?x :k/on true) (?x :k/size ?n))"
+            "{HELD} (claim (:k/size {claim}) :app.k/size) (concept (?x :k/size {head}) {premises}) (select (?x :k/on true) (?x :k/size ?n))"
         );
         let checked = check(&Analyzer::new()?, &text);
         match checked.refusals().find_map(|said| said.refusal.clone()) {
@@ -251,6 +253,7 @@ fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
         }
     };
     let both = refusal(
+        "{:n any :d any}",
         "{:n (count ?v) :d (distinct ?w)}",
         "(?x :k/on _) (?x :k/m* ?v) (?x :k/m* ?w)",
     )?;
@@ -261,6 +264,7 @@ fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
         );
     }
     let row = refusal(
+        "{:rows any}",
         "{:rows [... #{{:t ?t :n (count ?v)}}]}",
         "(?x :k/on _) (?t :k/board ?x) (?t :k/m* ?v)",
     )?;
@@ -438,8 +442,8 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
 
     for repeat in [
         "(... {:title ?title})",
-        "(... {:title ?title} key: ?t)",
-        "(... {:title ?title} by: ?title)",
+        "(... {:title ?title} {:key ?t})",
+        "(... {:title ?title} {:by ?title})",
     ] {
         let mut analyzer = Analyzer::new()?;
         checked(&mut analyzer, TODOS)?;
