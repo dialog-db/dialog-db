@@ -1974,6 +1974,21 @@ fine, and nobody has looked.
 
 - Nothing stored or synced changes, and nothing is rewritten.
 
+### A retraction warns of a kept rule it leaves nothing to conclude
+
+[#1948](https://github.com/dialog-db/dialog-db/pull/1948), for [#1267](https://github.com/dialog-db/dialog-db/issues/1267).
+
+A rule writes what a concept reads, `(deduce (?t :out/t* ?v) (?t :k/w* ?v))` with
+`:out/t*` text. Where a retraction leaves the concept only definitions that give
+no text, the rule concludes nothing from then on.
+
+What this changes for you:
+
+- That retraction is warned of, in the words the same rule is warned with when it
+  is written after it. Before, nothing said so. The retraction is taken as it was.
+
+Why: one program was warned of or not by the order its documents came in.
+
 ### Breaking: a concept or a view is not named by a `!` name
 
 [#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
