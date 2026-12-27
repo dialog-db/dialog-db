@@ -309,8 +309,10 @@ fn shaped(
     // A page's views are defined by the app that shows them, each time it
     // starts. Any other rule is expected to be stored.
     if !crate::view::shape::is_view(&shaped.value) {
-        let said = crate::view::shape::unstored::said(relation, definition, &written, shapes);
+        let (said, advice) =
+            crate::view::shape::unstored::said(relation, definition, &written, shapes);
         shaped.warnings.push(said);
+        shaped.advice = advice;
     }
     Ok(Some(shaped))
 }

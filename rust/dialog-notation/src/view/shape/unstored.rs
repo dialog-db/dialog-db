@@ -9,8 +9,43 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::spread::{self, Gather};
 use super::{Shaped, names};
+use crate::phase::Relations;
 use crate::phase::primitive::{Definition, Fact, Premise, Selector, The};
 use crate::syntax::Syntax;
+
+/// What an author can write in place of a rule that is not stored: its folds
+/// in the premises that read their values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Advice {
+    /// The sentence said after what [`said`] says.
+    said: String,
+    /// Each relation whose values are folded and read as a type, with the
+    /// type: a fold in a premise takes every value the claim does, so it is
+    /// the same rule only where the claim is of that type.
+    reads: Vec<(String, String)>,
+}
+
+impl Advice {
+    /// The advice, where the rule it tells of answers as the one written.
+    pub(crate) fn holding(&self, relations: &Relations) -> Option<&str> {
+        let of_its_claims = |(relation, kind): &(String, String)| {
+            let claims = relations.kept_under(relation);
+            !claims.is_empty()
+                && claims.iter().all(|claim| {
+                    let form = claim.value.form();
+                    match &form {
+                        Syntax::Reference(word) if word == "keyword" => kind == "entity",
+                        Syntax::Reference(word) => word == kind,
+                        _ => false,
+                    }
+                })
+        };
+        self.reads
+            .iter()
+            .all(of_its_claims)
+            .then_some(self.said.as_str())
+    }
+}
 
 /// What is said of `definition`, a rule of `relation` whose value is `value`,
 /// beside the kept rules `shapes`.
@@ -19,7 +54,7 @@ pub(crate) fn said(
     definition: &Definition,
     value: &Syntax,
     shapes: &BTreeMap<String, Shaped>,
-) -> String {
+) -> (String, Option<Advice>) {
     let repeats = spread::all(value);
     let folds: BTreeSet<&str> = (repeats.iter())
         .filter_map(|repeat| Gather::of(repeat))
@@ -52,30 +87,36 @@ pub(crate) fn said(
         because.push("its value holds markup".into());
     }
 
-    let mut said = format!(
+    let said = format!(
         "this rule of {relation} is not stored: {}. It answers in this program until it stops. \
          Another device finds nothing of what it concludes, and neither does this one after a \
          restart, until the rule is defined there again",
         because.join(", and ")
     );
-    let premises = !lists
-        && reads.is_empty()
-        && !folds.is_empty()
-        && (repeats.iter()).all(|repeat| in_a_premise(repeat, definition));
-    if premises {
-        let shown = |word: &str| if word == "count" { "?many" } else { "?all" };
-        let written: Vec<String> = (folds.iter())
-            .map(|word| format!("`(?of :relation* ({word} {}))`", shown(word)))
-            .collect();
-        let shown: Vec<&str> = folds.iter().map(|word| shown(word)).collect();
-        said.push_str(&format!(
-            ". Fold in the premise that reads the values instead, {}, of every value the claim \
-             takes, and show {} in the record: that rule is stored",
+    if lists || !reads.is_empty() || folds.is_empty() {
+        return (said, None);
+    }
+    let Some(reads) = (repeats.iter())
+        .map(|repeat| in_a_premise(repeat, definition))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return (said, None);
+    };
+    let shown = |word: &str| if word == "count" { "?many" } else { "?all" };
+    let written: Vec<String> = (folds.iter())
+        .map(|word| format!("`(?of :relation* ({word} {}))`", shown(word)))
+        .collect();
+    let shown: Vec<&str> = folds.iter().map(|word| shown(word)).collect();
+    let advice = Advice {
+        said: format!(
+            ". Fold in the premise that reads the values instead, {}, and show {} in the \
+             record: that rule is stored",
             written.join(" and "),
             shown.join(" and ")
-        ));
-    }
-    said
+        ),
+        reads: reads.into_iter().flatten().collect(),
+    };
+    (said, Some(advice))
 }
 
 /// The facts `definition` reads.
@@ -87,27 +128,40 @@ fn facts(definition: &Definition) -> impl Iterator<Item = &Fact> {
     })
 }
 
-/// Whether what `repeat` folds can be folded where it is read: it is the
-/// whole of one relation of the head's own subject, and nothing else
-/// reads it. The advice names no layer, so neither does the read.
-fn in_a_premise(repeat: &Syntax, definition: &Definition) -> bool {
+/// The relation and the type that what `repeat` folds is read as, or `None` where
+/// it is read as no type, if it can be folded where it is read: it is the
+/// whole of one relation of the head's own subject, and nothing else reads
+/// it. The advice names no layer, so neither does the read.
+fn in_a_premise(repeat: &Syntax, definition: &Definition) -> Option<Option<(String, String)>> {
     let Some((Syntax::Variable(folded), None)) = spread::parts(repeat) else {
-        return false;
+        return None;
     };
     let [head] = definition.assert.as_slice() else {
-        return false;
+        return None;
     };
-    let mentions = (definition.when.iter().chain(&definition.unless))
+    let mut mentions = (definition.when.iter().chain(&definition.unless))
         .filter(|premise| names(&premise.form()).contains(folded));
-    let mentions: Vec<&Premise> = mentions.collect();
-    let [Premise::Fact(fact)] = mentions.as_slice() else {
-        return false;
+    let (Some(premise), None) = (mentions.next(), mentions.next()) else {
+        return None;
     };
-    let value = crate::phase::typed(&fact.is).map_or(&fact.is, |(_, value)| value);
-    fact.of == head.of
+    let Premise::Fact(fact) = premise else {
+        return None;
+    };
+    let The::Attribute(relation) = &fact.the else {
+        return None;
+    };
+    // One of a few cases is narrower than any claim's type.
+    if crate::phase::listing(&fact.is).is_some() {
+        return None;
+    }
+    let (kind, value) = match crate::phase::typed(&fact.is) {
+        Some((kind, value)) => (Some((relation.clone(), kind.to_string())), value),
+        None => (None, &fact.is),
+    };
+    let whole = fact.of == head.of
         && fact.selector == Selector::Many
         && fact.layer.as_label() == Some(crate::primitive::MEMORY)
-        && matches!(fact.the, The::Attribute(_))
         && matches!(value, Syntax::Variable(value) if value == folded)
-        && definition.when.contains(mentions[0])
+        && definition.when.contains(premise);
+    whole.then_some(kind)
 }

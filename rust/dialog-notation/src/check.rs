@@ -1257,6 +1257,12 @@ fn compiled_under(
             continue;
         };
         shaped.templated(analyzer.policies())?;
+        if let Some(advice) = shaped.advice.take()
+            && let Some(advice) = advice.holding(analyzer.relations())
+            && let Some(said) = shaped.warnings.first_mut()
+        {
+            said.push_str(advice);
+        }
         // A rule of a relation an earlier document keeps as a shape
         // supersedes it, as a document defined again does, and says so;
         // two in one document are refused where they clash. The same

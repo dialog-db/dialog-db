@@ -122,6 +122,9 @@ pub struct Shaped {
     chains: Vec<(Chain, Vec<usize>)>,
     /// What is worth saying of the shape without refusing it.
     pub warnings: Vec<String>,
+    /// What to write in its place so that it is stored, said with the first
+    /// warning where the claims it reads allow it.
+    pub(crate) advice: Option<unstored::Advice>,
     /// The rules of the folds its premises read (`crate::phase::fold`),
     /// laid on the overlay while its levels are kept, as a standing
     /// select lays its own: a peer that takes the stored fold rule away
@@ -1160,6 +1163,7 @@ impl Shaped {
             layers,
             chains,
             warnings: Vec::new(),
+            advice: None,
             laid: Vec::new(),
         })
     }

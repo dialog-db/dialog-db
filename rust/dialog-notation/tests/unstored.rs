@@ -15,6 +15,7 @@ const CLAIMS: &str = "(claim :list/name :the app.list/name :as text)
     (claim :list/card :the app.list/card :as any)
     (claim :list/page :the app.list/page :as any)
     (claim :list/n :the app.list/n :as any)
+    (claim :list/note* :the app.list/note :as any)
     (claim :todo/list :the app.todo/list :as entity)";
 
 /// What the check of `definitions` says that is no refusal, in order.
@@ -75,6 +76,17 @@ async fn it_says_which_rule_is_not_stored_and_why() -> Result<()> {
             vec![COUNT],
             vec![],
         ),
+        // Of the values a claim takes, those of one type.
+        (
+            "(assert (?l :list/card {:name ?n :items (count ?i)}) (?l :list/name ?n) (?l :list/note* (text ?i)))".into(),
+            vec![COUNT],
+            vec![],
+        ),
+        (
+            "(assert (?l :list/card {:name ?n :items (count ?i)}) (?l :list/name ?n) (?l :list/note* ?i))".into(),
+            vec![COUNT],
+            vec!["count"],
+        ),
         // The last value alone, or those of one layer.
         (
             "(assert (?l :list/card {:name ?n :items (count ?i)}) (?l :list/name ?n) (?l :list/item ?i))".into(),
@@ -133,8 +145,8 @@ fn warning(name: &str, because: &[&str], folds: &[&str]) -> String {
             .map(|(word, shown)| format!("`(?of :relation* ({word} {shown}))`"))
             .collect();
         said.push_str(&format!(
-            ". Fold in the premise that reads the values instead, {}, of every value the claim \
-             takes, and show {} in the record: that rule is stored",
+            ". Fold in the premise that reads the values instead, {}, and show {} in the \
+             record: that rule is stored",
             folds.join(" and "),
             shown.join(" and ")
         ));
