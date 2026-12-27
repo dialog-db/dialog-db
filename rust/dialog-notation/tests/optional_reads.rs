@@ -266,11 +266,12 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
 
 /// What a head says of a variable that `=` ties to one that may be missing
 /// is what it says of that one: a record leaves the member out, a count
-/// counts none, and a head that is the value itself, or a list of it,
-/// concludes nothing. A pair that nothing binds is refused as it was.
+/// counts none, and a list of it concludes nothing. A head that is the value
+/// itself is refused for both, in the map and in the row. A pair that
+/// nothing else says is no condition, and the rule is the one without it.
 #[dialog_common::test]
 async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to() -> Result<()> {
-    let written = async |head: &str, body: &str| -> Result<Vec<String>> {
+    let submitted = async |rule: &str| -> Result<Vec<String>> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(
@@ -279,9 +280,12 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
                    (assert (z:1 :a/t "1" :a/n 4)) (assert (z:2 :a/t "2"))"#,
             )
             .await?;
-        let rule = format!("(deduce {{:when #{{{body}}} :assert #{{(?p :out/r* {head})}}}})");
-        notebook.submitted(&rule).await?;
+        notebook.submitted(rule).await?;
         Ok(notebook.submitted("(select (?p :out/r* ?r))").await?.0)
+    };
+    let written = async |head: &str, body: &str| -> Result<Vec<String>> {
+        let rule = format!("(deduce {{:when #{{{body}}} :assert #{{(?p :out/r* {head})}}}})");
+        submitted(&rule).await
     };
     let read = "(?p :a/t ?t) (?p :a/n (option ?v))";
     for (head, second) in [
@@ -291,8 +295,6 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
         ("[V]", None),
     ] {
         let one = written(&head.replace('V', "?v"), read).await;
-        // A bare head of an optional read is refused before it is a rule,
-        // and one tied to it answers where the value is there.
         if head != "V" {
             let missing = second.map(|value| format!("(z:2 :out/r* {value})"));
             let found = one?;
@@ -305,12 +307,18 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
                 assert_eq!(tied, found, "{head} {tie}");
             }
         } else {
-            let tied = written("?w", &format!("{read} (?v = ?w)")).await?;
-            assert_eq!(tied, ["(z:1 :out/r* 4)"]);
+            let row = format!("(deduce (?p :out/r* ?w) {read} (?v = ?w))");
+            let tied = written("?w", &format!("{read} (?v = ?w)")).await;
+            for refused in [one, tied, submitted(&row).await] {
+                let said = format!("{:#}", refused.expect_err("a bare head"));
+                assert!(said.contains("only an optional premise binds"), "{said}");
+            }
         }
     }
-    let unbound = written("?t", "(?p :a/t ?t) (?x = ?y)").await;
-    let said = format!("{:#}", unbound.expect_err("nothing binds ?x or ?y"));
-    assert!(said.contains("do not bind"), "{said}");
+    let plain = written("?t", "(?p :a/t ?t)").await?;
+    assert_eq!(plain.len(), 2, "{plain:?}");
+    assert_eq!(written("?t", "(?p :a/t ?t) (?x = ?y)").await?, plain);
+    let row = submitted("(deduce (?p :out/r* ?t) (?p :a/t ?t) (?x = ?y))").await?;
+    assert_eq!(row, plain);
     Ok(())
 }

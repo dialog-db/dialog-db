@@ -463,29 +463,46 @@ async fn it_refuses_an_induce_keyed_by_a_constant_its_listing_cannot_hold() -> R
     Ok(())
 }
 
+/// A key tied to two constants is no value, in whatever order it is tied to
+/// them, whether or not the listing could hold either.
+#[dialog_common::test]
+async fn it_refuses_a_key_tied_to_two_constants_in_every_order() -> Result<()> {
+    let refusal = async |ties: &[&str]| -> Result<String> {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(LISTS).await?;
+        let text = format!(
+            "(induce {{:when #{{(_ :e/add! {{:item ?t}}) {}}} :assert #{{(l:1 :l/at* {{?k ?t}})}}}})",
+            ties.join(" ")
+        );
+        let error = refused(&mut notebook, &text).await;
+        assert!(
+            matches!(&error, Error::Refused(why) if why.contains("?k is tied to both")),
+            "{text}: {error:?}"
+        );
+        Ok(error.to_string())
+    };
+    for (one, other) in [("N1", "zz"), ("zz", "yy")] {
+        let (one, other) = (format!("(?k = {one:?})"), format!("(?k = {other:?})"));
+        assert_eq!(
+            refusal(&[&one, &other]).await?,
+            refusal(&[&other, &one]).await?
+        );
+    }
+    Ok(())
+}
+
 /// Of several constants the text gives a key, one the listing cannot hold
 /// refuses the rule, and the first by its text is named, whatever order the
-/// premises are in; a fallback is one of them. The refusal says the write as
-/// its author wrote it, where it is written.
+/// premises are in; a fallback is one of them. The refusal says the write,
+/// where it is written.
 #[dialog_common::test]
 async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
     let coalesced = r#"({:source ?u :fallback "zz"} coalesce ?k)"#;
     let through = r#"({:source ?u :fallback ?f} coalesce ?k)"#;
     for (listing, key, ties) in [
-        (":l/at*", "zz", vec![r#"(?k = "N1")"#, r#"(?k = "zz")"#]),
-        (":l/at*", "yy", vec![r#"(?k = "zz")"#, r#"(?k = "yy")"#]),
-        (
-            ":l/named*",
-            "a b",
-            vec![r#"(?k = "c d")"#, r#"(?j = "a b")"#, "(?k = ?j)"],
-        ),
+        (":l/at*", "zz", vec![r#"(?k = "zz")"#]),
+        (":l/named*", "a b", vec![r#"(?j = "a b")"#, "(?k = ?j)"]),
         (":l/at*", "zz", vec!["(?t :r/key (option ?u))", coalesced]),
-        // A good constant beside it does not make the fallback a key.
-        (
-            ":l/at*",
-            "zz",
-            vec![r#"(?k = "N1")"#, "(?t :r/key (option ?u))", coalesced],
-        ),
         (
             ":l/at*",
             "zz",
@@ -510,9 +527,50 @@ async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
                 let error = error.downcast::<Error>()?;
                 assert!(unusable(&error, key), "{text}: {error:?}");
                 if let Error::Unpositioned(write, _) = &error {
-                    assert_eq!(write, &format!("(l:1 {listing} {{?k ?t}})"));
+                    // A key tied to a constant is the constant.
+                    let tied = !text.contains("coalesce");
+                    let key = if tied {
+                        format!("{key:?}")
+                    } else {
+                        "?k".into()
+                    };
+                    assert_eq!(write, &format!("(l:1 {listing} {{{key} ?t}})"));
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// A key tied to a constant beside a `coalesce` that gives it is that
+/// constant, and the `coalesce` is what must come to it: its fallback is no
+/// key, and where it falls back nothing is written.
+#[dialog_common::test]
+async fn it_writes_the_constant_a_coalesced_key_is_tied_to() -> Result<()> {
+    let coalesced = r#"({:source ?u :fallback "zz"} coalesce ?k)"#;
+    let premises = [r#"(?k = "N1")"#, "(?t :r/key (option ?u))", coalesced];
+    let forward = premises.join(" ");
+    let backward = premises.iter().rev().copied().collect::<Vec<_>>().join(" ");
+    for ties in [forward, backward] {
+        for rule in [
+            format!(
+                "(induce {{:when #{{(_ :e/add! {{:item ?t}}) {ties}}} :assert #{{(l:1 :l/at* {{?k ?t}})}}}})"
+            ),
+            format!("(effect (_ :e/add! {{:item ?t}}) {ties} (assert (l:1 :l/at* {{?k ?t}})))"),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(LISTS).await?;
+            notebook
+                .submit(r#"(assert (t:1 :r/key "N1")) (assert (t:2 :r/key "N2"))"#)
+                .await?;
+            notebook.submit(&rule).await?;
+            for item in ["t:1", "t:2", "t:3"] {
+                notebook
+                    .submit(&format!("(assert (e:1 :e/add! {{:item {item}}}))"))
+                    .await?;
+            }
+            let written = notebook.submitted("(select (l:1 :l/at* {?k ?t}))").await?.0;
+            assert_eq!(written, [r#"(l:1 :l/at* {"N1" t:1})"#], "{rule}");
         }
     }
     Ok(())

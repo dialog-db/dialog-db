@@ -1173,20 +1173,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
             _ => continue,
         };
-        // What an effect or an `induce` reads is not closed, so a constant
-        // tied to a variable of another type is refused here.
-        let mistyped = || match tree.applies() {
-            Some("effect" | "induce") => super::closure::mistyped(&premises).err(),
-            _ => None,
-        };
-        match super::closure::self_held(&premises) {
-            Ok(()) => {
-                let errors = mistyped().into_iter().flatten();
-                contradicted.extend(errors.map(|error| (at, error)));
-            }
-            Err(errors) => {
-                refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));
-            }
+        if let Err(errors) = super::closure::self_held(&premises) {
+            refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));
         }
     }
     // A list or a record equated to a variable, `([:h1 ?t] = ?h)`, is read as the
@@ -1211,6 +1199,21 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     // about syntax is a template.
     let mut claimed: Option<Relations> = None;
     for (at, tree) in trees.iter_mut().enumerate() {
+        if tree.applies() == Some(EFFECT)
+            && !refused.iter().any(|(held, _)| *held == at)
+            && tree
+                .operand()
+                .and_then(|operand| operand.items.first())
+                .is_some_and(is_fact)
+        {
+            match super::closure::closed_effect(tree) {
+                Ok(closed) => *tree = closed,
+                Err(errors) => {
+                    contradicted.extend(errors.into_iter().map(|error| (at, error)));
+                }
+            }
+            continue;
+        }
         let defines = matches!(tree.applies(), Some("concept" | "deduce" | "induce"));
         if !defines || refused.iter().any(|(held, _)| *held == at) {
             continue;
@@ -1218,6 +1221,18 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         match crate::view::shape::spread::collapsed(tree) {
             Ok(read) => *tree = read,
             Err(error) => refused.push((at, (Vec::new(), error.into()))),
+        }
+        // A rule written as a map is closed over its `:when` as one with
+        // its premises in a row is below.
+        if matches!(tree.applies(), Some("deduce" | "induce"))
+            && !refused.iter().any(|(held, _)| *held == at)
+        {
+            match super::closure::closed_core(tree) {
+                Ok(closed) => *tree = closed,
+                Err(errors) => {
+                    contradicted.extend(errors.into_iter().map(|error| (at, error)));
+                }
+            }
         }
         // A head term a chain of the body's equalities ties to a constant
         // is that constant, `{:display ?d}` with `(?d = :tui)` is
