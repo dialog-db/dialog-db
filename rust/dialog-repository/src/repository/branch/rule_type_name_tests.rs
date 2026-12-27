@@ -30,6 +30,7 @@ use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
 use crate::{Repository, RulesUpgraded};
 
+use super::rule_field_identity_tests::withdraw_stored;
 use super::rule_layer_tests::{install, rule_facts, sources, toggle, toggled};
 
 /// The toggle reading its command in `control:`, as the release before
@@ -293,10 +294,9 @@ async fn it_upgrades_a_rule_beside_a_peers_dialog_rule_x_on_a_filesystem_branch(
 
 /// A rule that types a variable lands as the release before stored it:
 /// its body with the bit masks, under the entity computed from them, with
-/// its indexes. On this release, before `migrate` runs, the rule is
-/// retracted: the earlier body is found through the index of what the
-/// rule concludes and withdrawn with every index, so the upgrade finds
-/// nothing to install again and the rule stays retracted. Run for the
+/// its indexes. The migration lists it, and retracting it there withdraws the
+/// body with every index, so nothing is left to install again and the rule
+/// stays retracted. Run for the
 /// toggle, which induces, and for the rule bounded past 64 bits, which
 /// deduces.
 async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
@@ -348,16 +348,7 @@ async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
     arrive(&branch, session, changes).await?;
     branch.refresh(session).await?;
 
-    // The author retracts the toggle as they wrote it, reading the
-    // loopback the earlier release named `control:`.
-    let written = super::rule_layer_tests::toggle(Some("control:"))?;
-    let transaction = branch.transaction();
-    let transaction = if inductive {
-        transaction.retract(&written)
-    } else {
-        transaction.retract(&bounded)
-    };
-    transaction.commit().publish().perform(session).await?;
+    withdraw_stored(&branch, session, &before).await?;
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         rule_facts(&branch, session, &before).await?,

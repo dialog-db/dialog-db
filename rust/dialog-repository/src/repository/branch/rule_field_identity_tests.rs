@@ -9,7 +9,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Changes, Entity, Fact, Relation as CorpusRelation, Selector, Value};
 use dialog_corpus::{Statement as _, Update as _, selector::Constrained};
@@ -1396,12 +1396,33 @@ async fn it_keeps_the_indexes_of_a_rule_moved_onto_an_entity_reached_last_on_a_f
     crossed_scenario(&session, &peer, LAST).await
 }
 
+/// Migrate `branch`, withdrawing the one rule an earlier release stored on it,
+/// which is under `entity`, as an application withdraws its own library.
+pub(super) async fn withdraw_stored<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    entity: &Entity,
+) -> Result<()> {
+    let migration = branch.migration().perform(session).await?;
+    let migration = migration.context("the branch has a head")?;
+    let [stored] = migration.rules.as_slice() else {
+        anyhow::bail!(
+            "one rule is stored in an earlier form: {:?}",
+            migration.rules
+        );
+    };
+    assert_eq!(stored.entity, *entity);
+    let transaction = migration.batch.transaction().retract(stored.clone());
+    let batch = transaction.commit().perform(session).await?;
+    batch.migrate().perform(session).await?;
+    Ok(())
+}
+
 /// `main` stored the rule reading `c` in `channel:` under the entity this
 /// release gives [`alike`], its body with the indexes this release writes
-/// for it. On this release, before `migrate` runs, the rule is
-/// retracted: its body is found under that entity through the index of
-/// what it concludes, and withdrawn with every index there, so nothing
-/// is left for the upgrade to install again, under either entity.
+/// for it. The migration lists it as stored under that entity, and retracting
+/// it there withdraws the body with every index, so nothing is left to install
+/// again, under either entity.
 async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1422,7 +1443,7 @@ async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
     facts.push((source, Value::Bytes(rule.before_in_channel())));
     landed(&branch, session, &elsewhere, facts).await?;
 
-    rule.write(&branch, session, true).await?;
+    withdraw_stored(&branch, session, &elsewhere).await?;
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         rule_facts(&branch, session, &elsewhere).await?,

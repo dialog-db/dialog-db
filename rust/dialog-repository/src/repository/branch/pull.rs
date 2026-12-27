@@ -140,8 +140,13 @@ impl<'a> Pull<'a> {
     /// just unable to skip anything). A successful pull records how far it
     /// got, so the next pull from it is incremental, but does not make the
     /// target an upstream: that is [`Branch::pull_from`]'s to record.
-    pub fn from(mut self, source: impl Into<UpstreamBranch>) -> Self {
-        self.from = Some(Upstream::from(source.into()));
+    pub fn from(self, source: impl Into<UpstreamBranch>) -> Self {
+        self.taking_from(Upstream::from(source.into()))
+    }
+
+    /// Pull from `upstream` alone, as [`from`](Self::from) does.
+    pub(crate) fn taking_from(mut self, upstream: Upstream) -> Self {
+        self.from = Some(upstream);
         self
     }
 
@@ -2343,7 +2348,8 @@ impl PreparedPull<'_> {
             if older {
                 owed.await_migration(branch.induction_cell(), env).await?;
             }
-            head.publish(new_revision.clone(), env).await?;
+            let moved = |landed: &mut dyn FnMut()| branch.shown().moved(&new_revision, landed);
+            head.publish_as(new_revision.clone(), env, moved).await?;
             if !older {
                 owed.pass(&new_revision);
             }

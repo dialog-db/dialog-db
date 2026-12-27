@@ -372,6 +372,16 @@ async fn it_refuses_a_commit_until_the_migration() -> Result<()> {
         matches!(refused, Err(CommitError::NeedsMigration(_))),
         "{refused:?}"
     );
+    let stack = main.stack().perform(&store.session).await?;
+    let mut changes = Changes::new();
+    let (the, of) = ("app.user/name".parse()?, "user:cat".parse()?);
+    changes.associate(the, of, text("Cat"), Cardinality::One);
+    let written = stack.transaction().assert(changes).commit().publish();
+    let refused = written.perform(&store.session).await;
+    assert!(
+        matches!(refused, Err(CommitError::NeedsMigration(_))),
+        "through a stack: {refused:?}"
+    );
     main.refresh(&store.session).await?;
     assert_eq!(main.revision(), head, "nothing is written");
 

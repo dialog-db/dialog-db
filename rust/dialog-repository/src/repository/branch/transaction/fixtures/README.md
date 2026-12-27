@@ -405,7 +405,7 @@ variable again (`optional_bound_again`), and an inductive rule binding it
 once (`optional_bound_once_induced`). `main-853c04c-optional.json` is
 what `main` at `853c04c`, after #893 and before the optional-field fix,
 stores for the first and the third: a body that blanks the variable.
-`../optional_field_tests.rs` replays both through `Branch::upgrade_rules`.
+`../optional_field_tests.rs` replays both through `Branch::migrate`.
 
 Each was produced by a test added to `rust/dialog-query/src` of a
 checkout of that revision, with `facts` and `value` as above (an
@@ -473,7 +473,7 @@ the comparisons and equalities `main` reads untyped, and a
 `boolean/not`. Each record holds the body `main` stored, the entity it
 stored it under, and the rows (each value's `Debug`, sorted) the rule
 derived on `main` from the values `../../rule_type_corpus_tests.rs`
-lists. Each record also has a `class`: what `Branch::upgrade_rules` on this
+lists. Each record also has a `class`: what `Branch::migrate` on this
 release does with it (`moved` under its identity, `kept` where it is,
 or `undecodable`). The conclusion entity is the same for every rule, as
 are its indexes (`dialog.rule/derives` `on:demo.t/kept`,

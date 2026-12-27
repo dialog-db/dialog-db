@@ -605,7 +605,7 @@ fn rename_layers(spelled: &mut Json) -> bool {
 pub(super) async fn convert<Env: MigrateEnv>(
     batch: TransactionBatch,
     env: &Env,
-) -> Result<(TransactionBatch, RulesUpgraded), CommitError> {
+) -> Result<(TransactionBatch, RulesUpgraded, Vec<(Entity, Entity)>), CommitError> {
     let branch = batch.staged_view().clone();
     let sources: Vec<_> = branch
         .claims()
@@ -625,6 +625,10 @@ pub(super) async fn convert<Env: MigrateEnv>(
     // What the upgrade withdraws past the gate, as machinery.
     let mut withdrawn: Vec<Instruction> = Vec::new();
     let mut conclusions: Vec<(ConceptDescriptor, SizedFloats)> = Vec::new();
+    // What each concept a rule concludes was called, and those whose rule is
+    // converted by this run.
+    let mut concepts: Vec<(Entity, Entity)> = Vec::new();
+    let mut converted: Vec<Entity> = Vec::new();
     let mut decoded = Vec::with_capacity(sources.len());
     // The entities that keep a body the upgrade leaves as it is: one
     // it cannot read, or whose rule it would not install.
@@ -786,6 +790,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
             if rule.encode() == *bytes {
                 continue;
             }
+            converted.push(rule.conclusion().this());
             transaction = transaction.retract(statement(
                 source_attr(),
                 stored.of.clone(),
@@ -797,6 +802,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
             }
             continue;
         }
+        converted.push(rule.conclusion().this());
         // Where a rule stays under the entity, every body that moves
         // is withdrawn from it, each on its own: one rule may have
         // left more than one body there (in two formats, say), and a
@@ -903,8 +909,11 @@ pub(super) async fn convert<Env: MigrateEnv>(
             concept_identity_v1_of(&concept, &floats),
         ] {
             let renamed = (earlier.clone(), current.clone());
-            if earlier != current && !upgraded.concepts.contains(&renamed) {
-                upgraded.concepts.push(renamed);
+            if earlier != current && !concepts.contains(&renamed) {
+                if converted.contains(&current) {
+                    upgraded.concepts.push(renamed.clone());
+                }
+                concepts.push(renamed);
             }
             if earlier == current || upgraded.remarked.iter().any(|(of, _)| *of == earlier) {
                 continue;
@@ -936,7 +945,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
         .await?;
         batch.adopt();
     }
-    Ok((batch, upgraded))
+    Ok((batch, upgraded, concepts))
 }
 
 /// The entity the keyword is that `name`, a rule's `dialog.rule/name`,

@@ -91,6 +91,10 @@ use dialog_query::query::Output as _;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
+#[cfg(not(target_arch = "wasm32"))]
+use futures_util::future::BoxFuture;
+#[cfg(target_arch = "wasm32")]
+use futures_util::future::LocalBoxFuture;
 use futures_util::future::try_join3;
 use futures_util::{StreamExt as _, TryFutureExt as _, stream};
 use std::collections::BTreeSet;
@@ -830,6 +834,7 @@ impl BatchPublish {
                 "a migration publishes with `TransactionBatch::migrate`".to_string(),
             ));
         }
+        let stack = stack.map(Arc::new);
         let tip = snapshot.revision();
         let alone = take(&mut owing.alone);
         // Where the chain left each layer the rules owe something, known
@@ -869,24 +874,49 @@ impl BatchPublish {
         // Another caller of the stack can have published on top of this
         // chain before its own publish was answered: the stack stands at
         // that head then, and nothing takes it back to this one.
-        let passed = || cell.content().is_some_and(|head| head != tip);
-        let settle = || {
-            let Some(stack) = &stack else {
-                return Ok(());
-            };
-            if passed() {
-                return Ok(());
+        //
+        // The memory layers take their shares only once the primary's
+        // commit is published: a refused publish shows in no layer. They
+        // take them as the head moves, under one lock, so a poll finds the
+        // write in the head and in every layer or in none. Each tick lands
+        // as its own instant, in the order the ticks ran. What a link
+        // retracted of the session is taken out where that link stood
+        // among them.
+        //
+        // Whoever finds the head at the tip does this, the writer or, before
+        // it is answered, another caller: it holds all it needs.
+        let wrote = writes(&shares);
+        let show = {
+            let (stack, cell, tip, root) = (stack.clone(), cell.clone(), tip.clone(), root.clone());
+            let published = !chain.is_empty();
+            move || -> Result<(), CommitError> {
+                if let Some(stack) = &stack
+                    && cell.read(|head| *head == tip) != Some(false)
+                {
+                    let mut stands = stack.pinned.clone();
+                    stack.state.settle(&mut stands, durables);
+                    stands.at = Some(tip.tree.clone());
+                    stack.state.set(stands);
+                    // What the stack's layer names stand for moves to the
+                    // tip with what the chain declared; a stack that
+                    // resolved elsewhere meanwhile resolves at its next
+                    // read.
+                    stack.layout.published(root.as_ref(), &tip, &declared)?;
+                }
+                land_chain(
+                    &overlay,
+                    &overlay_retractions,
+                    &memories,
+                    stack.as_ref().map(|stack| &stack.registry),
+                    shares,
+                    &commits,
+                )?;
+                if let Some(stack) = stack.filter(|_| published) {
+                    schedule(&stack, true, wrote);
+                }
+                Ok(())
             }
-            let mut stands = stack.pinned.clone();
-            stack.state.settle(&mut stands, durables);
-            stands.at = Some(tip.tree.clone());
-            stack.state.set(stands);
-            // What the stack's layer names stand for moves to the tip with
-            // what the chain declared; a stack that resolved elsewhere
-            // meanwhile resolves at its next read.
-            stack.layout.published(root.as_ref(), &tip, &declared)
         };
-        let registry = stack.as_ref().map(|stack| &stack.registry);
 
         if chain.is_empty() {
             // Nothing staged. A same-value publish would bump the cell
@@ -895,7 +925,7 @@ impl BatchPublish {
             // `Commit::perform`. The induction watermark still advances
             // below: a no-op transaction was still an inducing instant
             // (this is what lets `Branch::induce` adopt a head).
-            resolve_readable(&cell, env).await?;
+            resolve_readable(&cell, &shown, env).await?;
             let actual = cell.edition().map(|edition| edition.version);
             if actual != base_version {
                 return Err(PublishError::VersionMismatch {
@@ -919,18 +949,7 @@ impl BatchPublish {
             }
             owed.note(alone, env).await?;
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
-            let wrote = writes(&shares);
-            shown.change(|| {
-                settle()?;
-                land_chain(
-                    &overlay,
-                    &overlay_retractions,
-                    &memories,
-                    registry,
-                    shares,
-                    &commits,
-                )
-            })?;
+            shown.change(show)?;
             land()?;
             if let Some(stack) = &stack {
                 schedule(stack, false, wrote);
@@ -963,32 +982,20 @@ impl BatchPublish {
             owed.note(Alone::installing(alone.installed.clone()), env),
         )
         .await?;
-        // The memory layers take their shares only once the primary's
-        // commit is published: a refused publish shows in no layer. They
-        // take them as the head moves, under one lock, so a poll finds the
-        // write in the head and in every layer or in none. Each tick lands
-        // as its own instant, in the order the ticks ran. What a link
-        // retracted of the session is taken out where that link stood
-        // among them.
-        let wrote = writes(&shares);
-        let show = |landed: &mut dyn FnMut()| {
-            shown.change(|| {
-                landed();
-                settle()?;
-                land_chain(
-                    &overlay,
-                    &overlay_retractions,
-                    &memories,
-                    registry,
-                    shares,
-                    &commits,
-                )
+        let write = shown.wait(tip.clone(), Box::new(show));
+        let mut write = Some(write);
+        let answer = head
+            .publish_as(tip.clone(), env, |landed| match write.take() {
+                Some(write) => write.show(landed),
+                None => Ok(()),
             })
-        };
-        head.publish_as(tip.clone(), env, show).await??;
-        if let Some(stack) = &stack {
-            schedule(stack, true, wrote);
+            .await;
+        // Where the store does not say that it refused the write, it may have
+        // taken it: the write is left waiting for the head to be read again.
+        if let (Err(PublishError::VersionMismatch { .. }), Some(write)) = (&answer, write.take()) {
+            write.refused();
         }
+        answer??;
 
         // Only now that the head has actually advanced do the staged
         // records and context enter the branch's shared memos: they are
@@ -1213,6 +1220,16 @@ impl TransactionPublish<&Branch> {
     }
 }
 
+/// A link being minted, its type erased. A host that spawns a commit has
+/// the compiler prove the commit's future `Send`, through every future it
+/// awaits, and the futures below this one are nested deep enough to use up
+/// most of the default recursion limit. The proof stops at a `dyn`.
+#[cfg(not(target_arch = "wasm32"))]
+type Minting<'a, T> = BoxFuture<'a, T>;
+/// A link being minted, its type erased.
+#[cfg(target_arch = "wasm32")]
+type Minting<'a, T> = LocalBoxFuture<'a, T>;
+
 impl TransactionPublish<TransactionBatch> {
     /// Commit the link, then publish the whole staged chain — returning
     /// the newly-published [`Revision`].
@@ -1422,7 +1439,7 @@ impl TransactionCommit<&Branch> {
         };
         let root = base.as_ref().map(|head| head.tree.clone());
         let written = written_layers(stack.as_ref(), &self.changes);
-        let minted = Box::pin(mint_link(
+        let minting: Minting<'_, _> = Box::pin(mint_link(
             View::at(Live::Branch(branch), base.as_ref()),
             |profile, issuer| branch.commit_identity(profile, issuer),
             self.changes,
@@ -1437,8 +1454,8 @@ impl TransactionCommit<&Branch> {
             names,
             Firing::Lag,
             env,
-        ))
-        .await;
+        ));
+        let minted = minting.await;
         let (outcome, induced, shares, durables, dispatched, ticks, declared, owing, retractions) =
             match minted {
                 Ok(minted) => minted,
@@ -1612,7 +1629,7 @@ impl TransactionCommit<TransactionBatch> {
             (None, None) => Firing::Lag,
         };
 
-        let minted = Box::pin(mint_link(
+        let minting: Minting<'_, _> = Box::pin(mint_link(
             View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
             |_, issuer| (line.clone(), origin_of(&line, issuer)),
             self.changes,
@@ -1627,8 +1644,8 @@ impl TransactionCommit<TransactionBatch> {
             None,
             firing,
             env,
-        ))
-        .await;
+        ));
+        let minted = minting.await;
         let (outcome, induced, shares, durables, dispatched, ticks, declared, owing, retractions) =
             match minted {
                 Ok(minted) => minted,

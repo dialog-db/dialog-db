@@ -64,6 +64,10 @@ use dialog_query::attribute::The;
 use dialog_query::rule::statement::name_attr;
 use dialog_search_tree::Manifest;
 use dialog_search_tree::nodes;
+#[cfg(not(target_arch = "wasm32"))]
+use futures_util::future::BoxFuture;
+#[cfg(target_arch = "wasm32")]
+use futures_util::future::LocalBoxFuture;
 use futures_util::future::{try_join_all, try_join3};
 use futures_util::{TryStreamExt as _, stream};
 use std::collections::BTreeMap;
@@ -83,6 +87,15 @@ use crate::{
     Branch, CommitError, Entry, Index, RemoteSite, Report, Revision, RulesUpgraded,
     TransactionBatch, TreeReference,
 };
+
+/// A step of a migration, its type erased, so that a host which spawns one has
+/// its own calls left within the compiler's recursion limit: see
+/// `tests/spawned_depth.rs`.
+#[cfg(not(target_arch = "wasm32"))]
+type Step<'a, T> = BoxFuture<'a, Result<T, CommitError>>;
+/// A step of a migration, its type erased.
+#[cfg(target_arch = "wasm32")]
+type Step<'a, T> = LocalBoxFuture<'a, Result<T, CommitError>>;
 
 /// What a migration runs with: every capability a commit needs.
 pub trait MigrateEnv:
@@ -453,6 +466,11 @@ impl BeginMigration<'_> {
         self,
         env: &Env,
     ) -> Result<Option<Migration>, CommitError> {
+        let step: Step<'_, _> = Box::pin(self.begin(env));
+        step.await
+    }
+
+    async fn begin<Env: MigrateEnv>(self, env: &Env) -> Result<Option<Migration>, CommitError> {
         let branch = self.branch;
         let Some(mut batch) = Box::pin(TransactionBatch::migrating(branch, env)).await? else {
             return Ok(None);
@@ -527,12 +545,20 @@ async fn stored_rules(
     store: &dyn TreeEnv,
 ) -> Result<Vec<StoredRule>, CommitError> {
     let mut rules: Vec<StoredRule> = Vec::new();
+    // What a rule of this release keeps under an entity that holds an earlier
+    // one's body as well: withdrawing that one leaves it.
+    let mut kept: BTreeMap<Entity, Vec<(Relation, Value)>> = BTreeMap::new();
     for (entity, body, _) in claims(archive, root, &source_attr(), None, store).await? {
         let Value::Bytes(bytes) = &body else {
             continue;
         };
         let concludes = match Decoded::read(bytes) {
-            Read::Rule(rule) if rule.identity() == entity => continue,
+            Read::Rule(rule) if rule.identity() == entity => {
+                let kept = kept.entry(entity).or_default();
+                kept.push((source_attr(), body.clone()));
+                kept.extend(written_by(&rule));
+                continue;
+            }
             Read::Rule(rule) => rule.concludes(),
             Read::Unmapped(_) | Read::Undecodable => Vec::new(),
         };
@@ -552,6 +578,13 @@ async fn stored_rules(
         let mut facts = facts_of(archive, root, &rule.entity, store).await?;
         // Anything else said of it is a person's.
         facts.retain(|fact| fact.the == name || is_rule_attribute(&fact.the));
+        if let Some(kept) = kept.get(&rule.entity) {
+            facts.retain(|fact| {
+                !kept
+                    .iter()
+                    .any(|(the, is)| *the == fact.the && *is == fact.is)
+            });
+        }
         let names = |the: &Relation| {
             let facts = facts.iter().filter(|fact| fact.the == *the);
             facts.map(|fact| fact.is.clone()).collect::<Vec<_>>()
@@ -562,6 +595,20 @@ async fn stored_rules(
     }))
     .await?;
     Ok(rules)
+}
+
+/// What installing `rule` writes under its identity.
+fn written_by(rule: &Decoded) -> Vec<(Relation, Value)> {
+    let mut changes = Changes::new();
+    match rule {
+        Decoded::Deductive(rule) => rule.assert(&mut changes),
+        Decoded::Inductive(rule) => rule.assert(&mut changes),
+    }
+    let instructions = changes.into_instructions().into_iter();
+    instructions
+        .map(|instruction| instruction.fact().clone())
+        .map(|fact| (fact.the, fact.is))
+        .collect()
 }
 
 /// The rules each durable layer the primary declares stores that are inert
@@ -631,13 +678,18 @@ impl EndMigration {
     /// Convert the rules that are left, run the rules once over what had
     /// arrived before the migration, and publish the chain.
     pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
+        let step: Step<'_, _> = Box::pin(self.end(env));
+        step.await
+    }
+
+    async fn end<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
         let Self { batch } = self;
         if batch.migrating.is_none() {
             return Err(CommitError::NeedsMigration(
                 "this chain is no migration: begin one with `Branch::migration`".to_string(),
             ));
         }
-        let (mut batch, mut rules) = Box::pin(convert(batch, env)).await?;
+        let (mut batch, mut rules, concepts) = Box::pin(convert(batch, env)).await?;
         let persona = batch
             .migrating
             .iter_mut()
@@ -648,7 +700,7 @@ impl EndMigration {
             Box::pin(commit.machinery().perform(env)).await?;
             batch.adopt();
         }
-        let batch = Box::pin(carry_names(batch, &rules, env)).await?;
+        let batch = Box::pin(carry_names(batch, concepts, env)).await?;
         let (mut batch, needed, rows) = Box::pin(arrived(batch, &rules, env)).await?;
         if let Some(migrating) = &mut batch.migrating {
             migrating.runs = Some(rows);
@@ -686,16 +738,17 @@ impl EndMigration {
 
 /// Write each fact that names a concept by what an earlier release called it
 /// under the name it has now: those the application says ([`rename`]), and
-/// those a converted rule concludes.
+/// `concepts`, those a rule concludes. A rule converted by an earlier run is
+/// among them: a device on that release may have named its concept since.
 ///
 /// [`rename`]: TransactionBatch::rename
 async fn carry_names<Env: MigrateEnv>(
     batch: TransactionBatch,
-    rules: &RulesUpgraded,
+    concepts: Vec<(Entity, Entity)>,
     env: &Env,
 ) -> Result<TransactionBatch, CommitError> {
     let said = batch.migrating.iter().flat_map(|held| held.renamed.iter());
-    let renamed: BTreeMap<Entity, Entity> = rules.concepts.iter().chain(said).cloned().collect();
+    let renamed: BTreeMap<Entity, Entity> = concepts.iter().chain(said).cloned().collect();
     let view = batch.staged_view().clone();
     let named = renamed.into_iter().map(async |(from, to)| {
         let facts: Vec<_> = view
