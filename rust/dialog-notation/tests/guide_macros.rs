@@ -210,7 +210,7 @@ async fn it_warns_of_two_rules_for_one_form() -> Result<()> {
 async fn effects(text: &str) -> Result<Vec<String>> {
     let checked = driven::check(&Analyzer::new()?, text).await?;
     assert_eq!(checked.refusals().count(), 0, "{text}");
-    let induced = checked.steps().into_iter().filter_map(|step| match step {
+    let induced = checked.steps().iter().filter_map(|step| match step {
         Step::Induce(rule) => Some(rule.this().to_string()),
         _ => None,
     });
