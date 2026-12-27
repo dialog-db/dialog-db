@@ -456,7 +456,7 @@ async fn keyed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         ("dialog.rule/source", Value::Bytes(stored)),
         (
             "dialog.rule/derives",
-            Value::Entity("on:z.count/[symbol]".parse()?),
+            Value::Entity("on:z.count/_symbol".parse()?),
         ),
     ] {
         changes.associate(the.parse()?, rule.clone(), is, Cardinality::Many);
