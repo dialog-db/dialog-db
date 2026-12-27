@@ -287,6 +287,39 @@ fn programs() -> Result<Vec<Program>> {
         ],
         asked: vec![pairs(placed(), Term::var("this"))?],
     });
+    // A concept concluded whole from itself, one field of which another rule
+    // gives too: that field may come to stand by another fact while the row
+    // stands as it did.
+    for y in ["many", "one"] {
+        let both = json!({ "with": {
+            "x": { "the": "l/x", "cardinality": "many" },
+            "y": { "the": "l/y", "cardinality": y }
+        } });
+        let further = json!({
+            "assert": both,
+            "where": { "this": var("b"), "x": var("x"), "y": var("y") }
+        });
+        programs.push(Program {
+            name: "a concept concluded whole from itself",
+            rules: vec![
+                json!({
+                    "deduce": [
+                        { "attribute": both["with"]["x"], "of": var("a"), "is": var("x") },
+                        { "attribute": both["with"]["y"], "of": var("a"), "is": var("y") }
+                    ],
+                    "when": [parent("a", "b"), further]
+                }),
+                rule("l/x", None, vec![read("l/also", "a", var("z"))]),
+            ],
+            facts: vec![
+                ("l/x", false),
+                ("l/y", false),
+                ("l/also", false),
+                ("l/parent", false),
+            ],
+            asked: vec![pairs(both, Term::var("this"))?],
+        });
+    }
     for declared in [None, Some("natural:"), Some("float:")] {
         let mut asked = Vec::new();
         for cardinality in ["many", "one"] {

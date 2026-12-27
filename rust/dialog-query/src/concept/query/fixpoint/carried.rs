@@ -213,7 +213,10 @@ impl Carried {
 /// Whether a read outside the recursion reads the same of `before` as of
 /// `now`, each a row as it stands among what that read finds.
 fn alike(before: &Answer, now: &Answer) -> bool {
-    before.row == now.row && before.standing == now.standing && before.displaced == now.displaced
+    before.row == now.row
+        && before.standing == now.standing
+        && before.fields == now.fields
+        && before.displaced == now.displaced
 }
 
 #[cfg(test)]
