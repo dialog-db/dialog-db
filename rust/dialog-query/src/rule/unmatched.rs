@@ -15,7 +15,7 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::{Term, Type};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::fmt::{Display, Error as FmtError, Formatter, Result as FmtResult};
 
 /// A read under `unless` of a value the body ties down: a constant written
 /// into it, or a variable an equality ties to one.
@@ -96,7 +96,7 @@ impl Display for Unmatched {
             f,
             "unmatched: `unless` asks for {} {place} {}, which is no {}, so it leaves nothing out",
             read.the,
-            serde_json::to_string(&read.value).map_err(|_| std::fmt::Error)?,
+            serde_json::to_string(&read.value).map_err(|_| FmtError)?,
             kind.uri(),
         )
     }
