@@ -2680,6 +2680,11 @@ impl<'a> Edges<'a> {
             for (target, polarity) in selecting_edges(&descriptor, derived) {
                 let target_node = ProgramAnalysis::node(&target);
                 aliases.insert(target.this(), target_node.clone());
+                // A field read in a layer no rule concludes in reads what is
+                // stored there, as a premise of the relation alone does.
+                if entries.named_entry(&target).is_none() && !heads.reach(&target) {
+                    continue;
+                }
                 let target_node = Node::Concept(target_node);
                 if let Some(kind) = read_type(&target) {
                     selecting_typed.push((node.clone(), target_node.clone(), kind));

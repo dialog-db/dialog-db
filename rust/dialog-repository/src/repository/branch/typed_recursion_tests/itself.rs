@@ -409,9 +409,10 @@ async fn accepted_scenario<S: PeerSpace>(
 
 /// A rule concludes `y/a` in `session:` unless `y/d` holds, and another `y/d`
 /// from `y/a` in the layer it names. Where that is `session:` the two close a
-/// cycle, through the layer the head names, and the commit is refused as one.
-/// Where it names none it reads `y/a` in `memory:`, which nothing concludes
-/// there: both are accepted and answer.
+/// cycle, through the layer the head names, and the commit is refused as one,
+/// as it is where the read names no layer, which reads `session:` too. Where
+/// it is `memory:` no rule concludes what it reads: both are accepted and
+/// answer. The same where the read holds the relation beside another.
 async fn head_layer_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -429,10 +430,23 @@ async fn head_layer_scenario<S: PeerSpace>(
     });
     tests["deduce"]["with"]["a"]["in"] = json!("session:");
     let tests = order.rule(tests)?;
-    for closes in [true, false] {
-        let mut premise = reads(&[("a", "y/a")]);
-        if closes {
-            premise["assert"]["with"]["a"]["in"] = json!("session:");
+    let alone = [("a", "y/a")];
+    let beside = [("a", "y/a"), ("b", "x/b")];
+    let named = |layer: &str| Some(json!(layer));
+    let cases = [
+        ("session", named("session:"), true),
+        ("none", None, true),
+        ("memory", named("memory:"), false),
+    ];
+    let cases = cases.iter().flat_map(|case| {
+        let reads: [&[(&str, &str)]; 2] = [&alone, &beside];
+        reads.map(|fields| (case, fields))
+    });
+    for ((layer, named, closes), fields) in cases {
+        let closes = *closes;
+        let mut premise = reads(fields);
+        if let Some(layer) = named {
+            premise["assert"]["with"]["a"]["in"] = layer.clone();
         }
         let back = order.rule(json!({
             "deduce": { "with": reads(&[("a", "y/d")])["assert"]["with"] },
@@ -440,7 +454,7 @@ async fn head_layer_scenario<S: PeerSpace>(
         }))?;
         for last in [&tests, &back] {
             let first = if last == &tests { &back } else { &tests };
-            let name = &format!("head-layer-{closes}-{}", last == &tests);
+            let name = &format!("head-{layer}-{}-{}", fields.len(), last == &tests);
             let branch = prepared(order, &repo, operator, name, held).await?;
             install(&branch, operator, &[first]).await?;
             let before = branch.revision();
