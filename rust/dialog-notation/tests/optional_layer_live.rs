@@ -124,11 +124,13 @@ const RULES: [(&str, &str); 6] = [
         "(?t :h/r* ?x",
     ),
     (
-        "(concept (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(claim (:k/r* {:x natural}) :demo.k/r)
+         (concept (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
-        "(concept (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(claim (:k/r* {:x natural}) :demo.k/r)
+         (concept (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
@@ -147,7 +149,15 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
     for (rule, read) in RULES {
         for layer in ["", " :in memory:a", " :in session:s"] {
             let mut replica = Replica::open(&format!("{CLAIMS} {rule}")).await?;
-            let selects = ["", " :in _", " :in ?in"].map(|at| format!("(select {read}{at}))"));
+            // A read of a concept in a layer a variable names is refused.
+            let reads: &[&str] = match rule.starts_with("(concept") {
+                true => &["", " :in _"],
+                false => &["", " :in _", " :in ?in"],
+            };
+            let selects: Vec<String> = reads
+                .iter()
+                .map(|at| format!("(select {read}{at}))"))
+                .collect();
             let mut kept = Vec::new();
             for select in &selects {
                 kept.push((replica.keep(select).await?, Vec::new()));

@@ -32,26 +32,26 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const WAYS: [Eval; 2] = [Eval::Inverted, Eval::Engine];
 
 /// A rule: one pattern and one expansion.
-const OVERDUE: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/overdue
+const OVERDUE: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
   (?f :syntax-form `(app/overdue ?t)))"#;
 
 /// The same rule with other names for its variables and another name.
-const OVERDUE_RESPELLED: &str = r#"(deduce (?form :syntax-expansion* `(?todo :todo/overdue true)) :name :app/behind
+const OVERDUE_RESPELLED: &str = r#"(deduce (?form :syntax-expansion* `(?todo :todo/overdue true)) @name :app/behind
   (?form :syntax-form `(app/overdue ?todo)))"#;
 
 /// Another rule for the same form: it concludes another expansion.
-const LATE: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/late true)) :name :app/late
+const LATE: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/late true)) @name :app/late
   (?f :syntax-form `(app/overdue ?t)))"#;
 
 /// Another rule for the same form that concludes the expansion
 /// [`OVERDUE`] does: it leaves a shape out, so it is another rule.
-const NARROWED: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/narrowed
+const NARROWED: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/narrowed
   (?f :syntax-form `(app/overdue ?t))
   (unless (?f :syntax-form `(app/overdue :never))))"#;
 
 /// A rule for another form that concludes the expansion [`OVERDUE`]
 /// does.
-const BEHIND: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/behind
+const BEHIND: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/behind
   (?f :syntax-form `(app/behind ?t)))"#;
 
 /// The tree of the one form `text` writes.
@@ -297,19 +297,19 @@ async fn one_rule_in_two_variable_namings_is_one_row() -> Result<()> {
 #[dialog_common::test]
 async fn every_kind_of_conclusion_has_an_origin_that_says_its_relation() -> Result<()> {
     let text = r#"
-(deduce (?f :syntax-expansion* `(app/made ?x)) :name :app/expand
+(deduce (?f :syntax-expansion* `(app/made ?x)) @name :app/expand
   (?f :syntax-form `(app/expand ?x)))
-(deduce (?f :syntax-claim* `(claim (?name text) ?the)) :name :app/claim
+(deduce (?f :syntax-claim* `(claim (?name text) ?the)) @name :app/claim
   (?f :syntax-form `(app/text ?name ?the)))
-(deduce (?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}})) :name :app/induce
+(deduce (?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}})) @name :app/induce
   (?f :syntax-form `(app/when ?when ?then)))
-(deduce (?f :syntax-deduction* `(deduce {:when #{?when} :assert #{?then}})) :name :app/deduce
+(deduce (?f :syntax-deduction* `(deduce {:when #{?when} :assert #{?then}})) @name :app/deduce
   (?f :syntax-form `(app/when ?when ?then)))
-(deduce (?f :syntax-error* "app/no is refused") :name :app/no
+(deduce (?f :syntax-error* "app/no is refused") @name :app/no
   (?f :syntax-form `(app/no ?x)))
-(deduce (?f :syntax-warning* "app/old is old") :name :app/old
+(deduce (?f :syntax-warning* "app/old is old") @name :app/old
   (?f :syntax-form `(app/old ?x)))
-(deduce (?f :syntax-expansion* `(app/made ?x)) :name :app/old-expand
+(deduce (?f :syntax-expansion* `(app/made ?x)) @name :app/old-expand
   (?f :syntax-form `(app/old ?x)))
 "#;
     let forms = [
@@ -636,7 +636,7 @@ fn no_rule_an_author_writes_names_a_relation_of_the_drivers_own() -> Result<()> 
             format!(
                 r#"{OVERDUE}
 (deduce (?f :syntax-rule/origin* {{:concluded "forged error" :kind "error" :rule "5ewXUf"}})
-  :name :app/forger
+  @name :app/forger
   (?f :syntax-form `(app/other ?t)))"#
             ),
         ),
@@ -751,7 +751,7 @@ async fn a_text_that_names_a_relation_of_the_drivers_own_is_refused_at_the_form(
 
 /// A rule that warns of a form another rule expanded: it reads the
 /// origin of the form.
-const SEEN: &str = r#"(deduce (?f :syntax-warning* "app/overdue is expanded by a rule") :name :app/seen
+const SEEN: &str = r#"(deduce (?f :syntax-warning* "app/overdue is expanded by a rule") @name :app/seen
   (?f :syntax-form `(app/overdue ?t))
   (?f :syntax-origin* {:concluded ?made :rule ?rule})
   (?f :syntax-expansion* ?made))"#;
@@ -833,9 +833,9 @@ async fn a_rule_reads_the_origin_through_a_relation_of_its_authors_own() -> Resu
     let text = format!(
         r#"(claim (:app/expanded-by* entity) :demo.app/expanded-by)
 {OVERDUE}
-(deduce (?f :app/expanded-by* ?rule) :name :app/by
+(deduce (?f :app/expanded-by* ?rule) @name :app/by
   (?f :syntax-origin* {{:concluded ?made :rule ?rule}}))
-(deduce (?f :syntax-warning* "a rule expands this form") :name :app/warned
+(deduce (?f :syntax-warning* "a rule expands this form") @name :app/warned
   (?f :syntax-form `(app/overdue ?t))
   (?f :app/expanded-by* ?rule))"#
     );
@@ -904,9 +904,9 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
     // Two rules that differ, the example of #1692: both are compiled, and
     // the one warning is said at the form, where it is written.
     let both = r#"
-(deduce (?f :syntax-expansion* `(assert (?who :app/greeting ?text))) :name :app/greets
+(deduce (?f :syntax-expansion* `(assert (?who :app/greeting ?text))) @name :app/greets
   (?f :syntax-form `(app/greet ?who ?text)))
-(deduce (?f :syntax-expansion* `(assert (?who :app/log ?text))) :name :app/logs
+(deduce (?f :syntax-expansion* `(assert (?who :app/log ?text))) @name :app/logs
   (?f :syntax-form `(app/greet ?who ?text)))"#;
     let greet = r#"(app/greet person:ada "Hello")"#;
     let claims = "(claim (:app/greeting text) :demo.app/greeting)\n\
@@ -959,11 +959,11 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
 #[dialog_common::test]
 async fn what_was_concluded_is_held_as_it_was_concluded() -> Result<()> {
     let text = r#"
-(deduce (?f :syntax-error* "app/no is refused") :name :app/no
+(deduce (?f :syntax-error* "app/no is refused") @name :app/no
   (?f :syntax-form `(app/no ?x)))
-(deduce (?f :syntax-warning* "app/old is old") :name :app/old
+(deduce (?f :syntax-warning* "app/old is old") @name :app/old
   (?f :syntax-form `(app/old ?x)))
-(deduce (?f :syntax-expansion* `(app/made ?x)) :name :app/old-expand
+(deduce (?f :syntax-expansion* `(app/made ?x)) @name :app/old-expand
   (?f :syntax-form `(app/old ?x)))
 "#;
     let mut both = Vec::new();
@@ -1014,10 +1014,10 @@ async fn what_was_concluded_is_held_as_it_was_concluded() -> Result<()> {
 /// of any relation.
 #[dialog_common::test]
 async fn a_rule_reads_the_origin_under_unless() -> Result<()> {
-    let unseen = r#"(deduce (?f :syntax-warning* "no rule says anything of this form") :name :app/unseen
+    let unseen = r#"(deduce (?f :syntax-warning* "no rule says anything of this form") @name :app/unseen
   (?f :syntax-form `(app/overdue ?t))
   (unless (?f :syntax-origin* _)))"#;
-    let apart = r#"(deduce (?f :syntax-warning* "no rule expands this form") :name :app/unseen
+    let apart = r#"(deduce (?f :syntax-warning* "no rule expands this form") @name :app/unseen
   (?f :syntax-form `(app/overdue ?t))
   (unless (?f :syntax-origin* {:concluded _ :rule _})))"#;
     for eval in WAYS {
@@ -1052,10 +1052,10 @@ async fn a_rule_reads_the_origin_under_unless() -> Result<()> {
 /// no other does is a default, and both ways of evaluating agree.
 #[dialog_common::test]
 async fn a_rule_reads_whether_a_form_has_an_expansion() -> Result<()> {
-    let default = r#"(deduce (?f :syntax-expansion* `(?t :todo/plain true)) :name :app/default
+    let default = r#"(deduce (?f :syntax-expansion* `(?t :todo/plain true)) @name :app/default
   (?f :syntax-form `(app/overdue ?t))
   (unless (?f :syntax-expansion* _)))"#;
-    let errs = r#"(deduce (?f :syntax-warning* "said") :name :app/errs
+    let errs = r#"(deduce (?f :syntax-warning* "said") @name :app/errs
   (?f :syntax-form `(app/overdue ?t)))"#;
     for eval in WAYS {
         let (operator, _profile) = test_session_with_peer().await;
@@ -1087,15 +1087,14 @@ async fn a_rule_reads_whether_a_form_has_an_expansion() -> Result<()> {
 async fn two_rules_that_differ_are_warned_of_and_nothing_else_is() -> Result<()> {
     let rule = |name: &str, relation: &str, value: &str| {
         format!(
-            "(deduce (?f :syntax-{relation}* {value}) :name :app/{name}
+            "(deduce (?f :syntax-{relation}* {value}) @name :app/{name}
                (?f :syntax-form `(app/x ?t)))"
         )
     };
     let both = |name: &str, one: &str, other: &str| {
         format!(
             "(deduce {{:when #{{(?f :syntax-form `(app/x ?t))}}
-                      :assert #{{(?f :syntax-expansion* {one}) (?f :syntax-expansion* {other})}}
-                      :name :app/{name}}})"
+                      :assert #{{(?f :syntax-expansion* {one}) (?f :syntax-expansion* {other})}}}} @name :app/{name})"
         )
     };
     let (one, two) = ("`(?t :a/one 1)", "`(?t :a/two 2)");

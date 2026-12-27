@@ -43,7 +43,9 @@ Most facts do not name one. Three rules say what they mean, and they are the sam
 
 So with no `:in`, a fact is in `:memory`. With a `!` at the end of the relation's name, it is in `:channel`. A fact cannot have both a `!` and an `:in`.
 
-What a [rule](./queries.md#rules) derives is stored nowhere and is in no layer. A read with no `:in` finds it as well.
+What a [rule](./queries.md#rules) derives is stored nowhere, and is in the layer its conclusion names: `:memory`, unless it says another. A read finds it as it finds a fact stored there. `(concept (?item :grocery/item {:name ?name} :in ?layer) (?item :grocery/name ?name :in ?layer))` concludes each item in the layer that holds its name. A `:memory` conclusion may read other layers, and the other way round.
+
+A premise of a [concept](./definitions.md), a view or a rule follows the same table, whoever reads the definition. One that should see the session says `:in :session` itself. Where `:todo/open` is a concept that concludes in `:memory`, `(select (?t :todo/open {:title ?x} :in :session))` finds nothing. What a view derives is always in `:memory`, and a read of it in another layer is refused.
 
 An app that never mentions a layer therefore works with the branch and its rules alone. A value that some other layer holds turns up in its reads only through a rule that reads other layers, with an `:in` that names one or with `:in _`.
 
@@ -133,7 +135,7 @@ A page invokes a command and does not say where it goes. An effect decides that:
 (assert (:mail/invite {:to ?address} :in channel:outbox))
 ```
 
-What a rule only derives, and does not write, is in no layer at all. So a rule that derives facts cannot invoke a command. Only an effect can.
+What a rule only derives, and does not write, is never in a channel, and a rule that names one in its conclusion is refused. So a rule that derives facts cannot invoke a command. Only an effect can.
 
 ## Rules and layers
 
@@ -141,7 +143,9 @@ Dialog runs the rules it finds in the session and memory layers. A rule written 
 
 <div class="aside">
 
-**What is still open.** A definition such as a [concept](./definitions.md) is read in one layer too. If Bob reads a concept `:in :session`, do the premises that name no layer mean `:memory`, as everywhere else, or the session? The code takes the session. The maintainer has not confirmed it ([#1261](https://github.com/dialog-db/dialog-db/issues/1261)). The code also gives what a rule derives the layer its premises were read from: a fact derived from the session is found by a read `:in :session`, and `:in ?layer` answers `:session` for it. By the design it is in no layer. Also open is what `:in _` should call the newest value, since layers do not share a clock ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
+**What is still open.** What should `:in _` call the newest value, when layers do not share a clock? ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
+
+Two things on this page are how it works now and are still to be confirmed ([#1351](https://github.com/dialog-db/dialog-db/issues/1351)): that `:in :memory` finds what a rule derives while any other named layer does not, and that a read of a concept or a view in another layer is refused.
 
 </div>
 

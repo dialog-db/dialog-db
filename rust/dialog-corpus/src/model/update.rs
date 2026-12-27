@@ -1,7 +1,6 @@
 use crate::Blake3Hash;
 use crate::history::Edition;
 use crate::key::value_tail_bytes;
-use crate::layer::LayerId;
 use crate::tree::{is_engine_written, is_reserved};
 use crate::{Asset, Entity, Fact, Instruction, Relation, Value, ValueDataType};
 use dialog_search_tree::Manifest;
@@ -12,7 +11,9 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::mem::take;
+use std::num::NonZeroU64;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::vec::IntoIter;
 
@@ -234,11 +235,7 @@ impl Cardinality {
     /// revision wrote), the greater hash of the value
     /// ([`Value::tiebreak`]). This is the order a cardinality-one read
     /// elects by, and what an aggregator falls back to among equals.
-    /// Two standings that differ in their layer alone stand equal.
     pub fn newer(candidate: Contender<'_>, incumbent: Contender<'_>) -> bool {
-        // By the order, never by `==`, which tells two standings of one
-        // version read from two layers apart: neither would be the newer,
-        // and the first to arrive would win.
         match candidate.1.cmp(&incumbent.1) {
             Ordering::Greater => true,
             Ordering::Less => false,
@@ -332,15 +329,19 @@ pub enum Settled {
 
 /// The standing of a candidate: the deepest revision version the claim
 /// behind it carries, as the edition and the hash of that version, and
-/// how far past that claim the candidate stands. Ordered as an election
-/// orders candidates: a versioned claim beats an unversioned one, a
-/// deeper version a shallower, then a successor beats what it succeeds.
+/// how far past that claim the candidate stands. A value a rule derived
+/// stands at the newest claim that contributed to it. Ordered as an
+/// election orders candidates: a versioned claim beats an unversioned
+/// one, a deeper version a shallower, then a successor beats what it
+/// succeeds, then the value drawn from the newer claim the other.
+// How a version is held is this module's own; the rest of a standing is
+// plain data.
+#[allow(clippy::partial_pub_fields)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Standing {
-    /// The deepest revision version the claim carries, as its edition
-    /// and the hash of the version. `None` for a claim no revision
-    /// carries yet.
-    pub version: Option<(Edition, [u8; 32])>,
+    /// The deepest revision version the claim carries, or [`UNVERSIONED`]
+    /// for a claim no revision carries yet.
+    version: Landed,
     /// How many rewrites stand between the claim and this candidate:
     /// zero for the claim itself, one for the conclusion of a rule
     /// whose body read the claim and derived another value for its
@@ -350,53 +351,120 @@ pub struct Standing {
     /// successor stands strictly after what it succeeds, as a written
     /// one does, and before every claim of a newer version.
     pub succession: u32,
-    /// The layer the claim was read from, when the read knew it and it
-    /// is not the primary: what a conclusion drawn from the claim lies
-    /// in when it names no layer of its own. `None` for the primary.
-    /// No part of the order: a layer has no priority over another. Held
-    /// as the layer's place in the process's table of layers, which fits
-    /// beside `succession`, so a standing, kept for every row a scan
-    /// reads, is no larger for it.
-    pub layer: Option<LayerId>,
+    /// Where the claim a derived value was drawn from stands, when a newer
+    /// one contributed beside it, and so says when the value stands. It
+    /// tells apart two values one rule derives beside the same newer claim.
+    /// `None` where it is the version and the succession above.
+    drawn: Option<Arc<Drawn>>,
 }
+
+/// A version as a standing orders it: its edition plus two, and its hash. A
+/// standing is kept for every row a scan reads, and an edition leaves no
+/// number for a claim of no version, or for no standing at all, which would
+/// each take a word more. The last three editions there are share a number,
+/// and are ordered by the hash.
+type Landed = (NonZeroU64, [u8; 32]);
+
+/// What a claim of no version carries: below every version.
+const UNVERSIONED: Landed = (NonZeroU64::MIN, [0; 32]);
+
+/// The version and the succession of the claim a value was drawn from.
+type Drawn = (Landed, u32);
 
 impl Standing {
     /// The standing of a claim: at `version`, succeeded by nothing.
     pub fn new(version: Option<(Edition, [u8; 32])>) -> Self {
+        let landed = |(edition, hash): (Edition, _)| {
+            let past = UNVERSIONED.0.saturating_add(1);
+            (past.saturating_add(edition.value()), hash)
+        };
         Standing {
-            version,
+            version: version.map_or(UNVERSIONED, landed),
             succession: 0,
-            layer: None,
+            drawn: None,
         }
     }
 
-    /// This standing, of a claim read from `layer` (`None` for the
-    /// primary). Inlined: a scan stands every row it reads, nearly
-    /// always in the primary, where this is no more than the standing.
+    /// Whether the claim carries a version: a commit has landed it.
+    pub fn is_versioned(&self) -> bool {
+        self.version != UNVERSIONED
+    }
+
+    /// The standing of a value drawn from a claim standing as this one, that
+    /// `newest`, the newest claim beside it, contributed to as well: as new
+    /// as `newest`, and between two such values the one whose own claim is
+    /// the newer.
+    pub fn beside(&self, newest: &Standing) -> Self {
+        let mut standing = newest.clone();
+        standing.draw(self.drawn());
+        standing
+    }
+
+    /// Whether the claim this value was drawn from is newer than the one
+    /// `other` was.
     #[inline]
-    pub fn within(mut self, layer: Option<&Entity>) -> Self {
-        if let Some(layer) = layer {
-            self.layer = Some(LayerId::of(layer));
-        }
-        self
+    pub fn is_drawn_later(&self, other: &Standing) -> bool {
+        self.drawn() > other.drawn()
     }
 
-    /// The layer the claim was read from, `None` for the primary or a
-    /// read that did not say.
-    pub fn layer(&self) -> Option<Entity> {
-        self.layer.map(LayerId::entity)
+    /// Whether this standing says more than `held`: it is newer, or its
+    /// value was drawn from a newer claim. What [`raise`](Self::raise) would
+    /// move.
+    pub fn raises(&self, held: &Standing) -> bool {
+        self > held || self.is_drawn_later(held)
+    }
+
+    /// Stand as the newer of this standing and `other`, two of one value,
+    /// drawn from the newer of the two claims they were drawn from. The two
+    /// are raised apart, so what a value stands as does not depend on the
+    /// order its derivations are met in.
+    pub fn raise(&mut self, other: &Standing) {
+        let drawn = (self.drawn.is_some() || other.drawn.is_some())
+            .then(|| self.drawn().max(other.drawn()));
+        let newer = *self < *other;
+        match drawn {
+            None if newer => *self = other.clone(),
+            None => {}
+            Some((version, succession)) => {
+                let drawn = (*version, succession);
+                if newer {
+                    *self = other.clone();
+                }
+                self.draw((&drawn.0, drawn.1));
+            }
+        }
+    }
+
+    /// Where the claim the value was drawn from stands.
+    fn drawn(&self) -> (&Landed, u32) {
+        match &self.drawn {
+            Some(drawn) => (&drawn.0, drawn.1),
+            None => (&self.version, self.succession),
+        }
+    }
+
+    /// Say the value was drawn from the claim at `drawn`.
+    fn draw(&mut self, drawn: (&Landed, u32)) {
+        self.drawn =
+            (drawn != (&self.version, self.succession)).then(|| Arc::new((*drawn.0, drawn.1)));
     }
 }
 
 impl Ord for Standing {
+    #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         self.version
             .cmp(&other.version)
             .then_with(|| self.succession.cmp(&other.succession))
+            .then_with(|| match (&self.drawn, &other.drawn) {
+                (None, None) => Ordering::Equal,
+                _ => self.drawn().cmp(&other.drawn()),
+            })
     }
 }
 
 impl PartialOrd for Standing {
+    #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
@@ -2448,25 +2516,39 @@ mod tests {
         ));
     }
 
-    /// The layer a claim was read from is no part of the election: two
-    /// claims of one version read from two layers tie, and the hash of
-    /// the value decides, whichever comes first.
+    /// A value stands as the newest claim beside the one it was drawn from,
+    /// and of two that stand as one newer claim the one drawn from the newer
+    /// is elected. What two derivations of one value stand as is the same
+    /// whichever is met first, and says as much as either.
     #[dialog_common::test]
-    fn the_layer_a_claim_was_read_from_decides_no_tie() {
-        use super::{Cardinality, Edition, Standing, Value};
-        let layer: crate::Entity = "session:".parse().expect("a layer");
-        let version = Some((Edition::new(3), [1; 32]));
-        let primary = Standing::new(version);
-        let session = Standing::new(version).within(Some(&layer));
-        let texts: Vec<Value> = ["a", "b"].map(|text| Value::String(text.into())).into();
-        let winner = usize::from(texts[1].tiebreak() > texts[0].tiebreak());
-        for standings in [[&primary, &session], [&session, &primary]] {
-            for order in [[0, 1], [1, 0]] {
-                let claims = order.map(|at: usize| (&texts[at], Some(standings[at])));
-                let elected = Cardinality::One.elect(claims).map(|index| order[index]);
-                assert_eq!(elected, Some(winner));
-            }
-        }
+    fn a_derived_value_stands_as_the_newest_claim_beside_its_own() {
+        use super::{Edition, Standing};
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let (first, second, beside) = (at(1), at(2), at(5));
+        let (older, newer) = (first.beside(&beside), second.beside(&beside));
+        assert!(newer > older);
+        assert!(older > at(4) && newer < at(6));
+        assert_eq!(beside.beside(&beside), beside);
+        assert_eq!(older.beside(&at(7)), first.beside(&at(7)));
+
+        // The bytes a row of a scan spends on where it stands.
+        assert!(size_of::<Option<Standing>>() <= 56);
+        assert!(at(u64::MAX) > at(u64::MAX - 3));
+        assert!(at(0) > Standing::new(None) && !Standing::new(None).is_versioned());
+
+        // One derivation is the newer, the other drawn from the newer claim.
+        let (one, other) = (at(1).beside(&at(5)), at(3).beside(&at(4)));
+        assert!(one > other && other.raises(&one) && one.raises(&other));
+        let raised = |mut standing: Standing, by: &Standing| {
+            standing.raise(by);
+            standing
+        };
+        let both = raised(one.clone(), &other);
+        assert_eq!(both, raised(other.clone(), &one));
+        assert_eq!(both, at(3).beside(&at(5)));
+        assert!(!one.raises(&both) && !other.raises(&both));
+        assert_eq!(raised(at(2), &at(3)), at(3));
+        assert_eq!(raised(at(3), &at(2)), at(3));
     }
 
     /// Between claims that stand equal, `last` elects by the hash of the
@@ -2477,7 +2559,7 @@ mod tests {
     /// type wins, whichever is folded first; of the two zeros, `0.0`.
     #[dialog_common::test]
     fn an_equal_standing_ties_by_the_hash_of_the_value() {
-        use super::{Cardinality, Edition, Entity, LayerId, Standing, Value};
+        use super::{Cardinality, Edition, Standing, Value};
         let standing = Standing::new(Some((Edition::new(3), [1; 32])));
         let texts: Vec<Value> = (b'a'..=b'z')
             .map(|letter| Value::String(char::from(letter).to_string()))
@@ -2499,23 +2581,6 @@ mod tests {
         assert_eq!(Cardinality::One.elect(claims), Some(1));
         let claims = [(lesser, Some(&standing)), (greater, Some(&standing))];
         assert_eq!(Cardinality::One.elect(claims), Some(0));
-
-        // The layer a claim was read from is no part of its standing: a
-        // stored claim, which knows it, ties with a conclusion, which may not.
-        let layered = Standing {
-            layer: Some(LayerId::of(&Entity::new().expect("an entity"))),
-            ..standing.clone()
-        };
-        for (one, other) in [(&standing, &layered), (&layered, &standing)] {
-            assert!(Cardinality::newer(
-                (lesser, Some(one)),
-                (greater, Some(other))
-            ));
-            assert!(!Cardinality::newer(
-                (greater, Some(one)),
-                (lesser, Some(other))
-            ));
-        }
 
         let (natural, float) = (Value::UnsignedInt(3), Value::Float(3.0));
         assert_eq!(natural.tiebreak(), float.tiebreak());

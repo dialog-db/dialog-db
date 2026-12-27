@@ -1,8 +1,7 @@
-//! A list and a tuple, `[1 2]`, are two values, and the notation writes the
-//! tuple alone. Parentheses are not data without a quote, so where a value
-//! or a pattern stands they are refused, with what to write. A list another
-//! writer stored is found, answered as the value it is and shown as what
-//! reads back as no value.
+//! A list and a tuple, `[1 2]`, are two values. Parentheses are not data
+//! without a quote or a backtick, so where a value or a pattern stands they
+//! are refused, with what to write. A list another writer stored is found and
+//! answered as the quoted form it is.
 
 use anyhow::Result;
 use dialog_corpus::Composite;
@@ -66,7 +65,7 @@ async fn it_refuses_unquoted_parentheses_as_data() -> Result<()> {
 }
 
 /// A list stored through the API is found beside the tuple of the same
-/// items, no tuple pattern takes it, and its text is no value.
+/// items, no tuple pattern takes it, and it is said as a quoted form.
 #[dialog_common::test]
 async fn it_answers_a_list_another_writer_stored() -> Result<()> {
     let mut notebook = open().await?;
@@ -88,7 +87,10 @@ async fn it_answers_a_list_another_writer_stored() -> Result<()> {
     notebook.branch.refresh(&notebook.operator).await?;
     let tuple = "(x:tuple :t/pair [1 2 3])";
     for (select, expected) in [
-        ("(select (?x :t/pair _))", vec!["(x:list :t/pair …)", tuple]),
+        (
+            "(select (?x :t/pair _))",
+            vec!["(x:list :t/pair '(1 2 3))", tuple],
+        ),
         ("(select (?x :t/pair [?a ?b ?c]))", vec![tuple]),
         ("(select (?x :t/pair [?a ... ?more]))", vec![tuple]),
         ("(select (?x :t/pair [1 2 3]))", vec![tuple]),
@@ -96,10 +98,7 @@ async fn it_answers_a_list_another_writer_stored() -> Result<()> {
         let (rows, said) = notebook.submit(select).await?;
         assert_eq!(rows, expected, "{select}: {said:?}");
     }
-    assert!(matches!(
-        Syntax::Constant(list).printed(),
-        Err(Error::Unsupported(_))
-    ));
+    assert_eq!(Syntax::Constant(list).printed()?, "'(1 2 3)");
     Ok(())
 }
 
@@ -117,7 +116,7 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
             .submit(
                 "(claim (:t/g any) :xyz.t/g) (claim (:t/k any) :xyz.t/k) \
                  (claim (:t/p any) :xyz.t/p) (claim (:o/u any) :xyz.o/u) \
-                 (deduce (?g :o/u (list ?v by: ?k)) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
+                 (deduce (?g :o/u (list ?v :by ?k)) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
             )
             .await?;
         for (at, item) in items.iter().enumerate() {

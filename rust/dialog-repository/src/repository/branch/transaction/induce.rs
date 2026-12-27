@@ -98,7 +98,6 @@ use dialog_query::attribute::The;
 use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
-use dialog_query::source::Unplaced;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
@@ -126,7 +125,7 @@ use crate::rules::{
 };
 use crate::stack::durable::{Durables, Local, Unread, claims, corrupt, judge, read_failure};
 use crate::stack::effect::invoked;
-use crate::{CommitError, RemoteSite, Revision, Staged};
+use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
@@ -182,6 +181,9 @@ pub(crate) struct Reads<'a> {
     /// Whether the commit writes rules the line holds in another form
     /// ([`Staged::restates`]).
     pub(crate) restates: bool,
+    /// Where the commit names the rules it set aside for not settling, if
+    /// its author asked ([`Staged::report`]).
+    pub(crate) report: Option<&'a Report>,
 }
 
 /// Whose rules a pass of the first round runs, and over what.
@@ -531,8 +533,6 @@ where
     let mut induced = Changes::new();
     let mut ticks = Vec::new();
     let mut aside: Vec<(Entity, String)> = Vec::new();
-    // The deductions the rounds' reads left out for lying in no one layer.
-    let mut unplaced: BTreeSet<Unplaced> = BTreeSet::new();
     let mut asserted: Vec<Derived> = Vec::new();
     let mut every = Pass {
         own: None,
@@ -671,7 +671,15 @@ where
                 // last half of the rounds, the cycle's whatever its period, are
                 // set aside first, and the rounds run again. Only rules this
                 // commit installs left deriving fail it.
-                let installing = installed_rules(changes);
+                //
+                // An upgrade's commit installs none in that sense: a rule it
+                // moves was the line's before it, whoever wrote it, and is set
+                // aside as one held is. Refusing would leave every other rule
+                // of the line unmoved.
+                let installing = match reads.restates {
+                    true => BTreeSet::new(),
+                    false => installed_rules(changes),
+                };
                 let mut unsettling: BTreeSet<Entity> = take(&mut contributed);
                 if unsettling.iter().any(|rule| installing.contains(rule)) {
                     unsettling.extend(take(&mut late));
@@ -701,7 +709,6 @@ where
             induced = Changes::new();
             ticks = Vec::new();
             aside = Vec::new();
-            unplaced.clear();
             asserted = Vec::new();
             round = 0;
             continue;
@@ -1355,9 +1362,6 @@ where
             late.extend(contributed.iter().cloned());
         }
 
-        // What the round's reads left out for lying in no one layer.
-        unplaced.extend(view.unplaced());
-
         // A round is one instant: its rules fire in no order the outcome
         // may depend on, so a claim one rule retracts and another asserts
         // in it is retracted and asserted at once, and holds afterwards
@@ -1422,12 +1426,12 @@ where
         previous = Some((view, landing));
     }
 
+    if let Some(report) = reads.report {
+        for rule in unsettled {
+            report.record(Entry::Unsettled { rule });
+        }
+    }
     aside.extend(unsettled_reasons);
-    // Said of the rule that made them, whichever rules read them.
-    aside.extend(unplaced.into_iter().filter_map(|unplaced| {
-        let rule = unplaced.rule.clone()?;
-        Some((rule.clone(), format!("rule {rule}: {unplaced}")))
-    }));
     owing.installed = installed_rules(changes);
     // Whoever finds the head that lands finds beside it what waits.
     owing.woke |= !postponed.is_empty();
@@ -3155,6 +3159,13 @@ async fn seeded_matches<'a>(
             Some((premises, query)) => (query, Some(premises.as_slice())),
             None => (query, None),
         };
+        // A stored number is read through the type the rule gives the variable
+        // too, so a row's is: a 7.5 of a field of any type is the 7 of the
+        // `integer` it is written into, and the rule finds in the store the
+        // number it was woken by.
+        let numbers = rows.iter().any(|row| row.is.data_type().is_number());
+        let typed = numbers.then(|| Planner::typed(query.clone(), &rule.analysis().types));
+        let query = typed.as_ref().unwrap_or(query);
         let groups = match seeding {
             Seeding::Grouped => seed_groups(query, rows),
             Seeding::PerRow => (0..rows.len()).map(|at| vec![at]).collect(),
@@ -4013,6 +4024,12 @@ fn held_as(kind: Option<&Kind>, value: Value) -> Value {
     if !value.data_type().is_number() {
         return value;
     }
+    // A float has two zeros, which are one number: `-0.0 + 0.0` is `0.0`,
+    // and any other float stays as it is.
+    let value = match value {
+        Value::Float(float) => Value::Float(float + 0.0),
+        value => value,
+    };
     let held = |kind: &Kind| {
         kind.view(value.clone())
             .filter(|viewed| viewed.same_number(&value))
@@ -6654,6 +6671,7 @@ mod tests {
                 state: None,
                 asleep: &[],
                 restates: false,
+                report: None,
                 declarations: &super::Declarations::none(),
             },
             &mut changes,

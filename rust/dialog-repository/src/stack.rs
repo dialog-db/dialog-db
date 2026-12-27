@@ -1007,6 +1007,9 @@ mod layout_race_tests;
 mod late_answers_tests;
 
 #[cfg(test)]
+mod layer_stands_tests;
+
+#[cfg(test)]
 mod withdrawn_layers_tests;
 
 #[cfg(test)]
@@ -1019,6 +1022,12 @@ mod written_through_tests;
 
 #[cfg(test)]
 mod one_head_tests;
+
+#[cfg(test)]
+mod sync_race_tests;
+
+#[cfg(test)]
+mod whole_landing_tests;
 
 #[cfg(test)]
 mod tests {

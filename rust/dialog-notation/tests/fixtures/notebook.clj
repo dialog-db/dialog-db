@@ -108,6 +108,7 @@
 ; The block's markdown source.
 (claim (:block/source text) :xyz.example.notebook.block/source)
 
+(claim (:notebook/block {:notebook entity :source text}) :demo.notebook/block)
 ; One markdown block of a notebook, read whole.
 (concept (?b :notebook/block {:notebook ?n :source ?s})
   (?b :block/notebook ?n :block/source ?s))
@@ -286,6 +287,7 @@
 ; The space repository, picked off the site entity.
 (claim (:site/repo text) :xyz.tonk.site/repo)
 
+(claim (:notebook/index-route {:repo text :branch text}) :xyz.tonk.notebook/index-route)
 ; The notebook index (`/space/{repo}/notebook`): the space repository and
 ; branch, picked off the site entity.
 (concept (?site :notebook/index-route {:repo ?repo :branch ?branch})
@@ -309,6 +311,7 @@
 ; The notebook entity from the path, picked off the site.
 (claim (:site/entity entity) :xyz.tonk.site/entity)
 
+(claim (:notebook/route {:entity entity :repo text :branch text}) :xyz.tonk.notebook/route)
 ; A single notebook page (`/space/{repo}/notebook/{entity}`): the notebook
 ; entity, the space repository and branch, picked off the site entity.
 (concept (?site :notebook/route {:entity ?entity :repo ?repo :branch ?branch})

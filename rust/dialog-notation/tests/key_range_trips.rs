@@ -127,15 +127,27 @@ fn layer(at: usize) -> Result<Entity> {
 }
 
 /// The rule of the window `at`, its premises as listed or from the last.
+/// Each layer holds a part of a window, so each read is of every layer.
 fn rule(at: usize, reversed: bool) -> String {
     let (name, premises) = WINDOWS[at];
-    let mut premises = premises.to_vec();
+    let reads = [" :l/", " :p/", " :q/", " :m/"];
+    let mut premises: Vec<String> = premises
+        .iter()
+        .map(|premise| match premise.strip_suffix(')') {
+            Some(read) if reads.iter().any(|of| read.contains(of)) => format!("{read} :in _)"),
+            _ => premise.to_string(),
+        })
+        .collect();
     if reversed {
         premises.reverse();
     }
+    let turned = if reversed { "-reversed" } else { "" };
+    // In the domain a concept no claim declared had, which the trees the
+    // limits are of were built with. A claim in another domain puts what is
+    // stored of it in another leaf, one block more to read.
     format!(
-        "(concept (?m :q/{name}{}* {{:k ?k :x ?x}}) {})\n",
-        if reversed { "-reversed" } else { "" },
+        "(claim (:q/{name}{turned}* {{:k text :x text}}) :concept.q/{name}{turned})
+         (concept (?m :q/{name}{turned}* {{:k ?k :x ?x}}) {})\n",
         premises.join(" ")
     )
 }

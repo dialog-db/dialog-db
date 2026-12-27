@@ -1,7 +1,7 @@
 //! Whether a tree is known to be kept as a value, told by walking it.
 //!
 //! The driver holds each form as a tree, and a form is refused where its
-//! tree is kept as no value ([`Syntax::value`]). Writing every form as a
+//! tree is kept as no value ([`Syntax::node`]). Writing every form as a
 //! value to find that out costs more than everything else the driver
 //! does with it, so [`valid`] walks the tree for what makes a tree no
 //! value, and only a tree it cannot vouch for is written.
@@ -31,7 +31,7 @@ fn same_constant(a: &Value, b: &Value) -> bool {
         return true;
     }
     if number(a) && number(b) {
-        let kept = |value: &Value| Syntax::Constant(value.clone()).value().ok();
+        let kept = |value: &Value| Syntax::Constant(value.clone()).node().ok();
         return matches!((kept(a), kept(b)), (Some(a), Some(b)) if a == b);
     }
     false
@@ -93,11 +93,11 @@ pub(super) fn alike(a: &Syntax, b: &Syntax) -> bool {
 /// [`MAX_DEPTH`](dialog_corpus::MAX_DEPTH).
 const DEEP: usize = 24;
 
-/// Whether `tree` is known to be kept as a value ([`Syntax::value`]
+/// Whether `tree` is known to be kept as a value ([`Syntax::node`]
 /// gives one): every name is one a symbol keeps, no struct says a key
 /// twice and no set a member twice, and it nests no deeper than
 /// [`DEEP`]. A tree this does not know to be kept may still be: it is
-/// for [`Syntax::value`] to say, with the refusal that names what is
+/// for [`Syntax::node`] to say, with the refusal that names what is
 /// wrong.
 pub(super) fn valid(tree: &Syntax) -> bool {
     fn known(tree: &Syntax, depth: usize) -> bool {
@@ -164,7 +164,7 @@ mod tests {
             let (a, b) = (tree(a), tree(b));
             assert_eq!(
                 alike(&a, &b),
-                a.value().unwrap() == b.value().unwrap(),
+                a.node().unwrap() == b.node().unwrap(),
                 "{a} and {b}"
             );
         }
@@ -178,24 +178,24 @@ mod tests {
         ] {
             let tree = tree(text);
             assert!(valid(&tree), "{text}");
-            assert!(tree.value().is_ok(), "{text}");
+            assert!(tree.node().is_ok(), "{text}");
         }
         // A member twice, a key twice and a name too long are for the
         // value to refuse.
         let twice = crate::phase::set(vec![tree("(a 1)"), tree("(a 1)")]);
         assert!(!valid(&twice));
-        assert!(twice.value().is_err());
+        assert!(twice.node().is_err());
         let again = crate::phase::set(vec![tree("#{1 2}"), tree("#{2 1}")]);
         assert!(!valid(&again));
-        assert!(again.value().is_err());
+        assert!(again.node().is_err());
         let key = Syntax::Map(vec![
             (Syntax::Reference("a".into()), tree("1")),
             (Syntax::Reference("a".into()), tree("2")),
         ]);
         assert!(!valid(&key));
-        assert!(key.value().is_err());
+        assert!(key.node().is_err());
         let long = Syntax::Reference("x".repeat(400));
         assert!(!valid(&long));
-        assert!(long.value().is_err());
+        assert!(long.node().is_err());
     }
 }
