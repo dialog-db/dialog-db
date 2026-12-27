@@ -667,6 +667,11 @@ impl Body {
             (Aggregator::Count, _) => Fold::Count(of),
             (Aggregator::Distinct, _) => Fold::Distinct(of),
             (Aggregator::List, Some(by)) => Fold::List { of, by: named(by)? },
+            (Aggregator::Max | Aggregator::Min, by) => Fold::Pick {
+                greatest: with == Aggregator::Max,
+                of,
+                by: by.map(named).transpose()?,
+            },
             _ => return Err(refused()),
         })
     }

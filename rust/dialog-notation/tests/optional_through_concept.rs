@@ -255,13 +255,14 @@ const OPTIONAL: [&str; 5] = [
 
 /// Rules whose head says `?y` itself, `BODY` standing for their premises,
 /// and what each concludes.
-const CONCLUDING: [(&str, &str); 4] = [
+const CONCLUDING: [(&str, &str); 5] = [
     (
         "(assert (?t :concept.c/read {:x ?x :top (max ?y)}) BODY)",
         ":concept.c/read",
     ),
     ("(assert (?t :concept.c/read ?y) BODY)", ":concept.c/read"),
     ("(assert (?t :todo/copy ?y) BODY)", ":todo/copy"),
+    ("(assert (?t :todo/copy (max ?y)) BODY)", ":todo/copy"),
     (
         "(effect (?t :todo/go _) BODY (assert (?t :todo/copy ?y)))",
         ":todo/copy",
@@ -308,6 +309,25 @@ async fn it_refuses_a_head_that_says_a_field_that_may_be_missing() -> Result<()>
         }
     }
     assert_eq!(notebook.branch.revision(), before);
+    Ok(())
+}
+
+/// A member that may be missing is left out of the record a rule picks, and
+/// the row is picked from all the same.
+#[dialog_common::test]
+async fn it_picks_a_record_that_misses_a_field() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(DEFINED).await?;
+    notebook.submit(TODOS).await?;
+    notebook
+        .submit(
+            "(assert (?t :concept.c/read {:x (max ?x) :y ?y})
+               (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
+        )
+        .await?;
+    let mut rows = notebook.submit("(select (?t :concept.c/read ?v))").await?.0;
+    rows.sort();
+    assert_eq!(rows, [WITH, WITHOUT]);
     Ok(())
 }
 
@@ -390,12 +410,6 @@ async fn it_reads_a_stored_rule_whose_head_says_a_field_that_may_be_missing() ->
                 !(matches!(premise, Proposition::Attribute(_))
                     && format!("{premise:?}").contains("app.todo/flag"))
             });
-            // A fold is ranked by a rule of its own, over what this one
-            // concludes.
-            if when.len() == before {
-                stored = stored.assert((**rule).clone());
-                continue;
-            }
             stripped += before - when.len();
             let rule = descriptor.compile()?;
             assert!(matches!(
