@@ -201,8 +201,10 @@ fn lowered(
             .into());
     };
     if !is_fact(first) && !is_resolver(first) {
-        // A premise that is no fact shows nothing; any other form is none.
-        let premise = formula_parts(first).is_some()
+        // A premise that is no fact shows nothing; any other form is none, and
+        // so is a pick that says what a fact does not.
+        let pick = |name: &str| super::primitive::Selector::of(name).is_some();
+        let premise = formula_parts(first).is_some_and(|(_, name, _)| !pick(name))
             || super::typed(first).is_some()
             || first.applies() == Some("unless");
         let error = match premise {
