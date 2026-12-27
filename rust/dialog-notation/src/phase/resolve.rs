@@ -3247,6 +3247,15 @@ fn resolved(
             )),
         ));
     };
+    if name == crate::supplied::SYNTAX {
+        return Err((
+            member.written(&relation_at),
+            Error::Unsupported(format!(
+                "{form} asks for the form of a definition, which is asked in a `select` alone: \
+                 its code is the notation's, and no stored rule can hold it"
+            )),
+        ));
+    }
     let claim = relations
         .fitting(name, subject, value, role == Role::Retract)
         .map_err(|(part, error)| {

@@ -28,8 +28,50 @@ fn is_resolver(item: &Syntax) -> bool {
 /// `syntax-expand`, `syntax-analyze`).
 fn asks_supplied(items: &[Syntax]) -> bool {
     items.iter().any(|item| {
-        formula_parts(item).is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
+        asks_stored(item)
+            || formula_parts(item)
+                .is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
     })
+}
+
+/// Whether `item` asks for the form of a definition the branch stores,
+/// `(?def :syntax ?form)`.
+fn asks_stored(item: &Syntax) -> bool {
+    super::fact_parts(item)
+        .is_some_and(|(_, relation, _)| relation.as_label() == Some(crate::supplied::SYNTAX))
+}
+
+/// `(?def :syntax ?form)` as the application the supplied resolver is read
+/// by, `(:syntax-stored {:of ?def :is ?form})`. The form is a variable: what
+/// is written in its place would be compared whole, with the stored form's
+/// own variables, and match nothing its author meant.
+fn stored_definition(tree: &Syntax) -> Result<Syntax, Error> {
+    let of = match super::fact_parts(tree) {
+        _ if super::applied_layer(tree).is_some() => {
+            return Err(Error::Refused(format!(
+                "{tree} names a layer: `:syntax` gives the form of a definition, which is one \
+                 in every layer"
+            )));
+        }
+        Some((Some(of), _, Syntax::Variable(_) | Syntax::Blank)) => of,
+        _ => {
+            return Err(Error::Unsupported(format!(
+                "{tree}: `:syntax` gives a definition's form to a variable, `(?def :syntax \
+                 ?form)`, and matches no pattern yet"
+            )));
+        }
+    };
+    let is = tree.operand().and_then(|operand| operand.items.get(1));
+    Ok(Syntax::Application(
+        Box::new(super::keyword(crate::supplied::STORED)),
+        Parameters {
+            items: Vec::new(),
+            terms: BTreeMap::from([
+                ("of".into(), of.clone()),
+                ("is".into(), is.cloned().unwrap_or(Syntax::Blank)),
+            ]),
+        },
+    ))
 }
 
 /// Lowers an infix supplied formula `({:text ?s} syntax-read {:at ?n :tree ?t})`
@@ -191,7 +233,7 @@ fn lowered(
         )
             .into());
     }
-    let Some(first) = operand.items.first() else {
+    let Some(first) = operand.items.first().cloned() else {
         return Err((
             Path::new(),
             Error::Refused(format!(
@@ -200,9 +242,16 @@ fn lowered(
         )
             .into());
     };
-    if !is_fact(first) && !is_resolver(first) {
+    if !is_fact(&first) && !is_resolver(&first) {
         return Err((vec![Segment::Item(0)], Error::Unknown(first.to_string())).into());
     }
+    // `(select (?def :syntax ?form) …)` reports what it asks, so the head is
+    // a premise too.
+    let asks_itself = usize::from(asks_stored(&first));
+    if asks_itself > 0 {
+        operand.items.insert(1, first);
+    }
+    let first = &operand.items[0];
     // A select asking a supplied formula (`syntax-read`, `syntax-expand`)
     // cannot store its shape as a `concept` (Dialog-DB refuses a stored
     // rule holding a supplied formula), so an undeclared single-relation
@@ -270,8 +319,10 @@ fn lowered(
     } else {
         None
     };
-    let taken = row.as_ref().map_or(0, |row| row.taken.len());
-    *places = Places::taking(operand.items.len(), taken);
+    let taken = row
+        .as_ref()
+        .map_or(asks_itself, |row| row.taken.len());
+    *places = Places::taking(operand.items.len() - asks_itself, taken);
     if let Some(row) = &row {
         operand.items[0] = row.named.clone();
         for (at, taken) in row.taken.iter().enumerate() {
@@ -637,6 +688,10 @@ impl Asking<'_> {
                 )),
             )
                 .into());
+        }
+        if asks_stored(item) {
+            let lowered = stored_definition(item).map_err(|error| (at, error))?;
+            return Ok(vec![lowered]);
         }
         if is_fact(item) {
             let mut read = Vec::new();

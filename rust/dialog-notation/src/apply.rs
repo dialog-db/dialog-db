@@ -1238,6 +1238,7 @@ async fn rows<S: Read<E>, E: Reader>(
     env: &E,
 ) -> Result<Rows<Syntax>, LiveError> {
     if let Some(asked) = &query.asked {
+        crate::supplied::supply_stored(env);
         let found: Rows<dialog_query::query::PremiseRow> =
             store.read(asked.query.clone(), &[], env).await?;
         return Ok(Rows {

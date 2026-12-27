@@ -34,13 +34,13 @@ use dialog_query::formula::name::{engine, respelled};
 use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
-use dialog_query::supplied::{SyntaxExpandQuery, SyntaxReadQuery};
+use dialog_query::supplied::{SyntaxExpandQuery, SyntaxReadQuery, SyntaxStoredQuery};
 use dialog_query::type_system::{Primitive, Type as ValueKind};
 use dialog_query::{
     Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, DeductiveRule,
     DeductiveRuleDescriptor, FormulaQuery, InductiveRule, InductiveRuleDescriptor, ListPattern,
     MapPattern, Negation, Parameters as Cells, Pattern, Premise as DialogPremise, Proposition,
-    SetPart, Term as Variable,
+    ResolverQuery, SetPart, Term as Variable,
 };
 use serde_json::{Map, Value as Json, json};
 
@@ -4114,13 +4114,18 @@ impl Scope {
         }
         let failed = |error| Error::Refused(format!("({name} …): {error}"));
         let asked = match name {
-            crate::supplied::EXPAND => {
-                FormulaQuery::SyntaxExpand(SyntaxExpandQuery::new(cells).map_err(failed)?)
+            crate::supplied::STORED => {
+                let stored = SyntaxStoredQuery::new(cells).map_err(failed)?;
+                Proposition::Resolver(Box::new(ResolverQuery::SyntaxStored(stored)))
             }
-            _ => FormulaQuery::SyntaxRead(SyntaxReadQuery::new(cells).map_err(failed)?),
+            crate::supplied::EXPAND => Proposition::Formula(FormulaQuery::SyntaxExpand(
+                SyntaxExpandQuery::new(cells).map_err(failed)?,
+            )),
+            _ => Proposition::Formula(FormulaQuery::SyntaxRead(
+                SyntaxReadQuery::new(cells).map_err(failed)?,
+            )),
         };
-        self.asked
-            .push((name, DialogPremise::Assert(Proposition::Formula(asked))));
+        self.asked.push((name, DialogPremise::Assert(asked)));
         Ok(Json::Null)
     }
 

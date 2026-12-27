@@ -477,6 +477,7 @@ impl Live {
         env: &E,
     ) -> Result<Rows<Syntax>, LiveError> {
         if let Some(asked) = &query.asked {
+            crate::supplied::supply_stored(env);
             let read: Rows<PremiseRow> = self.read(asked.query.clone(), &[], env).await?;
             return Ok(Rows {
                 rows: read
@@ -749,6 +750,9 @@ impl Standing {
                 self.moved = true;
                 applied(rows, delta);
             }
+        }
+        if self.asked.iter().any(Option::is_some) {
+            crate::supplied::supply_stored(env);
         }
         for (feed, rows) in self.asked.iter_mut().zip(&mut self.asked_rows) {
             if let Some(feed) = feed
