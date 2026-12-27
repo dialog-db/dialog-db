@@ -80,6 +80,8 @@ mod definition_built;
 mod definition_layer;
 #[path = "definition_lowered.rs"]
 mod definition_lowered;
+#[path = "definition_round.rs"]
+mod definition_round;
 #[path = "definition_types.rs"]
 mod definition_types;
 #[path = "derived_in_no_layer.rs"]

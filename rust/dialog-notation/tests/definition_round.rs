@@ -1,0 +1,192 @@
+//! Every rule goes to its canonical value and back: the definition the engine
+//! runs it by, written as a value, read and lowered to a rule, is the
+//! definition of that rule (#1663).
+
+use std::collections::BTreeMap;
+
+use dialog_notation::{Analyzer, Checked, Step, compiler::check};
+use dialog_query::definition::{BuildError, Definition, Lowered, Unsayable};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// What a rule came to: back as it was, or without a definition because it
+/// holds a pattern only a rule about syntax has words for.
+#[derive(PartialEq)]
+enum Came {
+    Back,
+    Pattern,
+}
+
+fn definition(step: &Step) -> Option<Result<Definition, BuildError>> {
+    match step {
+        Step::Deduce(rule) => Some(Definition::try_from(rule.as_ref())),
+        Step::Induce(rule) => Some(Definition::try_from(rule.as_ref())),
+        _ => None,
+    }
+}
+
+/// Takes each rule of `checked` round, or says what went wrong with it.
+fn round(checked: &Checked) -> Result<Vec<Came>, String> {
+    let mut came = Vec::new();
+    for built in checked.steps().iter().filter_map(definition) {
+        let definition = match built {
+            Ok(definition) => definition,
+            Err(
+                BuildError::Premise {
+                    why: Unsayable::Pattern(_),
+                    ..
+                }
+                | BuildError::Write {
+                    why: Unsayable::Pattern(_),
+                    ..
+                },
+            ) => {
+                came.push(Came::Pattern);
+                continue;
+            }
+            Err(error) => return Err(format!("no definition: {error}")),
+        };
+        let value = definition
+            .canonical()
+            .map_err(|error| format!("no canonical value: {error}: {definition:?}"))?;
+        let read = Definition::read(&value).map_err(|error| format!("unread: {error}"))?;
+        let lowered = read
+            .lower()
+            .map_err(|error| format!("not lowered: {error}: {value:?}"))?;
+        let again = match lowered {
+            Lowered::Deduce(rule) => Definition::try_from(rule.as_ref()),
+            Lowered::Induce(rule) => Definition::try_from(rule.as_ref()),
+        }
+        .map_err(|error| format!("no definition once lowered: {error}: {value:?}"))?;
+        let back = again
+            .canonical()
+            .map_err(|error| format!("no canonical value once lowered: {error}: {again:?}"))?;
+        if back != value {
+            return Err(format!("another value: {value:?}\n is now {back:?}"));
+        }
+        came.push(Came::Back);
+    }
+    Ok(came)
+}
+
+const CLAIMS: &str = "
+    (claim (:c/n natural) :xyz.c/n) (claim (:c/i integer) :xyz.c/i)
+    (claim (:c/f float) :xyz.c/f) (claim (:c/t text) :xyz.c/t)
+    (claim (:c/n8 natural8) :xyz.c/n8) (claim (:c/ok boolean) :xyz.c/ok)
+    (claim (:c/a any) :xyz.c/a) (claim (:c/at entity) :xyz.c/at)
+    (claim (:c/ns* natural) {:the :xyz.c/ns :cardinality :many})
+    (claim (:c/r {:k text :m (option natural)}) :xyz.c/r)
+    (claim (:c/l any) :xyz.c/l)
+    (claim (:c/e* {keyword any}) :xyz.c.e)
+    (claim (:c/p* {position entity}) :xyz.c.p)
+    (claim (:out/a any) :xyz.out/a) (claim (:out/n natural) :xyz.out/n)
+    (claim (:out/ns* natural) {:the :xyz.out/ns :cardinality :many})
+    (claim (:out/r any) :xyz.out/r) (claim (:out/go text) :xyz.out/go)";
+
+/// Premises of each kind. Every one stands in a rule of `(?p :c/n ?n)`.
+const PREMISES: &[&str] = &[
+    "(?p :c/i ?n)",
+    "(?p :c/f ?f)",
+    "(?p :c/n8 ?n)",
+    "(?p :c/a ?a)",
+    "(?p :c/a 1.5)",
+    "(?p :c/a (text ?t))",
+    "(?p :c/ok true)",
+    "(?p :c/at ?q)",
+    "(?p :c/t (option ?t))",
+    "(?p :c/ns* ?m)",
+    "(?p :c/ns* (max ?m))",
+    "(?p :c/ns* (min ?m))",
+    "(?p :c/r {:k ?t})",
+    "(?p :c/r {:k ?t :m (option ?m)})",
+    "(?p :c/l [?a ?b])",
+    "(?p :c/l [?a ...?b])",
+    "(?p :c/e* {:d ?a})",
+    "(?p :c/e* {?k ?a})",
+    "(?p :c/e* {_ 3})",
+    "(?p :c/p* {_ ?q})",
+    "(?p :c/a ?a :in :session)",
+    "(?p :c/a ?a :in ?l)",
+    "(?n = 4)",
+    "(?n > 3)",
+    "(?n <= 3)",
+    "(?s = {:n ?n})",
+    "(?s = [?n 1])",
+    "({:of ?n :with 1} math-sum ?m)",
+    "({:of ?n :subtract 1} math-difference ?m)",
+    "({:of ?n :by 2} math-quotient ?m)",
+    "({:of 6 :by ?n} math-quotient ?m)",
+    "({:source ?n :fallback 4} coalesce ?m)",
+    "({:source ?n :fallback _} coalesce ?m)",
+    "(unless (?p :c/i 3))",
+    "(unless (?p :c/t _))",
+    "(unless (?n = 4))",
+    "(unless (?p :c/a (text _)))",
+    "(unless (?p :c/e* {:d 3}))",
+    "(unless (?p :c/e* {_ 3}))",
+    "(unless ({:source ?n :fallback _} coalesce 4))",
+];
+
+/// Rules with each kind of head, `%` standing for their premises.
+const RULES: &[&str] = &[
+    "(deduce (?p :out/n ?n) (?p :c/n ?n) %)",
+    "(deduce (?p :out/ns* (count ?n)) (?p :c/n ?n) %)",
+    "(deduce (?p :out/r {:n ?n :l [?n 1]}) (?p :c/n ?n) %)",
+    "(deduce (?p :c/e* {:d ?n}) (?p :c/n ?n) %)",
+    "(deduce (?p :c/e* {:q ?n}) (?p :c/n ?n) %)",
+    "(effect (?p :out/go _) (?p :c/n ?n) % (assert (?p :out/n ?n)))",
+];
+
+/// Each premise in each rule, alone and beside each other one.
+#[dialog_common::test]
+fn it_takes_a_rule_of_every_premise_round() {
+    let mut analyzer = Analyzer::new().expect("an analyzer");
+    let claimed = check(&analyzer, CLAIMS);
+    assert_eq!(claimed.refusals().count(), 0, "{:?}", claimed.diagnostics());
+    analyzer.applied(&claimed);
+    let mut wrong = BTreeMap::new();
+    let mut back = 0;
+    for rule in RULES {
+        for (at, one) in PREMISES.iter().enumerate() {
+            let alone = std::iter::once(one.to_string());
+            let beside = PREMISES[..at].iter().map(|other| format!("{one} {other}"));
+            for (pair, body) in alone.chain(beside).enumerate() {
+                // Every pair in the first rule, and each premise in the rest.
+                if pair > 0 && *rule != RULES[0] {
+                    break;
+                }
+                let text = rule.replace('%', &body);
+                let checked = check(&analyzer, &text);
+                if let Some(refused) = checked.refusals().next() {
+                    if pair == 0 {
+                        wrong.insert(text, format!("refused: {}", refused.message));
+                    }
+                    continue;
+                }
+                match round(&checked) {
+                    Ok(came) => back += came.iter().filter(|came| **came == Came::Back).count(),
+                    Err(why) => drop(wrong.insert(text, why)),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    // Most pairs are taken by the check, so there is something to go round.
+    assert!(back > PREMISES.len() * PREMISES.len() / 4, "{back}");
+}
+
+/// The rules of the notebooks the other tests run that stand on their own.
+#[dialog_common::test]
+fn it_takes_the_rules_of_whole_notebooks_round() {
+    for (name, text) in [
+        ("table", include_str!("fixtures/table.clj")),
+        ("todo", include_str!("fixtures/todo.clj")),
+    ] {
+        let checked = check(&Analyzer::new().expect("an analyzer"), text);
+        assert_eq!(checked.refusals().count(), 0, "{name}");
+        let came = round(&checked).unwrap_or_else(|why| panic!("{name}: {why}"));
+        assert!(!came.is_empty(), "{name}");
+        assert!(came.iter().all(|came| *came == Came::Back), "{name}");
+    }
+}
