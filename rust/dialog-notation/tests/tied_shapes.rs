@@ -52,7 +52,7 @@ async fn it_reads_a_value_within_another_as_it_reads_the_value() -> Result<()> {
             notebook
                 .submit(
                     "(claim :c/a :the xyz.c/a :as any) (claim :c/b :the xyz.c/b :as any)
-                     (claim :c/m* :the xyz.c/m :as any) (claim :c/label* :the xyz.c/label :as text)
+                     (claim :c/m :the xyz.c/m :as any) (claim :c/label :the xyz.c/label :as text)
                      (claim :k/p :the app.k/p :as any) (claim :k/q :the app.k/q :as any)
                      (assert (?x :k/p ?v) (?x :c/a ?v)) (assert (?x :k/p ?v) (?x :c/b ?v))
                      (assert (?x :k/q ?v) (?x :k/p ?v))
@@ -89,7 +89,7 @@ async fn it_reads_a_value_within_another_as_it_reads_the_value() -> Result<()> {
                         let at = said.len();
                         let _ = notebook
                             .submit(&format!(
-                                "(claim :o/r{at}* :the xyz.o/r{at} :as any) (assert (?x :o/r{at}* true) {body})"
+                                "(claim :o/r{at} :the xyz.o/r{at} :as any) (assert (?x :o/r{at}* true) {body})"
                             ))
                             .await;
                         for (form, read) in [
@@ -148,7 +148,7 @@ async fn it_builds_a_value_of_a_member_its_type_reads_as_another() -> Result<()>
             .submit(&format!(
                 "(claim :a/n :the xyz.a/n :as any) (claim :a/m :the xyz.a/m :as any) (claim :o/r :the xyz.o/r :as any)
                  (claim :o/e :the xyz.o/e :as any) (claim :o/i :the xyz.o/i :as any)
-                 (claim :o/t* :the xyz.o/t :as any) (claim :k/c :the app.k/c :as {{:k any}})
+                 (claim :o/t :the xyz.o/t :as any) (claim :k/c :the app.k/c :as {{:k any}})
                  (assert (?p :o/r [{member}]) (?p :a/n ?a))
                  (assert (?p :k/c {{:k {member}}}) (?p :a/n ?a))
                  (effect (?p :a/m _) @name :t/e (?p :a/n ?a) (assert (?p :o/e [0 {member}])))
@@ -200,9 +200,9 @@ async fn it_differs_under_unless_where_another_premise_types_the_value() -> Resu
         let mut notebook = Notebook::open().await?;
         let program = holding(
             "(claim :c/a :the xyz.c/a :as any) (claim :c/b :the xyz.c/b :as any)
-             (claim :c/label* :the xyz.c/label :as text)
+             (claim :c/label :the xyz.c/label :as text)
              (claim :k/p :the app.k/p :as any)
-             (claim :o/r* :the xyz.o/r :as any) (claim :o/n* :the xyz.o/n :as any)
+             (claim :o/r :the xyz.o/r :as any) (claim :o/n :the xyz.o/n :as any)
              (assert (?x :k/p ?v) (?x :c/a ?v)) (assert (?x :k/p ?v) (?x :c/b ?v))
              (assert (?x :o/r* true) (_ :c/label* ?v) (?r = <?v>) (?x :k/p ?r))
              (assert (?x :o/n* true) (?x :c/a _) (_ :c/label* ?v) (?r = <?v>)

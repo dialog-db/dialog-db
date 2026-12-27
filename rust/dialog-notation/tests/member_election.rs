@@ -38,8 +38,8 @@ const READERS: [(&str, &str, &str, Option<&str>); 6] = [
 const CLAIMS: &str = r#"
     (claim :c/k :the xyz.c/k :as keyword)
     (claim :c/any :the xyz.c/any :as any)
-    (claim :c/label* :the xyz.c/label :as text)
-    (claim :c/go* :the xyz.c/go :as text)
+    (claim :c/label :the xyz.c/label :as text)
+    (claim :c/go :the xyz.c/go :as text)
     (assert (c:9 :c/label* "done"))"#;
 
 /// `value` as `:k/p` holds it: plain, or the member `:m` of a record.
@@ -139,8 +139,8 @@ async fn unlike_the_table<E: Writer>(
         };
         notebook
             .submit(&format!(
-                "(claim :out/{name}* :the xyz.out/{name} :as any)
-                 (claim :eff/{name}* :the xyz.eff/{name} :as any)"
+                "(claim :out/{name} :the xyz.out/{name} :as any)
+                 (claim :eff/{name} :the xyz.eff/{name} :as any)"
             ))
             .await?;
         let asked = said(notebook, &format!("(select {read})")).await;
@@ -296,11 +296,11 @@ async fn it_answers_of_a_member_what_it_answers_of_a_plain_value() -> Result<()>
                 let any = held(member, "any");
                 notebook
                     .submit(&format!(
-                        "(claim :c/it* :the xyz.c/it :as any)
+                        "(claim :c/it :the xyz.c/it :as any)
                          (assert (c:1 :c/it* 1))
                          (claim :k/q :the app.k/q :as {any})
                          (claim :k/s :the app.k/s :as {any})
-                         (claim :k/m* :the app.k/m :as {any})
+                         (claim :k/m :the app.k/m :as {any})
                          (assert (?x :k/q {value}) (?x :k/p {value}))
                          (assert (?x :k/s ?r) (?x :k/p ?r))
                          (assert (?x :k/m* {value}) (?x :k/p {value}))
@@ -420,7 +420,7 @@ async fn it_reads_every_kind_of_member_by_its_type() -> Result<()> {
         notebook
             .submit(
                 "(claim :c/a :the xyz.c/a :as any) (claim :c/b :the xyz.c/b :as any)
-                 (claim :o/v* :the xyz.o/v :as any)
+                 (claim :o/v :the xyz.o/v :as any)
                  (claim :k/p :the app.k/p :as any)
                  (assert (?x :k/p ?v) (?x :c/a ?v))
                  (assert (?x :k/p ?v) (?x :c/b ?v))",
@@ -516,7 +516,7 @@ async fn it_elects_alike_whatever_order_the_definitions_come_in() -> Result<()> 
         for pulled in [false, true] {
             let (mut here, mut there) = Notebook::open_two().await?;
             let claims = format!(
-                "{CLAIMS} (claim :o/v* :the xyz.o/v :as any) (claim :k/p :the app.k/p :as {{:m any}})"
+                "{CLAIMS} (claim :o/v :the xyz.o/v :as any) (claim :k/p :the app.k/p :as {{:m any}})"
             );
             here.submit(&claims).await?;
             there.submit(&claims).await?;

@@ -424,17 +424,17 @@ async fn it_keeps_what_read_reads_current_as_a_text_is_edited() -> Result<()> {
 async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for text in [
-        "(claim :cell/bad* :the xyz.cell/bad :as natural) \
+        "(claim :cell/bad :the xyz.cell/bad :as natural) \
          (assert (?c :cell/bad* ?n) (?c :cell/source ?s) ({:text ?s} syntax-read {:at ?n}))",
         "(assert (x:3 :cell/source \"written\")) \
          (induce {:when   #{(?c :cell/source ?s)
                             ({:text ?s} syntax-read {:at ?k})}
                   :assert #{(x:3 :cell/source ?k)}})",
-        "(claim :cell/bad* :the xyz.cell/bad :as any) \
+        "(claim :cell/bad :the xyz.cell/bad :as any) \
          (assert (?c :cell/bad* ?r) (?c :cell/source ?s) \
            ({:text ?s} syntax-read {:tree ?t}) ({:tree ?t} syntax-expand {:said ?r}))",
         "(assert (x:3 :cell/source \"written\")) \
-         (claim :cell/place* :the xyz.cell/place :as any)
+         (claim :cell/place :the xyz.cell/place :as any)
          (assert (?c :cell/place* ?n) (?c :cell/source ?s) ({:text ?s} syntax-read ?n)) \
          (select (?c :cell/place* ?n))",
         "(assert (x:3 :cell/source \"written\")) \

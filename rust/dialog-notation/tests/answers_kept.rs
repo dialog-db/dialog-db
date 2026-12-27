@@ -125,11 +125,10 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
 #[dialog_common::test]
 async fn it_answers_a_cycle_of_rules_however_it_is_installed() -> Result<()> {
     for star in ["", "*"] {
-        let claims = format!(
-            "(claim :a/t :the xyz.a/t :as text)
-             (claim :tf/v{star} :the xyz.tf/v :as text)
-             (claim :tg/v{star} :the xyz.tg/v :as text)"
-        );
+        let claims = "(claim :a/t :the xyz.a/t :as text)
+             (claim :tf/v :the xyz.tf/v :as text)
+             (claim :tg/v :the xyz.tg/v :as text)"
+            .to_string();
         let fact = "(assert (p:1 :a/t \"q\"))";
         let rules = [
             format!("(assert (?p :tf/v{star} ?x) (?p :a/t ?x))"),
@@ -171,7 +170,7 @@ async fn it_answers_a_cycle_of_rules_however_it_is_installed() -> Result<()> {
 async fn it_reads_derived_entries_through_a_concept_of_several_fields() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for text in [
-        "(claim :l/meta* :the xyz.l :as {text text})
+        "(claim :l/meta :the xyz.l :as {text text})
          (claim :o/name :the xyz.o/name :as text)
          (claim :o/src :the xyz.o/src :as text)",
         "(assert (e:1 :o/name \"n1\" :o/src \"d1\"))

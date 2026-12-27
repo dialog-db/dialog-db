@@ -153,7 +153,7 @@ fn forms(read: &str, at: usize) -> (String, Vec<String>) {
     let mut text = String::new();
     let mut selects = vec![format!("(select {read})")];
     for form in ["rule", "effect", "head", "induce"] {
-        text += &format!("(claim :out/{form}{at}* :the xyz.out/{form}{at} :as any)");
+        text += &format!("(claim :out/{form}{at} :the xyz.out/{form}{at} :as any)");
         selects.push(format!("(select (?t :out/{form}{at}* ?v))"));
     }
     text += &format!(
@@ -286,7 +286,7 @@ async fn it_elects_among_the_values_of_a_shape_in_every_form() -> Result<()> {
 async fn it_picks_among_the_values_of_a_shape() -> Result<()> {
     let mut wrong = Vec::new();
     let pick = |pick: &str, is: &str, layer: &str| {
-        format!("(select ({layer} claim/{pick} {{:the :xyz.k/m :of ?t :is {is}}}))")
+        format!("(select ({layer} claim-{pick} {{:the :xyz.k/m :of ?t :is {is}}}))")
     };
     for (values, reads) in [
         // Every number is before every tuple, and text after them.
@@ -297,9 +297,7 @@ async fn it_picks_among_the_values_of_a_shape() -> Result<()> {
         for turn in 0..3 {
             for layer in ["memory", "session"] {
                 let mut notebook = Notebook::open().await?;
-                notebook
-                    .submit("(claim :k/m* :the xyz.k/m :as any)")
-                    .await?;
+                notebook.submit("(claim :k/m :the xyz.k/m :as any)").await?;
                 for at in 0..3 {
                     let value = values[(at + turn) % 3];
                     notebook
@@ -349,7 +347,7 @@ async fn it_elects_among_the_values_of_a_shape_under_unless() -> Result<()> {
             let (mut here, mut there) = Notebook::open_two().await?;
             let declared = here
                     .submit(&format!(
-                        "{CLAIMS} {rule} (claim :o/r* :the xyz.o/r :as any) (claim :o/n* :the xyz.o/n :as any)
+                        "{CLAIMS} {rule} (claim :o/r :the xyz.o/r :as any) (claim :o/n :the xyz.o/n :as any)
                  (deduce {{:when #{{(?t :c/go ?n) (_ :k/w ?x) (?v = {shape}) (unless (?t :k/e ?v))}} :assert #{{(?t :o/n* true)}}}})
                  (deduce {{:when #{{(?t :c/go ?n) (_ :k/w ?x) (?v = {shape}) (?t :k/e ?v)}} :assert #{{(?t :o/r* true)}}}})
                  (assert (t:1 :c/go 1))"
@@ -417,7 +415,7 @@ async fn it_elects_among_the_values_of_a_shape_under_unless() -> Result<()> {
 #[dialog_common::test]
 async fn it_answers_a_peers_rule_that_uses_each_shape_twice() -> Result<()> {
     const LEVELS: usize = 32;
-    let claims = "(claim :x/p* :the xyz.x/p :as any) (claim :o/v* :the xyz.o/v :as any)
+    let claims = "(claim :x/p :the xyz.x/p :as any) (claim :o/v :the xyz.o/v :as any)
         (claim :k/e :the xyz.k/e :as any)";
     let ties: String = (0..LEVELS)
         .map(|at| format!("(?v{at} = {{:a ?v{} :k0 _ ... _}})", at + 1))
