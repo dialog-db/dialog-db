@@ -6,6 +6,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
+use dialog_notation::{Analyzer, apply, check_on};
 
 #[path = "support/session.rs"]
 mod session;
@@ -96,6 +97,31 @@ async fn it_brings_the_facts_the_rules_and_the_effects() -> Result<()> {
     assert_eq!(run(&mut alice, LINES).await?, [BREAD, FLOUR]);
     run(&mut alice, "(:grocery/toggle! {:item item:3})").await?;
     assert_eq!(run(&mut alice, LINES).await?, [BOUGHT, FLOUR]);
+    Ok(())
+}
+
+/// The claims arrive too: a replica that was given no text at all asks for
+/// the lines, and invokes the toggle, by the short names Bob claimed.
+#[dialog_common::test]
+async fn it_brings_the_claims() -> Result<()> {
+    let (mut bob, mut alice) = Notebook::open_two().await?;
+    for text in [CLAIMS, RULES, LIST] {
+        run(&mut bob, text).await?;
+    }
+    pull(&mut alice, &bob).await?;
+    let mut lines = Vec::new();
+    for text in [LINES, "(:grocery/toggle! {:item item:3})", LINES] {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check_on(&analyzer, &alice.branch, text, &alice.operator).await?;
+        let applied = apply(&mut analyzer, &alice.branch, &checked, &alice.operator).await?;
+        let mut rows = Vec::new();
+        for form in applied.answers.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.sort();
+        lines.push(rows);
+    }
+    assert_eq!(lines, [vec![BREAD, FLOUR], vec![], vec![BOUGHT, FLOUR]]);
     Ok(())
 }
 
