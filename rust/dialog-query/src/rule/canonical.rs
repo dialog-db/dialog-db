@@ -382,6 +382,7 @@ pub(crate) fn canonicalize(
                 of: rename_term(&spec.of, &holes),
                 listed: spec.listed.clone(),
                 by: spec.by.as_ref().map(|by| rename_term(by, &holes)),
+                with: renamed_with(spec, &holes)?,
             },
         ))?;
         let mut terms = vec![
@@ -391,6 +392,11 @@ pub(crate) fn canonicalize(
         if let Some(by) = &spec.by {
             terms.push(("by".to_string(), by.clone()));
         }
+        terms.extend(
+            spec.with
+                .iter()
+                .map(|with| ("with".to_string(), with.clone())),
+        );
         atoms.push(Atom {
             shape,
             slots: slots(terms.iter().map(|(key, term)| (key, term)), &locals),
@@ -461,17 +467,18 @@ pub(crate) fn canonicalize(
         .reduce
         .iter()
         .map(|(field, spec)| {
-            (
+            Ok((
                 field.clone(),
                 ReduceSpec {
                     apply: spec.apply,
                     of: rename_term(&spec.of, &working),
                     listed: spec.listed.clone(),
                     by: spec.by.as_ref().map(|by| rename_term(by, &working)),
+                    with: renamed_with(spec, &working)?,
                 },
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<_, TypeError>>()?;
     Ok(Canonical {
         premises,
         reduce,
@@ -1181,6 +1188,18 @@ fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<Stri
         .collect()
 }
 
+/// [`ReduceSpec::with`] of `spec` under `names`, in an order of its own: it is
+/// a set.
+fn renamed_with(spec: &ReduceSpec, names: &Rename) -> Result<Vec<Term<Any>>, TypeError> {
+    let renamed = spec.with.iter().map(|term| {
+        let term = rename_term(term, names);
+        Ok((encode(&term)?, term))
+    });
+    let mut renamed: Vec<(Vec<u8>, Term<Any>)> = renamed.collect::<Result<_, TypeError>>()?;
+    renamed.sort_by(|one, other| one.0.cmp(&other.0));
+    Ok(renamed.into_iter().map(|(_, term)| term).collect())
+}
+
 /// The variables other than `this` that a rule concluding
 /// `conclusion` uses exactly once: in one place of one premise, and
 /// nowhere in the head or the reduce clause. `named` is every variable
@@ -1225,7 +1244,8 @@ pub(crate) fn once_used(
     // A fold's position is read as its value is.
     let in_reduce = |name: &str| {
         reduce.iter().any(|(_, spec)| {
-            spec.of.name() == Some(name) || spec.by.as_ref().and_then(Term::name) == Some(name)
+            let mut read = iter::once(&spec.of).chain(&spec.by).chain(&spec.with);
+            read.any(|term| term.name() == Some(name))
         })
     };
     named
@@ -2310,6 +2330,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
                     of: rename_term(&spec.of, names),
                     listed: spec.listed.clone(),
                     by: spec.by.as_ref().map(|by| rename_term(by, names)),
+                    with: renamed_with(spec, names)?,
                 },
             ))
         })

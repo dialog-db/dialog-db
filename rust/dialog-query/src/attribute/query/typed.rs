@@ -5,7 +5,7 @@ use crate::attribute::AttributeDescriptor;
 use crate::attribute::expression::typed::{StaticAttributeExpression, StaticAttributeStatement};
 use crate::attribute::query::dynamic::DynamicAttributeQuery;
 use crate::descriptor::Descriptor;
-use crate::query::Application;
+use crate::query::{Application, distinct};
 use crate::selection::{Match, Selection};
 use crate::types::Any;
 use crate::types::Scalar;
@@ -103,6 +103,10 @@ where
             entity,
             A::from(typed_value),
         ))
+    }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        Some(distinct([self.of.name(), self.is.name()]))
     }
 }
 

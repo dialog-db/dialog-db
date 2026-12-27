@@ -4620,6 +4620,50 @@ head.
 
 Why: which of two reads ends last is an accident of timing.
 
+### Breaking: a count is over what the head names, whatever else the rule reads
+
+[#1991](https://github.com/dialog-db/dialog-db/pull/1991), for [#1716](https://github.com/dialog-db/dialog-db/issues/1716).
+
+A `count` in a rule changed with the other relations the rule read. A page of
+three items counted 3, 6 beside one relation of two values read by a blank, and
+3 beside two of them. It now counts 3 in each: a fold runs over the distinct
+combinations of the variables the head names, those inside the fold included, as
+in Datomic.
+
+What this changes for you:
+
+- What a rule reads besides says whether a combination is there and never how
+  often, by `_`, by a variable of its own or by one that several premises share.
+  A value a peer writes into such a relation moves no count.
+- `(count ?m)` counts an item once however many ways the premises hold for it:
+  the entries of a log that hold two items in three places count 2. Alone in its
+  head it gives what `count-distinct` gives. So a stored 2.5 and 2 that an
+  `integer` claim both reads as `2` count 1, as a select answers one row.
+- Two folds in one head are over the combinations of both variables.
+- A `sum` or an `avg` of a rule, which Rust writes and the notation does not,
+  adds a value once unless its head names what tells two apart: a total of
+  salaries grouped by the department alone adds two equal salaries once.
+- In Rust, a `query::Fold` is over what its two queries select. A sum of salaries
+  whose query selects the person adds two people paid the same; one that selects
+  the salary alone adds it once. `Fold::new` now asks that both queries are an
+  `Application`.
+  That holds for every query of Dialog's own and for those `#[derive(Concept)]`
+  and `#[derive(Formula)]` make. An `Application` you write says what it selects
+  by `Application::binds`; each of its rows is counted until it does.
+- `Reduce` by itself folds every row it is given, as before. `Reduce::over` names
+  what tells its rows apart, and is a new public field of the same name.
+- `ReduceSpec` and `ReduceEntry` have a new field, `with`, empty unless one of
+  several folds of a head is run by itself.
+
+Why: a count has to mean one thing. No reading of the rule gave 3, 6 and 3.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no stored rule changes its identity. A rule
+  with a `count` that this branch stored before answers by the new meaning when
+  it is next read.
+- 0.5.0 stores no rule that folds: it refused one (`TypeError::ReduceInOpenRule`).
+
 ### A rule with many alike premise groups compiles in quadratic time
 
 [#1186](https://github.com/dialog-db/dialog-db/issues/1186)

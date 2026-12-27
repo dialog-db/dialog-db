@@ -36,6 +36,16 @@ const COUNT: &str = "
 (assert (item:c :grocery/shop shop:x))
 (deduce {:when #{(?i :grocery/shop ?s)} :assert #{(?s :grocery/total (count ?i))}})";
 
+/// The same, of the items that have a tag, whatever it is.
+const TAGGED: &str = r#"
+(claim :grocery/shop :the demo.grocery/shop :as entity)
+(claim :grocery/tag* :the demo.grocery/tag :as text)
+(claim :grocery/total :the demo.grocery/total :as natural)
+(assert (item:a :grocery/shop shop:x)) (assert (item:a :grocery/tag* "m"))
+(assert (item:b :grocery/shop shop:x)) (assert (item:b :grocery/tag* "m"))
+(deduce {:when #{(?i :grocery/shop ?s) (?i :grocery/tag* _)}
+         :assert #{(?s :grocery/total (count ?i))}})"#;
+
 const TOTAL: &str = "(select (shop:x :grocery/total ?t))";
 
 /// The name of a shop's next item is its label, and a label its headline.
@@ -186,6 +196,18 @@ fn programs() -> Vec<Program> {
                 ("(assert (item:e :grocery/shop shop:x))", "5"),
                 ("(assert (shop:x :grocery/total 9))", "9"),
                 ("(assert (item:f :grocery/shop shop:y))", "9"),
+            ],
+        ),
+        // A further tag of a counted item counts nothing more, and the count is
+        // as new as it, whether it is read before the other tag or after.
+        (
+            TAGGED,
+            TOTAL,
+            vec![
+                ("(assert (shop:x :grocery/total 7))", "7"),
+                (r#"(assert (item:a :grocery/tag* "z"))"#, "2"),
+                ("(assert (shop:x :grocery/total 8))", "8"),
+                (r#"(assert (item:b :grocery/tag* "a"))"#, "2"),
             ],
         ),
         (

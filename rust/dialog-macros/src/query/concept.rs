@@ -452,6 +452,11 @@ pub fn derive(input: TokenStream) -> TokenStream {
                 })
             }
 
+            fn binds(&self) -> std::option::Option<std::vec::Vec<&str>> {
+                let names = [self.this.name(), #( self.#field_names.name() ),*];
+                std::option::Option::Some(names.into_iter().flatten().collect())
+            }
+
             // Restriction to one subject entity: the goal-directed
             // unit incremental subscription maintenance re-derives
             // with. Pinning is refused when the subject variable

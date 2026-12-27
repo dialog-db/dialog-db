@@ -866,7 +866,8 @@ fn compile_rule_as<T: Compile>(
                 .iter()
                 .flat_map(|entry| {
                     iter::once(&entry.input)
-                        .chain(entry.by.as_ref())
+                        .chain(&entry.by)
+                        .chain(&entry.with)
                         .filter_map(Term::name)
                 })
                 .find(|name| !binds.contains(name))
