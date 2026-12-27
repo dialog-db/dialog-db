@@ -530,6 +530,37 @@ pub(crate) fn corrupt(error: &CommitError) -> bool {
     }
 }
 
+/// The nodes `node` links to, or `None` where `named` holds of one of them, or
+/// of a value too large for its row that `node` holds a key of. What does not
+/// decode names nothing.
+fn below(node: &CorpusNode, named: &impl Fn(&NodeHash) -> bool) -> Option<Vec<NodeHash>> {
+    let spilled = |key: Vec<u8>| {
+        let key = Key::from(key);
+        let hash = key.value_spill_hash();
+        let hash = hash.and_then(|hash| <[u8; 32]>::try_from(hash).ok());
+        hash.is_some_and(|hash| named(&NodeHash::from(hash)))
+    };
+    match node.body() {
+        NodeBody::Segment(segment) => {
+            let mut found = false;
+            let _ = segment.for_each_entry::<Key, _>(|key, _| {
+                found = found || spilled(key.to_vec());
+                Ok(())
+            });
+            (!found).then(Vec::new)
+        }
+        NodeBody::Index(index) => {
+            let buffered = index.all_novelty::<Key>().unwrap_or_default();
+            if buffered.into_iter().any(|entry| spilled(entry.key)) {
+                return None;
+            }
+            let links = index.links().unwrap_or_default();
+            let links: Vec<_> = links.into_iter().map(|link| link.node).collect();
+            (!links.iter().any(named)).then_some(links)
+        }
+    }
+}
+
 /// A store answering from the local archive alone: every node read, block
 /// load and blob load it performs is local, so a block this replica does
 /// not hold reads as absent instead of being fetched, and nothing is
@@ -1355,8 +1386,9 @@ impl Durables {
     }
 
     /// Whether `tree` names a block `text`, the text of a failed read,
-    /// says could not be read: its root, or a block a node of it this
-    /// replica holds links to. Asks the local archive alone.
+    /// says could not be read: its root, a block a node of it this replica
+    /// holds links to, or a value too large for its row that such a node
+    /// holds a key of. Asks the local archive alone.
     pub(crate) async fn names(
         &self,
         tree: &TreeReference,
@@ -1397,17 +1429,9 @@ impl Durables {
             else {
                 continue;
             };
-            let NodeBody::Index(index) = node.body() else {
-                continue;
-            };
-            let Ok(links) = index.links() else {
-                continue;
-            };
-            for link in links {
-                if named(&link.node) {
-                    return true;
-                }
-                frontier.push(link.node);
+            match below(&node, &named) {
+                Some(links) => frontier.extend(links),
+                None => return true,
             }
         }
         false

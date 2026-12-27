@@ -1,7 +1,6 @@
 //! A save that wakes an effect lands while a layer the effect reads is away,
 //! and the effect fires once the layer reads (#1598).
 
-use anyhow::Context as _;
 use dialog_corpus::{Composite, DialogCorpusError, MAX_DEPTH, Selector};
 use dialog_query::rule::DeduceDescriptor;
 
@@ -312,7 +311,7 @@ async fn settles<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
             stacked!(branch, &operator, copied("doc/state", "doc/draft", None)?);
             if whose == "peers" {
                 let mut saved = Changes::new();
-                rule.assert(&mut saved);
+                rule.clone().assert(&mut saved);
                 arrive(&branch, &operator, saved).await?;
             }
             let away = [(root(&minted), fault)];
@@ -353,6 +352,46 @@ async fn settles<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
             assert_eq!(waits, [], "{case}: it waits no more");
             assert_eq!(after(&branch, &operator).await?, [NONE, NONE], "{case}");
         }
+    }
+    Ok(())
+}
+
+/// A layer whose tree is here, and a value of it too large for its row is not,
+/// is away for the effect that reads the value: the save lands, and the effect
+/// fires once the value is there. A save that wakes no such read lands too,
+/// and fires what it wakes.
+async fn too_large<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let large = "z".repeat(40_000);
+    let mut rows = write(PRIMARY, "doc/title", "doc:8", &large)?;
+    rows.merge(write(PRIMARY, "doc/title", "doc:9", &large)?);
+    let minted = mint_apart(&repo, &operator, "rows", rows).await?;
+    let value = Blake3Hash::hash(large.as_bytes());
+    for (case, fault) in [("away", Fault::Away), ("absent", Fault::Absent)] {
+        let effects = vec![effect(None, None)?];
+        let branch = holding(&repo, &operator, case, effects, &minted).await?;
+        let written = async || -> Result<Vec<String>> {
+            HeldCaches::of(&operator).clear();
+            branch.refresh(&operator).await?;
+            let stack = branch.stack().perform(&operator).await?;
+            seen(&stack, &operator, None).await
+        };
+        stacked!(branch, &operator, done(&["doc:8"])?);
+        let mut fires = vec![row("doc:8", &large)];
+        assert!(written().await? == fires, "{case}: with every layer there");
+        let away = [(value.clone(), fault)];
+        let failed = commit_without(&repo, &operator, case, &away, done(&["doc:2"])?).await?;
+        assert_eq!(failed, 0, "{case}: nothing asks for the value");
+        fires.insert(0, row("doc:2", "a"));
+        assert!(written().await? == fires, "{case}: it fires with the save");
+        let before = branch.revision();
+        let failed = commit_without(&repo, &operator, case, &away, done(&["doc:9"])?).await?;
+        assert_ne!(failed, 0, "{case}: the effect asks for the value");
+        assert!(written().await? == fires, "{case}: before");
+        assert_ne!(branch.revision(), before, "{case}: it landed");
+        stacked!(branch, &operator, note("doc:60")?);
+        fires.push(row("doc:9", &large));
+        assert!(written().await? == fires, "{case}: once it is there");
     }
     Ok(())
 }
@@ -816,6 +855,9 @@ on_both_providers! {
     derived:
         it_saves_while_an_effect_over_what_is_derived_waits_on_a_volatile_replica,
         it_saves_while_an_effect_over_what_is_derived_waits_on_a_filesystem_replica;
+    too_large:
+        it_saves_while_a_large_value_an_effect_reads_is_away_on_a_volatile_replica,
+        it_saves_while_a_large_value_an_effect_reads_is_away_on_a_filesystem_replica;
     into_away:
         it_saves_while_a_layer_an_effect_writes_into_is_away_on_a_volatile_replica,
         it_saves_while_a_layer_an_effect_writes_into_is_away_on_a_filesystem_replica;

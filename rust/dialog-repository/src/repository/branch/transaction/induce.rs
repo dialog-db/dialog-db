@@ -1629,7 +1629,8 @@ async fn unread_through(
         let Some(revision) = &durable.revision else {
             continue;
         };
-        if !state.names(&revision.tree, &text, store).await {
+        // Boxed, so a commit whose reads succeed does not carry the walk.
+        if !Box::pin(state.names(&revision.tree, &text, store)).await {
             continue;
         }
         if changes.iter_in().any(|(layer, ..)| *layer == durable.layer) {
