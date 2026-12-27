@@ -2056,30 +2056,44 @@ async fn it_names_the_retraction_that_took_the_fitting_definition() -> Result<()
 
 /// A kept rule that leaves out a case its target does not list is warned of at
 /// the retraction that leaves it that case alone, as it is written after it. It
-/// is not warned of at the one that takes the case away.
+/// is not warned of at the one that takes the case away. So it is whichever
+/// definition was saved first, in documents of their own or in one, and where
+/// the rule is saved between them.
 #[dialog_common::test]
 async fn it_warns_at_the_retraction_that_leaves_only_cases_not_listed() -> Result<()> {
-    let mut analyzer = claimed()?;
     let claims = "(claim (:g/ok [:done :todo]) :xyz.g/ok) (claim (:g/late [:late]) :xyz.g/late)
         (claim (:out/g* [:done :todo]) :xyz.out/g)";
-    assert!(taken(&mut analyzer, claims));
-    let listed = retraction(&mut analyzer, "(concept (?x :k/g* ?v) (?x :g/ok ?v))");
-    let late = retraction(&mut analyzer, "(concept (?x :k/g* ?v) (?x :g/late ?v))");
+    let listed = "(concept (?x :k/g* ?v) (?x :g/ok ?v))";
+    let late = "(concept (?x :k/g* ?v) (?x :g/late ?v))";
     let write = "(deduce (?t :out/g* ?v) (?t :k/g* ?v))";
-    let mut after = analyzer.clone();
-    assert!(taken(&mut after, &listed));
-    let after = unmet(&check(&after, write));
+    let mut both = claimed()?;
+    assert!(taken(&mut both, claims));
+    let gone_listed = retraction(&mut both.clone(), listed);
+    let gone_late = retraction(&mut both.clone(), late);
+    assert!(taken(&mut both, late));
+    let after = unmet(&check(&both, write));
     assert_eq!(after.len(), 1, "{after:?}");
-    let first = check(&analyzer, write);
-    let warned = first.diagnostics().iter();
-    assert!(warned.clone().any(|said| said.message.contains(":late")));
-    analyzer.applied(&first);
 
-    let said = unmet(&check(&analyzer, &listed));
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].ends_with(&after[0]), "{said:?} and {after:?}");
-    let gone = check(&analyzer, &late);
-    assert_eq!(gone.diagnostics().len(), 0, "{:?}", gone.diagnostics());
+    for documents in [
+        vec![listed.into(), late.into(), write.into()],
+        vec![late.into(), listed.into(), write.into()],
+        vec![listed.into(), write.into(), late.into()],
+        vec![format!("{listed} {late}"), write.into()],
+        vec![format!("{late} {listed}"), write.into()],
+        vec![format!("{listed} {late} {write}")],
+        vec![format!("{write} {late} {listed}")],
+    ] {
+        let mut analyzer = claimed()?;
+        assert!(taken(&mut analyzer, claims));
+        for document in &documents {
+            assert!(taken(&mut analyzer, document), "{documents:?}");
+        }
+        let said = unmet(&check(&analyzer, &gone_listed));
+        assert_eq!(said.len(), 1, "{documents:?}: {said:?}");
+        assert!(said[0].ends_with(&after[0]), "{said:?} and {after:?}");
+        let gone = check(&analyzer, &gone_late);
+        assert_eq!(gone.diagnostics().len(), 0, "{:?}", gone.diagnostics());
+    }
     Ok(())
 }
 
