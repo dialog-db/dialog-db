@@ -7903,19 +7903,20 @@ only, while `(?p :a/i ?v) (?v = 4)` found the `4.3` as well.
 What this changes for you:
 
 - **The two spellings mean one thing**, and are one rule: in a select, a
-  `deduce`, a `concept`, an effect, under `unless`, and in a live query.
+  `deduce`, an `assert` with premises, an effect, under `unless`, and in a
+  live query.
 - **Under `any`** nothing changes: a number is found as it is stored.
 - **Under `float`**, `9007199254740993` finds a stored `9007199254740993`,
   which a `float` reads as the float nearest it. No number written out found
   it.
 - **A number the type does not hold** is refused where it is written, as
   before: `4.3` under `integer`, `-4` under `natural`.
-- **A `concept`** that ties a number to what it reads, and reads it again under
+- **An `assert`** that ties a number to what it reads, and reads it again under
   `unless` by a claim that cannot hold it, is accepted, as in a select and a
   `deduce`: `(?p :a/any ?v) (unless (?p :a/i ?v)) (?v = 4.3)`. The `unless`
   hides nothing.
-- **What a concept concludes** of a number tied to a `float` read is the float
-  read, as in a `deduce`: `(concept (?p :k/d {:v ?v}) (?p :a/f ?v) (?v = 9007199254740993))`
+- **What an `assert` concludes** of a number tied to a `float` read is the float
+  read, as in a `deduce`: `(assert (?p :k/d {:v ?v}) (?p :a/f ?v) (?v = 9007199254740993))`
   gives `9007199254740992`, where it gave the number as written.
 - **Rust:** a number given to a concept's field is met by what the field reads:
   `4` of a field declared `natural:` finds a stored `4.3`, and `4.3` finds
@@ -7943,7 +7944,7 @@ variable that is `4` found different rows was a surprise in every form.
   body finds the numbers that are that number.
 - **The same text submitted again** is another rule, for its body names the
   type. The older one stays and answers beside it until it is retracted. Under
-  `any` a number written in the read makes the rule it was, and a concept that
+  `any` a number written in the read makes the rule it was, and an `assert` that
   ties a number by `=` is another rule there too.
 
 ### A concept that reads another concept's optional field keeps the rows without it

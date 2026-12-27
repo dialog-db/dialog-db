@@ -13,13 +13,16 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context as _, Result};
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step};
 use dialog_query::rule::DeductiveRuleDescriptor;
 use serde_json::json;
 
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
+#[path = "support/driven.rs"]
+mod driven;
+use driven::check;
 
 /// The numbers stored, and what an `integer` reads each as.
 const STORED: [(&str, i64); 7] = [
@@ -187,14 +190,15 @@ async fn it_reads_a_written_number_through_the_claims_type() -> Result<()> {
 }
 
 /// The rules `document` compiles to, by identity, or what it refuses.
-fn identities(document: &str) -> Result<Vec<String>> {
+async fn identities(document: &str) -> Result<Vec<String>> {
     let checked = check(
         &Analyzer::new()?,
         &format!(
             "(claim :x/int :the nb.x/n :as integer) (claim :x/all :the nb.x/n :as any)\n\
              (claim :o/a :the nb.o/a :as boolean)\n{document}"
         ),
-    );
+    )
+    .await?;
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("{}", refused.message);
     }
@@ -212,8 +216,8 @@ fn identities(document: &str) -> Result<Vec<String>> {
 /// so they are one rule, however the number is spelled and wherever the tie
 /// stands.
 #[dialog_common::test]
-fn it_is_one_rule_with_the_number_tied_to_the_read() -> Result<()> {
-    let written = identities("(assert (?p :o/a true) (?p :x/int 4))")?;
+async fn it_is_one_rule_with_the_number_tied_to_the_read() -> Result<()> {
+    let written = identities("(assert (?p :o/a true) (?p :x/int 4))").await?;
     assert_eq!(written.len(), 1);
     for body in [
         "(?p :x/int 4.0)",
@@ -222,12 +226,12 @@ fn it_is_one_rule_with_the_number_tied_to_the_read() -> Result<()> {
         "(4 = ?w) (?p :x/int ?w)",
     ] {
         assert_eq!(
-            identities(&format!("(assert (?p :o/a true) {body})"))?,
+            identities(&format!("(assert (?p :o/a true) {body})")).await?,
             written,
             "{body}"
         );
     }
-    let exact = identities("(assert (?p :o/a true) (?p :x/all 4))")?;
+    let exact = identities("(assert (?p :o/a true) (?p :x/all 4))").await?;
     assert_ne!(
         exact, written,
         "a claim of `any` reads each number as it is"
@@ -238,9 +242,9 @@ fn it_is_one_rule_with_the_number_tied_to_the_read() -> Result<()> {
 /// A number no value of the claim's type is, is refused where it is
 /// written, as a write of it is.
 #[dialog_common::test]
-fn it_refuses_a_number_the_claims_type_does_not_hold() {
+async fn it_refuses_a_number_the_claims_type_does_not_hold() {
     for body in ["(?p :x/int 4.3)", "(?p :x/int ?v) (?v = 4.3)"] {
-        let refused = identities(&format!("(assert (?p :o/a true) {body})"));
+        let refused = identities(&format!("(assert (?p :o/a true) {body})")).await;
         let said = refused.expect_err(body).to_string();
         assert!(said.contains("4.3") && said.contains("integer"), "{said}");
     }
@@ -291,7 +295,7 @@ async fn it_finds_an_integer_above_the_greatest_i64() -> Result<()> {
 
 /// A number tied to a variable that some read reads, and read again under
 /// `unless` by a claim whose type holds no such number, hides nothing: no
-/// `integer` is `4.3`. A `concept` answers it as a `deduce` and a select do
+/// `integer` is `4.3`. An `assert` answers it as a `deduce` and a select do
 /// (#1592).
 #[dialog_common::test]
 async fn it_asks_an_unless_of_a_number_its_claim_does_not_hold() -> Result<()> {
