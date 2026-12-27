@@ -54,11 +54,14 @@ fn derived(layer: Option<&Entity>) -> Result<PremiseQuery> {
     )?)
 }
 
-/// `doc/r` deduced from `doc/base`.
+/// `doc/r` of `memory:notes` deduced from `doc/base` of any layer: which layer
+/// a rule concludes in is what its head says, wherever the rule is stored.
 fn rule() -> Result<DeductiveRule> {
     let concept = |the: &str| json!({ "with": { "v": { "the": the, "as": "boolean:" } } });
+    let mut head = concept("doc/r");
+    head["with"]["v"]["in"] = json!("memory:notes");
     let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
-        "deduce": concept("doc/r"),
+        "deduce": head,
         "when": [{
             "assert": concept("doc/base"),
             "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "v" } } }
