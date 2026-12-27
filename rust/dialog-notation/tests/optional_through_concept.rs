@@ -555,8 +555,8 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
 }
 
 /// A rule that names a member that may be missing and concludes without it
-/// keeps the record that lacks it, as a select of the same read does, over a
-/// relation of one value and of many. A member of another type is no such
+/// keeps the record that lacks it, as a select of the same read does, whether
+/// it reads the last value or every one. A member of another type is no such
 /// record to either.
 #[dialog_common::test]
 async fn it_concludes_of_a_record_without_a_member_it_does_not_say() -> Result<()> {
@@ -571,7 +571,6 @@ async fn it_concludes_of_a_record_without_a_member_it_does_not_say() -> Result<(
             notebook
                 .submit(&format!(
                     "(claim :c/a :the xyz.c/a :as any)
-                     (claim :c/a* :the xyz.c/many :as any)
                      (claim :o/v* :the xyz.o/v :as any)
                      (assert (c:1 {relation} {{:n 2}}))
                      (assert (c:2 {relation} {{:n 3 :m \"t\"}}))
