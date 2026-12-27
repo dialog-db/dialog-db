@@ -51,6 +51,12 @@ pub enum Replicated {
 /// [`every`](Self::every) ticks. Each tick also pushes the branch's own
 /// commits.
 ///
+/// A pull that fails is tried again on its own, whether or not the host
+/// ticks: after a wait which doubles each time in a row up to a minute,
+/// and starts over once a pull ends well. So a head that was delivered
+/// while this branch committed is pulled though the watch does not deliver
+/// it twice. Each try that fails is answered as an error.
+///
 /// The stream does the work only while it is read, and holds nothing of
 /// the environment but the borrow: a host that stops reading it pauses
 /// replication, and the next head it reads is the newest. Nothing it
@@ -146,6 +152,8 @@ enum Event {
     /// The time to begin again a watch that ended or could not be begun
     /// came.
     Rewatch,
+    /// The time to try again a pull that failed came.
+    Retry,
     /// The host's tick.
     Tick,
 }
@@ -210,6 +218,75 @@ impl Rewatch {
     }
 }
 
+/// How long to wait before trying again the first pull that failed. One that
+/// lost to a commit of this branch has its blocks already, so it is short.
+const FIRST_RETRY: Duration = Duration::from_millis(100);
+
+/// The longest wait before trying a pull again, however many times in a row
+/// it failed.
+const LAST_RETRY: Duration = Duration::from_secs(60);
+
+/// A pull that failed and is to be tried again. A watch delivers each head
+/// once, so what it delivered is remembered here until a pull ends well.
+#[derive(Default)]
+struct Owed {
+    /// Whether a pull is owed, and if so whether the upstreams are to be
+    /// asked where they stand.
+    pull: Option<bool>,
+    /// How many pulls in a row failed.
+    failed: u32,
+    /// Whether a wait for the next try is under way.
+    waiting: bool,
+}
+
+impl Owed {
+    /// Take note of how a pull that asked the upstreams (`confirm`), or did
+    /// not, ended: answers how long to wait before the next try, where one
+    /// is owed and nothing waits for it yet.
+    fn note(&mut self, ended_well: bool, confirm: bool) -> Option<Duration> {
+        if ended_well {
+            // Merging what is recorded does not answer where they stand.
+            if confirm || self.pull != Some(true) {
+                self.pull = None;
+                self.failed = 0;
+            }
+        } else {
+            self.pull = Some(confirm || self.pull == Some(true));
+        }
+        if self.pull.is_none() || self.waiting {
+            return None;
+        }
+        self.waiting = true;
+        let doubled = 2u32.saturating_pow(self.failed);
+        self.failed += 1;
+        Some(FIRST_RETRY.saturating_mul(doubled).min(LAST_RETRY))
+    }
+
+    /// The wait is over: whether a pull is still owed, and if so whether it
+    /// asks the upstreams.
+    fn due(&mut self) -> Option<bool> {
+        self.waiting = false;
+        self.pull
+    }
+}
+
+/// The event that says a wait of `delay` before a pull is tried again is
+/// over.
+fn retry<'a>(delay: Duration) -> Source<'a> {
+    let delay = spread(delay, nanoseconds());
+    source(stream::once(async move {
+        time::sleep(delay).await;
+        Event::Retry
+    }))
+}
+
+/// Whether the pull of a [`sync`] that answered `done` ended well.
+fn pulled_well(done: &[Result<Replicated, ReplicateError>]) -> bool {
+    !done
+        .iter()
+        .any(|item| matches!(item, Err(ReplicateError::Pull(_))))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 type Source<'a> = BoxStream<'a, Event>;
 #[cfg(target_arch = "wasm32")]
@@ -258,6 +335,7 @@ where
             let mut unwatched: Vec<Target> = Vec::new();
             let mut unsupported: Vec<Target> = Vec::new();
             let mut rewatch = Rewatch::default();
+            let mut owed = Owed::default();
             let mut local = false;
             if pull {
                 if let Err(error) = resolve(branch, env).await {
@@ -276,8 +354,14 @@ where
                 }
             }
 
-            // Catch up once, as the stream begins.
-            for item in sync(branch, env, pull, push, true, &download).await {
+            // Catch up once, as the stream begins. Where an upstream stands
+            // is asked again by its watch, or by the host's ticks, so a try
+            // after this one does not ask.
+            let done = sync(branch, env, pull, push, true, &download).await;
+            if pull {
+                sources.extend(owed.note(pulled_well(&done), false).map(retry));
+            }
+            for item in done {
                 yield item;
             }
 
@@ -291,13 +375,17 @@ where
                     // it.
                     Event::Observed(target, Ok(Observation::Advanced(_) | Observation::Stale)) => {
                         rewatch.delivered(&target);
-                        for item in sync(branch, env, pull, push, false, &download).await {
+                        let done = sync(branch, env, pull, push, false, &download).await;
+                        sources.extend(owed.note(pulled_well(&done), false).map(retry));
+                        for item in done {
                             yield item;
                         }
                     }
                     Event::Observed(target, Ok(Observation::Diverged)) => {
                         rewatch.delivered(&target);
-                        for item in sync(branch, env, pull, push, true, &download).await {
+                        let done = sync(branch, env, pull, push, true, &download).await;
+                        sources.extend(owed.note(pulled_well(&done), true).map(retry));
+                        for item in done {
                             yield item;
                         }
                     }
@@ -306,7 +394,9 @@ where
                     // so no tick asks where it stands: ask now.
                     Event::Observed(_, Err(error)) => {
                         yield Err(error.into());
-                        for item in sync(branch, env, pull, push, true, &download).await {
+                        let done = sync(branch, env, pull, push, true, &download).await;
+                        sources.extend(owed.note(pulled_well(&done), true).map(retry));
+                        for item in done {
                             yield item;
                         }
                     }
@@ -327,6 +417,18 @@ where
                             yield item;
                         }
                     }
+                    // The head a failed pull was for may never be delivered
+                    // again, and a tick asks nothing of an upstream that is
+                    // watched.
+                    Event::Retry => {
+                        if let Some(confirm) = owed.due() {
+                            let done = sync(branch, env, pull, push, confirm, &download).await;
+                            sources.extend(owed.note(pulled_well(&done), confirm).map(retry));
+                            for item in done {
+                                yield item;
+                            }
+                        }
+                    }
                     Event::Tick => {
                         if pull {
                             for item in begin(branch, env, &mut unwatched, &mut unsupported, &mut rewatch, &mut sources).await {
@@ -334,7 +436,15 @@ where
                             }
                         }
                         let confirm = pull && (local || !unwatched.is_empty());
-                        for item in sync(branch, env, confirm, push, confirm, &download).await {
+                        let done = sync(branch, env, confirm, push, confirm, &download).await;
+                        // The next tick asks again, as often as the host
+                        // says: a try before it only merges what this one
+                        // learned.
+                        if confirm {
+                            let well = pulled_well(&done);
+                            sources.extend(owed.note(well, well).map(retry));
+                        }
+                        for item in done {
                             yield item;
                         }
                     }
@@ -491,7 +601,7 @@ mod spread_tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{Duration, spread};
+    use super::{Duration, FIRST_RETRY, LAST_RETRY, Owed, spread};
 
     /// A wait is moved to somewhere in its second half, never past it, so
     /// watches ended together are begun again apart.
@@ -503,6 +613,44 @@ mod spread_tests {
             assert!(spread >= wait / 2 && spread <= wait, "{seed}: {spread:?}");
         }
         assert_ne!(spread(wait, 1), spread(wait, 2_001));
+    }
+
+    /// A pull that goes on failing is tried again after a wait that doubles
+    /// up to the longest, one wait at a time, and starts over once a pull
+    /// ends well. A branch whose pulls end well waits for nothing.
+    #[dialog_common::test]
+    fn it_waits_longer_each_time_a_pull_fails_again() {
+        let mut owed = Owed::default();
+        assert_eq!(owed.note(true, false), None, "nothing is owed");
+        assert_eq!(owed.due(), None);
+
+        let mut wait = FIRST_RETRY;
+        for _ in 0..40 {
+            assert_eq!(owed.note(false, false), Some(wait));
+            assert_eq!(owed.note(false, false), None, "one wait at a time");
+            assert_eq!(owed.due(), Some(false));
+            wait = (wait * 2).min(LAST_RETRY);
+        }
+        assert_eq!(wait, LAST_RETRY);
+
+        assert_eq!(owed.note(true, false), None);
+        assert_eq!(owed.note(false, false), Some(FIRST_RETRY));
+
+        // A pull that lands while the next try is waited for settles it.
+        assert_eq!(owed.note(true, false), None);
+        assert_eq!(owed.due(), None);
+    }
+
+    /// Where the upstreams were to be asked where they stand, a pull that did
+    /// not ask leaves that owed.
+    #[dialog_common::test]
+    fn it_owes_the_question_until_it_is_answered() {
+        let mut owed = Owed::default();
+        assert_eq!(owed.note(false, true), Some(FIRST_RETRY));
+        assert_eq!(owed.note(true, false), None);
+        assert_eq!(owed.due(), Some(true));
+        assert_eq!(owed.note(true, true), None);
+        assert_eq!(owed.due(), None);
     }
 }
 
@@ -516,8 +664,12 @@ mod tests {
 
     use super::Replicated;
     use crate::helpers::connect;
-    use crate::{Branch, ReplicateError, RepositoryExt as _, ResolveEnv, Revision, SiteAddress};
+    use crate::{
+        Branch, PublishError, PullError, ReplicateError, RepositoryExt as _, ResolveEnv, Revision,
+        SiteAddress,
+    };
     use anyhow::{Result, bail};
+    use dialog_common::time::{self, Duration};
     use dialog_corpus::{Fact, Instruction, Value};
     use dialog_peer::helpers::{test_session_with_peer, unique_name};
     use dialog_remote_ucan::UcanAddress;
@@ -526,9 +678,11 @@ mod tests {
     // natively: the browser half of a test never sees it.
     #[cfg(not(target_arch = "wasm32"))]
     use dialog_remote_ucan::helpers::Fault;
+    use futures_util::future::{Either, join, select};
     use futures_util::{Stream, StreamExt as _, pin_mut, stream};
-    #[cfg(not(target_arch = "wasm32"))]
-    use std::time::Duration;
+    use std::future::poll_fn;
+    use std::pin::Pin;
+    use std::task::Poll;
     use tokio::sync::mpsc::unbounded_channel;
 
     async fn commit<Env: ResolveEnv>(branch: &Branch, name: &str, env: &Env) -> Result<Revision> {
@@ -544,6 +698,17 @@ mod tests {
             .perform(env)
             .await?;
         Ok(branch.revision().expect("a commit leaves a head"))
+    }
+
+    /// What `future` answers where it is ready, polled once.
+    async fn poll_once<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
+        poll_fn(|context| {
+            Poll::Ready(match Pin::new(&mut *future).poll(context) {
+                Poll::Ready(answer) => Some(answer),
+                Poll::Pending => None,
+            })
+        })
+        .await
     }
 
     /// The next thing replication did, which must have gone right.
@@ -617,6 +782,122 @@ mod tests {
         };
         assert_eq!(delivered.tree, second.tree, "the watch delivers the push");
         assert_eq!(mirror.revision().map(|head| head.tree), Some(second.tree));
+        Ok(())
+    }
+
+    /// A commit that lands while a delivered head is being pulled refuses
+    /// that pull. The head is pulled again and the commit pushed, though no
+    /// other replica publishes, so the watch delivers nothing more, and the
+    /// host does not tick.
+    #[dialog_common::test]
+    async fn it_pulls_a_delivered_head_again_after_a_commit_got_in_the_way(
+        service: UcanServiceAddress,
+    ) -> Result<()> {
+        let site =
+            SiteAddress::Ucan(UcanAddress::new(&service.endpoint).with_socket(&service.socket));
+        rig!(operator, profile, site, writer, mirror);
+        commit(&writer, "base", &operator).await?;
+        writer.push().perform(&operator).await?;
+
+        let events = mirror
+            .replicate(crate::Download::MinimalRanges)
+            .perform(&operator);
+        pin_mut!(events);
+        next(&mut events).await?;
+
+        // The pull waits for the lock behind the commit, which so lands
+        // between the pull's reading of the head and its moving it. A pull
+        // that had not read it yet lands, and the race is set up again.
+        let mut mine = Vec::new();
+        for round in 0..20 {
+            let delivered = commit(&writer, &format!("theirs{round}"), &operator).await?;
+            let writing = mirror.writer();
+            let held = writing.lock().await;
+            let name = format!("mine{round}");
+            let mut committing = Box::pin(commit(&mirror, &name, &operator));
+            assert!(poll_once(&mut committing).await.is_none(), "it waits");
+            writer.push().perform(&operator).await?;
+            for _ in 0..50 {
+                assert!(poll_once(&mut events.next()).await.is_none(), "it waits");
+                time::sleep(Duration::from_millis(10)).await;
+            }
+            drop(held);
+            let (committed, first) = join(committing, events.next()).await;
+            mine.push((committed?, delivered));
+            if matches!(
+                &first,
+                Some(Err(ReplicateError::Pull(PullError::Publish(
+                    PublishError::VersionMismatch { .. }
+                ))))
+            ) {
+                break;
+            }
+            assert!(matches!(first, Some(Ok(_))), "{first:?}");
+        }
+        assert!(mine.len() < 20, "no commit got in the way of a pull");
+
+        // What the refused pull was for is taken, and the commit sent.
+        let settled = Box::pin(async {
+            loop {
+                match events.next().await {
+                    Some(Ok(Replicated::Pushed(head))) => break Some(head),
+                    Some(_) => {}
+                    None => break None,
+                }
+            }
+        });
+        let pushed = match select(settled, Box::pin(time::sleep(Duration::from_secs(20)))).await {
+            Either::Left((Some(pushed), _)) => pushed,
+            _ => bail!("the branch neither pulled nor pushed again"),
+        };
+        assert_eq!(mirror.revision(), Some(pushed.clone()));
+        writer
+            .pull(crate::Download::MinimalRanges)
+            .perform(&operator)
+            .await?;
+        assert_eq!(
+            writer.revision().map(|head| head.tree),
+            Some(pushed.tree),
+            "the writer had nothing the mirror did not take"
+        );
+        Ok(())
+    }
+
+    /// A push refused because the upstream moved on is made again once the
+    /// head it moved to is delivered.
+    #[dialog_common::test]
+    async fn it_pushes_again_after_the_upstream_moved_on(
+        service: UcanServiceAddress,
+    ) -> Result<()> {
+        let site =
+            SiteAddress::Ucan(UcanAddress::new(&service.endpoint).with_socket(&service.socket));
+        rig!(operator, profile, site, writer, mirror);
+        commit(&writer, "base", &operator).await?;
+        writer.push().perform(&operator).await?;
+
+        let events = mirror
+            .replicate(crate::Download::MinimalRanges)
+            .every(stream::iter([(), ()]).chain(stream::pending()))
+            .perform(&operator);
+        pin_mut!(events);
+        next(&mut events).await?;
+
+        // Nothing is read of the watch until the ticks have pushed.
+        commit(&mirror, "mine", &operator).await?;
+        commit(&writer, "theirs", &operator).await?;
+        writer.push().perform(&operator).await?;
+        let pushed = loop {
+            match events.next().await {
+                Some(Ok(Replicated::Pushed(head))) => break head,
+                Some(_) => {}
+                None => bail!("replication ended"),
+            }
+        };
+        writer
+            .pull(crate::Download::MinimalRanges)
+            .perform(&operator)
+            .await?;
+        assert_eq!(writer.revision().map(|head| head.tree), Some(pushed.tree));
         Ok(())
     }
 
