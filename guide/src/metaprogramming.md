@@ -19,7 +19,7 @@ Some things Alice and Bob buy every week. Bob wants a second checkbox on each it
 (claim :grocery/toggle-weekly :the demo.grocery/toggle-weekly :as {:item entity})
 ```
 
-It also takes an effect. The toggle of [Commands and Effects](./commands.md#an-effect) reads whether an item is done from its line, and a line has no weekly flag in it. So Bob writes the toggle to read its flag directly, copies it, and changes two names:
+It also takes an effect. The toggle of [Commands and Effects](./commands.md#an-effect) reads whether an item is done from its line, and a line has no weekly flag in it. So Bob writes the toggle to read its flag directly, and takes the first one back by its name, as he took back a rule in [Joining Two Apps](./adapting.md#an-item-that-is-the-right-thing), so that one tap is not received twice. Then he copies the new one and changes two names:
 
 ```clj
 (effect (_ :grocery/toggle! {:item ?item})
