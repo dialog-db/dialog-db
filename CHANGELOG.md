@@ -1034,14 +1034,6 @@ Why: a name is the reader's, and says which of its fields a value is for.
 
 #### Compatibility and migration
 
-- A rule that writes a variable into a listing has a new identity (#1257),
-  unless it was written with the listing on its read. A stored one runs as it
-  did: its body does not say which cases its target lists, so
-  `Branch::upgrade_rules` leaves it, and cannot name it. Submit its source
-  again and both stand, the old one unguarded, so retract that first: an
-  effect by its name, a deduction by its entity. No release stores such a
-  rule; a branch written by an unreleased build may. 0.6 only reads the new
-  body: it holds the slot `among` (#1311).
 - Nothing stored or synced changes.
 
 ### An `unless` that ties a missing value to a record answers
@@ -1225,28 +1217,28 @@ as if it never were.
 
 [#1932](https://github.com/dialog-db/dialog-db/pull/1932), for [#1257](https://github.com/dialog-db/dialog-db/issues/1257).
 
-A claim that lists its cases, `(claim (:out/s* [:done :todo]) …)`, could come
-to hold `:huge`: a rule read a relation listing the same cases, and a second
-claim of that relation, or a second definition of a concept, brought in
-another. The check cannot see what a peer writes later. Now the rule itself
+A claim that lists its cases, `(claim :out/s* :the xyz.out/s :as [:done :todo])`,
+could come to hold `:huge`: a rule read a relation listing the same cases, and
+a second claim of that relation, or a second definition of a concept, brought
+in another. The check cannot see what a peer writes later. Now the rule itself
 reads by the cases of what it writes into, as if its author had written
 `([:done :todo] ?v)` on the read.
 
 What this changes for you:
 
-- A rule that writes a variable into a claim listing its cases, by a
-  `deduce`, a `concept` with such a claim or an effect's `assert`, whole, as a
-  member or under a key, concludes those cases alone. It is so whatever
+- A rule that writes a variable into a claim listing its cases, by an
+  `assert`, a `deduce` of a map or an effect, whole, as a member or under a
+  key, concludes those cases alone. It is so whatever
   arrives, in whatever order, and on every replica.
 - **More is accepted.** A value of a relation claimed `any`, or of a concept
   no claim is written for, was refused into a listing, `Error::Unlisted`. It
   is taken and read by the cases, as one written into `text` is read as text:
 
   ```clj
-  (claim (:todo/state [:open :done]) :xyz.todo/state)
-  (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
-  (concept (?t :app.todo/item {:state ?s}) (?t :todo/state ?s))
-  (deduce (?t :todo/shown* ?s) (?t :app.todo/item {:state ?s}))
+  (claim :todo/state :the xyz.todo/state :as [:open :done])
+  (claim :todo/shown* :the xyz.todo/shown :as [:open :done])
+  (assert (?t :app.todo/item {:state ?s}) (?t :todo/state ?s))
+  (assert (?t :todo/shown* ?s) (?t :app.todo/item {:state ?s}))
   ```
 
 - Where a definition known here gives a case the target does not list, the
@@ -18920,6 +18912,14 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A rule that writes a variable into a listing has a new identity (#1257),
+  unless it was written with the listing on its read. A stored one runs as it
+  did: its body does not say which cases its target lists, so
+  `Branch::upgrade_rules` leaves it, and cannot name it. Submit its source
+  again and both stand, the old one unguarded, so retract that first: an
+  effect by its name, a deduction by its entity. No release stores such a
+  rule; a branch written by an unreleased build may. 0.6 only reads the new
+  body: it holds the slot `among` (#1311).
 - A form that holds `...` among the parts of a list, a set or a call, with
   or without a backtick before it, has another value, and so another
   entity, when this release reads its text. No release before this one
