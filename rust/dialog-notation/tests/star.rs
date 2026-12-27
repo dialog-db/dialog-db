@@ -21,8 +21,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Claim, Relations};
-use dialog_notation::{Analyzer, Error, Syntax, check};
+use dialog_notation::{Analyzer, Error, Syntax};
 
 #[path = "support/session.rs"]
 mod session;

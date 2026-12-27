@@ -23,6 +23,7 @@ use dialog_query::{
     Proposition, Term, Type,
 };
 use serde_json::{Value as Json, json};
+use std::collections::BTreeSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -49,9 +50,23 @@ async fn rows<S: PeerSpace>(
     selected: &[&str],
     layer: &str,
 ) -> Result<Vec<String>> {
+    rows_of(stack, env, vec![premise], selected, layer).await
+}
+
+/// The same of `premises` together.
+async fn rows_of<S: PeerSpace>(
+    stack: &Stack,
+    env: &Peer<S, Session>,
+    premises: Vec<Proposition>,
+    selected: &[&str],
+    layer: &str,
+) -> Result<Vec<String>> {
     // The entity is always selected, so a read of constants selects too.
     let query = PremiseQuery::new(
-        vec![Premise::Assert(premise)],
+        premises
+            .into_iter()
+            .map(Premise::Assert)
+            .collect::<Vec<_>>(),
         ["this"].iter().chain(selected).copied(),
     )?;
     let found: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
@@ -241,6 +256,174 @@ fn answered(
         .collect()
 }
 
+/// The read that binds `value` to the number `doc:2` holds.
+fn ask() -> Result<AttributeQuery> {
+    Ok(AttributeQuery::new(
+        Term::<Relation>::from(Relation::from(
+            "ask/value".parse::<dialog_corpus::Relation>()?,
+        )),
+        Term::from(entity("doc:2")),
+        Term::var("value"),
+        Term::blank(),
+        Some(Cardinality::Many),
+    ))
+}
+
+/// A number an earlier read binds, met in a free layer, in each layer named
+/// and across them all, by a read of a type that rounds (`natural`), one of a
+/// type that does not (`any`) and a concept's field: a row for each layer that
+/// holds what the read reads as it, under that layer (#1806). The earlier read
+/// names its entity, so it runs first and the other is looked up by the number.
+/// A third read in the same free layer then finds what that layer holds.
+async fn joined<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    let mut wrong = Vec::new();
+    let one_twice = vec![
+        (Value::UnsignedInt(1), "memory:a"),
+        (Value::UnsignedInt(1), "memory:z"),
+    ];
+    for claims in cells().into_iter().chain([one_twice]) {
+        let stack = holding(&peers, &claims, None).await?;
+        let mut changes = Changes::new();
+        dialog_query::the!("ask/value")
+            .of(entity("doc:2"))
+            .is(1u32)
+            .at(entity("memory:"))
+            .assert(&mut changes);
+        for layer in LAYERS {
+            dialog_query::the!("side/value")
+                .of(entity("doc:1"))
+                .is(format!("held in {layer}"))
+                .at(entity(layer))
+                .assert(&mut changes);
+        }
+        stack.assert(changes).perform(env).await?;
+        stack.settle(env).await?;
+        for (cardinality, spelled) in [(Cardinality::One, "one"), (Cardinality::Many, "many")] {
+            let one = cardinality == Cardinality::One;
+            let natural = Term::typed_var("value", Kind::from(Type::UnsignedInt));
+            let any = Term::<Any>::var("value");
+            let met = |held: &[&(Value, &str)], layer: &str, typed: bool| {
+                let met = format!("{:?} in {layer}", Some(Value::UnsignedInt(1)));
+                let found = match typed {
+                    true => answered(held, one, &natural, layer, true).contains(&met),
+                    false => {
+                        let asked = Term::Constant(Value::UnsignedInt(1));
+                        !answered(held, one, &asked, layer, false).is_empty()
+                    }
+                };
+                found.then_some(met).into_iter().collect::<Vec<_>>()
+            };
+            let within = |layer: &str| -> Vec<&(Value, &str)> {
+                claims.iter().filter(|(_, at)| *at == layer).collect()
+            };
+            let each = |typed: bool| -> Vec<String> {
+                LAYERS
+                    .iter()
+                    .flat_map(|layer| met(&within(layer), layer, typed))
+                    .collect()
+            };
+            let all: Vec<_> = claims.iter().collect();
+            let mut reads = vec![
+                (
+                    "the pair in a free layer".to_string(),
+                    concept(pair(spelled, Some(var("layer")))?, &natural, true),
+                    "",
+                    each(true),
+                ),
+                (
+                    "the pair across the layers".to_string(),
+                    concept(pair(spelled, None)?, &natural, false),
+                    "any",
+                    met(&all, "any", true),
+                ),
+            ];
+            for (kind, value, typed) in [("natural", &natural, true), ("any", &any, false)] {
+                reads.push((
+                    format!("{kind} in a free layer"),
+                    attribute(cardinality, value, Term::var("layer"))?,
+                    "",
+                    each(typed),
+                ));
+                reads.push((
+                    format!("{kind} across the layers"),
+                    attribute(cardinality, value, Term::blank())?,
+                    "any",
+                    met(&all, "any", typed),
+                ));
+                for layer in LAYERS {
+                    reads.push((
+                        format!("{kind} in {layer}"),
+                        attribute(cardinality, value, Term::from(entity(layer)))?,
+                        layer,
+                        met(&within(layer), layer, typed),
+                    ));
+                }
+            }
+            for (kind, value, typed) in [("natural", &natural, true), ("any", &any, false)] {
+                let side = AttributeQuery::new(
+                    Term::<Relation>::from(Relation::from(
+                        "side/value".parse::<dialog_corpus::Relation>()?,
+                    )),
+                    Term::var("this"),
+                    Term::<Any>::var("side"),
+                    Term::blank(),
+                    Some(Cardinality::Many),
+                )
+                .with_layer(Term::var("layer"));
+                let premises = vec![
+                    Proposition::from(ask()?),
+                    attribute(cardinality, value, Term::var("layer"))?,
+                    Proposition::from(side),
+                ];
+                let query = PremiseQuery::new(
+                    premises
+                        .into_iter()
+                        .map(Premise::Assert)
+                        .collect::<Vec<_>>(),
+                    ["this", "side"],
+                )?;
+                let found: Vec<PremiseRow> =
+                    stack.query().select(query).perform(env).try_vec().await?;
+                let found: BTreeSet<String> = found
+                    .iter()
+                    .map(|row| format!("{:?}", row.get("side")))
+                    .collect();
+                let expected: BTreeSet<String> = LAYERS
+                    .iter()
+                    .filter(|layer| !met(&within(layer), layer, typed).is_empty())
+                    .map(|layer| format!("{:?}", Some(Value::String(format!("held in {layer}")))))
+                    .collect();
+                if found != expected {
+                    wrong.push(format!(
+                        "{claims:?} {spelled}, a read after {kind}: {found:?}, not {expected:?}"
+                    ));
+                }
+            }
+            for (what, read, layer, expected) in reads {
+                let premises = vec![Proposition::from(ask()?), read];
+                let selected: &[&str] = match layer {
+                    "" => &["value", "layer"],
+                    _ => &["value"],
+                };
+                let found = rows_of(&stack, env, premises, selected, layer).await?;
+                if found != expected {
+                    wrong.push(format!(
+                        "{claims:?} {spelled}, {what}: {found:?}, not {expected:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
 async fn scenario<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
     let env = &peers.0;
     let asked = [
@@ -341,4 +524,18 @@ async fn it_reads_a_number_in_each_layer_as_its_type_does() -> Result<()> {
 async fn it_reads_a_number_in_each_layer_as_its_type_does_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     scenario(filesystem_session_with_peer(root.path()).await?).await
+}
+
+#[dialog_common::test]
+async fn it_joins_a_number_in_the_layer_that_holds_it() -> Result<()> {
+    joined(test_session_with_peer().await).await
+}
+
+/// The same on the filesystem provider. A wasm build has no filesystem:
+/// there `it_joins_a_number_in_the_layer_that_holds_it` asks it.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_joins_a_number_in_the_layer_that_holds_it_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    joined(filesystem_session_with_peer(root.path()).await?).await
 }

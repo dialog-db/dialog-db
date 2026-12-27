@@ -217,6 +217,35 @@ say which rows there are:
    the messages are those of the page's author, whatever list inside goes on
    from `?o`.
 
+Which part asks which premise is one definition (#1362), and `ways.rs` has no
+other:
+
+- **A part's own ways.** It asks the premises that tie a thing it shows to
+  another that it shows or to the rows it stands in, and the nearest way to
+  what is determined on those. What the page or a row determines is one thing
+  with it, so a way between those two ties nothing. What a list inside shows
+  is on no way of the row around it, as long as the row holds together, and
+  to the row it stands in, without.
+- **Each other premise is asked once on a line**, the page, the lists around
+  a part, the part, and what is inside it. One that *hangs on one thing*, `(?a
+  :a/name _)` or an `unless`, is asked by the outermost part that has the
+  thing: a part has what it shows and what that determines, but what leads
+  there through a thing that a list inside shows, and what its own ways find.
+  One that is *one more way* between things had already is asked by the
+  innermost part that goes through one of them, or by the page or row where
+  no list does.
+
+So two things hold that no sentence says. *A condition that holds takes nothing
+away*: that the page asks one premise of `?c` moves no other. A condition needs
+its thing, so `(unless (?a :a/hidden _))` of the page's author leaves out a
+page with no author; and a list that nothing ties to the page is found by what
+is said of what it shows, so there a premise more, or a thing more that a row
+writes, can change which rows are found. And *writing one more thing takes no row away*:
+nothing above asks whether a determined thing is written. Over `(?p :p/one ?c)
+(?p :p/has* ?c) (?c :c/has* ?m)`, a page that has no `?c` stands with an empty
+list of the messages, whether it writes `?c` or not. Where two ways to a thing
+are equally near, both are asked.
+
 Whether a list shows an entity or a text it has one of makes no difference to any
 of the four (`tests/view.rs`,
 `it_draws_the_rows_that_the_four_sentences_say`; `tests/support/model.rs`
