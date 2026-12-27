@@ -3467,7 +3467,7 @@ where
         table.insert(&node, answer);
     }
     table.advance();
-    Ok(table.total(&node))
+    Ok(table.total_rows(&node).into_iter().cloned().collect())
 }
 
 /// The answer `matched`, a row of the body of a rule that reads no member of

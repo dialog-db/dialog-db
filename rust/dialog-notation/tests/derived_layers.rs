@@ -635,6 +635,63 @@ async fn reaches_within_each_layer<E: Writer>(mut space: Space<E>) -> Result<()>
     Ok(())
 }
 
+/// A read of a type on a circle gives the value of that type in each layer it
+/// reads, though the rules conclude from the newest of any type there: `:k/x`
+/// holds the texts, and never the numbers. A value two layers hold is read in
+/// both.
+async fn reads_a_type_on_a_circle_in_each_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
+    space
+        .submit(
+            "(claim (:k/e any) :xyz.k/e) (claim (:k/x any) :xyz.k/x)
+             (deduce (?t :k/e ?v :in ?l) (?t :k/x ?v :in ?l))
+             (deduce (?t :k/x ?v :in ?l) (?t :k/e ?v :in ?l))
+             (claim (:k/f any) :xyz.k/f) (claim (:k/g any) :xyz.k/g)
+             (deduce (?t :k/f ?v :in ?l) (?t :k/g ?v :in ?l))
+             (deduce (?t :k/g ?v :in ?l) (?t :k/f ?v :in ?l))",
+        )
+        .await?;
+    let reads = [
+        ("(?t :k/e (integer ?v) :in ?l)", vec!["1", "2"]),
+        ("(?t :k/e (text ?v) :in ?l)", vec!["\"x\"", "\"y\""]),
+        ("(?t :k/e (integer ?v))", vec!["1"]),
+        ("(?t :k/e (integer ?v) :in :session)", vec!["2"]),
+        ("(?t :k/e (text ?v) :in :session)", vec!["\"y\""]),
+        ("(?t :k/x (integer ?v) :in ?l)", vec![]),
+        ("(?t :k/x (text ?v) :in ?l)", vec!["\"x\"", "\"y\""]),
+        ("(?t :k/e ?v :in ?l)", vec!["\"x\"", "\"y\""]),
+        ("(?t :k/f (integer ?v) :in ?l)", vec![":memory", ":session"]),
+        ("(?t :k/f 3 :in ?l)", vec![":memory", ":session"]),
+        ("(?t :k/f (integer ?v) :in _)", vec!["3"]),
+    ];
+    let selects: Vec<_> = (reads.iter())
+        .map(|(read, _)| format!("(select {read})"))
+        .collect();
+    let facts = [
+        "(assert (t:1 :k/e 1))",
+        "(assert (t:1 :k/e \"x\"))",
+        "(assert (t:1 :k/f 3)) (assert (t:1 :k/f 3 :in :session))",
+        "(assert (t:1 :k/e 2 :in :session))",
+        "(assert (t:1 :k/e \"y\" :in :session))",
+    ];
+    let answers = space.answers(&selects, &facts).await?;
+    for ((read, values), rows) in reads.iter().zip(answers) {
+        assert_eq!(rows.len(), values.len(), "{read}: {rows:?}");
+        for value in values {
+            let held = |row: &&String| row.contains(&format!(" {value}"));
+            assert_eq!(rows.iter().filter(held).count(), 1, "{read}: {rows:?}");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_type_on_a_circle_in_each_layer() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    reads_a_type_on_a_circle_in_each_layer(Space::over(env, branch).await?).await
+}
+
 #[dialog_common::test]
 async fn it_concludes_in_the_layer_a_head_says() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
