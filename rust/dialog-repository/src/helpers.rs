@@ -1342,24 +1342,22 @@ impl<P> Failing<P> {
     }
 
     /// Refuse the `at`-th write of the kind `refusal` (counted from 1, from
-    /// now), once.
+    /// now) and every later one, as a full disk does, until
+    /// [`heal`](Self::heal). A write refused once alone may be made again:
+    /// a durable layer's is.
     pub fn refuse(&self, refusal: Refusal, at: u64) {
         *self.refusing.lock() = Some((refusal, at));
     }
 
-    /// Whether this is the write to refuse, of those `kinds` name.
+    /// The refusal this write meets, where it is one of the `kinds`.
     fn refuses(&self, kinds: &[Refusal]) -> Option<Refusal> {
         let mut refusing = self.refusing.lock();
-        let (refusal, left) = refusing.as_mut()?;
+        let (refusal, at) = refusing.as_mut()?;
         if !kinds.contains(refusal) {
             return None;
         }
-        *left -= 1;
-        let refusal = *refusal;
-        (*left == 0).then(|| {
-            *refusing = None;
-            refusal
-        })
+        *at = at.saturating_sub(1);
+        (*at == 0).then_some(*refusal)
     }
 
     /// Answer every read and write again.

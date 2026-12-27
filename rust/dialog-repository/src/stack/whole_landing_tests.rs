@@ -416,8 +416,8 @@ async fn it_leaves_a_dropped_write_whole_on_the_filesystem() -> Result<()> {
     leaves_a_dropped_write_whole(filesystem_session_with_peer(root.path()).await?).await
 }
 
-/// The store refuses a write at each set of tree nodes and at each cell it
-/// puts, in turn, or takes the cell and loses the answer. The write goes into
+/// The store refuses a write from each set of tree nodes and from each cell
+/// it puts on, in turn, or takes the cells and loses the answers. The write goes into
 /// the branch, a durable layer and `session:`: once the head is read again it
 /// is in all of them or in none, and in none where the tree of one of them
 /// was refused. The next write lands over it.
@@ -482,8 +482,15 @@ async fn it_leaves_a_refused_write_whole() -> Result<()> {
             };
             let found = read().await?;
             let whole = |at: &str| found == [at, at, at];
-            if !whole("0") && (refusal == Refusal::Nodes || !whole("1")) {
-                wrong.push(format!("{refusal:?} {at}: {found:?}"));
+            let landed = match &written {
+                // What was said to be written is.
+                Ok(_) => whole("1"),
+                // A tree refused names nothing, and a cell refused may be one
+                // written once the head moved.
+                Err(_) => whole("0") || (refusal != Refusal::Nodes && whole("1")),
+            };
+            if !landed {
+                wrong.push(format!("{refusal:?} {at}, answered {written:?}: {found:?}"));
             }
             stack.assert(deep(2)).perform(&session).await?;
             let after = read().await?;
