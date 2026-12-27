@@ -79,6 +79,18 @@ retraction that named another was the one use that did not.
 - An older release runs the same rule as it did, so two replicas of different
   releases that fire one effect may retract differently.
 
+### A view draws bytes as an answer writes them
+
+[#2099](https://github.com/dialog-db/dialog-db/pull/2099), for [#1428](https://github.com/dialog-db/dialog-db/issues/1428).
+
+What this changes for you:
+
+- A view that shows a value of bytes draws `[1 2]`, which is what a select
+  answers. It drew `Bytes([1, 2])`, and `Record([1, 2])` for a stored record,
+  the program's own debug text.
+
+Why: every other kind of value is drawn as it is written.
+
 ### Breaking: one or every value is said where a relation is used
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).

@@ -25,6 +25,7 @@ use dialog_query::query::Application;
 
 use super::effect::is_lifecycle;
 use super::invoke::InvocationReport;
+use crate::untyped::Untyped;
 use crate::{
     Branch, CommitError, Line, QueryLayer, Report, Retractions, Revision, SelectQuery,
     SnapshotClaims, Stack, StackEnv, Transaction, TransactionBatch, TransactionCommit,
@@ -242,9 +243,9 @@ impl StackCommit<&Branch> {
     /// moving the primary's head. See
     /// [`TransactionCommit::<&Branch>::perform`].
     pub async fn perform<Env: StackEnv>(self, env: &Env) -> Result<StackBatch, CommitError> {
-        let batch = Box::pin(self.commit.perform(env)).await?;
+        let staging: Untyped<'_, _> = Box::pin(self.commit.perform(env));
         Ok(StackBatch {
-            batch,
+            batch: staging.await?,
             stack: self.stack,
         })
     }
@@ -254,9 +255,9 @@ impl StackCommit<TransactionBatch> {
     /// Run induction, then extend the staged chain by one more commit.
     /// See [`TransactionCommit::<TransactionBatch>::perform`].
     pub async fn perform<Env: StackEnv>(self, env: &Env) -> Result<StackBatch, CommitError> {
-        let batch = Box::pin(self.commit.perform(env)).await?;
+        let staging: Untyped<'_, _> = Box::pin(self.commit.perform(env));
         Ok(StackBatch {
-            batch,
+            batch: staging.await?,
             stack: self.stack,
         })
     }
@@ -268,7 +269,8 @@ impl StackPublish<&Branch> {
     /// [`StackBatchPublish::perform`].
     pub async fn perform<Env: StackEnv>(self, env: &Env) -> Result<InvocationReport, CommitError> {
         let batch = Box::pin(self.commit.perform(env)).await?;
-        Box::pin(batch.publish().perform(env)).await
+        let publishing: Untyped<'_, _> = Box::pin(batch.publish().perform(env));
+        publishing.await
     }
 }
 
@@ -278,7 +280,8 @@ impl StackPublish<TransactionBatch> {
     /// [`StackBatchPublish::perform`].
     pub async fn perform<Env: StackEnv>(self, env: &Env) -> Result<InvocationReport, CommitError> {
         let batch = Box::pin(self.commit.perform(env)).await?;
-        Box::pin(batch.publish().perform(env)).await
+        let publishing: Untyped<'_, _> = Box::pin(batch.publish().perform(env));
+        publishing.await
     }
 }
 
