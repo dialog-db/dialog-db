@@ -911,7 +911,7 @@ fn compiled(
         (&made, &origin),
         said,
         written,
-        known.as_ref().map(|known| (meanings, known)).as_slice(),
+        known.as_ref().map(|known| (meanings, known)),
     )
 }
 
@@ -1024,7 +1024,7 @@ pub(super) fn said_of_text(
     (made, origin): (&[Syntax], &[(usize, bool)]),
     mut said: Vec<Diagnostic>,
     written: &Written,
-    names: &[(&Meanings, &Relations)],
+    names: Option<(&Meanings, &Relations)>,
 ) -> Checked {
     // What the compiler said of a form the rules made is said of the
     // form it was made of: a way into a form that stands as written is
@@ -1075,7 +1075,7 @@ pub(super) fn said_of_text(
             said.push(diagnostic);
         }
     }
-    for (meanings, known) in names {
+    if let Some((meanings, known)) = names {
         for diagnostic in &mut said {
             told(diagnostic, meanings, known);
         }

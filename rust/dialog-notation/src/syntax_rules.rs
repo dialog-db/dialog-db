@@ -204,7 +204,7 @@ mod ahead;
 mod approval;
 mod checked;
 mod documents;
-pub(crate) use documents::{Document, Documents, Trial, Whose, documents};
+pub(crate) use documents::{Document, documents};
 mod engine;
 mod fit;
 mod names;

@@ -56,7 +56,7 @@ fn items(tree: &Syntax) -> &[Syntax] {
 
 /// A tree with each variable a substitution names put in, and every
 /// other renamed with `prefix`.
-fn renamed(tree: &Syntax, prefix: &str, given: &BTreeMap<String, Syntax>) -> Syntax {
+pub(crate) fn renamed(tree: &Syntax, prefix: &str, given: &BTreeMap<String, Syntax>) -> Syntax {
     match tree {
         Syntax::Variable(name) => match given.get(name) {
             Some(term) => term.clone(),

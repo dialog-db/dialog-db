@@ -8,7 +8,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, bail};
 use dialog_notation::live::Reader;
-use dialog_notation::{Analyzer, Checked, Error, answer, apply, check, landed};
+use dialog_notation::{Analyzer, Checked, Error, answer, apply, check, landed, told_by};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -190,157 +190,227 @@ async fn it_says_what_is_set_aside_where_it_was_written() -> Result<()> {
     Ok(())
 }
 
-/// A concept over what a word made, and the read that shows it is in force.
+/// A concept over what a word made.
 const SHOWN: &str = "(concept (?t :task/shown ?n) (?t :task/title ?n))";
-const SAID: &str = "(select (?t :task/shown ?n))";
-
-/// Opens a branch where `texts` landed in this order and the rules `retracted`
-/// of the document [`SAME`] was withdrawn, then `since` landed, told `told` in
-/// every order: each time every form but those that define a word is in force,
-/// and [`SAID`] answers what it did before `since`.
-async fn assert_kept(texts: &[&str], retracted: bool, since: &str, told: &[&str]) -> Result<()> {
-    let (env, peer) = test_session_with_peer().await;
-    let branch = test_repo(&env, &peer).await;
-    let branch = branch.branch("main").open().perform(&env).await?;
-    let mut author = Analyzer::new()?;
-    for text in texts {
-        lands(&mut author, &branch, text, &env).await?;
-    }
-    let expected = rows(&author, &branch, SAID, &env).await?;
-    assert_eq!(expected.len(), 1, "{texts:?}");
-    if retracted {
-        let checked = check(&author, &branch, SAME, &env).await?;
-        for step in checked.steps() {
-            if let dialog_notation::Step::Syntax(rule) = step {
-                let retract = format!("(retract {})", rule.entity());
-                lands(&mut Analyzer::new()?, &branch, &retract, &env).await?;
-            }
-        }
-    }
-    let mut peers = Analyzer::new()?;
-    lands(&mut peers, &branch, since, &env).await?;
-    for order in orders(told) {
-        let mut opened = Analyzer::new()?;
-        let documents = landed(&mut opened, &branch, &order, &env).await?;
-        for (text, document) in order.iter().zip(&documents) {
-            if text.contains(":syntax-form") {
-                continue;
-            }
-            let refused = refusals(document);
-            assert!(
-                refused.is_empty(),
-                "{since}, {order:?}, {text}: {refused:?}"
-            );
-        }
-        let answered = rows(&opened, &branch, SAID, &env).await?;
-        assert_eq!(answered, expected, "{since}, {order:?}");
-    }
-    Ok(())
-}
-
 const USED: &str = "(app/same :task/title :task/name)";
 
-/// What a peer stores of a word takes nothing out of force that was written by
-/// the word before, though a document to come is refused by it: a rule that
-/// refuses the form, one that comes to the form again, and one that never ends.
+/// An analyzer that reads a view of a page.
+fn analyzer() -> Result<Analyzer> {
+    Ok(Analyzer::new()?.with_policies(dialog_html::policies()))
+}
+
+/// The rule about syntax that has `(app/same ?a ?b)` come to `expansion`.
+fn makes(expansion: &str) -> String {
+    format!(
+        "(deduce {{:when #{{(?f :syntax-form `(app/same ?a ?b))}}
+           :assert #{{(?f :syntax-expansion* `{expansion})}}}})"
+    )
+}
+
+/// A branch where `texts` landed in this order, the rules about syntax among
+/// them that `retracted` were withdrawn, and `since`, a peer's, landed.
+macro_rules! branch {
+    ($env:ident, $branch:ident, $texts:expr, $retracted:expr, $since:expr) => {
+        let ($env, peer) = test_session_with_peer().await;
+        let $branch = test_repo(&$env, &peer).await;
+        let $branch = $branch.branch("main").open().perform(&$env).await?;
+        let mut author = analyzer()?;
+        for text in $texts {
+            lands(&mut author, &$branch, text, &$env).await?;
+        }
+        for text in $retracted {
+            let checked = check(&author, &$branch, text, &$env).await?;
+            for step in checked.steps() {
+                if let dialog_notation::Step::Syntax(rule) = step {
+                    let retract = format!("(retract {})", rule.entity());
+                    lands(&mut analyzer()?, &$branch, &retract, &$env).await?;
+                }
+            }
+        }
+        lands(&mut analyzer()?, &$branch, $since, &$env).await?;
+    };
+}
+
+/// What was warned of in `checked`.
+fn warnings(checked: &Checked) -> Vec<&str> {
+    let said = checked.diagnostics().iter();
+    let said = said.filter(|said| said.severity() == dialog_notation::Severity::Warning);
+    said.map(|said| said.message.as_str()).collect()
+}
+
+/// A rule a peer stores of a word, that refuses a form or never ends, takes
+/// out of force what the form defined, and the form is refused with the reason
+/// whichever documents are told and in whatever order. What read it is refused
+/// for it, and the rest is in force.
 #[dialog_common::test]
-async fn it_keeps_what_a_word_made_when_a_peer_stores_a_rule_of_it() -> Result<()> {
+async fn it_says_of_a_form_that_a_peer_has_its_word_refuse_it() -> Result<()> {
     for concludes in [
         "(?f :syntax-error* \"no\")",
-        "(?f :syntax-expansion* `(app/same ?a ?b))",
         "(?f :syntax-expansion* `(app/same ?a (app/same ?a ?b)))",
-        "(?f :syntax-expansion* `(concept (?t ?a ?n) (?t ?b ?n) (?t ?b _)))",
     ] {
         let peers = format!(
             "(deduce {{:when #{{(?f :syntax-form `(app/same ?a ?b))}} :assert #{{{concludes}}}}})"
         );
-        let texts = [CLAIMS, SAME, USED, SHOWN, FACTS];
-        assert_kept(&texts, false, &peers, &[CLAIMS, SAME, USED, SHOWN]).await?;
-        assert_kept(&texts, false, &peers, &[CLAIMS, &peers, USED, SHOWN]).await?;
-        assert_kept(&texts, false, &peers, &[CLAIMS, USED, SHOWN]).await?;
-    }
-    Ok(())
-}
-
-/// A word written anew, its old rule retracted or not, takes nothing out of
-/// force that was written by the old one: where the new one makes another
-/// concept of the form, and where it takes no such form.
-#[dialog_common::test]
-async fn it_keeps_what_a_word_made_when_it_is_written_anew() -> Result<()> {
-    let more = "(concept (?form :syntax-expansion*
-        `(concept (?t ?as ?n) (?t ?of ?n) (?t :task/note _)))
-      (?form :syntax-form `(app/same ?as ?of)))";
-    let longer = "(concept (?form :syntax-expansion*
-        `(concept (?t ?as ?n) (?t ?of ?n) (?t ?beside _)))
-      (?form :syntax-form `(app/same ?as ?of ?beside)))";
-    for anew in [more, longer] {
-        let anew = format!("{CLAIMS}\n{anew}");
-        let texts = [CLAIMS, SAME, USED, SHOWN, FACTS];
-        for retracted in [true, false] {
-            assert_kept(&texts, retracted, &anew, &[CLAIMS, SAME, USED, SHOWN]).await?;
-            assert_kept(&texts, retracted, &anew, &[SAME, &anew, USED, SHOWN]).await?;
+        // A word of one rule, and one that makes two concepts by two.
+        let more = makes("(concept (?t :task/also ?n) (?t ?a ?n))");
+        for more in [None, Some(more.as_str())] {
+            let texts = [CLAIMS, SAME].into_iter().chain(more).chain([USED, SHOWN]);
+            branch!(env, branch, texts, [], &peers);
+            for told in [
+                &[CLAIMS, SAME, USED, SHOWN][..],
+                &[CLAIMS, &peers, USED, SHOWN],
+                &[CLAIMS, USED, SHOWN],
+            ] {
+                for order in orders(told) {
+                    let mut opened = analyzer()?;
+                    let documents = landed(&mut opened, &branch, &order, &env).await?;
+                    for (text, document) in order.iter().zip(&documents) {
+                        let refused = refusals(document);
+                        let right = match *text {
+                            USED if concludes.contains("error") => {
+                                matches!(refused[..], [Error::Refused(_)])
+                            }
+                            USED => matches!(refused[..], [Error::Endless(_)]),
+                            SHOWN => matches!(refused[..], [Error::Undeclared(_)]),
+                            _ => refused.is_empty(),
+                        };
+                        assert!(right, "{concludes}, {order:?}, {text}: {refused:?}");
+                    }
+                }
+            }
         }
     }
     Ok(())
 }
 
-/// A word that claims a name keeps the claim its author wrote by it, as the
-/// rules that read the name tell, where the word claims it otherwise today and
-/// where a peer refuses the form.
+/// Where the branch holds the rule of a word no more and another says the word
+/// today, a form it takes is in force as today's makes it. A document told
+/// that still has the old rule tells what the form was, and what of that it
+/// does not define today is warned of at the form: whether today's makes a
+/// fact, another concept or another view of it, and where the word had
+/// several rules and lost one.
 #[dialog_common::test]
-async fn it_keeps_the_claim_a_word_made() -> Result<()> {
-    let kept = |the: &str| {
-        format!(
-            "(concept (?form :syntax-expansion* `(claim (?name text) {the}))
-              (?form :syntax-form `(app/text ?name)))"
-        )
-    };
-    let word = kept(":app.first/title");
-    let texts = [
-        &word,
-        "(app/text :task/title)",
-        SHOWN,
-        r#"(assert (t:1 :task/title "a"))"#,
-    ];
-    let refuses = "(deduce {:when #{(?f :syntax-form `(app/text ?a))}
-        :assert #{(?f :syntax-error* \"no\")}})";
-    // One nothing reads is kept too where the form is refused today.
-    let mut unread = Analyzer::new()?;
-    let (env, peer) = test_session_with_peer().await;
-    let branch = test_repo(&env, &peer).await;
-    let branch = branch.branch("main").open().perform(&env).await?;
-    for text in &texts[..2] {
-        lands(&mut unread, &branch, text, &env).await?;
-    }
-    lands(&mut Analyzer::new()?, &branch, refuses, &env).await?;
-    let mut opened = Analyzer::new()?;
-    let documents = landed(&mut opened, &branch, &texts[..2], &env).await?;
-    assert_eq!(refusals(&documents[1]), []);
-    lands(&mut opened, &branch, SHOWN, &env).await?;
-    let again = check(&opened, &branch, "(app/text :task/other)", &env).await?;
-    assert!(
-        matches!(&refusals(&again)[..], [Error::Refused(_)]),
-        "{again:?}"
-    );
-
-    for since in [kept(":app.second/title"), refuses.to_string()] {
-        assert_kept(&texts, false, &since, &texts[..3]).await?;
-        assert_kept(&texts, false, &since, &[&since, texts[0], texts[1], SHOWN]).await?;
-        assert_kept(&texts, false, &since, &[texts[1], SHOWN]).await?;
+async fn it_warns_of_what_a_form_defined_by_a_rule_its_word_had() -> Result<()> {
+    let concept = makes("(concept (?t ?a ?n) (?t ?b ?n))");
+    let also = makes("(concept (?t :task/also ?n) (?t ?a ?n))");
+    let fact = makes("(assert (t:9 :task/note \"x\"))");
+    let view = |tag: &str| makes(&format!("(view/html (?t ?a [:{tag} ?n]) (?t ?b ?n))"));
+    let (small, bold) = (view("p"), view("b"));
+    let title = "(concept (?v1 :task/title ?v2) (?v1 :task/name ?v2))";
+    for (rules, lost, since, was) in [
+        (vec![&concept], &concept, Some(&fact), title),
+        (vec![&concept], &concept, Some(&also), title),
+        (vec![&small], &small, Some(&bold), "[:p ?v2]"),
+        (vec![&concept], &concept, Some(&small), title),
+        (
+            vec![&concept, &also],
+            &also,
+            None,
+            "(concept (?v1 :task/also ?v2) (?v1 :task/title ?v2))",
+        ),
+    ] {
+        let rules = rules.into_iter().map(String::as_str);
+        let texts = [CLAIMS].into_iter().chain(rules).chain([USED]);
+        let since = since.map_or(FACTS, String::as_str);
+        branch!(env, branch, texts, [lost], &format!("{CLAIMS}\n{since}"));
+        for order in orders(&[CLAIMS, lost, USED]) {
+            let mut opened = analyzer()?;
+            let documents = landed(&mut opened, &branch, &order, &env).await?;
+            for (text, document) in order.iter().zip(&documents) {
+                let said = warnings(document);
+                match *text == USED {
+                    true => assert!(
+                        matches!(said[..], [said] if said.contains(was) && said.contains(USED)),
+                        "{lost}, {since}: {document:?}"
+                    ),
+                    false => assert!(said.is_empty(), "{said:?}"),
+                }
+            }
+        }
+        // By no document told that has the old rule, it cannot be known.
+        let mut opened = analyzer()?;
+        let documents = landed(&mut opened, &branch, &[CLAIMS, USED], &env).await?;
+        assert!(warnings(&documents[1]).is_empty());
     }
     Ok(())
 }
 
-/// Each form of a chain is kept where every link was written by a word that
-/// says otherwise today.
+/// Nothing is warned of where a rule was said anew and makes the same, nor of a
+/// form its word's new rule alone takes.
 #[dialog_common::test]
-async fn it_keeps_a_chain_of_what_words_made() -> Result<()> {
-    let chain = "(app/same :task/first :task/name)
-(app/same :task/second :task/first)
-(app/same :task/title :task/second)";
-    let peers = "(deduce {:when #{(?f :syntax-form `(app/same ?a ?b))}
-        :assert #{(?f :syntax-error* \"no\")}})";
-    let texts = [CLAIMS, SAME, chain, SHOWN, FACTS];
-    assert_kept(&texts, false, peers, &texts[..4]).await?;
-    assert_kept(&texts, false, peers, &[CLAIMS, chain, SHOWN]).await
+async fn it_warns_of_no_form_that_defines_what_it_did() -> Result<()> {
+    let more = "(concept (?form :syntax-expansion*
+        `(concept (?t ?as ?n) (?t ?of ?n) (?t ?beside _)))
+      (?form :syntax-form `(app/same ?as ?of ?beside)))";
+    let longer = "(app/same :task/other :task/name :task/note)";
+    let again = makes("(concept (?t ?a ?n) (?t ?b ?n))");
+    branch!(env, branch, [CLAIMS, SAME], [SAME], more);
+    let mut later = analyzer()?;
+    for text in [CLAIMS, longer] {
+        lands(&mut later, &branch, text, &env).await?;
+    }
+    let told = [CLAIMS, SAME, more, longer];
+    for document in landed(&mut analyzer()?, &branch, &told, &env).await? {
+        assert!(warnings(&document).is_empty(), "{document:?}");
+    }
+    branch!(env, branch, [CLAIMS, SAME, USED], [SAME], &again);
+    for document in landed(&mut analyzer()?, &branch, &[CLAIMS, SAME, USED], &env).await? {
+        assert!(warnings(&document).is_empty(), "{document:?}");
+    }
+    Ok(())
+}
+
+/// The rules of a peer that each make a concept more of a word have no document
+/// read once more: whatever their number, it takes as many readings, also
+/// where the peer used the word, so that the branch holds rules under every
+/// name they conclude.
+#[dialog_common::test]
+async fn it_reads_no_document_more_for_each_rule_of_a_peer() -> Result<()> {
+    const FORMS: usize = 6;
+    for uses in [false, true] {
+        let mut took = Vec::new();
+        for rules in [2, 12] {
+            let used: Vec<String> = (0..FORMS)
+                .map(|at| format!("(app/same :task/title-{at} :task/name)"))
+                .collect();
+            let peers: Vec<String> = (0..rules)
+                .map(|at| makes(&format!("(concept (?t :task/more-{at} ?n) (?t ?a ?n))")))
+                .collect();
+            let texts = || {
+                [CLAIMS, SAME]
+                    .into_iter()
+                    .chain(used.iter().map(String::as_str))
+            };
+            branch!(env, branch, texts(), [], &peers.join("\n"));
+            if uses {
+                let mut peer = analyzer()?;
+                for text in [CLAIMS, "(app/same :task/peers :task/note)"] {
+                    lands(&mut peer, &branch, text, &env).await?;
+                }
+            }
+            let told: Vec<&str> = texts().collect();
+            let mut opened = analyzer()?;
+            told_by();
+            let documents = landed(&mut opened, &branch, &told, &env).await?;
+            took.push(told_by().readings);
+            // The branch holds what each author made, and no more of them.
+            for document in &documents[2..] {
+                let refused = refusals(document);
+                assert_eq!(refused.len(), rules, "{refused:?}");
+                assert!(refused.iter().all(|said| matches!(said, Error::Unheld(..))));
+            }
+            lands(
+                &mut opened,
+                &branch,
+                "(assert (t:1 :task/name \"a\"))",
+                &env,
+            )
+            .await?;
+            let read = rows(&opened, &branch, "(select (?t :task/title-1 ?n))", &env).await?;
+            assert_eq!(read.len(), 1);
+        }
+        assert_eq!(took[0], took[1], "uses {uses}");
+        assert!(took[1] <= 12 * FORMS, "uses {uses}: {took:?}");
+    }
+    Ok(())
 }
