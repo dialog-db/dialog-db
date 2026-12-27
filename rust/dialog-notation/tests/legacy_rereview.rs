@@ -16,14 +16,14 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:src/n natural) :xyz.src/n)
-(claim (:src/any any) :xyz.src/any)
-(claim (:dst/n natural) :xyz.dst/n)
-(claim (:dst/f float) :xyz.dst/f)
-(claim (:dst/f2 float) :xyz.dst/f2)
-(claim (:dst/any any) :xyz.dst/any)
-(claim (:app/title text) :xyz.app/title)
-(claim (:x/pair {:a any :b any}) :xyz.x/pair)"#;
+(claim :src/n :the xyz.src/n :as natural)
+(claim :src/any :the xyz.src/any :as any)
+(claim :dst/n :the xyz.dst/n :as natural)
+(claim :dst/f :the xyz.dst/f :as float)
+(claim :dst/f2 :the xyz.dst/f2 :as float)
+(claim :dst/any :the xyz.dst/any :as any)
+(claim :app/title :the xyz.app/title :as text)
+(claim :x/pair :the xyz.x/pair :as {:a any :b any})"#;
 
 fn refusals(document: &str) -> Vec<Error> {
     let analyzer = Analyzer::new()
@@ -46,11 +46,11 @@ fn refusals(document: &str) -> Vec<Error> {
 async fn it_refuses_an_inexact_literal_reaching_a_formula_through_a_variable() -> Result<()> {
     for (rule, read) in [
         (
-            "(deduce (?p :dst/n ?r) (?p :src/n ?x) (?k = 1.5) ({:of ?x :with ?k} math-sum ?r))",
+            "(deduce {:when #{(?p :src/n ?x) (?k = 1.5) ({:of ?x :with ?k} math-sum ?r)} :assert #{(?p :dst/n ?r)}})",
             "(select (?p :dst/n ?v))",
         ),
         (
-            "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?k = 1.5) ({:of ?x :with ?k} math-sum ?r))",
+            "(deduce {:when #{(?p :src/n ?x) (?k = 1.5) ({:of ?x :with ?k} math-sum ?r)} :assert #{(?p :dst/any ?r)}})",
             "(select (?p :dst/any ?v))",
         ),
     ] {
@@ -79,7 +79,7 @@ async fn it_refuses_an_inexact_literal_reaching_a_formula_through_a_variable() -
 /// concludes nothing.
 #[dialog_common::test]
 async fn a_quotient_of_any_by_a_whole_float_answers_as_before() -> Result<()> {
-    let rule = "(deduce (?p :dst/f ?r) (?p :src/any ?x) ({:of ?x :by 2.0} math-quotient ?r))";
+    let rule = "(assert (?p :dst/f ?r) (?p :src/any ?x) ({:of ?x :by 2.0} math-quotient ?r))";
     let refused = refusals(rule);
     let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
     notebook.submit(CLAIMS).await?;

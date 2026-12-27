@@ -17,21 +17,21 @@ use session::Notebook;
 mod spellings;
 use spellings::orders;
 
-const CLAIMS: &str = "(claim (:c/s [:done :todo]) :xyz.c/s)
-    (claim (:c/wide [:done :huge]) :xyz.c/wide)
-    (claim (:out/s* [:done :todo]) :xyz.out/s)
+const CLAIMS: &str = "(claim :c/s :the xyz.c/s :as [:done :todo])
+    (claim :c/wide :the xyz.c/wide :as [:done :huge])
+    (claim :out/s* :the xyz.out/s :as [:done :todo])
     (assert (c:1 :c/s :done))
     (assert (c:2 :c/wide :huge))";
 
 /// What gives the rule's read a case its target does not list, and the rule.
 const PROGRAMS: [(&str, &str); 2] = [
     (
-        "(claim (:c/other [:done :huge]) :xyz.c/s) (assert (c:2 :c/other :huge))",
-        "(deduce (?t :out/s* ?v) (?t :c/s ?v))",
+        "(claim :c/other :the xyz.c/s :as [:done :huge]) (assert (c:2 :c/other :huge))",
+        "(assert (?t :out/s* ?v) (?t :c/s ?v))",
     ),
     (
-        "(concept (?x :app.k/w ?v) (?x :c/wide ?v))",
-        "(concept (?x :app.k/w ?v) (?x :c/s ?v)) (deduce (?t :out/s* ?v) (?t :app.k/w ?v))",
+        "(assert (?x :app.k/w ?v) (?x :c/wide ?v))",
+        "(assert (?x :app.k/w ?v) (?x :c/s ?v)) (assert (?t :out/s* ?v) (?t :app.k/w ?v))",
     ),
 ];
 
@@ -100,14 +100,14 @@ async fn it_concludes_no_case_a_peer_widens_its_read_by() -> Result<()> {
 /// read lists, and the target does not, is not concluded.
 #[dialog_common::test]
 async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
-    let claims = "(claim (:c/on text) :xyz.c/on)
-        (claim (:c/s [:done :todo]) :xyz.c/s) (claim (:c/other [:done :huge]) :xyz.c/s)
-        (claim (:c/r {:m [:done :todo]}) :xyz.c/r) (claim (:c/r2 {:m [:done :huge]}) :xyz.c/r)
-        (claim (:c/k* {text [:done :todo]}) :xyz.c.k) (claim (:c/k2* {text [:done :huge]}) :xyz.c.k)
-        (claim (:c/many* [:done :todo]) :xyz.c/many) (claim (:c/many2* [:huge]) :xyz.c/many)
-        (claim (:c/any any) :xyz.c/any) (claim (:c/list any) :xyz.c/list)
-        (claim (:c/none [:done :todo]) :xyz.c/none)
-        (claim (:out/s* [:done :todo]) :xyz.out/s)";
+    let claims = "(claim :c/on :the xyz.c/on :as text)
+        (claim :c/s :the xyz.c/s :as [:done :todo]) (claim :c/other :the xyz.c/s :as [:done :huge])
+        (claim :c/r :the xyz.c/r :as {:m [:done :todo]}) (claim :c/r2 :the xyz.c/r :as {:m [:done :huge]})
+        (claim :c/k* :the xyz.c.k :as {text [:done :todo]}) (claim :c/k2* :the xyz.c.k :as {text [:done :huge]})
+        (claim :c/many* :the xyz.c/many :as [:done :todo]) (claim :c/many2* :the xyz.c/many :as [:huge])
+        (claim :c/any :the xyz.c/any :as any) (claim :c/list :the xyz.c/list :as any)
+        (claim :c/none :the xyz.c/none :as [:done :todo])
+        (claim :out/s* :the xyz.out/s :as [:done :todo])";
     let facts = "(assert (c:1 :c/on \"a\")) (assert (c:2 :c/on \"a\"))
         (assert (c:1 :c/s :done)) (assert (c:2 :c/other :huge))
         (assert (c:1 :c/many* :done)) (assert (c:2 :c/many2* :huge))
@@ -133,7 +133,7 @@ async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
         "(?t :c/list [\"x\" ?v])",
     ] {
         for rule in [
-            "(deduce (?t :out/s* ?v) (?t :c/on ?on) READ)",
+            "(assert (?t :out/s* ?v) (?t :c/on ?on) READ)",
             "(effect (?t :c/on ?on) @name :xyz.app/e READ (assert (?t :out/s* ?v)))",
         ] {
             let rule = rule.replace("READ", read);
@@ -160,13 +160,13 @@ async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
 /// first is retracted.
 #[dialog_common::test]
 async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()> {
-    let rule = "(deduce (?t :out/s* ?v) (?t :c/s ?v))";
-    let sources = "(claim (:c/s [:done :todo]) :xyz.c/s) (claim (:c/other [:done :huge]) :xyz.c/s)";
+    let rule = "(assert (?t :out/s* ?v) (?t :c/s ?v))";
+    let sources = "(claim :c/s :the xyz.c/s :as [:done :todo]) (claim :c/other :the xyz.c/s :as [:done :huge])";
     let both = ["(c:1 :out/s* :done)", "(c:2 :out/s* :huge)"];
     for upgrade in [false, true] {
         // Under a claim that lists nothing the rule is stored as one written
         // into the listing was before.
-        let before = format!("{sources} (claim (:out/s* entity) :xyz.out/s)");
+        let before = format!("{sources} (claim :out/s* :the xyz.out/s :as entity)");
         let mut notebook = Notebook::open().await?;
         notebook.submit(&format!("{before} {rule}")).await?;
         notebook
@@ -191,7 +191,7 @@ async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()>
         notebook.reopen(&[sources])?;
         notebook
             .submit(&format!(
-                "(claim (:out/s* [:done :todo]) :xyz.out/s) {rule}"
+                "(claim :out/s* :the xyz.out/s :as [:done :todo]) {rule}"
             ))
             .await?;
         let mut rows = notebook.submitted(READ).await?.0;
@@ -215,15 +215,15 @@ async fn it_gives_the_fallback_for_a_case_its_target_does_not_list() -> Result<(
     ];
     for order in orders(&premises) {
         for rule in [
-            "(deduce (?t :out/s* ?v) (?t :c/on _) READ)",
+            "(assert (?t :out/s* ?v) (?t :c/on _) READ)",
             "(effect (?t :c/on _) @name :xyz.app/e READ (assert (?t :out/s* ?v)))",
         ] {
             let mut notebook = Notebook::open().await?;
             notebook
                 .submit(
-                    "(claim (:c/on text) :xyz.c/on) (claim (:c/s [:done :todo]) :xyz.c/s)
-                     (claim (:c/other [:done :huge]) :xyz.c/s)
-                     (claim (:out/s* [:done :todo]) :xyz.out/s)",
+                    "(claim :c/on :the xyz.c/on :as text) (claim :c/s :the xyz.c/s :as [:done :todo])
+                     (claim :c/other :the xyz.c/s :as [:done :huge])
+                     (claim :out/s* :the xyz.out/s :as [:done :todo])",
                 )
                 .await?;
             notebook

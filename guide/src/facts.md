@@ -63,7 +63,7 @@ The cardinality an attribute gets unless it says otherwise is one: a read return
 
 Two apps can declare different attributes over the same relation, one reading a quantity as a whole number and another as it is. The facts do not change. Most of this guide can say attribute for both, since the grocery list reads each relation one way. The indexes in the next chapter do too: the relation's place in a key is called the attribute, which is where EAV, AEV and VAE get their A.
 
-Domains that start with `dialog.` are reserved. An app must not assert or retract facts in them, and Dialog rejects a transaction that tries. They are reserved so that Dialog can keep its own things in the same tree as an app's data, as facts, with no risk that the two collide: rules and concepts, the record of each commit, stored assets, and other bookkeeping the later chapters describe.
+Domains that start with `dialog.` are reserved. An app must not assert or retract facts in them, and Dialog rejects a transaction that tries. They are reserved so that Dialog can keep its own things in the same tree as an app's data, as facts, with no risk that the two collide: rules, the record of each commit, stored assets, and other bookkeeping the later chapters describe.
 
 > ℹ️ If you are building something that Dialog itself might adopt one day, do not put it in a `dialog.` domain. Put your own name in front, as in `myorg.dialog.`, so the relation reads `myorg.dialog.presence/cursor`. The facts are yours and cannot collide with anything Dialog adds later, and the name still shows where the idea is meant to end up.
 
@@ -93,7 +93,7 @@ An entity value is how facts link things together. If Bob adds `the demo.grocery
 Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a form can be a value. A backtick before it says so, under an attribute that takes `any` value:
 
 ```clj
-(claim (:shop/request any) :demo.shop/request)
+(claim :shop/request :the demo.shop/request :as any)
 
 (assert (note:1 :shop/request `(shop/buy item:2 2)))
 ```
@@ -101,9 +101,9 @@ Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a
 A variable in the form is the value it is bound to. Where a form is read, a variable takes the part that stands in its place, and `... _` takes the parts after it:
 
 ```clj
-(claim (:shop/wanted entity) :demo.shop/wanted)
+(claim :shop/wanted :the demo.shop/wanted :as entity)
 
-(concept (?note :shop/wanted ?item)
+(assert (?note :shop/wanted ?item)
   (?note :shop/request `(shop/buy ?item ... _)))
 ```
 
@@ -165,7 +165,7 @@ The type belongs to the variable, not to the premise it is written in. It choose
 
 A variable can also be typed by the cases it may be, `(?t :todo/state ([:done :todo] ?state))`. This is a type like any other: the value is chosen among the listed cases before one is elected, and the cases mean the same in any order. A value written out is different: it has a type too, and is compared with the value elected among those of its type. If two replicas each set the state of a card, one to `:draft` and one to `:published`, and `:published` is elected, then `(?t :x/state ([:draft] ?v))` answers `:draft`, while `(?t :x/state :draft)` answers nothing. Had the other been the text `"draft"` instead, under an attribute typed `any`, each written out would be found, since a text and a keyword do not compete there. A type or a listing on a member of a record does not choose yet: `(?t :x/card {:state ([:draft] ?v)})` elects the record first, and answers nothing where the elected one's state is `:published`. The listing is part of the rule that is stored, so the rule answers only those cases on every replica, whatever another claim stores under the attribute.
 
-A rule that writes a variable into a claim listing its cases reads it by those cases, as if the listing were written on the read. Say `:out/state*` is claimed as `[:done :todo]`. Then `(deduce (?t :out/state* ?v) (?t :todo/state ?v))` is the same rule as `(deduce (?t :out/state* ?v) (?t :todo/state ([:done :todo] ?v)))`, and concludes no other case, whatever a peer stores under `:todo/state` later. The same goes for what an effect asserts, and for a value of an attribute typed `any`. One read as an `entity` or a `keyword` is refused, though: it was given a type, and the type is wider than the listing. What an effect retracts is not narrowed for you: where the variable is read as `any`, or by a claim that lists more, the rule is refused. In both cases you write the listing on the read.
+A rule that writes a variable into a claim listing its cases reads it by those cases, as if the listing were written on the read. Say `:out/state*` is claimed as `[:done :todo]`. Then `(assert (?t :out/state* ?v) (?t :todo/state ?v))` is the same rule as `(assert (?t :out/state* ?v) (?t :todo/state ([:done :todo] ?v)))`, and concludes no other case, whatever a peer stores under `:todo/state` later. The same goes for what an effect asserts, and for a value of an attribute typed `any`. One read as an `entity` or a `keyword` is refused, though: it was given a type, and the type is wider than the listing. What an effect retracts is not narrowed for you: where the variable is read as `any`, or by a claim that lists more, the rule is refused. In both cases you write the listing on the read.
 
 A case the listing does not have counts as missing, so a `coalesce` gives its fallback for it. With `(?t :todo/state (option ?s)) ({:source ?s :fallback :todo} coalesce ?v)`, a card whose stored state is `:huge` is concluded as `:todo`. To tell such a card from one with no state, read the state in a rule that writes into no listing. A `select` answers what is stored, unlisted cases too.
 
