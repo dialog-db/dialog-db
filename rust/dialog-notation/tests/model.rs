@@ -21,7 +21,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// Three claimed relations — `:r/o` (`:one`), `:r/m*` (`:many`), and `:r/s`
 /// (`:one` in a second domain) — and two commands whose rules write them.
 const CONCEPT: &str = r#"(claim :r/o :the xyz.r/o :as text)
-(claim :r/m* :the xyz.r/m :as text)
+(claim :r/m :the xyz.r/m :as text)
 (claim :r/s :the abc.r/s :as text)
 (claim :r/drop :the xyz.r/drop :as {:subject entity})
 (claim :r/set :the xyz.r/set :as {:subject entity :to text})

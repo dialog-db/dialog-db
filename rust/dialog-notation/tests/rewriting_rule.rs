@@ -14,12 +14,12 @@ use dialog_query::ConceptConclusion;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:n/e text) :xyz.n/e) (claim (:n/r integer) :xyz.n/r)
-    (claim (:n/up entity) :xyz.n/up) (claim (:n/s {text text}) :xyz.n.s)
-    (claim (:c/n any) :xyz.c/n) (claim (:s/p any) :xyz.s/p) (claim (:s/q any) :xyz.s/q)
-    (claim (:n/i integer) :xyz.n/e) (claim (:n/any any) :xyz.n/e) (claim (:n/m* text) :xyz.n/m)
-    (claim (:n/i* integer) :xyz.n/e) (claim (:n/e* text) :xyz.n/e)
-    (claim (:rule/quarantined* entity) :dialog.rule/quarantined)";
+const CLAIMS: &str = "(claim :n/e :the xyz.n/e :as text) (claim :n/r :the xyz.n/r :as integer)
+    (claim :n/up :the xyz.n/up :as entity) (claim :n/s :the xyz.n.s :as {text text})
+    (claim :c/n :the xyz.c/n :as any) (claim :s/p :the xyz.s/p :as any)
+    (claim :s/q :the xyz.s/q :as any) (claim :n/i :the xyz.n/e :as integer)
+    (claim :n/any :the xyz.n/e :as any) (claim :n/m :the xyz.n/m :as text)
+    (claim :rule/quarantined :the dialog.rule/quarantined :as entity)";
 
 const FACTS: &str = r#"(assert (a:1 :n/e "open")) (assert (a:2 :n/e "shut"))
     (assert (a:3 :n/up a:1)) (assert (a:1 :n/r 12)) (assert (a:2 :n/r 3))

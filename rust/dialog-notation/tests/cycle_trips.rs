@@ -28,9 +28,8 @@ use dialog_varsig::Principal as _;
 /// How many entities have a value of each relation.
 const HELD: usize = 1000;
 
-const CLAIMS: &str = "(claim :n/e :the app.n/e :as text) (claim (:n/e* text) :app.n/e)
-     (claim (:n/i integer) :app.n/e) (claim (:n/i* integer) :app.n/e)
-     (claim (:n/any any) :app.n/e)";
+const CLAIMS: &str = "(claim :n/e :the app.n/e :as text) (claim :n/i :the app.n/e :as integer)
+     (claim :n/any :the app.n/e :as any)";
 
 /// What the entity at `at` holds: a text, an integer, or both.
 fn held(at: usize) -> Vec<Value> {
