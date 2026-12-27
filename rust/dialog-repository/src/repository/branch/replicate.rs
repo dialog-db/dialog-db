@@ -305,6 +305,14 @@ impl Owed {
             .map(|debt| (debt.target.clone(), debt.confirm))
     }
 
+    /// The watch of `target` delivered where it stands, so it needs not be
+    /// asked.
+    fn told(&mut self, target: &Target) {
+        for debt in self.0.iter_mut().filter(|debt| &debt.target == target) {
+            debt.confirm = false;
+        }
+    }
+
     /// `target` is no upstream any more.
     fn forget(&mut self, target: &Target) {
         self.0.retain(|debt| &debt.target != target);
@@ -431,6 +439,7 @@ where
                     // it.
                     Event::Observed(target, Ok(Observation::Advanced(_) | Observation::Stale)) => {
                         rewatch.delivered(&target);
+                        owed.told(&target);
                         let done = sync(branch, env, pull, push, false, &download).await;
                         owed.settle(&pulled(branch), &done, false, Instant::now());
                         for item in done {
@@ -854,7 +863,7 @@ mod spread_tests {
     }
 
     /// Where an upstream was to be asked where it stands, a pull that did not
-    /// ask leaves that owed.
+    /// ask leaves that owed, unless its watch said it meanwhile.
     #[dialog_common::test]
     fn it_owes_the_question_until_it_is_answered() {
         let main = upstream("main");
@@ -865,6 +874,14 @@ mod spread_tests {
         let at = owed.next().expect("the question is owed");
         assert_eq!(owed.due(at), Some((main.clone(), true)));
         owed.note(&main, true, true, at);
+        assert_eq!(owed.next(), None);
+
+        owed.note(&main, false, true, now);
+        owed.told(&upstream("other"));
+        owed.note(&main, true, false, now);
+        assert!(owed.next().is_some(), "that was another one's head");
+        owed.told(&main);
+        owed.note(&main, true, false, now);
         assert_eq!(owed.next(), None);
     }
 }
