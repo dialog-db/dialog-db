@@ -141,7 +141,7 @@ Expanding is itself done by rules. A **rule about syntax** is an ordinary rule t
   (?form :syntax-form `(app/greet ?who ?text)))
 ```
 
-After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The claim is the author's: `:app/greeting` in the rule means what they claimed, so whoever uses the form needs no claim of their own. The part after a backtick is a form, taken as data, with blanks in it. Dialog gives the forms it is compiling to such rules, for that one compile, the way it gives what a rule derives: they are in no [layer](./layers.md). The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `concept`, and names under `dialog/` are Dialog's own, so an app's form has a namespace.
+After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The claim is the author's: `:app/greeting` in the rule means what they claimed, so whoever uses the form needs no claim of their own. The part after a backtick is a form, taken as data, with blanks in it. Dialog gives the forms it is compiling to such rules, for that one compile, and a rule reads them like any fact in `:memory`. The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `concept`, and names under `dialog/` are Dialog's own, so an app's form has a namespace.
 
 No order decides between rules about syntax. Every one that fits a form is in force. Say Alice, on her own device, had also written a rule for `app/greet`, one that notes who was greeted:
 
