@@ -1334,6 +1334,8 @@ What this changes for you:
 - The Rust API takes such a `coalesce` as before, and a stored rule that holds
   one answers as before. The text of that rule can not be submitted again as it
   is.
+- A stored macro whose template writes a blank fallback can no longer be used: the
+  form that uses it is refused with the same error, until the macro is replaced.
 
 Why: a fallback that gives nothing is a mistake its author can cure, and it lost
 rows silently.

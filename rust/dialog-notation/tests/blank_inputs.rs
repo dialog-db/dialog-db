@@ -8,6 +8,7 @@ use dialog_notation::syntax_rules::{self, StoredRules};
 use dialog_notation::{Analyzer, Error, Segment};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::rule::DeduceDescriptor;
+use dialog_repository::CommitError;
 use serde_json::json;
 
 #[path = "support/session.rs"]
@@ -281,12 +282,13 @@ async fn it_answers_a_stored_rule_with_a_blank_fallback() -> Result<()> {
     notebook
         .submit("(assert (c:1 :c/m 1 :c/v 3)) (assert (c:2 :c/m 2))")
         .await?;
+    let rule = descriptor.compile()?;
     notebook
         .branch
-        .transaction()
-        .assert(descriptor.compile()?)
-        .commit()
-        .publish()
+        .transact(|transaction| {
+            let rule = rule.clone();
+            async move { Ok::<_, CommitError>(transaction.assert(rule)) }
+        })
         .perform(&notebook.operator)
         .await?;
     notebook.branch.refresh(&notebook.operator).await?;
