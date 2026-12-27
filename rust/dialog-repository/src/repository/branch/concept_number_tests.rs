@@ -18,13 +18,14 @@ use crate::helpers::{Order, test_repo};
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// The types a rule's body and its head may give a number.
-const TYPES: [Option<&str>; 6] = [
+const TYPES: [Option<&str>; 7] = [
     None,
     Some("natural:"),
     Some("integer:"),
     Some("float:"),
     Some("decimal:"),
     Some("natural:8"),
+    Some("decimal:2"),
 ];
 
 fn numbers() -> Vec<Value> {
@@ -77,6 +78,20 @@ fn derive(relation: &str, body: Option<&str>, head: Option<&str>) -> Option<Dedu
     descriptor.compile().ok()
 }
 
+/// Derives `relation` from `from`, a relation another rule derives, whose size
+/// it reads as `size` and hands on: a number asked for reaches the first rule
+/// through this one.
+fn hand_on(relation: &str, from: &str, size: Option<&str>) -> Result<DeductiveRule> {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": both(relation, None) },
+        "when": [{
+            "assert": { "with": both(from, size) },
+            "where": { "this": var("this"), "size": var("size"), "name": var("name") }
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
 fn both(relation: &str, size: Option<&str>) -> Json {
     json!({
         "size": typed(&format!("{relation}/size"), size),
@@ -114,8 +129,8 @@ async fn rows(
 
 /// Whatever type the body, the head and the read give a number, asking for one
 /// finds every row the read gives of those the rule concludes it for, and no
-/// other: where the
-/// rule is all there is, and where a fact is stored beside it.
+/// other: where the rule is all there is, where a fact is stored beside it, and
+/// through a second rule.
 #[dialog_common::test]
 async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
     let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
@@ -142,7 +157,8 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
                 if let (Some(rule), Some(other)) =
                     (derive(&alone, body, head), derive(&beside, body, head))
                 {
-                    held = held.assert(&rule).assert(&other);
+                    let through = hand_on(&format!("through{at}x{to}"), &alone, head)?;
+                    held = held.assert(&rule).assert(&other).assert(&through);
                     hold(&format!("{beside}/size"), "item:stored", Value::Float(4.3))?;
                     hold(
                         &format!("{beside}/name"),
@@ -166,7 +182,7 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
             if derive("alone", body, head).is_none() {
                 continue;
             }
-            for (sources, read) in ["alone", "beside"]
+            for (sources, read) in ["alone", "beside", "through"]
                 .into_iter()
                 .flat_map(|sources| TYPES.map(|read| (sources, read)))
             {
@@ -269,6 +285,108 @@ async fn it_reads_only_the_numbers_read_as_the_one_asked_for() -> Result<()> {
         read_down.0 < every.0 && read_down.1 <= every.1,
         "(blocks, trips) read down {read_down:?}, every size {every:?}"
     );
+    Ok(())
+}
+
+/// A decimal written with its places, asked of a rule whose body reads the
+/// number as it is or down to the same places: a scan looks for it as it
+/// does for any other number, and the relation is not read whole.
+#[dialog_common::test]
+async fn it_scans_for_a_decimal_its_rule_reads_as_written() -> Result<()> {
+    const SIZES: usize = 100;
+    let three = Value::UnsignedInt(3);
+    let written = three.clone().viewed_as(ValueDataType::DecimalPlaces(2));
+    for head in [None, Some("decimal:2")] {
+        let itself = first_read(SIZES, (false, None), Some(three.clone())).await?;
+        let asked = first_read(SIZES, (false, head), written.clone()).await?;
+        assert!(
+            asked.0 <= itself.0 + 1 && asked.1 <= itself.1,
+            "{head:?}: (blocks, trips) by its places {asked:?}, the number {itself:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The same decimal, asked of a rule that has the number from two reads or
+/// from a sum: it is asked of what the rule concludes, which every row it
+/// concludes for a number that reads as it answers.
+#[dialog_common::test]
+async fn it_asks_a_rule_that_computes_for_a_decimal_by_its_places() -> Result<()> {
+    let of = |the: &str, size: &str| {
+        json!({
+            "assert": { "with": { "size": { "the": the } } },
+            "where": { "this": var("this"), "size": var(size) }
+        })
+    };
+    let sum = json!({
+        "assert": "math/sum",
+        "where": { "of": var("part"), "with": { "natural:": 1 }, "is": var("size") }
+    });
+    let name = json!({
+        "assert": { "with": { "name": { "the": "item/name", "as": "text:" } } },
+        "where": { "this": var("this"), "name": var("name") }
+    });
+    let bodies = [
+        (
+            "twice",
+            vec![of("item/size", "size"), of("item/other", "size")],
+        ),
+        ("summed", vec![of("item/part", "part"), sum]),
+    ];
+    let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
+        let mut held = upstream.transaction();
+        for (relation, body) in &bodies {
+            let when: Vec<_> = body.iter().chain([&name]).collect();
+            let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": { "with": both(relation, None) },
+                "when": when
+            }))?;
+            held = held.assert(&rule.compile()?);
+        }
+        let mut facts = Vec::new();
+        for (at, (size, other, part)) in [
+            (4.361, 4.361, 3.361),
+            (4.361, 4.362, 3.369),
+            (4.36, 4.36, 3.365),
+            (4.37, 4.37, 3.375),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (the, is) in [
+                ("item/size", Value::Float(size)),
+                ("item/other", Value::Float(other)),
+                ("item/part", Value::Float(part)),
+                ("item/name", Value::String(format!("{at}"))),
+            ] {
+                let (the, of) = (the.parse()?, format!("item:{at}").parse()?);
+                facts.push(Instruction::Assert(Fact { the, of, is }, Cardinality::One));
+            }
+        }
+        held.integrate(facts.into_iter().collect::<Changes>())
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        Ok(())
+    })
+    .await?;
+    let asked = "4.36".parse().map(Value::Decimal)?;
+    let asked = asked.viewed_as(ValueDataType::DecimalPlaces(2));
+    let asked = asked.expect("a number");
+    for (relation, items) in [("twice", vec!["0", "2"]), ("summed", vec!["0", "1", "2"])] {
+        let every = rows(&branch, &env, (relation, None), None).await?;
+        let expected: Vec<_> = (every.into_iter())
+            .filter(|(_, size)| size.reads_as(&asked))
+            .collect();
+        let found = rows(&branch, &env, (relation, None), Some(&asked)).await?;
+        let names = |rows: &[(String, Value)]| -> Vec<String> {
+            rows.iter().map(|(this, _)| this.clone()).collect()
+        };
+        assert_eq!(names(&found), names(&expected), "{relation}");
+        let items: Vec<_> = items.iter().map(|at| format!("item:{at}")).collect();
+        assert_eq!(names(&found), items, "{relation}");
+    }
     Ok(())
 }
 

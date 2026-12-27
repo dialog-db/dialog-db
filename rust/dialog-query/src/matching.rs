@@ -146,6 +146,16 @@ fn decimal_places(kind: &Kind) -> Option<u32> {
     })
 }
 
+/// Whether a number `kind` reads, read down to the places the decimal
+/// `written` has, is the one stored read down to them: `kind` reads each
+/// number as it is, or down to the same places.
+pub(crate) fn keeps_places(kind: &Kind, written: &Value) -> bool {
+    let ValueDataType::DecimalPlaces(places) = written.lens() else {
+        return false;
+    };
+    !reads_several(kind) || decimal_places(kind) == Some(places)
+}
+
 /// `number` and one unit of its last of `places`: the first number read
 /// down to another. `None` for a number no decimal holds, which no decimal
 /// type reads.

@@ -37,6 +37,7 @@ use crate::planner::{Conjunction, Disjunction, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
+use crate::rule::deductive::rename::variables;
 use crate::rule::deductive::within::{LAYER, Within};
 use crate::rule::deductive::{DeductiveRule, names_onto};
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
@@ -48,8 +49,8 @@ use crate::term::Buffered;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{
-    Binding, Cardinality, Environment, EvaluationError, Match, Parameters, Requirement, Schema,
-    Term, try_stream,
+    Binding, Cardinality, Environment, EvaluationError, Match, Parameters, Premise, Proposition,
+    Requirement, Schema, Term, try_stream,
 };
 use dialog_capability::Provider;
 use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
@@ -62,6 +63,7 @@ use std::future;
 use std::mem;
 use std::pin::Pin;
 use std::ptr;
+use std::slice;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
@@ -129,15 +131,24 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
 /// what `terms` ask for. A number written out is met by the number the rule
 /// concludes, which a type in the body may read off another one (#1956): it
 /// enters the scope as a number bound there, which a scan meets by what its
-/// type reads.
+/// type reads. A decimal written with its places enters it as written: it is
+/// met by every number that reads as it through them, and stands among
+/// `terms` only where one read of the body looks for it so ([`looks_for`]).
 fn extract_concluded(source: &Match, terms: &Parameters) -> Result<Match, EvaluationError> {
     let mut matched = Match::for_scope_of(source);
+    let mut written = Vec::new();
     for (param_name, term) in terms.iter() {
         match term {
             Term::Variable {
                 name: Some(name), ..
-            } => {
-                matched.bind_param(param_name, source, name)?;
+            } => match source.value_of(name) {
+                Some(value) if source.written(name) && matching::by_places(value) => {
+                    written.push((Arc::<str>::from(param_name.as_str()), value.clone()));
+                }
+                _ => matched.bind_param(param_name, source, name)?,
+            },
+            Term::Constant(value) if matching::by_places(value) => {
+                written.push((Arc::<str>::from(param_name.as_str()), value.clone()));
             }
             Term::Constant(value) => {
                 matched.bind_variable(param_name, None, value.clone())?;
@@ -145,7 +156,31 @@ fn extract_concluded(source: &Match, terms: &Parameters) -> Result<Match, Evalua
             Term::Variable { name: None, .. } => {}
         }
     }
+    if !written.is_empty() {
+        matched.bind_written(written);
+    }
     Ok(matched)
+}
+
+/// Whether the body of `rule` looks for `value`, a decimal written with its
+/// places, where it is seeded with it as `field`: one read of facts or of a
+/// concept has the field, and nothing else in the body does, and the body
+/// takes each number as it is or down to the same places. What it reads then
+/// reads as `value` just where what the rule concludes does.
+fn looks_for(rule: &DeductiveRule, field: &str, value: &Value) -> bool {
+    let analysis = rule.analysis();
+    let mut having = (analysis.premises()).filter(|premise| {
+        let named = variables(slice::from_ref(*premise));
+        named.contains(field)
+    });
+    let read = matches!(
+        having.next(),
+        Some(Premise::Assert(
+            Proposition::Attribute(_) | Proposition::Concept(_)
+        ))
+    );
+    read && having.next().is_none()
+        && (analysis.type_of(field)).is_none_or(|kind| matching::keeps_places(kind, value))
 }
 
 /// `terms` without those of `fields`.
@@ -1226,7 +1261,7 @@ impl ConceptQuery {
                 && (app.predicate.attribute_field().is_some() || exact.rule.single_valued())
                 && stored_absent(&exact.attributes, env).await?
                 && let elect = app.election(&rules)
-                && let observed = app.observed(&first)
+                && let observed = app.observed(&first, &exact.rule)
                 && let Some(plan) =
                     rules.plan_exact(&less(app.seeds(elect.is_some()), &observed), &first)
             {
@@ -2348,15 +2383,23 @@ impl ConceptQuery {
         }
     }
 
-    /// The fields the row `first` asks for a decimal written with its places,
-    /// each with its term. Such a one is met by every number that reads as
-    /// it through the places, which no scan of a body reading through a type of
-    /// its own can look for: it is asked of what the rule concludes.
-    fn observed(&self, first: &Match) -> Vec<(String, Term<Any>)> {
-        let by_places = |term: &Term<Any>| {
-            written_as(term, first).is_some_and(|value| matching::by_places(&value))
+    /// The fields the row `first` asks for a decimal written with its places
+    /// that the body of `rule` does not look for ([`looks_for`]), each with its
+    /// term. Such a one is met by every number that reads as it through the
+    /// places, which no scan of a body reading through a type of its own can
+    /// look for: it is asked of what the rule concludes.
+    ///
+    /// The first row says it for every row of a selection. A number is marked
+    /// as written by the constant that asked for it, which each row has from
+    /// the same term, and no premise binds another number over it
+    /// ([`Match::written`]): one that a row reads itself is not written, and
+    /// is met by the number it is.
+    fn observed(&self, first: &Match, rule: &DeductiveRule) -> Vec<(String, Term<Any>)> {
+        let unmet = |(field, term): &(&String, &Term<Any>)| {
+            written_as(term, first)
+                .is_some_and(|value| matching::by_places(&value) && !looks_for(rule, field, &value))
         };
-        let fields = self.terms.iter().filter(|(_, term)| by_places(term));
+        let fields = self.terms.iter().filter(unmet);
         fields
             .map(|(field, term)| (field.clone(), term.clone()))
             .collect()
