@@ -496,24 +496,54 @@ operator, plus the rules a review found failing the upgrade
 of each kind (`int <= inf`, `float < inf`, `uint? <= inf`, which move,
 and `float >= inf`, `float > inf`, which do not), 111 in all.
 
-## `v0.5.0-replica.json.zst`
+# Replicas `v0.5.0` wrote
 
-A replica on disk, every file of its directory by its path, in hex, as
-JSON, zstd-compressed. An unmodified `v0.5.0` (`875cc7f15`) wrote it, through
-the filesystem provider: a peer kept at `Location` `peer` of the directory,
-its keys in a `CredentialStore` there, and its space `replica`, whose branch
-`main` took these commits, each published on its own:
+`v0.5.0-devices.json.zst` and `v0.5.0-layered.json.zst` are each a replica on
+disk: every file of its directory by its path, in hex, as JSON,
+zstd-compressed. An unmodified `v0.5.0` (`875cc7f15`) wrote them, through the
+filesystem provider: a peer kept at `Location` `peer` of the directory, its
+keys in a `CredentialStore` there, and its space `replica`. They hold what no
+fact on a branch does: the cell in which 0.5.0 kept how far its rules had run.
+`../../migrate_once_tests.rs` migrates them.
 
-1. install `labels` (`out/label` from `user/name`), `forgets` (withdraws
-   `user/nick` of whoever has a name), `alias` (derives `user/alias` from
-   `user/name`) and `echoes` (`out/echo` from `user/alias`);
-2. `user:ann` is named `Ann`, with a nick, which `forgets` withdraws;
-3. install `later` (`out/later` from `user/name`);
-4. `user:bob` is named `Bob`;
-5. a person writes `user:ann`'s label `Edited`, later `Kept` and echo `Mine`.
+The rules in them, each over text:
 
-It holds what no fact on a branch does: the cell in which 0.5.0 kept how far
-its rules had run. `../../upgrade_firing_tests.rs` upgrades it.
+| name | what it says |
+|---|---|
+| `labels` | asserts `out/label` from `user/name` |
+| `later` | asserts `out/later` from `user/name` |
+| `noted` | asserts `out/noted` from `user/name` |
+| `titled` | asserts `out/label` from `user/title` |
+| `forgets` | withdraws `user/nick` of whoever has a name |
+| `alias` | derives `user/alias` from `user/name` |
+| `echoes` | asserts `out/echo` from `user/alias` |
+
+## `v0.5.0-devices.json.zst`
+
+One branch for each device of a space. Each step is a commit or a pull.
+
+1. `main` writes a note. `third` and `fourth` pull it, and nothing after it
+   from `main`.
+2. `main` installs `labels`, `later`, `forgets`, `alias` and `echoes`, and
+   names `user:ann` `Ann`. `other` pulls it and writes a note.
+3. On `main` a person writes `user:ann`'s label `Edited`, later `Kept`, echo
+   `Mine` and a nick, and a view of their own, `id:view`, that names the
+   concept `alias` concludes.
+4. `other` pulls that and writes another note.
+5. `third` names `user:bob` `Bob`, with a nick, and `main` pulls it. No rule of
+   `main` ran over it.
+6. `late` pulls `main`, names `user:dan` `Dan`, drops `labels` and installs
+   `titled` and `noted`.
+7. `fourth` names `user:eve` `Eve`, and `late` pulls it. No rule of `late` ran
+   over it.
+
+## `v0.5.0-layered.json.zst`
+
+1. `main` names `user:ann` `Ann`.
+2. The layer `memory:notes`, which `main` points at, takes `alias` and
+   `labels`.
+3. The stack of the two names `user:bob` `Bob`.
+4. `main` installs `later`.
 
 # Fixtures of rules over a sized float
 
