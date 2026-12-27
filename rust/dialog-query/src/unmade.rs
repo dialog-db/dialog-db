@@ -131,8 +131,8 @@ pub enum Question {
     Missing,
     /// It is not: a premise takes no value past the limit.
     Refused,
-    /// It is if this plan answers a row for the seed.
-    Asked(Box<Conjunction>, Match),
+    /// It is if this plan answers a row for what the row held.
+    Asked(Box<Conjunction>),
 }
 
 impl LeftOut {
@@ -169,6 +169,23 @@ impl LeftOut {
             limit,
             row,
         }
+    }
+
+    /// Whether `other` was left out as this row was: by the same premise,
+    /// with the same variables bound before it. One [`question`](Self::question)
+    /// is then asked of both.
+    pub fn alike(&self, other: &Self) -> bool {
+        let shaped = match (&self.row, &other.row) {
+            (Some(this), Some(that)) => {
+                let names = this.held.iter().map(|(name, _)| name);
+                Arc::ptr_eq(&this.body, &that.body)
+                    && this.premise == that.premise
+                    && names.eq(that.held.iter().map(|(name, _)| name))
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        shaped && self.rules == other.rules && self.limit == other.limit
     }
 
     /// What the row held when the value was made of it.
@@ -279,7 +296,7 @@ impl LeftOut {
         }
         let planner = Planner::with_types(rest, row.body.types.clone());
         match planner.plan_about(&scope, Given::Fitting, false) {
-            Ok(plan) => Question::Asked(Box::new(plan), self.held()),
+            Ok(plan) => Question::Asked(Box::new(plan)),
             // What is left reads what is computed of the value.
             Err(_) => Question::Missing,
         }

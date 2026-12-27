@@ -4709,47 +4709,9 @@ impl QueryEnv<'_> {
     /// be read is reported too, as nothing says it is not missing.
     pub(crate) async fn settle_left_out(&self) {
         let rows = take(&mut *self.shared.unmade());
-        if rows.is_empty() {
-            return;
+        if !rows.is_empty() {
+            Box::pin(self.ask_left_out(rows, |_| true)).await;
         }
-        Box::pin(self.ask_left_out(rows)).await;
-    }
-
-    async fn ask_left_out(&self, rows: Vec<unmade::LeftOut>) {
-        let mut missing = HashSet::new();
-        for row in rows {
-            let kind = (row.rules.clone(), row.limit);
-            if !missing.contains(&kind) && self.missing(&row, |_| true).await {
-                self.shared.miss(&row);
-                missing.insert(kind);
-            }
-        }
-    }
-
-    /// Whether `row`, which was left out, is a missing one, in a body one of
-    /// whose rows `counts`.
-    async fn missing(
-        &self,
-        row: &unmade::LeftOut,
-        counts: impl Fn(&Match) -> bool + ConditionalSync,
-    ) -> bool {
-        let (plan, seed) = match row.question() {
-            Question::Missing => return counts(&row.held()),
-            Question::Refused => return false,
-            Question::Asked(plan, seed) => (plan, seed),
-        };
-        // What the asking leaves out itself is nobody's to be told.
-        let mut asking = self.clone();
-        asking.reporting = false;
-        asking.shared = Report::default();
-        let asking = &asking;
-        let counts = &counts;
-        let asked = asking.setting_aside(|| {
-            let rows = plan.clone().evaluate(seed.clone().seed(), asking);
-            let rows = rows.try_filter(move |row| ready(counts(row)));
-            asking.collect(rows.take(1))
-        });
-        asked.await.map_or(true, |found| !found.is_empty())
     }
 
     /// [`settle_left_out`](Self::settle_left_out) of the rows `rule` itself
@@ -4765,12 +4727,58 @@ impl QueryEnv<'_> {
             own.extend((!theirs).then(|| row.clone()));
             theirs
         });
-        for row in own {
-            if Box::pin(self.missing(&row, &counts)).await {
-                self.shared.miss(&row);
-                return;
+        if !own.is_empty() {
+            Box::pin(self.ask_left_out(own, counts)).await;
+        }
+    }
+
+    /// Report each kind of row among `rows` of which one is missing. Rows
+    /// left out alike are asked about by one read, and all the reads at
+    /// once, so that what is waited for goes by the premises and not by the
+    /// rows.
+    async fn ask_left_out(
+        &self,
+        rows: Vec<unmade::LeftOut>,
+        counts: impl Fn(&Match) -> bool + ConditionalSync,
+    ) {
+        let mut kinds: Vec<Vec<unmade::LeftOut>> = Vec::new();
+        for row in rows {
+            match kinds.iter_mut().find(|kind| kind[0].alike(&row)) {
+                Some(kind) => kind.push(row),
+                None => kinds.push(vec![row]),
             }
         }
+        let asked = kinds.iter().map(|kind| self.missing(kind, &counts));
+        for (kind, missing) in kinds.iter().zip(join_all(asked).await) {
+            if missing {
+                self.shared.miss(&kind[0]);
+            }
+        }
+    }
+
+    /// Whether one of `rows`, which were left out alike, is a missing one, in
+    /// a body one of whose rows `counts`.
+    async fn missing<Counts>(&self, rows: &[unmade::LeftOut], counts: &Counts) -> bool
+    where
+        Counts: Fn(&Match) -> bool + ConditionalSync,
+    {
+        let plan = match rows[0].question() {
+            Question::Missing => return rows.iter().any(|row| counts(&row.held())),
+            Question::Refused => return false,
+            Question::Asked(plan) => plan,
+        };
+        // What the asking leaves out itself is nobody's to be told.
+        let mut asking = self.clone();
+        asking.reporting = false;
+        asking.shared = Report::default();
+        let asking = &asking;
+        let asked = asking.setting_aside(|| {
+            let held: Vec<_> = rows.iter().map(|row| Ok(row.held())).collect();
+            let found = plan.clone().evaluate(stream::iter(held), asking);
+            let found = found.try_filter(move |row| ready(counts(row)));
+            asking.collect(found.take(1))
+        });
+        asked.await.map_or(true, |found| !found.is_empty())
     }
 
     /// Whether the reads of this environment left out a row for a value past
