@@ -204,6 +204,20 @@ impl FormulaQuery {
         self.cells().into()
     }
 
+    /// The first of the cells this formula needs a value in, by name, that
+    /// holds a blank.
+    pub(crate) fn blank_input(&self) -> Option<&'static str> {
+        let terms = self.parameters();
+        self.cells()
+            .iter()
+            .filter(|(name, cell)| {
+                cell.requirement().is_required()
+                    && matches!(terms.get(name), Some(Term::Variable { name: None, .. }))
+            })
+            .map(|(name, _)| name)
+            .min()
+    }
+
     /// Estimate the cost of this formula given the current environment.
     pub fn estimate(&self, _env: &Environment) -> Option<usize> {
         Some(self.cost())
@@ -291,7 +305,14 @@ impl FormulaQuery {
             let Ok(literal) = Numeric::try_from(value.clone()) else {
                 continue;
             };
-            let instantiated = literal.adapt(*target)?;
+            // A natural and an integer compute as integers, so `-1` beside a
+            // natural is the integer it is.
+            let instantiated = match target {
+                ValueType::UnsignedInt => literal
+                    .adapt(ValueType::UnsignedInt)
+                    .or_else(|| literal.adapt(ValueType::SignedInt)),
+                target => literal.adapt(*target),
+            }?;
             adapted.push((slot.to_string(), Term::Constant(Value::from(instantiated))));
         }
         for (slot, term) in adapted {

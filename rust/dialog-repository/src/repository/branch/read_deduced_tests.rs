@@ -1,9 +1,8 @@
 //! One read for written and deduced facts: an attribute premise and a
 //! concept premise over a relation a rule deduces into give the same
-//! rows; a deduced row has a layer, the one its write spells or else the
-//! topmost layer among the facts it cites, and a read narrowed to a layer
-//! keeps to it for deduced rows as for written ones; a read may ask
-//! whether a fact was deduced. Each scenario runs on the volatile and the
+//! rows; a deduced row is in no layer, so a read naming a layer other than
+//! the primary, or binding each fact's, finds the written facts alone; a
+//! read may ask whether a fact was deduced. Each scenario runs on the volatile and the
 //! filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
@@ -15,7 +14,6 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
-use dialog_query::source::Unplaced;
 use dialog_query::types::Any;
 use dialog_query::{
     AttributeQuery, AttributeStatement, Cardinality, ConceptDescriptor, ConceptQuery,
@@ -27,7 +25,7 @@ use serde_json::{Value as Json, json};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{Branch, Entry, Stack, session_layer};
+use crate::{Branch, Stack, session_layer};
 
 /// The relation a rule deduces into.
 const DEDUCED: &str = "probe.read/deduced";
@@ -299,17 +297,16 @@ async fn it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch() -> Re
     one_read_scenario(&session, &peer).await
 }
 
-/// Criteria 2 and 3: `a`'s source is written in the primary and `b`'s in
-/// the session layer. A deduced row's layer is the layer of the fact it
-/// cites, bound by `in: ?where` through an attribute premise and a
-/// concept premise alike; a read narrowed to a layer keeps the deduced
-/// rows of that layer; the branch, which holds no session layer, reads
-/// `a`'s alone. A rule whose write names the session layer is no rule (a
-/// deduced fact is in no layer, the maintainer's decision of
-/// 2026-12-14): its commit is refused, `RuleError::Placed`, and nothing
-/// is written.
+/// `a`'s source is written in the primary and `b`'s in the session layer;
+/// the rule reads both. What it deduces is in no layer: a read naming none
+/// or the primary finds both rows, through an attribute premise and a
+/// concept premise alike, and one naming the session layer, or binding the
+/// layer of each fact, finds what is written under the relation alone, `c`
+/// in the session. The branch, which holds no session layer, reads `a`'s
+/// alone. A rule whose write names the session layer is no rule (a deduced
+/// fact is in no layer, the maintainer's decision of 2026-12-14): its
+/// commit is refused, `RuleError::Placed`, and nothing is written.
 async fn layer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let memory = "memory:";
     let session_layer_name = session_layer().to_string();
     {
         let repository = test_repo(session, peer).await;
@@ -335,11 +332,9 @@ async fn layer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         assert_eq!(branch.revision(), before, "nothing is written");
     }
     {
-        // A rule whose write names no layer.
-        let spelled: Option<&str> = None;
         let repository = test_repo(session, peer).await;
         let branch = repository.branch("main").open().perform(session).await?;
-        install(&branch, session, &deduction("many", spelled)?).await?;
+        install(&branch, session, &deduction("many", None)?).await?;
         commit(
             &branch,
             session,
@@ -352,90 +347,45 @@ async fn layer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
             .assert(
                 claim(SOURCE, &entity("b"), "from session", Cardinality::One).at(session_layer()),
             )
+            .assert(claim(DEDUCED, &entity("c"), "written", Cardinality::Many).at(session_layer()))
             .commit()
             .publish()
             .perform(session)
             .await?;
 
-        let (a_layer, b_layer) = match spelled {
-            None => (memory.to_string(), session_layer_name.clone()),
-            Some(layer) => (layer.to_string(), layer.to_string()),
-        };
-        let bound = vec![
-            format!("id:a from memory {a_layer}"),
-            format!("id:b from session {b_layer}"),
-        ];
         let select = ["this", "value", "where"];
-        assert_eq!(
-            stack_rows(
-                &stack,
-                session,
-                attribute_read(Cardinality::Many, Term::var("where"), Term::blank()),
-                &select
-            )
-            .await?,
-            bound,
-            "{spelled:?}: an attribute premise binds each deduced row's layer"
-        );
-        assert_eq!(
-            stack_rows(
-                &stack,
-                session,
-                concept_read("many", Some(variable("where")))?,
-                &select
-            )
-            .await?,
-            bound,
-            "{spelled:?}: a concept premise binds each deduced row's layer"
-        );
+        let bound = vec![format!("id:c written {session_layer_name}")];
+        for read in [
+            attribute_read(Cardinality::Many, Term::var("where"), Term::blank()),
+            concept_read("many", Some(variable("where")))?,
+        ] {
+            assert_eq!(
+                stack_rows(&stack, session, read, &select).await?,
+                bound,
+                "the layer bound: the written fact, with its own"
+            );
+        }
 
         let select = ["this", "value"];
-        let both = vec![
-            "id:a from memory".to_string(),
-            "id:b from session".to_string(),
-        ];
-        assert_eq!(
-            stack_rows(
-                &stack,
-                session,
-                attribute_read(Cardinality::Many, Term::blank(), Term::blank()),
-                &select
-            )
-            .await?,
-            both,
-            "{spelled:?}: unrestricted, both"
-        );
-        let narrowed = |layer: &str| -> Vec<String> {
-            both.iter()
-                .zip([&a_layer, &b_layer])
-                .filter(|(_, at)| at.as_str() == layer)
-                .map(|(row, _)| row.clone())
-                .collect()
-        };
-        for layer in [memory.to_string(), session_layer_name.clone()] {
-            let at: Entity = layer.parse()?;
-            assert_eq!(
-                stack_rows(
-                    &stack,
-                    session,
-                    attribute_read(Cardinality::Many, Term::from(at.clone()), Term::blank()),
-                    &select
-                )
-                .await?,
-                narrowed(&layer),
-                "{spelled:?}: an attribute premise narrowed to {layer}"
-            );
-            assert_eq!(
-                stack_rows(
-                    &stack,
-                    session,
-                    concept_read("many", Some(json!(layer.clone())))?,
-                    &select
-                )
-                .await?,
-                narrowed(&layer),
-                "{spelled:?}: a concept premise narrowed to {layer}"
-            );
+        let (a, b, c) = ("id:a from memory", "id:b from session", "id:c written");
+        let memory: Entity = "memory:".parse()?;
+        for (layer, rows) in [
+            (None, vec![a, b, c]),
+            (Some(memory), vec![a, b]),
+            (Some(session_layer()), vec![c]),
+        ] {
+            let term = layer.clone().map_or_else(Term::blank, Term::from);
+            let named = layer.as_ref().map(|layer| json!(layer.to_string()));
+            for read in [
+                attribute_read(Cardinality::Many, term, Term::blank()),
+                concept_read("many", named)?,
+            ] {
+                assert_eq!(
+                    stack_rows(&stack, session, read, &select).await?,
+                    rows,
+                    "read in {layer:?}"
+                );
+            }
         }
         assert_eq!(
             branch_rows(
@@ -445,15 +395,15 @@ async fn layer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
                 &select
             )
             .await?,
-            vec!["id:a from memory".to_string()],
-            "{spelled:?}: the branch holds no session layer"
+            vec![a],
+            "the branch holds no session layer"
         );
     }
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_gives_a_deduced_row_a_layer_on_a_volatile_branch() -> Result<()> {
+async fn it_reads_a_deduced_row_in_no_layer_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     layer_scenario(&session, &peer).await
 }
@@ -461,7 +411,7 @@ async fn it_gives_a_deduced_row_a_layer_on_a_volatile_branch() -> Result<()> {
 /// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_gives_a_deduced_row_a_layer_on_a_filesystem_branch() -> Result<()> {
+async fn it_reads_a_deduced_row_in_no_layer_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     layer_scenario(&session, &peer).await
@@ -1239,15 +1189,6 @@ async fn it_reads_a_derived_relation_with_blanks_on_a_filesystem_branch() -> Res
     blank_scenario(&session, &peer).await
 }
 
-/// A field read of `the` as a concept premise, binding `this` to `this`
-/// and its value to `value`.
-fn field_read(the: &str, this: &str, value: &str) -> Json {
-    json!({
-        "assert": { "with": { "value": { "the": the, "as": "text:" } } },
-        "where": { "this": variable(this), "value": variable(value) }
-    })
-}
-
 /// A deduction of `the` about `this`, holding `value`, from `when` and
 /// `unless`.
 fn deduce_from(the: &str, when: Vec<Json>, unless: Vec<Json>) -> Result<DeductiveRule> {
@@ -1277,289 +1218,152 @@ fn read_of(the: &str, layer: Term<Entity>) -> Premise {
     .into()
 }
 
-/// The entities a read of `the` through `stack` answers, each with the
-/// layer it binds, as `entity layer`.
-async fn layered<S: PeerSpace>(
-    stack: &Stack,
-    session: &Peer<S, Session>,
-    the: &str,
-) -> Result<Vec<String>> {
-    stack_rows(
-        stack,
-        session,
-        read_of(the, Term::var("where")),
-        &["this", "where"],
-    )
-    .await
-}
-
-/// A read of a deduction naming a layer, by a constant or a variable,
-/// evaluates the deduction within that layer (taken by agents
-/// 2026-12-19, to confirm): each premise naming no layer reads in it, as
-/// SPARQL's `GRAPH ?g { … }` matches a group within one graph. A
-/// deduction whose facts are split across layers answers in no layer for
-/// such a read, whichever layers they are, and two layers with no order
-/// between them raise nothing. A premise under `unless` is tested within
-/// the layer too; a premise that is itself deduced is evaluated within
-/// it; a formula reads no layer.
-///
-/// A read naming no layer elects across every layer as before: the
-/// deduction lies in the topmost layer it cites, so a split deduction
-/// answers through the stack, and the branch, which holds the primary
-/// alone, reads only what cites the primary alone. A deduction whose
-/// premises each name their own layer is not evaluated within the read's
-/// layer: read `:in` a variable, one citing two layers with no order lies
-/// in neither, so the read leaves it out, answers the others and reports
-/// it ([`Entry::Unplaced`], #1139).
-async fn cited_layers_scenario<S: PeerSpace>(
+/// Each premise of a deduction reads the layers it says, whichever layer
+/// the deduction is read in: one naming none reads every layer, and one
+/// written `in: memory:` the primary, a premise that is itself deduced and
+/// one under `unless` alike. What is deduced is in no layer, so a read of it
+/// naming none and one naming the primary answer the same rows, those from
+/// facts of several layers among them, and one naming another layer or
+/// binding it answers none and reports nothing.
+async fn premise_layers_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    const JOINED: &str = "probe.layers/joined";
-    const PLACED: &str = "probe.layers/placed";
     const LEFT: &str = "probe.layers/left";
     const RIGHT: &str = "probe.layers/right";
-    const GUARDED: &str = "probe.layers/guarded";
     const BLOCK: &str = "probe.layers/block";
-    const MID: &str = "probe.layers/mid";
-    const CHAINED: &str = "probe.layers/chained";
-    const MEASURED: &str = "probe.layers/measured";
     let repository = test_repo(session, peer).await;
     let branch = repository.branch("main").open().perform(session).await?;
     let state: Entity = "session:state".parse()?;
-    let memory: Entity = "memory:".parse()?;
     let session_name = session_layer();
-    let joined = deduce_from(
-        JOINED,
-        vec![
-            field_read(LEFT, "this", "value"),
-            field_read(RIGHT, "this", "other"),
-        ],
-        vec![],
-    )?;
-    let placed_read = |the: &str, value: &str, layer: &str| {
-        json!({
-            "assert": { "with": {
-                "value": { "the": the, "as": "text:", "in": { "?": { "name": "in" } } }
-            } },
-            "where": { "this": variable("this"), "value": variable(value), "in": variable(layer) }
-        })
+    // A premise over `the`, in the primary where `primary` says so.
+    let premise = |the: &str, value: Json, primary: bool| {
+        let mut read = json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+            "where": { "of": variable("this"), "is": value }
+        });
+        if primary {
+            read["where"]["in"] = json!("memory:");
+        }
+        read
     };
-    let placed = deduce_from(
-        PLACED,
-        vec![
-            placed_read(LEFT, "value", "left"),
-            placed_read(RIGHT, "other", "right"),
-        ],
-        vec![],
-    )?;
-    let guarded = deduce_from(
-        GUARDED,
-        vec![field_read(LEFT, "this", "value")],
-        vec![json!({
-            "assert": { "with": { "value": { "the": BLOCK, "as": "text:" } } },
-            "where": { "this": variable("this"), "value": "stop" }
-        })],
-    )?;
-    let mid = deduce_from(MID, vec![field_read(RIGHT, "this", "value")], vec![])?;
-    let chained = deduce_from(
-        CHAINED,
-        vec![
-            serde_json::to_value(Proposition::from(AttributeQuery::new(
-                Term::from(relation(MID)),
-                Term::<Entity>::var("this"),
-                Term::var("value"),
-                Term::blank(),
-                Some(Cardinality::Many),
-            )))?,
-            field_read(LEFT, "this", "other"),
-        ],
-        vec![],
-    )?;
-    let measured = deduce_from(
-        MEASURED,
-        vec![
-            field_read(RIGHT, "this", "value"),
-            json!({ "assert": "text/length", "where": { "of": variable("value"), "is": variable("n") } }),
-        ],
-        vec![],
-    )?;
-    branch
-        .transaction()
-        .assert(&joined)
-        .assert(&placed)
-        .assert(&guarded)
-        .assert(&mid)
-        .assert(&chained)
-        .assert(&measured)
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
+    let mut rules = Vec::new();
+    for (primary, kind) in [(false, "every"), (true, "primary")] {
+        let the = |name: &str| format!("probe.layers.{kind}/{name}");
+        rules.push(deduce_from(
+            &the("joined"),
+            vec![
+                premise(LEFT, variable("value"), primary),
+                premise(RIGHT, variable("other"), primary),
+            ],
+            vec![],
+        )?);
+        rules.push(deduce_from(
+            &the("guarded"),
+            vec![premise(LEFT, variable("value"), primary)],
+            vec![premise(BLOCK, json!("stop"), primary)],
+        )?);
+        rules.push(deduce_from(
+            &the("mid"),
+            vec![premise(RIGHT, variable("value"), primary)],
+            vec![],
+        )?);
+        rules.push(deduce_from(
+            &the("chained"),
+            vec![
+                premise(&the("mid"), variable("value"), primary),
+                premise(LEFT, variable("other"), primary),
+            ],
+            vec![],
+        )?);
+    }
+    let mut transaction = branch.transaction();
+    for rule in &rules {
+        transaction = transaction.assert(rule);
+    }
+    transaction.commit().publish().perform(session).await?;
     let stack = branch.stack().perform(session).await?;
-    let write = async |the: &str, of: &str, layer: Option<&Entity>| -> Result<()> {
-        let statement = claim(the, &entity(of), of, Cardinality::One);
-        let transaction = match layer {
-            Some(layer) => stack.transaction().assert(statement.at(layer.clone())),
-            None => stack.transaction().assert(statement),
-        };
-        transaction.commit().publish().perform(session).await?;
-        Ok(())
-    };
-    // a: the value's fact in the primary, the other in `session:`, newer.
-    write(LEFT, "a", None).await?;
-    write(RIGHT, "a", Some(&session_name)).await?;
-    // b: the value's fact in `session:`, the other in the primary.
-    write(LEFT, "b", Some(&session_name)).await?;
-    write(RIGHT, "b", None).await?;
-    // c: the `session:` fact older, the primary's newer.
-    write(RIGHT, "c", Some(&session_name)).await?;
-    write(LEFT, "c", None).await?;
-    // d: the primary and `session:state`.
-    write(LEFT, "d", None).await?;
-    write(RIGHT, "d", Some(&state)).await?;
-    // e: both in the primary, and a fact of `session:` the negation does
-    // not match.
-    write(LEFT, "e", None).await?;
-    write(RIGHT, "e", None).await?;
-    // g: both in `session:`.
-    write(LEFT, "g", Some(&session_name)).await?;
-    write(RIGHT, "g", Some(&session_name)).await?;
-    // h: the value's fact in the primary, and a block in `session:` alone.
-    write(LEFT, "h", None).await?;
+    // Each entity, and where its left and its right are written: `None` the
+    // primary. `session:` and `session:state` have no order between them.
+    let places: [(&str, Option<&Entity>, Option<&Entity>); 6] = [
+        ("a", None, Some(&session_name)),
+        ("b", Some(&session_name), None),
+        ("d", None, Some(&state)),
+        ("e", None, None),
+        ("f", Some(&session_name), Some(&state)),
+        ("g", Some(&session_name), Some(&session_name)),
+    ];
+    for (of, left, right) in places {
+        for (the, layer) in [(LEFT, left), (RIGHT, right)] {
+            let statement = claim(the, &entity(of), of, Cardinality::One);
+            let transaction = match layer {
+                Some(layer) => stack.transaction().assert(statement.at(layer.clone())),
+                None => stack.transaction().assert(statement),
+            };
+            transaction.commit().publish().perform(session).await?;
+        }
+    }
+    // A block only the session holds: a guard reading the primary misses it.
     stack
         .transaction()
-        .assert(claim(BLOCK, &entity("e"), "go", Cardinality::One).at(session_name.clone()))
-        .assert(claim(BLOCK, &entity("h"), "stop", Cardinality::One).at(session_name.clone()))
+        .assert(claim(BLOCK, &entity("e"), "stop", Cardinality::One).at(session_name.clone()))
         .commit()
         .publish()
         .perform(session)
         .await?;
 
-    let at = |of: &str, layer: &Entity| format!("id:{of} {layer}");
     let ids = |of: &[&str]| -> Vec<String> { of.iter().map(|of| format!("id:{of}")).collect() };
-    assert_eq!(
-        layered(&stack, session, JOINED).await?,
-        vec![at("e", &memory), at("g", &session_name)],
-        "a deduction read in a layer is evaluated within it: one split across layers answers in none"
-    );
-    let narrowed = async |the: &str, layer: &Entity| -> Result<Vec<String>> {
-        stack_rows(
-            &stack,
-            session,
-            read_of(the, Term::from(layer.clone())),
-            &["this"],
-        )
-        .await
-    };
-    assert_eq!(narrowed(JOINED, &memory).await?, ids(&["e"]));
-    assert_eq!(narrowed(JOINED, &session_name).await?, ids(&["g"]));
-    assert_eq!(narrowed(JOINED, &state).await?, Vec::<String>::new());
-    assert_eq!(
-        stack_rows(&stack, session, read_of(JOINED, Term::blank()), &["this"]).await?,
-        ids(&["a", "b", "c", "d", "e", "g"]),
-        "a read naming no layer elects across every layer: a split deduction answers"
-    );
-    assert_eq!(
-        branch_rows(&branch, session, read_of(JOINED, Term::blank()), &["this"]).await?,
-        ids(&["e"]),
-        "the branch reads only what cites the primary alone"
-    );
-    let guarded_rows = layered(&stack, session, GUARDED).await?;
-    assert!(
-        guarded_rows.contains(&at("e", &memory)) && guarded_rows.contains(&at("h", &memory)),
-        "a premise under `unless` is tested within the layer read: {guarded_rows:?}"
-    );
-    assert!(
-        !guarded_rows.contains(&at("h", &session_name)),
-        "{guarded_rows:?}"
-    );
-    let guarded_bare =
-        stack_rows(&stack, session, read_of(GUARDED, Term::blank()), &["this"]).await?;
-    assert!(
-        guarded_bare.contains(&"id:e".to_string()) && !guarded_bare.contains(&"id:h".to_string()),
-        "read naming no layer, a premise under `unless` tests every layer: {guarded_bare:?}"
-    );
-    assert_eq!(
-        layered(&stack, session, CHAINED).await?,
-        vec![at("e", &memory), at("g", &session_name)],
-        "a deduced premise is evaluated within the layer too"
-    );
-    let measured_rows = layered(&stack, session, MEASURED).await?;
-    assert!(
-        measured_rows.contains(&at("a", &session_name))
-            && measured_rows.contains(&at("e", &memory)),
-        "a formula reads no layer: {measured_rows:?}"
-    );
-
-    // f: `session:` and `session:state`, which have no order.
-    write(LEFT, "f", Some(&session_name)).await?;
-    write(RIGHT, "f", Some(&state)).await?;
-    assert_eq!(
-        layered(&stack, session, JOINED).await?,
-        vec![at("e", &memory), at("g", &session_name)],
-        "split across two layers with no order, it answers in none and raises nothing"
-    );
-    let plain = stack_rows(&stack, session, read_of(JOINED, Term::blank()), &["this"]).await?;
-    assert!(plain.contains(&"id:f".to_string()), "{plain:?}");
-    let query = PremiseQuery::new(vec![read_of(PLACED, Term::var("where"))], ["this", "where"])?;
-    let (rows, report) = stack
-        .query()
-        .select(query)
-        .perform(session)
-        .try_report()
-        .await?;
-    assert_eq!(
-        spelled(rows, &["this", "where"]),
-        vec![
-            at("a", &session_name),
-            at("b", &session_name),
-            at("c", &session_name),
-            at("d", &state),
-            at("e", &memory),
-            at("g", &session_name),
-        ],
-        "every deduction of premises naming their own layers but the ones citing two above the \
-         primary"
-    );
-    assert_eq!(
-        report.entries(),
-        vec![Entry::Unplaced(Unplaced {
-            rule: Some(placed.this()),
-            relation: PLACED.to_string(),
-            layers: vec![session_name.clone(), state.clone()],
-        })],
-        "which the read reports, once"
-    );
-    let (_, report) = stack
-        .query()
-        .select(PremiseQuery::new(
-            vec![read_of(PLACED, Term::blank())],
-            ["this"],
-        )?)
-        .perform(session)
-        .try_report()
-        .await?;
-    assert!(
-        report.is_empty(),
-        "a read naming no layer leaves none out: {report:?}"
-    );
+    let every = ids(&["a", "b", "d", "e", "f", "g"]);
+    let memory: Entity = "memory:".parse()?;
+    for (the, rows) in [
+        ("probe.layers.every/joined", every.clone()),
+        ("probe.layers.every/chained", every),
+        (
+            "probe.layers.every/guarded",
+            ids(&["a", "b", "d", "f", "g"]),
+        ),
+        ("probe.layers.primary/joined", ids(&["e"])),
+        ("probe.layers.primary/chained", ids(&["e"])),
+        ("probe.layers.primary/guarded", ids(&["a", "d", "e"])),
+    ] {
+        for (layer, rows) in [
+            (Term::blank(), rows.clone()),
+            (Term::from(memory.clone()), rows),
+            (Term::from(session_name.clone()), vec![]),
+            (Term::from(state.clone()), vec![]),
+            (Term::var("where"), vec![]),
+        ] {
+            let read = read_of(the, layer.clone());
+            assert_eq!(
+                stack_rows(&stack, session, read.clone(), &["this"]).await?,
+                rows,
+                "{the} read in {layer:?}"
+            );
+            let (_, report) = stack
+                .query()
+                .select(PremiseQuery::new(vec![read], ["this"])?)
+                .perform(session)
+                .try_report()
+                .await?;
+            assert!(report.is_empty(), "{the} read in {layer:?}: {report:?}");
+        }
+    }
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_evaluates_a_deduction_read_in_a_layer_within_it_on_a_volatile_branch() -> Result<()> {
+async fn it_reads_each_premise_in_the_layer_it_says_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    cited_layers_scenario(&session, &peer).await
+    premise_layers_scenario(&session, &peer).await
 }
 
 /// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_evaluates_a_deduction_read_in_a_layer_within_it_on_a_filesystem_branch() -> Result<()> {
+async fn it_reads_each_premise_in_the_layer_it_says_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    cited_layers_scenario(&session, &peer).await
+    premise_layers_scenario(&session, &peer).await
 }
 
 /// A subscription over an attribute premise of a relation a rule

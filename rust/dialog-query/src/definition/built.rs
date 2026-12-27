@@ -28,7 +28,7 @@ use super::{
     Member, Names, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
 };
 use crate::Aggregator;
-use crate::attribute::{self, Keyed, The as Read, layer};
+use crate::attribute::{self, Keyed, The as Read};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint as EngineConstraint;
@@ -524,7 +524,7 @@ impl Body {
                         name: Some(slot), ..
                     }) => match query.terms.get(slot) {
                         Some(held) if !held.is_blank() => entity_layer(held)?,
-                        _ => return Err(Unsayable::EveryLayer),
+                        _ => return Err(Unsayable::UnboundLayer),
                     },
                     Some(layer) => read_layer(layer)?,
                 },
@@ -1003,7 +1003,8 @@ fn deduced(term: &EngineTerm<bool>) -> Said<Option<Term>> {
 }
 
 fn read_layer(term: &EngineTerm<Entity>) -> Said<Layer> {
-    match layer::unsaid(term) {
+    match term.is_blank() {
+        // A blank reads every layer, as `_` does.
         true => Ok(Layer::Unsaid),
         false => entity_layer(term),
     }
@@ -1016,7 +1017,7 @@ fn entity_layer<T: Typed>(term: &EngineTerm<T>) -> Said<Layer> {
         EngineTerm::Variable {
             name: Some(name), ..
         } => Ok(Layer::Variable(name.to_string())),
-        EngineTerm::Variable { name: None, .. } => Err(Unsayable::EveryLayer),
+        EngineTerm::Variable { name: None, .. } => Err(Unsayable::UnboundLayer),
     }
 }
 
