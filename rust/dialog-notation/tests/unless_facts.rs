@@ -411,7 +411,7 @@ async fn it_says_that_a_layer_goes_with_one_relation() -> Result<()> {
 async fn it_refuses_a_fact_of_several_relations_in_a_rule_about_syntax() -> Result<()> {
     let rule = |unless: &str| {
         format!(
-            "{CLAIMS} (deduce (?f :syntax-expansion* `(select (?x :m/n ?n)))
+            "{CLAIMS} (deduce (?f :syntax-expansion* `(select (_ :m/n ?n)))
                       (?f :syntax-form `(my/reads ?n)) {unless})"
         )
     };
