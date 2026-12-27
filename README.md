@@ -10,6 +10,8 @@ their views, events and elements.
 - `one.py`: puts the library and a file of facts into one script for `probe.rs`.
 - `probe.rs`: goes into `rust/dialog-notation/examples/`, with the features
   and dev-dependencies it names.
+- `presence.rs`: another example, `space/presence` over two replicas
+  (`--example presence -- 12 40`).
 
 ```
 python3 one.py all library/core.clj library/issue.clj library/tasks.clj -- facts/core.txt > all.txt
