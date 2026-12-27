@@ -13,7 +13,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Error};
+use dialog_notation::{Analyzer, Error, check_on};
 use dialog_repository::Download;
 
 #[path = "support/session.rs"]
@@ -79,6 +79,30 @@ fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
     let said = refused[0].to_string();
     assert!(said.contains("[:low :mid :high]"), "{said}");
     assert!(said.contains("{:rank (max ?rank) :state ?p}"), "{said}");
+    Ok(())
+}
+
+/// So is one over a listing the database holds the claim of, in a document that
+/// does not write it.
+#[dialog_common::test]
+async fn it_refuses_the_greatest_case_of_a_stored_claim() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    for (select, listed) in [
+        ("(select (?t :t/level* (max ?p)))", true),
+        ("(select (?t :t/size* (max ?n)))", false),
+    ] {
+        let fresh = Analyzer::new()?;
+        let checked = check_on(&fresh, &notebook.branch, select, &notebook.operator).await?;
+        let refused: Vec<_> = checked.refusals().map(|it| it.refusal.clone()).collect();
+        match listed {
+            true => assert!(
+                matches!(refused.as_slice(), [Some(Error::Unranked(..))]),
+                "{refused:?}"
+            ),
+            false => assert!(refused.is_empty(), "{refused:?}"),
+        }
+    }
     Ok(())
 }
 
