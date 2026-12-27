@@ -36,23 +36,12 @@ where
         self.cache.apply(request, edition).await
     }
 
-    /// [`perform`](Self::perform), taking only content `check` accepts:
-    /// what it refuses is the error, and the cell keeps what it held.
-    pub(crate) async fn perform_checked<Env>(
-        self,
-        env: &Env,
-        check: fn(&T) -> Result<(), ResolveError>,
-    ) -> Result<(), ResolveError>
-    where
-        Env: Provider<memory::Resolve>,
-    {
-        self.perform_as(env, check, |read| read()).await
-    }
-
-    /// [`perform_checked`](Self::perform_checked), with `show` called once the
-    /// answer is accepted. What it is given moves the shared cache, and it
-    /// must call that: it decides what else changes beside it, before any
-    /// other reader looks.
+    /// [`perform`](Self::perform), taking only content `check` accepts: what
+    /// it refuses is the error, and the cell keeps what it held.
+    ///
+    /// `show` is called once the answer is accepted. What it is given moves
+    /// the shared cache, and it must call that: it decides what else changes
+    /// beside it, before any other reader looks.
     pub(crate) async fn perform_as<Env>(
         self,
         env: &Env,

@@ -2,6 +2,7 @@
 //! once.
 
 use std::fmt;
+use std::mem::replace;
 use std::sync::Arc;
 
 use parking_lot::{Mutex, RwLock, RwLockReadGuard};
@@ -72,7 +73,7 @@ impl Waiting {
     /// Land it, where it has not landed. Called under the lock.
     fn land(&self) {
         let mut state = self.state.lock();
-        *state = match std::mem::replace(&mut *state, State::Done) {
+        *state = match replace(&mut *state, State::Done) {
             State::Waits(land) | State::Left(land) => State::Landed(land()),
             landed => landed,
         };
@@ -162,7 +163,7 @@ impl Write {
             landed();
             self.waiting.land();
         });
-        match std::mem::replace(&mut *self.waiting.state.lock(), State::Done) {
+        match replace(&mut *self.waiting.state.lock(), State::Done) {
             State::Landed(outcome) => outcome,
             _ => Ok(()),
         }
@@ -177,7 +178,7 @@ impl Write {
 impl Drop for Write {
     fn drop(&mut self) {
         let mut state = self.waiting.state.lock();
-        *state = match std::mem::replace(&mut *state, State::Done) {
+        *state = match replace(&mut *state, State::Done) {
             State::Waits(land) => {
                 *state = State::Left(land);
                 return;
