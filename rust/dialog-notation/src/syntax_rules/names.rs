@@ -389,9 +389,11 @@ pub(super) fn said(core: &Core) -> Result<Option<Vec<Claim>>, Error> {
              write, `#{{(claim :app/greeting :the demo.app/greeting :as text)}}`"
         ))
     })?;
-    let claims = claims
-        .into_iter()
-        .map(|claim| Claim::read(claim).map_err(|(_, error)| error));
+    let claims = claims.into_iter().map(|claim| {
+        Claim::marked(claim)
+            .map(|(claim, _)| claim)
+            .map_err(|(_, error)| error)
+    });
     claims.collect::<Result<Vec<_>, _>>().map(Some)
 }
 
@@ -425,14 +427,17 @@ pub(super) fn read(names: &Names) -> Result<Vec<Claim>, Error> {
                 ))
             };
             let claim = of(name, held)
-                .and_then(|form| Claim::read(&form).ok())
+                .and_then(|form| Claim::marked(&form).ok())
+                .map(|(claim, _)| claim)
                 .ok_or_else(unread)?;
             // One claim is written in one way, and is one line to write.
             let line = crate::parse(&claim.form.to_string()).map_err(|_| unread())?;
             let [line] = line.as_slice() else {
                 return Err(unread());
             };
-            let again = Claim::read(line).ok().and_then(|line| claimed(&line).ok());
+            let again = Claim::marked(line)
+                .ok()
+                .and_then(|(line, _)| claimed(&line).ok());
             if again.as_ref() != Some(held) {
                 return Err(unread());
             }

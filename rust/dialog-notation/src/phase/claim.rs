@@ -273,9 +273,6 @@ impl Type {
                              is a type, `{{text entity}}`"
                         )));
                     };
-                    if let Some(why) = unspelled(name) {
-                        return Err(Error::Unspelled(format!(":{name}"), why));
-                    }
                     let (kind, optional) = match option(kind) {
                         Some(inner) => (inner, true),
                         None => (kind, false),
@@ -695,6 +692,14 @@ pub(crate) fn used_by(claim: &str) -> &'static str {
     }
 }
 
+/// The first of `members`, a record's that a document declares, that is not
+/// spelled as a declared name is.
+pub(super) fn misspelled<'a>(members: impl IntoIterator<Item = &'a String>) -> Option<Error> {
+    members
+        .into_iter()
+        .find_map(|member| Some(Error::Unspelled(format!(":{member}"), unspelled(member)?)))
+}
+
 impl Claim {
     /// Whether `other` is this claim, whatever a read of either binds
     /// ([`read`](Self::read)), which is found from every definition held
@@ -800,8 +805,8 @@ impl Claim {
     /// boolean)`, is refused: a claim names a short relation, and keeps
     /// its facts under the attribute `:the` says.
     ///
-    /// A name is spelled as every declared name is
-    /// ([`unspelled`](crate::syntax::unspelled)).
+    /// The name, and each member's of the record it holds, is spelled as
+    /// every declared name is ([`unspelled`](crate::syntax::unspelled)).
     pub fn read(tree: &Syntax) -> Result<Claim, Refusal> {
         let (claim, name_at) = Claim::marked(tree)?;
         let unstarred = claim.name.trim_end_matches('*');
@@ -811,11 +816,17 @@ impl Claim {
         {
             return Err((name_at, Error::Unspelled(format!(":{}", claim.name), why)));
         }
+        if let Type::Record(members) = &claim.value
+            && let Some(error) = misspelled(members.iter().map(|(member, _)| member))
+        {
+            return Err((Path::new(), error));
+        }
         Ok(claim)
     }
 
-    /// [`read`](Self::read), of a claim whose name may be one an expansion
-    /// marked, `:grocery/item[2]`, which no document writes.
+    /// [`read`](Self::read), whatever the names are spelled as: of a claim an
+    /// expansion marked, `:grocery/item<2>`, or one stored with a rule, which
+    /// another release may have taken. It means what it says all the same.
     pub(crate) fn marked(tree: &Syntax) -> Result<(Claim, Path), Refusal> {
         let (claim, name_at) = Claim::declared(tree)?;
         if let Some((domain, name)) = claim

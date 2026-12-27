@@ -3775,19 +3775,6 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
             ":xyz..t/name",
         ),
         (
-            "(claim (:t/title text) :xyz.t/title)
-             (view/html (?t :todo/Card [:b ?x]) (?t :t/title ?x))",
-            "invalid relation \"concept.todo/Card\": name must start with a lowercase letter",
-            "(?t :todo/Card [:b ?x])",
-        ),
-        (
-            "(claim (:t/title text) :xyz.t/title)
-             (view/html (?t :Todo/card [:b ?x]) (?t :t/title ?x))",
-            "invalid relation \"concept.Todo/card\": domain must contain only lowercase letters, \
-             digits, hyphens, or dots",
-            "(?t :Todo/card [:b ?x])",
-        ),
-        (
             "(claim (:n/x {text entity}) :Xyz.n)",
             "Invalid attribute: Invalid symbol \"Xyz.n\": Symbol must start with a lowercase letter",
             ":Xyz.n",

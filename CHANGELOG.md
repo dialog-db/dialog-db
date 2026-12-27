@@ -16,12 +16,14 @@ says how to cut a release.
 
 ### A claim's name, and each member's of its record, is lowercase words joined by `-`
 
+[#2071](https://github.com/dialog-db/dialog-db/pull/2071), for [#1976](https://github.com/dialog-db/dialog-db/issues/1976).
+
 A claim took any name, `:t/Todo`, `:t/to_do`, `:t/to--do`, `:t/todo-`, and
 any member, `{:Bad text}`, `{:tags* text}`, where every other name a document
 declares has been held to one spelling: each part between `/` is lowercase
 words of letters and digits joined by one `-`, starting with a letter. A
-claim is now held to it too, and so are the members of a record a rule
-concludes with no claim to declare them.
+claim is now held to it too, and so are a view's name and the members of a
+record an `assert` concludes with no claim to declare them.
 
 What this changes for you:
 
@@ -32,6 +34,8 @@ What this changes for you:
 - A member is part of what is stored, so renaming one leaves the records
   already written under the old member. Read those through a claim that types
   the value `any`, and write them again.
+- What a claim of `any` holds is free, as a value's own keys are: `{:Bad "x"}`
+  is written and read there.
 
 Why: a name accepted by 0.6 has to stay accepted. Holding claims to the rule
 later would have refused text that worked, and a member's name is in stored
@@ -18642,7 +18646,8 @@ and names the rule.
 - **A record with a member such as `Bad` or `tags*`** that an older release or
   a peer stored is kept and read as before; nothing is rewritten. No claim of
   this release can declare the member, so it is read through a claim typed
-  `any`.
+  `any`. A rule about syntax that an unreleased build stored with a claim of
+  such a name goes on expanding.
 - A form that holds `...` among the parts of a list, a set or a call, with
   or without a backtick before it, has another value, and so another
   entity, when this release reads its text. No release before this one

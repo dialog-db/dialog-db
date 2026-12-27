@@ -80,6 +80,23 @@ async fn it_refuses_a_name_no_declared_name_is_spelled_as() -> Result<()> {
             ":Bad",
             "`Bad` starts with `B`",
         ),
+        // A name nothing claims: a view declares its own, and a rule may
+        // not be told to claim one that is refused.
+        (
+            "(claim :t/x :the demo.t/x :as text) (view/html (?i :t/to--do [:b ?x]) (?i :t/x ?x))",
+            ":t/to--do",
+            "`to--do` holds `--`",
+        ),
+        (
+            "(claim :t/x :the demo.t/x :as text) (view/html (?i :T/card [:b ?x]) (?i :t/x ?x))",
+            ":T/card",
+            "`T` starts with `T`",
+        ),
+        (
+            "(claim :t/x :the demo.t/x :as text) (assert (?i :t/Bad ?x) (?i :t/x ?x))",
+            ":t/Bad",
+            "`Bad` starts with `B`",
+        ),
         // A record a rule concludes with no claim to declare its members.
         (
             "(claim :t/x :the demo.t/x :as text) (assert (?i :demo.t/r {:Bad ?x}) (?i :t/x ?x))",
@@ -155,5 +172,68 @@ async fn it_reads_a_record_stored_with_such_members() -> Result<()> {
         let (rows, _) = notebook.submit(&format!("{CLAIMS} {select}")).await?;
         assert_eq!(rows, [row], "{select}");
     }
+    Ok(())
+}
+
+/// An attribute may hold `--`, which a claim's name may not: a rule about
+/// syntax that keeps what it finds under one is read as any other, in the
+/// document that defines it and in one that finds it stored.
+#[dialog_common::test]
+async fn it_expands_by_a_relation_kept_under_an_attribute_no_claim_is_named_by() -> Result<()> {
+    const CLAIMS: &str = "(claim :app/part :the demo.app/part--one :as any)
+         (claim :app/z :the demo.app/z :as natural)";
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!(
+            "{CLAIMS}
+             (assert (?f :app/part ?t) (?f :syntax-form `(app/one ?t)))
+             (assert (?f :syntax-expansion* `(assert (?t :app/z 1)))
+               (?f :app/part ?t) (?f :syntax-form `(app/one ?t)))
+             (app/one x:1)"
+        ))
+        .await?;
+    notebook.submit("(app/one x:2)").await?;
+    let (rows, _) = notebook
+        .submit(&format!("{CLAIMS} (select (?i :app/z ?z))"))
+        .await?;
+    assert_eq!(rows, ["(x:1 :app/z 1)", "(x:2 :app/z 1)"]);
+    Ok(())
+}
+
+/// A rule about syntax stored with a claim of a name, and of a member, no
+/// document may declare now goes on meaning what it says: a form of it is
+/// expanded, and no name of the author's stands in the way.
+#[dialog_common::test]
+async fn it_expands_by_a_stored_rule_whose_claims_are_named_otherwise() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(deduce {:when   #{(?f :syntax-form `(app/greet ?who ?text))}
+                      :assert #{(?f :syntax-expansion* `(assert (?who :app/to_do ?text)))}
+                      :names  #{(claim :app/to_do :the demo.app/greeting :as text)}})
+             (deduce {:when   #{(?f :syntax-form `(app/card ?who ?text))}
+                      :assert #{(?f :syntax-expansion* `(assert (?who :app/card {:Bad ?text})))}
+                      :names  #{(claim :app/card :the demo.app/card :as {:Bad text})}})",
+        )
+        .await?;
+    notebook
+        .submit("(app/greet p:1 \"hi\") (app/card p:1 \"hi\")")
+        .await?;
+    let (mut rows, said) = notebook
+        .submit(
+            "(claim :app/greeting :the demo.app/greeting :as text)
+             (claim :app/card :the demo.app/card :as any)
+             (select (?p :app/greeting ?t)) (select (?p :app/card ?c))",
+        )
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            r#"(p:1 :app/card {"Bad" "hi"})"#,
+            r#"(p:1 :app/greeting "hi")"#
+        ]
+    );
     Ok(())
 }

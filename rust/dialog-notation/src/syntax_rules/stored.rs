@@ -1103,7 +1103,11 @@ fn called(the: &str, many: bool) -> String {
         (Some(name), _) => format!("{WRITTEN}{name}"),
         (None, Some((domain, name))) if !many => {
             let domain = domain.replace('-', "-0").replace('.', "-1");
-            format!("{domain}/{name}")
+            // A claim's name holds no `--`, and an attribute's may.
+            match name.contains("--") {
+                true => format!("{domain}-2/{}", name.replace('-', "-0")),
+                false => format!("{domain}/{name}"),
+            }
         }
         _ => the.to_string(),
     };

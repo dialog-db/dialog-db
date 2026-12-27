@@ -14,7 +14,9 @@ use crate::diagnostic::Diagnostic;
 use crate::syntax::{Named, Syntax, WHILE, unspelled};
 use crate::written::{Path, Segment};
 
-use super::claim::{Cardinality, Claim, Concept, Defined, Derivation, Relations, Type};
+use super::claim::{
+    Cardinality, Claim, Concept, Defined, Derivation, Relations, Type, attribute_shape, misspelled,
+};
 use super::expand::{Expanded, Walk, Words, owned, placed, several};
 use super::resolve::Judged;
 use super::{Core, Refusal, Refusals, ask, is_fact, node_at, resolve};
@@ -827,6 +829,16 @@ fn declare_concept(
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
     let claimed = !relations.declared(name).iter().all(|claim| claim.concept);
+    // A name a claim declares was read there. One written in full is spelled
+    // as its attribute is, and one an expansion marked as nobody writes it.
+    let unstarred = name.trim_end_matches('*');
+    if !claimed
+        && !attribute_shape(unstarred)
+        && !crate::syntax_rules::is_marked(name)
+        && let Some(why) = unspelled(unstarred)
+    {
+        return Err(crate::Error::Unspelled(format!(":{name}"), why));
+    }
     let infers = declared.is_some() || !claimed;
     if infers && let Some(error) = resolve::disjoint_member(&head.form, &core.when, relations) {
         return Err(error);
@@ -835,11 +847,9 @@ fn declare_concept(
     // by its head.
     if infers
         && !view
-        && let Some((member, why)) = members
-            .iter()
-            .find_map(|(member, _)| Some((member, unspelled(member)?)))
+        && let Some(error) = misspelled(members.iter().map(|(member, _)| member))
     {
-        return Err(crate::Error::Unspelled(format!(":{member}"), why));
+        return Err(error);
     }
     // What a concept with no claim says to the rules that read it is the
     // shape of its head: a type its body gives a variable, or a constant its
@@ -1652,7 +1662,7 @@ fn revoked(effect: &Syntax, relations: &Relations) -> Result<Syntax, Refusal> {
     }
     let attribute = match attributes.as_slice() {
         [one] => one.to_string(),
-        [] if super::claim::attribute_shape(written) => written.to_string(),
+        [] if attribute_shape(written) => written.to_string(),
         [] => return Err((vec![Segment::Item(0)], relations.undeclared(written))),
         several => {
             return Err((
