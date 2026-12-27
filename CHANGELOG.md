@@ -14,6 +14,54 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: one or every value is said where a relation is used
+
+[#PRNUMBER](https://github.com/dialog-db/dialog-db/pull/PRNUMBER), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+```clj
+(claim :grocery/tag :the demo.grocery/tag :as text)
+
+(?item :grocery/tag ?tag)                 ; the last value
+(?item :grocery/tag* ?tag)                ; every value, one row each
+(assert (item:1 :grocery/tag "dairy"))    ; takes the place of the last value
+(assert (item:1 :grocery/tag* "dairy"))   ; adds a value
+(retract (item:1 :grocery/tag "dairy"))   ; removes it where it is the last
+(retract (item:1 :grocery/tag* "dairy"))  ; removes it
+```
+
+A claim says no count. Its one claim gives a relation both names, and the star
+on a use says every value where no star says the last.
+
+What this changes for you:
+
+- `:x` and `:x*` are names of one relation. Claims of the two, of one type and
+  under different attributes, are refused with `Error::Supplants` in one text:
+  rename one. Claims of the two of different types are both of either name, as
+  two claims of one name are: a use that fits both says a type, or one is
+  renamed.
+- A relation that was claimed `:x*` can be read and written as `:x` too, which
+  was refused as misnamed. A forgotten star is no longer an error in itself:
+  a read gives the last value alone, and an `assert` replaces it.
+- A definition of one value that reads `:x*` is refused as before, and one that
+  reads `:x` is not, whichever way the claim is written.
+- A positional collection, `:as {position entity}`, may be claimed with no star,
+  and is still used with one: `Error::UnstarredPosition` is of the use.
+- An effect or an `induce` that asserts both `:x` and `:x*` of one entity gets a
+  warning, `UNORDERED`: a rule's writes are made at once, so `:x` may show
+  either value afterwards.
+
+Why: how many values a reader wants differs by the read, and a claim that
+decided it for all of them had to be made twice to have both.
+
+#### Compatibility and migration
+
+- Text whose claims have a star is read as it was: `(claim :x* …)` is the same
+  claim as `(claim :x …)`, and every use of `:x*` means what it meant.
+- Nothing stored is rewritten. A stored rule holds one or every value for each
+  relation it reads and writes, as before, and an older release runs what this
+  one stores.
+- An older release refuses text that uses `:x*` of a claim with no star.
+
 ### A claim names its parts: `(claim :todo/title :the app.todo/title :as text)`
 
 [#1984](https://github.com/dialog-db/dialog-db/pull/1984), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).

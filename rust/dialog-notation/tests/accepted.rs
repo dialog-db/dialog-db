@@ -142,15 +142,16 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             ),
         ),
         (
-            "a claim of many values without a star (was many at the claim, one at the \
-             read): the star says how many a subject holds, so the check refuses it",
+            "a claim that says how many values its relation has: each use says so, so \
+             the check refuses it",
             r#"(claim (:app/note {:text text}) {:the :demo.app/note :cardinality :many})"#,
             Then::Refused(|error| matches!(error, Error::Cardinality(..))),
         ),
         (
-            "a positional relation without a star: a position holds every member \
+            "a positional relation used without a star: a position holds every member \
              written at it, as the engine keeps a sequence",
-            r#"(claim (:app/item {position entity}) :demo.app.item)"#,
+            r#"(claim :app/item :the demo.app.item :as {position entity})
+               (concept (?p :app/first {:item ?t}) (?p :app/item {?at ?t}))"#,
             Then::Refused(
                 |error| matches!(error, Error::UnstarredPosition(_, starred) if starred == ":app/item*"),
             ),

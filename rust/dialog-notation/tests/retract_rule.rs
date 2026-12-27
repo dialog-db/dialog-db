@@ -1103,7 +1103,7 @@ fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
                     .diagnostics()
                     .iter()
                     .map(|diagnostic| diagnostic.message.clone())
-                    .filter(|message| message.contains("a rule of :o/v* reads of :k/w*"))
+                    .filter(|message| message.contains("a rule of :o/v reads of :k/w*"))
                     .collect();
                 assert_eq!(
                     said.len(),

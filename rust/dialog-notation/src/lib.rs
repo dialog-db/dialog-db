@@ -246,7 +246,7 @@ pub use apply::{
 pub use check::Checked;
 pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
-pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
+pub use diagnostic::{Diagnostic, LeftOut, Severity, UNORDERED, UNREVOCABLE};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use pattern::collected::CollectedError;
@@ -459,7 +459,6 @@ impl Error {
             Error::EventType(a, b, c) => Error::EventType(a, b, c),
             // A claim and the names a document wrote are shown as written.
             Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
-            Error::Uncardinal(a, b) => Error::Uncardinal(a, b),
             Error::Starred(a) => Error::Starred(a),
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
@@ -1242,16 +1241,6 @@ pub enum Error {
     /// any other one. The claim as written, and what to write instead.
     #[error("{0} says `:cardinality {1}`, and its name says otherwise: {2}")]
     Cardinality(String, String, String),
-    /// A claim over an attribute another claim declares with the other
-    /// cardinality: one says a subject holds one value, the other many,
-    /// so a read through either would elect, or not, over the same
-    /// facts. The claim as written, and the one it differs from.
-    #[error(
-        "{0} keeps its facts under the attribute {1} declares with the other cardinality: one \
-         attribute is one value a subject or many, so declare it once, starred where it holds \
-         many, and read it through that claim"
-    )]
-    Uncardinal(String, String),
     /// A write whose value, or a collection's key, is a variable its
     /// premises read as a type of which no value is of the type the
     /// claim gives it: the write as written, the variable, the claim's
@@ -1294,11 +1283,11 @@ pub enum Error {
          attribute its facts are kept under, a domain and a name, `:app.todo/title`"
     )]
     AttributeDomain(String, String),
-    /// A positional relation named without the star, the claim and the
-    /// name to give it: a position holds every member written at it.
+    /// A positional collection used without the star, the name used and the
+    /// one to use: a position holds every member written at it.
     #[error(
-        "{0} is a positional relation without a `*`: a position holds every member written at \
-         it, so its name ends in `*`, {1}"
+        "{0} is a positional collection, and a position holds every member written at it, so \
+         none of them is the last: say `*` where it is used, {1}"
     )]
     UnstarredPosition(String, String),
     /// A premise that elects, `(?t :todo/rank (max ?r))`, of a relation

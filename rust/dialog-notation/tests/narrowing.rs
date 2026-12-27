@@ -354,7 +354,7 @@ const RECORDS: &str = r#"
 (concept (?x :any/whole* ?v) (?x :any/v* ?v))
 (concept (?x :any/inner* {:r ?v}) (?x :any/v* ?v))
 (claim (:out/t* {:v text}) :demo.out/t)
-(claim (:out/o* {:v (option text)}) :demo.out/o)
+(claim (:out/r* {:v (option text)}) :demo.out/o)
 (claim (:out/o text) :demo.out/none)
 (claim (:out/n* {:v natural}) :demo.out/n)
 (claim (:out/two* {:v text :w natural}) :demo.out/two)
@@ -425,7 +425,7 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
         ),
         (
             "(?x :any/odd* {:a (option ?a)})",
-            "(?x :out/o* {:v (option ?a)})",
+            "(?x :out/r* {:v (option ?a)})",
             vec![],
         ),
         (
@@ -461,7 +461,7 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
         ),
         (
             "(?x :any/v* {:a (option ?a)})",
-            "(?x :out/o* {:v (option ?a)})",
+            "(?x :out/r* {:v (option ?a)})",
             // A record with no `:a` keeps its row; one of another type has none.
             vec![r#"{:v "p"}"#, r#"{:v "t"}"#, "{}"],
         ),
