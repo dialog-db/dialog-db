@@ -1466,6 +1466,7 @@ A command is invoked, the word (2026-12-24, 23:50Z). His words: "Also don't use 
 - A struct is one ordinary part, alone in a call or beside others. `(app/p ?x)` takes `{:a 1}` of `(app/p {:a 1})`, and `(app/p ... ?rest)` fits what `(app/p ... _)` fits. The entry below that says otherwise no longer holds.
 - The position of a listing is `(list ?x :by ?k)`, as in the guide.
 - What a form is kept as changes with it: its `operand` is the list of its parts, with no `:parameters`, `items` or `terms`.
+- Ours: a struct of `:of` alone is that struct after a word too, `(todo {:of 3})`, where it was `(todo 3)`. So the pattern `(?w {:of ?v})` says one thing, and the two readings #1916 gave it are gone.
 - Ours: where a core form is applied to a struct alone, `(todo {:of ?t :state :done})`, the reader still holds the fields by name for the notation's own forms. Nothing outside the notation shows it.
 
 **A count is over the distinct combinations of what the head names, as in Datomic** (maintainer, 2026-12-27, 01:52Z; #1716). Shown that `(assert (?list :list/size (count ?item)) (?list :list/item* ?item) (?list :list/shared* _))` gives 6 for a list of 3 items shared with 2 people, told that a `sum` over `(_ :person/paid ?paid)` would then take two payments of 100 for one, and asked whether the count should be 3: "Yeah I expect 3 is it not how it would have worked in datalog ? I think we should do about sum what datomic does".
