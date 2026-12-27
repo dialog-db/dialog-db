@@ -40,6 +40,12 @@ a read.
 
 #### Compatibility and migration
 
+- Rows left out for a value past a limit
+  ([#1994](https://github.com/dialog-db/dialog-db/pull/1994)): nothing stored
+  is rewritten, and every rule keeps its identity. A stored rule that writes a
+  value past a limit whatever its variables are bound to answered nothing. It
+  no longer compiles, so it is quarantined and reported under
+  `dialog.rule/invalid`.
 - Nothing stored is rewritten, and no rule changes its identity.
 - A stored rule with such a premise is set aside and reported under
   `dialog.rule/invalid`. Every other rule and fact of what it concludes answers
@@ -3585,6 +3591,50 @@ answered at the head it pinned, and a subscription's poll reads the later
 head.
 
 Why: which of two reads ends last is an accident of timing.
+
+### Breaking: a row left out because its value would be too large or too deep is reported
+
+[#1994](https://github.com/dialog-db/dialog-db/pull/1994), for
+[#1746](https://github.com/dialog-db/dialog-db/issues/1746).
+
+A text or a composite that a rule or a query makes is of no more than 32 MiB,
+and nests no more than 128 composites deep. The row that would hold a larger or
+deeper one is left out. Nothing said so, and a missing row looked like one that
+nothing derives. Now the report of the read says it: which rule would have made
+the value, or that the query itself would have, and which of the two limits it
+met.
+
+What this changes for you:
+
+- `Report::entries` has `Entry::RowsLeftOut { rule, limit }`, once for each rule
+  and limit however many rows are missing. `rule` is `None` where the query's
+  own premises or fold would have made the value. It names neither the value
+  nor the thing it is of. A subscription says it in its report for as long as it
+  holds the rows, and a standing fold in the new `FoldSubscription::leaves_out`.
+- The notation warns of it beside the answer, as it does of a rule left out.
+- No read fails for it, a select no more than a subscription: the value may be a
+  peer's, and the other rows are answered. A rule or a query that gathers values
+  with `list` or `distinct` did fail, with `EvaluationError::Reduce`, where one
+  of them already nested 128 deep. Now the group that holds it is left out and
+  reported.
+- A commit does not fail for it either. A rule that fires in the commit, or a
+  rule it reads, and that would make such a value is reported under
+  `dialog.rule/set-aside` in `session:`, and in the report the commit is given
+  (`Transaction::reporting`). What else it derives lands.
+- A map, a list or a set that is past a limit as it is written, whatever its
+  variables are bound to, is refused where the rule or the query is made, with
+  `TypeError::Outgrown`. It was accepted, and answered nothing.
+- A program can ask what a read left out for a limit. A query cannot:
+  `dialog.rule/error` says what holds of a rule whatever is read, and this
+  depends on the facts a read meets.
+- `Reduce::fold` and `Reduce::fold_rows` take a `&mut LimitsMet`, which says
+  which limits the groups left out met, and so do `Fold::fold_groups` and
+  `Fold::realize_group`. The last gives `None` for a group left out.
+  `Reduce::evaluate` is removed: use `fold`. An environment of your own that
+  evaluates queries implements `unmade::LeavesOut`.
+
+Why: a row that is missing without a word cannot be told from one that was never
+derived, and which peer's fact did it could not be found out.
 
 ### A rule with many alike premise groups compiles in quadratic time
 
