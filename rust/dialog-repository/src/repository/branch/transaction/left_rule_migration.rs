@@ -155,6 +155,22 @@ fn left() -> Result<Vec<(&'static str, Vec<u8>, Option<&'static str>)>> {
             reserved,
         ),
         (
+            "an entry",
+            older(&json!({
+                "assert!": { "with": { "y": {
+                    "the": { "domain": "dialog.db", "keyed": "dictionary" }, "as": "text:"
+                } } },
+                "when": [{
+                    "assert": { "with": {
+                        "w": text("x/w", None),
+                        "k": text("x/k", None)
+                    } },
+                    "where": { "this": var("this"), "w": var("y"), "k": var("y/key") }
+                }]
+            }))?,
+            reserved,
+        ),
+        (
             "declares in a layer",
             older(&rule(
                 "assert!",

@@ -28,6 +28,7 @@ use dialog_query::concept::query::growth::{MAX_JOINED, MAX_MADE, MAX_MADE_OF_ONE
 use dialog_query::definition::syntax::{SyntaxRule, SyntaxRuleError};
 use dialog_query::definition::{NamedError, VERSION, names_definition};
 use dialog_query::notation::{fold, is_laid_only};
+use dialog_query::rule::Write;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason};
 use dialog_query::types::Type;
@@ -1204,6 +1205,20 @@ pub(crate) fn refuse_heads(rule: &Entity, inductive: &InductiveRule) -> Result<(
     refuse_reserved_heads(rule, inductive)
 }
 
+/// The attribute `write` is of. An entry of a keyed collection is named by its
+/// key where the rule holds it, and one whose key the body binds as
+/// `domain/_`, a name no carve-out holds, as [`reserved_conclusion`] judges
+/// one a rule concludes.
+fn written(write: &Write) -> String {
+    let the = write.the();
+    match (the, &write.key) {
+        (The::Collection { .. }, Some(Term::Constant(Value::String(key)))) => the
+            .entry(key)
+            .map_or_else(|_| attribute_of(the), |entry| entry.to_string()),
+        _ => attribute_of(the),
+    }
+}
+
 /// Refuse a rule written by this commit whose head writes, asserting or
 /// retracting, an attribute of the reserved `dialog.` namespace
 /// ([`dialog_corpus::tree::is_reserved`], the very test a commit refuses a
@@ -1212,8 +1227,8 @@ pub(crate) fn refuse_heads(rule: &Entity, inductive: &InductiveRule) -> Result<(
 /// store: the primary, a durable layer and a session layer each refuses
 /// it (R39), so every firing would be refused, and the rule is, where its
 /// author can act. Only what the rule alone shows is refused: an
-/// attribute it names (a keyed collection's entry under a key the body
-/// binds is judged when the rule fires), into a head naming no layer or a
+/// attribute it names, or an entry of a collection ([`written`]), into a
+/// head naming no layer or a
 /// constant layer that is no channel, which takes it as a dispatch. One
 /// into a layer the body binds is judged when it fires, the firing set
 /// aside ([`set_aside_cell`]). Only a rule this replica writes is refused
@@ -1222,17 +1237,15 @@ pub(crate) fn refuse_heads(rule: &Entity, inductive: &InductiveRule) -> Result<(
 /// [`DialogCorpusError::ReservedRelation`]: dialog_corpus::DialogCorpusError::ReservedRelation
 fn refuse_reserved_heads(rule: &Entity, inductive: &InductiveRule) -> Result<(), CommitError> {
     for (_, write) in inductive.writes().iter() {
-        let Some(attribute) = write.the().attribute() else {
-            continue;
-        };
+        let attribute = written(write);
         // A relation only the notation's laid rules conclude takes no
         // write in any layer, a session layer's included.
-        if is_laid_only(attribute.as_str()) {
+        if is_laid_only(&attribute) {
             return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
                 format!("{attribute}, written by the head of rule {rule}"),
             )));
         }
-        if !is_withheld_from_rules(attribute.as_str()) {
+        if !is_withheld_from_rules(&attribute) {
             continue;
         }
         // Every store refuses it, a session layer as the primary and a

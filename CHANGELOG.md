@@ -2080,26 +2080,40 @@ read.
   takes no record of a relation, so a form that writes one is refused:
   submit the rule again and retract the old one.
 
-### Breaking: a rule the upgrade leaves behind says that it has to be written again
+### A rule the upgrade leaves behind says that it has to be written again
 
-[#2150](https://github.com/dialog-db/dialog-db/pull/2150), for [#2057](https://github.com/dialog-db/dialog-db/issues/2057).
+[#2150](https://github.com/dialog-db/dialog-db/pull/2150), for [#2057](https://github.com/dialog-db/dialog-db/issues/2057), [#2158](https://github.com/dialog-db/dialog-db/issues/2158) and [#2168](https://github.com/dialog-db/dialog-db/issues/2168).
 
 `Branch::upgrade_rules` cannot carry every rule of an earlier release. One it
 leaves was reported under `dialog.rule/error` as a body that `upgrade_rules`
-rewrites, before the upgrade and after it.
+rewrites, before the upgrade and after it. And one whose head writes a relation
+under `dialog.`, which no commit takes, stopped the upgrade of every rule on the
+branch.
 
 What this changes for you:
 
-- The error says why the upgrade leaves the rule, and to retract it and write it
-  again. A rule the upgrade carries is reported as before.
-- `RuleError::Older` has a new field, `left`: why the upgrade leaves the rule, or
-  `None` where it moves it. Code that matches it by `format` alone adds `..`.
+- `dialog.rule/error` and `dialog.rule/invalid` say why the upgrade leaves the rule, and to retract it and
+  write it again. A rule the upgrade carries is reported as before.
+- `Branch::upgrade_rules` no longer fails for a rule whose head no commit takes:
+  it leaves that rule as it is, lists it in `RulesUpgraded::undecodable`, and
+  moves the others.
+- A commit refuses a rule whose head writes an entry of a collection under
+  `dialog.`, `dialog.db/_` say, as it refuses one that writes a relation there. It
+  took the rule and set every firing aside. The entry `type` of `dialog.layer`,
+  named in the rule, and those of `dialog.site.param` are taken as before.
+- `RuleError::Older`, displayed by itself, names the format and points to
+  `dialog.rule/error`. A read of a relation reports it without working out what
+  the upgrade would do.
 
-Why: advice to run what was just run leaves the rule out of force for good.
+Why: advice to run what was just run leaves the rule out of force for good, and
+one rule a peer wrote is not to keep a replica from moving its own.
 
 #### Compatibility and migration
 
-- Nothing stored changes, and the upgrade does what it did.
+- Nothing stored changes shape. A branch whose upgrade failed over one rule is
+  upgraded by running `Branch::upgrade_rules` again.
+- A stored rule of this release whose head writes such an entry stands as it is,
+  and its firings are set aside as before.
 
 ### A list pattern says what each item of a list is
 
