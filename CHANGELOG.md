@@ -104,6 +104,7 @@ decided it for all of them had to be made twice to have both.
   relation it reads and writes, as before, and an older release runs what this
   one stores.
 - An older release refuses text that uses `:x*` of a claim with no star.
+
 ### The short `deduce` is refused, and `concept` is warned of
 
 [#2045](https://github.com/dialog-db/dialog-db/pull/2045), for
@@ -3513,8 +3514,10 @@ What this changes for you:
   :with 3} math-sum ?n))` answers what the other rules and the facts say, and
   says that this one is left out. It never ended, and took memory until the
   process was stopped.
-- Such a recursion that does end has the limits of any other: more than 25,000
-  values made about one thing, or 250,000 in all, and its rule is left out.
+- Such a recursion that does end has the limits of any other, and its rule is
+  left out past one: 25,000 values made about one thing, 250,000 in all, or
+  1,000,000 pairs for a rule that reads its recursion twice, which some 1,000
+  values reach.
 
 Why: a peer can write such a rule, and one stopped every read of its relation.
 
