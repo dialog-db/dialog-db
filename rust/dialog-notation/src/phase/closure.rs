@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::Error;
 use crate::primitive::{FOLDS, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
+use crate::view::shape::spread::{Gather, is_rows};
 
 /// The variable under `term`, when it is written under `(:optional …)`.
 fn optional_variable(term: &Syntax) -> Option<&str> {
@@ -235,6 +236,10 @@ fn closed_keeping(
     if keep != Keep::ReadNumbers {
         folds(head, &mut folded);
     }
+    let gathers = !folded.is_empty() || spreads(head);
+    // Beside a fold, every other fact a rule concludes holds a variable of its
+    // own, which the rows are grouped by.
+    let alone = gathers && concluded(head) > 1;
     // The variables each `unless` types.
     let within: Vec<Vec<String>> = body
         .iter()
@@ -267,7 +272,8 @@ fn closed_keeping(
         let read = keep != Keep::ReadNumbers
             || members.iter().any(|member| read_by_a_read.contains(member));
         let typed = types.iter().any(|(name, _)| members.contains(name))
-            || folded.iter().any(|name| members.contains(name));
+            || folded.iter().any(|name| members.contains(name))
+            || alone && !heads.is_empty();
         let constant = classes
             .constant(&root)
             .filter(|constant| !typed && !(keep_numbers && read && number(constant)));
@@ -300,8 +306,10 @@ fn closed_keeping(
         let into = match constant {
             Some(constant) => constant.clone(),
             // Two variables a select reports are left as written: each is
-            // read as its own relation's type, `3` and `3.0`.
-            None if keep == Keep::ReadNumbers && heads.len() > 1 => {
+            // read as its own relation's type, `3` and `3.0`. So are two of a
+            // head that gathers: which rows a value is gathered from is told
+            // by the variable it is.
+            None if (keep == Keep::ReadNumbers || gathers) && heads.len() > 1 => {
                 for (at, premise) in body.iter().enumerate() {
                     if consumed[at]
                         && equated(premise).is_some_and(|(this, is)| {
@@ -940,8 +948,9 @@ fn types_written<'a>(tree: &'a Syntax, found: &mut Vec<(String, &'a Syntax)>) {
 fn folds(head: &Syntax, found: &mut Vec<String>) {
     match head {
         Syntax::Application(_, operand) => {
-            if (head.applies())
-                .is_some_and(|word| FOLDS.contains(&word) || word == LIST || word == "distinct")
+            if Gather::of(head).is_some()
+                || (head.applies())
+                    .is_some_and(|word| FOLDS.contains(&word) || word == LIST || word == "distinct")
             {
                 head.variables(found);
             }
@@ -954,6 +963,34 @@ fn folds(head: &Syntax, found: &mut Vec<String>) {
         Syntax::Map(entries) => entries.iter().for_each(|(_, value)| folds(value, found)),
         Syntax::Tuple(items) => items.iter().for_each(|item| folds(item, found)),
         _ => {}
+    }
+}
+
+/// Whether `head` holds a spread of rows, `... #{[:li ?x]}`.
+fn spreads(head: &Syntax) -> bool {
+    is_rows(head)
+        || match head {
+            Syntax::Application(_, operand) => {
+                (operand.items.iter().chain(operand.terms.values())).any(spreads)
+            }
+            Syntax::Map(entries) => entries.iter().any(|(_, value)| spreads(value)),
+            Syntax::Tuple(items) => items.iter().any(spreads),
+            _ => false,
+        }
+}
+
+/// How many facts `head` says, a fact of several relations as many.
+fn concluded(head: &Syntax) -> usize {
+    match head {
+        Syntax::Application(_, operand) if crate::phase::is_fact(head) => (operand.items.chunks(2))
+            .filter(|pair| pair[0].as_label() != Some("in"))
+            .count(),
+        Syntax::Application(_, operand) => (operand.items.iter().chain(operand.terms.values()))
+            .map(concluded)
+            .sum(),
+        Syntax::Map(entries) => entries.iter().map(|(_, value)| concluded(value)).sum(),
+        Syntax::Tuple(items) => items.iter().map(concluded).sum(),
+        _ => 0,
     }
 }
 

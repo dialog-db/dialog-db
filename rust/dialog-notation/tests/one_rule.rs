@@ -36,6 +36,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 mod spellings;
 use spellings::spellings;
 
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
 const CLAIMS: &str = "(claim (:c/b text) :xyz.c/b)
     (claim (:c/other* any) :xyz.c/other)
     (claim (:c/s text) :xyz.c/s)
@@ -566,6 +570,59 @@ const MACROS: &[(&str, &[&str])] = &[
         ],
     ),
 ];
+
+/// A head that folds keeps two of its variables that are tied: a value is
+/// gathered from the rows of the variable it is, and every other fact beside
+/// a count holds a variable of its own. A constant tied to one beside a count
+/// is kept so too.
+#[dialog_common::test]
+async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
+    let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
+        (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
+    let claims =
+        "(claim (:o/a any) :xyz.o/a) (claim (:o/b any) :xyz.o/b) (claim (:o/n any) :xyz.o/n)";
+    let gathered =
+        "(concept (?t :k/all {:k ?k :all (FOLD ?p)}) (?t :c/b ?k) (?t :c/other* ?p) (?k = ?p))";
+    let tied = "(deduce {:when #{(?t :c/b ?b) (?t :c/s ?s) (?t :c/other* ?o) (?b = ?s)}
+                         :assert #{(?t :o/a ?b) (?t :o/b ?s) (?t :o/n (count ?o))}})";
+    let fixed = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/other* ?o) (?b = "x")}
+                            :assert #{(?t :o/a ?b) (?t :o/n (count ?o))}})"#;
+    let cases: [(String, &str, &[&str]); 5] = [
+        (
+            gathered.replace("FOLD", "distinct"),
+            "(select (?t :k/all ?r))",
+            &[
+                r#"(t:1 :k/all {:k "x" :all #{"x"}})"#,
+                r#"(t:2 :k/all {:k "x" :all #{}})"#,
+                r#"(t:3 :k/all {:k "q" :all #{}})"#,
+            ],
+        ),
+        (
+            gathered.replace("FOLD", "count"),
+            "(select (?t :k/all ?r))",
+            &[
+                r#"(t:1 :k/all {:k "x" :all 1})"#,
+                r#"(t:2 :k/all {:k "x" :all 0})"#,
+                r#"(t:3 :k/all {:k "q" :all 0})"#,
+            ],
+        ),
+        (tied.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),
+        (tied.into(), "(select (?t :o/b ?b))", &[r#"(t:1 :o/b "x")"#]),
+        (
+            fixed.into(),
+            "(select (?t :o/n ?n))",
+            &["(t:1 :o/n 2)", "(t:2 :o/n 1)"],
+        ),
+    ];
+    for (rule, ask, expected) in cases {
+        let mut notebook = Notebook::open().await?;
+        for text in [CLAIMS, claims, facts, &rule] {
+            notebook.submitted(text).await?;
+        }
+        assert_eq!(notebook.submitted(ask).await?.0, expected, "{rule}");
+    }
+    Ok(())
+}
 
 /// Code concluded as data, `'(app/x ?b)`, says no variable of the rule's, so
 /// what the rule ties to one of that name changes nothing of it.

@@ -42,15 +42,15 @@ What this changes for you:
 - A member that may be missing, tied to a constant, is that constant: `{:nick
   (option ?n)}` beside `(?n = "Al")` reads `{:nick "Al"}`. The row refused it.
 - Two variables of a head tied to each other are one, in the row and in a
-  `concept` too, and so are two that an effect writes. Where the two were read
-  as numbers of two types, both fields hold the number as the one read gives it.
+  `concept` too, and so are two that an effect writes. A head that folds,
+  `(count ?v)`, keeps the two.
 - A pair of variables that nothing else in a map says, `(?x = ?y)`, is no
   condition, as in a row. It was refused.
 
 Left with its `=`, and so a rule of its own, is a number tied outside a
 `concept`, and a constant tied to a variable with a type written on it,
-`(text ?v)`, or to one the head folds, `(count ?v)`. `(?n > 3)` and `(3 < ?n)`
-are two rules, as they were.
+`(text ?v)`, or to one the head folds, `(count ?v)`, or concludes in another
+fact beside a fold. `(?n > 3)` and `(3 < ?n)` are two rules, as they were.
 
 Why: how an author spells a rule is not part of what it means, and two entities
 of one rule are two rules to retract, approve and sync.
