@@ -4255,7 +4255,7 @@ fn as_read_back(template: &Syntax) -> Syntax {
     if lower::fixed(template, true) {
         return template
             .value()
-            .and_then(|value| tree(&value))
+            .and_then(|value| Ok(tree(&value)?.structured()))
             .unwrap_or_else(|_| template.clone());
     }
     match template {

@@ -41,6 +41,9 @@ What this changes for you:
 - Keyword pairs, `... {?key ?value}`, are the pairs written in the call, and no
   longer the entries of the one struct it is applied to. Take those by
   `{?key ?value}` in a struct.
+- A struct in a pattern that says keys a form may leave out, `(option ?note)`,
+  says at most 64 keys in all, and is refused past that where the rule is
+  written.
 - The value a form is kept as has the list of its parts as its `:operand`.
   `:parameters`, `:items` and `:terms` are gone from it, so the `form:` name of
   every call changes.

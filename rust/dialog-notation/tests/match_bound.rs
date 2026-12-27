@@ -50,7 +50,7 @@ async fn it_bounds_the_keys_a_struct_pattern_may_leave_out() -> Result<()> {
     assert_eq!(refusals(&rule(63)).await?, []);
     let refused = refusals(&rule(64)).await?;
     assert!(
-        matches!(refused.first(), Some(Error::Unsupported(why)) if why.contains("64 keys")),
+        matches!(refused.first(), Some(Error::Refused(why)) if why.contains("64 keys")),
         "{:?}",
         short(&refused)
     );
@@ -112,7 +112,9 @@ async fn it_takes_a_large_pattern_that_fits_nothing_as_one_that_does_not_apply()
         ))
         .await?;
         assert!(
-            matches!(refused.as_slice(), [Error::Lacking(..)]),
+            // Which key it lacks is said where finding it takes no more
+            // than one form may.
+            matches!(refused.as_slice(), [Error::Lacking(..) | Error::Unknown(_)]),
             "{count}: {:?}",
             short(&refused)
         );

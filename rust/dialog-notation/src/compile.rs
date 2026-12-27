@@ -3639,7 +3639,8 @@ impl Scope {
             ))),
             "<" | "<=" | ">" | ">=" => {
                 let of = self.term(subject()?, None)?;
-                let with = self.term(formula.at("").ok_or_else(|| missing("second part"))?, None)?;
+                let with =
+                    self.term(formula.at("").ok_or_else(|| missing("second part"))?, None)?;
                 Ok(json!({ "assert": name, "where": { "of": of, "with": with } }))
             }
             // `(:entity-from {:of {:relation … :payload …} :is ?e})`: the
@@ -3747,7 +3748,10 @@ impl Scope {
             }
             "value" | "==" if result.is_none() => {
                 let this = self.term(subject()?, None)?;
-                let is = self.term(formula.at("is").ok_or_else(|| missing("`:is` field"))?, None)?;
+                let is = self.term(
+                    formula.at("is").ok_or_else(|| missing("`:is` field"))?,
+                    None,
+                )?;
                 Ok(json!({ "assert": "==", "where": { "this": this, "is": is } }))
             }
             kind if TYPES.contains(&kind) && result.is_none() => {

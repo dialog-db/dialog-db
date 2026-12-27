@@ -205,7 +205,7 @@ fn node(kind: &str, fields: Vec<(&str, Value)>, reverse: bool) -> Value {
     map(fields)
 }
 
-/// `(todo ?t [1 2] state: :open tags: {"errand" _ "home" _} where: {:author ?who})`
+/// `(todo ?t [1 2] {:state :open :tags {"errand" _ "home" _} :where {:author ?who}})`
 /// as `Syntax::value` writes it, built from plain data: an application
 /// with an unlabelled variable and tuple and three labelled parts, a set
 /// (a map of its members, each to a blank) and a struct (a map with

@@ -1207,6 +1207,23 @@ mod tests {
         assert_eq!(Form::symbol("xyz.todo/text").kind(), Some(Kind::Attribute));
     }
 
+    /// A word that ends in `:` is an entity wherever it stands, and names no
+    /// part of the call it is in: `store: "Corner"` is two parts.
+    #[test]
+    fn it_reads_a_word_that_ends_in_a_colon_as_an_entity() {
+        let form = &read(r#"(shop/list "milk" store: "Corner")"#).unwrap()[0];
+        assert_eq!(form.named(), vec![]);
+        assert_eq!(
+            form.bare(),
+            vec![
+                &Form::Text("milk".into()),
+                &Form::symbol("store:"),
+                &Form::Text("Corner".into())
+            ]
+        );
+        assert_eq!(Form::symbol("store:").kind(), Some(Kind::Entity));
+    }
+
     /// The `:of` of the struct a call is applied to alone is found wherever
     /// it is written.
     #[test]

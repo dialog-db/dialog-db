@@ -1656,7 +1656,7 @@ fn fill_scoped(
         Syntax::Application(operator, operand) => Syntax::Application(
             Box::new(fill_scoped(operator, scope, fresh, order)?),
             Parameters {
-                items: fill_run(&operand.items, scope, fresh, order, Placed::InOrder)?,
+                items: fill_run(&operand.parts(), scope, fresh, order, Placed::InOrder)?,
                 ..Parameters::default()
             },
         ),
