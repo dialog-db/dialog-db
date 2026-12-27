@@ -1,11 +1,12 @@
 use super::Plan;
-use super::fit::{PlanChecks, fitting};
+use super::fit::{Checks, PlanChecks, fitting};
 use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
+use crate::constraint::Constraint;
 use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_placed};
 use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Run, Selection, one_a_place};
@@ -18,7 +19,7 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     AtHand, Estimate, Likelihood, Preload, PreloadRequest, Select, Selector, Value,
 };
-use futures_util::future::{self, join_all, try_join, try_join_all};
+use futures_util::future::{self, join_all, ready, try_join, try_join_all};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::HashSet;
 use std::ptr;
@@ -117,6 +118,15 @@ pub struct Conjunction {
     /// each other's rows. Said by the plan, which is evaluated far more
     /// often than it is made.
     pub placed: bool,
+}
+
+/// Whether `step` gives a variable of the head what its type sees of the
+/// number the premises meet in ([`Equality::sees`]). It reads nothing, and no
+/// other step reads what it gives.
+///
+/// [`Equality::sees`]: crate::constraint::Equality::sees
+fn is_tie(step: &Plan) -> bool {
+    matches!(step, Plan::Constraint(_, Constraint::Equality(tie)) if tie.sees().is_some())
 }
 
 impl Conjunction {
@@ -409,7 +419,9 @@ impl Conjunction {
     /// Eligible when there are at least two steps, every one is a positive
     /// attribute [`Scan`](Plan::Scan) (not optional, not a formula, concept,
     /// or constraint), and every scan reports the *same* [`SortOrder::On`]
-    /// variable. Because the scans all sort on that shared variable and none
+    /// variable. A [tie](is_tie) of a head's variable to what the scans meet
+    /// in is no input, wherever it stands: it is run over what they merge to.
+    /// Because the scans all sort on that shared variable and none
     /// is a chained probe, they are independent inputs to an intersection.
     ///
     /// This is only the structural test. Whether a merge actually reads fewer
@@ -418,13 +430,13 @@ impl Conjunction {
     /// evaluation; that decision is made per query in
     /// [`evaluate_maybe_merge`](Self::evaluate_maybe_merge).
     fn merge_variable(&self) -> Option<String> {
-        if self.steps.len() < 2 {
+        if self.steps.iter().filter(|step| !is_tie(step)).count() < 2 {
             return None;
         }
 
         let mut shared: Option<String> = None;
         let mut required = false;
-        for step in &self.steps {
+        for step in self.steps.iter().filter(|step| !is_tie(step)) {
             let variable = match step {
                 Plan::Scan(_, query) => match query.sort_order() {
                     SortOrder::On(name) => {
@@ -735,7 +747,7 @@ impl Conjunction {
                     Plan::Concept(header, query) => {
                         Some(MergeInput::Relation(query.clone(), header.narrowing.clone()))
                     }
-                    Plan::OptionalScan(..) => None,
+                    Plan::OptionalScan(..) | Plan::Constraint(..) => None,
                     // merge_variable already proved every step merges.
                     _ => unreachable!("merge eligibility guarantees every step merges"),
                 })
@@ -746,6 +758,19 @@ impl Conjunction {
                 .filter_map(|step| match step {
                     Plan::OptionalScan(_, query) => Some((**query).clone()),
                     _ => None,
+                })
+                .collect();
+
+            // Each tie with the checks of its step: the fold runs it where it
+            // stands, and the merge after its last input.
+            let ties: Vec<(Plan, Checks)> = self
+                .steps
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| is_tie(step))
+                .map(|(index, step)| {
+                    let checks = self.checks.as_deref().and_then(|checks| checks.step(index));
+                    (step.clone(), checks)
                 })
                 .collect();
 
@@ -997,14 +1022,17 @@ impl Conjunction {
                             placed,
                         ))
                     };
-                    for await row in merged {
-                        let row = row?;
-                        // Fold the joined bindings back onto the incoming row
-                        // so the caller's context (and provenance) is
-                        // preserved.
-                        if let Some(merged) = base.clone().combine(&row) {
-                            yield merged;
-                        }
+                    // Fold the joined bindings back onto the incoming row
+                    // so the caller's context (and provenance) is
+                    // preserved.
+                    let merged: Pin<Box<dyn Selection + 'a>> = Box::pin(
+                        merged.try_filter_map(move |row| ready(Ok(base.clone().combine(&row)))),
+                    );
+                    let rows = ties.iter().cloned().fold(merged, |rows, (tie, checks)| {
+                        tie.evaluate_boxed_within(fitting(rows, checks), env, descent.clone())
+                    });
+                    for await row in rows {
+                        yield row?;
                     }
                 }
             }
@@ -1231,8 +1259,8 @@ mod tests {
     use crate::types::Any;
     use crate::{
         AttributeDescriptor, Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor,
-        ConceptQuery, Environment, EvaluationError, Formula, Negation, Parameters, Premise,
-        Proposition, Term, Type, Value,
+        ConceptQuery, DeductiveRule, Environment, EvaluationError, Formula, Negation, Parameters,
+        Premise, Proposition, Term, Type, Value,
     };
     use dialog_corpus::Entity;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
@@ -2221,6 +2249,81 @@ mod tests {
         optional: Vec<OptionalAttributeQuery>,
         merge: Result<Vec<Match>, EvaluationError>,
         fold: Result<Vec<Match>, EvaluationError>,
+    }
+
+    /// A rule whose head sees the number two reads meet in through a type of
+    /// its own merges the reads, and ties the head's number to what they meet
+    /// in after: it answers what the fold does, asked for every number or for
+    /// one, and reads each relation once.
+    #[dialog_common::test]
+    async fn it_merges_the_reads_a_sized_head_is_tied_to() -> anyhow::Result<()> {
+        let (operator, branch) = fixture(|mut tx| {
+            for (at, (one, two)) in [
+                (3.5, 3.5),
+                (3.5, 3.0),
+                (3.0, 3.0),
+                (-0.5, -0.5),
+                (255.9, 255.9),
+                (256.0, 256.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let of: Entity = format!("id:{at}").parse().expect("an entity");
+                tx = tx.assert(the!("cell/one").of(of.clone()).is(one));
+                tx = tx.assert(the!("cell/two").of(of).is(two));
+            }
+            tx
+        })
+        .await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+        let field = |the: &str| {
+            serde_json::json!({
+                "assert": { "with": { "is": { "the": the } } },
+                "where": { "this": var("this"), "is": var("r") }
+            })
+        };
+        let direct = |the: &str| {
+            serde_json::json!({
+                "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+                "where": { "of": var("this"), "is": var("r") }
+            })
+        };
+        for when in [
+            [field("cell/one"), field("cell/two")],
+            [direct("cell/one"), direct("cell/two")],
+            [field("cell/one"), direct("cell/two")],
+        ] {
+            let rule: DeductiveRule = serde_json::from_value(serde_json::json!({
+                "deduce": { "with": { "r": { "the": "cell/seen", "as": "natural:8" } } },
+                "when": when
+            }))?;
+            for (asked, count) in [(None, 3), (Some(3u128), 2), (Some(255), 1), (Some(4), 0)] {
+                let mut row = Match::new();
+                let mut scope = Environment::new();
+                if let Some(asked) = asked {
+                    row.bind(&Term::var("r"), Value::UnsignedInt(asked))?;
+                    scope.add("r");
+                }
+                let plan = rule.plan(&scope);
+                assert_eq!(plan.merge_variable().as_deref(), Some("this"), "{when:?}");
+                let merge: Vec<Match> = plan
+                    .clone()
+                    .evaluate(row.clone().seed(), &env)
+                    .try_collect()
+                    .await?;
+                let fold: Vec<Match> = plan.into_fold(row.seed(), &env).try_collect().await?;
+                let told = |rows: &[Match]| {
+                    let mut told = shown(rows, &["this", "r"]);
+                    told.sort();
+                    told
+                };
+                assert_eq!(told(&merge), told(&fold), "{when:?} {asked:?}");
+                assert_eq!(merge.len(), count, "{when:?} {asked:?}");
+            }
+        }
+        Ok(())
     }
 
     /// Plan `premises`, check `optionals` optional steps survive planning

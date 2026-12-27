@@ -73,7 +73,7 @@ impl Check {
 }
 
 /// The checks of one step, `None` for the most that need none.
-type Checks = Option<Arc<Vec<Check>>>;
+pub(super) type Checks = Option<Arc<Vec<Check>>>;
 
 /// What a plan checks of the values its slots hold.
 ///

@@ -164,7 +164,7 @@ impl Equality {
     /// ([`TypeEnv::lowered`]). It goes that way alone: many numbers are seen
     /// as one, `3.5` and `3` as the integer `3`, so what is asked of the
     /// first says of the second only which to leave out.
-    fn sees(&self) -> Option<(&Term<Any>, &Term<Any>)> {
+    pub(crate) fn sees(&self) -> Option<(&Term<Any>, &Term<Any>)> {
         match (&self.this, &self.is) {
             (Pattern::Term(this), Pattern::Term(is)) => is
                 .name()
