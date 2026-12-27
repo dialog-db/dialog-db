@@ -122,6 +122,93 @@ async fn says_what_was_stored<E: Writer>(branch: &Branch, env: &E) -> Result<()>
     Ok(())
 }
 
+/// Of a relation of several values a retraction through the plain name takes
+/// the last alone, and each form is told what it did itself: one that names
+/// an earlier value finds nothing, and one after it that takes the value is
+/// said to.
+async fn says_which_took_the_value<E: Writer>(branch: &Branch, env: &E) -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let claim = "(claim :todo/tag :the xyz.todo/tag :as text)";
+    did(&mut analyzer, branch, env, claim).await?;
+    let retract = |name: &str, tag: &str| format!(r#"(retract (todo:9 {name} "{tag}"))"#);
+    let (a, b) = (retract(":todo/tag", "a"), retract(":todo/tag", "b"));
+    let (any_a, any_b) = (retract(":todo/tag*", "a"), retract(":todo/tag*", "b"));
+    for (text, expected) in [
+        (format!("{a} {any_a}"), "0-"),
+        (format!("{a} {any_a} {a}"), "0-0"),
+        (format!("{b} {a}"), "--"),
+        (format!("{a} {b} {a}"), "0--"),
+        (format!("{any_b} {a} {b}"), "--0"),
+        (format!("{a} {a}"), "00"),
+    ] {
+        for tag in ["a", "b"] {
+            let anew = format!(
+                r#"(retract (todo:9 :todo/tag* "{tag}")) (assert (todo:9 :todo/tag* "{tag}"))"#
+            );
+            did(&mut analyzer, branch, env, &anew).await?;
+        }
+        let said = did(&mut analyzer, branch, env, &text).await?;
+        assert_eq!(said, expected, "{text}");
+    }
+    // Two the document adds itself stand equal: the last is the one a read
+    // elects, by its value, whichever is written last.
+    let order = |tag: &str| Value::String(tag.into()).tiebreak();
+    let (first, last) = match order("a") < order("b") {
+        true => ("a", "b"),
+        false => ("b", "a"),
+    };
+    for (one, two) in [("a", "b"), ("b", "a")] {
+        for (retracted, expected) in [
+            ([first, last, first], "++0--"),
+            ([last, first, last], "++--0"),
+        ] {
+            let mut text = format!(
+                r#"(assert (todo:8 :todo/tag* "{one}")) (assert (todo:8 :todo/tag* "{two}"))"#
+            );
+            for tag in retracted {
+                text.push_str(&format!(r#" (retract (todo:8 :todo/tag "{tag}"))"#));
+            }
+            let said = did(&mut analyzer, branch, env, &text).await?;
+            assert_eq!(said, expected, "{text}");
+        }
+    }
+    // One the document replaced is gone, and no retraction took it.
+    let kept = r#"(assert (todo:7 :todo/tag "a"))"#;
+    did(&mut analyzer, branch, env, kept).await?;
+    let text = r#"(assert (todo:7 :todo/tag "b")) (retract (todo:7 :todo/tag "b"))
+        (retract (todo:7 :todo/tag "a"))"#;
+    assert_eq!(did(&mut analyzer, branch, env, text).await?, "+-0");
+    // Two stored numbers read as 4, and each retraction of 4 takes one.
+    let claims = "(claim :todo/score :the xyz.todo/score :as integer)
+        (claim :todo/stored :the xyz.todo/score :as any)
+        (assert (todo:9 :todo/stored* 4.3))";
+    did(&mut analyzer, branch, env, claims).await?;
+    let another = "(assert (todo:9 :todo/stored* 4.7))";
+    did(&mut analyzer, branch, env, another).await?;
+    let four = "(retract (todo:9 :todo/score 4))";
+    let text = format!("{four} {four} {four}");
+    assert_eq!(did(&mut analyzer, branch, env, &text).await?, "--0");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_says_which_retraction_took_the_value() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    says_which_took_the_value(&branch, &operator).await
+}
+
+/// On the filesystem provider, the native one; the web runs the volatile
+/// one's, `it_says_which_retraction_took_the_value`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_says_which_retraction_took_the_value_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
+    says_which_took_the_value(&branch, &operator).await
+}
+
 #[dialog_common::test]
 async fn it_says_what_was_stored_on_a_volatile_branch() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;

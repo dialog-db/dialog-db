@@ -565,14 +565,11 @@ fn checked_without(
         .collect();
     let Foreseen { prior, compiled } = foresee(described_trees.iter(), &mut trial);
     let foreseen = compiled.into_iter().map(Some).chain(repeat_with(|| None));
-    // The relations read as one value a subject, gathered once for the
-    // document: compiling a form keeps shapes and changes no claim.
-    let functional = trial.functional();
     // The rules kept on the branch, which read what is stored.
     let mut stored = Vec::new();
     let described_trees = described_trees.into_iter().zip(&analysis.origin);
     for ((tree, origin), foreseen) in described_trees.zip(foreseen) {
-        let compiled = compiled_under(&tree, &mut trial, &prior, &functional, foreseen);
+        let compiled = compiled_under(&tree, &mut trial, &prior, foreseen);
         if let Ok(steps) = &compiled
             && let rules = installed(steps)
             && !rules.is_empty()
@@ -589,6 +586,9 @@ fn checked_without(
                 checked
                     .diagnostics
                     .extend(warned(&compiled, &trees, *origin));
+                checked
+                    .diagnostics
+                    .extend(unordered(&compiled, &trees, *origin, &trial));
                 forms.extend(std::iter::repeat_n(*origin, compiled.len()));
                 steps.extend(compiled);
             }
@@ -1136,6 +1136,66 @@ fn warned(steps: &[Step], trees: &[Syntax], origin: usize) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// A warning on each rule of `steps`, of the form at `origin` of `trees`,
+/// that asserts one value of a subject and another beside it: `:x` and `:x*`
+/// of one entity. A rule makes its writes at once, so neither value is the
+/// later one, and a read of `:x` may show either.
+fn unordered(
+    steps: &[Step],
+    trees: &[Syntax],
+    origin: usize,
+    analyzer: &Analyzer,
+) -> Vec<Diagnostic> {
+    use dialog_query::rule::{Write, write::Polarity};
+    let both = |rule: &dialog_query::InductiveRule| -> BTreeSet<String> {
+        let asserts = |one: bool| {
+            rule.writes()
+                .iter()
+                .filter(move |(polarity, write)| {
+                    *polarity == Polarity::Assert && write.attribute.cardinality().elects() == one
+                })
+                .map(|(_, write)| write)
+        };
+        let beside = |one: &Write, other: &Write| {
+            one.attribute.the() == other.attribute.the()
+                && one.attribute.layer() == other.attribute.layer()
+                && one.of == other.of
+                && one.key == other.key
+                && one.is != other.is
+        };
+        asserts(true)
+            .filter(|one| asserts(false).any(|other| beside(one, other)))
+            .map(|write| write.attribute.the().to_string())
+            .collect()
+    };
+    let named = |attribute: &str| {
+        let claims = analyzer.relations().kept_under(attribute);
+        let plain = claims.iter().find(|claim| !claim.starred());
+        format!(":{}", plain.map_or(attribute, |claim| &claim.name))
+    };
+    let rules = steps.iter().filter_map(|step| match step {
+        Step::Induce(rule) => Some(rule),
+        _ => None,
+    });
+    let written: BTreeSet<String> = rules.flat_map(|rule| both(rule.as_ref())).collect();
+    written
+        .iter()
+        .map(|attribute| {
+            let name = named(attribute);
+            Diagnostic::warned(
+                trees.get(origin).cloned(),
+                vec![Segment::Item(origin)],
+                format!(
+                    "this asserts both `{name}` and `{name}*` of one entity {UNORDERED}: a read \
+                     of `{name}` afterwards may show either value. Assert only the value it \
+                     should show, or write the two in transactions of their own",
+                    UNORDERED = crate::diagnostic::UNORDERED
+                ),
+            )
+        })
+        .collect()
+}
+
 /// A warning on each name `steps`, whose forms `forms` are, give a rule
 /// that fires on no one attribute, an `induce` with no `:on`: a revoke finds
 /// an effect by its trigger, so none finds this one by the name.
@@ -1182,10 +1242,6 @@ fn foresee<'t>(
     analyzer: &mut Analyzer,
 ) -> Foreseen {
     let prior = analyzer.shapes().clone();
-    // The relations read as one value a subject, gathered once: keeping
-    // a shape changes none of them, and gathering them again for every
-    // form costs the claims times the forms.
-    let functional = analyzer.functional();
     // A shape that calls another is laid out once that one is kept, so
     // the forms are passed over until no pass keeps another.
     let mut defined: BTreeSet<String> = BTreeSet::new();
@@ -1193,7 +1249,7 @@ fn foresee<'t>(
         let before = defined.len();
         let mut compiled = Vec::new();
         for tree in trees.clone() {
-            let steps = crate::compile::compiled_with(tree, analyzer.shapes(), &functional);
+            let steps = crate::compile::compiled_with(tree, analyzer.shapes());
             for step in steps.iter().flatten() {
                 if let Step::Shaped(shaped) = step
                     && defined.insert(shaped.name.clone())
@@ -1242,7 +1298,6 @@ fn compiled_under(
     tree: &Syntax,
     analyzer: &mut Analyzer,
     prior: &std::collections::BTreeMap<String, crate::view::shape::Shaped>,
-    functional: &BTreeSet<String>,
     foreseen: Option<Result<Vec<Step>, Error>>,
 ) -> Result<Vec<Step>, Error> {
     if let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes())? {
@@ -1250,7 +1305,7 @@ fn compiled_under(
     }
     let mut steps = match foreseen {
         Some(compiled) => compiled?,
-        None => crate::compile::compiled_with(tree, analyzer.shapes(), functional)?,
+        None => crate::compile::compiled_with(tree, analyzer.shapes())?,
     };
     let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
     if !shaped && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes()) {
@@ -1473,8 +1528,7 @@ fn read_forms(
         }
         // The analyzer refused what no rule may write, so the tree is
         // compiled as `check` compiles it, and a refusal is said alike.
-        let functional = analyzer.functional();
-        match compiled_under(&tree, analyzer, &prior, &functional, foreseen) {
+        match compiled_under(&tree, analyzer, &prior, foreseen) {
             Ok(steps) => {
                 checked.diagnostics.extend(warned(&steps, &trees, *origin));
                 compiled.push((*origin, tree, steps));
@@ -2075,7 +2129,6 @@ mod tests {
             Error::Cycle(..) => "cycle",
             Error::Endless(..) => "endless",
             Error::Cardinality(..) => "cardinality",
-            Error::Uncardinal(..) => "uncardinal",
             Error::Mistyped(..) => "mistyped",
             Error::EventType(..) => "event-type",
             Error::Starred(_) => "starred",

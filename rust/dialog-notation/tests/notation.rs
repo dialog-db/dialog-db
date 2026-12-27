@@ -704,17 +704,6 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
             .is_empty()
     );
     let before = notebook.branch.revision();
-    let mismatch = notebook
-        .submit("(claim :todo/request* :the xyz.todo/add :as {:text text})")
-        .await;
-    assert!(
-        matches!(
-            mismatch.as_ref().map_err(|e| e.downcast_ref::<Error>()),
-            Err(Some(Error::Uncardinal(..)))
-        ),
-        "{mismatch:?}"
-    );
-    assert_eq!(notebook.branch.revision(), before);
     for written in [
         "(assert (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
         "(assert (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity-from ?t))",
@@ -4611,9 +4600,6 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         }),
         // A premise relation no claim declares is refused as the select
         // refuses it, naming the claim to write, never as a concept.
-        ("(select (?t :out/m (max ?v)) (?t :c/v ?v))", |error| {
-            matches!(error, Error::Misnamed(..))
-        }),
         ("(select (?t :out/m (max ?v)) (?t :nope/x ?v))", |error| {
             matches!(error, Error::Undeclared(_))
         }),

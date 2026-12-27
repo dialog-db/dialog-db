@@ -66,10 +66,15 @@ impl DeclaredClaim {
             Type::Keyed { .. } => Syntax::Map(vec![(Syntax::Variable("key".into()), value)]),
             _ => value,
         };
+        // A positional collection is read by its starred name alone.
+        let name = match claim.value.positional() && !claim.starred() {
+            true => format!("{}*", claim.name),
+            false => claim.name.clone(),
+        };
         let read = Syntax::Application(
             Box::new(Syntax::Variable("subject".into())),
             Parameters {
-                items: vec![crate::phase::keyword(&claim.name), value],
+                items: vec![crate::phase::keyword(&name), value],
                 ..Default::default()
             },
         );

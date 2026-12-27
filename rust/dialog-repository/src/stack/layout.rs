@@ -161,7 +161,7 @@ pub(crate) fn declared_in(changes: &Changes) -> Vec<Written> {
             Change::Assert(value, _) | Change::AssertThrough(value, _) => {
                 (of.clone(), true, value.clone())
             }
-            Change::Retract(value) | Change::RetractThrough(value, _) => {
+            Change::Retract(value) | Change::RetractThrough(value, ..) => {
                 (of.clone(), false, value.clone())
             }
         })
