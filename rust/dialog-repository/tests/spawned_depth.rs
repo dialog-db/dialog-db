@@ -12,6 +12,8 @@
 //! so there the file builds whatever the depth, and only the writes are
 //! checked.
 
+#![allow(deprecated)]
+
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
