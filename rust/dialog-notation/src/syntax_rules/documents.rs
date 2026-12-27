@@ -65,12 +65,7 @@ impl Document {
     /// where that is all of them.
     pub(crate) fn wordless(analyzer: &Analyzer, parsed: &Parsed) -> Option<Document> {
         let kept: BTreeSet<&str> = analyzer.words().builtins().collect();
-        let wordless = |tree: &Syntax| {
-            let mut words = BTreeSet::new();
-            applied(tree, &mut words);
-            let mut words = words.iter();
-            words.all(|word| is_dialog_operator(word) || kept.contains(word.as_str()))
-        };
+        let wordless = |tree: &Syntax| Document::expands_ahead(&kept, tree);
         let trees = parsed.trees.iter().enumerate();
         let origin = trees.filter(|(_, tree)| wordless(tree));
         let origin: Vec<(usize, bool)> = origin.map(|(at, _)| (at, true)).collect();
@@ -87,6 +82,16 @@ impl Document {
         };
         document.origin = origin;
         Some(document)
+    }
+
+    /// Whether no rule about syntax a branch may store can take the form
+    /// `tree`: it writes Dialog's words alone, and those of `kept`, which the
+    /// host expands.
+    pub(crate) fn expands_ahead(kept: &BTreeSet<&str>, tree: &Syntax) -> bool {
+        let mut words = BTreeSet::new();
+        applied(tree, &mut words);
+        let mut words = words.iter();
+        words.all(|word| is_dialog_operator(word) || kept.contains(word.as_str()))
     }
 
     /// The place in the text of the form that the one at `made` came of.

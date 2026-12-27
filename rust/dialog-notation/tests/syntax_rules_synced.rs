@@ -847,7 +847,8 @@ async fn it_looks_up_the_words_of_all_documents_together() -> Result<()> {
 
 /// A concept written with no author's word is asked about beside the words of
 /// the other documents: they take as many round trips together as the one of
-/// the two that takes more, in trees of few levels and of more.
+/// the two that takes more, in trees of few levels and of more. So is the
+/// concept a word makes, by the names the form writes.
 #[dialog_common::test]
 async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result<()> {
     for many in [30, 400, 3_000] {
@@ -865,6 +866,12 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
         run(&mut author, &origin.branch, &others, &origin.writer).await?;
         let concept = "(concept (?t :app/greeted ?n) (?t :app/greeting ?n))";
         run(&mut author, &origin.branch, concept, &origin.writer).await?;
+        let same = "(concept
+          (?form :syntax-expansion* `(concept (?t ?as ?n) (?t ?of ?n)))
+          (?form :syntax-form `(app/same ?as ?of)))";
+        run(&mut author, &origin.branch, same, &origin.writer).await?;
+        let makes = "(app/same :app/hailed :app/greeting)";
+        run(&mut author, &origin.branch, makes, &origin.writer).await?;
         let word = "(app/w25 person:1 \"it\")";
         for order in Order::ALL {
             for ahead in [false, true] {
@@ -873,6 +880,7 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
                     vec![NAMES, concept],
                     vec![NAMES, word],
                     vec![NAMES, concept, word],
+                    vec![NAMES, makes],
                 ] {
                     let (reader, branch) = origin.replica().await?;
                     let env = match ahead {
@@ -887,8 +895,9 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
                     }
                     took.push(rounds.len());
                 }
+                let most = took[0].max(took[1]);
                 assert!(
-                    took[2] <= took[0].max(took[1]),
+                    took[2].max(took[3]) <= most,
                     "{many} rules, {order:?}, ahead {ahead}: {took:?}"
                 );
             }

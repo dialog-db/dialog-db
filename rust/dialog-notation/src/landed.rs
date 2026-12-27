@@ -348,7 +348,14 @@ impl Ahead {
         let mut readings = Readings::new(before, Vec::new(), &texts);
         let mut aside = vec![Aside::new(); texts.len()];
         let settled = settle(&mut readings, &mut aside, &BTreeSet::new(), None);
-        asked_first(&mut readings, &settled, branch, &mut told, true, env).await?;
+        let hinted = hinted(branch, hints(parsed, &settled), env);
+        let asked = asked_first(&mut readings, &settled, branch, &mut told, true, env);
+        let ((), hinted) = try_join(asked, hinted).await?;
+        for stated in hinted {
+            if told.held.insert(stated.rule, stated.held).is_none() {
+                told.names.extend(stated.names);
+            }
+        }
         Ok(Ahead {
             told,
             earlier: Some(readings.earlier(same)),
@@ -461,12 +468,14 @@ async fn meant<E: Reader>(
 
     // The forms that by the rules of today are refused, or in part.
     let mut refused: BTreeSet<(usize, usize)> = BTreeSet::new();
-    for at in 0..texts.len() {
-        let made = settled.documents[at].refusals();
-        let made = made.filter_map(|said| match said.path.first() {
-            Some(Segment::Item(made)) => all[at].document.place(*made),
-            _ => None,
-        });
+    let told_of = all.iter().zip(&settled.documents).take(texts.len());
+    for (at, (text, document)) in told_of.enumerate() {
+        let made = document
+            .refusals()
+            .filter_map(|said| match said.path.first() {
+                Some(Segment::Item(made)) => text.document.place(*made),
+                _ => None,
+            });
         refused.extend(made.chain(documents.refused(at)).map(|form| (at, form)));
     }
     let mut meant = BTreeSet::new();
@@ -964,6 +973,64 @@ async fn stated<E: Reader>(
         })
     }))
     .await
+}
+
+/// The attributes a form of an author's word may conclude or fire on, before
+/// it is known what the word makes of it: those of each name such a form of
+/// `parsed` writes, by the claims of `settled`. None of a name with more claims
+/// than [`GUESSED`].
+fn hints(parsed: &[Parsed], settled: &Settled) -> BTreeSet<String> {
+    let relations = settled.analyzer.relations();
+    let kept: BTreeSet<&str> = settled.analyzer.words().builtins().collect();
+    let trees = parsed.iter().flat_map(|parsed| &parsed.trees);
+    let trees = trees.filter(|tree| !Document::expands_ahead(&kept, tree));
+    let words: BTreeSet<String> = trees.flat_map(|tree| written(&tree.to_string())).collect();
+    let mut unclaimed: BTreeSet<&String> = words.iter().filter(|it| it.contains('/')).collect();
+    let mut hints = BTreeSet::new();
+    for (name, claims) in relations.in_force() {
+        let name = bare(name);
+        if words.contains(name) {
+            unclaimed.remove(&name.to_string());
+            if claims.len() <= GUESSED {
+                hints.extend(claims.iter().flat_map(|claim| claim.indexed(&words)));
+            }
+        }
+    }
+    hints.extend(unclaimed.iter().map(|name| format!("{INFERRED}.{name}")));
+    hints
+}
+
+/// What `branch` says of the rules that conclude each of `attributes` or fire
+/// on it: asked beside the rules about syntax, which too are found by an index
+/// first. So what a word makes of a form is mostly answered for once it is
+/// known, and is asked for then where it is not. None of an attribute with more
+/// such rules than [`GUESSED`].
+async fn hinted<E: Reader>(
+    branch: &Branch,
+    attributes: BTreeSet<String>,
+    env: &E,
+) -> Result<Vec<Stated>, EvaluationError> {
+    let found = try_join_all(attributes.into_iter().map(|attribute| async move {
+        let concluded = format!("on:{attribute}").parse().ok().map(Value::Entity);
+        let trigger = attribute.parse().ok().map(Value::Symbol);
+        let under = [(derives_attr(), concluded), (trigger_attr(), trigger)];
+        let under = under.into_iter().filter_map(|(the, is)| Some((the, is?)));
+        let found = try_join_all(under.map(|(the, is)| async move {
+            let named = AttributeQueryAll::new(
+                Term::from(Relation::from(the)),
+                Term::var("of"),
+                Term::Constant(is),
+                Term::var("cause"),
+            );
+            branch.read(named, &[], env).await
+        }));
+        let rows = found.await?.into_iter().flat_map(|found| found.rows);
+        let rules: BTreeSet<Entity> = rows.map(|claim| claim.of.clone()).collect();
+        Ok::<_, EvaluationError>(rules)
+    }));
+    let found = found.await?.into_iter();
+    let rules = found.filter(|rules| rules.len() <= GUESSED).flatten();
+    stated(branch, rules.collect(), env).await
 }
 
 /// What `branch` says that each of `effects` is called, all asked for
