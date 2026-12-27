@@ -114,7 +114,7 @@ async fn it_keeps_what_has_no_value_in_every_form_and_order() -> Result<()> {
                     ),
                 ] {
                     let claim = match form {
-                        "c" => String::new(),
+                        "c" => format!("(claim (:c/a{at} {{:v any}}) :xyz.c/a{at})\n"),
                         _ => format!("(claim (:{form}/a{at} any) :xyz.{form}/a{at})\n"),
                     };
                     answered(&mut notebook, &format!("{claim}{rule}")).await?;
@@ -140,6 +140,7 @@ async fn answers_a_peers_rule<E: Writer + PullEnv>(
     let body = premises("{:m 1 ... _}", "", false).join(" ");
     let rule = format!(
         "(claim (:o/s any) :xyz.o/s)\n(deduce (?p :o/s ?t) {body})\n\
+         (claim (:o/c {{:v any}}) :xyz.o/c)\n\
          (concept (?p :o/c {{:v ?t}}) {body})"
     );
     answered(

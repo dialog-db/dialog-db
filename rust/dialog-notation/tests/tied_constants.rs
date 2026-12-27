@@ -16,6 +16,7 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "(claim (:c/go any) :xyz.c/go)
+    (claim (:k/v {:v any}) :xyz.k/v)
     (claim (:c/v any) :xyz.c/v)
     (claim (:c/w any) :xyz.c/w)
     (claim (:c/r* {:m any}) :xyz.c/r)
@@ -150,7 +151,10 @@ async fn it_fires_an_effect_on_the_value_its_kind_elects() -> Result<()> {
 fn rules(body: &str) -> [String; 4] {
     [
         format!("(deduce (?t :out/rule* true) (?t :c/go ?g) {body})"),
-        format!("(concept (?t :k/v {{:g ?g}}) (?t :c/go ?g) {body})"),
+        format!(
+            "(claim (:k/held {{:g any}}) :xyz.k/held)
+             (concept (?t :k/held {{:g ?g}}) (?t :c/go ?g) {body})"
+        ),
         format!("(effect (?t :c/go ?g) @name :app/e {body} (assert (?t :out/effect* true)))"),
         format!("(induce {{:when #{{(?t :c/go ?g) {body}}} :assert #{{(?t :out/induce* true)}}}})"),
     ]
@@ -161,7 +165,7 @@ fn rules(body: &str) -> [String; 4] {
 fn selects(body: &str) -> [String; 5] {
     [
         "(select (?t :out/rule* ?v))".to_string(),
-        "(select (?t :k/v {:g ?g}))".to_string(),
+        "(select (?t :k/held {:g ?g}))".to_string(),
         format!("(select (?t :c/go ?g) {body})"),
         "(select (?t :out/effect* ?v))".to_string(),
         "(select (?t :out/induce* ?v))".to_string(),
@@ -429,12 +433,16 @@ async fn it_finds_a_number_by_a_tie_as_its_claim_reads_it() -> Result<()> {
         for line in [
             format!("(claim (:p/score {kind}) :demo.p/score)"),
             "(claim (:p/tied* boolean) :demo.p/tied)".to_string(),
+            "(claim (:p/lifted {:n any}) :demo.p/lifted)".to_string(),
             format!(
                 "(deduce {{:when #{{(?p :p/score ?n) (?n = {asked})}}
                            :assert #{{(?p :p/tied* true)}}}})"
             ),
             format!("(concept (?p :p/lifted {{:n ?n}}) (?p :p/score ?n) (?n = {asked}))"),
-            format!("(concept (?p :p/written {{:is true}}) (?p :p/score {asked}))"),
+            format!(
+                "(claim (:p/written {{:is boolean}}) :demo.p/written)
+                     (concept (?p :p/written {{:is true}}) (?p :p/score {asked}))"
+            ),
         ] {
             notebook.submit(&line).await?;
         }
@@ -505,9 +513,14 @@ fn it_names_a_rule_with_a_written_number_alike_under_two_types() -> Result<()> {
         Ok(rules)
     };
     for (rule, alike) in [
-        ("(concept (?p :p/four {:is true}) (?p :p/score 4))", true),
         (
-            "(concept (?p :p/four {:is true}) (?p :p/score ?n) (?n = 4))",
+            "(claim (:p/four {:is boolean}) :demo.p/four)
+          (concept (?p :p/four {:is true}) (?p :p/score 4))",
+            true,
+        ),
+        (
+            "(claim (:p/four {:is boolean}) :demo.p/four)
+             (concept (?p :p/four {:is true}) (?p :p/score ?n) (?n = 4))",
             true,
         ),
         (

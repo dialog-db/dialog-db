@@ -681,7 +681,11 @@ async fn it_concludes_no_natural8_sum_through_an_equality_into_a_natural() -> Re
     let found = rows(&mut notebook, "(select (?p :c/n ?v))")
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
-    assert_eq!(found, ["(xyz.c x:2 n: 120)"], "accepted, and {found:?}");
+    assert_eq!(
+        found,
+        ["(xyz.c {:of x:2 :n 120})"],
+        "accepted, and {found:?}"
+    );
     Ok(())
 }
 

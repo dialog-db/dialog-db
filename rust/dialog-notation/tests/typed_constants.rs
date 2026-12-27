@@ -19,7 +19,8 @@ const CLAIMS: &str = "(claim (:c/one any) :xyz.c/one)
     (claim (:c/two any) :xyz.c/two)
     (claim (:c/two text) :xyz.c/words)
     (claim (:c/r {:m any}) :xyz.c/r)
-    (claim (:out/v* any) :xyz.out/v)";
+    (claim (:out/v* any) :xyz.out/v)
+    (claim (:k/v {:v any}) :xyz.k/v)";
 
 /// What `text` is refused with beside [`CLAIMS`]; `None` where it is not.
 fn refusal(text: &str) -> Result<Option<Error>> {
