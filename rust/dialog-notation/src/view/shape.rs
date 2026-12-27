@@ -2553,7 +2553,21 @@ fn assign(
             }
         }
     }
-    let given = Ways::new(premises, &read, functional).give(parts, &shown, &subject_names);
+    // What each part writes or introduces, also where a row above it writes
+    // that too. What a row above introduces is that row's entry, which the
+    // row is.
+    let writes: Vec<BTreeSet<String>> = (0..parts.len())
+        .map(|at| {
+            let mut writes: BTreeSet<String> = parts[at].holes.iter().cloned().collect();
+            writes.extend(introduced[at].iter().cloned());
+            for part in (0..at).filter(|part| above(parts, *part, at)) {
+                writes.retain(|name| !introduced[part].contains(name));
+            }
+            writes.retain(|name| !subject_names.contains(name));
+            writes
+        })
+        .collect();
+    let given = Ways::new(premises, &read, functional).give(parts, &shown, &writes, &subject_names);
     if let Some(crossed) = (0..premises.len())
         .find(|premise| !given.iter().any(|reads| reads.premises.contains(premise)))
     {

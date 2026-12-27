@@ -3534,6 +3534,60 @@ async fn it_compares_a_row_with_what_the_page_determines() -> Result<()> {
     Ok(())
 }
 
+/// The entries of a keyed list hold the page's one author, so the list
+/// stands for the author, and a second way of its row to the author is the
+/// list's: the row stands, whether the page writes the author or not.
+#[dialog_common::test]
+async fn it_keeps_a_row_whose_entries_hold_what_the_page_determines() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/by a:1))
+        (assert (page:1 :s/has* m:1)) (assert (page:1 :s/has* m:2))
+        (assert (m:1 :s/log {"k" a:1})) (assert (m:2 :s/log {"k" a:1}))
+        (assert (m:1 :s/by b:1)) (assert (a:1 :s/has* b:1)) (assert (a:1 :s/tag* "t"))"#;
+    let read = [
+        "(?p :s/title _)",
+        "(?p :s/by ?a)",
+        "(?p :s/has* ?m)",
+        "(?m :s/by ?b)",
+        "(?a :s/has* ?b)",
+        "(?m :s/log {?k ?a})",
+        "(?a :s/tag* ?t)",
+    ];
+    for (writes, own) in [("", ""), ("[:i ?a]", "<i>a:1</i>")] {
+        let view =
+            format!("(?view = [:main {writes} [:ul ... #{{[:li ?m [:ol ... {{?k [:li ?t]}}]]}}]])");
+        let rows = "<li>m:1<ol><li>t</li></ol></li><li>m:2<ol></ol></li>";
+        let drawn = format!("<main>{own}<ul>{rows}</ul></main>");
+        finds_in(facts, &[&read[..], &[&view]].concat(), &drawn).await?;
+    }
+    Ok(())
+}
+
+/// A list shows the page's author, who has no tag. The page stands with an
+/// empty list, whether it writes the author too or not.
+#[dialog_common::test]
+async fn it_leaves_to_a_list_what_it_writes_whether_or_not_the_page_does() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/by a:1))
+        (assert (a:1 :s/name "ann"))"#;
+    let read = [
+        "(?p :s/title _)",
+        "(?p :s/by ?a)",
+        "(?a :s/name ?n)",
+        "(?a :s/tag* ?t)",
+    ];
+    for shows in ["?a", "?n"] {
+        for (writes, own) in [
+            ("", ""),
+            ("[:i ?a]", "<i>a:1</i>"),
+            ("[:i ?n]", "<i>ann</i>"),
+        ] {
+            let view = format!("(?view = [:main {writes} [:ul ... #{{[:li {shows} ?t]}}]])");
+            let drawn = format!("<main>{own}<ul></ul></main>");
+            finds_in(facts, &[&read[..], &[&view]].concat(), &drawn).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Two lists of a room that the rule names have nothing to do with each
 /// other, though both begin at it: one is empty and the other is not. What
 /// is asked of the room alone is asked by the page.
