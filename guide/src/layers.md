@@ -58,7 +58,7 @@ Only two spellings read across layers. Both say so:
 (select (?item :grocery/done ?done :in _))        ; one value, out of all layers
 ```
 
-With a variable, the answer has one row for each layer that holds a value, and `?layer` says which. With `_`, a relation that holds one value gives one: an election between the layers picks it. A relation that holds many gives them all.
+With a variable, the answer has one row for each layer that holds a value, and `?layer` says which. With `_`, `:grocery/done` gives one value: an election between the layers picks it. A starred read, `:grocery/tag*`, gives every layer's.
 
 Both include the channel. A read with neither never sees a command.
 
