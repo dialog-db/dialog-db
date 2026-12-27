@@ -3231,6 +3231,7 @@ read 3 and its `max` read 5, also after 4 was written over it.
 
 ### Breaking: a live query follows the rules of every layer
 
+[#2173](https://github.com/dialog-db/dialog-db/pull/2173) with
 [#1708](https://github.com/dialog-db/dialog-db/pull/1708), for [#1636](https://github.com/dialog-db/dialog-db/issues/1636) and
 [#1739](https://github.com/dialog-db/dialog-db/issues/1739).
 
