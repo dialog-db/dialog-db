@@ -237,7 +237,8 @@ where
                 assert!(refused, "{case}: {read:?}");
             }
             Trouble::Undecodable => {
-                let refused = matches!(read, Err(DialogCorpusError::InvalidValue(_)));
+                // Its one strange field is what a newer release would write.
+                let refused = matches!(read, Err(DialogCorpusError::OtherRelease(_)));
                 assert!(refused, "{case}: {read:?}");
             }
         }

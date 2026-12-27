@@ -1894,7 +1894,9 @@ async fn malform_layer<S: PeerSpace>(replica: &Replica, operator: &Peer<S, Sessi
     // The two name one revision, so what the second says of it stands.
     before.retract(&mut changes);
     after.assert(&mut changes);
-    replica.stack.pointing(changes).perform(operator).await?;
+    let head = replica.stack.primary().revision();
+    let pointed = replica.stack.pointing(changes, head);
+    pointed.perform(operator).await?;
     let stands = replica.stack.pointed(&notes()).expect("the layer stands");
     assert_eq!(
         stands.tree, malformed.tree,
