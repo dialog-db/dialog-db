@@ -4585,11 +4585,12 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
                 if why.contains("syntax-read") && why.contains("supplied formula"))
             },
         ),
+        // The cases of a listing have no order to pick by.
+        (
+            "(select (?t :out/level (max ?v)) (?t :c/kw ?v))",
+            |error| matches!(error, Error::Unranked(_, _, cases) if cases == "[:low :high]"),
+        ),
         // Only a head of a word folds.
-        ("(select (?t :out/level (max ?v)) (?t :c/kw ?v))", |error| {
-            matches!(error, Error::Unsupported(why)
-                if why.contains(":out/level") && why.contains("a claim of [:low :high]"))
-        }),
         ("(select (?t :out/kw (max ?v)) (?t :c/kw ?v))", |error| {
             matches!(error, Error::Unsupported(why)
                 if why.contains(":out/kw") && why.contains("a claim of keyword"))
