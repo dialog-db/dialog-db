@@ -407,7 +407,18 @@ impl<'a> Ways<'a> {
                     let about = names.iter().any(|name| open.contains(name));
                     new && above && self.binds[*premise] && about
                 };
-                let more: BTreeSet<usize> = (0..self.premises.len()).filter(finds).collect();
+                // An `unless` or a comparison finds nothing, but says something
+                // of what is found.
+                let says = |premise: &usize| {
+                    let names = &self.read[*premise];
+                    let new = !premises.contains(premise) && !taken.contains(premise);
+                    let about = names.iter().any(|name| found.contains(name));
+                    let of_inside = names.iter().any(|name| theirs.contains(name));
+                    new && !self.binds[*premise] && about && !of_inside
+                };
+                let more: BTreeSet<usize> = (0..self.premises.len())
+                    .filter(|premise| finds(premise) || says(premise))
+                    .collect();
                 if more.is_empty() {
                     break;
                 }

@@ -3663,6 +3663,39 @@ async fn it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_wr
     Ok(())
 }
 
+/// A list tied by an `unless` to one beside it goes by what that one has: a
+/// condition of the other's entry, itself an `unless` too, leaves nothing to go
+/// with, whether or not the other list is written.
+#[dialog_common::test]
+async fn it_asks_an_unless_between_two_lists_of_what_the_other_has() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/has* a:1))
+        (assert (page:1 :s/has* a:2)) (assert (page:1 :s/one r:1))
+        (assert (r:1 :s/has* b:1)) (assert (r:1 :s/has* b:2)) (assert (b:1 :s/tag* "r"))
+        (assert (b:2 :s/tag* "g")) (assert (a:1 :s/by b:2)) (assert (a:2 :s/by b:1))"#;
+    let (first, second) = ("[:div ... #{[:p ?a]}]", "[:div ... #{[:p ?b]}]");
+    for says in [r#"(unless (?b :s/tag* "r"))"#, r#"(?b :s/tag* "g")"#] {
+        for (lists, drawn) in [
+            (first.to_string(), "<div><p>a:2</p></div>"),
+            (
+                format!("{first} {second}"),
+                "<div><p>a:2</p></div><div><p>b:2</p></div>",
+            ),
+        ] {
+            let body = [
+                "(?p :s/title _)",
+                "(?p :s/has* ?a)",
+                "(?p :s/one ?r)",
+                "(?r :s/has* ?b)",
+                "(unless (?a :s/by ?b))",
+                says,
+                &format!("(?view = [:main {lists}])"),
+            ];
+            finds_in(facts, &body, &format!("<main>{drawn}</main>")).await?;
+        }
+    }
+    Ok(())
+}
+
 /// A list shows the name of the page, or of a row, beside its tags. One with
 /// no name stands with an empty list, as where the list shows the name alone.
 #[dialog_common::test]
