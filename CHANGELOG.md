@@ -3874,7 +3874,7 @@ came back once the value over it was retracted.
 
 ### A single-valued write is stored where a rule derives a collection's entry, or makes the write
 
-[#1300](https://github.com/dialog-db/dialog-db/pull/1300) (fixes #1819).
+[#1300](https://github.com/dialog-db/dialog-db/pull/1300) (fixes #1819, #2067).
 
 A write under cardinality one of a value the store held already, under a
 newer one, could be dropped without an error in three cases:
@@ -3888,8 +3888,9 @@ newer one, could be dropped without an error in three cases:
   replica beside the one the rule writes (#1819). The engine took a value the
   store holds for no news. It now asks whether a read returns it.
 - The newer value is one the store holds as well and a rule concludes again,
-  for a relation or an entry. The commit took the older stored claim for the
-  value's standing. It now takes the newest of the two, as a read does.
+  for a relation or an entry (#2067). The commit took the older stored claim
+  for the value's standing. It now takes the newest of the two, as a read
+  does.
 
 What this changes for you:
 
