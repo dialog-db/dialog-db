@@ -2302,6 +2302,72 @@ mod tests {
 
     /// A pushed string bound scans the right rows from a real tree —
     /// the Datomic `[(<= "Q" ?name)]` example, index-accelerated.
+    /// Over the two whole number types a stored 5.5 is read as 5, so a range
+    /// that keeps 5 reaches it.
+    #[dialog_common::test]
+    async fn it_scans_what_is_read_down_to_an_upper_bound() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        for value in [4.5, 5.0, 5.7, 6.0, -5.5] {
+            branch
+                .transaction()
+                .assert(the!("person/age").of(Entity::new()?).is(value))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+        }
+        let whole = Primitive::from(Type::UnsignedInt).union(Primitive::from(Type::SignedInt));
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        for (bound, inclusive, kept) in [
+            (Value::UnsignedInt(5), true, 4),
+            (Value::UnsignedInt(5), false, 2),
+            (Value::Float(5.5), true, 4),
+            (Value::Float(5.5), false, 4),
+            (Value::SignedInt(-6), true, 1),
+            (Value::SignedInt(-6), false, 0),
+        ] {
+            let kind = Kind::from(whole)
+                .with_interval(&bound, inclusive, false)
+                .expect("a number takes a bound");
+            let query = AttributeQueryAll::new(
+                Term::from(the!("person/age")),
+                Term::<Entity>::var("e"),
+                Term::var("v").with_kind(kind),
+                Term::var("cause"),
+            );
+            let read = query.perform(&source).try_vec().await?;
+            assert_eq!(read.len(), kept, "{bound:?} inclusive: {inclusive}");
+        }
+        Ok(())
+    }
+
+    /// The bound a scan is given for one on the floor of what is stored: a
+    /// bound past every whole number has one too, since a scan that is said
+    /// to read a range comes in its order.
+    #[dialog_common::test]
+    fn it_places_an_upper_bound_past_what_is_read_down_to_it() {
+        let greatest = Value::UnsignedInt(i128::MAX as u128 + 1);
+        for (bound, inclusive, placed) in [
+            (Value::UnsignedInt(5), true, (Value::SignedInt(6), false)),
+            (Value::UnsignedInt(5), false, (Value::SignedInt(5), false)),
+            (Value::Float(5.5), true, (Value::SignedInt(6), false)),
+            (Value::Float(5.5), false, (Value::SignedInt(6), false)),
+            (Value::Float(-5.5), true, (Value::SignedInt(-5), false)),
+            (Value::SignedInt(i128::MAX), true, (greatest, false)),
+            (
+                Value::UnsignedInt(u128::MAX),
+                true,
+                (Value::Float(u128::MAX as f64), false),
+            ),
+            (Value::Float(1e300), true, (Value::Float(1e300), true)),
+            (Value::Float(-1e300), false, (Value::Float(-1e300), false)),
+        ] {
+            assert_eq!(past(&bound, inclusive), placed, "{bound:?} {inclusive}");
+        }
+    }
+
     #[dialog_common::test]
     async fn it_scans_with_pushed_string_bounds() -> anyhow::Result<()> {
         let (operator, profile) = test_session_with_peer().await;
