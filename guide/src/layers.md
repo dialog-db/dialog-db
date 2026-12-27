@@ -4,6 +4,8 @@ With Alice in the list, Bob's phone knows something that is no business of her l
 
 So far a fact had one place to be. This chapter gives it three, and uses the second.
 
+It is Saturday, and nothing on the list is bought yet: butter from the market, rye bread and flour from the bakery.
+
 ## Where a fact is kept
 
 Every fact is in a **layer**, and the layer's name says what becomes of the fact:
@@ -159,7 +161,7 @@ Bob entered the bakery and ticked the flour. Alice's laptop pulls.
 
 On her laptop the flour is done. Where Bob is, her laptop has never heard: `(select (app:grocery :grocery/here ?shop :in _))`, which reads every layer, answers nothing there. So nothing is nearby, and her page has no aisle.
 
-The rule and the effect did travel, as rules and effects do. So when Alice stops at the market on her way home and her phone invokes `(:grocery/enter! {:shop shop:market})`, the effect Bob wrote writes into *her* session, and the rule Bob wrote answers her with the butter. Bob's phone still says the bakery.
+The rule and the effect did travel, as rules and effects do. So when Alice stops at the market on her way home and her phone, which pulled that morning, invokes `(:grocery/enter! {:shop shop:market})`, the effect Bob wrote writes into *her* session, and the rule Bob wrote answers her with the butter. Bob's phone still says the bakery.
 
 One definition, shared, gives each device an answer of its own. The definition is in `:memory`. What it reads is partly in whichever session it runs beside.
 
@@ -172,9 +174,9 @@ Two spellings read across layers, and both say so:
 (select (app:grocery :grocery/here ?shop :in _))        ; one value, out of all layers
 ```
 
-With a variable, the answer has a row for each layer that holds a value. With `_`, a relation that holds one value gives one, picked between the layers as a read picks between two stored facts, and a relation that holds many gives them all.
+With a variable, the answer has a row for each layer that holds a value; the rows show the fact and not the layer. With `_`, a relation that holds one value gives one, picked between the layers as a read picks between two stored facts, and a relation that holds many gives them all.
 
-Both include the channel. A read with neither never sees a command.
+Both include the channel. A question with neither never sees a command.
 
 ## Which layer
 
@@ -184,7 +186,7 @@ Both include the channel. A read with neither never sees a command.
 | something true of this device, now | `:session` | another device has its own answer: where it is, what is selected, what is half typed |
 | something that happened | `:channel` | it should be acted on once and then be gone |
 
-A fact in the wrong layer is the usual cause of two familiar bugs. Selection that jumps when someone else taps is a session fact written to `:memory`. A setting that is lost when the app restarts is a memory fact written to `:session`.
+A fact in the wrong layer shows as one of two bugs. Selection that jumps when someone else taps is a session fact written to `:memory`. A setting that is lost when the app restarts is a memory fact written to `:session`.
 
 <div class="aside">
 

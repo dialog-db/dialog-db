@@ -93,7 +93,8 @@ An entity value is how facts link things together. If Bob adds `the demo.grocery
 Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a form can be a value. A backtick before it says so, under an attribute that takes `any` value:
 
 ```clj
-(claim (:shop/request any) :demo.shop/request)
+(claim :shop/request :the demo.shop/request :as any)
+(claim :shop/wanted :the demo.shop/wanted :as entity)
 
 (assert (note:1 :shop/request `(shop/buy item:2 2)))
 ```

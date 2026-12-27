@@ -4,7 +4,7 @@ The chapters so far followed one fact down to bytes and across to another device
 
 Everything is written in Dialog's notation, which is text an app hands to Dialog. Each example on this page is run by a test, and each answer shown is what the test sees.
 
-Bob builds it, on his phone, in a new repository with nothing in it.
+Bob builds it, on his phone. The repository is the grocery list's, which Alice's laptop made in [Identity](./identity.md#capabilities) and Bob's persona holds a permission for. To keep every step in view, it starts here with no facts in it.
 
 ## One fact
 

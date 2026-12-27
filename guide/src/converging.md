@@ -6,7 +6,7 @@ Alice and Bob [added the same butter](./sharing.md#two-people-one-list) and it c
 
 ## Two names for the bread
 
-The list says "Bread". On the tram Bob makes it "Rye bread". At her desk Alice makes it "Sourdough". Each device shows its own name, and each is right about what its owner typed.
+Alice has put "Bread" on next week's list. On the tram Bob makes it "Rye bread". At her desk Alice makes it "Sourdough". Each device shows its own name, and each is right about what its owner typed.
 
 Then they sync. A merge never throws a fact away because another disagrees with it, so both replicas now store both names. But the claim says an item has one name:
 
@@ -30,7 +30,7 @@ Bob ticks the bread in the shop. Alice, who has not synced, ticks it at home bec
 
 A toggle flips. If Alice's tap were replayed on Bob's phone, the bread would flip twice and be back on the list. It is not, and the reason is in [Channels](./channels.md#one-turn): a command never travels. Each tap ran the effect once, on the device where it happened. Each effect read `false` and wrote one fact, `(item:3 :grocery/done true)`. What syncs is two copies of that fact, which is one fact. The bread is done.
 
-The effect turned a request that depends on when it runs, *flip*, into a fact that does not, *done is true*. That is the general shape. A command is relative to the moment and stays on its device. A fact is a statement, and statements merge.
+The effect turned a request that depends on when it runs, *flip*, into a fact that does not, *done is true*. A command is relative to the moment and stays on its device. A fact is a statement, and statements merge.
 
 ## How many
 
@@ -116,17 +116,17 @@ Three loaves, on both devices. Nobody's ask was dropped to get there, and the an
 
 ## Choosing, relation by relation
 
-Every relation in the list now has an answer to *what if two people write it at once*, and Bob chose each by asking what the fact means.
+Each of these has an answer to *what if two people write it at once*, and Bob chose each by asking what the fact means.
 
 | Relation | Two writers come to | Because |
 |---|---|---|
 | `:grocery/name` | one name, by election | a line shows one name, and the loser can see it and retype |
-| `:grocery/done` | done, when either ticked | each tick wrote the same fact |
+| `:grocery/done` | done, when both ticked; one of the two, by election, when one ticked and one unticked | two ticks wrote the same fact, and a tick against an untick is two words about one thing |
 | `:grocery/shop` | one shop, by election | an item is bought in one place |
 | `:grocery/tag*` | every tag either gave | tags add up |
 | `:grocery/want*`, read with `max` | the greater amount | both asks are true, and too much bread beats too little |
 | the item itself | one item, when both added the same thing | its entity is made of what was asked for |
-| `:grocery/price` | one price | whichever device asked, the service gave the same answer |
+| `:grocery/price` | one price, by election | an item shows one price, and either answer of the service will do |
 
 There are three tools in that table and no more. A relation of one value takes the last word. A relation of many keeps every word, to be read whole or through `max` or `min`. And an entity made of what a thing *is* makes two people's new things one thing.
 

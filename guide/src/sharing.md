@@ -2,11 +2,11 @@
 
 Bob has a list that draws itself on his phone. A grocery list for one person is a note. The reason to build it this way is the second person: Alice wants to add the things she is out of, from her laptop, and see what Bob has already picked up.
 
-Nothing in the last three chapters mentioned a server, and this one does not add one. Alice gets her own copy of the list, on her own device, and the two copies are brought into agreement. [Identity](./identity.md) and [Sync](./sync.md) say how that works underneath. This chapter says who is who, what reaches Alice, and what two people writing at once do to the app Bob built.
+The last three chapters ran on one phone, and no part of the app ran anywhere else. That stays so. Alice gets her own copy of the list, on her own device, and the two copies are brought into agreement through a remote peer that stores blocks and runs nothing. [Identity](./identity.md) and [Sync](./sync.md) say how that works underneath. This chapter says who is who, what reaches Alice, and what two people writing at once do to the app Bob built.
 
 ## Who is who
 
-Dialog has no user accounts. It has keys, and four kinds of them matter to an app with more than one person in it.
+Dialog has no user accounts. It has keys, and an app with more than one person in it meets these.
 
 <figure class="dg">
 <svg class="dg" viewBox="0 0 640 262" width="640" height="262" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Alice is a persona with a profile on her laptop and one on her phone; Bob is a persona with a profile on his phone; each peer holds a replica of the grocery list's repository">
@@ -46,17 +46,16 @@ Dialog has no user accounts. It has keys, and four kinds of them matter to an ap
 - **A repository** is the list itself: its facts, its rules and its history, under a key of its own. Sharing the list is sharing this.
 - **A persona** is a person, wherever they are. Alice is one persona on her laptop and on her phone. What she is allowed to do, she is allowed to do as Alice.
 - **A peer** is a device. It holds a **replica** of each repository it uses: a whole working copy that the app reads and writes with nobody else in the way.
-- **A profile** is a persona on one peer: Alice on her laptop. The persona's key is not kept on any device, so each of her peers acts for her through a permission her persona signed for it.
+- **A profile** is a persona on one peer: Alice on her laptop. It has a key of its own, kept on that device, and acts for her through a permission her persona signed for it.
+- **A session** is a key a profile hands to one app or one task, with a permission for only what that needs. The page that shows the list holds a session's key and never the profile's.
 
-A peer can also act with less than it may, through a **session**: a second key that is allowed only what one app or one task needs. The page that shows the list never holds the peer's key.
+## Whose list it is
 
-## Inviting Alice
+Alice's laptop made the repository, so the repository's first permission is to Alice, for everything. Bob is in it because Alice's persona signed a permission to his: *Bob may read and write the grocery list*. That was the whole invitation. The remote peer the two of them sync through was told nothing about it beforehand. When Bob's phone pushes what he built, the remote checks the chain of signatures, from the repository to Alice to Bob to the phone that is asking, before it stores a block (see [Capabilities](./identity.md#capabilities)).
 
-Bob's phone made the repository, so the repository's first permission is to Bob, for everything. To invite Alice, Bob signs a permission of his own to Alice's persona: *Alice may read and write the grocery list*. That is the whole invitation. No server is told about it. Whoever is later asked to store or hand over the list's blocks checks the chain of signatures, from the repository to Bob to Alice to the device that is asking (see [Capabilities](./identity.md#capabilities)).
+The permission is to Bob's persona, so it holds for a laptop of his as well as his phone, without Alice doing anything twice.
 
-Because the permission is to her persona, it holds for her phone as well as her laptop, without Bob doing anything twice.
-
-Alice's laptop opens the repository and has an empty replica. Then it **pulls**.
+Bob's phone has pushed. Alice's laptop, which has not looked at the list since making it, **pulls**.
 
 ## What arrives
 
@@ -68,7 +67,7 @@ A pull brings the repository's facts. The groceries are facts, so they arrive. S
 | The rule that derives a line of the list | there: a rule is stored as facts, in the same tree |
 | The effects that receive toggle, add, rename and clear | there, for the same reason |
 
-Her laptop was never given the rule or the effects as text. It asks for the lines, and gets them:
+Her laptop was never given the rule or the effects as text. This week the list has two things on it, both from the bakery. It asks for the lines, and gets them:
 
 ```clj
 (select (?item :grocery/item ?line))
@@ -87,7 +86,7 @@ Alice has the rye bread at home after all, and ticks it:
 
 The command was invoked on her laptop, and the effect that received it is the one Bob wrote on his phone. The bread is done.
 
-This is what it means that the app is data. Bob did not ship Alice a program and then some data for it to open. He shared a repository, and what the list *does* came with what the list *holds*. When Bob changes a rule tomorrow, Alice's next pull brings the change, and her list behaves as his does.
+Bob did not ship Alice a program and then some data for it to open. What the list *does* came with what the list *holds*. When Bob adds a rule tomorrow, Alice's next pull brings it, and her list answers as his does.
 
 <!-- #1558: claims are text an app loads until they are stored and synced. -->
 What her laptop does read as text are the claims, which give the relations the short names a question is asked in, and the views. They come with the app that Alice opened to see the list.
@@ -140,7 +139,7 @@ At this moment the two replicas disagree. Bob's says the bread is still to buy. 
 </svg>
 </figure>
 
-Bob's tram comes out of the tunnel. His phone pulls Alice's changes and merges them with his own, and her laptop pulls the result. Both replicas now answer:
+Bob's tram comes out of the tunnel. His phone pulls what Alice's laptop pushed, merges it with his own and pushes, and her laptop pulls the result. Both replicas now answer:
 
 ```clj
 (id:2m1Z397bT2Ztft1fLQMocbw6VDzCRjc3Ar7m2RFdeMdq :grocery/item
@@ -149,13 +148,13 @@ Bob's tram comes out of the tunnel. His phone pulls Alice's changes and merges t
 (item:4 :grocery/item {:done false :name "Flour" :shop "Bakery"})
 ```
 
-Two things went right, and neither is luck.
+Two things went right.
 
 **The bread is done on both.** Alice wrote one fact. The merge carried that fact to Bob's replica, and his rules derived the line from it. On his phone the page was showing the list, so its [subscription](./view.md#drawing-it) saw the fact arrive and the view layer got one edit: tick one checkbox. The page cannot tell an edit that came from Bob's thumb from one that came from Alice's laptop.
 
 **There is one butter.** Two people added the same thing without knowing of each other, which with most lists means two lines to tidy up. Here each `add` made its item's entity from the command's relation and value (see [Adding an item](./commands.md#adding-an-item)). Same command, same entity, on any device. The two replicas each wrote the same three facts about the same item, and a merge of a fact with itself is that fact.
 
-This was decided in the data model, two chapters ago, with nobody thinking about sync. That is the general lesson of an app whose replicas merge: there is no place to put a fix afterwards, since no server sees both writes and picks. Whether two people's changes come out as one sensible list is decided by what the facts are.
+This was decided when the `add` effect was written, with nobody thinking about sync. An app whose replicas merge has no place to put a fix afterwards, since no server sees both writes and picks. Whether two people's changes come out as one sensible list is decided by what the facts are.
 
 Butter was easy, because both said the same thing. Two people can also say different things about the same item, and [a later chapter](./converging.md) is about that.
 

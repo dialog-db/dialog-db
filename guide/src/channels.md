@@ -113,14 +113,14 @@ let mut asked = stack.arrivals_rows(&prices).expect("a channel");
 loop {
     // Every fact that landed on the channel since the last read, once.
     for fact in asked.next_rows().await {
-        let (item, name) = quote(&fact.is)?;          // the record's two members
+        let Some((item, name)) = quote(&fact.is) else { continue };  // the record's two members
         let cents = price_service.lookup(&name).await?;
         apply(&format!("(:grocery/priced! {{:item {item} :cents {cents}}})")).await?;
     }
 }
 ```
 
-`quote` and `apply` are the host's own: one takes the two members out of the record, the other checks a text and applies it, as the host does for a tap on the page. A reader that was not reading loses nothing. Each turn that wrote to the channel is kept until every reader has passed it, so the loop gets every quote once, oldest first.
+`quote` and `apply` are the host's own: one takes the two members out of the record, the other checks a text and applies it, as the host does for a tap on the page. A reader keeps its place. Each turn that wrote to the channel is kept until every reader has passed it, so a loop that was busy gets every quote it missed, once, oldest first. A channel is not stored. A quote written while the app was closed, or on a device whose host reads no `channel:prices`, reaches nobody, and that item has no price until someone asks again.
 
 The host does its work, which here is a request to a price service, and then it does *not* write the price into the repository. It says what happened, the way a page says that a checkbox changed: it invokes a command.
 
@@ -196,10 +196,9 @@ The layer is no part of it. That is why [adding](./commands.md#adding-an-item) c
 | `(:name! VALUE)` | A fact in `:channel`, for one turn |
 | `(assert (:name VALUE :in :channel))` | The same fact, spelled out |
 | `(assert (:name VALUE :in channel:NAME))` | A fact in a channel of that name, which the host reads from outside |
-| `(effect (_ :name VALUE :in channel:NAME) …)` | An effect on what is written into that channel |
 
 <div class="aside">
 
-**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_channels.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_channels.rs), the host's part with the calls shown above. A channel and its two ends are [`dialog-repository/src/channel.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/channel.rs), and the reader is [`stack/arrivals.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/stack/arrivals.rs) beside it. The meaning of `!` is pinned by [`channel_shorthand.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/channel_shorthand.rs).
+**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_channels.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_channels.rs), the host's part with the same reader, read by `rows`, which does not wait. A channel and its two ends are [`dialog-repository/src/channel.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/channel.rs), and the reader is [`stack/arrivals.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/stack/arrivals.rs) beside it. The meaning of `!` is pinned by [`channel_shorthand.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/channel_shorthand.rs).
 
 </div>

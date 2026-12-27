@@ -2,7 +2,7 @@
 
 Bob's list has a [data model](./model.md) and [commands](./commands.md) that change it, and he still works it by typing. This chapter puts it on a page.
 
-The usual way to draw a list is code that walks the data and builds a page, and more code that works out what to rebuild when the data changes. Dialog has neither. What is on the page is one more thing that follows from the stored facts, so it is one more rule.
+Dialog has no code that walks the data and builds a page, and none that works out what to rebuild when the data changes. What is on the page is one more thing that follows from the stored facts, so it is one more rule.
 
 The list as the last chapter left it has butter from the market, and rye bread and flour from the bakery.
 
@@ -78,9 +78,9 @@ Three things are new.
 
 **A view reads a view.** The last condition asks for each item's row, as it would ask for any fact, and takes the markup out of the record. The row is defined once, and every list that shows an item uses it.
 
-**`... #{?row}` spreads.** The conditions are met once for each item of the shop, and each time `?row` is another row. The spread puts all of them inside the `<ul>`, one after another. A shop with no items still has its section, with an empty list: the conditions that only the spread part needs decide how many rows there are, and not whether there is a shop.
+**`... #{?row}` spreads.** The conditions are met once for each item of the shop, and each time `?row` is another row. The spread puts all of them inside the `<ul>`, one after another. A shop with no items still has its section, with an empty list: a condition that binds nothing outside the spread, as the two about `?item` do, decides how many rows there are, and not whether there is a shop.
 
-**A handler can read what was typed.** The form's handler gives the command's `:shop` from the row and its `:name` from the event: `.currentTarget.elements.name.value` is the text in the field called `name`. A handler may read a short, fixed set of such paths, the value of a field among them, and any other is refused. A view that syncs from someone else's device cannot read a cookie. `:prevent-default true` keeps the browser from sending the form anywhere.
+**A handler can read what was typed.** The form's handler gives the command's `:shop` from the row and its `:name` from the event: `.currentTarget.elements.name.value` is the text in the field called `name`. A handler may read a short, fixed set of such paths, the value of a field among them, and any other is refused. A view is data that someone else's device may have written, and it cannot read a cookie. `:prevent-default true` keeps the browser from sending the form anywhere.
 
 The page is the shops, spread the same way:
 

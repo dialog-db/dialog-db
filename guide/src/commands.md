@@ -224,7 +224,7 @@ Four claims and four effects, beside the data model:
   (retract (?item :grocery/done _)))
 ```
 
-The four commands are everything that can be asked of the list, and the four effects are everything a request can do. Whoever invokes a command needs to know its name and its record, and nothing about how the list is stored.
+The four commands are what a page will ask of the list, and the four effects are what those requests do. Whoever invokes a command needs to know its name and its record, and nothing about how the list is stored.
 
 So far Bob still invokes them by typing. The next chapter draws the list, and puts each command behind something he can tap.
 

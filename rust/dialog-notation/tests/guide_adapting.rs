@@ -92,6 +92,32 @@ const NEED: &str = r#"
   (?item :grocery/need _))
 "#;
 
+/// The list's clear, from the chapter on commands.
+const CLEAR: &str = r#"
+(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
+
+(effect (_ :grocery/clear! {:shop ?shop})
+  (?item :grocery/shop ?shop :grocery/done true)
+  (retract (?item :grocery/name _))
+  (retract (?item :grocery/shop _))
+  (retract (?item :grocery/done _)))
+"#;
+
+/// A second effect on the clear, for a need: it is marked as got.
+const GOT: &str = r#"
+(claim :grocery/got :the demo.grocery/got :as boolean)
+
+; Clearing the basket marks a dinner's need as got.
+(effect (_ :grocery/clear! {:shop ?shop})
+  (?item :grocery/need _)
+  (?item :grocery/shop ?shop :grocery/done true)
+  (assert (?item :grocery/got true)))
+"#;
+
+/// The condition the first of the rules gains: a need that is got is no
+/// need.
+const UNLESS: &str = "(unless (?item :grocery/got true))";
+
 const LINES: &str = "(select (?item :grocery/item ?line))";
 const BREAD: &str = r#"(item:3 :grocery/item {:done false :name "Rye bread" :shop "Bakery"})"#;
 
@@ -226,6 +252,57 @@ async fn it_ticks_a_dinners_need_and_not_the_food() -> Result<()> {
     assert_eq!(
         run(&mut notebook, "(select (food:flour :grocery/done ?done))").await?,
         Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// The list's clear cannot take a derived line off the list: it takes the
+/// tick back, and the flour is on the list again, not done.
+#[dialog_common::test]
+async fn it_cannot_clear_a_need_with_the_lists_own_effect() -> Result<()> {
+    let mut notebook = kitchen(NEED).await?;
+    run(&mut notebook, CLEAR).await?;
+    let item = flour(&mut notebook).await?;
+    run(
+        &mut notebook,
+        &format!("(:grocery/toggle! {{:item {item}}})"),
+    )
+    .await?;
+    run(&mut notebook, "(:grocery/clear! {:shop shop:market})").await?;
+    assert_eq!(needed(&mut notebook).await?, all([false, false, false]));
+    Ok(())
+}
+
+/// A second effect on the same command marks the need as got, and the
+/// rule that makes a need leaves out what is got: the flour is off the
+/// list, the eggs and the milk stay, and so does the bread.
+#[dialog_common::test]
+async fn it_clears_a_need_that_is_got() -> Result<()> {
+    let closed = "entity-from ?item))";
+    assert!(NEED.contains(closed));
+    let rules = NEED.replace(closed, &format!("entity-from ?item)\n  {UNLESS})"));
+    let mut notebook = kitchen(&format!("{CLEAR} {GOT} {rules}")).await?;
+    assert_eq!(needed(&mut notebook).await?, all([false, false, false]));
+    let item = flour(&mut notebook).await?;
+    run(
+        &mut notebook,
+        &format!("(:grocery/toggle! {{:item {item}}})"),
+    )
+    .await?;
+    run(&mut notebook, "(:grocery/clear! {:shop shop:market})").await?;
+
+    let rows = run(&mut notebook, LINES).await?;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(rows.iter().any(|row| row == BREAD), "{rows:?}");
+    assert!(rows.iter().any(|row| row.contains(r#":name "Eggs""#)));
+    assert!(rows.iter().any(|row| row.contains(r#":name "Milk""#)));
+    assert_eq!(
+        run(
+            &mut notebook,
+            &format!("(select ({item} :grocery/got ?got))")
+        )
+        .await?,
+        [format!("({item} :grocery/got true)")]
     );
     Ok(())
 }

@@ -1,8 +1,8 @@
-# Two Apps, One Rule
+# Joining Two Apps
 
 Alice plans dinners in another app. It knows recipes and what each one needs, and every Saturday she copies the ingredients of that night's dinner onto the grocery list by hand. The two apps were written by different people who never spoke, and neither knows the other exists.
 
-In most systems, getting them to work together means an integration: an export, an API, a plugin written against both. Here both apps keep facts in a repository, and a fact does not belong to the app that wrote it. So the join is one more rule.
+Both apps keep their facts in the repository, and a fact does not belong to the app that wrote it. So joining them takes no export, no API and no plugin. It takes rules.
 
 ## Another app's facts
 
@@ -27,7 +27,7 @@ The recipe app has a vocabulary of its own, in a domain of its own:
 
 A recipe needs foods, a food has a name, and a dinner cooks a recipe. Nothing here says `grocery`. The grocery list, for its part, shows whatever has a `:grocery/name` and a `:grocery/shop`: that is all its [line](./model.md#a-rule) asks for.
 
-## The rule between them
+## The rules between them
 
 Bob says what one vocabulary means in the other:
 
@@ -60,7 +60,7 @@ The list was asked for nothing, and answers:
 ```
 
 <figure class="dg">
-<svg class="dg" viewBox="0 0 640 190" width="640" height="190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The recipe app's facts on the left, the grocery list's rules and view on the right, and one rule between them that derives grocery names and shops from dinners and recipes">
+<svg class="dg" viewBox="0 0 640 190" width="640" height="190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The recipe app's facts on the left, the grocery list's rules and view on the right, and the rules between them that derive grocery names and shops from dinners and recipes">
 <defs><marker id="adapt-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
 <rect class="alice" x="10" y="16" width="210" height="130" rx="6"/>
 <text class="title alice" x="115" y="38" text-anchor="middle">the recipe app</text>
@@ -83,11 +83,11 @@ The list was asked for nothing, and answers:
 <text class="small" x="320" y="96" text-anchor="middle">is a grocery item</text>
 <line x1="222" y1="84" x2="258" y2="84" marker-end="url(#adapt-arrow)"/>
 <line x1="380" y1="84" x2="418" y2="84" marker-end="url(#adapt-arrow)"/>
-<text class="small muted" x="320" y="170" text-anchor="middle">Neither app changed. The rule reads one vocabulary and concludes in the other.</text>
+<text class="small muted" x="320" y="170" text-anchor="middle">Neither app changed. The rules read one vocabulary and conclude in the other.</text>
 </svg>
 </figure>
 
-Flour, eggs and milk are on the list beside the bread. Nobody copied them, and nothing was stored for them. They are in the count of what is left at the market, and they have rows on the [page](./view.md), with checkboxes, because the row is a view of a line and these are lines. Every rule and view the list has applies to them, since those were written against relations and not against where the facts came from.
+Flour, eggs and milk are on the list beside the bread. Nobody copied them, and nothing was stored for them. They are in the count of what is left at the market, and they have rows on the [page](./view.md), with checkboxes, because the row is a view of a line and these are lines. Every rule and view the list has applies to them, since those were written against relations and not against where the facts came from. So does the toggle, which reads a line and writes a tick.
 
 When Alice plans another dinner, the list follows. When the dinner is cooked and its fact retracted, its ingredients leave the list by themselves.
 
@@ -111,7 +111,7 @@ On Saturday the pancakes are eaten, the dinner is retracted, and its ingredients
 
 The flour arrives already in the basket, and nobody buys any.
 
-Nothing malfunctioned. The rule made *the food* the item, so the tick was stored as a fact about flour, and flour is the same entity this week as last. The derived facts left with the dinner. The stored one had no reason to. This is the question of the [last chapter](./converging.md) in a new form: what is the thing this fact is about?
+The rule made *the food* the item, so the tick was stored as a fact about flour, and flour is the same entity this week as last. The derived facts left with the dinner. The stored one had no reason to. This is the question of the [last chapter](./converging.md) in a new form: what is the thing this fact is about?
 
 A tick is not about flour. It is about *this dinner's* flour.
 
@@ -141,9 +141,35 @@ So the item should be an entity that stands for one dinner's need of one food. [
 
 The same record always gives the same entity, so the need of `dinner:1` for flour is one item however often it is asked for, on any device. The need of `dinner:2` for flour is another.
 
-With these rules in place of the first two, the list shows the same three lines for Saturday's pancakes. Bob ticks the flour, and the fact is about the need. Next week's pancakes put flour on the list not done, because that is a need nobody has ticked.
+Bob retracts the first two rules and writes these. The list shows the same three lines for Saturday's pancakes. Bob ticks the flour, and the fact is about the need. Next week's pancakes put flour on the list not done, because that is a need nobody has ticked.
 
-The fix was not in the grocery list and not in the recipe app. It was in the rule between them, which is the only place that knows what a dinner's ingredient has to do with a line on a list.
+The fix was not in the grocery list and not in the recipe app. It was in the rules between them, which are the only place that knows what a dinner's ingredient has to do with a line on a list.
+
+## Clearing the basket
+
+One effect of the list does not carry over. [Clear](./commands.md#one-command-many-writes) takes an item off the list by retracting its name and its shop. A need's name and shop are derived, and there is nothing stored to retract. So clear takes back the only stored fact the need has, its tick, and the flour Bob just bought is on the list again, not done.
+
+What it means to clear a need is for the join to say, like everything else about a need. A command may have [more than one effect](./channels.md#an-effect-that-asks-for-more), so Bob adds one to the clear, and a condition to the first of his rules:
+
+```clj
+(claim :grocery/got :the demo.grocery/got :as boolean)
+
+; Clearing the basket marks a dinner's need as got.
+(effect (_ :grocery/clear! {:shop ?shop})
+  (?item :grocery/need _)
+  (?item :grocery/shop ?shop :grocery/done true)
+  (assert (?item :grocery/got true)))
+
+; One dinner's need of one food, until it is got.
+(assert (?item :grocery/need {:dinner ?dinner :food ?food})
+  (?dinner :dinner/cook ?recipe)
+  (?recipe :recipe/needs* ?food)
+  ({:relation :demo.grocery/need :payload {:dinner ?dinner :food ?food}}
+   entity-from ?item)
+  (unless (?item :grocery/got true)))
+```
+
+Bob ticks the flour and clears the market's basket. Both effects receive the command. The list's own finds the flour and takes back its tick. Bob's writes `:grocery/got true` on the need, the need is no longer one, and its name and shop go with it. The eggs and the milk stay on the list, since they were not in the basket.
 
 ## What is left to want
 

@@ -41,7 +41,7 @@ Bob would rather write only what differs:
 (app/toggle :grocery/toggle-weekly! :grocery/weekly)
 ```
 
-Dialog refuses this. *Nothing says what `(app/toggle :grocery/toggle-weekly! :grocery/weekly)` is.* So something has to say it.
+Dialog refuses this. *Nothing says what `(app/toggle :grocery/toggle-weekly! :grocery/weekly)` is.* So something has to say it. The word has a namespace, `app/`, as every word an app adds must: a word without one is [Dialog's](#whose-word-it-is).
 
 ## A form is a value
 
@@ -259,7 +259,7 @@ A premise like `(text ?flag)` tests what kind of thing a part is. A rule cannot 
 
 Alice adds the weekly checkbox to her view and taps it for the eggs. Nothing happens.
 
-The eggs were on the list before there was a weekly flag. They have no `:grocery/weekly`, so the premise `(?item ?flag ?value)` finds nothing, and an effect whose premises find nothing writes nothing. Bob's copies had the same mistake, and he never met it, because every item he tapped had been given the flag. Now the mistake is in one place.
+The eggs were on the list before there was a weekly flag. They have no `:grocery/weekly`, so the premise `(?item ?flag ?value)` finds nothing, and an effect whose premises find nothing writes nothing. It is the mistake the line kept Bob's first toggle from. His copies read the flag itself and had it, and he never met it, because every item he tapped had been given the flag. Now the mistake is in one place.
 
 Alice mends it there. A flag that is missing should count as false. `(option ?value)` reads the flag whether or not there is one, and `coalesce` gives its `:source` where that has a value and its `:fallback` where it has none:
 

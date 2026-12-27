@@ -2,13 +2,13 @@
 
 The last eight chapters built an app out of claims, rules, effects and views, and said of each only what it means. This chapter says what Dialog does with one when it is written.
 
-A **definition** is a claim, a rule, an effect or a view. An author writes it in a short form that reads well. Dialog stores something much plainer, which says exactly what is read and what is written. Between the two lie a few steps, and each step takes one form in and gives one form out. This chapter follows one definition down through all of them, and back up.
+A **definition** is a claim, a rule, an effect or a view. An author writes it in a short form that reads well. Dialog stores something much plainer, which says exactly what is read and what is written. A fact a rule reads is a **premise** of it, which the app chapters called a condition, and the fact it concludes is its **head**. Between the two forms lie a few steps, and each step takes one form in and gives one form out. This chapter follows one definition down through all of them, and back up.
 
 Most of the design described here is settled. [The end of the chapter](#what-is-not-built-yet) lists what is not built yet and what is still open.
 
 ## Bob's list
 
-Here is the smallest list that still has one of each, the one of [The View](./view.md) with its shops left out:
+Here is the list cut down to one of each, so that each can be followed all the way down. Its rule has no shops, and its rule and its toggle read the done flag itself, so an item with no `:grocery/done` is in neither:
 
 ```clj
 (claim :grocery/name :the demo.grocery/name :as text)
@@ -224,7 +224,7 @@ The view becomes a rule first. Its markup is a value like any other: a tuple tha
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 
-The handler is a fact, not a function. When Bob ticks the checkbox, the page hands the fact back, and the app commits it to the channel. That is the invocation the effect receives.
+The handler is a fact, not a function. When Bob ticks the checkbox, the page says which element changed, and the view layer builds the fact from the row and commits it to the channel. That is the invocation the effect receives.
 
 ## What may be missing
 
