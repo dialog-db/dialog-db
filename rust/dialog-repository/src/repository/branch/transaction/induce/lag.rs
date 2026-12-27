@@ -673,7 +673,7 @@ async fn resumed<Env: RuleEnv>(
     let mut caught = Vec::new();
     // They fire, and a firing reads one thing after another. Where the commit
     // writes is read beside that, so that the write waits for none of it.
-    let landing = landing(changes, &head.tree, archive, erased(env));
+    let landing = landing(view, changes, env);
     let (turns, ()) = join(try_join_all(turns), landing).await;
     for (turned, rules, stand, moved) in turns? {
         match turned {
