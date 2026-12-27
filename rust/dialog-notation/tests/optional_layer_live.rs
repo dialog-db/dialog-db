@@ -109,6 +109,73 @@ impl<E: Writer> Replica<E> {
     }
 }
 
+/// A rule that reads a value that may be missing in every layer, `:in _`,
+/// beside one that is there, concludes a row for each subject: in either
+/// order, of a relation of one value and of several, with the value blank,
+/// bound and unused, and bound and concluded. The answer is the same live and
+/// asked anew, before and after a value is written in another layer (#1528).
+#[dialog_common::test]
+async fn it_concludes_from_what_may_be_missing_in_every_layer() -> Result<()> {
+    const PROGRAM: &str = "(claim :n/w* :the app.n/w :as natural)
+(claim :h/one :the app.h/one :as natural) (claim :h/many* :the app.h/many :as natural)
+(claim :o/r* :the app.o/r :as natural)
+(claim :o/y* :the app.o/y :as {:x natural :y (option natural)})
+(assert (n:1 :n/w* 1)) (assert (n:2 :n/w* 1))
+(assert (n:1 :h/one 7)) (assert (n:1 :h/many* 7))";
+    let plain = ["(n:1 :o/r* 1)", "(n:2 :o/r* 1)"];
+    let missing = ["(n:1 :o/y* {:x 1 :y 7})", "(n:2 :o/y* {:x 1})"];
+    let written = ["(n:1 :o/y* {:x 1 :y 7})", "(n:2 :o/y* {:x 1 :y 8})"];
+    for relation in [":h/one", ":h/many*"] {
+        for (value, head, select, before, after) in [
+            (
+                "?y",
+                "(?t :o/r* ?x)",
+                "(select (?t :o/r* ?r))",
+                plain,
+                plain,
+            ),
+            ("_", "(?t :o/r* ?x)", "(select (?t :o/r* ?r))", plain, plain),
+            (
+                "?y",
+                "(?t :o/y* {:x ?x :y (option ?y)})",
+                "(select (?t :o/y* ?r))",
+                missing,
+                written,
+            ),
+        ] {
+            let optional = format!("(?t {relation} (option {value}) :in _)");
+            let there = "(?t :n/w* ?x)";
+            for rule in [
+                format!("(assert {head} {optional} {there})"),
+                format!("(assert {head} {there} {optional})"),
+            ] {
+                let mut replica = Replica::open(PROGRAM).await?;
+                replica.write(&rule).await?;
+                let mut standing = replica.keep(select).await?;
+                let mut held = Vec::new();
+                for (write, expected) in [
+                    (None, before),
+                    (
+                        Some(format!("(assert (n:2 {relation} 8 :in memory:a))")),
+                        after,
+                    ),
+                ] {
+                    if let Some(write) = &write {
+                        replica.write(write).await?;
+                    }
+                    if let Some(rows) = standing.poll(&replica.operator).await? {
+                        held = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        held.sort();
+                    }
+                    assert_eq!(replica.rows(select).await?, expected, "{rule} {write:?}");
+                    assert_eq!(held, expected, "live: {rule} {write:?}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 const CLAIMS: &str = "(claim :n/w* :the app.n/w :as natural) (claim :h/one :the app.h/one :as natural)
 (claim :h/r* :the app.h/r :as natural) (claim :h/o* :the app.h/o :as {:x natural :y (option natural)})";
 
