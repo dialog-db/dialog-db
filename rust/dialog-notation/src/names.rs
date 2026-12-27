@@ -225,6 +225,7 @@ where
             .push(Diagnostic::warned(None, Vec::new(), message));
     }
     checked.taken = taken;
+    checked.looked_up = !relations.is_empty();
     checked.set_aside = held.set_aside;
     Ok(checked)
 }
@@ -461,10 +462,10 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         })
         .collect();
     // A document that says all it means, and claims nothing, asks nothing
-    // here. One whose names were looked up asks what is read by the relations
+    // here. One whose names or relations were looked up asks what is read by the relations
     // they came to, which nothing could ask before: together, so that the
     // lookup is paid for.
-    if claims.is_empty() && checked.taken.is_empty() {
+    if claims.is_empty() && checked.taken.is_empty() && !checked.looked_up {
         return Standing::default();
     }
     let Some(primary) = primary() else {

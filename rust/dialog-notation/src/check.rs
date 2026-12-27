@@ -60,6 +60,8 @@ pub struct Checked {
     /// The claims the document took from a database, by the name it uses
     /// each by.
     pub(crate) taken: Vec<crate::claimed::Taken>,
+    /// Whether a relation it names in the primitive form was looked up.
+    pub(crate) looked_up: bool,
     /// What a database held under a name the document uses, set aside.
     pub(crate) set_aside: Vec<crate::claimed::SetAside>,
     /// The forms rules about syntax made of the document's, each name its
@@ -209,6 +211,7 @@ impl Checked {
                 declaration_forms: Vec::new(),
                 written: parsed.written,
                 taken: Vec::new(),
+                looked_up: false,
                 set_aside: Vec::new(),
                 #[cfg(feature = "repository")]
                 made: Vec::new(),
