@@ -3075,6 +3075,11 @@ impl Relations {
         if let [one] = fits.as_slice() {
             return Some(one);
         }
+        // Between claims of which a database gave one, a type chooses none
+        // ([`Error::Contested`]).
+        if fits.iter().any(|claim| self.supplied.contains(claim)) {
+            return None;
+        }
         // A type written is the claim's of exactly that type: `(text ?x)`
         // is held by a claim of `any` too.
         let mut named = fits
@@ -3116,7 +3121,9 @@ impl Relations {
         value: &Syntax,
         retracts: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
-        if let Some(claim) = self.fits(name, value) {
+        let several = self.claims(name).len() > 1;
+        let taken = retracts && several && self.supplied.iter().any(|claim| claim.name == name);
+        if !taken && let Some(claim) = self.fits(name, value) {
             return Ok(claim);
         }
         let claims: Vec<&Claim> = self.claims(name).iter().collect();
