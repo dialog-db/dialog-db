@@ -19,6 +19,7 @@ use crate::proposition::{Proposition, shaped};
 use crate::rule::refuse_blank_inputs;
 use crate::rule::types::TypeEnv;
 use crate::selection::{self, Match};
+use crate::stated;
 use crate::term::Term;
 use crate::types::Any;
 use serde::ser::SerializeStruct as _;
@@ -106,7 +107,7 @@ impl PremiseQuery {
         // Inferred over the premises as the planner lowers them, which is
         // what planning without types infers over, so the plan is the one
         // it would make.
-        let lowered = pattern::lower(premises.clone());
+        let lowered = stated::lower(pattern::lower(premises.clone()), &mut 0)?;
         let types =
             Arc::new(
                 TypeEnv::infer(&lowered).map_err(|error| TypeError::TypeInference {
@@ -114,7 +115,7 @@ impl PremiseQuery {
                 })?,
             );
         refuse_blank_inputs(&lowered)?;
-        let plan = Planner::with_types(premises.clone(), types.clone()).plan(&Environment::new())?;
+        let plan = Planner::with_types(lowered.clone(), types.clone()).plan(&Environment::new())?;
         let query = Self {
             plan: Arc::new(plan),
             premises: Arc::new(premises),

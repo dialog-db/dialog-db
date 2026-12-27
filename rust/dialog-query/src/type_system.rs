@@ -24,6 +24,7 @@ pub mod decimal;
 pub mod unifier;
 pub mod wire;
 
+use crate::constraint::{AtLeast, AtMost, GreaterThan, LessThan};
 use crate::corpus::Entity;
 use crate::corpus::Type as ValueType;
 use crate::corpus::Value;
@@ -481,11 +482,15 @@ pub struct Refinement {
     /// diagnostics.
     #[serde(default, skip_serializing_if = "Conformance::is_unconstrained")]
     pub conforms: Conformance,
-    /// An interval a comparison predicate proved about the
-    /// value. Carried as *information*, like `conforms`: enforcement
-    /// stays with the comparison premise itself (whose literal-
-    /// adaptation semantics [`Refinement::admits`] deliberately does
-    /// not reproduce), while this feeds the scan-range pushdown.
+    /// An interval the value lies within: proved by a comparison
+    /// predicate, or written in the type by its author. Carried as
+    /// *information*, like `conforms`: [`Refinement::admits`] does not
+    /// check it, since a read asks that of each value before it elects one.
+    /// The premise that states it checks the value elected, the comparison
+    /// or the type predicate ([`TypeOf`](crate::constraint::TypeOf)), and a
+    /// bound written on a variable is made a type predicate when its rule
+    /// compiles ([`stated`](crate::stated)). This feeds the scan-range
+    /// pushdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval: Option<Box<Interval>>,
     /// Shape every admitted attribute's name half must have. Unlike
@@ -786,6 +791,43 @@ pub(crate) fn unbounding(literal: &Value, lower: bool) -> bool {
 }
 
 impl Interval {
+    /// Whether `value`, one a type with this interval reads, lies within
+    /// it. A bound speaks of the values it can be ordered with, a number of
+    /// every number and a text of texts, and holds back no value of another
+    /// member of the type. NaN lies within no bound.
+    ///
+    /// With `floats`, the value was read as a float, so a bound is the float
+    /// nearest it, as a number written into a comparison is.
+    pub(crate) fn holds(&self, value: &Value, floats: bool) -> bool {
+        let sides = [(&self.lower, true), (&self.upper, false)];
+        sides.into_iter().all(|(side, lower)| {
+            let Some(side) = side else {
+                return true;
+            };
+            let shape = value.data_type();
+            let ordered =
+                shape == side.value_type || (shape.is_number() && side.value_type.is_number());
+            if !ordered {
+                return true;
+            }
+            let Some(mut bound) = side.value() else {
+                return false;
+            };
+            if floats
+                && let Some(near) = bound.clone().viewed_as(ValueType::Float)
+                && matches!(near, Value::Float(float) if float.is_finite())
+            {
+                bound = near;
+            }
+            match (lower, side.inclusive) {
+                (true, true) => AtLeast::holds(value, false, &bound, true),
+                (true, false) => GreaterThan::holds(value, false, &bound, true),
+                (false, true) => AtMost::holds(value, false, &bound, true),
+                (false, false) => LessThan::holds(value, false, &bound, true),
+            }
+        })
+    }
+
     /// This interval without a bound at the infinity that ends its side
     /// (see [`unbounding`]): `{int} <= inf` is `{int}`. `None` when no
     /// bound is left. An infinity at the other end, `>= inf` or `< -inf`,

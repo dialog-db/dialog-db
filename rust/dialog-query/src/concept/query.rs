@@ -43,6 +43,7 @@ use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
 use crate::source::SelectRules;
+use crate::stated;
 use crate::stream::{fork_stream, stream_select};
 use crate::term::Buffered;
 use crate::type_system::{Primitive, Type as Kind};
@@ -2795,7 +2796,10 @@ impl ConceptQuery {
         if self.predicate.attribute_field().is_some() {
             return self;
         }
+        // A bound stated of the value decides which rows are kept, so the
+        // field is read whether its value is used again or not.
         let unbound = |name: &str| match self.terms.get(name) {
+            Some(term) if stated::interval(term).is_some() => false,
             None | Some(Term::Variable { name: None, .. }) => true,
             Some(Term::Variable {
                 name: Some(variable),

@@ -802,6 +802,12 @@ fn read_literals(constraint: Constraint, types: &TypeEnv) -> Constraint {
             sides(&mut compared.of, &mut compared.with);
             Constraint::AtLeast(compared)
         }
+        // A bound a type states is a number written out too: the predicate
+        // takes it as its variable is read.
+        Constraint::TypeOf(mut held) if reading(&held.of) => {
+            held.of = held.of.with_kind(Kind::from(ValueType::Float));
+            Constraint::TypeOf(held)
+        }
         other => other,
     }
 }

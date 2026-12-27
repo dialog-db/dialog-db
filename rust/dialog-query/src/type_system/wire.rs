@@ -459,9 +459,8 @@ fn apart(first: &Value, second: &Value) -> String {
 /// The bounds of `kind`'s interval as a phrase, when they are bounds the
 /// check reads and no value of `kind` lies within them: a type of numbers
 /// only, admitting no absence, whose integer lower bound is past the upper
-/// one, or a type of naturals only bounded below zero. The interval is
-/// advisory, so such a type would otherwise admit every value of its
-/// members. A rule holding one is refused when it compiles.
+/// one, or a type of naturals only bounded below zero. No value is of such a
+/// type. A rule holding one is refused when it compiles.
 ///
 /// The bounds are read as written and as the body writes them
 /// ([`one_number`], then [`one_integer`]), and the type is refused when

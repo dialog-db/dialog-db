@@ -27,6 +27,7 @@ use crate::proposition::Proposition;
 use crate::proposition::shaped;
 use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
+use crate::stated;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::type_system::wire::{uninhabited, unspellable};
@@ -665,11 +666,34 @@ fn compile_rule_as<T: Compile>(
     // A write's lowering names what it adds apart from a premise's: a
     // whole by its pattern alone, a retracted value by its relation.
     let lowered_writes = writes.as_ref().and_then(|writes| writes.lowered(&mut 0));
-    let holds_shaped = premises.iter().any(shaped::lowers);
+    // So is a premise or a write that states a bound in the type of a term
+    // (see `stated`), of a rule its writer compiles: the engine makes its own
+    // of what that one runs as.
+    let stating = spelling == Spelling::Stored;
+    let lowered_writes = match writes.as_ref().filter(|_| stating) {
+        Some(writes) => {
+            let run = lowered_writes.as_ref().map_or(writes, |(run, _)| run);
+            match stated::lower_writes(run)? {
+                Some((bare, asked)) => {
+                    let mut premises = lowered_writes.map_or_else(Vec::new, |(_, more)| more);
+                    premises.extend(asked);
+                    Some((bare, premises))
+                }
+                None => lowered_writes,
+            }
+        }
+        None => lowered_writes,
+    };
+    let holds_shaped =
+        premises.iter().any(shaped::lowers) || (stating && premises.iter().any(stated::states));
     let written: Option<Vec<Premise>> =
         (holds_shaped || lowered_writes.is_some()).then(|| premises.clone());
     let premises = if holds_shaped {
-        pattern::lower_with(premises, pattern::Lowering::Every, &mut number)
+        let premises = pattern::lower_with(premises, pattern::Lowering::Every, &mut number);
+        match stating {
+            true => stated::lower(premises, &mut number)?,
+            false => premises,
+        }
     } else {
         premises
     };
@@ -970,7 +994,12 @@ fn compile_rule_as<T: Compile>(
     // lowered, and the premises its writes need beside them, which name
     // only the head's variables, kept as written.
     let working = if kept {
-        let mut working = pattern::lower_with(canonical.premises, pattern::Lowering::Every, &mut 0);
+        let mut number = 0;
+        let mut working =
+            pattern::lower_with(canonical.premises, pattern::Lowering::Every, &mut number);
+        if stating {
+            working = stated::lower(working, &mut number)?;
+        }
         working.extend(write_premises);
         working
     } else {
@@ -1073,9 +1102,8 @@ fn encodable_constants(
             .flat_map(|(_, field)| field.descriptor().among())
             .try_for_each(refuse)
     };
-    // A type whose bounds no value of it lies within is refused: its
-    // interval is advisory, so it would admit every value of its members.
-    // So is a type bounded by a float that is not finite and left (an
+    // A type whose bounds no value of it lies within is refused: a rule
+    // asking for one answers nothing. So is a type bounded by a float that is not finite and left (an
     // infinity at the end of its side bounds nothing and is no longer
     // there): it has no spelling a body reads back (see
     // `wire::unspellable`), and is refused as a constant no body can carry

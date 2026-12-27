@@ -87,7 +87,7 @@ impl TypeOf {
     /// Evaluate: filter rows whose value does not inhabit the kind.
     ///
     /// - `Present(v)`: yield iff `v` inhabits the kind
-    ///   ([`inhabits`]).
+    ///   ([`inhabits`]) and lies within the bounds it states.
     /// - `Absent`: yield iff the kind explicitly admits `Nothing`
     ///   (a scalar kind matches nothing against a claimed absence).
     /// - Unbound: a planner-contract violation — the schema
@@ -95,12 +95,13 @@ impl TypeOf {
     pub fn evaluate<M: Selection>(self, selection: M) -> impl Selection {
         let of = self.of;
         let kind = self.is;
+        let floats = kind.reads_floats() || of.kind().is_some_and(|read| read.reads_floats());
         try_stream! {
             for await candidate in selection {
                 let base = candidate?;
                 match base.lookup(&of) {
                     Ok(Binding::Present(value)) => {
-                        if inhabits(&kind, &value) {
+                        if inhabits(&kind, &value) && within(&kind, &value, floats) {
                             yield base;
                         }
                     }
@@ -131,6 +132,14 @@ pub(crate) fn inhabits(kind: &Kind, value: &Value) -> bool {
     }
     kind.view(value.clone())
         .is_some_and(|read| read.same_number(value))
+}
+
+/// Whether `value` lies within the bounds `kind` states, if it states any.
+/// With `floats`, the variable holding it is read as a float.
+fn within(kind: &Kind, value: &Value, floats: bool) -> bool {
+    kind.refinement()
+        .and_then(|refinement| refinement.interval.as_ref())
+        .is_none_or(|interval| interval.holds(value, floats))
 }
 
 impl Display for TypeOf {

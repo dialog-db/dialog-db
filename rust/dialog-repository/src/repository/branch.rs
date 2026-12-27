@@ -344,6 +344,8 @@ mod variable_relation_tests;
 mod waiting_key_tests;
 #[cfg(test)]
 mod whole_cycle_tests;
+#[cfg(test)]
+mod written_bound_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;

@@ -880,8 +880,7 @@ fn it_writes_a_bound_written_whole_or_as_a_float_in_one_spelling() {
 /// Bounds the `EmptyInterval` check does not read leave the rule as it
 /// was: the check refuses integer bounds out of order and naturals bounded
 /// below zero, nothing else, and these still compile, their `type`
-/// constraint admitting every value of its members as any bounded one
-/// does.
+/// constraint then holding of nothing.
 #[dialog_common::test]
 fn it_accepts_bounds_the_empty_interval_check_does_not_read() {
     for is in [
