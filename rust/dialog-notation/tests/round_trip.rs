@@ -161,8 +161,8 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
                 continue;
             };
             let definition = resolved.primitive;
-            let compiled = phase::compile_declared(&definition, &relations)
-                .map_err(|error| anyhow!("{tree}: {error}"))?;
+            let compiled =
+                phase::compile(&definition).map_err(|error| anyhow!("{tree}: {error}"))?;
             let rules: Vec<&Step> = compiled
                 .steps
                 .iter()

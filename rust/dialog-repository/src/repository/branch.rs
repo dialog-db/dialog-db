@@ -138,6 +138,8 @@ mod integration_tests;
 #[cfg(test)]
 mod absent_field_tests;
 #[cfg(test)]
+mod asked_cycle_tests;
+#[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
 mod cause_match_tests;
@@ -153,6 +155,8 @@ mod cold_merge_tests;
 mod cold_number_join_tests;
 #[cfg(test)]
 mod cold_report_tests;
+#[cfg(test)]
+mod cold_retract_tests;
 #[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
@@ -504,15 +508,23 @@ pub(crate) fn readable_head(head: &Revision) -> Result<(), ResolveError> {
 /// it enters the cell, so no handle ever holds a refused head, and a read
 /// or commit through one later is refused again rather than reading the
 /// newer tree. Every resolve into a branch handle's head cell goes through
-/// here.
+/// here, and a write that waits for the head it finds lands with it
+/// ([`Shown::found`]).
 pub(crate) async fn resolve_readable<Env>(
     cell: &Cell<Revision>,
+    shown: &Shown,
     env: &Env,
 ) -> Result<(), ResolveError>
 where
     Env: Provider<memory::Resolve>,
 {
-    cell.resolve().perform_checked(env, readable_head).await
+    let show = |read: &mut dyn FnMut()| {
+        shown.found(|| {
+            read();
+            cell.content()
+        })
+    };
+    cell.resolve().perform_as(env, readable_head, show).await
 }
 
 /// The error a head this release does not read is refused with.
@@ -931,7 +943,7 @@ impl Branch {
     where
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
-        resolve_readable(&self.revision, env).await?;
+        resolve_readable(&self.revision, &self.shown, env).await?;
         self.tracking.resolve().perform(env).await?;
         self.bases.resolve().perform(env).await?;
         self.load_dropped();
@@ -949,7 +961,7 @@ impl Branch {
     where
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
-        resolve_readable(&self.revision, env).await?;
+        resolve_readable(&self.revision, &self.shown, env).await?;
         self.bases.resolve().perform(env).await?;
         self.load_dropped();
         Ok(())

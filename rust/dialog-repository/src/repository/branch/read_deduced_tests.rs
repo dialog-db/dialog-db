@@ -791,59 +791,6 @@ async fn it_hides_no_written_fact_behind_a_retracted_deduction_on_a_filesystem_b
     tombstone_scenario(&session, &peer).await
 }
 
-/// A relation derived on a cycle of rules is read by its fixpoint, whose
-/// rows keep no layer or deduction: an attribute read of it that asks
-/// whether a fact was deduced is refused, and one that asks nothing
-/// reads it as a concept premise does. Pinned as it stands. Volatile
-/// only: it reads no storage path; the refusal is the evaluator's.
-#[dialog_common::test]
-async fn it_refuses_to_ask_whether_a_fact_on_a_cycle_was_deduced() -> Result<()> {
-    let (session, peer) = test_session_with_peer().await;
-    let repository = test_repo(&session, &peer).await;
-    let branch = repository.branch("main").open().perform(&session).await?;
-    install(&branch, &session, &deduction("many", None)?).await?;
-    let back: DeduceDescriptor = serde_json::from_value(json!({
-        "when": [{
-            "assert": { "with": { "value": { "the": DEDUCED, "as": "text:", "cardinality": "many" } } },
-            "where": { "this": variable("this"), "value": variable("value") }
-        }],
-        "deduce": [{
-            "attribute": { "the": SOURCE, "as": "text:", "cardinality": "many" },
-            "of": variable("this"),
-            "is": variable("value")
-        }]
-    }))?;
-    install(&branch, &session, &back.compile()?).await?;
-    commit(
-        &branch,
-        &session,
-        vec![claim(SOURCE, &entity("a"), "loop", Cardinality::Many)],
-    )
-    .await?;
-    let asked = branch_rows(
-        &branch,
-        &session,
-        attribute_read(Cardinality::Many, Term::blank(), Term::from(true)),
-        &["value"],
-    )
-    .await;
-    assert!(
-        matches!(&asked, Err(error) if error.to_string().contains("cycle of rules")),
-        "{asked:?}"
-    );
-    assert_eq!(
-        branch_rows(
-            &branch,
-            &session,
-            attribute_read(Cardinality::Many, Term::blank(), Term::blank()),
-            &["value"]
-        )
-        .await?,
-        vec!["loop".to_string()]
-    );
-    Ok(())
-}
-
 /// What a plain attribute premise over `DEDUCED` reads on `branch`.
 async fn plain_read<S: PeerSpace>(
     branch: &Branch,
