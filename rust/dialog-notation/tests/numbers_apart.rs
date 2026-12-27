@@ -16,11 +16,11 @@ use session::Notebook;
 /// `b:N` holds the number at N of [`STORED`] under each relation of a type,
 /// a text of three and three values.
 const CLAIMS: &str = r#"
-(claim (:b/any any) :fm.b/any) (claim (:b/natural natural) :fm.b/natural)
-(claim (:b/integer integer) :fm.b/integer) (claim (:b/float float) :fm.b/float)
-(claim (:b/natural8 natural8) :fm.b/natural8)
-(claim (:b/word text) :fm.b/word) (claim (:b/s* text) :fm.b/s)
-(claim (:b/two any) :fm.b/two)"#;
+(claim :b/any :the fm.b/any :as any) (claim :b/natural :the fm.b/natural :as natural)
+(claim :b/integer :the fm.b/integer :as integer) (claim :b/float :the fm.b/float :as float)
+(claim :b/natural8 :the fm.b/natural8 :as natural8)
+(claim :b/word :the fm.b/word :as text) (claim :b/s* :the fm.b/s :as text)
+(claim :b/two :the fm.b/two :as any)"#;
 
 const TYPES: [&str; 5] = ["any", "natural", "integer", "float", "natural8"];
 
@@ -61,8 +61,9 @@ async fn concluded(
     let rows = match head {
         None => notebook.submitted(&format!("(select {body})")).await?.0,
         Some(head) => {
-            let rule =
-                format!("(claim (:o/x{at} {head}) :fm.o/x{at}) (deduce (?b :o/x{at} ?n) {body})");
+            let rule = format!(
+                "(claim :o/x{at} :the fm.o/x{at} :as {head}) (assert (?b :o/x{at} ?n) {body})"
+            );
             notebook.submitted(&rule).await?;
             let asked = format!("(select (?b :o/x{at} ?n))");
             notebook.submitted(&asked).await?.0
@@ -204,7 +205,7 @@ async fn it_writes_no_text_into_a_claim_of_a_number() -> Result<()> {
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
-            "(claim (:b/go entity) :fm.b/go) \
+            "(claim :b/go :the fm.b/go :as entity) \
              (assert (b:0 :b/any \"3\" :b/two \"3\")) (assert (b:1 :b/any 3.5 :b/two 3.5)) \
              (assert (b:2 :b/any true :b/two true))",
         )
@@ -218,15 +219,15 @@ async fn it_writes_no_text_into_a_claim_of_a_number() -> Result<()> {
     for (at, body) in bodies.into_iter().enumerate() {
         notebook
             .submit(&format!(
-                "(claim (:d/x{at} integer) :fm.d/x{at}) (claim (:raw/d{at} any) :fm.d/x{at})
-                 (claim (:e/x{at} integer) :fm.e/x{at}) (claim (:raw/e{at} any) :fm.e/x{at})
-                 (claim (:r/x{at} {{:a integer :b text}}) :fm.r/x{at}) (claim (:raw/r{at} any) :fm.r/x{at})"
+                "(claim :d/x{at} :the fm.d/x{at} :as integer) (claim :raw/d{at} :the fm.d/x{at} :as any)
+                 (claim :e/x{at} :the fm.e/x{at} :as integer) (claim :raw/e{at} :the fm.e/x{at} :as any)
+                 (claim :r/x{at} :the fm.r/x{at} :as {{:a integer :b text}}) (claim :raw/r{at} :the fm.r/x{at} :as any)"
             ))
             .await?;
         notebook
             .submit(&format!(
-                "(deduce (?b :d/x{at} ?n) {body})
-                 (deduce (?b :r/x{at} {{:a ?n :b \"x\"}}) {body})
+                "(assert (?b :d/x{at} ?n) {body})
+                 (assert (?b :r/x{at} {{:a ?n :b \"x\"}}) {body})
                  (effect (_ :b/go ?b) @name :app.write/x{at} {body} (assert (?b :e/x{at} ?n)))"
             ))
             .await?;
@@ -268,10 +269,10 @@ async fn it_concludes_alike_however_it_is_asked() -> Result<()> {
         notebook.submit(CLAIMS).await?;
         notebook
             .submit(&format!(
-                "(claim (:q/at entity) :fm.q/at) (claim (:o/out {head}) :fm.o/out) \
-                 (claim (:o/by {head}) :fm.o/by) (claim (:e/out {head}) :fm.e/out) \
-                 (deduce (?b :o/out ?n) {body}) \
-                 (deduce (?q :o/by ?n) (?q :q/at ?b) {body}) \
+                "(claim :q/at :the fm.q/at :as entity) (claim :o/out :the fm.o/out :as {head}) \
+                 (claim :o/by :the fm.o/by :as {head}) (claim :e/out :the fm.e/out :as {head}) \
+                 (assert (?b :o/out ?n) {body}) \
+                 (assert (?q :o/by ?n) (?q :q/at ?b) {body}) \
                  (effect (?b :b/two ?n) @name :app.write/out (?b :b/any ?n) (assert (?b :e/out ?n))) \
                  (assert (q:0 :q/at b:0)) (assert (q:1 :q/at b:1))"
             ))
