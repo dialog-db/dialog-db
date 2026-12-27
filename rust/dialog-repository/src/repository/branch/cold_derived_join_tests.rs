@@ -4,9 +4,10 @@
 
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Fact, Instruction, Statement as _, Value};
+use dialog_query::constraint::LessThan;
 use dialog_query::query::{Output as _, PremiseQuery};
 use dialog_query::rule::DeduceDescriptor;
-use dialog_query::{Premise, Proposition};
+use dialog_query::{Constraint, Premise, Proposition, Term};
 use serde_json::{Value as Json, json};
 
 use super::cold_listing_tests::Upstream;
@@ -197,6 +198,64 @@ async fn it_asks_ahead_in_the_layer_it_reads_alone() -> Result<()> {
             blocks.push(rounds.iter().sum::<usize>());
         }
         assert_eq!(blocks[0], blocks[1], "{the}: blocks ahead and on demand");
+    }
+    Ok(())
+}
+
+/// One read, counted over and over by `Counting::rounds`: a tool, which
+/// prints what it counts and asserts nothing of it. Each count should be the
+/// same.
+#[dialog_common::test]
+async fn it_counts_one_read_over_and_over() -> Result<()> {
+    const HELD: usize = 2_000;
+    let entity = |at: usize| format!("p:{}", 1_000_000 + at).parse::<Entity>();
+    let mut written = Vec::new();
+    for at in 0..HELD {
+        for (the, is) in [
+            ("card/k", Value::UnsignedInt(at as u128)),
+            ("card/a", Value::UnsignedInt(at as u128 % 7)),
+            ("card/b", Value::UnsignedInt(at as u128 % 7)),
+            ("card/far", Value::Entity(entity(at * 7_919 % HELD)?)),
+            ("card/next", Value::Entity(entity(at + 1)?)),
+        ] {
+            let (the, of) = (the.parse()?, entity(at)?);
+            written.push(Instruction::Assert(Fact { the, of, is }, Cardinality::Many));
+        }
+    }
+    let mut commits = vec![Changes::from_iter(written)];
+    derives("made/a", &[reads("card/a", "a")])?
+        .compile()?
+        .assert(&mut commits[0]);
+    let upstream = Upstream::new(commits, &[]).await?;
+    for below in [30u128, 200] {
+        for cardinality in ["one", "many"] {
+            for ahead in [true, false] {
+                let mut seen = std::collections::BTreeMap::<String, usize>::new();
+                for turn in 0..20 {
+                    let (branch, env) = upstream.replica().await?;
+                    let env = if ahead { env } else { env.on_demand() };
+                    let late = turn % 2 == 0;
+                    let env = if late { env.late() } else { env };
+                    let mut range = reads("card/k", "k");
+                    range["assert"]["cardinality"] = json!(cardinality);
+                    let limit = Term::Constant(Value::UnsignedInt(below));
+                    let less = Constraint::LessThan(LessThan::new(Term::var("k"), limit));
+                    let premises = vec![
+                        Premise::Assert(serde_json::from_value(range)?),
+                        Premise::Assert(Proposition::Constraint(less)),
+                        Premise::Assert(serde_json::from_value(reads("made/a", "a"))?),
+                    ];
+                    let query = PremiseQuery::new(premises, ["x", "a"])?;
+                    let session = branch.query();
+                    let rows = session.select(query).perform(&env).try_vec();
+                    let (rows, rounds) = env.rounds(Order::Together, rows).await;
+                    assert_eq!(rows?.len() as u128, below);
+                    let as_said = format!("late={late} {} {rounds:?}", rounds.len());
+                    *seen.entry(as_said).or_default() += 1;
+                }
+                eprintln!("COUNTED {below} {cardinality} ahead={ahead} {seen:?}");
+            }
+        }
     }
     Ok(())
 }
