@@ -267,7 +267,7 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
 
 /// What the concepts `trees` define come to, before they are declared
 /// ([`infer`], [`declare_concept`]): the relations each a rule of a
-/// tree's expansion is named for, `(concept …)` written, a rule about
+/// tree's expansion is named for, `(assert …)` written, a rule about
 /// syntax's or `view/html`'s, or a `deduce` with a `:name`, whether it
 /// infers its claim or its expansion holds one; and each claim such a
 /// tree's expansion holds beside its rules, no rule of it owns, declared
@@ -894,7 +894,15 @@ fn declare_concept(
         }
         None => {
             let value = resolve::concept_value(&head.form, &when, &core.when, relations);
-            if relations.has_concept(name, &value) {
+            // What it gives is held to a claim that has its members, as any
+            // write through it is, where its head is resolved.
+            let members = |claim: &Claim| match (&claim.value, &value) {
+                (Type::Record(declared), Type::Record(given)) => given
+                    .iter()
+                    .all(|(member, _)| declared.iter().any(|(name, _)| name == member)),
+                _ => true,
+            };
+            if relations.declared(name).iter().any(members) {
                 return Ok(None);
             }
             let claim = super::claim::to_declare(name, &value.form().to_string());

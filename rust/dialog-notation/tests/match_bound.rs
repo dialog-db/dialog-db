@@ -40,7 +40,7 @@ async fn it_bounds_the_keys_a_struct_pattern_may_leave_out() -> Result<()> {
             .map(|at| format!(":p{at} (option ?p{at})"))
             .collect();
         format!(
-            "(claim (:app/slow boolean) :demo.app/slow)
+            "(claim :app/slow :the demo.app/slow :as boolean)
              (deduce {{:when #{{(?form :syntax-form `(app/slow {{:f0 _ {}}}))}}
               :assert #{{(?form :syntax-expansion* `(assert (app:x :app/slow true)))}}}})
              (app/slow {{:f0 0}})",
@@ -69,7 +69,7 @@ fn fields(count: usize) -> String {
 /// for one under which no form has what it wants, so it never applies.
 fn slow_rule() -> String {
     format!(
-        "(claim (:app/slow boolean) :demo.app/slow)
+        "(claim :app/slow :the demo.app/slow :as boolean)
          (deduce {{:when   #{{(?form :syntax-form `(app/slow {{{} :never (no ?g) ... _}}))}}
          :assert #{{(?form :syntax-expansion* `(assert (app:x :app/slow true)))}}}} @name :app/slow)",
         absent(ABSENT)
@@ -156,7 +156,7 @@ async fn it_refuses_a_template_whose_fill_costs_past_its_work() -> Result<()> {
 #[dialog_common::test]
 async fn it_takes_many_uses_and_long_strings() -> Result<()> {
     let claims: Vec<String> = (0..31)
-        .map(|at| format!("(claim (:g/f{at} text) :xyz.g/f{at})"))
+        .map(|at| format!("(claim :g/f{at} :the xyz.g/f{at} :as text)"))
         .collect();
     let conclusions: Vec<String> = (0..31)
         .map(|at| format!("(?form :syntax-expansion* `(assert (?e :g/f{at} ?t)))"))
@@ -177,7 +177,7 @@ async fn it_takes_many_uses_and_long_strings() -> Result<()> {
         .map(|at| format!("(app/doc g:e{at} \"{long}{at}\")"))
         .collect();
     let refused = refusals(&format!(
-        "(claim (:g/id text) :xyz.g/id)\n\
+        "(claim :g/id :the xyz.g/id :as text)\n\
          (deduce {{:when #{{(?form :syntax-form `(app/doc ?e ?t))}} \
          :assert #{{(?form :syntax-expansion* `(assert (?e :g/id ?t)))}}}})\n{}",
         uses.join("\n")
