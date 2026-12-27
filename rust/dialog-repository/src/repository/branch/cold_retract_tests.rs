@@ -204,8 +204,8 @@ async fn cost(write: Write, order: Order) -> Result<([usize; 2], u64, Vec<String
 }
 
 /// The value a read returns is retracted in the trips and blocks its fact
-/// alone is, which are fewer than a replacement takes. One that a read does
-/// not return is left, once the cell is read: nothing is written.
+/// alone is, four trips at most. One that a read does not return is left, once
+/// the cell is read: nothing is written.
 #[dialog_common::test]
 async fn it_retracts_the_last_value_in_the_trips_its_fact_takes() -> Result<()> {
     for order in Order::ALL {
@@ -213,8 +213,11 @@ async fn it_retracts_the_last_value_in_the_trips_its_fact_takes() -> Result<()> 
         assert_eq!(left, ["older"], "{order:?}");
         let last = cost(Write::Last("newer"), order).await?;
         assert_eq!(last, ([cold, warm], blocks, left), "{order:?}");
+        assert!(cold <= 4, "{order:?}: {cold}");
+        // A replacement reads ahead of what it waits for, which a retraction
+        // does not, and takes no more trips.
         let ([replaced, _], ..) = cost(Write::Replace, order).await?;
-        assert!(cold <= replaced, "{order:?}: {cold} and {replaced}");
+        assert!(replaced <= cold, "{order:?}: {replaced} and {cold}");
 
         // An older value goes by its fact, and stays by the read.
         let (.., left) = cost(Write::Exact("older"), order).await?;
