@@ -3164,8 +3164,8 @@ What this changes for you:
 - A form that uses a name several claims define is read by each, and is in
   force as the one whose rule the branch holds. So a document reads as it did
   where it was written, though its author claimed the name again later. Two
-  claims of one attribute, of different types, are told apart too, by up to 64
-  combinations over the names of a form. `:x` and `:x*` are one relation,
+  claims of one attribute, of different types, are told apart too, by the body
+  of the rule, each name by itself. `:x` and `:x*` are one relation,
   whichever a document claimed. Where the branch holds the rule of none of them, or of
   several, the form is set aside and is among the refusals of its document,
   and the rest of the document is in force. Its rules answer as before.
@@ -3200,11 +3200,12 @@ What this changes for you:
   as only the word's rule says which name that is, and so does a word that makes
   a rule where the branch has few definitions of words.
 - What a peer claims takes no form of yours out of force, however many claims
-  of one name it writes: a form is read by the claims that rules on the branch
-  stand on, and a claim no rule stands on is not tried. This does not hold of
-  a form the branch keeps no rule of, a view or a concept whose record folds a
-  member: where a peer claims a name it reads, it is set aside and reported,
-  unless its own document claims the name.
+  it writes and of however many names: a form is read by the claims that rules
+  on the branch stand on, and a claim no rule stands on is not tried. This does
+  not hold of a form the branch keeps no rule of, a view or a concept whose
+  record folds a member: where a peer claims a name it reads, it is set aside
+  and reported, unless its own document claims the name. Nor of a form whose
+  rule this release cannot decode, over many names a peer claims again.
 - An author who writes a second claim knowing the first is refused as before.
 
 Why: a document accepted on one replica has to be usable on every one that

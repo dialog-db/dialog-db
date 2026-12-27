@@ -29,6 +29,10 @@ use crate::syntax_rules::{Document, StoredRules, documents};
 use crate::written::Segment;
 use crate::{Error, Meta, Parsed, Syntax, parse_document};
 
+mod slots;
+
+use slots::{Named as OfName, Slots, Use, matched, uses};
+
 /// What [`landed`] took in this thread since [`told_by`] was last asked, and
 /// whether it tries [each meaning apart](try_apart).
 #[cfg(feature = "inspect")]
@@ -147,10 +151,11 @@ const ANEW: usize = 4;
 /// stored, and a document to come reads the form's relation as the reading
 /// taken defines it.
 ///
-/// A rule on the branch says for which attribute its author claimed a name,
-/// and not of which type. Where one attribute is claimed for a name with
-/// several types, the form is read by each of them, up to 64 combinations over
-/// all its names. A rule told by none of those is not found to be the form's.
+/// The body of a rule says for which attribute its author claimed each name, and
+/// of which type. So of the claims of a name the one its author knew is told by
+/// itself, however many others a peer wrote, of that name or of the others. A
+/// form that comes to a rule whose body this release does not read is read by
+/// the claims of one attribute in up to 64 combinations over its names.
 ///
 /// A form the branch keeps no rule of is told by nothing there: a view, and a
 /// concept whose record folds a member, as `{:sum (count ?n)}` does. Where a
@@ -797,6 +802,8 @@ struct Stated {
     held: bool,
     /// The attributes it is indexed under.
     on: BTreeSet<String>,
+    /// What is stored as its body, by a peer too.
+    bodies: Vec<Value>,
     /// What it is called.
     names: Vec<Meta>,
 }
@@ -825,6 +832,10 @@ async fn stated<E: Reader>(
         Ok(Stated {
             held: facts.iter().any(|fact| fact.the == source),
             on: on.collect(),
+            bodies: (facts.iter())
+                .filter(|fact| fact.the == source)
+                .map(|fact| fact.is.clone())
+                .collect(),
             names: facts
                 .iter()
                 .filter(|fact| fact.the == named)
@@ -1218,6 +1229,8 @@ struct Readings<'a> {
     standing: BTreeMap<Under, BTreeSet<Entity>>,
     /// The attributes that each rule asked for is indexed under.
     stated: BTreeMap<Entity, BTreeSet<String>>,
+    /// What is stored as the body of each.
+    bodies: BTreeMap<Entity, Vec<Value>>,
     /// The rules each form of each document was guessed to come to.
     guessed: BTreeMap<(usize, usize), BTreeSet<Entity>>,
     /// Every landing each document gave, once.
@@ -1319,6 +1332,7 @@ impl<'a> Readings<'a> {
             hidden: vec![None; texts.len()],
             standing: BTreeMap::new(),
             stated: BTreeMap::new(),
+            bodies: BTreeMap::new(),
             guessed: BTreeMap::new(),
             landings: vec![Vec::new(); texts.len()],
             made: vec![BTreeMap::new(); texts.len()],
@@ -1617,7 +1631,9 @@ impl<'a> Readings<'a> {
 
     /// The rules to ask the branch about, not asked for before: those that
     /// conclude what a concept does, or fire on what an effect does, that is
-    /// not in force in `settled`. Where the branch holds a rule the form was
+    /// not in force in `settled`, and of a form that writes the entries of a
+    /// collection those that stand on [each](Self::standing_on_each) of its
+    /// names. Where the branch holds a rule the form was
     /// guessed to come to, that one tells of it
     /// ([`doubt_guesses`](Self::doubt_guesses)).
     fn candidates(&self, settled: &Settled, held: &BTreeMap<Entity, bool>) -> BTreeSet<Entity> {
@@ -1633,11 +1649,38 @@ impl<'a> Readings<'a> {
                     let concludes = self.concludes(at, form, relations);
                     let found = concludes.iter().filter_map(|the| self.standing.get(the));
                     rules.extend(found.flatten().cloned());
+                } else if matches!(self.heads[at].get(form), Some(Some(_))) {
+                    rules.extend(self.standing_on_each(at, form, relations));
                 }
             }
         }
         rules.retain(|rule| !self.stated.contains_key(rule));
         rules
+    }
+
+    /// The rules that stand on a claim of each name with several that the form
+    /// `form` of the document at `at` writes, but for those no rule stands on.
+    /// A form that writes the entries of a collection is not found by what it
+    /// concludes, as each rule that reads the collection is under that too.
+    fn standing_on_each(&self, at: usize, form: usize, relations: &Relations) -> BTreeSet<Entity> {
+        let words = &self.forms[at][form];
+        let mut each: Option<BTreeSet<Entity>> = None;
+        for (name, claims) in relations.in_force() {
+            if claims.len() < 2 || !words.contains(bare(name)) {
+                continue;
+            }
+            let on = claims.iter().flat_map(|claim| claim.indexed(words));
+            let rules = on.filter_map(|on| self.standing.get(&Under::Attribute(on)));
+            let rules: BTreeSet<Entity> = rules.flatten().cloned().collect();
+            if rules.is_empty() {
+                continue;
+            }
+            each = Some(match each {
+                Some(each) => each.intersection(&rules).cloned().collect(),
+                None => rules,
+            });
+        }
+        each.unwrap_or_default()
     }
 
     /// What the rule is under that the form `form` of the document at `at`, a
@@ -1774,6 +1817,16 @@ impl<'a> Readings<'a> {
                     }
                 }
             }
+            let uses: BTreeMap<String, Vec<Use>> = uses(trees.get(*form));
+            let names: Vec<OfName<'_>> = (known.relations().in_force())
+                .filter(|(name, _)| words.contains(bare(name)))
+                .map(|(name, claims)| OfName {
+                    name,
+                    claims: (claims.into_iter())
+                        .map(|claim| (claim, claim.told_by()))
+                        .collect(),
+                })
+                .collect();
             // Its names with several claims, and those with one.
             let (mut of_form, mut single) = (Vec::new(), Vec::new());
             for (name, claims) in known.relations().in_force() {
@@ -1835,34 +1888,66 @@ impl<'a> Readings<'a> {
                     for (name, _) in headed {
                         unclaimed.entry(name.clone()).or_default();
                     }
+                    let several = alone.values().any(|told| told.len() > 1);
                     let each = one_of_each(&alone);
+                    let known_by = alone.clone();
                     let mut left = rules;
-                    let mut comes_to = |shown: &Shown| -> bool {
-                        let read = hidden(&with(&first, shown), &all);
-                        let read = self.without(at, known, by, read);
-                        let mut found = false;
-                        for (_, rule) in read.landing.kept().filter(|(of, _)| of == form) {
-                            found |= left.remove(rule);
-                        }
-                        found
-                    };
+                    let comes_to =
+                        |of: &mut Self, shown: &Shown, left: &mut BTreeSet<Entity>| -> bool {
+                            let read = hidden(&with(&first, shown), &all);
+                            let read = of.without(at, known, by, read);
+                            let mut found = false;
+                            for (_, rule) in read.landing.kept().filter(|(of, _)| of == form) {
+                                found |= left.remove(rule);
+                            }
+                            found
+                        };
                     for shown in [alone, unclaimed, shown] {
                         if meant.contains(&shown) {
                             break;
                         }
-                        if comes_to(&shown) {
+                        if comes_to(self, &shown, &mut left) {
                             meant.push(shown);
                             break;
                         }
                     }
-                    // A rule says which attribute was meant, and not of what
+                    if !several {
+                        continue;
+                    }
+                    // An index says which attribute was meant, and not of what
                     // type: of several claims of one attribute, its author
-                    // knew one.
-                    for shown in each {
+                    // knew one. The body of the rule says which, name by name.
+                    for rule in left.clone() {
                         if only_first && !meant.is_empty() {
                             break;
                         }
-                        if comes_to(&shown) {
+                        let bodies = self.bodies.get(&rule).map_or(&[][..], Vec::as_slice);
+                        let Some(slots) = Slots::of(&rule, bodies) else {
+                            continue;
+                        };
+                        for way in matched(&names, &uses, &words, &slots) {
+                            if !left.contains(&rule) {
+                                break;
+                            }
+                            let mut shown = known_by.clone();
+                            for (name, told) in way {
+                                if let Some(claims) = shown.get_mut(name)
+                                    && claims.contains(told)
+                                {
+                                    *claims = BTreeSet::from([told.to_string()]);
+                                }
+                            }
+                            if comes_to(self, &shown, &mut left) {
+                                meant.push(shown);
+                            }
+                        }
+                    }
+                    // Of a rule whose body is not known, by any of them.
+                    for shown in each {
+                        if left.is_empty() || only_first && !meant.is_empty() {
+                            break;
+                        }
+                        if comes_to(self, &shown, &mut left) {
                             meant.push(shown);
                         }
                     }
@@ -1950,6 +2035,7 @@ impl<'a> Readings<'a> {
             if held.insert(stated.rule.clone(), stated.held).is_none() {
                 names.extend(stated.names);
             }
+            self.bodies.insert(stated.rule.clone(), stated.bodies);
             self.stated.insert(stated.rule, stated.on);
         }
     }

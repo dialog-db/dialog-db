@@ -2088,3 +2088,307 @@ async fn it_reads_the_two_names_of_a_relation_as_one() -> Result<()> {
     }
     Ok(())
 }
+
+/// How a form of many names uses the one at a place, the claims its author
+/// writes, and the form.
+struct Shape {
+    says: &'static str,
+    /// The type my claim gives each name.
+    mine: &'static str,
+    /// What the claim of what is concluded says.
+    out: &'static str,
+    form: fn(&[String]) -> String,
+}
+
+/// Each of `facts`, by its place, between spaces.
+fn each(names: &[String], fact: impl Fn(usize, &str) -> String) -> String {
+    let facts = names.iter().enumerate().map(|(at, name)| fact(at, name));
+    facts.collect::<Vec<_>>().join(" ")
+}
+
+const SHAPES: [Shape; 12] = [
+    Shape {
+        says: "a rule, one value bound",
+        mine: "text",
+        out: "zz.m/out :as text",
+        form: |names| {
+            let reads = each(names, |at, name| match at {
+                0 => format!("(?t :{name} ?n)"),
+                _ => format!("(?t :{name} _)"),
+            });
+            format!("(assert (?t :m/out ?n) {reads})")
+        },
+    },
+    Shape {
+        says: "a rule, each value bound",
+        mine: "text",
+        out: "zz.m/out :as text",
+        form: |names| {
+            let reads = each(names, |at, name| format!("(?t :{name} ?n{at})"));
+            format!("(assert (?t :m/out ?n0) {reads})")
+        },
+    },
+    Shape {
+        says: "one value of all",
+        mine: "text",
+        out: "zz.m/out :as text",
+        form: |names| {
+            let reads = each(names, |_, name| format!("(?t :{name} ?n)"));
+            format!("(assert (?t :m/out ?n) {reads})")
+        },
+    },
+    Shape {
+        says: "a number, read as what it is concluded into",
+        mine: "any",
+        out: "zz.m/out :as integer",
+        form: |names| {
+            let reads = each(names, |_, name| format!("(?t :{name} ?n)"));
+            format!("(assert (?t :m/out ?n) {reads})")
+        },
+    },
+    Shape {
+        says: "numbers compared",
+        mine: "natural",
+        out: "zz.m/out :as natural",
+        form: |names| {
+            let reads = each(names, |at, name| {
+                format!("(?t :{name} ?n{at}) (?n{at} > {at})")
+            });
+            format!("(assert (?t :m/out ?n0) {reads})")
+        },
+    },
+    Shape {
+        says: "written values",
+        mine: "natural",
+        out: "zz.m/out :as boolean",
+        form: |names| {
+            let reads = each(names, |at, name| format!("(?t :{name} {at})"));
+            format!("(assert (?t :m/out true) {reads})")
+        },
+    },
+    Shape {
+        says: "what is not there",
+        mine: "text",
+        out: "zz.m/out :as boolean",
+        form: |names| {
+            let reads = each(names, |at, name| format!("(unless (?t :{name} \"{at}\"))"));
+            format!("(assert (?t :m/out true) (?t :m/is _) {reads})")
+        },
+    },
+    Shape {
+        says: "members of records",
+        mine: "{:x text}",
+        out: "zz.m/out :as text",
+        form: |names| {
+            let reads = each(names, |at, name| format!("(?t :{name} {{:x ?n{at}}})"));
+            format!("(assert (?t :m/out ?n0) {reads})")
+        },
+    },
+    Shape {
+        says: "an effect that reads",
+        mine: "text",
+        out: "zz.m/out :as text",
+        form: |names| {
+            let reads = each(&names[1..], |at, name| format!("(?t :{name} ?n{at})"));
+            let on = &names[0];
+            format!("(effect (?t :{on} ?n) @name :app.e/one {reads} (assert (?t :m/out ?n)))")
+        },
+    },
+    Shape {
+        says: "an effect that writes",
+        mine: "natural",
+        out: "zz.m/out :as text",
+        form: |names| {
+            let writes = each(names, |at, name| format!("(assert (?t :{name} {at}))"));
+            format!("(effect (?t :m/out _) @name :app.e/one {writes})")
+        },
+    },
+    Shape {
+        says: "an entry of a collection",
+        mine: "text",
+        out: "zz.m.out :as {text text}",
+        form: |names| {
+            let reads = each(names, |at, name| format!("(?t :{name} ?n{at})"));
+            format!("(assert (?t :m/out {{?n0 ?n1}}) {reads})")
+        },
+    },
+    Shape {
+        says: "a named entry of a collection",
+        mine: "text",
+        out: "zz.m.out :as {text text}",
+        form: |names| {
+            let reads = each(names, |at, name| format!("(?t :{name} ?n{at})"));
+            format!("(assert (?t :m/out {{\"mine\" ?n0}}) {reads})")
+        },
+    },
+];
+
+/// Names of mine that a peer claims once more each, or a few times, take no form
+/// of mine out of force, however many names it writes: which claim I knew is
+/// told of each name by itself, by the body of the rule the form came to, and
+/// not of all of them in every combination. So the readings grow evenly with
+/// the names. Whether the peer claims them with other types, or over each
+/// other's attributes with the very type I claimed.
+#[dialog_common::test]
+async fn it_tells_the_claim_of_each_of_many_names_by_itself() -> Result<()> {
+    type Peer = fn(usize, usize, &str) -> Vec<String>;
+    let peers: [(&str, Peer); 5] = [
+        ("any", |at, _, _| {
+            vec![format!("(claim :m/a{at} :the zz.m/a{at} :as any)")]
+        }),
+        ("ten types", |at, _, _| {
+            let ten = "any text integer natural8 float boolean entity keyword integer16 bytes";
+            ten.split(' ')
+                .map(|kind| format!("(claim :m/a{at} :the zz.m/a{at} :as {kind})"))
+                .collect()
+        }),
+        ("the next one's attribute", |at, many, mine| {
+            let next = (at + 1) % many;
+            vec![format!("(claim :m/a{at} :the zz.m/a{next} :as {mine})")]
+        }),
+        ("the first one's attribute", |at, _, _| {
+            vec![format!("(claim :m/a{at} :the zz.m/a0 :as any)")]
+        }),
+        ("every attribute of mine", |at, many, mine| {
+            let others = (0..many).filter(|other| *other != at);
+            let others = others.map(|to| format!("(claim :m/a{at} :the zz.m/a{to} :as {mine})"));
+            others.take(12).collect()
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for shape in &SHAPES {
+        for (peer, theirs) in &peers {
+            let mut took = Vec::new();
+            for many in [3, 9, 40] {
+                let names: Vec<String> = (0..many).map(|at| format!("m/a{at}")).collect();
+                let Shape { mine, out, .. } = shape;
+                let claims = each(&names, |at, name| {
+                    format!("(claim :{name} :the zz.m/a{at} :as {mine})")
+                });
+                let claims = format!(
+                    "{claims} (claim :m/out :the {out}) \
+                     (claim :m/is :the zz.m/is :as text)"
+                );
+                let form = (shape.form)(&names);
+                let (env, profile) = test_session_with_peer().await;
+                let repo = test_repo(&env, &profile).await;
+                let branch = repo.branch("main").open().perform(&env).await?;
+                let mut author = Analyzer::new()?;
+                let mut meant = Vec::new();
+                for text in [&claims, &form] {
+                    let checked = taken(check(&author, text))?;
+                    meant = rules(&checked);
+                    apply(&mut author, &branch, &checked, &env).await?;
+                }
+                assert!(!meant.is_empty(), "{}", shape.says);
+                // Each by a peer of its own, as one claims a name once.
+                let theirs: Vec<Vec<String>> = (0..many).map(|at| theirs(at, many, mine)).collect();
+                let most = theirs.iter().map(Vec::len).max().unwrap_or_default();
+                let theirs: Vec<String> = (0..most)
+                    .map(|nth| {
+                        let one = theirs.iter().filter_map(|claims| claims.get(nth));
+                        one.cloned().collect::<Vec<_>>().join(" ")
+                    })
+                    .collect();
+                for text in &theirs {
+                    land(&branch, &[&[text]], &env).await?;
+                }
+                let mut texts = vec![claims.as_str(), form.as_str()];
+                texts.extend(theirs.iter().map(String::as_str));
+                for backwards in [false, true] {
+                    if backwards && many == 40 {
+                        break;
+                    }
+                    if backwards {
+                        texts.reverse();
+                    }
+                    told_by();
+                    let mut analyzer = Analyzer::new()?;
+                    let documents = landed(&mut analyzer, &branch, &texts, &env).await?;
+                    let readings = told_by().readings;
+                    let at = texts.iter().position(|text| *text == form);
+                    let document = &documents[at.context("the form is told")?];
+                    let said = refusals(document);
+                    if !said.is_empty() || rules(document) != meant {
+                        wrong.push(format!(
+                            "{}, {peer}, {many} names, backwards {backwards}: {} refused",
+                            shape.says,
+                            said.len()
+                        ));
+                    }
+                    took.push(readings);
+                }
+            }
+            // For each name more a few readings, and not twice as many.
+            assert!(
+                took[4] <= took[2] + 31 * 16,
+                "{}, {peer}: {took:?} readings",
+                shape.says
+            );
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// Two of my names may be of one attribute, and what a peer stores beside the
+/// body of my rule, or as the body of its own, may not decode. A form of many
+/// names a peer claims once more is told by the body that is my rule's own.
+#[dialog_common::test]
+async fn it_tells_the_claims_by_the_own_body_of_the_rule() -> Result<()> {
+    let names: Vec<String> = (0..10).map(|at| format!("m/a{at}")).collect();
+    // The first two are of one attribute, of a type each.
+    let mine = each(&names, |at, name| match at {
+        0 => format!("(claim :{name} :the zz.m/a1 :as any)"),
+        _ => format!("(claim :{name} :the zz.m/a{at} :as text)"),
+    });
+    let mine = format!("{mine} (claim :m/out :the zz.m/out :as text)");
+    let theirs = each(&names, |at, name| match at {
+        0 => format!("(claim :{name} :the zz.m/a1 :as text)"),
+        _ => format!("(claim :{name} :the zz.m/a{at} :as any)"),
+    });
+    let reads = each(&names, |at, name| format!("(?t :{name} ?n{at})"));
+    let form = format!("(assert (?t :m/out ?n1) {reads})");
+    for junk in [false, true] {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut author = Analyzer::new()?;
+        let mut meant = Vec::new();
+        for text in [&mine, &form] {
+            let checked = taken(check(&author, text))?;
+            meant = rules(&checked);
+            apply(&mut author, &branch, &checked, &env).await?;
+        }
+        land(&branch, &[&[&theirs]], &env).await?;
+        if junk {
+            // As a peer's facts arrive, none of them checked: beside my body,
+            // and as a rule of the peer's own over the same attributes.
+            let on = dialog_query::rule::statement::derives_attr();
+            let other = "rule:4NRVchUddVecy2WLPdHgXY87B2b8K8TPgn3BCLQMsJjv";
+            let mut stored = Changes::new();
+            for of in [meant[0].as_str(), other] {
+                RuleFact {
+                    the: source_attr(),
+                    of: of.parse()?,
+                    is: Value::Bytes(vec![0xff, 0, 7]),
+                }
+                .assert(&mut stored);
+            }
+            RuleFact {
+                the: on,
+                of: other.parse()?,
+                is: Value::Entity("on:zz.m/out".parse()?),
+            }
+            .assert(&mut stored);
+            arrive(&branch, &env, stored).await?;
+        }
+        for texts in [[&mine, &form, &theirs], [&theirs, &form, &mine]] {
+            let texts = texts.map(String::as_str);
+            let documents = landed(&mut Analyzer::new()?, &branch, &texts, &env).await?;
+            assert_eq!(refusals(&documents[1]), [], "junk {junk}: {texts:?}");
+            assert_eq!(rules(&documents[1]), meant, "junk {junk}: {texts:?}");
+        }
+    }
+    Ok(())
+}
