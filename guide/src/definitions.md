@@ -134,25 +134,7 @@ Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts
 
 The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them.
 
-Expanding is itself done by rules. A **rule about syntax** is an ordinary rule that reads a form and concludes the form it becomes. An app can define a form of its own this way:
-
-```clj
-(claim :app/greeting :the demo.app/greeting :as text)
-(assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
-  (?form :syntax-form `(app/greet ?who ?text)))
-```
-
-After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The claim is the author's: `:app/greeting` in the rule means what they claimed, so whoever uses the form needs no claim of their own. The part after a backtick is a form, taken as data, with blanks in it. Dialog gives the forms it is compiling to such rules, for that one compile, and a rule reads them like any fact in `:memory`. The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `assert`, and names under `dialog/` are Dialog's own, so an app's form has a namespace.
-
-No order decides between rules about syntax. Every one that fits a form is in force. Say Alice, on her own device, had also written a rule for `app/greet`, one that notes who was greeted:
-
-```clj
-(claim :app/greeted :the demo.app/greeted :as text)
-(assert (?form :syntax-expansion* `(assert (?who :app/greeted ?text)))
-  (?form :syntax-form `(app/greet ?who ?text)))
-```
-
-After a sync, `(app/greet person:ada "Hello")` means both assertions. Neither author may have expected that, so a warning at the form names the two rules. Whoever knows that both are meant says so once, with a fact the warning spells out, and the warning is gone on every device (see [Metaprogramming](./metaprogramming.md#when-two-rules-expand-one-form)). Definitions that were compiled before stay as they are.
+Expanding is itself done by rules, and an app can write its own. [Metaprogramming](./metaprogramming.md) follows one.
 
 ## Resolving
 
