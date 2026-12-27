@@ -13,7 +13,7 @@ use crate::helpers::test_repo;
 use crate::repository::branch::transaction::quarantine::quarantined;
 use crate::rules::{TriggerFootprint, on_attr, reads_attr};
 use crate::{Branch, CommitError, Download, PublishError};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Selector, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
@@ -125,66 +125,84 @@ fn step(random: &mut Random) -> Result<Changes> {
     Ok(changes)
 }
 
+/// What the programs came across, so that none passes for want of it.
+#[derive(Default)]
+struct Counts {
+    /// Heads that held a footprint.
+    held: usize,
+    /// Commits that lost the head to another.
+    lost: usize,
+    /// Heads where a rule was set aside.
+    aside: usize,
+}
+
 /// Commits, pulls that merge, and commits that lose the head to another and
 /// are made again: whatever installs and withdraws a rule, the footprint held
 /// at the head is the tree's.
 #[dialog_common::test]
 async fn it_carries_what_a_scan_of_the_tree_finds() -> Result<()> {
-    let (mut held, mut lost, mut aside) = (0, 0, 0);
+    let mut counts = Counts::default();
     for seed in 0..12 {
-        let mut random = Random(1953 + seed);
-        let (operator, peer) = test_session_with_peer().await;
-        let repo = test_repo(&operator, &peer).await;
-        let here = repo.branch("main").open().perform(&operator).await?;
-        let there = repo.branch("other").open().perform(&operator).await?;
-        let both = [here, there];
-        for turn in 0..40 {
-            let on = random.below(2);
-            let branch = &both[on];
-            match random.below(6) {
-                0 => {
-                    let pull = branch.pull(Download::MinimalRanges);
-                    pull.from(&both[1 - on]).perform(&operator).await?;
-                }
-                1 => {
-                    // Staged on the head another commit then moves.
-                    let write = step(&mut random)?;
-                    let staged = branch.transaction().assert(write.clone());
-                    let staged = staged.commit().perform(&operator).await?;
-                    let first = branch.transaction().assert(step(&mut random)?);
-                    first.commit().publish().perform(&operator).await?;
-                    match staged.publish().perform(&operator).await {
-                        Ok(_) => {}
-                        Err(CommitError::Publish(PublishError::VersionMismatch { .. })) => {
-                            lost += 1;
-                            branch.refresh(&operator).await?;
-                            let again = branch.transaction().assert(write);
-                            again.commit().publish().perform(&operator).await?;
-                        }
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-                _ => {
-                    let write = branch.transaction().assert(step(&mut random)?);
-                    write.commit().publish().perform(&operator).await?;
-                }
-            }
-            branch.refresh(&operator).await?;
-            let Some(head) = branch.revision() else {
-                continue;
-            };
-            let Some(carried) = branch.rule_cache().footprint(&head) else {
-                continue;
-            };
-            held += 1;
-            let tree = scanned(branch, &operator).await?;
-            aside += usize::from(!quarantined(branch, &operator).await?.is_empty());
-            assert_eq!(carried.on, tree.on, "seed {seed}, turn {turn}: watched");
-            assert_eq!(carried.reads, tree.reads, "seed {seed}, turn {turn}: read");
-        }
+        let ran = program(seed, &mut counts).await;
+        ran.with_context(|| format!("seed {seed}"))?;
     }
+    let Counts { held, lost, aside } = counts;
     assert!(held > 100, "a footprint was held at {held} heads alone");
     assert!(aside > 10, "a rule was set aside at {aside} heads alone");
     assert!(lost > 10, "a commit lost its race {lost} times alone");
+    Ok(())
+}
+
+async fn program(seed: u64, counts: &mut Counts) -> Result<()> {
+    let mut random = Random(1953 + seed);
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let here = repo.branch("main").open().perform(&operator).await?;
+    let there = repo.branch("other").open().perform(&operator).await?;
+    let both = [here, there];
+    for turn in 0..40 {
+        let on = random.below(2);
+        let branch = &both[on];
+        match random.below(6) {
+            0 => {
+                let pull = branch.pull(Download::MinimalRanges);
+                pull.from(&both[1 - on]).perform(&operator).await?;
+            }
+            1 => {
+                // Staged on the head another commit then moves.
+                let write = step(&mut random)?;
+                let staged = branch.transaction().assert(write.clone());
+                let staged = staged.commit().perform(&operator).await?;
+                let first = branch.transaction().assert(step(&mut random)?);
+                first.commit().publish().perform(&operator).await?;
+                match staged.publish().perform(&operator).await {
+                    Ok(_) => {}
+                    Err(CommitError::Publish(PublishError::VersionMismatch { .. })) => {
+                        counts.lost += 1;
+                        branch.refresh(&operator).await?;
+                        let again = branch.transaction().assert(write);
+                        again.commit().publish().perform(&operator).await?;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            _ => {
+                let write = branch.transaction().assert(step(&mut random)?);
+                write.commit().publish().perform(&operator).await?;
+            }
+        }
+        branch.refresh(&operator).await?;
+        let Some(head) = branch.revision() else {
+            continue;
+        };
+        let Some(carried) = branch.rule_cache().footprint(&head) else {
+            continue;
+        };
+        counts.held += 1;
+        let tree = scanned(branch, &operator).await?;
+        counts.aside += usize::from(!quarantined(branch, &operator).await?.is_empty());
+        assert_eq!(carried.on, tree.on, "seed {seed}, turn {turn}: watched");
+        assert_eq!(carried.reads, tree.reads, "seed {seed}, turn {turn}: read");
+    }
     Ok(())
 }
