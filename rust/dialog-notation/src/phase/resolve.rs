@@ -443,6 +443,7 @@ fn together(
         .collect();
     at_members(tied_across_number_types(&asked, relations))?;
     at_members(tied_to_what_its_read_cannot_hold(&premises, relations))?;
+    at_members(tied_to_what_no_unless_holds(&asked, relations))?;
     at_members(read_as_disjoint_types(&premises, relations))
 }
 
@@ -4271,8 +4272,7 @@ pub(super) fn typed_reads(
 /// equality as written (`closed_deduce`), so it is refused here alike,
 /// never answered through the read's type (#1078), and so is a select,
 /// which keeps a tie to a number its read reads (`closed_select`). A read
-/// under `unless` does not count: a number it cannot hold makes it
-/// exclude nothing, and the body still holds (#1171).
+/// under `unless` is asked by [`tied_to_what_no_unless_holds`].
 pub(crate) fn tied_to_what_its_read_cannot_hold(
     premises: &[Syntax],
     relations: &Relations,
@@ -4343,6 +4343,126 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
         }
     }
     refused
+}
+
+/// Each positive `=` among `premises` that ties a variable, directly or
+/// through others, to a constant that a read under `unless` of it cannot
+/// hold: `(unless (?p :a/i ?x)) (?x = 3.5)`. The `unless` never matches and
+/// leaves nothing out, which its author does not mean: it is refused as
+/// `(unless (?p :a/i 3.5))` is, whatever else reads the variable (the
+/// maintainer, 2026-12-22, on #1171). Two of them over one constant are two
+/// problems, both said. What a peer wrote so runs.
+pub(crate) fn tied_to_what_no_unless_holds(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Vec<(Syntax, Error)> {
+    let mut negated: Vec<Member> = Vec::new();
+    for premise in premises.iter().filter(|it| it.applies() == Some("unless")) {
+        let items = premise.operand().map(|operand| operand.items.as_slice());
+        for item in items.unwrap_or_default() {
+            negated.extend(members_of(item));
+        }
+    }
+    if negated.is_empty() {
+        return Vec::new();
+    }
+    let root = super::view::tied_classes(premises);
+    let class = |name: &str| super::view::class_of(&root, name);
+    let mut refused: Vec<(Syntax, Error)> = Vec::new();
+    for premise in premises {
+        let Some((this, constant)) = (match formula_parts(premise) {
+            Some((Syntax::Variable(this), "=", constant @ Syntax::Constant(_)))
+            | Some((constant @ Syntax::Constant(_), "=", Syntax::Variable(this))) => {
+                Some((this, constant))
+            }
+            _ => None,
+        }) else {
+            continue;
+        };
+        let held = class(this);
+        // Said by the relation and the constant: a closure may have renamed
+        // the variables, by the order they are tied in.
+        let misread = negated.iter().filter_map(|read| {
+            let (Some(subject), relation, value) = fact_parts(&read.form)? else {
+                return None;
+            };
+            let name = relation.as_label()?;
+            let entity = matches!(constant, Syntax::Constant(Value::Entity(_)));
+            if !entity && matches!(subject, Syntax::Variable(of) if class(of) == held) {
+                return Some(format!(
+                    "`{constant}` is tied to what `:{name}` is read of under `unless`, and \
+                     `{constant}` is no entity: the read would leave nothing out"
+                ));
+            }
+            let claim = relations.fitting(name, subject, &value, false).ok()?;
+            let mut names = Vec::new();
+            value.variables(&mut names);
+            names.retain(|name| class(name) == held);
+            if names.is_empty() {
+                return None;
+            }
+            // The claim, and each type written on the variable, `(natural
+            // ?k)`, is asked of the constant alone, which stands for every
+            // variable tied to it: `{:a ?k :b ?j}` holds two.
+            let mut types = Vec::new();
+            let bare = untyped(&value, &mut types);
+            types.retain(|(name, _)| class(name) == held);
+            types.sort_by_cached_key(|(_, kind)| kind.form().to_string());
+            let bare = names.iter().fold(bare, |bare, name| {
+                super::compile::substitute(&bare, name, constant)
+            });
+            let misfit = claim.value.misfit(&bare).or_else(|| {
+                let mut types = types.iter();
+                types.find_map(|(_, kind)| kind.misfit(constant))
+            })?;
+            Some(format!(
+                "`{constant}` is tied to what `:{name}` reads under `unless`, and {misfit}: the \
+                 read would leave nothing out"
+            ))
+        });
+        // Each is said, as a form its closure writes the constant into says
+        // each, in the order of their words.
+        let misread: std::collections::BTreeSet<String> = misread.collect();
+        for why in misread {
+            refused.push((premise.clone(), Error::Refused(why)));
+        }
+    }
+    refused
+}
+
+/// `value` with each type written on a variable left out, `?k` for
+/// `(natural ?k)` or `([:a :b] ?k)`, wherever in it, each put into `types`
+/// by its variable.
+fn untyped(value: &Syntax, types: &mut Vec<(String, Type)>) -> Syntax {
+    if let Some((word, variable @ Syntax::Variable(name))) = written_type(value) {
+        let kind = match (listing(value), word) {
+            (Some((cases, _)), _) => Type::Enum(cases.into_iter().map(str::to_string).collect()),
+            (None, "keyword") => Type::Keyword,
+            (None, "any") => Type::Any,
+            (None, word) => Type::Word(word.to_string()),
+        };
+        types.push((name.clone(), kind));
+        return variable.clone();
+    }
+    match value {
+        Syntax::Application(operator, operand) => {
+            let mut operand = operand.clone();
+            for part in operand.items.iter_mut().chain(operand.terms.values_mut()) {
+                *part = untyped(part, types);
+            }
+            Syntax::Application(operator.clone(), operand)
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, held)| (key.clone(), untyped(held, types)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| untyped(item, types)).collect())
+        }
+        other => other.clone(),
+    }
 }
 
 /// The two variables a positive equality of `premise` ties, `(?x = ?y)`
