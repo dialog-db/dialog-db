@@ -72,6 +72,23 @@ fn rule(to: &str, from: &str, ask: &str) -> Result<DeductiveRule> {
     Order::Written.rule(asks(head(to, None, true), from, None, ask))
 }
 
+/// A seeded branch that also holds a number and a text of each name.
+async fn full<S: PeerSpace>(
+    repo: &crate::Repository,
+    operator: &Peer<S, Session>,
+    name: &str,
+) -> Result<Branch> {
+    let branch = seeded(repo, operator, name).await?;
+    let mut facts = Changes::new();
+    for (at, the) in NAMES.iter().chain(&["p/d", "x/n"]).enumerate() {
+        for is in [Value::SignedInt(at as i64 + 1), Value::String(format!("t{at}"))] {
+            facts.associate(the.parse()?, "id:alice".parse()?, is, dialog_corpus::Cardinality::Many);
+        }
+    }
+    branch.transaction().assert(facts).commit().publish().perform(operator).await?;
+    Ok(branch)
+}
+
 struct Dice(u64);
 
 impl Dice {
@@ -131,7 +148,7 @@ async fn zz_random() -> Result<()> {
                 Err(_) => continue,
             }
         }
-        let branch = seeded(&repo, &operator, &format!("random-{at}")).await?;
+        let branch = full(&repo, &operator, &format!("random-{at}")).await?;
         for (step, (told, rule)) in rules.iter().enumerate() {
             let verdict = match install(&branch, &operator, &[rule]).await {
                 Ok(()) => "saved".to_string(),
@@ -141,7 +158,7 @@ async fn zz_random() -> Result<()> {
             println!("ZZR {at} {step} | {told} | {verdict} | {}", state(&branch, &operator).await);
         }
         // The same rules, as a peer's.
-        let branch = seeded(&repo, &operator, &format!("peer-{at}")).await?;
+        let branch = full(&repo, &operator, &format!("peer-{at}")).await?;
         for (_, rule) in &rules {
             plant(&branch, &operator, &[rule]).await?;
         }
@@ -177,7 +194,7 @@ async fn zz_two_ask() -> Result<()> {
         if *id == member.this() { "member" } else if *id == outside.this() { "outside" } else { "other" }
     };
     for (told, order) in [("member first", [&member, &outside]), ("outside first", [&outside, &member])] {
-        let branch = seeded(&repo, &operator, told).await?;
+        let branch = full(&repo, &operator, &told.replace(' ', "-")).await?;
         install(&branch, &operator, &base.iter().collect::<Vec<_>>()).await?;
         for rule in order {
             plant(&branch, &operator, &[rule]).await?;
@@ -188,7 +205,7 @@ async fn zz_two_ask() -> Result<()> {
             read(&branch, &operator, "z/o", None).await, read(&branch, &operator, "p/d", None).await);
     }
     // The member is there, a peer's, and set aside: the cycle is gone.
-    let branch = seeded(&repo, &operator, "saved").await?;
+    let branch = full(&repo, &operator, "saved").await?;
     install(&branch, &operator, &base.iter().collect::<Vec<_>>()).await?;
     plant(&branch, &operator, &[&member]).await?;
     let saved = install(&branch, &operator, &[&outside]).await;
@@ -207,15 +224,15 @@ async fn zz_effect() -> Result<()> {
         for ask in ["", "deduced", "cause", "pick", "whether"] {
             for late in [false, true] {
                 let mut effect = asks(head("log/seen", None, true), "p/a", None, ask);
-                let written = effect["deduce"].take();
+                effect["deduce"].take();
                 effect.as_object_mut().expect("a rule").remove("deduce");
-                effect["assert!"] = written;
+                effect["assert!"] = json!({ "with": { "v": { "the": "log/seen", "cardinality": "many" } } });
                 let effect: Result<InductiveRule, _> = serde_json::from_value(effect);
                 let effect = match effect {
                     Ok(effect) => effect,
                     Err(error) => { println!("ZZE {told} {ask}: no rule: {error}"); continue; }
                 };
-                let branch = seeded(&repo, &operator, &format!("effect-{told}-{ask}-{late}")).await?;
+                let branch = full(&repo, &operator, &format!("effect-{told}-{ask}-{late}")).await?;
                 let rules: Vec<_> = rules.iter().collect();
                 if !late { install(&branch, &operator, &rules).await?; }
                 let saved = branch.transaction().assert(effect).commit().publish().perform(&operator).await.map(|_| ());
