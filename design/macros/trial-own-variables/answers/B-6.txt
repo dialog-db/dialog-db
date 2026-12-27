@@ -1,0 +1,27 @@
+### T1
+(deduce (?f :syntax/expansion* `(?t :todo/overdue true))
+  (?f :syntax/form `(app/overdue ?t)))
+### T2
+(deduce {:when   #{(?f :syntax/form `(app/due-soon ?t))
+                   (:date syntax/fresh ?date)}
+         :assert #{(?f :syntax/expansion* `(?t :todo/due ?date))
+                   (?f :syntax/expansion* `(?date :due/soon true))}})
+### T3
+(deduce (?f :syntax/expansion* `(?t :todo/due ?date))
+  (?f :syntax/form `(app/has-due ?t))
+  (:date syntax/fresh ?date))
+### T4
+(deduce (?f :syntax/expansion* `(deduce (?e ?a ?v) (?e ?b ?v)))
+  (?f :syntax/form `(app/alias ?a ?b))
+  (keyword ?a)
+  (keyword ?b)
+  (:entity syntax/fresh ?e)
+  (:value syntax/fresh ?v))
+### T5
+(deduce (?f :syntax/expansion* `(?t :todo/tag ?g))
+  (?f :syntax/form `(app/tagged ?t ?g))
+  (keyword ?g))
+### T6
+(deduce (?f :syntax/expansion* `(?c :comment/on ?t))
+  (?f :syntax/form `(app/commented ?t))
+  (:comment syntax/fresh ?c))
