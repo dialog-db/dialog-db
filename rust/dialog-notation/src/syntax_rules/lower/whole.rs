@@ -1471,7 +1471,7 @@ impl Lowering {
                 None => {
                     return Err(Error::Refused(format!(
                         "{} reads the form {value}, and a pattern is syntax, written after a \
-                         backtick: `(?f :syntax/form `(app/greet ?who ?text))`",
+                         backtick: `(?f :syntax-form `(app/greet ?who ?text))`",
                         member.form
                     )));
                 }
@@ -1541,8 +1541,7 @@ impl Lowering {
             }
             self.premise(&member.form)?;
             // The relation a premise reads, where it is a fact, and
-            // whether a rule that gathers concludes it: such a relation
-            // answers in a layer that depends on the rule.
+            // whether a rule that gathers concludes it.
             let read = phase::fact_parts(&member.form).and_then(|(_, relation, value)| {
                 relation.as_label().map(|label| (label.to_string(), value))
             });
@@ -1564,8 +1563,8 @@ impl Lowering {
                     }
                     premises.push(survey.placed(&member.form, folds));
                 }
-                // What a rule that gathers concludes is read in
-                // whichever layer holds it, the value whole.
+                // What a rule that gathers concludes is read with the
+                // value whole.
                 (None, Some((_, value))) if gathered && unplaced => {
                     if !matches!(
                         value,
@@ -1577,8 +1576,7 @@ impl Lowering {
                             member.form
                         )));
                     }
-                    let layer = self.fresh("layer");
-                    premises.push(placed(&member.form, layer));
+                    premises.push(survey.placed(&member.form, folds));
                 }
                 _ => premises.push(survey.placed(&member.form, folds)),
             }
@@ -1654,7 +1652,7 @@ impl Lowering {
         let Some(pattern) = held(value) else {
             return Err(Error::Refused(format!(
                 "{premise} reads the form {value}, and a pattern is syntax, written after a \
-                 backtick: `(unless (?f :syntax/form `(app/greet :world)))`"
+                 backtick: `(unless (?f :syntax-form `(app/greet :world)))`"
             )));
         };
         let mut inside = Vec::new();
@@ -1694,8 +1692,6 @@ impl Lowering {
         let gathered = reads
             .as_ref()
             .is_some_and(|relation| survey.gathers(relation));
-        // What a rule that gathers concludes answers in a layer that
-        // depends on the rule, and a negation reads one layer.
         if gathered {
             return Err(unsupported(format!(
                 "{premise}: `unless` of a relation that a rule which gathers concludes"
@@ -1813,9 +1809,22 @@ impl Lowering {
             operand.items.iter().collect(),
             &Syntax::Tuple(operand.items.clone()),
         )?;
-        // The named parts are exactly the ones written: a record read
-        // in a premise is open, so what it does not name is bound and
-        // said to be nothing.
+        // `... _` is anything else the call has, its named parts too.
+        if operand
+            .items
+            .iter()
+            .any(|part| rest_of(part) == Some(&Syntax::Blank))
+        {
+            let mut named = Vec::new();
+            for (label, term) in &operand.terms {
+                named.push((label.as_str(), self.under(label, term)?));
+            }
+            let terms = record(named, Some(Syntax::Blank));
+            return Ok(kept("parameters", vec![("items", items), ("terms", terms)]));
+        }
+        // Otherwise the named parts are exactly the ones written: a record
+        // read in a premise is open, so what it does not name is bound and
+        // said to be nothing. `... ?rest` is the parts in order alone.
         // Inside a pattern each part matches the variable takes a list,
         // of what the named parts of each part are: each nothing.
         let others = self.fresh("terms");

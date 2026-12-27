@@ -58,7 +58,7 @@ pub struct Checked {
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
-    /// The rows of `:syntax/origin*` of the compile: which rule about
+    /// The rows of `:syntax-origin*` of the compile: which rule about
     /// syntax concluded what of each form. Nothing where no rule about
     /// syntax was evaluated.
     #[cfg(feature = "repository")]
@@ -76,7 +76,7 @@ type Relations = BTreeMap<usize, Vec<crate::syntax::Said>>;
 
 impl Checked {
     /// Which rule about syntax concluded what of each form of the
-    /// compile: the rows of `:syntax/origin*`, given by the compiler
+    /// compile: the rows of `:syntax-origin*`, given by the compiler
     /// for this compile alone and held in no layer. Nothing where the
     /// text was checked with no rule about syntax evaluated.
     #[cfg(feature = "repository")]
@@ -1077,10 +1077,12 @@ fn compiled_under(
     };
     let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
     if !shaped && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes()) {
+        let instead = analyzer.shapes().get(relation).and_then(|it| it.instead());
         return Err(Error::Unsupported(format!(
             "{relation} is kept as a shape, its value structured: a select reads it alone, \
-             whole or by its fields, `(select (?s :rel ?value))`, and no premise of a rule, a \
-             concept or a view reads it yet"
+             whole or by its fields, `(select (?s :rel ?value))`, and a concept whose head is a \
+             record reads it, `(concept (?s :name {{:part ?value}}) …)`; no other premise does yet{}",
+            instead.unwrap_or_default()
         )));
     }
     for step in &mut steps {
@@ -1819,6 +1821,7 @@ mod tests {
             Error::MisplacedSaid(_) => "misplaced-said",
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
+            Error::Lacking(..) => "lacking",
             Error::Undeclared(_) => "undeclared",
             Error::Unclaimed(_) => "unclaimed",
             Error::ReadUnmarked(_) => "read-unmarked",
@@ -1843,6 +1846,7 @@ mod tests {
             Error::Twofold(..) => "twofold",
             Error::Unsupported(_) => "unsupported",
             Error::Reserved(_) => "reserved",
+            Error::DialogName(_) => "dialog-name",
             Error::Clash(..) => "clash",
             Error::Several(..) => "several",
             Error::Together(..) => "together",
@@ -1861,6 +1865,7 @@ mod tests {
             Error::UnstarredPosition(..) => "unstarred-position",
             Error::ElectsOne(..) => "elects-one",
             Error::ClaimLayer(..) => "claim-layer",
+            Error::InNoLayer(..) => "in-no-layer",
             Error::BangClaim(..) => "bang-claim",
             Error::Misnamed(..) => "misnamed",
             Error::Disjoint(..) => "disjoint",

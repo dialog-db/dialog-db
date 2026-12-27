@@ -118,7 +118,7 @@ impl State {
                 );
                 continue;
             }
-            if let Some((part, error)) = unbuilt(tree) {
+            if let Some((part, error)) = unbuilt(tree, &self.words) {
                 refused.insert(
                     at,
                     Diagnostic::refused(Some(part.clone()), vec![Segment::Item(at)], error),
@@ -368,9 +368,9 @@ impl State {
 /// of its own, `:in (max ?layer)` or `:in (min ?layer)`. What is quoted
 /// is not a form. A list of cases in what is written types no read, and is
 /// refused as that ([`Error::TypesNoRead`]).
-fn unbuilt(tree: &Syntax) -> Option<(&Syntax, Error)> {
+fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Option<(&'a Syntax, Error)> {
     let mut typing = Vec::new();
-    read_listings(tree, &mut typing);
+    read_listings(tree, words, &mut typing);
     let mut open = vec![tree];
     while let Some(part) = open.pop() {
         if typing.iter().any(|listed| std::ptr::eq(*listed, part)) {
@@ -397,7 +397,7 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, Error)> {
         let equated = matches!(operand.items.first(), Some(Syntax::Reference(word)) if word == "=");
         if matches!(&**operator, Syntax::Tuple(_)) && !equated {
             if let Some((_, typed)) = crate::phase::listing(part)
-                && written(tree).iter().any(|write| holds(write, part))
+                && written(tree, words).iter().any(|write| holds(write, part))
             {
                 // A statement has no premise for the listing to move to, and
                 // a blank names nothing a premise could bind.
@@ -446,7 +446,7 @@ fn defines(rule: &Syntax) -> bool {
 /// head of a `deduce` or of a view, its markup with it, and what an effect,
 /// an `induce` or a statement asserts and retracts. The head of a concept is
 /// none of them: a list of values there is the ranked sentinel.
-fn written(tree: &Syntax) -> Vec<&Syntax> {
+fn written<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<&'a Syntax> {
     let Syntax::Application(_, operand) = tree else {
         return Vec::new();
     };
@@ -478,7 +478,7 @@ fn written(tree: &Syntax) -> Vec<&Syntax> {
                     .collect(),
             }
         }
-        Some(word) if word.starts_with("view/") => operand.items.first().into_iter().collect(),
+        Some(word) if words.builtin(word).is_some() => operand.items.first().into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -519,7 +519,7 @@ fn holds(tree: &Syntax, part: &Syntax) -> bool {
 /// a view or of a select, within `unless` there, and in the `:when` of a
 /// definition written by its clauses. In a head, a write or a
 /// macro's clause the same form types no read.
-fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut Vec<&'a Syntax>) {
     fn value<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
         let written = crate::phase::option(written).unwrap_or(written);
         if crate::phase::listing(written).is_some() {
@@ -576,7 +576,7 @@ fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
             operand.items.get(1..).unwrap_or_default()
         }
         // A display macro's view, `(view/html head premise…)`.
-        Some(word) if word.starts_with("view/") => operand.items.get(1..).unwrap_or_default(),
+        Some(word) if words.builtin(word).is_some() => operand.items.get(1..).unwrap_or_default(),
         _ => return,
     };
     read.iter().for_each(|item| premise(item, found));
@@ -904,6 +904,12 @@ impl Analyzer {
         self.state.words = self.state.words.clone().with_macro(expander)?;
         self.edition = Edition::next();
         Ok(self)
+    }
+
+    /// The rules it expands forms by, the built-in macros among them.
+    #[cfg(feature = "repository")]
+    pub(crate) fn words(&self) -> &crate::phase::Words {
+        &self.state.words
     }
 
     /// The policies it reads views under.

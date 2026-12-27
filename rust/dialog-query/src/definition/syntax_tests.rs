@@ -556,12 +556,11 @@ fn it_refuses_a_rule_that_is_no_rule_about_syntax() {
     for operator in [
         "concept",
         "view/html",
-        "view/tui",
         "dialog/claim-many",
         "dialog/collection-member",
         "dialog/math-sum",
         "dialog/text-length",
-        "syntax/form",
+        "dialog/syntax-form",
         "dialog/position",
         "dialog.rule/invalid",
     ] {
