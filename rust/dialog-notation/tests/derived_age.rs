@@ -93,12 +93,12 @@ const BEST: &str = "(select (item:milk :grocery/best ?n))";
 /// Three rules conclude one price, two of them the same price from facts of
 /// their own.
 const DERIVED_TWICE: &str = "
-(claim (:grocery/tag natural) :demo.grocery/tag)
-(claim (:grocery/quote natural) :demo.grocery/quote)
-(claim (:grocery/list natural) :demo.grocery/list)
-(claim (:grocery/open boolean) :demo.grocery/open)
-(claim (:grocery/checked boolean) :demo.grocery/checked)
-(claim (:grocery/price natural) :demo.grocery/price)
+(claim :grocery/tag :the demo.grocery/tag :as natural)
+(claim :grocery/quote :the demo.grocery/quote :as natural)
+(claim :grocery/list :the demo.grocery/list :as natural)
+(claim :grocery/open :the demo.grocery/open :as boolean)
+(claim :grocery/checked :the demo.grocery/checked :as boolean)
+(claim :grocery/price :the demo.grocery/price :as natural)
 (deduce {:when #{(?i :grocery/tag ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/list ?n) (?i :grocery/checked _)} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/quote ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})";
@@ -106,13 +106,13 @@ const DERIVED_TWICE: &str = "
 /// [`DERIVED_TWICE`], and a rule that puts the price on a cycle of rules and
 /// derives nothing, as nothing is like another.
 const DERIVED_TWICE_ON_A_CYCLE: &str = "
-(claim (:grocery/like entity) :demo.grocery/like)
-(claim (:grocery/tag natural) :demo.grocery/tag)
-(claim (:grocery/quote natural) :demo.grocery/quote)
-(claim (:grocery/list natural) :demo.grocery/list)
-(claim (:grocery/open boolean) :demo.grocery/open)
-(claim (:grocery/checked boolean) :demo.grocery/checked)
-(claim (:grocery/price natural) :demo.grocery/price)
+(claim :grocery/like :the demo.grocery/like :as entity)
+(claim :grocery/tag :the demo.grocery/tag :as natural)
+(claim :grocery/quote :the demo.grocery/quote :as natural)
+(claim :grocery/list :the demo.grocery/list :as natural)
+(claim :grocery/open :the demo.grocery/open :as boolean)
+(claim :grocery/checked :the demo.grocery/checked :as boolean)
+(claim :grocery/price :the demo.grocery/price :as natural)
 (deduce {:when #{(?i :grocery/tag ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/list ?n) (?i :grocery/checked _)} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/quote ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})
@@ -123,11 +123,11 @@ const PRICE: &str = "(select (item:milk :grocery/price ?n))";
 /// The greatest offer of the shops an item is in, which one rule finds by
 /// each of them, or the quote of an item in any.
 const OFFERED: &str = "
-(claim (:grocery/shop* entity) :demo.grocery/shop)
-(claim (:grocery/offer natural) :demo.grocery/offer)
-(claim (:grocery/offered* natural) :demo.grocery/offered)
-(claim (:grocery/quote natural) :demo.grocery/quote)
-(claim (:grocery/price natural) :demo.grocery/price)
+(claim :grocery/shop* :the demo.grocery/shop :as entity)
+(claim :grocery/offer :the demo.grocery/offer :as natural)
+(claim :grocery/offered* :the demo.grocery/offered :as natural)
+(claim :grocery/quote :the demo.grocery/quote :as natural)
+(claim :grocery/price :the demo.grocery/price :as natural)
 (deduce {:when #{(?i :grocery/shop* ?s) (?s :grocery/offer ?n)} :assert #{(?i :grocery/offered* ?n)}})
 (deduce {:when #{(?i :grocery/offered* (max ?n))} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/quote ?n) (?i :grocery/shop* _)} :assert #{(?i :grocery/price ?n)}})";

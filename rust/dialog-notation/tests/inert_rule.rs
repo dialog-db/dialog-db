@@ -17,18 +17,18 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-(claim (:item/a natural) :demo.item/a)
-(claim (:item/b natural) :demo.item/b)
-(claim (:item/c natural) :demo.item/c)
-(claim (:item/d natural) :demo.item/d)
-(claim (:item/f boolean) :demo.item/f)
-(claim (:item/g boolean) :demo.item/g)
-(claim (:item/h boolean) :demo.item/h)
-(claim (:item/in* entity) :demo.item/in)
-(claim (:item/one natural) :demo.item/one)
-(claim (:item/many* natural) :demo.item/many)
-(claim (:item/last natural) :demo.item/last)
-(claim (:item/like entity) :demo.item/like)";
+(claim :item/a :the demo.item/a :as natural)
+(claim :item/b :the demo.item/b :as natural)
+(claim :item/c :the demo.item/c :as natural)
+(claim :item/d :the demo.item/d :as natural)
+(claim :item/f :the demo.item/f :as boolean)
+(claim :item/g :the demo.item/g :as boolean)
+(claim :item/h :the demo.item/h :as boolean)
+(claim :item/in* :the demo.item/in :as entity)
+(claim :item/one :the demo.item/one :as natural)
+(claim :item/many* :the demo.item/many :as natural)
+(claim :item/last :the demo.item/last :as natural)
+(claim :item/like :the demo.item/like :as entity)";
 
 /// What a value comes from, and what is read beside it.
 ///
