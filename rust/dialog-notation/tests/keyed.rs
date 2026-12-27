@@ -43,7 +43,7 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Error {
 
 /// A notebook's blocks, keyed by position.
 const BLOCKS: &str = r#"
-    (claim (:nb/block* {position entity}) :xyz.nb)
+    (claim :nb/block* :the xyz.nb :as {position entity})
 "#;
 
 async fn blocks() -> Result<Notebook> {
@@ -140,9 +140,9 @@ async fn it_refuses_a_keyword_where_a_key_goes() -> Result<()> {
 
 /// A panel's markup and title, each a collection keyed by the variant.
 const PANELS: &str = r#"
-    (claim (:panel/markup {text text}) :xyz.panel.markup)
-    (claim (:panel/title {text text}) :xyz.panel.title)
-    (claim (:panel/owner text) :xyz.panel/owner)
+    (claim :panel/markup :the xyz.panel.markup :as {text text})
+    (claim :panel/title :the xyz.panel.title :as {text text})
+    (claim :panel/owner :the xyz.panel/owner :as text)
 "#;
 
 /// Two collections read by one concept at one key share it: a row is
@@ -154,7 +154,8 @@ async fn it_joins_keyed_lines_that_share_a_key_without_crossing() -> Result<()> 
     notebook
         .submit(&format!(
             r#"{PANELS}
-               (concept (?i :panel/variant* {{:variant ?d :markup ?m :title ?t}})
+               (claim :panel/variant* :the xyz.panel/variant :as {{:markup text :title text :variant text}})
+               (assert (?i :panel/variant* {{:variant ?d :markup ?m :title ?t}})
                  (?i :panel/markup {{?d ?m}})
                  (?i :panel/title {{?d ?t}}))
                (assert (p:1 :panel/markup {{"tui" "[T]"}} :panel/title {{"tui" "Terminal"}}))
@@ -187,7 +188,8 @@ async fn it_repeats_an_unkeyed_line_beside_each_keyed_row() -> Result<()> {
     notebook
         .submit(&format!(
             r#"{PANELS}
-               (concept (?i :panel/owned* {{:variant ?d :markup ?m :owner ?o}})
+               (claim :panel/owned* :the xyz.panel/owned :as {{:markup text :owner text :variant text}})
+               (assert (?i :panel/owned* {{:variant ?d :markup ?m :owner ?o}})
                  (?i :panel/markup {{?d ?m}})
                  (?i :panel/owner ?o))
                (assert (o:1 :panel/markup {{"tui" "[T]"}} :panel/owner "Ann"))
@@ -215,13 +217,13 @@ async fn it_repeats_an_unkeyed_line_beside_each_keyed_row() -> Result<()> {
 /// A thing's name and note, and its display, a collection keyed by the
 /// variant, that two rules conclude into.
 const DISPLAY: &str = r#"
-    (claim (:thing/name text) :xyz.thing/name)
-    (claim (:thing/note text) :xyz.thing/note)
-    (claim (:display/markup {text text}) :xyz.display)
+    (claim :thing/name :the xyz.thing/name :as text)
+    (claim :thing/note :the xyz.thing/note :as text)
+    (claim :display/markup :the xyz.display :as {text text})
     (assert (thing:a :thing/name "A"))
     (assert (thing:a :thing/note "note A"))
-    (deduce (?i :display/markup {"tui" ?m}) (?i :thing/name ?m))
-    (deduce (?i :display/markup {"gui" ?m}) (?i :thing/note ?m))
+    (assert (?i :display/markup {"tui" ?m}) (?i :thing/name ?m))
+    (assert (?i :display/markup {"gui" ?m}) (?i :thing/note ?m))
 "#;
 
 /// Two rules for one entity, told apart by the key: a key constant reads
@@ -252,7 +254,8 @@ async fn it_tells_two_rules_for_one_entity_apart_by_their_key() -> Result<()> {
 /// threads the key: a read giving `:key` reads the block at that key,
 /// one leaving it free every block with its key.
 const CARDS: &str = r#"
-    (concept (?n :nb/card* {:key ?k :block ?b})
+    (claim :nb/card* :the xyz.nb/card :as {:block entity :key any})
+    (assert (?n :nb/card* {:key ?k :block ?b})
       (?n :nb/block* {?k ?b}))
 "#;
 
@@ -302,10 +305,11 @@ async fn it_spreads_entries_in_the_order_of_their_keys() -> Result<()> {
     let mut notebook = blocks().await?;
     notebook
         .submit(
-            r#"(claim (:nb/title text) :xyz.nb/title)
+            r#"(claim :nb/title :the xyz.nb/title :as text)
                (assert (nb:1 :nb/title "Field notes"))
                (assert (nb:2 :nb/title "Untitled"))
-               (concept (?n :nb/outline {:title ?t :blocks [... {?k {:key ?k :block ?b}}]})
+               (claim :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
+               (assert (?n :nb/outline {:title ?t :blocks [... {?k {:key ?k :block ?b}}]})
                  (?n :nb/title ?t)
                  (?n :nb/block* {?k ?b}))"#,
         )
@@ -324,9 +328,9 @@ async fn it_spreads_entries_in_the_order_of_their_keys() -> Result<()> {
 /// meant to key: a rule taking that index for a key concludes from a
 /// value whose type is known when the rule is defined.
 const INDEXED: &str = r#"
-    (claim (:list/at integer) :xyz.list.index/at)
-    (claim (:list/member entity) :xyz.list.index/item)
-    (claim (:list/item {text entity}) :xyz.list.item)
+    (claim :list/at :the xyz.list.index/at :as integer)
+    (claim :list/member :the xyz.list.index/item :as entity)
+    (claim :list/item :the xyz.list.item :as {text entity})
     (assert (list:x :list/at 7 :list/member item:a))
 "#;
 
@@ -344,7 +348,7 @@ async fn it_refuses_a_rule_concluding_an_integer_key() -> Result<()> {
         "{written:?}"
     );
     for rule in [
-        "(deduce (?l :list/item {?at ?i}) (?l :list/at ?at) (?l :list/member ?i))",
+        "(assert (?l :list/item {?at ?i}) (?l :list/at ?at) (?l :list/member ?i))",
         "(induce {:when   #{(?l :list/at ?at)
                             (?l :list/member ?i)}
                   :assert #{(?l :list/item {?at ?i})}})",
@@ -371,11 +375,11 @@ async fn it_reads_every_pair_of_entries_of_two_collections_at_two_keys() -> Resu
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim (:two/source {text text}) :xyz.two.source)
-               (claim (:two/block* {position entity}) :xyz.two.block)
-               (claim (:two/pair* {:name text :source text :at text :block entity})
-                 :xyz.two/pair)
-               (concept (?e :two/pair* {:name ?n :source ?s :at ?p :block ?b})
+            r#"(claim :two/source :the xyz.two.source :as {text text})
+               (claim :two/block* :the xyz.two.block :as {position entity})
+               (claim :two/pair* :the xyz.two/pair
+                 :as {:name text :source text :at text :block entity})
+               (assert (?e :two/pair* {:name ?n :source ?s :at ?p :block ?b})
                  (?e :two/source {?n ?s})
                  (?e :two/block* {?p ?b}))
                (assert (e:1 :two/source {"a" "x"}))
@@ -399,12 +403,12 @@ async fn it_reads_every_pair_of_entries_of_two_collections_at_two_keys() -> Resu
 
 /// Listings by position and by text, a value of any type to key by, and
 /// the reports of what a commit set aside.
-const LISTS: &str = "(claim (:l/at* {position entity}) :xyz.l.at)
-    (claim (:l/named* {text entity}) :xyz.l.named)
-    (claim (:l/seen* entity) :xyz.l/seen)
-    (claim (:r/key any) :xyz.r/key)
-    (claim (:e/add {:item entity}) :xyz.e/add)
-    (claim (:rule/aside* text) {:the :dialog.rule/set-aside})";
+const LISTS: &str = "(claim :l/at* :the xyz.l.at :as {position entity})
+    (claim :l/named* :the xyz.l.named :as {text entity})
+    (claim :l/seen* :the xyz.l/seen :as entity)
+    (claim :r/key :the xyz.r/key :as any)
+    (claim :e/add :the xyz.e/add :as {:item entity})
+    (claim :rule/aside* :the dialog.rule/set-aside :as text)";
 
 /// Whether `error` refuses `key` as one a listing cannot hold: by
 /// position [`Error::Unpositioned`], by text the refusal a write of the
@@ -463,29 +467,46 @@ async fn it_refuses_an_induce_keyed_by_a_constant_its_listing_cannot_hold() -> R
     Ok(())
 }
 
-/// Of the constants the text gives a key, one the listing cannot hold refuses
-/// the rule, whatever order the premises are in; a fallback is one of them.
-/// A key tied to two constants is none, and is refused as that (#1849). The refusal says the write as
-/// its author wrote it, where it is written.
+/// A key tied to two constants is no value, in whatever order it is tied to
+/// them, whether or not the listing could hold either.
+#[dialog_common::test]
+async fn it_refuses_a_key_tied_to_two_constants_in_every_order() -> Result<()> {
+    let refusal = async |ties: &[&str]| -> Result<String> {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(LISTS).await?;
+        let text = format!(
+            "(induce {{:when #{{(_ :e/add! {{:item ?t}}) {}}} :assert #{{(l:1 :l/at* {{?k ?t}})}}}})",
+            ties.join(" ")
+        );
+        let error = refused(&mut notebook, &text).await;
+        assert!(
+            matches!(&error, Error::Refused(why) if why.contains("?k is tied to both")),
+            "{text}: {error:?}"
+        );
+        Ok(error.to_string())
+    };
+    for (one, other) in [("N1", "zz"), ("zz", "yy")] {
+        let (one, other) = (format!("(?k = {one:?})"), format!("(?k = {other:?})"));
+        assert_eq!(
+            refusal(&[&one, &other]).await?,
+            refusal(&[&other, &one]).await?
+        );
+    }
+    Ok(())
+}
+
+/// Of several constants the text gives a key, one the listing cannot hold
+/// refuses the rule, and the first by its text is named, whatever order the
+/// premises are in; a fallback is one of them. The refusal says the write,
+/// where it is written.
 #[dialog_common::test]
 async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
     let coalesced = r#"({:source ?u :fallback "zz"} coalesce ?k)"#;
     let through = r#"({:source ?u :fallback ?f} coalesce ?k)"#;
     for (listing, key, ties) in [
-        (":l/at*", "", vec![r#"(?k = "N1")"#, r#"(?k = "zz")"#]),
-        (
-            ":l/named*",
-            "",
-            vec![r#"(?k = "c d")"#, r#"(?j = "a b")"#, "(?k = ?j)"],
-        ),
+        (":l/at*", "zz", vec![r#"(?k = "zz")"#]),
         (":l/named*", "a b", vec![r#"(?j = "a b")"#, "(?k = ?j)"]),
         (":l/at*", "zz", vec!["(?t :r/key (option ?u))", coalesced]),
-        // A good constant beside it does not make the fallback a key.
-        (
-            ":l/at*",
-            "zz",
-            vec![r#"(?k = "N1")"#, "(?t :r/key (option ?u))", coalesced],
-        ),
         (
             ":l/at*",
             "zz",
@@ -499,7 +520,7 @@ async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
             }
             for write in ["assert", "retract"] {
                 let text = format!(
-                    "(claim (:r/other text) :xyz.r/other)\n(induce {{:when #{{(_ :e/add! {{:item ?t}}) {}}} :{write} #{{(l:1 {listing} {{?k ?t}})}}}})",
+                    "(claim :r/other :the xyz.r/other :as text)\n(induce {{:when #{{(_ :e/add! {{:item ?t}}) {}}} :{write} #{{(l:1 {listing} {{?k ?t}})}}}})",
                     ties.join(" ")
                 );
                 let mut notebook = Notebook::open().await?;
@@ -508,18 +529,52 @@ async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
                 let said = format!("{error:#}");
                 assert!(said.contains("line 2"), "{text}: {said}");
                 let error = error.downcast::<Error>()?;
-                if key.is_empty() {
-                    assert!(
-                        matches!(&error, Error::Refused(why) if why.contains("tied to both")),
-                        "{text}: {error:?}"
-                    );
-                    continue;
-                }
                 assert!(unusable(&error, key), "{text}: {error:?}");
                 if let Error::Unpositioned(write, _) = &error {
-                    assert_eq!(write, &format!("(l:1 {listing} {{?k ?t}})"));
+                    // A key tied to a constant is the constant.
+                    let tied = !text.contains("coalesce");
+                    let key = if tied {
+                        format!("{key:?}")
+                    } else {
+                        "?k".into()
+                    };
+                    assert_eq!(write, &format!("(l:1 {listing} {{{key} ?t}})"));
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// A key tied to a constant beside a `coalesce` that gives it is that
+/// constant, and the `coalesce` is what must come to it: its fallback is no
+/// key, and where it falls back nothing is written.
+#[dialog_common::test]
+async fn it_writes_the_constant_a_coalesced_key_is_tied_to() -> Result<()> {
+    let coalesced = r#"({:source ?u :fallback "zz"} coalesce ?k)"#;
+    let premises = [r#"(?k = "N1")"#, "(?t :r/key (option ?u))", coalesced];
+    let forward = premises.join(" ");
+    let backward = premises.iter().rev().copied().collect::<Vec<_>>().join(" ");
+    for ties in [forward, backward] {
+        for rule in [
+            format!(
+                "(induce {{:when #{{(_ :e/add! {{:item ?t}}) {ties}}} :assert #{{(l:1 :l/at* {{?k ?t}})}}}})"
+            ),
+            format!("(effect (_ :e/add! {{:item ?t}}) {ties} (assert (l:1 :l/at* {{?k ?t}})))"),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(LISTS).await?;
+            notebook
+                .submit(r#"(assert (t:1 :r/key "N1")) (assert (t:2 :r/key "N2"))"#)
+                .await?;
+            notebook.submit(&rule).await?;
+            for item in ["t:1", "t:2", "t:3"] {
+                notebook
+                    .submit(&format!("(assert (e:1 :e/add! {{:item {item}}}))"))
+                    .await?;
+            }
+            let written = notebook.submitted("(select (l:1 :l/at* {?k ?t}))").await?.0;
+            assert_eq!(written, [r#"(l:1 :l/at* {"N1" t:1})"#], "{rule}");
         }
     }
     Ok(())
@@ -602,9 +657,10 @@ async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<
             notebook.submit(LISTS).await?;
             notebook
                 .submit(&format!(
-                    "(claim (:r/derived* any) :xyz.r/derived)
-                     (deduce (?t :r/derived* ?k) (?t :r/key ?k))
-                     (concept (?t :r/keyed {{:k ?k}}) (?t :r/key ?k))
+                    "(claim :r/derived* :the xyz.r/derived :as any)
+                     (assert (?t :r/derived* ?k) (?t :r/key ?k))
+                     (claim :r/keyed :the xyz.r/keyed :as {{:k any}})
+                     (assert (?t :r/keyed {{:k ?k}}) (?t :r/key ?k))
                      (assert (t:1 :r/key {bad:?}))
                      (assert (t:2 :r/key {good:?}))
                      (induce {{:when #{{(_ :e/add! {{:item ?t}}) {read}}}

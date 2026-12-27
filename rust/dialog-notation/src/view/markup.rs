@@ -337,7 +337,7 @@ fn node(
                 }
                 let Syntax::Reference(name) = key else {
                     return Err(refused(format!(
-                        "{key} as an attribute of [:{} …]: an attribute's name is a label",
+                        "{key} as an attribute of [:{} …]: an attribute's name is a keyword",
                         element.tag
                     )));
                 };
@@ -496,7 +496,7 @@ fn readable(kind: &str, label: &str, path: &str, steps: &[String]) -> Result<(),
     }
 }
 
-/// `:on/<kind> (command field: term …)`, or the command beside what the
+/// `:on/<kind> (command {:field term :of …})`, or the command beside what the
 /// page does with the event, `:on/<kind> {:assert (command field: term
 /// …) :prevent-default true :stop-propagation true}`, each flag false
 /// where it is not said. Options with no `:assert` post nothing, and say
@@ -557,12 +557,12 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
     }
     let (Some(command), Some(operand)) = (value.applies(), value.operand()) else {
         return Err(refused(format!(
-            ":on{kind} {value}: an event binds the command it posts, `(todo/toggle todo: ?t)`"
+            ":on{kind} {value}: an event binds the command it posts, `(todo/toggle {{:todo ?t}})`"
         )));
     };
     if !operand.items.is_empty() {
         return Err(refused(format!(
-            ":on{kind} {value}: the command an event posts takes its fields by parameter name"
+            ":on{kind} {value}: the command an event posts takes its fields in a struct"
         )));
     }
     let fields = operand
@@ -760,7 +760,7 @@ mod safety {
     #[test]
     fn it_refuses_an_event_path_with_an_empty_step() {
         for path in ["..x", ".a..b", ".a."] {
-            let text = format!("[:button {{:on/click (todo/go todo: {path})}}]");
+            let text = format!("[:button {{:on/click (todo/go {{:todo {path}}})}}]");
             let refused = read(&text);
             assert!(
                 matches!(&refused, Err(Error::Refused(said)) if said.contains(&format!("`{path}`"))
@@ -768,7 +768,7 @@ mod safety {
                 "{text}: {refused:?}"
             );
         }
-        assert!(read("[:button {:on/click (todo/go todo: .target.value)}]").is_ok());
+        assert!(read("[:button {:on/click (todo/go {:todo .target.value})}]").is_ok());
     }
 
     /// A path reads what the page posts back as a command's field, so it
@@ -786,7 +786,7 @@ mod safety {
             ".currentTarget.parentElement.innerHTML",
             ".",
         ] {
-            let text = format!("[:button {{:on/click (todo/go todo: {path})}}]");
+            let text = format!("[:button {{:on/click (todo/go {{:todo {path}}})}}]");
             let refused = read(&text);
             assert!(
                 matches!(&refused, Err(Error::EventRead(read, instead))
@@ -795,7 +795,7 @@ mod safety {
             );
         }
         let refused = read(
-            "[:button {:data-subject ?n :on/click (todo/go todo: .currentTarget.dataset.subject)}]",
+            "[:button {:data-subject ?n :on/click (todo/go {:todo .currentTarget.dataset.subject})}]",
         );
         assert!(
             matches!(&refused, Err(Error::EventRead(read, instead))
@@ -817,7 +817,7 @@ mod safety {
             ".detail.notebook",
             ".detail.cell.at",
         ] {
-            let text = format!("[:button {{:on/click (todo/go todo: {path})}}]");
+            let text = format!("[:button {{:on/click (todo/go {{:todo {path}}})}}]");
             assert!(read(&text).is_ok(), "{text}: {:?}", read(&text));
         }
     }
@@ -827,7 +827,7 @@ mod safety {
     /// in the author's terms, not in the URI parser's.
     #[test]
     fn it_refuses_an_event_kind_with_a_colon_in_the_authors_terms() {
-        let refused = read("[:button {:on/htmx:after-swap (todo/go todo: ?t)}]");
+        let refused = read("[:button {:on/htmx:after-swap (todo/go {:todo ?t})}]");
         assert!(
             matches!(&refused, Err(Error::Refused(said))
                 if said.contains("`on/htmx:after-swap` holds a `:`")
@@ -843,7 +843,7 @@ mod safety {
     #[test]
     fn it_refuses_an_empty_or_reserved_event_kind() {
         for kind in ["", "dialog.n", "dialog.n.x"] {
-            let text = format!("[:button {{:on/{kind} (todo/go todo: ?t)}}]");
+            let text = format!("[:button {{:on/{kind} (todo/go {{:todo ?t}})}}]");
             assert!(
                 matches!(read(&text), Err(Error::Refused(_) | Error::Reserved(_))),
                 "{text}: {:?}",
@@ -851,7 +851,7 @@ mod safety {
             );
         }
         for kind in ["click", "my-Event.thing", "x_y"] {
-            let text = format!("[:button {{:on/{kind} (todo/go todo: ?t)}}]");
+            let text = format!("[:button {{:on/{kind} (todo/go {{:todo ?t}})}}]");
             assert!(read(&text).is_ok(), "{text}: {:?}", read(&text));
         }
     }

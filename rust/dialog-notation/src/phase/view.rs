@@ -16,8 +16,8 @@
 //! no markup, and a variable no premise binds to markup,
 //! `Error::Unmarked`. It expands to the concept whose premise binds the
 //! markup, each handler lowered to the event of a template,
-//! `(concept (cfg:list :todo/list {:html ?html}) (?todo :todo/title
-//! ?title) (?html = [:ul ... #{[:li {:on/click (todo/pick! item: ?todo)}
+//! `(assert (cfg:list :todo/list {:html ?html}) (?todo :todo/title
+//! ?title) (?html = [:ul ... #{[:li {:on/click (todo/pick! {:item ?todo})}
 //! ?title]}]))`, which the concept's `markup` rule puts in its head, and
 //! from there on it is a concept like any other: its claim is of
 //! cardinality one, and its value is kept as a shape
@@ -41,7 +41,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::{CONCEPT, Parameters, Syntax};
 use crate::written::{Path, Segment};
 
 use super::claim::{Claim, Relations, Type};
@@ -80,11 +80,16 @@ impl Macro for Html {
         if let Some((at, error)) = stray {
             return Err((vec![Segment::Item(at)], error));
         }
-        // The markup stays where it is written: a concept puts a list an
+        // The markup stays where it is written: a rule puts a list an
         // `=` binds a field of its head to in the head (`syntax-bound`),
-        // a concept written by hand as much as this.
+        // a rule written by hand as much as this.
+        let word = match operand.premised() {
+            true => "assert",
+            // An `assert` of a head alone is a write.
+            false => CONCEPT,
+        };
         Ok(Syntax::Application(
-            Box::new(Syntax::Reference("concept".into())),
+            Box::new(Syntax::Reference(word.into())),
             operand,
         ))
     }
@@ -162,7 +167,7 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
                 from += 2;
             }
             let premises = operand.items.get(from..).unwrap_or_default();
-            if let Ok(None) = super::expand::word::concept::bound_at(variable, premises) {
+            if let Ok(None) = super::expand::word::conclude::bound_at(variable, premises) {
                 return Err((
                     at_value,
                     Error::Unmarked(
@@ -243,14 +248,14 @@ fn html_of(value: &Syntax) -> Option<&str> {
 /// `:html` of the head's record `value` to markup is, `(?html = [:ul
 /// …])`; `None` where none does, or the field is no variable. A second
 /// binding of it is refused as a concept's is, [`Error::BoundTwice`]
-/// (`super::expand::word::concept::bound_at`): the view expands to that
+/// (`super::expand::word::conclude::bound_at`): the view expands to that
 /// concept.
 pub(crate) fn markup_at(
     value: &Syntax,
     premises: &[Syntax],
 ) -> Result<Option<usize>, (usize, Error)> {
     match html_of(value) {
-        Some(html) => super::expand::word::concept::bound_at(html, premises),
+        Some(html) => super::expand::word::conclude::bound_at(html, premises),
         None => Ok(None),
     }
 }
@@ -2217,7 +2222,7 @@ fn misfit(
                 }
             },
             Syntax::Constant(value) if numeric(value) => continue,
-            Syntax::Constant(_) | Syntax::Tuple(_) | Syntax::Map(_) => {
+            written if matches!(written, Syntax::Constant(_)) || super::is_composite(written) => {
                 Some(Bound::Written(operand.clone()).said())
             }
             _ => continue,
@@ -2758,7 +2763,7 @@ fn types_with(
                 // holding variables, `(?n = [:b ?t])`: a list or a record
                 // whatever its variables hold.
                 (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)) => {
-                    if !has_variable(value) || matches!(value, Syntax::Tuple(_) | Syntax::Map(_)) {
+                    if !has_variable(value) || super::is_composite(value) {
                         learned.push((name.clone(), Bound::Written(value.clone())));
                     }
                 }
@@ -2953,7 +2958,7 @@ fn has_variable(tree: &Syntax) -> bool {
 }
 
 /// Whether every event the markup a primitive `deduce` writes in its
-/// head binds, `{:html [:li … {:on/change (grocery/toggle item: ?item)}
+/// head binds, `{:html [:li … {:on/change (grocery/toggle {:item ?item})}
 /// …]}`, the core form a view expands to, posts a command of
 /// `relations` with every field of it and no other, as a view's are
 /// ([`commands`]), each filled with what the field holds, as the form's
@@ -3142,7 +3147,7 @@ fn posted(
         if claimed.is_empty() {
             refused.push(at(Error::Refused(format!(
                 ":on{} posts {}, which is no claim in the channel: a page posts a claim in the \
-                 channel by its `!` name, `(claim (:{bare} {{…}}) …)` sent as `(:{bare}! {{…}})`",
+                 channel by its `!` name, `(claim :{bare} :the … :as {{…}})` sent as `(:{bare}! {{…}})`",
                 event.kind,
                 command,
                 bare = command.trim_end_matches('!'),
@@ -3537,8 +3542,8 @@ pub(crate) const EVENT_READS: &str = "`.target.value`, `.currentTarget.value`, \
 /// send beside what the page does with the event, `{:assert SEND
 /// :prevent-default true :stop-propagation true}`, or what the page does
 /// alone, posting nothing, `{:prevent-default true}`, written as the event
-/// of a template, `:on/<kind> (todo/rename! item: ?todo title:
-/// .target.value)`. A field is a variable of the row, a value, or a path
+/// of a template, `:on/<kind> (todo/rename! {:item ?todo :title
+/// .target.value})`. A field is a variable of the row, a value, or a path
 /// into the event of [`EVENT_READS`]. Anything else under an `on…`
 /// attribute is refused: a page would run it. A repeat is looked
 /// through.

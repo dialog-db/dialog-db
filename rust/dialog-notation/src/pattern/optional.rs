@@ -5,7 +5,7 @@
 //! says so where it writes the variable, by the same mark:
 //!
 //! ```clj
-//! (concept (?f :syntax-expansion* `(assert (?p :app/name ?name
+//! (assert (?f :syntax-expansion* `(assert (?p :app/name ?name
 //!                                              :app/nick (option ?nick))))
 //!   (?f :syntax-form `(app/person ?p {:name ?name :nick (option ?nick)})))
 //! ```
@@ -13,7 +13,7 @@
 //! Of a form with a nick, `:app/nick` holds it. Of a form without one,
 //! `:app/nick` is left out of what is asserted. The mark is read so only of
 //! a variable that may hold nothing, and only as the value of a key in what
-//! is asserted, or of the named parts of another form of an author's,
+//! is asserted, or of the fields of another form of an author's,
 //! `(app/log ?item {:note (option ?note)})`, where leaving the key out has a
 //! meaning. A form whose rules need the key does not fit without it, and is
 //! refused where it is used
@@ -70,7 +70,7 @@ fn pairs(node: &Syntax) -> Option<Vec<(&str, &Syntax)>> {
 pub(crate) enum Place {
     /// Among what is asserted: a key left out is a fact not written.
     Asserted,
-    /// Among the named parts of a form of an author's: a key left out is a
+    /// Among the fields of a form of an author's: a key left out is a
     /// part not given.
     Given,
     /// Anywhere else, a premise among them, where there is nothing to leave
@@ -95,7 +95,7 @@ fn authored(node: &Syntax) -> bool {
 }
 
 /// The parts of `node`, which itself stands at `place`: what `(assert …)`
-/// holds is asserted, and what a rule holds under `:assert`; the named parts
+/// holds is asserted, and what a rule holds under `:assert`; the fields
 /// of an author's form are given to it.
 pub(crate) fn parts(node: &Syntax, place: Place) -> Vec<Part<'_>> {
     let part = |key, node| Part { key, node, place };
@@ -126,7 +126,7 @@ pub(crate) fn parts(node: &Syntax, place: Place) -> Vec<Part<'_>> {
     }
     match node {
         Syntax::Application(operator, operand) => {
-            let within = match (node.applies(), place) {
+            let within = match (node.word(), place) {
                 _ if authored(node) => Place::Given,
                 (Some("assert"), _) => Place::Asserted,
                 (Some("retract" | "unless"), _) | (_, Place::Given) => Place::Other,
@@ -267,7 +267,7 @@ fn settle(node: &Syntax, there: &dyn Fn(&str) -> Option<bool>) -> Option<Syntax>
 
 /// Whether `node` is an assertion of nothing, `(assert #{})`.
 fn asserts_empty(node: &Syntax) -> bool {
-    node.applies() == Some("assert")
+    node.word() == Some("assert")
         && node
             .operand()
             .is_some_and(|operand| operand.items.iter().any(is_empty_set))

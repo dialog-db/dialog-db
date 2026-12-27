@@ -13,8 +13,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::primitive::OPTIONAL;
+use crate::primitive::{FOLDS, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
+use crate::view::shape::spread::{Gather, is_rows, parts};
 
 /// The variable under `term`, when it is written under `(:optional …)`.
 fn optional_variable(term: &Syntax) -> Option<&str> {
@@ -34,7 +35,7 @@ fn optional_variable(term: &Syntax) -> Option<&str> {
 }
 
 /// Each field of a read in `tree`, wherever it stands, whose value is a
-/// variable written under `(:optional …)`: its parameter name and the
+/// variable written under `(:optional …)`: its field name and the
 /// variable.
 pub(crate) fn optional_fields(tree: &Syntax, found: &mut Vec<(String, String)>) {
     if let Syntax::Application(operator, operand) = tree {
@@ -229,6 +230,21 @@ fn closed_keeping(
     held_by_itself(body, &mut classes, &consumed)?;
     let mut types = types_asserted(body);
     types_written(head, &mut types);
+    // What a rule's head folds, `(count ?v)`, is a variable its body binds,
+    // so it stays one, and the `=` beside it.
+    let mut folded = Vec::new();
+    if keep != Keep::ReadNumbers {
+        folds(head, &mut folded);
+    }
+    let mut rows = Vec::new();
+    repeated(head, &mut rows);
+    let gathers = !folded.is_empty() || !rows.is_empty();
+    // A rule that concludes a fold groups its rows by the variables of its
+    // head, so what is concluded and what it is of stay variables.
+    let mut grouping = Vec::new();
+    if keep != Keep::ReadNumbers && concludes_a_fold(head) {
+        said(head, &mut grouping);
+    }
     // The variables each `unless` types.
     let within: Vec<Vec<String>> = body
         .iter()
@@ -242,6 +258,15 @@ fn closed_keeping(
         .collect();
     let tied = classes.members(&order);
     fits(&tied, &classes, body)?;
+    // A row a head repeats is told by a variable it is of, so one whose every
+    // variable is tied to a constant keeps them.
+    let fixed: BTreeSet<&String> = tied
+        .iter()
+        .filter(|(root, _)| classes.constant(root).is_some())
+        .flat_map(|(_, members)| members)
+        .collect();
+    let held = (rows.into_iter()).filter(|row| row.iter().all(|name| fixed.contains(name)));
+    folded.extend(held.flatten());
     // What each tied variable becomes.
     let mut becomes: BTreeMap<String, Syntax> = BTreeMap::new();
     // The variable each stands for in a premise that keeps it where the
@@ -260,7 +285,9 @@ fn closed_keeping(
         // a comparison or formula it is compared as written.
         let read = keep != Keep::ReadNumbers
             || members.iter().any(|member| read_by_a_read.contains(member));
-        let typed = types.iter().any(|(name, _)| members.contains(name));
+        let typed = types.iter().any(|(name, _)| members.contains(name))
+            || folded.iter().any(|name| members.contains(name))
+            || grouping.iter().any(|name| members.contains(name));
         let constant = classes
             .constant(&root)
             .filter(|constant| !typed && !(keep_numbers && read && number(constant)));
@@ -292,9 +319,11 @@ fn closed_keeping(
         }
         let into = match constant {
             Some(constant) => constant.clone(),
-            // Two head parameters tied are left as written: one head
-            // parameter for the two changes the head.
-            None if heads.len() > 1 => {
+            // Two variables a select reports are left as written: each is
+            // read as its own relation's type, `3` and `3.0`. So are two of a
+            // head that gathers: which rows a value is gathered from is told
+            // by the variable it is.
+            None if (keep == Keep::ReadNumbers || gathers) && heads.len() > 1 => {
                 for (at, premise) in body.iter().enumerate() {
                     if consumed[at]
                         && equated(premise).is_some_and(|(this, is)| {
@@ -325,7 +354,7 @@ fn closed_keeping(
             }
         }
     }
-    let head = crate::pattern::replaced(head, &becomes);
+    let head = put(head, &becomes, true);
     let body = body
         .iter()
         .zip(&within)
@@ -348,7 +377,7 @@ fn closed_keeping(
                     false => (name.clone(), into.clone()),
                 })
                 .collect();
-            let premise = crate::pattern::replaced(premise, &becomes);
+            let premise = put(premise, &becomes, premise.applies() != Some("unless"));
             let premise = match equated(&premise) {
                 Some((constant @ Syntax::Constant(_), variable)) if turned.contains(&at) => {
                     equality(variable, constant)
@@ -359,6 +388,108 @@ fn closed_keeping(
         })
         .collect();
     Ok((head, body))
+}
+
+/// `tree` with each variable `given` names put in by what it names. What
+/// stands after `'` is data and holds no variable. A value that may be
+/// missing, `(option ?v)`, whose variable is a constant is there, so where
+/// `there` the mark goes with the variable: `:nick (option ?n)` beside
+/// `(?n = "Al")` is `:nick "Al"`. Within a backtick `(option …)` is what the
+/// template or the pattern says, and stays.
+fn put(tree: &Syntax, given: &BTreeMap<String, Syntax>, there: bool) -> Syntax {
+    let each = |part: &Syntax| put(part, given, there);
+    match tree {
+        Syntax::Variable(name) => given.get(name).cloned().unwrap_or_else(|| tree.clone()),
+        Syntax::Application(operator, operand) => {
+            if tree.applies() == Some(QUOTE) {
+                return tree.clone();
+            }
+            if there
+                && let Some(Syntax::Variable(name)) = crate::phase::option(tree)
+                && let Some(constant @ Syntax::Constant(_)) = given.get(name)
+            {
+                return constant.clone();
+            }
+            let there = there && tree.applies() != Some(QUASIQUOTE);
+            let each = |part: &Syntax| put(part, given, there);
+            Syntax::Application(
+                Box::new(each(operator)),
+                Parameters {
+                    items: operand.items.iter().map(each).collect(),
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| (label.clone(), each(term)))
+                        .collect(),
+                },
+            )
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (each(key), each(value)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(each).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Into `found`, the variables that patterns of syntax in `tree` bind to more
+/// than one part, `... ?xs`, or after a `'`, `'?x`. An equality says something
+/// else of such a variable than of one part, so it is kept, and is refused or
+/// asked where the rule is read.
+pub(crate) fn unlike_a_part(tree: &Syntax, syntax: bool, found: &mut BTreeSet<String>) {
+    let special = tree.applies() == Some(QUOTE) || crate::pattern::rest_of(tree).is_some();
+    if syntax && special {
+        let mut within = Vec::new();
+        tree.variables(&mut within);
+        found.extend(within);
+        return;
+    }
+    let syntax = syntax || tree.applies() == Some(QUASIQUOTE);
+    match tree {
+        Syntax::Application(operator, operand) => {
+            unlike_a_part(operator, syntax, found);
+            for part in operand.items.iter().chain(operand.terms.values()) {
+                unlike_a_part(part, syntax, found);
+            }
+        }
+        Syntax::Map(entries) => {
+            for (key, value) in entries {
+                let taken = matches!(key, Syntax::Reference(name) if name == crate::pattern::REST);
+                match (syntax && taken, value) {
+                    (true, Syntax::Variable(name)) => {
+                        found.insert(name.clone());
+                    }
+                    _ => {
+                        unlike_a_part(key, syntax, found);
+                        unlike_a_part(value, syntax, found);
+                    }
+                }
+            }
+        }
+        Syntax::Tuple(items) => {
+            for item in items {
+                unlike_a_part(item, syntax, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The variables of `body` that no equality ties: those only an optional
+/// field binds, and those that hold no one part of a form.
+fn untied(body: &[Syntax]) -> BTreeSet<String> {
+    let mut found = Vec::new();
+    for premise in body {
+        optional_fields(premise, &mut found);
+    }
+    let mut untied = optional_only(body, &found);
+    for premise in body {
+        unlike_a_part(premise, false, &mut untied);
+    }
+    untied
 }
 
 /// The variables the reads in `tree` read where they must hold, within
@@ -424,7 +555,7 @@ fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<boo
 /// the list or record: an `=` with it on either side, `(?h = [:h1 ?t])`,
 /// `([:h1 ?t] = ?h)` or `(?h = {:a ?t})`.
 fn list_bound(premise: &Syntax) -> Option<(&str, &Syntax)> {
-    let composite = |value: &Syntax| matches!(value, Syntax::Tuple(_) | Syntax::Map(_));
+    let composite = crate::phase::is_composite;
     if let Some((Syntax::Variable(bound), "=", list)) = crate::phase::formula_parts(premise)
         && composite(list)
     {
@@ -681,14 +812,9 @@ pub(crate) fn self_held(body: &[Syntax]) -> Result<(), Vec<Error>> {
 /// Refuses premises, `body`, that tie a variable to two constants, or to one
 /// the type written on it does not hold ([`fits`]): the refusals a
 /// definition's closure makes ([`closed`]), made of a form that is not
-/// closed, which would be kept and never hold (#1849).
+/// closed, a view's, which would be kept and never hold (#1849).
 pub(crate) fn contradicted(body: &[Syntax]) -> Result<(), Vec<Error>> {
-    let mut found = Vec::new();
-    for premise in body {
-        optional_fields(premise, &mut found);
-    }
-    let optional = optional_only(body, &found);
-    let (mut classes, _) = tie(body, &optional)?;
+    let (mut classes, _) = tie(body, &untied(body))?;
     if types_asserted(body).is_empty() {
         return Ok(());
     }
@@ -819,9 +945,11 @@ fn types_asserted(body: &[Syntax]) -> Vec<(String, &Syntax)> {
 }
 
 /// Into `found`, each variable `tree` types, `(text ?v)`, `(any ?v)` or
-/// `([:done :todo] ?v)`, with the type as it is written.
+/// `([:done :todo] ?v)`, with the type as it is written. After a backtick or
+/// a `'` such a form is syntax, and types nothing.
 fn types_written<'a>(tree: &'a Syntax, found: &mut Vec<(String, &'a Syntax)>) {
     match tree {
+        Syntax::Application(..) if matches!(tree.applies(), Some(QUASIQUOTE | QUOTE)) => {}
         Syntax::Application(operator, operand) => {
             if let [Syntax::Variable(name)] = operand.items.as_slice()
                 && operand.terms.is_empty()
@@ -843,9 +971,121 @@ fn types_written<'a>(tree: &'a Syntax, found: &mut Vec<(String, &'a Syntax)>) {
     }
 }
 
+/// Whether `word` is one a head folds by.
+fn is_fold(word: &str) -> bool {
+    FOLDS.contains(&word) || word == LIST || word == "distinct"
+}
+
+/// Into `found`, the variables `row` shows itself, and not those of a row it
+/// repeats.
+fn of_a_row(row: &Syntax, found: &mut Vec<String>) {
+    match row {
+        _ if is_rows(row) => {}
+        Syntax::Application(operator, operand) => {
+            of_a_row(operator, found);
+            for part in operand.items.iter().chain(operand.terms.values()) {
+                of_a_row(part, found);
+            }
+        }
+        Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+            of_a_row(key, found);
+            of_a_row(value, found);
+        }),
+        Syntax::Tuple(items) => items.iter().for_each(|item| of_a_row(item, found)),
+        _ => row.variables(found),
+    }
+}
+
+/// Into `found`, the variables of each row `head` repeats, `... #{[:li ?v]}`,
+/// and the key of each it repeats in the order of one.
+fn repeated(head: &Syntax, found: &mut Vec<Vec<String>>) {
+    match head {
+        Syntax::Application(_, operand) => {
+            if let Some((row, key)) = parts(head) {
+                let mut own = Vec::new();
+                of_a_row(row, &mut own);
+                found.push(own);
+                // What the rows are in the order of is a variable too.
+                found.extend(key.map(|key| vec![key.to_string()]));
+            }
+            for part in operand.items.iter().chain(operand.terms.values()) {
+                repeated(part, found);
+            }
+        }
+        Syntax::Map(entries) => entries.iter().for_each(|(_, value)| repeated(value, found)),
+        Syntax::Tuple(items) => items.iter().for_each(|item| repeated(item, found)),
+        _ => {}
+    }
+}
+
+/// Into `found`, each variable `head` folds, `(count ?v)`, or folds by,
+/// `(list ?v :by ?at)`.
+fn folds(head: &Syntax, found: &mut Vec<String>) {
+    match head {
+        Syntax::Application(_, operand) => {
+            if Gather::of(head).is_some() || head.applies().is_some_and(is_fold) {
+                head.variables(found);
+            }
+            if !matches!(head.applies(), Some(QUASIQUOTE | QUOTE)) {
+                for part in operand.items.iter().chain(operand.terms.values()) {
+                    folds(part, found);
+                }
+            }
+        }
+        Syntax::Map(entries) => entries.iter().for_each(|(_, value)| folds(value, found)),
+        Syntax::Tuple(items) => items.iter().for_each(|item| folds(item, found)),
+        _ => {}
+    }
+}
+
+/// Whether a fact `head` concludes is a fold whole, `(?t :o/n (count ?o))`,
+/// and no field of a record.
+fn concludes_a_fold(head: &Syntax) -> bool {
+    let fold = |tree: &Syntax| tree.applies().is_some_and(is_fold);
+    match head {
+        Syntax::Application(_, operand) if crate::phase::is_fact(head) => {
+            let whole = operand
+                .items
+                .chunks(2)
+                .any(|pair| pair.last().is_some_and(fold));
+            // The primitive form, `(_ claim-many {… :is (count ?o)})`.
+            whole || operand.items.iter().any(concludes_a_fold)
+        }
+        Syntax::Application(_, operand) => {
+            (operand.items.iter().chain(operand.terms.values())).any(concludes_a_fold)
+        }
+        Syntax::Map(entries) => entries.iter().any(|(key, value)| {
+            key.as_label() == Some("is") && fold(value) || concludes_a_fold(value)
+        }),
+        Syntax::Tuple(items) => items.iter().any(concludes_a_fold),
+        _ => false,
+    }
+}
+
+/// Into `found`, each variable of `head` but one that only names the layer
+/// a fact is concluded in, `:in ?l`.
+fn said(head: &Syntax, found: &mut Vec<String>) {
+    match head {
+        Syntax::Application(operator, operand) if crate::phase::is_fact(head) => {
+            operator.variables(found);
+            for pair in operand.items.chunks(2) {
+                if pair[0].as_label() != Some("in") {
+                    pair.iter().for_each(|part| part.variables(found));
+                }
+            }
+        }
+        Syntax::Application(_, operand) => (operand.items.iter())
+            .chain(operand.terms.values())
+            .for_each(|part| said(part, found)),
+        Syntax::Map(entries) => entries.iter().for_each(|(_, value)| said(value, found)),
+        Syntax::Tuple(items) => items.iter().for_each(|item| said(item, found)),
+        _ => head.variables(found),
+    }
+}
+
 /// The two sides of `premise` where it is an equality of the body's own,
 /// `(?a = b)`, each a variable or a constant.
-fn equated(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
+pub(crate) fn equated(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
     let Some((this, "=", is)) = crate::phase::formula_parts(premise) else {
         return None;
     };
@@ -1023,7 +1263,7 @@ fn apart(members: &[String], values: &[Syntax]) -> String {
     )
 }
 
-/// `definition`, a `(concept head …)`, closed over its body's equalities
+/// `definition`, an `(assert head …)`, closed over its body's equalities
 /// (see [`closed`]); a variable only an optional field binds is never
 /// tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
@@ -1049,17 +1289,12 @@ fn closed_definition_keeping(
     let Some((head, body)) = operand.items.split_first() else {
         return Ok(definition.clone());
     };
-    let mut found = Vec::new();
-    for premise in body {
-        optional_fields(premise, &mut found);
-    }
-    let optional = optional_only(body, &found);
     let keep = if keep_numbers {
         Keep::Numbers
     } else {
         Keep::Nothing
     };
-    let (head, body) = closed_keeping(head, body, &optional, keep)?;
+    let (head, body) = closed_keeping(head, body, &untied(body), keep)?;
     let mut items = vec![head];
     items.extend(body.into_iter().map(|(_, premise)| premise));
     Ok(Syntax::Application(
@@ -1069,6 +1304,133 @@ fn closed_definition_keeping(
             terms: operand.terms.clone(),
         },
     ))
+}
+
+/// `(deduce {:when #{…} :assert #{…}})` or an `induce` of that shape,
+/// closed over the equalities among the members of its `:when` as
+/// [`closed_deduce`] closes one with its premises in a row: a rule is
+/// one rule in either shape (#1541). What is not its `:when`, what it
+/// writes and its attributes, is its head. The map is its first part, or,
+/// as the reader gives it, its named parts. A form with no such map, or
+/// with a `:when` that is no set, is given back as it is, and so is one
+/// whose equalities are all it holds: they are what must hold.
+pub(crate) fn closed_core(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
+    let Syntax::Application(operator, operand) = definition else {
+        return Ok(definition.clone());
+    };
+    let (when, head) = match (operand.items.as_slice(), operand.terms.get("when")) {
+        ([], Some(when)) => {
+            let mut terms = operand.terms.clone();
+            terms.remove("when");
+            // The named parts as one tree, to be rewritten together.
+            let parts = Parameters {
+                items: Vec::new(),
+                terms,
+            };
+            (when, Syntax::Application(operator.clone(), parts))
+        }
+        ([Syntax::Map(entries)], None) => {
+            let is_when = |key: &Syntax| key.as_label() == Some("when");
+            let Some((_, when)) = entries.iter().find(|(key, _)| is_when(key)) else {
+                return Ok(definition.clone());
+            };
+            let rest = entries.iter().filter(|(key, _)| !is_when(key)).cloned();
+            (when, Syntax::Map(rest.collect()))
+        }
+        _ => return Ok(definition.clone()),
+    };
+    let Syntax::Map(members) = when else {
+        return Ok(definition.clone());
+    };
+    if !crate::select::is_set(when) {
+        return Ok(definition.clone());
+    }
+    let premises: Vec<Syntax> = members.iter().map(|(_, member)| member.clone()).collect();
+    let (head, closed) = closed_deduction(&head, &premises)?;
+    if premises.iter().any(must_hold) && !closed.iter().any(must_hold) {
+        return Ok(definition.clone());
+    }
+    // A set holds a member once: two reads the closure makes one are one.
+    let mut members: Vec<Syntax> = Vec::with_capacity(closed.len());
+    for premise in closed {
+        if !members.contains(&premise) {
+            members.push(premise);
+        }
+    }
+    let when = crate::view::shape::set_of(members.into_iter());
+    Ok(match head {
+        Syntax::Application(operator, mut parts) => {
+            parts.terms.insert("when".to_string(), when);
+            Syntax::Application(operator, parts)
+        }
+        Syntax::Map(mut entries) => {
+            entries.push((super::keyword("when"), when));
+            Syntax::Application(
+                operator.clone(),
+                Parameters {
+                    items: vec![Syntax::Map(entries)],
+                    terms: operand.terms.clone(),
+                },
+            )
+        }
+        _ => definition.clone(),
+    })
+}
+
+/// `(effect trigger :name name premise… (assert fact)… (retract fact)…)`
+/// closed over the equalities among its premises, its trigger one of
+/// them, as [`closed_core`] closes the `induce` it stands for.
+pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {
+    let Syntax::Application(operator, operand) = effect else {
+        return Ok(effect.clone());
+    };
+    let Some((trigger, mut rest)) = operand.items.split_first() else {
+        return Ok(effect.clone());
+    };
+    let mut attributes = Vec::new();
+    while let [key, value, after @ ..] = rest
+        && key.as_label().is_some()
+    {
+        attributes.extend([key.clone(), value.clone()]);
+        rest = after;
+    }
+    let (writes, premises): (Vec<Syntax>, Vec<Syntax>) = rest
+        .iter()
+        .cloned()
+        .partition(|part| matches!(part.applies(), Some("assert" | "retract")));
+    let mut body = vec![trigger.clone()];
+    body.extend(premises);
+    let named = attributes.len();
+    let head = Syntax::Tuple(attributes.into_iter().chain(writes).collect());
+    let (head, body) = closed_deduction(&head, &body)?;
+    // The trigger is a read and no equality, so it is still the first.
+    let (Syntax::Tuple(mut attributes), Some((trigger, premises))) = (head, body.split_first())
+    else {
+        return Ok(effect.clone());
+    };
+    let writes = attributes.split_off(named);
+    let mut items = vec![trigger.clone()];
+    items.extend(attributes);
+    items.extend(premises.iter().cloned());
+    items.extend(writes);
+    Ok(Syntax::Application(
+        operator.clone(),
+        Parameters {
+            items,
+            terms: operand.terms.clone(),
+        },
+    ))
+}
+
+/// `head` and `body` closed as a `deduce`'s are: a tie to a number stays.
+fn closed_deduction(head: &Syntax, body: &[Syntax]) -> Result<(Syntax, Vec<Syntax>), Vec<Error>> {
+    let (head, body) = closed_keeping(head, body, &untied(body), Keep::Numbers)?;
+    Ok((head, body.into_iter().map(|(_, premise)| premise).collect()))
+}
+
+/// Whether `premise` is one that must hold, and no `unless`.
+fn must_hold(premise: &Syntax) -> bool {
+    premise.applies() != Some("unless")
 }
 
 #[cfg(test)]

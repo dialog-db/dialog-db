@@ -166,10 +166,16 @@ pub(crate) fn settle(definition: &mut Definition, written: &Core) -> Result<(), 
             return Err((
                 member.at.clone(),
                 Error::Refused(format!(
-                    "{} is written once and leaves its entity open: a top-level `{}` has no \
-                     premise to bind a variable, so write the entity out",
+                    "{} is written once and leaves its entity open: this `{}` has no premise to \
+                     bind a variable, so write the entity out{}",
                     member.form,
-                    written.kind.word()
+                    written.kind.word(),
+                    match written.kind {
+                        Kind::Assert => {
+                            ", or add the premises that say when it holds, `(assert HEAD premise…)`"
+                        }
+                        _ => "",
+                    }
                 )),
             ));
         }

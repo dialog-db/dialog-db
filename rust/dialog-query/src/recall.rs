@@ -286,6 +286,13 @@ impl Recall {
         self.rows_for_within(this, env, &Descent::default()).await
     }
 
+    /// The entity a read of `asked` evaluates the body for. A head whose
+    /// entity is a constant reads the free run, and keeps the rows of the
+    /// entity asked for.
+    pub(crate) fn seeded<'v>(&self, asked: Option<&'v Value>) -> Option<&'v Value> {
+        asked.filter(|_| self.entity.name().is_some())
+    }
+
     /// [`rows_for`](Self::rows_for), the reads of the body polled on
     /// `descent`: that of the read the rows are recalled for (see
     /// [`nesting`](crate::concept::query::nesting)).
@@ -440,7 +447,7 @@ impl Recall {
                             _ => continue,
                         }
                     }
-                    extension.adopt_citations(row);
+                    extension.adopt_citations(row, None);
                     yield extension;
                 }
             }
