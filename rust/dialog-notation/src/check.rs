@@ -15,7 +15,7 @@ use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
 use crate::primitive::QUOTE;
-use crate::syntax::WHILE;
+use crate::syntax::{CONCEPT, Parameters, WHILE};
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
 use crate::written::{Segment, Written};
@@ -606,6 +606,7 @@ fn checked_without(
         trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
         unlike(&mut checked, &trees, &trial);
+        older(&mut checked, &trees);
         constant(&mut checked, &trees);
         momentary(&mut checked, &trees);
         silenced(&mut checked, &trees, &trial);
@@ -784,6 +785,40 @@ fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
         diagnostic.span = diagnostic.place(&checked.written);
         checked.diagnostics.push(diagnostic);
     }
+}
+
+/// A warning on each form that writes a rule with the older word
+/// ([`older_word`]).
+fn older(checked: &mut Checked, trees: &[Syntax]) {
+    for (at, tree) in trees.iter().enumerate() {
+        let Some(mut diagnostic) = older_word(tree, at) else {
+            continue;
+        };
+        diagnostic.span = diagnostic.place(&checked.written);
+        checked.diagnostics.push(diagnostic);
+    }
+}
+
+/// The warning on `tree`, the form at `at`, where it writes a rule with the
+/// older word, `concept`, itself or in the template of a macro it defines: it is read as `(assert HEAD premise…)`, the same rule.
+pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
+    let form = find(tree, |part| part.applies() == Some(CONCEPT))?;
+    let premised = form.operand().is_some_and(Parameters::premised);
+    let message = match premised {
+        true => {
+            "`concept` is the older word for this rule: write `(assert HEAD premise…)`, which is \
+             the same rule"
+        }
+        false => {
+            "`concept` is the older word for a rule, and this one has no premise, which `assert` \
+             would store as a fact: write markup that is always shown as `(view/html HEAD)`"
+        }
+    };
+    Some(Diagnostic::warned(
+        Some(tree.clone()),
+        vec![Segment::Item(at)],
+        message.to_string(),
+    ))
 }
 
 /// A warning on each rule that needs a command, `(assert (?item
@@ -1480,6 +1515,7 @@ fn read_forms(
     analyzer.undefine_refused(&refused);
     analyzer.settle_derived();
     unlike(&mut checked, &trees, analyzer);
+    older(&mut checked, &trees);
     constant(&mut checked, &trees);
     momentary(&mut checked, &trees);
     silenced(&mut checked, &trees, analyzer);
