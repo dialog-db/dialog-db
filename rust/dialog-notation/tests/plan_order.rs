@@ -147,8 +147,8 @@ fn it_plans_partitions_of_syntax_alike_however_written() -> Result<()> {
         // The variable a pattern writes twice is kept as `0`.
         ["2", "1", "0", "4", "3", "6", "5"],
     ];
-    let claims = "(claim (:s/forms any) :app.s/forms) (claim (:s/note* any) :app.s/note) \
-                  (claim (:s/parted any) :app.s/parted)";
+    let claims = "(claim :s/forms :the app.s/forms :as any) (claim :s/note* :the app.s/note :as any) \
+                  (claim :s/parted :the app.s/parted :as any)";
     let mut first = None;
     for [m, forms, asserts, rest, retracts, others, note] in names {
         let rule = format!(
@@ -220,9 +220,9 @@ fn it_plans_an_election_alike_whatever_it_is_called() -> Result<()> {
         for name in names {
             for (subject, value) in [("x", "v"), ("a", "z"), ("z", "a")] {
                 let concept = format!(
-                    "(claim (:k/m* integer) :mx.k/m) \
-                     (claim (:k/{name} {{:v integer}}) :mx.k/{name}) \
-                     (concept (?{subject} :k/{name} {{:v ({fold} ?{value})}}) \
+                    "(claim :k/m* :the mx.k/m :as integer) \
+                     (claim :k/{name} :the mx.k/{name} :as {{:v integer}}) \
+                     (assert (?{subject} :k/{name} {{:v ({fold} ?{value})}}) \
                      (?{subject} :k/m* ?{value}{from}))"
                 );
                 let checked = check(&Analyzer::new()?, &concept);
@@ -259,9 +259,9 @@ fn it_plans_an_election_alike_whatever_it_is_called() -> Result<()> {
 async fn rows_joined(names: &[&str; 4], firsts: usize, seconds: usize) -> Result<usize> {
     let [first, second, third, fourth] = names;
     let mut book = Notebook::open().await?;
-    let mut facts = String::from("(claim (:k/n* natural) :x.k/n) (assert (x:1 :k/n* 1))\n");
+    let mut facts = String::from("(claim :k/n* :the x.k/n :as natural) (assert (x:1 :k/n* 1))\n");
     for name in names {
-        facts += &format!("(claim (:f/{name}* entity) :x.f/{name})\n");
+        facts += &format!("(claim :f/{name}* :the x.f/{name} :as entity)\n");
     }
     for at in 0..firsts {
         facts +=
@@ -274,7 +274,7 @@ async fn rows_joined(names: &[&str; 4], firsts: usize, seconds: usize) -> Result
     }
     book.submit(&facts).await?;
     book.submit(&format!(
-        "(deduce (?x :k/n* ?m) (?x :k/n* ?n) (?n < 3) ({{:of ?n :with 1}} math-sum ?m)
+        "(assert (?x :k/n* ?m) (?x :k/n* ?n) (?n < 3) ({{:of ?n :with 1}} math-sum ?m)
            (?x :f/{first}* ?p) (?x :f/{second}* ?q) (?p :f/{third}* ?c) (?q :f/{fourth}* ?c))"
     ))
     .await?;

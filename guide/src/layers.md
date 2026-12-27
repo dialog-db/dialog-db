@@ -43,9 +43,9 @@ Most facts do not name one. Three rules say what they mean, and they are the sam
 
 So with no `:in`, a fact is in `:memory`. With a `!` at the end of the relation's name, it is in `:channel`. A fact cannot have both a `!` and an `:in`.
 
-What a [rule](./queries.md#rules) derives is stored nowhere, and is in the layer its conclusion names: `:memory`, unless it says another. A read finds it as it finds a fact stored there. `(concept (?item :grocery/item {:name ?name} :in ?layer) (?item :grocery/name ?name :in ?layer))` concludes each item in the layer that holds its name. A `:memory` conclusion may read other layers, and the other way round.
+What a [rule](./queries.md#rules) derives is stored nowhere, and is in the layer its conclusion names: `:memory`, unless it says another. A read finds it as it finds a fact stored there. `(assert (?item :grocery/item {:name ?name} :in ?layer) (?item :grocery/name ?name :in ?layer))` concludes each item in the layer that holds its name. A `:memory` conclusion may read other layers, and the other way round.
 
-A premise of a [concept](./definitions.md), a view or a rule follows the same table, whoever reads the definition. One that should see the session says `:in :session` itself. Where `:todo/open` is a concept that concludes in `:memory`, `(select (?t :todo/open {:title ?x} :in :session))` finds nothing. What a view derives is always in `:memory`, and a read of it in another layer is refused.
+A premise of a [rule](./definitions.md) or a view follows the same table, whoever reads the definition. One that should see the session says `:in :session` itself. Where a rule concludes `:todo/open` in `:memory`, `(select (?t :todo/open {:title ?x} :in :session))` finds nothing. What a view derives is always in `:memory`, and a read of it in another layer is refused.
 
 An app that never mentions a layer therefore works with the branch and its rules alone. A value that some other layer holds turns up in its reads only through a rule that reads other layers, with an `:in` that names one or with `:in _`.
 
@@ -58,7 +58,7 @@ Only two spellings read across layers. Both say so:
 (select (?item :grocery/done ?done :in _))        ; one value, out of all layers
 ```
 
-With a variable, the answer has one row for each layer that holds a value, and `?layer` says which. With `_`, a relation that holds one value gives one: an election between the layers picks it. A relation that holds many gives them all.
+With a variable, the answer has one row for each layer that holds a value, and `?layer` says which. With `_`, `:grocery/done` gives one value: an election between the layers picks it. A starred read, `:grocery/tag*`, gives every layer's.
 
 Both include the channel. A read with neither never sees a command.
 
@@ -69,7 +69,7 @@ When Bob taps the checkbox next to the eggs, the app does not write that the egg
 A request like this is a **command**. It is a fact in `:channel`, and there is nothing more to it. Its relation is declared like any other, by its plain name:
 
 ```clj
-(claim (:grocery/toggle {:item entity}) :demo.grocery/toggle)
+(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 ```
 
 To **invoke** the command is to write the fact. On its own at the top level it needs no `assert`:
@@ -145,7 +145,7 @@ Dialog runs the rules it finds in the session and memory layers. A rule written 
 
 **What is still open.** What should `:in _` call the newest value, when layers do not share a clock? ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
 
-Two things on this page are how it works now and are still to be confirmed ([#1351](https://github.com/dialog-db/dialog-db/issues/1351)): that `:in :memory` finds what a rule derives while any other named layer does not, and that a read of a concept or a view in another layer is refused.
+Two things on this page are how it works now and are still to be confirmed ([#1351](https://github.com/dialog-db/dialog-db/issues/1351)): that `:in :memory` finds what a rule derives while any other named layer does not, and that a read of a view in another layer is refused.
 
 </div>
 

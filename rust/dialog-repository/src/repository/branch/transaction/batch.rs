@@ -316,35 +316,26 @@ impl Moved {
 /// read hides such a fact, and the commit's retraction of it lands
 /// nothing in the tree, which never held it: the publish retracts it
 /// from the overlay, so the overlay's row does not come back.
-pub(super) fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
+///
+/// `changes` hold the facts each retraction takes
+/// ([`name_retracted`](succession::name_retracted)): the overlay alone does
+/// not say which value a read returns last.
+fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
     let mut retracted = Vec::new();
     if overlay.is_empty() {
         return retracted;
     }
     for (the, of, change) in changes.log() {
+        let Change::Retract(value) = change else {
+            continue;
+        };
         let cell = Selector::new().the(the.clone()).of(of.clone());
-        match change {
-            Change::Retract(value) => {
-                if !overlay.scan(&cell.is(value.clone())).is_empty() {
-                    retracted.push(Fact {
-                        the: the.clone(),
-                        of: of.clone(),
-                        is: value.clone(),
-                    });
-                }
-            }
-            Change::RetractThrough(..) => {
-                let mut held = overlay.numbers(the, of);
-                let named = change.clone().named(&mut held);
-                if held.contains(named.value()) {
-                    retracted.push(Fact {
-                        the: the.clone(),
-                        of: of.clone(),
-                        is: named.value().clone(),
-                    });
-                }
-            }
-            Change::Assert(..) | Change::AssertThrough(..) => {}
+        if !overlay.scan(&cell.is(value.clone())).is_empty() {
+            retracted.push(Fact {
+                the: the.clone(),
+                of: of.clone(),
+                is: value.clone(),
+            });
         }
     }
     retracted
@@ -1280,7 +1271,6 @@ impl TransactionCommit<&Branch> {
         let authority = Identify.perform(env).await?;
         let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
         let overlay = branch.overlay().clone();
-        let retractions = overlay_retractions(&self.changes, &overlay);
 
         // The layers a write named for them lands in once the commit
         // publishes: the stack's, its own `session:` among them, and on
@@ -1308,19 +1298,19 @@ impl TransactionCommit<&Branch> {
             env,
         ))
         .await;
-        let (outcome, induced, shares, durables, dispatched, ticks, declared, owing) = match minted
-        {
-            Ok(minted) => minted,
-            Err(error) => {
-                let refused = Refused {
-                    stack: stack.as_ref(),
-                    base: root.as_ref(),
-                    expected: base_version,
-                    written: &written,
-                };
-                return Err(Box::pin(refused.judge(error, erased(env))).await);
-            }
-        };
+        let (outcome, induced, shares, durables, dispatched, ticks, declared, owing, retractions) =
+            match minted {
+                Ok(minted) => minted,
+                Err(error) => {
+                    let refused = Refused {
+                        stack: stack.as_ref(),
+                        base: root.as_ref(),
+                        expected: base_version,
+                        written: &written,
+                    };
+                    return Err(Box::pin(refused.judge(error, erased(env))).await);
+                }
+            };
 
         // Version-keyed memos are batch-local (see the field docs on
         // `TransactionBatch::snapshot`); content-keyed caches stay
@@ -1462,7 +1452,6 @@ impl TransactionCommit<TransactionBatch> {
             _ => None,
         };
         let amending = amend.is_some();
-        let retractions = overlay_retractions(&self.changes, batch.snapshot.overlay());
         let staged = take(&mut batch.durables);
         let asleep = batch.owing.asleep();
         let written = written_layers(self.stack.as_ref(), &self.changes);
@@ -1483,19 +1472,19 @@ impl TransactionCommit<TransactionBatch> {
             env,
         ))
         .await;
-        let (outcome, induced, shares, durables, dispatched, ticks, declared, owing) = match minted
-        {
-            Ok(minted) => minted,
-            Err(error) => {
-                let refused = Refused {
-                    stack: self.stack.as_ref(),
-                    base: batch.base.as_ref(),
-                    expected: batch.base_version.clone(),
-                    written: &written,
-                };
-                return Err(Box::pin(refused.judge(error, erased(env))).await);
-            }
-        };
+        let (outcome, induced, shares, durables, dispatched, ticks, declared, owing, retractions) =
+            match minted {
+                Ok(minted) => minted,
+                Err(error) => {
+                    let refused = Refused {
+                        stack: self.stack.as_ref(),
+                        base: batch.base.as_ref(),
+                        expected: batch.base_version.clone(),
+                        written: &written,
+                    };
+                    return Err(Box::pin(refused.judge(error, erased(env))).await);
+                }
+            };
         batch.durables = durables;
         batch.owing.installed.extend(owing.installed);
         batch.owing.woke |= owing.woke;
@@ -2156,8 +2145,7 @@ where
             }
         }
     }
-    // A retraction through a type is, from here on, one of the fact the
-    // type reads as its number.
+    // A retraction is, from here on, of the facts it takes.
     let through = Box::pin(succession::name_retracted(
         &composite,
         &shared_metadata(from_ref(&view), &operator),
@@ -2166,14 +2154,15 @@ where
         env,
     ))
     .await?;
+    // The publish takes these out of the overlay.
+    let withdrawn = overlay_retractions(&written, view.to_source().overlay());
     if let Some(asked) = &mut asked {
-        for (layer, fact, held) in through {
-            asked.found(&layer, fact, held);
+        for named in through {
+            asked.named(named);
         }
         let primary = memory_layer();
-        // The publish takes these out of the overlay.
-        for fact in overlay_retractions(&written, view.to_source().overlay()) {
-            asked.found(&primary, fact, true);
+        for fact in &withdrawn {
+            asked.found(&primary, fact.clone(), true);
         }
     }
     // A declaration is read from the primary alone: one written into a
@@ -2550,7 +2539,7 @@ where
         }
     }
     Ok((
-        outcome, induced, ticks, durables, dispatched, ran, declared, owing,
+        outcome, induced, ticks, durables, dispatched, ran, declared, owing, withdrawn,
     ))
 }
 
@@ -2840,8 +2829,9 @@ async fn stands(
 /// transients its rules emitted, its writes into memory layers tick by
 /// tick, the trees it minted for durable layers, by layer, the
 /// commands it dispatched itself, how many ticks its induction ran, the
-/// layer declarations it wrote into the primary, and what its rules owe
-/// the durable layers.
+/// layer declarations it wrote into the primary, what its rules owe the
+/// durable layers, and the facts its own writes take out of the session
+/// overlay.
 pub(super) type Link = (
     Outcome,
     Changes,
@@ -2851,6 +2841,7 @@ pub(super) type Link = (
     u32,
     Vec<Written>,
     Outstanding,
+    Vec<Fact>,
 );
 
 /// How many durable layers one link mints at once.

@@ -143,7 +143,7 @@ impl Stimulus {
             self.rows.push(match change {
                 Change::Assert(is, cardinality) => Instruction::Assert(fact(is), *cardinality),
                 Change::AssertThrough(is, lens) => Instruction::AssertThrough(fact(is), *lens),
-                Change::Retract(is) | Change::RetractThrough(is, _) => {
+                Change::Retract(is) | Change::RetractThrough(is, ..) => {
                     Instruction::Retract(fact(is))
                 }
             });

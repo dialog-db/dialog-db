@@ -9,11 +9,11 @@
 //! | written | expands to | step |
 //! |---|---|---|
 //! | `(effect head attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation attribute…})`, the head's relation its trigger; no head or no write, refused | `effect` |
-//! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
-//! | `(concept (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(concept (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written; bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
-//! | `(concept (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` or `(min ?var)` | `(deduce {… :assert #{(?s :rel (max {:rank ?rank …} :by ?rank))}})`, the whole record of the greatest or the least rank among the rows of this rule | `assert` |
-//! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
-//! | `(view/html head attribute… premise…)` | `(concept head attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro ([`builtin`], `phase/view.rs`) | `view/html` |
+//! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | refused, with the `assert` or the `deduce` of a map that says it | `deduce`, `deduce*` |
+//! | `(assert (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(assert (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written; bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
+//! | `(assert (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` or `(min ?var)` | `(deduce {… :assert #{(?s :rel (max {:rank ?rank …} :by ?rank))}})`, the whole record of the greatest or the least rank among the rows of this rule | `assert` |
+//! | `(assert head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `assert` |
+//! | `(view/html head attribute… premise…)` | `(assert head attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro ([`builtin`], `phase/view.rs`) | `view/html` |
 //!
 //! An attribute is a keyword and a value written right after the head,
 //! `:the :demo.grocery/entry`. It is a key of the core form beside

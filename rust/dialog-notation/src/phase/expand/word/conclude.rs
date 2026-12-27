@@ -16,7 +16,7 @@ use crate::phase::claim::attribute_shape;
 use crate::syntax::{CONCEPT, Parameters, Syntax};
 
 use super::super::super::{
-    apply, apply_parts, fact_parts, formula_parts, keyword, member, wrapped,
+    apply, apply_parts, fact_parts, formula_parts, keyword, member, member_key, wrapped,
 };
 use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, written, wrong};
 
