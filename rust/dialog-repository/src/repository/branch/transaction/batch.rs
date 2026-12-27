@@ -53,7 +53,7 @@ use crate::rules::error::{
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
 use crate::rules::syntax::refuse_joint;
-use crate::rules::{on_attr, source_attr};
+use crate::rules::{EarlierRows, on_attr, source_attr};
 use crate::stack::durable::{
     Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, point, read_failure,
@@ -2472,6 +2472,13 @@ where
     } else {
         None
     };
+    let earlier = match touches_rule_facts {
+        true => EarlierRows::among(changes.iter().map(|(_, the, change)| {
+            let entered = !matches!(change, Change::Retract(_) | Change::RetractThrough(..));
+            (the, change.value(), entered)
+        })),
+        false => EarlierRows::default(),
+    };
     let mut told = Vec::new();
     let writes = owing.woke || !owing.alone.installed.is_empty();
     let ahead = for_arriving(&view, env);
@@ -2525,6 +2532,8 @@ where
         if !touches {
             carry_footprint(&rule_cache, previous.as_ref(), &minted.revision);
         }
+        let then = previous.as_ref().map(|revision| &revision.tree);
+        rule_cache.carry_earlier(then, &minted.revision.tree, earlier);
         carry_revocations(
             &rule_cache,
             previous.as_ref(),

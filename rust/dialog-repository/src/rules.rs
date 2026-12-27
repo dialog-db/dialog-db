@@ -87,7 +87,7 @@ use dialog_query::concept::descriptor::ConceptDescriptor;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::error::EvaluationError;
 use dialog_query::formula::revision::{RevisionParentQuery, RevisionQuery, RevisionSlotQuery};
-use dialog_query::rule::statement::{Reach, derives_entities};
+use dialog_query::rule::statement::{Reach, derives_entities, induces_attr};
 use dialog_query::selection::Standing;
 use dialog_query::session::Quarantine;
 use dialog_query::type_system::Type as Kind;
@@ -748,6 +748,33 @@ const GRAPHS: usize = 2;
 
 /// The rules old bodies move to, each with the entities that hold them.
 pub(crate) type Moves = BTreeMap<Entity, BTreeSet<Entity>>;
+
+/// Whether rows that file an effect as an earlier release did are among those
+/// two trees differ by.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct EarlierRows {
+    pub(crate) entered: bool,
+    pub(crate) left: bool,
+}
+
+impl EarlierRows {
+    /// Those among `rows`: each a relation, a value, and whether it entered.
+    pub(crate) fn among<'r>(rows: impl Iterator<Item = (&'r Relation, &'r Value, bool)>) -> Self {
+        let (induces, mut among) = (induces_attr(), Self::default());
+        for (the, is, entered) in rows {
+            if *the == induces
+                && let Value::Entity(filed) = is
+                && filed.to_string().starts_with("concept:")
+            {
+                match entered {
+                    true => among.entered = true,
+                    false => among.left = true,
+                }
+            }
+        }
+        among
+    }
+}
 
 #[derive(Debug, Default)]
 struct RuleCacheInner {
@@ -2008,6 +2035,26 @@ impl RuleCache {
             inner.earlier.pop_front();
         }
         inner.earlier.push_back((tree.clone(), files));
+    }
+
+    /// Carry whether `then` files an effect as an earlier release did forward
+    /// to `now`, which differs from it by `rows`. An empty tree files none.
+    pub(crate) fn carry_earlier(
+        &self,
+        then: Option<&TreeReference>,
+        now: &TreeReference,
+        rows: EarlierRows,
+    ) {
+        let filed = match then {
+            Some(then) => self.files_earlier(then),
+            None => Some(false),
+        };
+        match filed {
+            Some(false) => self.record_earlier(now, rows.entered),
+            // Another may be left where one is withdrawn.
+            Some(true) if !rows.left => self.record_earlier(now, true),
+            _ => {}
+        }
     }
 
     /// The bodies `tree` holds that an upgrade moves, by the rule each moves

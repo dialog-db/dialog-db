@@ -1658,16 +1658,18 @@ pub(super) async fn read_for_installed<Env: RuleEnv>(view: View<'_>, effect: boo
 /// What the first commit after a pull that brings a rule reads of those `view`
 /// holds, which a commit before it has the time for: whether an effect of an
 /// earlier release is among them ([`alike`]). Where no rule fires at all none
-/// is, and nothing is asked.
+/// is, and nothing is asked. Nor is it where a commit before told, as each
+/// carries what it was told to the next.
 pub(super) fn for_arriving<'a, Env: RuleEnv>(
     view: &View<'a>,
     env: &'a Env,
 ) -> Option<Pin<Box<impl Future<Output = ()> + use<'a, Env>>>> {
     let head = view.revision()?;
     let fires = |filed: &TriggerFootprint| !filed.on.is_empty();
-    view.rule_cache()
-        .of_footprint(head, fires)
-        .filter(|fires| *fires)?;
+    let cache = view.rule_cache();
+    if cache.files_earlier(&head.tree).is_some() || cache.of_footprint(head, fires) != Some(true) {
+        return None;
+    }
     let view = view.clone();
     Some(Box::pin(async move {
         alike::ask_earlier(&view, env).await;

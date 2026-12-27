@@ -49,7 +49,7 @@ use crate::repository::branch::induction::{
 use crate::repository::branch::upgrade::moved_to;
 use crate::repository::fetch::beside_asked;
 use crate::repository::source::{Source, View};
-use crate::rules::{Moves, derives_attr, on_attr, reads_attr, source_attr};
+use crate::rules::{EarlierRows, Moves, derives_attr, on_attr, reads_attr, source_attr};
 use crate::stack::durable::{
     Local, Nodes, Noting, Pointed, Unread, cell, claims as indexed, first_standing, judge,
     on_entity, read_claim, read_failure, tree_named, unreadable_claim,
@@ -283,6 +283,16 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     // Where the difference waits for a remote, what tells the earlier form of
     // a rule it may bring is asked for in the same round trips.
     let primary = beside_asked(primary, foretell(view, &watermark.tree, env), env);
+    // Whether an effect of an earlier release is held is told of the head by
+    // what came, where it is of the tree before.
+    let carry = |rows: &[Instruction]| {
+        let rows = rows.iter().map(|row| {
+            let fact = row.fact();
+            (&fact.the, &fact.is, !matches!(row, Instruction::Retract(_)))
+        });
+        let (then, rows) = (Some(&watermark.tree), EarlierRows::among(rows));
+        view.rule_cache().carry_earlier(then, &head.tree, rows);
+    };
     if !reads.stacked {
         let left = |behind| Lagging {
             behind,
@@ -290,6 +300,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             asleep: None,
         };
         let primary = Box::pin(primary).await?;
+        carry(&primary.rows);
         let dated = installs(from_ref(&primary));
         let owing = Box::pin(left_owed(
             owed,
@@ -325,6 +336,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     let entered = layers(view, reads, changes, since, &archive, env);
     // Boxed, so a commit nothing arrived before does not carry it.
     let (primary, mut entered) = Box::pin(try_join(primary, entered)).await?;
+    carry(&primary.rows);
     let dated = installs(from_ref(&primary));
     entered.dated.extend(within(&memory_layer(), dated));
     entered.rows.insert(0, (memory_layer(), primary.rows));

@@ -29,7 +29,9 @@ use serde_json::{Value as Json, json};
 
 use crate::helpers::{Counting, Order, arrive, connect};
 use crate::rules::{on_attr, source_attr};
-use crate::{Branch, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress};
+use crate::{
+    Branch, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress, Transaction,
+};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -51,6 +53,8 @@ struct Case {
     ahead: bool,
     /// Whether the handle that receives it is a new one.
     reopened: bool,
+    /// Whether the replica installs the rule itself, and nothing arrives.
+    installs: bool,
 }
 
 /// The rules held, and the one that arrives.
@@ -70,6 +74,7 @@ const CASE: Case = Case {
     stacked: false,
     ahead: false,
     reopened: false,
+    installs: false,
 };
 
 /// The relation the arriving rule reads.
@@ -203,13 +208,11 @@ impl Writer {
         pull.perform(&self.env).await?;
         let theirs = self.branch.transaction();
         let theirs = theirs.integrate(named("id:theirs", &format!("theirs {at}"))?);
-        let theirs = match case.rules {
-            Rules::Effects => theirs.assert(triggered(effect(at, SHARED, case.writes)?, SHARED)?),
-            // The rule an upgrade moves an old one to has no trigger.
-            Rules::OldEffects => theirs.assert(effect(at, SHARED, case.writes)?),
-            Rules::Deductions => theirs.assert(deduction(at, SHARED)?),
-        };
-        theirs.commit().publish().perform(&self.env).await?;
+        installing(theirs, case, at)?
+            .commit()
+            .publish()
+            .perform(&self.env)
+            .await?;
         self.push().await
     }
 
@@ -220,14 +223,28 @@ impl Writer {
     }
 }
 
+/// `transaction`, with the rule `at` that arrives in `case`.
+fn installing<'a>(
+    transaction: Transaction<&'a Branch>,
+    case: Case,
+    at: usize,
+) -> Result<Transaction<&'a Branch>> {
+    Ok(match case.rules {
+        Rules::Effects => transaction.assert(triggered(effect(at, SHARED, case.writes)?, SHARED)?),
+        // The rule an upgrade moves an old one to has no trigger.
+        Rules::OldEffects => transaction.assert(effect(at, SHARED, case.writes)?),
+        Rules::Deductions => transaction.assert(deduction(at, SHARED)?),
+    })
+}
+
 fn layer(at: usize) -> Result<Entity> {
     Ok(format!("memory:aside{at}").parse()?)
 }
 
 /// How many round trips the replica of `case` takes for its first commit, and
-/// then to receive a rule, and another: the pull or the sync, and the commit
-/// after it.
-async fn trips(case: Case, count: usize) -> Result<[usize; 3]> {
+/// then to receive a rule, and a second and a third: the pull or the sync, and
+/// the commit after it.
+async fn trips(case: Case, count: usize) -> Result<[usize; 4]> {
     let (session, peer) = test_session_with_peer().await;
     let seed = Seed::new(1904);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -280,10 +297,19 @@ async fn trips(case: Case, count: usize) -> Result<[usize; 3]> {
     };
     let stack = branch.stack().perform(&env).await?;
 
-    let mut trips = [opens.len(), 0, 0];
+    let mut trips = [opens.len(), 0, 0, 0];
     for (at, trips) in trips[1..].iter_mut().enumerate() {
-        writer.send(case, 50_000 + at).await?;
         let ours = named("id:second", &format!("ours {at}"))?;
+        if case.installs {
+            let install = installing(branch.transaction().integrate(ours), case, 50_000 + at)?;
+            env.reset();
+            let install = install.commit().publish().perform(&env);
+            let (done, commits) = env.rounds(Order::Together, install).await;
+            done?;
+            *trips = commits.len();
+            continue;
+        }
+        writer.send(case, 50_000 + at).await?;
         env.reset();
         let (receives, commits) = match case.stacked {
             true => {
@@ -315,8 +341,11 @@ async fn trips(case: Case, count: usize) -> Result<[usize; 3]> {
 /// commit before them take more than it did without a look.
 async fn assert_trips(case: Case, allowed: [usize; 3], after: [usize; 3]) -> Result<()> {
     for (at, count) in [1, 300, 3_000].into_iter().enumerate() {
-        let [opens, first, second] = trips(case, count).await?;
-        println!("TRIPS {case:?} {count}: {first} {second} after {opens}");
+        let [opens, first, second, third] = trips(case, count).await?;
+        println!("TRIPS {case:?} {count}: {first} {second} {third} after {opens}");
+        if std::env::var("COUNT").is_ok() {
+            continue;
+        }
         let many = case.apart || case.rules == Rules::Deductions;
         let opened = [4, 6 + usize::from(many), 7][at];
         assert!(opens <= opened, "{case:?}, {count} held: {opens} to open");
@@ -337,6 +366,7 @@ fn ways(case: Case) -> impl Iterator<Item = Case> {
         (true, false, false),
         (false, true, false),
         (true, false, true),
+        (true, true, false),
     ];
     ways.into_iter()
         .map(move |(stacked, ahead, reopened)| Case {
@@ -416,10 +446,43 @@ async fn it_receives_a_rule_through_a_stack_of_layers_in_no_more_round_trips() -
         ..CASE
     };
     assert_trips(stacked, [3, 4, 4], [1, 1, 2]).await?;
+    let ahead = Case {
+        ahead: true,
+        ..stacked
+    };
+    assert_trips(ahead, [3, 5, 4], [1, 2, 2]).await?;
+    assert_trips(
+        Case {
+            apart: true,
+            ..ahead
+        },
+        [3, 5, 4],
+        [1, 2, 2],
+    )
+    .await?;
     let old = Case {
         rules: Rules::OldEffects,
         writes: "entity:",
         ..stacked
     };
     assert_trips(old, [3, 4, 4], [1, 1, 1]).await
+}
+
+/// A rule the application installs itself, on a branch that holds what the
+/// others do: a commit that fetched nothing waits for nothing.
+#[dialog_common::test]
+async fn it_installs_a_rule_in_no_more_round_trips_than_without_a_look() -> Result<()> {
+    for rules in [Rules::Effects, Rules::Deductions, Rules::OldEffects] {
+        for (apart, ahead) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = Case {
+                rules,
+                apart,
+                ahead,
+                installs: true,
+                ..CASE
+            };
+            assert_trips(case, [2, 3, 3], [0, 0, 0]).await?;
+        }
+    }
+    Ok(())
 }
