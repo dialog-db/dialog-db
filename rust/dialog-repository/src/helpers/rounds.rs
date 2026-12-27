@@ -2,9 +2,12 @@
 //! after the other.
 
 use std::collections::HashSet;
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::mem::take;
-use std::pin::pin;
+use std::pin::{Pin, pin};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Wake, Waker};
 
 use dialog_common::Blake3Hash;
 use dialog_common::time::{Duration, sleep};
@@ -52,6 +55,23 @@ impl Drop for Running<'_> {
     }
 }
 
+/// Wakes the program, and notes that it asked to go on.
+struct Woken {
+    asked: Arc<AtomicBool>,
+    program: Waker,
+}
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.asked.store(true, Ordering::SeqCst);
+        self.program.wake_by_ref();
+    }
+}
+
 impl Gate {
     /// Begin an effect: at once, or once its round is answered where it is
     /// the remote read of a block, `fetched`.
@@ -77,12 +97,22 @@ impl Gate {
     }
 
     /// Poll `work` until it is done, or waits for nothing but what is held.
+    /// One that asks to be polled again, as a join of many reads does after
+    /// some of them, goes on, however long each poll takes.
     async fn settle<W: Future + Unpin>(&self, work: &mut W) -> Option<W::Output> {
         let mut still = 0;
         let mut enough = STILL;
         let mut last = self.0.lock().moves;
+        let asked = Arc::new(AtomicBool::new(false));
         while still < enough {
-            if let Either::Left((done, _)) = select(&mut *work, pin!(sleep(LOOK))).await {
+            let program = poll_fn(|cx| {
+                let waker = Waker::from(Arc::new(Woken {
+                    asked: asked.clone(),
+                    program: cx.waker().clone(),
+                }));
+                Pin::new(&mut *work).poll(&mut Context::from_waker(&waker))
+            });
+            if let Either::Left((done, _)) = select(program, pin!(sleep(LOOK))).await {
                 return Some(done);
             }
             let state = self.0.lock();
@@ -90,7 +120,8 @@ impl Gate {
                 0 => STILL,
                 _ => STILL_RUNNING,
             };
-            match state.moves == last && (state.running == 0 || !state.held.is_empty()) {
+            let goes_on = asked.swap(false, Ordering::SeqCst) || state.moves != last;
+            match !goes_on && (state.running == 0 || !state.held.is_empty()) {
                 true => still += 1,
                 false => still = 0,
             }
