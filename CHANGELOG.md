@@ -715,8 +715,8 @@ What this changes for you:
   `Error::BlankInput` in the notation. In the Rust API it is
   `TypeError::BlankInput`, from the compile of a rule and from
   `PremiseQuery::new`.
-- `(?a = _)`, `(?l = [_ 1])`, and a `coalesce` whose fallback or result is a
-  blank, run as before.
+- `(?a = _)`, `(?l = [_ 1])`, and a `coalesce` whose result is a blank, run as
+  before.
 
 Why: what a check accepts has to run, and no rule another replica stored may stop
 a read.
@@ -2019,6 +2019,32 @@ parts of a call) had no form short of a rule for each length. The syntax
 rules need it for a pattern or a template written once for each part, and
 any rule over a list of records needs it as much.
 
+### A `coalesce` refuses a blank as its fallback
+
+[#2030](https://github.com/dialog-db/dialog-db/pull/2030), for [#1647](https://github.com/dialog-db/dialog-db/issues/1647).
+
+`({:source ?a :fallback _} coalesce ?b)` was accepted. A blank has no value to
+fall back to, so a row whose source has none was dropped.
+
+What this changes for you:
+
+- It is `Error::BlankInput` at the check, in every form that holds premises,
+  asserted or under `unless`.
+- To drop the rows that have no value, ask for the value: `(?e :c/v ?a)` in place
+  of `(?e :c/v (option ?a))`, with no `coalesce`.
+- The Rust API takes such a `coalesce` as before, and a stored rule that holds
+  one answers as before. The text of that rule can not be submitted again as it
+  is.
+- A stored macro whose template writes a blank fallback can no longer be used: the
+  form that uses it is refused with the same error, until the macro is replaced.
+
+Why: a fallback that gives nothing is a mistake its author can cure, and it lost
+rows silently.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity.
+
 ### A list pattern says the last items of a list
 
 A list pattern (`dialog-query`, `ListPattern`) may name items after its run:
@@ -2380,6 +2406,36 @@ accepted has to be one that is read back.
   also stores a body reads first, and typed it so before it took a rule, so no
   store of 0.5.0 holds one it could not read back.
 
+### An effect on a derived relation costs what a commit changed, not what the relation holds
+
+[#1837](https://github.com/dialog-db/dialog-db/pull/1837), for [#1398](https://github.com/dialog-db/dialog-db/issues/1398).
+
+An effect whose trigger a rule derives was evaluated over the whole relation,
+before the commit and after it, to find the rows that came to hold. It is
+evaluated at the entities the commit can have moved a row at.
+
+What this changes for you:
+
+- With 6,000 titles and a label derived from each, the first commit after a
+  pull of one title takes 2 round trips and 3 blocks, where it took 4 and 50.
+  With 60,000 it takes 4 and 5, where it took 12 and 428, and a title written
+  locally takes about 1 ms, where it took about a second.
+- The relation is still read whole where a commit or a pull brings or
+  retracts a rule, where a rule on the way to the trigger reads itself, where
+  a rule reads what another one folds or the `max` or `min` of what another
+  one derives, and where more than 256 documents
+  changed or are reached, or more than 64 through one of them. Where a changed
+  document turns out to be linked from more than 64 others, finding that out
+  takes up to 3 round trips more than before, and up to 4 with two effects.
+
+Why: a local write waited for a read of everything an effect watches, offline
+too.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, no rule's identity moves, and there is
+  nothing to run.
+
 ### A window over a keyed list reads the entries of the window, however it is written
 
 [#1688](https://github.com/dialog-db/dialog-db/pull/1688), for [#1380](https://github.com/dialog-db/dialog-db/issues/1380).
@@ -2670,6 +2726,39 @@ Why: a refusal that names what is not in the document cannot be acted on.
 #### Compatibility and migration
 
 - Nothing stored or synced changes, and there is nothing to run.
+
+### A read from outside a cycle of rules is answered whether a fact was deduced
+
+([#2043](https://github.com/dialog-db/dialog-db/pull/2043),
+[#2026](https://github.com/dialog-db/dialog-db/issues/2026))
+
+An attribute read may ask whether a fact was deduced (`:deduced true`, `false`
+or a variable). Of a relation whose rules read each other in a circle it failed,
+"is derived on a cycle of rules, whose rows keep no cause", and so did one that
+names the fact's cause, which is the same constant for every fact.
+It is answered now, as it is of a relation on no circle: from the stored facts,
+and from the relation's own rules applied once to what the circle settled at.
+
+What this changes for you:
+
+- A replica no longer refuses every commit after a pull that brought together an
+  effect asking this of a relation and rules deriving the relation in a circle.
+- Such an effect or rule can be saved beside such a circle, in either order.
+  The save failed with `CommitError::Induction` where the effect had something
+  to fire on.
+- Of a relation of one value on a circle, a read that asks and one that does not
+  can pick two values, where several derivations of a value differ in how new
+  they are ([#2040](https://github.com/dialog-db/dialog-db/issues/2040)). Off a
+  circle the two agree.
+- A rule *within* the circle that asks this of the same circle still fails the
+  read: it asks before the circle is settled.
+
+Why: each half was accepted where it was written and right by itself, so the
+replica that held both could neither refuse them nor go on.
+
+Compatibility: nothing stored is rewritten and no rule has another identity. A
+replica stuck this way commits again once it runs this release. No read of
+0.5.0 can ask whether a fact was deduced.
 
 ### Breaking: a commit reads the cells it writes to together
 
@@ -9580,8 +9669,9 @@ What this changes for you:
 - Such a rule was accepted, and every read of it failed: "is derived on a
   cycle of rules, whose rows keep no layer, cause, pick ...". It answers now,
   asked once and live. So do the engine's `last` and `top`.
-- A read that binds the layer, the cause or whether a fact was deduced is
-  still refused of such a relation, with the same error less the pick.
+- A read that asked the cause or whether a fact was deduced was still refused
+  of such a relation. It is answered since
+  [#2043](https://github.com/dialog-db/dialog-db/pull/2043).
 
 Why: what the check accepts must answer.
 

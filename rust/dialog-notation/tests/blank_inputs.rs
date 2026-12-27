@@ -7,6 +7,9 @@ use dialog_notation::compiler::check;
 use dialog_notation::syntax_rules::{self, StoredRules};
 use dialog_notation::{Analyzer, Error, Segment};
 use dialog_peer::helpers::test_session_with_peer;
+use dialog_query::rule::DeduceDescriptor;
+use dialog_repository::CommitError;
+use serde_json::json;
 
 #[path = "support/session.rs"]
 mod session;
@@ -30,7 +33,7 @@ const FORMS: [&str; 5] = [
 ];
 
 /// Premises that need a value where a blank stands, and the part it is.
-const BLANK: [(&str, &str); 15] = [
+const BLANK: [(&str, &str); 18] = [
     ("(?a > _)", "its right side"),
     ("(_ < ?a)", "its left side"),
     ("(_ >= 3)", "its left side"),
@@ -39,6 +42,9 @@ const BLANK: [(&str, &str); 15] = [
     ("(_ = _)", "one of its sides"),
     ("(natural _)", "what it types"),
     ("({:source _ :fallback 1} coalesce _)", "`:source`"),
+    ("({:source ?a :fallback _} coalesce _)", "`:fallback`"),
+    ("({:source ?a :fallback _} coalesce 3)", "`:fallback`"),
+    ("({:source _ :fallback _} coalesce _)", "`:fallback`"),
     ("({:of _ :with 1} math-sum _)", "`:of`"),
     ("({:of 1 :with _} math-sum _)", "`:with`"),
     ("({:of _ :with _} math-sum _)", "`:of`"),
@@ -214,15 +220,12 @@ async fn it_writes_nothing_of_a_document_with_one() -> Result<()> {
     Ok(())
 }
 
-/// One blank side of an equality takes the value of the other, and a
-/// `coalesce` whose fallback is a blank passes the rows whose source has a
-/// value.
+/// One blank side of an equality takes the value of the other.
 #[dialog_common::test]
 async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
     for premise in [
         "(?a = _)",
         "(_ = ?a)",
-        "({:source ?a :fallback _} coalesce _)",
         "({:source ?a :fallback 1} coalesce _)",
         "(?e :c/l ?l) (?l = [_ _])",
         "(?e :c/l ?l) ([_ _] = ?l)",
@@ -249,5 +252,48 @@ async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
             .await?;
         assert_eq!(answered.0, ["(c:1 :c/v 3)"], "{premise}");
     }
+    Ok(())
+}
+
+/// Dialog-DB takes a `coalesce` with a blank fallback, which drops a row whose
+/// source has no value: a rule with one that a peer or an older release stored
+/// answers as before, though a check refuses to write it.
+#[dialog_common::test]
+async fn it_answers_a_stored_rule_with_a_blank_fallback() -> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "when": [
+            {
+                "assert": { "with": {
+                    "m": { "the": "xyz.c/m" },
+                    "v": { "the": "xyz.c/v", "optional": true }
+                } },
+                "where": { "this": var("this"), "m": var("m"), "v": var("a") }
+            },
+            { "assert": "coalesce", "where": { "source": var("a"), "fallback": { "?": {} }, "is": var("b") } },
+        ],
+        "deduce": [{
+            "attribute": { "the": "xyz.o/r", "cardinality": "many" },
+            "of": var("this"),
+            "is": var("b"),
+        }],
+    }))?;
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit("(assert (c:1 :c/m 1 :c/v 3)) (assert (c:2 :c/m 2))")
+        .await?;
+    let rule = descriptor.compile()?;
+    notebook
+        .branch
+        .transact(|transaction| {
+            let rule = rule.clone();
+            async move { Ok::<_, CommitError>(transaction.assert(rule)) }
+        })
+        .perform(&notebook.operator)
+        .await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+    assert_eq!(answered.0, ["(c:1 :o/r* 3)"]);
     Ok(())
 }
