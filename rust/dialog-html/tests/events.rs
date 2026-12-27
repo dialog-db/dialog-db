@@ -24,10 +24,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// row, a number and an entity written in the binding, and what the
 /// button holds read off the event.
 const CARDS: &str = r#"
-    (claim (:card/title text) :xyz.card/title)
-    (claim (:card/item {:html any}) :xyz.card/item)
-    (claim (:card/rate {:card entity :title text :stars natural :tag entity :said text})
-      :xyz.card/rate)
+    (claim :card/title :the xyz.card/title :as text)
+    (claim :card/item :the xyz.card/item :as {:html any})
+    (claim :card/rate :the xyz.card/rate
+      :as {:card entity :title text :stars natural :tag entity :said text})
     (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:button {:title ?title

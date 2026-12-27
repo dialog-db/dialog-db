@@ -18,54 +18,54 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/n8 natural8) :xyz.a/n8)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:a/f float) :xyz.a/f)
-(claim (:a/f2 float) :xyz.a/f2)
-(claim (:a/any any) :xyz.a/any)
-(claim (:r/n natural) :xyz.r/n)
-(claim (:r/n8 natural8) :xyz.r/n8)
-(claim (:r/i integer) :xyz.r/i)
-(claim (:r/f float) :xyz.r/f)
-(claim (:r/f2 float) :xyz.r/f2)
-(claim (:a/n16 natural16) :xyz.a/n16)
-(claim (:a/i8 integer8) :xyz.a/i8)
-(claim (:b/f2 float) :xyz.b/f2)
-(claim (:c/n8 natural8) :xyz.c/n8)
-(claim (:c/n16 natural16) :xyz.c/n16)
-(claim (:c/n natural) :xyz.c/n)
-(claim (:c/i integer) :xyz.c/i)
-(claim (:c/i8 integer8) :xyz.c/i8)
-(claim (:c/f float) :xyz.c/f)
-(claim (:c/f2 float) :xyz.c/f2)
-(claim (:c/n8-any any) :xyz.c/n8)
-(claim (:a/n32 natural32) :xyz.a/n32)
-(claim (:a/n64 natural64) :xyz.a/n64)
-(claim (:a/i16 integer16) :xyz.a/i16)
-(claim (:a/i32 integer32) :xyz.a/i32)
-(claim (:a/i64 integer64) :xyz.a/i64)
-(claim (:c/n32 natural32) :xyz.c/n32)
-(claim (:c/n64 natural64) :xyz.c/n64)
-(claim (:c/i16 integer16) :xyz.c/i16)
-(claim (:c/i32 integer32) :xyz.c/i32)
-(claim (:c/i64 integer64) :xyz.c/i64)
-(claim (:any/n16 any) :xyz.c/n16)
-(claim (:any/n32 any) :xyz.c/n32)
-(claim (:any/n64 any) :xyz.c/n64)
-(claim (:any/i8 any) :xyz.c/i8)
-(claim (:any/i16 any) :xyz.c/i16)
-(claim (:any/i32 any) :xyz.c/i32)
-(claim (:any/i64 any) :xyz.c/i64)
-(claim (:c/rec {:v natural8}) :xyz.c/rec)
-(claim (:c/recn {:v natural}) :xyz.c/recn)
-(claim (:c/k {:v natural}) :xyz.c/k)
-(claim (:app/title text) :xyz.app/title)
-(claim (:app/page {:html any}) :xyz.app/page)
-(claim (:app/n {:n natural}) :xyz.app/n)
-(claim (:app/n8 {:n natural8}) :xyz.app/n8)
-(claim (:dst/any any) :xyz.dst/any)
-(claim (:item/page {:html any}) :xyz.item/page)"#;
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/n8 :the xyz.a/n8 :as natural8)
+(claim :a/i :the xyz.a/i :as integer)
+(claim :a/f :the xyz.a/f :as float)
+(claim :a/f2 :the xyz.a/f2 :as float)
+(claim :a/any :the xyz.a/any :as any)
+(claim :r/n :the xyz.r/n :as natural)
+(claim :r/n8 :the xyz.r/n8 :as natural8)
+(claim :r/i :the xyz.r/i :as integer)
+(claim :r/f :the xyz.r/f :as float)
+(claim :r/f2 :the xyz.r/f2 :as float)
+(claim :a/n16 :the xyz.a/n16 :as natural16)
+(claim :a/i8 :the xyz.a/i8 :as integer8)
+(claim :b/f2 :the xyz.b/f2 :as float)
+(claim :c/n8 :the xyz.c/n8 :as natural8)
+(claim :c/n16 :the xyz.c/n16 :as natural16)
+(claim :c/n :the xyz.c/n :as natural)
+(claim :c/i :the xyz.c/i :as integer)
+(claim :c/i8 :the xyz.c/i8 :as integer8)
+(claim :c/f :the xyz.c/f :as float)
+(claim :c/f2 :the xyz.c/f2 :as float)
+(claim :c/n8-any :the xyz.c/n8 :as any)
+(claim :a/n32 :the xyz.a/n32 :as natural32)
+(claim :a/n64 :the xyz.a/n64 :as natural64)
+(claim :a/i16 :the xyz.a/i16 :as integer16)
+(claim :a/i32 :the xyz.a/i32 :as integer32)
+(claim :a/i64 :the xyz.a/i64 :as integer64)
+(claim :c/n32 :the xyz.c/n32 :as natural32)
+(claim :c/n64 :the xyz.c/n64 :as natural64)
+(claim :c/i16 :the xyz.c/i16 :as integer16)
+(claim :c/i32 :the xyz.c/i32 :as integer32)
+(claim :c/i64 :the xyz.c/i64 :as integer64)
+(claim :any/n16 :the xyz.c/n16 :as any)
+(claim :any/n32 :the xyz.c/n32 :as any)
+(claim :any/n64 :the xyz.c/n64 :as any)
+(claim :any/i8 :the xyz.c/i8 :as any)
+(claim :any/i16 :the xyz.c/i16 :as any)
+(claim :any/i32 :the xyz.c/i32 :as any)
+(claim :any/i64 :the xyz.c/i64 :as any)
+(claim :c/rec :the xyz.c/rec :as {:v natural8})
+(claim :c/recn :the xyz.c/recn :as {:v natural})
+(claim :c/k :the xyz.c/k :as {:v natural})
+(claim :app/title :the xyz.app/title :as text)
+(claim :app/page :the xyz.app/page :as {:html any})
+(claim :app/n :the xyz.app/n :as {:n natural})
+(claim :app/n8 :the xyz.app/n8 :as {:n natural8})
+(claim :dst/any :the xyz.dst/any :as any)
+(claim :item/page :the xyz.item/page :as {:html any})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -249,10 +249,10 @@ fn it_refuses_a_result_tied_into_another_number_type() {
 fn it_accepts_a_result_tied_into_its_own_number_type() {
     let mut wrong = Vec::new();
     for document in [
-        "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?r = ?s))",
-        "(deduce (?p :c/n ?r) (?p :a/n ?x) (?r = ?t) ({:of ?x :with 1} math/sum ?t))",
-        "(deduce (?p :c/f2 ?r) (?p :a/n ?x) ({:of ?x :by 2} math/quotient ?s) (?r = ?s))",
-        "(deduce (?p :dst/any ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?r = ?s))",
+        "(assert (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?r = ?s))",
+        "(assert (?p :c/n ?r) (?p :a/n ?x) (?r = ?t) ({:of ?x :with 1} math/sum ?t))",
+        "(assert (?p :c/f2 ?r) (?p :a/n ?x) ({:of ?x :by 2} math/quotient ?s) (?r = ?s))",
+        "(assert (?p :dst/any ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?r = ?s))",
         "(select (?p :a/n ?x) (?p :r/n ?a) (?a = ?b) ({:of ?x :with 1} math/sum ?b))",
         "(view/html (?p :app/page [:h1 {:onclick (:app/n8! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?n = ?s))",
     ] {
@@ -362,7 +362,7 @@ async fn it_concludes_nothing_past_any_sized_width() -> Result<()> {
     ] {
         let read_claim = from.trim_start_matches("xyz.");
         let mut notebook = notebook(&[(from, "x:1", past), (from, "x:2", inside)]).await?;
-        let rule = format!("(deduce (?p :{to} ?r) (?p :{read_claim} ?x) {formula})");
+        let rule = format!("(assert (?p :{to} ?r) (?p :{read_claim} ?x) {formula})");
         let refused = refusals(&rule);
         if !refused.is_empty() {
             wrong.push(format!("{rule}: refused {refused:?}"));
@@ -409,7 +409,7 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
             "12",
         ),
         (
-            "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?s) (?r = ?s))",
+            "(assert (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?s) (?r = ?s))",
             vec!["(select (?p :c/n8 ?v))", "(select (?p :c/n8-any ?v))"],
             "106",
         ),
@@ -460,7 +460,7 @@ async fn it_concludes_nothing_past_the_range_in_an_inferred_concept() -> Result<
     ])
     .await?;
     notebook
-        .submit("(concept (?p :c/z {:v ?r}) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r))")
+        .submit("(assert (?p :c/z {:v ?r}) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r))")
         .await?;
     let found = rows(&mut notebook, "(select (?p :c/z ?v))")
         .await

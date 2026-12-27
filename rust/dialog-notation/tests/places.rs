@@ -18,9 +18,9 @@ const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
 
 /// Two places under one `li` each hold the author: two sibling repeats.
 const APART: &str = r#"
-    (claim (:todo/title text) :xyz.todo/title)
-    (claim (:todo/author* text) :xyz.todo/author)
-    (claim (:todo/apart {:html any}) :xyz.todo/apart)
+    (claim :todo/title :the xyz.todo/title :as text)
+    (claim :todo/author* :the xyz.todo/author :as text)
+    (claim :todo/apart :the xyz.todo/apart :as {:html any})
     (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)

@@ -23,11 +23,11 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// Notebooks, each a section of its cards, a card an item of its title.
 const NOTEBOOKS: &str = r#"
-    (claim (:notebook/name text) :xyz.notebook/name)
-    (claim (:card/notebook entity) :xyz.card/notebook)
-    (claim (:card/title text) :xyz.card/title)
-    (claim (:card/item {:html any}) :xyz.card/item)
-    (claim (:notebook/cards {:html any}) :xyz.notebook/cards)
+    (claim :notebook/name :the xyz.notebook/name :as text)
+    (claim :card/notebook :the xyz.card/notebook :as entity)
+    (claim :card/title :the xyz.card/title :as text)
+    (claim :card/item :the xyz.card/item :as {:html any})
+    (claim :notebook/cards :the xyz.notebook/cards :as {:html any})
     (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:li {:title ?title} ?title]))
@@ -387,8 +387,8 @@ fn count(page: &Page, nodes: &[usize]) -> usize {
 #[dialog_common::test]
 fn it_sends_an_attribute_that_is_not_there_as_none() -> Result<()> {
     const DONE: &str = r#"
-        (claim (:todo/done boolean) :xyz.todo/done)
-        (claim (:todo/item {:html any}) :xyz.todo/item)
+        (claim :todo/done :the xyz.todo/done :as boolean)
+        (claim :todo/item :the xyz.todo/item :as {:html any})
         (view/html (?t :todo/item ?item)
           (?t :todo/done ?done)
           (?item = [:input {:type "checkbox" :checked ?done :aria-checked ?done}]))"#;

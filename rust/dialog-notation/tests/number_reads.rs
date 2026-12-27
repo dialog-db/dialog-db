@@ -62,9 +62,9 @@ fn entities(rows: &[String]) -> BTreeSet<String> {
 /// and does not answer the entities [`met`] names.
 async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
     let mut document = format!(
-        "(claim (:x/typed{many} {word}) :nb.x/n) (claim (:x/all{many} any) :nb.x/n)\n\
-         (claim (:x/member {{:n {word}}}) :nb.x/record) (claim (:x/record {{:n any}}) :nb.x/record)\n\
-         (claim (:x/go boolean) :nb.x/go)\n"
+        "(claim :x/typed{many} :the nb.x/n :as {word}) (claim :x/all{many} :the nb.x/n :as any)\n\
+         (claim :x/member :the nb.x/record :as {{:n {word}}}) (claim :x/record :the nb.x/record :as {{:n any}})\n\
+         (claim :x/go :the nb.x/go :as boolean)\n"
     );
     let every: BTreeSet<String> = (0..STORED.len()).map(|at| format!("p:{at}")).collect();
     let mut questions = Vec::new();
@@ -99,12 +99,12 @@ async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
                 false => &whole,
             };
             for out in ["a", "b", "u", "e", "h"] {
-                document += &format!("(claim (:o/{out}{name} boolean) :nb.o/{out}{name})\n");
+                document += &format!("(claim :o/{out}{name} :the nb.o/{out}{name} :as boolean)\n");
             }
             document += &format!(
-                "(deduce (?p :o/a{name} true) {go} {read} {tie})\n\
-                 (deduce (?p :o/b{name} true) {tie} {read} {go})\n\
-                 (concept (?p :k/c{name} {{:x ?p}}) {read} {tie})\n\
+                "(assert (?p :o/a{name} true) {go} {read} {tie})\n\
+                 (assert (?p :o/b{name} true) {tie} {read} {go})\n\
+                 (assert (?p :k/c{name} {{:x ?p}}) {read} {tie})\n\
                  (effect {go} @name :app/e{name} {read} {tie} (assert (?p :o/e{name} true)))\n\
                  (effect {read} @name :app/h{name} {tie} (assert (?p :o/h{name} true)))\n"
             );
@@ -119,7 +119,7 @@ async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
             ]);
             // A rule negates one plain read: no tie beside it, no pattern.
             if by == 0 {
-                document += &format!("(deduce (?p :o/u{name} true) {go} (unless {read}))\n");
+                document += &format!("(assert (?p :o/u{name} true) {go} (unless {read}))\n");
                 questions.extend([
                     (format!("(select (?p :o/u{name} true))"), unmet.clone()),
                     (format!("(select {go} (unless {read}))"), unmet.clone()),
@@ -191,8 +191,8 @@ fn identities(document: &str) -> Result<Vec<String>> {
     let checked = check(
         &Analyzer::new()?,
         &format!(
-            "(claim (:x/int integer) :nb.x/n) (claim (:x/all any) :nb.x/n)\n\
-             (claim (:o/a boolean) :nb.o/a)\n{document}"
+            "(claim :x/int :the nb.x/n :as integer) (claim :x/all :the nb.x/n :as any)\n\
+             (claim :o/a :the nb.o/a :as boolean)\n{document}"
         ),
     );
     if let Some(refused) = checked.refusals().next() {
@@ -213,7 +213,7 @@ fn identities(document: &str) -> Result<Vec<String>> {
 /// stands.
 #[dialog_common::test]
 fn it_is_one_rule_with_the_number_tied_to_the_read() -> Result<()> {
-    let written = identities("(deduce (?p :o/a true) (?p :x/int 4))")?;
+    let written = identities("(assert (?p :o/a true) (?p :x/int 4))")?;
     assert_eq!(written.len(), 1);
     for body in [
         "(?p :x/int 4.0)",
@@ -222,12 +222,12 @@ fn it_is_one_rule_with_the_number_tied_to_the_read() -> Result<()> {
         "(4 = ?w) (?p :x/int ?w)",
     ] {
         assert_eq!(
-            identities(&format!("(deduce (?p :o/a true) {body})"))?,
+            identities(&format!("(assert (?p :o/a true) {body})"))?,
             written,
             "{body}"
         );
     }
-    let exact = identities("(deduce (?p :o/a true) (?p :x/all 4))")?;
+    let exact = identities("(assert (?p :o/a true) (?p :x/all 4))")?;
     assert_ne!(
         exact, written,
         "a claim of `any` reads each number as it is"
@@ -240,7 +240,7 @@ fn it_is_one_rule_with_the_number_tied_to_the_read() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_number_the_claims_type_does_not_hold() {
     for body in ["(?p :x/int 4.3)", "(?p :x/int ?v) (?v = 4.3)"] {
-        let refused = identities(&format!("(deduce (?p :o/a true) {body})"));
+        let refused = identities(&format!("(assert (?p :o/a true) {body})"));
         let said = refused.expect_err(body).to_string();
         assert!(said.contains("4.3") && said.contains("integer"), "{said}");
     }
@@ -258,11 +258,11 @@ async fn it_finds_an_integer_above_the_greatest_i64() -> Result<()> {
     ] {
         let mut notebook = Notebook::open().await?;
         for document in [
-            "(claim (:x/t integer) :nb.x/n) (claim (:x/all any) :nb.x/n)
-             (claim (:x/k {text integer}) :nb.k) (claim (:x/kall {text any}) :nb.k)
-             (claim (:x/d integer) :nb.x/d)"
+            "(claim :x/t :the nb.x/n :as integer) (claim :x/all :the nb.x/n :as any)
+             (claim :x/k :the nb.k :as {text integer}) (claim :x/kall :the nb.k :as {text any})
+             (claim :x/d :the nb.x/d :as integer)"
                 .to_string(),
-            format!("(deduce (?p :x/d 1) (?p :x/t {number}))"),
+            format!("(assert (?p :x/d 1) (?p :x/t {number}))"),
             format!("(assert (p:9 :x/all {number})) (assert (p:8 :x/all 1))"),
             format!("(assert (p:9 :x/kall {{\"a\" {number}}}))"),
         ] {
@@ -299,9 +299,9 @@ async fn it_asks_an_unless_of_a_number_its_claim_does_not_hold() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook
         .submit(&format!(
-            "(claim (:x/int integer) :nb.x/n) (claim (:x/all any) :nb.x/n)\n\
-             (claim (:o/a boolean) :nb.o/a)\n\
-             (deduce (?p :o/a true) {body}) (concept (?p :k/c {{:x ?v}}) {body})"
+            "(claim :x/int :the nb.x/n :as integer) (claim :x/all :the nb.x/n :as any)\n\
+             (claim :o/a :the nb.o/a :as boolean)\n\
+             (assert (?p :o/a true) {body}) (assert (?p :k/c {{:x ?v}}) {body})"
         ))
         .await?;
     assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
@@ -330,9 +330,9 @@ async fn it_leaves_a_stored_rule_the_meaning_it_was_stored_with() -> Result<()> 
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim (:x/int integer) :nb.x/n) (claim (:x/all any) :nb.x/n)\n\
-             (claim (:o/new boolean) :nb.o/new) (claim (:o/old boolean) :nb.o/old)\n\
-             (deduce (?p :o/new true) (?p :x/int 4))",
+            "(claim :x/int :the nb.x/n :as integer) (claim :x/all :the nb.x/n :as any)\n\
+             (claim :o/new :the nb.o/new :as boolean) (claim :o/old :the nb.o/old :as boolean)\n\
+             (assert (?p :o/new true) (?p :x/int 4))",
         )
         .await?;
     let stored: DeductiveRuleDescriptor = serde_json::from_value(json!({

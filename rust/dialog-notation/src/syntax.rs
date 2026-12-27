@@ -619,7 +619,7 @@ pub enum Syntax {
     Map(Vec<(Syntax, Syntax)>),
     /// A tuple, `[a b]`.
     Tuple(Vec<Syntax>),
-    /// An application with what is said of it, `(concept … @name
+    /// An application with what is said of it, `(assert … @name
     /// :todo/card)`: the application with none of it among its parts, and
     /// each relation in the order written. The way to a part of the
     /// application is the same with it and without it.

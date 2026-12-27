@@ -41,9 +41,9 @@ const KEPT: [&str; 8] = [
 /// The claims every document below writes through.
 fn claims(attribute: &str) -> String {
     format!(
-        "(claim (:t/n text) :xyz.t/n)
-         (claim (:kept/v text) :{attribute})
-         (claim (:t/go {{:n text}}) :xyz.t/go)"
+        "(claim :t/n :the xyz.t/n :as text)
+         (claim :kept/v :the {attribute} :as text)
+         (claim :t/go :the xyz.t/go :as {{:n text}})"
     )
 }
 
@@ -54,7 +54,7 @@ fn writes() -> [(&'static str, &'static str); 3] {
         ("an assert", r#"(assert (x:1 :kept/v "v"))"#),
         (
             "a rule's conclusion",
-            "(deduce (?t :kept/v ?n) (?t :t/n ?n))",
+            "(assert (?t :kept/v ?n) (?t :t/n ?n))",
         ),
         (
             "a command's rule",
@@ -66,7 +66,8 @@ fn writes() -> [(&'static str, &'static str); 3] {
 
 /// What `notebook` holds of `:t/n` and of the kept name.
 async fn held(notebook: &mut Notebook, attribute: &str) -> Result<(Vec<String>, Vec<String>)> {
-    let claims = format!("(claim (:t/n text) :xyz.t/n) (claim (:kept/v text) :{attribute})");
+    let claims =
+        format!("(claim :t/n :the xyz.t/n :as text) (claim :kept/v :the {attribute} :as text)");
     Ok((
         notebook
             .submit(&format!("{claims} (select (?t :t/n ?n))"))
@@ -123,7 +124,7 @@ fn it_reads_a_name_the_engine_keeps() -> Result<()> {
     for attribute in KEPT {
         let read = dialog_notation::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-            &format!("(claim (:kept/v text) :{attribute}) (select (?r :kept/v ?v))"),
+            &format!("(claim :kept/v :the {attribute} :as text) (select (?r :kept/v ?v))"),
         );
         assert!(
             read.refusals().next().is_none(),
@@ -144,7 +145,7 @@ async fn it_takes_the_declarations_an_application_still_writes() -> Result<()> {
         ("dialog.site.param/todo", "text", "site:1", r#""milk""#),
     ] {
         let mut notebook = Notebook::open().await?;
-        let claim = format!("(claim (:kept/v {kind}) :{attribute})");
+        let claim = format!("(claim :kept/v :the {attribute} :as {kind})");
         notebook
             .submit(&format!("{claim} (assert ({of} :kept/v {value}))"))
             .await?;

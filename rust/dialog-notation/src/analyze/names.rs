@@ -190,9 +190,9 @@ mod tests {
     use super::*;
     use crate::{Analyzer, Error, Segment, check_forms};
 
-    const DOCUMENT: &str = "(claim (:c/base text) :xyz.c/base)
-        (concept (?x :c/one ?v) (?x :c/base ?v))
-        (concept (?x :c/two* ?v) (?x :c/one ?v))
+    const DOCUMENT: &str = "(claim :c/base :the xyz.c/base :as text)
+        (assert (?x :c/one ?v) (?x :c/base ?v))
+        (assert (?x :c/two* ?v) (?x :c/one ?v))
         (assert (x:1 :c/two* 1))
         (select (?x :other/one ?v))";
 
@@ -213,9 +213,9 @@ mod tests {
         // A refusal of a relation called `name` touches its readers alone.
         let named = Names::of(
             &crate::parse(
-                "(claim (:c/name text) :xyz.c/name) (claim (:c/age natural) :xyz.c/age)
-                 (concept (?x :c/one ?v) (?x :c/age ?v))
-                 (concept (?x :c/two ?v) (?x :c/name ?v))",
+                "(claim :c/name :the xyz.c/name :as text) (claim :c/age :the xyz.c/age :as natural)
+                 (assert (?x :c/one ?v) (?x :c/age ?v))
+                 (assert (?x :c/two ?v) (?x :c/name ?v))",
             )
             .expect("the document parses"),
             &Rules::prelude(),
@@ -244,34 +244,34 @@ mod tests {
     fn it_judges_a_form_again_beside_the_macros_of_an_earlier_document() -> Result<(), Error> {
         let mut analyzer = Analyzer::new()?;
         let earlier = analyzer.take(&crate::parse(
-            "(claim (:c/base natural) :xyz.c/base)
+            "(claim :c/base :the xyz.c/base :as natural)
              (deduce {:when #{(expand (app/mk ?a))}
-                      :assert #{(syntax (claim (:k/made natural) :xyz.k/made))
-                                (syntax (concept (?t ?a ?y) (?t :c/base ?y)))}
+                      :assert #{(syntax (claim :k/made :the xyz.k/made :as natural))
+                                (syntax (assert (?t ?a ?y) (?t :c/base ?y)))}
                       :name :app/mk})
              (deduce {:when #{(expand (app/rd ?a ?b))}
-                      :assert #{(syntax (concept (?t ?a ?y) (?t ?b ?y) (?t :k/told ?y)))}
+                      :assert #{(syntax (assert (?t ?a ?y) (?t ?b ?y) (?t :k/told ?y)))}
                       :name :app/rd})",
         )?);
         assert_eq!(earlier.refusals().next(), None);
         for (declares, reader) in [
             (
                 "(app/mk :k/other)",
-                "(concept (?x :c/reader ?v) (?x :c/two ?v) (?x :k/made ?v))",
+                "(assert (?x :c/reader ?v) (?x :c/two ?v) (?x :k/made ?v))",
             ),
             (
                 "(app/mk :k/other)",
                 "(select (?x :c/two ?v) (?x :k/made ?v))",
             ),
             (
-                "(claim (:k/told natural) :xyz.k/told)",
+                "(claim :k/told :the xyz.k/told :as natural)",
                 "(app/rd :c/reader :c/two)",
             ),
         ] {
             let text = format!(
                 "{declares}
-                 (concept (?x :c/two ?v) (?x :c/nowhere ?v))
-                 (concept (?x :c/two ?v) (?x :c/base ?v))
+                 (assert (?x :c/two ?v) (?x :c/nowhere ?v))
+                 (assert (?x :c/two ?v) (?x :c/base ?v))
                  {reader}"
             );
             let checked = check_forms(&analyzer, &text);

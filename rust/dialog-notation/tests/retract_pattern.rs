@@ -13,8 +13,8 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = "(claim (:todo/tag* text) :app.todo/tag)
-                      (claim (:todo/title text) :app.todo/title)";
+const CLAIMS: &str = "(claim :todo/tag* :the app.todo/tag :as text)
+                      (claim :todo/title :the app.todo/title :as text)";
 
 /// Two tags and a title on `todo:1`, a tag on `todo:2`.
 async fn seeded() -> Result<Notebook> {
@@ -124,7 +124,7 @@ async fn it_still_refuses_a_variable_no_premise_binds() -> Result<()> {
 async fn refused(document: &str) -> Result<(Result<(), Error>, Vec<String>)> {
     let mut notebook = seeded().await?;
     notebook
-        .submit("(claim (:todo/pt {:x integer :y integer}) :app.todo/pt) (assert (todo:1 :todo/pt {:x 1 :y 2}))")
+        .submit("(claim :todo/pt :the app.todo/pt :as {:x integer :y integer}) (assert (todo:1 :todo/pt {:x 1 :y 2}))")
         .await?;
     let outcome = match notebook.submit(&format!("{CLAIMS} {document}")).await {
         Ok(_) => Ok(()),
@@ -132,7 +132,7 @@ async fn refused(document: &str) -> Result<(Result<(), Error>, Vec<String>)> {
     };
     let mut rows = notebook
         .submit(&format!(
-            "{CLAIMS} (claim (:todo/pt {{:x integer :y integer}}) :app.todo/pt)
+            "{CLAIMS} (claim :todo/pt :the app.todo/pt :as {{:x integer :y integer}})
              (select (?t :todo/tag* ?x)) (select (?t :todo/title ?x)) (select (?t :todo/pt ?p))"
         ))
         .await?
@@ -165,7 +165,7 @@ const UNTOUCHED: [&str; 5] = [
 async fn it_refuses_what_a_retract_by_pattern_does_not_take() -> Result<()> {
     for (document, said) in [
         (
-            "(claim (:todo/pt {:x integer :y integer}) :app.todo/pt) (retract (_ :todo/pt {:x 1 :y _}))",
+            "(claim :todo/pt :the app.todo/pt :as {:x integer :y integer}) (retract (_ :todo/pt {:x 1 :y _}))",
             "inside the value",
         ),
         (
@@ -209,7 +209,7 @@ async fn it_refuses_what_a_retract_by_pattern_does_not_take() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_retract_by_pattern_of_a_concept() -> Result<()> {
     let (outcome, rows) = refused(
-        "(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x)) (retract (todo:1 :todo/item _))",
+        "(assert (?t :todo/item {:title ?x}) (?t :todo/title ?x)) (retract (todo:1 :todo/item _))",
     )
     .await?;
     assert!(

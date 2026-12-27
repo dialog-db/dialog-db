@@ -1,5 +1,5 @@
 //! `!` is shorthand for the channel (R46, milestone 1.2 C1): a claim
-//! declared in no layer, `(claim (:demo/ping {:n text}) :demo.ping/ping)`, is
+//! declared in no layer, `(claim :demo/ping :the demo.ping/ping :as {:n text})`, is
 //! sent and read as `(:demo/ping! {…})`, which is `(:demo/ping {…} :in
 //! :channel)`. A `!` fact names no other layer, `Error::Sent`; a send
 //! into a named channel is written without `!`, `:in channel:outbox`.
@@ -17,8 +17,8 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// A ping, a claim in no layer, and a rule hearing it through `!`.
-const PING: &str = r#"(claim (:demo/ping {:n text}) :demo.ping/ping)
-(claim (:demo/heard* text) :demo.heard/heard)
+const PING: &str = r#"(claim :demo/ping :the demo.ping/ping :as {:n text})
+(claim :demo/heard* :the demo.heard/heard :as text)
 (induce {:when   #{(?task :demo/ping! {:n ?n})}
          :assert #{(?task :demo/heard* ?n)}})"#;
 
@@ -58,7 +58,7 @@ async fn it_reads_bang_as_the_channel() -> Result<()> {
     notebook.submit(PING).await?;
     notebook
         .submit(
-            "(claim (:demo/go text) :demo.go/go)
+            "(claim :demo/go :the demo.go/go :as text)
              (induce {:when   #{(?i :demo/go ?n)}
                       :assert #{(?i :demo/ping {:n ?n} :in :channel)}})",
         )
@@ -184,10 +184,10 @@ async fn on_a_stack(documents: &[&str], reads: &[&str]) -> Result<Vec<Vec<String
 /// is heard there and not in `:channel`.
 #[dialog_common::test]
 async fn it_places_a_fact_with_no_subject_in_the_layer_it_names() -> Result<()> {
-    const CLAIMS: &str = "(claim (:demo/ping {:n text}) :demo.ping/ping)
-        (claim (:demo/note text) :demo.ping/note)
-        (claim (:demo/heard* entity) :demo.ping/heard)
-        (claim (:demo/said* text) :demo.ping/said)
+    const CLAIMS: &str = "(claim :demo/ping :the demo.ping/ping :as {:n text})
+        (claim :demo/note :the demo.ping/note :as text)
+        (claim :demo/heard* :the demo.ping/heard :as entity)
+        (claim :demo/said* :the demo.ping/said :as text)
         (effect (?i :demo/ping! {:n ?n}) @name :demo.ping/hear
           (assert (x:1 :demo/heard* ?i)))
         (effect (:demo/ping {:n ?n} :in channel:outbox) @name :demo.ping/out
@@ -248,8 +248,8 @@ async fn it_places_a_fact_with_no_subject_in_the_layer_it_names() -> Result<()> 
 /// layer (R50), and a fact on its own, in no `assert`, is a fact said bare.
 #[dialog_common::test]
 fn it_refuses_a_misplaced_fact_with_no_subject() -> Result<()> {
-    const CLAIMS: &str = "(claim (:demo/ping {:n text}) :demo.ping/ping)
-        (claim (:demo/m text) :demo.m/m)";
+    const CLAIMS: &str = "(claim :demo/ping :the demo.ping/ping :as {:n text})
+        (claim :demo/m :the demo.m/m :as text)";
     type Is = fn(&Error) -> bool;
     let cases: [(&str, Is); 6] = [
         (r#"(assert (:demo/ping! {:n "a"} :in :session))"#, |e| {
@@ -265,7 +265,7 @@ fn it_refuses_a_misplaced_fact_with_no_subject() -> Result<()> {
             matches!(e, Error::Bare(_))
         }),
         (
-            "(concept (?t :demo/k {:html [:p {:onclick (:demo/ping {:n ?n} :in channel:outbox)} ?n]})
+            "(assert (?t :demo/k {:html [:p {:onclick (:demo/ping {:n ?n} :in channel:outbox)} ?n]})
                (?t :demo/m ?n))",
             |e| matches!(e, Error::Handler(..)),
         ),
@@ -299,8 +299,8 @@ fn it_refuses_a_misplaced_fact_with_no_subject() -> Result<()> {
 /// another channel of a claim declared plainly is still `Error::Sent`.
 #[dialog_common::test]
 async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
-    let document = "(claim (:demo/go! {:n text}) :demo.go/go)
-         (claim (:demo/seen* text) :demo.seen/seen)
+    let document = "(claim :demo/go! :the demo.go/go :as {:n text})
+         (claim :demo/seen* :the demo.seen/seen :as text)
          (assert (x:1 :demo/seen* \"beside\"))";
     let checked = check(&Analyzer::new()?, document);
     let errors: Vec<Error> = checked
@@ -324,7 +324,7 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     assert!(
         rows(
             &mut notebook,
-            "(claim (:demo/seen* text) :demo.seen/seen) (select (?t :demo/seen* ?n :in _))"
+            "(claim :demo/seen* :the demo.seen/seen :as text) (select (?t :demo/seen* ?n :in _))"
         )
         .await?
         .is_empty(),
@@ -332,10 +332,13 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     );
     // A `!` before the star is a `!` name too: declare the plain starred
     // name, `:demo/go*`.
-    let errors: Vec<Error> = check(&Analyzer::new()?, "(claim (:demo/go!* text) :demo.go/go)")
-        .refusals()
-        .filter_map(|said| said.refusal.clone())
-        .collect();
+    let errors: Vec<Error> = check(
+        &Analyzer::new()?,
+        "(claim :demo/go!* :the demo.go/go :as text)",
+    )
+    .refusals()
+    .filter_map(|said| said.refusal.clone())
+    .collect();
     assert!(
         matches!(errors.as_slice(), [Error::BangClaim(_, name, plain)]
             if name == ":demo/go!*" && plain == ":demo/go*"),
@@ -343,8 +346,8 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     );
     let checked = check(
         &Analyzer::new()?,
-        "(claim (:demo/go {:n text}) :demo.go/plain)
-         (claim (:demo/seen* text) :demo.seen/seen)
+        "(claim :demo/go :the demo.go/plain :as {:n text})
+         (claim :demo/seen* :the demo.seen/seen :as text)
          (induce {:when   #{(?t :demo/go! {:n ?n} :in channel:outbox)}
                   :assert #{(?t :demo/seen* ?n)}})",
     );
@@ -361,9 +364,9 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
 fn it_reads_no_bang_of_a_concept() -> Result<()> {
     let checked = check(
         &Analyzer::new()?,
-        "(claim (:demo/n text) :demo.n/n)
-         (concept (?t :demo/named {:n ?n}) (?t :demo/n ?n))
-         (claim (:demo/seen* text) :demo.seen/seen)
+        "(claim :demo/n :the demo.n/n :as text)
+         (assert (?t :demo/named {:n ?n}) (?t :demo/n ?n))
+         (claim :demo/seen* :the demo.seen/seen :as text)
          (induce {:when   #{(?t :demo/named! {:n ?n})}
                   :assert #{(?t :demo/seen* ?n)}})",
     );
@@ -390,7 +393,7 @@ async fn it_posts_a_bang_send_from_a_handler() -> Result<()> {
     notebook.submit(PING).await?;
     let (_, said) = notebook
         .submit(
-            r#"(claim (:demo/button {:html any}) :demo.button/button)
+            r#"(claim :demo/button :the demo.button/button :as {:html any})
                (view/html (?x :demo/button [:button {:onclick (:demo/ping! {:n "a"})} "go"])
                  (?x :demo/heard* _))
                (assert (x:1 :demo/heard* "seed"))"#,
@@ -425,18 +428,18 @@ async fn it_posts_a_bang_send_from_a_handler() -> Result<()> {
 /// written, and the claim's command is still sent and heard.
 #[dialog_common::test]
 async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> {
-    const HEARD: &str = "(claim (:demo/heard* text) :demo.ping/heard)
+    const HEARD: &str = "(claim :demo/heard* :the demo.ping/heard :as text)
         (induce {:when   #{(?t :demo/ping! {:n ?n})}
                  :assert #{(?t :demo/heard* ?n)}})";
-    const CLAIM: &str = "(claim (:demo/ping {:n text}) :demo.ping/ping)";
-    const M: &str = "(claim (:demo/m text) :demo.m/m)";
+    const CLAIM: &str = "(claim :demo/ping :the demo.ping/ping :as {:n text})";
+    const M: &str = "(claim :demo/m :the demo.m/m :as text)";
     for definition in [
-        "(concept (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
-        "(concept (?t :demo/ping! ?n) (?t :demo/m ?n))",
-        "(concept (?t :demo/ping*! {:n ?n}) (?t :demo/m ?n))",
-        "(concept (?t :demo/ping!* {:n ?n}) (?t :demo/m ?n))",
+        "(assert (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
+        "(assert (?t :demo/ping! ?n) (?t :demo/m ?n))",
+        "(assert (?t :demo/ping*! {:n ?n}) (?t :demo/m ?n))",
+        "(assert (?t :demo/ping!* {:n ?n}) (?t :demo/m ?n))",
         "(view/html (?t :demo/ping! [:p ?n]) (?t :demo/m ?n))",
-        "(deduce (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
+        "(assert (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
     ] {
         let mut documents = vec![
             format!("{CLAIM} {M} {definition}"),
@@ -480,8 +483,8 @@ async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> 
 /// other order, `:demo/tag!*`, is refused as misnamed, naming `*!`.
 #[dialog_common::test]
 async fn it_names_a_starred_claims_channel_star_then_bang() -> Result<()> {
-    let tags = "(claim (:demo/tag* text) :demo.tag/tag)
-                (claim (:demo/seen* text) :demo.seen/seen)";
+    let tags = "(claim :demo/tag* :the demo.tag/tag :as text)
+                (claim :demo/seen* :the demo.seen/seen :as text)";
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(&format!(

@@ -83,13 +83,13 @@
          :name   :deduce})
 
 ; Deducing several facts over one body.
-(deduce {:when   #{(expand (deduce* [... ?head] ... {?key ?value} ... ?premise))}
+(deduce {:when   #{(expand (deduce {:when #{... {?key ?value} ... ?premise} :assert #{... ?head}}))}
          :assert #{(syntax (deduce {:when   #{... ?premise}
                                     :assert #{... ?head}
                                     ... {?key ?value}}))}
          :name   :deduce*})
 (deduce {:when   #{(expand (deduce* ?head ... _)) (:fact ?head)}
-         :assert #{(refusal ?head "is a head of `deduce*` not in a list: `(deduce* [(?a :rel v) (?b :rel v)] premise…)` takes its heads in a list")}
+         :assert #{(refusal ?head "is a head of `deduce*` not in a list: `(deduce {:when #{premise…} :assert #{(?a :rel v) (?b :rel v)}})` takes its heads in a list")}
          :name   :deduce*})
 
 ; A concept whose head's field is a variable an `=` among its premises
@@ -100,12 +100,12 @@
 ; by a display macro, `(view/html …)`, it is one concept, and one whose
 ; value holds markup is kept as a shape. The field bound twice is
 ; refused, and so is a premise reading it where the list cannot stand.
-(deduce {:when   #{(expand (concept (?subject ?relation ?value)
+(deduce {:when   #{(expand (assert (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    ({:head (?subject ?relation ?value) :body [... ?premise]}
                     syntax/bound
                     {:head ?head :body [... ?rest]})}
-         :assert #{(syntax (concept ?head ... {?key ?attribute} ... ?rest))}
+         :assert #{(syntax (assert ?head ... {?key ?attribute} ... ?rest))}
          :name   :bound})
 
 ; A concept derives its relation, named by it. Written in full, a dotted
@@ -127,16 +127,15 @@
 ; the ordinary election of one value. With no candidate there is no
 ; record. Where the record has no such field, `syntax/max-field` gives
 ; nothing and the rules below apply.
-(deduce {:when   #{(expand (concept (?subject ?relation ?value)
+(deduce {:when   #{(expand (assert (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:keyword ?relation)
                    ({:relation ?relation :record ?value} syntax/max-field
                     [?rank ?record ?ranks ?records])}
-         :assert #{(syntax (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
-                                     (_ claim/many {:the ?records :of ?slot :is ?record})]
-                             ... ?premise
-                             ({:subject ?subject :rank ?rank} entity/from ?slot)))
-                   (syntax (concept (?subject ?relation ?record)
+         :assert #{(syntax (deduce {:when #{... ?premise
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)}
+                                    :assert #{(_ claim/many {:the ?ranks :of ?subject :is ?rank}) (_ claim/many {:the ?records :of ?slot :is ?record})}}))
+                   (syntax (assert (?subject ?relation ?record)
                              ... {?key ?attribute}
                              (_ claim/max {:the ?ranks :of ?subject :is ?rank})
                              ({:subject ?subject :rank ?rank} entity/from ?slot)
@@ -146,16 +145,15 @@
 
 ; As above, a field written `(min ?rank)`: the concept reads the least
 ; rank, `claim/min`.
-(deduce {:when   #{(expand (concept (?subject ?relation ?value)
+(deduce {:when   #{(expand (assert (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:keyword ?relation)
                    ({:relation ?relation :record ?value} syntax/min-field
                     [?rank ?record ?ranks ?records])}
-         :assert #{(syntax (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
-                                     (_ claim/many {:the ?records :of ?slot :is ?record})]
-                             ... ?premise
-                             ({:subject ?subject :rank ?rank} entity/from ?slot)))
-                   (syntax (concept (?subject ?relation ?record)
+         :assert #{(syntax (deduce {:when #{... ?premise
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)}
+                                    :assert #{(_ claim/many {:the ?ranks :of ?subject :is ?rank}) (_ claim/many {:the ?records :of ?slot :is ?record})}}))
+                   (syntax (assert (?subject ?relation ?record)
                              ... {?key ?attribute}
                              (_ claim/min {:the ?ranks :of ?subject :is ?rank})
                              ({:subject ?subject :rank ?rank} entity/from ?slot)
@@ -163,7 +161,7 @@
                              (?winner = ?record)))}
          :name :min-field})
 
-(deduce {:when   #{(expand (concept (?subject ?relation ?value)
+(deduce {:when   #{(expand (assert (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:relation ?relation)}
          :assert #{(syntax (claim (?relation ?value)
@@ -177,7 +175,7 @@
 ; A short name, `:grocery/item`, derives into the claim of that name
 ; declared for it, or, where none is, into the claim it infers for
 ; itself, its record typed by its premises (`document.rs`).
-(deduce {:when   #{(expand (concept (?subject ?relation ?value)
+(deduce {:when   #{(expand (assert (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:keyword ?relation) (unless (:relation ?relation))}
          :assert #{(syntax (deduce {:when   #{... ?premise}
@@ -188,7 +186,7 @@
 
 ; Any other fact as its head is refused: a concept derives one relation
 ; of one subject.
-(deduce {:when   #{(expand (concept ?head ... _)) (:fact ?head)}
+(deduce {:when   #{(expand (assert ?head ... _)) (:fact ?head)}
          :assert #{(refusal ?head "is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`")}
          :name   :concept})
 

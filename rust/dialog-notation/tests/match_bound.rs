@@ -202,7 +202,7 @@ fn it_takes_a_set_match_within_its_tries_as_one_that_does_not_apply() -> Result<
 /// relation claimed, used `uses` times on distinct entities.
 fn fanning(k: usize, uses: usize) -> String {
     let claims = (0..k)
-        .map(|at| format!("(claim (:g/f{at} text) :xyz.g/f{at})"))
+        .map(|at| format!("(claim :g/f{at} :the xyz.g/f{at} :as text)"))
         .collect::<Vec<_>>()
         .join("\n");
     let conclusions = (0..k)
@@ -291,7 +291,9 @@ fn it_takes_many_uses_of_a_set_pattern_naming_its_member_first() -> Result<()> {
         .map(|at| format!("(app/rec g:e{at} #{{[:id \"x{at}\"] {fields}}})"))
         .collect::<Vec<_>>()
         .join("\n");
-    let refused = refusals(&format!("(claim (:g/id text) :xyz.g/id)\n{rule}\n{uses}"))?;
+    let refused = refusals(&format!(
+        "(claim :g/id :the xyz.g/id :as text)\n{rule}\n{uses}"
+    ))?;
     assert!(
         refused.is_empty(),
         "{:?}",
@@ -484,7 +486,7 @@ fn named_last(uses: usize, members: usize) -> String {
         .map(|at| format!("(app/rec g:e{at} #{{[:id \"x{at}\"] {fields}}})"))
         .collect::<Vec<_>>()
         .join("\n");
-    format!("(claim (:g/id text) :xyz.g/id)\n{rule}\n{uses}")
+    format!("(claim :g/id :the xyz.g/id :as text)\n{rule}\n{uses}")
 }
 
 /// Whether any of `refused` is a use of `rec` refused as `Endless`.
@@ -617,7 +619,7 @@ fn it_gives_a_lone_form_one_verdict_checked_whole_or_form_by_form() -> Result<()
 fn it_takes_uses_of_a_macro_carrying_long_strings() -> Result<()> {
     let uses = |count: usize| {
         let mut text = String::from(
-            "(claim (:g/id text) :xyz.g/id)\n\
+            "(claim :g/id :the xyz.g/id :as text)\n\
              (deduce {:when #{(expand (app/doc ?e ?t))} \
              :assert #{(syntax (assert (?e :g/id ?t)))} :name :doc})\n",
         );
@@ -650,10 +652,10 @@ fn it_takes_uses_of_a_macro_carrying_long_strings() -> Result<()> {
 /// a test in a browser has no clock here, and the native run covers it.
 #[dialog_common::test]
 fn it_checks_form_by_form_in_one_passs_fuel() -> Result<()> {
-    let mut chain = String::from("(concept (?p :app/c0 {:x ?x}) (?p :nope/undeclared ?x))\n");
+    let mut chain = String::from("(assert (?p :app/c0 {:x ?x}) (?p :nope/undeclared ?x))\n");
     for at in 1..=40 {
         chain.push_str(&format!(
-            "(concept (?p :app/c{at} {{:x ?x}}) (?p :app/c{} {{:x ?x}}))\n",
+            "(assert (?p :app/c{at} {{:x ?x}}) (?p :app/c{} {{:x ?x}}))\n",
             at - 1
         ));
     }
@@ -694,7 +696,7 @@ fn it_walks_a_form_again_by_the_rules_in_force() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let earlier = check(
         &analyzer,
-        "(claim (:g/id text) :xyz.g/id)\n\
+        "(claim :g/id :the xyz.g/id :as text)\n\
          (deduce {:when #{(expand (app/doc ?e ?t))} \
          :assert #{(syntax (assert (?e :g/id ?t)))} :name :doc})",
     );
@@ -796,7 +798,7 @@ fn it_keeps_a_forms_text_once_when_checked_form_by_form() -> Result<()> {
         .collect::<Vec<_>>()
         .join(" ");
     let text = format!(
-        "(claim (:t/v any) :xyz.t/v)\n(select (?e :t/v \"{}\") {premises})",
+        "(claim :t/v :the xyz.t/v :as any)\n(select (?e :t/v \"{}\") {premises})",
         "a".repeat(1_000_000)
     );
     let (whole, whole_took) = timed(|| refusals(&text));
@@ -817,10 +819,10 @@ fn it_keeps_a_forms_text_once_when_checked_form_by_form() -> Result<()> {
 /// little to the check form by form. Its text was hashed at every walk.
 #[dialog_common::test]
 fn it_knows_the_rules_in_force_by_a_number() -> Result<()> {
-    let mut chain = String::from("(concept (?p :app/c0 {:x ?x}) (?p :nope/undeclared ?x))\n");
+    let mut chain = String::from("(assert (?p :app/c0 {:x ?x}) (?p :nope/undeclared ?x))\n");
     for at in 1..=20 {
         chain.push_str(&format!(
-            "(concept (?p :app/c{at} {{:x ?x}}) (?p :app/c{} {{:x ?x}}))\n",
+            "(assert (?p :app/c{at} {{:x ?x}}) (?p :app/c{} {{:x ?x}}))\n",
             at - 1
         ));
     }
@@ -887,9 +889,9 @@ fn refused_forms(checked: &dialog_notation::Checked) -> Refused {
 /// The rules the mixed documents use: a concept a padded select reads,
 /// a costly set pattern, a rule whose member is named last and one whose
 /// member is named first.
-const MIXED: &str = r#"(claim (:g/id text) :xyz.g/id)
-(claim (:z/v any) :xyz.z/v)
-(concept (?e :app/z {:v ?v}) (?e :z/v ?v))
+const MIXED: &str = r#"(claim :g/id :the xyz.g/id :as text)
+(claim :z/v :the xyz.z/v :as any)
+(assert (?e :app/z {:v ?v}) (?e :z/v ?v))
 (deduce {:when   #{(expand (app/slow #{?a ?b ?c ?d ?e ?f (:never ?g)}))}
          :assert #{(syntax (assert (app:x :app/slow true)))}
          :name   :app/slow})
@@ -945,9 +947,9 @@ fn record(word: &str, at: usize, members: usize) -> String {
 fn refusal_chain(links: usize) -> Vec<String> {
     (0..links)
         .map(|at| match at {
-            0 => "(concept (?p :app/c0 {:x ?x}) (?p :nope/undeclared ?x))".to_string(),
+            0 => "(assert (?p :app/c0 {:x ?x}) (?p :nope/undeclared ?x))".to_string(),
             _ => format!(
-                "(concept (?p :app/c{at} {{:x ?x}}) (?p :app/c{} {{:x ?x}}))",
+                "(assert (?p :app/c{at} {{:x ?x}}) (?p :app/c{} {{:x ?x}}))",
                 at - 1
             ),
         })
@@ -1043,9 +1045,9 @@ fn it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole() -> Result<(
         .collect::<Vec<_>>()
         .join(" ");
     let mut text = format!(
-        "{SLOW}\n(claim (:memo/text text) :xyz.memo/text)\n\
+        "{SLOW}\n(claim :memo/text :the xyz.memo/text :as text)\n\
          (deduce {{:when #{{(expand (app/mk ?name #{{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}}))}} \
-         :assert #{{(syntax (concept (?t ?name ?x) (?t :memo/text ?x)))}} :name :mk}})\n\
+         :assert #{{(syntax (assert (?t ?name ?x) (?t :memo/text ?x)))}} :name :mk}})\n\
          (app/mk :memo/note #{{[:id \"x\"] {fields}}})\n\
          (select (?t :memo/note ?x))"
     );
@@ -1227,7 +1229,7 @@ const SEEDS: &[u64] = &[1, 5, 7, 13, 22, 24, 28, 40];
 fn it_numbers_a_check_form_by_form_apart_on_any_thread() -> Result<()> {
     let rule = |value: &str| {
         format!(
-            "(claim (:g/id text) :xyz.g/id)\n\
+            "(claim :g/id :the xyz.g/id :as text)\n\
              (deduce {{:when #{{(expand (app/doc ?e ?t))}} \
              :assert #{{(syntax (assert (?e :g/id \"{value}\")))}} :name :doc}})\n\
              (app/doc g:e1 \"orig\")"
@@ -1400,7 +1402,7 @@ fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Resul
             rest.insert(0, dup("A"));
         }
         if again {
-            let concept = "(concept (?e :app/q {:v ?v}) (?e :z/v ?v))".to_string();
+            let concept = "(assert (?e :app/q {:v ?v}) (?e :z/v ?v))".to_string();
             let at = numbers.next(rest.len() + 1);
             rest.insert(at, concept.clone());
             let at = numbers.next(rest.len() + 1);

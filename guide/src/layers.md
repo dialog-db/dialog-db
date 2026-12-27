@@ -67,7 +67,7 @@ When Bob taps the checkbox next to the eggs, the app does not write that the egg
 A request like this is a **command**. It is a fact in `:channel`, and there is nothing more to it. Its relation is declared like any other, by its plain name:
 
 ```clj
-(claim (:grocery/toggle {:item entity}) :demo.grocery/toggle)
+(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 ```
 
 To **invoke** the command is to write the fact. On its own at the top level it needs no `assert`:

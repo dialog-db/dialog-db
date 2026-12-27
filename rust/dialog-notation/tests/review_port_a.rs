@@ -23,15 +23,15 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// The claims the A5 probes read and write.
-const CLAIMS: &str = r#"(claim (:t/rec {:b text :a integer :c (option text)}) :xyz.t/rec)
-    (claim (:t/text text) :xyz.t/text)
-    (claim (:t/num integer) :xyz.t/num)
-    (claim (:t/real float) :xyz.t/real)
-    (claim (:t/ref entity) :xyz.t/ref)
-    (claim (:t/nest {:inner any}) :xyz.t/nest)
-    (claim (:t/at* {text entity}) :xyz.t.at)
-    (claim (:t/name text) :xyz.t/name)
-    (claim (:u/name text) :xyz.u/name)"#;
+const CLAIMS: &str = r#"(claim :t/rec :the xyz.t/rec :as {:b text :a integer :c (option text)})
+    (claim :t/text :the xyz.t/text :as text)
+    (claim :t/num :the xyz.t/num :as integer)
+    (claim :t/real :the xyz.t/real :as float)
+    (claim :t/ref :the xyz.t/ref :as entity)
+    (claim :t/nest :the xyz.t/nest :as {:inner any})
+    (claim :t/at* :the xyz.t.at :as {text entity})
+    (claim :t/name :the xyz.t/name :as text)
+    (claim :u/name :the xyz.u/name :as text)"#;
 
 /// The rows `text` answers on `notebook`'s branch, as trees, checked by
 /// a fresh analyzer (so `text` carries its claims).
@@ -186,23 +186,23 @@ async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_go
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim (:doc/title text) :xyz.doc/title)
-        (claim (:doc/layer entity) :xyz.doc/layer)
-        (claim (:mail/body text) :xyz.mail/body)
-        (claim (:mail/kept text) :xyz.mail/kept)
-        (claim (:mail/mem text) :xyz.mail/mem)
-        (claim (:mail/card {:text text}) :xyz.mail/card)
+            r#"(claim :doc/title :the xyz.doc/title :as text)
+        (claim :doc/layer :the xyz.doc/layer :as entity)
+        (claim :mail/body :the xyz.mail/body :as text)
+        (claim :mail/kept :the xyz.mail/kept :as text)
+        (claim :mail/mem :the xyz.mail/mem :as text)
+        (claim :mail/card :the xyz.mail/card :as {:text text})
         (assert (doc:1 :doc/title "hello"))"#,
         )
         .await?;
     let before = notebook.branch.revision();
     for (written, layer) in [
         (
-            "(deduce (?d :mail/body ?t :in memory:x) (?d :doc/title ?t))",
+            "(assert (?d :mail/body ?t :in memory:x) (?d :doc/title ?t))",
             Some("memory:x"),
         ),
         (
-            "(deduce (?d :mail/mem ?t :in :memory) (?d :doc/title ?t))",
+            "(assert (?d :mail/mem ?t :in :memory) (?d :doc/title ?t))",
             Some(":memory"),
         ),
         (
@@ -218,19 +218,19 @@ async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_go
             None,
         ),
         (
-            "(deduce* [(?d :mail/body ?t :in session:x)] (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in session:x)}})",
             Some("session:x"),
         ),
         (
-            "(deduce* [(?d :mail/body ?t :in channel:outbox)] (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in channel:outbox)}})",
             None,
         ),
         (
-            "(deduce* [(?d :mail/body ?t) (?d :mail/kept ?t :in :session)] (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t) (?d :mail/kept ?t :in :session)}})",
             Some(":session"),
         ),
         (
-            "(deduce (?d :mail/card {:text ?t} :in session:x) (?d :doc/title ?t))",
+            "(assert (?d :mail/card {:text ?t} :in session:x) (?d :doc/title ?t))",
             Some("session:x"),
         ),
     ] {

@@ -725,7 +725,7 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
         let command = match layer == format!(":{CHANNEL}") {
             true => format!(
                 "; a command is a concept of its own, its lines in: {layer}, \
-                 `(concept ({written}-go …) (xyz.… in: {layer} …))`"
+                 `(assert ({written}-go …) (xyz.… in: {layer} …))`"
             ),
             false => String::new(),
         };

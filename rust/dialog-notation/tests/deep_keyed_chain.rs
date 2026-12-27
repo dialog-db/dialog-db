@@ -24,15 +24,15 @@ const DEPTH: usize = 200;
 
 /// The collection the chain starts from, and the entry written there.
 const BASE: &str = r#"
-(claim (:chain/base text) :xyz.chain/base)
+(claim :chain/base :the xyz.chain/base :as text)
 (assert (node:a :chain/base "x"))
-(claim (:k0/item* {text text}) :xyz.k0.item)
+(claim :k0/item* :the xyz.k0.item :as {text text})
 (assert (node:a :k0/item* {"x" "one"}))
 "#;
 
 /// A relation nothing in the chain touches.
 const UNRELATED: &str = r#"
-(claim (:note/body text) :xyz.note/body)
+(claim :note/body :the xyz.note/body :as text)
 (assert (note:a :note/body "kept"))
 "#;
 
@@ -42,7 +42,7 @@ fn chain() -> String {
     let mut text = String::new();
     for at in 1..DEPTH {
         text.push_str(&format!(
-            "(claim (:k{at}/item* {{text text}}) :xyz.k{at}.item)\n(deduce (?l :k{at}/item* {{?k ?v}})\n  (?l :k{}/item* {{?k ?v}}))\n",
+            "(claim :k{at}/item* :the xyz.k{at}.item :as {{text text}})\n(assert (?l :k{at}/item* {{?k ?v}})\n  (?l :k{}/item* {{?k ?v}}))\n",
             at - 1
         ));
     }
@@ -104,7 +104,7 @@ async fn answers_however_deep<E: Writer>(
         branch,
         operator,
         &format!(
-            r#"(claim (:chain/shown {{:html any}}) :xyz.chain/shown)
+            r#"(claim :chain/shown :the xyz.chain/shown :as {{:html any}})
                (view/html (?x :chain/shown [:ul ... #{{[:li ?v]}}])
                  (?x :chain/base _)
                  (?x :k{}/item* {{"x" ?v}}))"#,

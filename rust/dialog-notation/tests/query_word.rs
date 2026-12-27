@@ -23,7 +23,7 @@ use dialog_notation::{Analyzer, Checked, Error, check, check_forms};
 mod session;
 use session::Notebook;
 
-const CARDS: &str = "(claim (:card/title text) :xyz.card/title)\n";
+const CARDS: &str = "(claim :card/title :the xyz.card/title :as text)\n";
 
 /// The one refusal of `text`, checked with nothing installed.
 fn refusal(text: &str) -> Error {
@@ -68,7 +68,7 @@ async fn a_document_may_define_a_macro_named_app_query() -> Result<()> {
     let document = format!(
         "{CARDS}\
          (deduce {{:when #{{(expand (app/query ?head ?premise))}}\n\
-                   :assert #{{(syntax (concept ?head ?premise))}}\n\
+                   :assert #{{(syntax (assert ?head ?premise))}}\n\
                    :name :app/query}})\n\
          (app/query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))\n\
          (assert (card:a :card/title \"one\"))\n\
@@ -109,7 +109,7 @@ fn a_bare_query_macro_is_refused_as_the_cores() {
     let refused = refusals(&format!(
         "{CARDS}\
          (deduce {{:when #{{(expand (query ?head ?premise))}}\n\
-                   :assert #{{(syntax (concept ?head ?premise))}}\n\
+                   :assert #{{(syntax (assert ?head ?premise))}}\n\
                    :name :query}})\n\
          (query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))"
     ));

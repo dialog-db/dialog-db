@@ -13,10 +13,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// `t:1` has a text for a flag, `t:2` none, and `t:3` a number, written
 /// through a claim of any type.
 const HELD: &str = r#"
-    (claim (:todo/title text) :app.todo/title)
-    (claim (:todo/flag text) :app.todo/flag)
-    (claim (:todo/any any) :app.todo/flag)
-    (concept (?t :c/opt {:x ?x :y (option ?y)}) (?t :todo/title ?x) (?t :todo/flag (option ?y)))
+    (claim :todo/title :the app.todo/title :as text)
+    (claim :todo/flag :the app.todo/flag :as text)
+    (claim :todo/any :the app.todo/flag :as any)
+    (assert (?t :c/opt {:x ?x :y (option ?y)}) (?t :todo/title ?x) (?t :todo/flag (option ?y)))
     (assert (t:1 :todo/title "with" :todo/flag "f"))
     (assert (t:2 :todo/title "without"))
     (assert (t:3 :todo/title "number" :todo/any 5))"#;
@@ -27,7 +27,7 @@ async fn read(body: &str) -> Result<(Vec<String>, usize)> {
     notebook.submit(HELD).await?;
     let selected = notebook.submit(&format!("(select {body})")).await?.0;
     notebook
-        .submit(&format!("(concept (?t :c/read {{:x ?x :y ?y}}) {body})"))
+        .submit(&format!("(assert (?t :c/read {{:x ?x :y ?y}}) {body})"))
         .await?;
     let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
     rows.sort();

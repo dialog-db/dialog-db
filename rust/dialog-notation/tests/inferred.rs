@@ -15,9 +15,9 @@ use dialog_notation::phase::{self, Claim, Relations, Type};
 use dialog_notation::{Analyzer, Error, check};
 
 /// The claims of a todo, and the concept of its model.
-const MODEL: &str = "(claim (:todo/title text) :app.todo/title)
-(claim (:todo/status [:done :todo]) :app.todo/status)
-(concept (?todo :todo/model {:title ?title :status ?status})
+const MODEL: &str = "(claim :todo/title :the app.todo/title :as text)
+(claim :todo/status :the app.todo/status :as [:done :todo])
+(assert (?todo :todo/model {:title ?title :status ?status})
   (?todo :todo/title ?title)
   (?todo :todo/status ?status))";
 
@@ -91,8 +91,8 @@ fn it_infers_a_concepts_claim_from_its_premises() -> Result<()> {
     // into, as before.
     let declared = the_claim(
         &format!(
-            "{MODEL}\n(claim (:todo/model {{:title text :status [:done :todo]}}) \
-             {{:the :app.todo/model}})"
+            "{MODEL}\n(claim :todo/model :the app.todo/model
+                        :as {{:title text :status [:done :todo]}})"
         ),
         "todo/model",
     )?;
@@ -104,11 +104,11 @@ fn it_infers_a_concepts_claim_from_its_premises() -> Result<()> {
 /// after it, and they are written last first.
 #[dialog_common::test]
 fn it_infers_a_chain_of_concepts_written_in_reverse() -> Result<()> {
-    let chain = "(claim (:todo/title text) :app.todo/title)
-       (claim (:todo/status [:done :todo]) :app.todo/status)
-       (concept (?t :todo/third {:status ?s :title ?x}) (?t :todo/second {:status ?s :title ?x}))
-       (concept (?t :todo/second {:status ?s :title ?x}) (?t :todo/first {:status ?s :title ?x}))
-       (concept (?t :todo/first {:status ?s :title ?x}) (?t :todo/title ?x) (?t :todo/status ?s))";
+    let chain = "(claim :todo/title :the app.todo/title :as text)
+       (claim :todo/status :the app.todo/status :as [:done :todo])
+       (assert (?t :todo/third {:status ?s :title ?x}) (?t :todo/second {:status ?s :title ?x}))
+       (assert (?t :todo/second {:status ?s :title ?x}) (?t :todo/first {:status ?s :title ?x}))
+       (assert (?t :todo/first {:status ?s :title ?x}) (?t :todo/title ?x) (?t :todo/status ?s))";
     let expected = record(&[("status", Type::Any), ("title", Type::Any)]);
     for name in ["todo/first", "todo/second", "todo/third"] {
         assert_eq!(the_claim(chain, name)?.value, expected, "{name}");
@@ -123,10 +123,10 @@ fn it_infers_a_chain_of_concepts_written_in_reverse() -> Result<()> {
 /// and one that is not in both may be missing.
 #[dialog_common::test]
 fn it_infers_the_members_of_every_definition_of_a_concept() -> Result<()> {
-    let text = "(claim (:todo/title text) :app.todo/title)
-       (claim (:todo/status [:done :todo]) :app.todo/status)
-       (concept (?t :todo/card {:title ?x}) (?t :todo/title ?x))
-       (concept (?t :todo/card {:title ?x :status ?s}) (?t :todo/title ?x) (?t :todo/status ?s))";
+    let text = "(claim :todo/title :the app.todo/title :as text)
+       (claim :todo/status :the app.todo/status :as [:done :todo])
+       (assert (?t :todo/card {:title ?x}) (?t :todo/title ?x))
+       (assert (?t :todo/card {:title ?x :status ?s}) (?t :todo/title ?x) (?t :todo/status ?s))";
     assert!(refusals(text)?.is_empty());
     let Type::Record(members) = the_claim(text, "todo/card")?.value else {
         panic!("a record");
@@ -137,10 +137,10 @@ fn it_infers_the_members_of_every_definition_of_a_concept() -> Result<()> {
         .collect();
     assert_eq!(members, [("status", true), ("title", false)]);
     // Two definitions of one head are alternatives.
-    let alternatives = "(claim (:todo/title text) :app.todo/title)
-       (claim (:todo/note text) :app.todo/note)
-       (concept (?t :todo/card {:title ?x}) (?t :todo/title ?x))
-       (concept (?t :todo/card {:title ?x}) (?t :todo/note ?x))";
+    let alternatives = "(claim :todo/title :the app.todo/title :as text)
+       (claim :todo/note :the app.todo/note :as text)
+       (assert (?t :todo/card {:title ?x}) (?t :todo/title ?x))
+       (assert (?t :todo/card {:title ?x}) (?t :todo/note ?x))";
     assert!(refusals(alternatives)?.is_empty());
     Ok(())
 }

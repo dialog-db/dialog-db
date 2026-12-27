@@ -16,9 +16,9 @@
 //! a macro that checks markup and expands to a concept.
 //!
 //! ```clj
-//! (claim (:todo/title text) :xyz.todo/title)
-//! (claim (:todo/done boolean) :xyz.todo/done)
-//! (concept (?t :todo/item {:title ?x :done ?d})
+//! (claim :todo/title :the xyz.todo/title :as text)
+//! (claim :todo/done :the xyz.todo/done :as boolean)
+//! (assert (?t :todo/item {:title ?x :done ?d})
 //!   (?t :todo/title ?x)
 //!   (?t :todo/done ?d))
 //! (assert (todo:1 :todo/title "Buy milk" :todo/done false))
@@ -44,9 +44,9 @@
 //! let mut analyzer = Analyzer::new()?;
 //! let checked = check(
 //!     &analyzer,
-//!     r#"(claim (:todo/title text) :xyz.todo/title)
-//!        (claim (:todo/done boolean) :xyz.todo/done)
-//!        (concept (?t :todo/item {:title ?x :done ?d})
+//!     r#"(claim :todo/title :the xyz.todo/title :as text)
+//!        (claim :todo/done :the xyz.todo/done :as boolean)
+//!        (assert (?t :todo/item {:title ?x :done ?d})
 //!          (?t :todo/title ?x)
 //!          (?t :todo/done ?d))
 //!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
@@ -122,7 +122,7 @@
 //! use dialog_notation::{Analyzer, compile, parse};
 //!
 //! let trees = parse(
-//!     "(claim (:todo/text text) :xyz.todo/text)
+//!     "(claim :todo/text :the xyz.todo/text :as text)
 //!      (select (?t :todo/text ?x))",
 //! )?;
 //! let analyzer = Analyzer::new()?;
@@ -154,11 +154,11 @@
 //! # let repo = test_repo(&operator, &profile).await;
 //! # let branch = repo.branch("main").open().perform(&operator).await?;
 //! let document = r#"
-//!   (claim (:list/name text) :xyz.list/name)
-//!   (claim (:item/title text) :xyz.item/title)
-//!   (claim (:list/item* entity) :xyz.list/item)
-//!   (claim (:list/titles {:all any :n any}) :xyz.list/titles)
-//!   (claim (:list/size {:items any}) :xyz.list/size)
+//!   (claim :list/name :the xyz.list/name :as text)
+//!   (claim :item/title :the xyz.item/title :as text)
+//!   (claim :list/item* :the xyz.list/item :as entity)
+//!   (claim :list/titles :the xyz.list/titles :as {:all any :n any})
+//!   (claim :list/size :the xyz.list/size :as {:items any})
 //!   (assert (list:a :list/name "chores"))
 //!   (assert (list:a :list/item* item:1))
 //!   (assert (list:a :list/item* item:2))
@@ -167,9 +167,9 @@
 //!   (assert (item:2 :item/title "same"))
 //!   (assert (item:3 :item/title "other"))
 //!
-//!   (concept (?l :list/titles {:all (distinct ?x) :n (count ?x)})
+//!   (assert (?l :list/titles {:all (distinct ?x) :n (count ?x)})
 //!     (?l :list/name _) (?l :list/item* ?t) (?t :item/title ?x))
-//!   (concept (?l :list/size {:items (count ?t)})
+//!   (assert (?l :list/size {:items (count ?t)})
 //!     (?l :list/name _) (?l :list/item* ?t))
 //!
 //!   (select (?l :list/titles ?v))
@@ -727,7 +727,7 @@ pub struct Unlisted {
     /// The type the premises read the variable as, `entity`.
     pub bound: String,
     /// The claim to write for the concept the variable is read through,
-    /// `(claim (:k/r {:a [:done :todo]}) :domain.name/r)`, where none is
+    /// `(claim :k/r :the domain.name/r :as {:a [:done :todo]})`, where none is
     /// written and its definitions give cases the listing lists.
     pub claim: Option<String>,
     /// Where a `coalesce` gives the value, which of its source and its
@@ -870,7 +870,7 @@ pub enum Error {
     /// view kept as a shape.
     #[error(
         "`{0}` is said of no definition: a relation is written among the parts of the form it \
-         is about, `(concept (?t :todo/card {{…}}) @name :todo/card …)`"
+         is about, `(assert (?t :todo/card {{…}}) @name :todo/card …)`"
     )]
     MisplacedSaid(String),
     /// A rule given a name among its parts, `:name :app.todo/flip`, the
@@ -1127,7 +1127,7 @@ pub enum Error {
     /// claim and the domain: its facts are kept under one attribute.
     #[error(
         "{0} keeps its facts under the domain {1}: a domain alone is a collection's, \
-         `(claim (:list/item {{text entity}}) :app.list.item)`; any other claim names the \
+         `(claim :list/item :the app.list.item :as {{text entity}})`; any other claim names the \
          attribute its facts are kept under, a domain and a name, `:app.todo/title`"
     )]
     AttributeDomain(String, String),
@@ -1148,7 +1148,7 @@ pub enum Error {
     #[error(
         "{0} elects by `{2}` where {1} has no star, and so holds one value a subject: take the \
          `{2}` away and keep the rest as it is, or claim the relation as `{claim}*` to hold many. \
-         The `{2}` of its values in several layers is elected in a head, `(concept (?e :my/pick \
+         The `{2}` of its values in several layers is elected in a head, `(assert (?e :my/pick \
          {{:v ({2} ?v)}}) (?e {claim} ?v :in ?layer))`",
         claim = .1.trim_end_matches('!')
     )]
@@ -1186,7 +1186,7 @@ pub enum Error {
     /// variant of its own, `:in (max ?layer)`.
     #[error("{0} is {1}, which is not built")]
     Unbuilt(String, String),
-    /// A listing at a variable in what is written, `(deduce (?t :out/v
+    /// A listing at a variable in what is written, `(assert (?t :out/v
     /// ([:done :todo] ?v)) …)`, or in a view's markup: it says which cases
     /// are read, and a write reads nothing. The listing, and what to write
     /// instead.

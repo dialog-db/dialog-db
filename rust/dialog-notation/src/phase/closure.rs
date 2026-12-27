@@ -994,7 +994,7 @@ fn apart(members: &[String], values: &[Syntax]) -> String {
     )
 }
 
-/// `definition`, a `(concept head …)`, closed over its body's equalities as
+/// `definition`, a `(assert head …)`, closed over its body's equalities as
 /// a select is ([`closed_select`]): a variable a read reads keeps its tie to
 /// a number, so a read of it under `unless` compares the number and is not
 /// refused for a type that holds no such number (#1592). A variable only an

@@ -27,9 +27,10 @@ const HELD: [(&str, &str, &[&str]); 5] = [
 
 /// The claims of every relation read and written here.
 fn claims() -> String {
-    let mut text = String::from("(claim (:w/a any) :mt.w/a) (claim (:w/out* any) :mt.w/out)");
+    let mut text =
+        String::from("(claim :w/a :the mt.w/a :as any) (claim :w/out* :the mt.w/out :as any)");
     for (name, kind, _) in HELD {
-        text.push_str(&format!(" (claim (:w/{name} {kind}) :mt.w/{name})"));
+        text.push_str(&format!(" (claim :w/{name} :the mt.w/{name} :as {kind})"));
     }
     text
 }
@@ -111,7 +112,7 @@ async fn it_matches_reads_of_no_common_type_where_all_are_missing_in_any_order()
                 .submit(&format!("(select (?p :w/a 1) {body})"))
                 .await?;
             notebook
-                .submit(&format!("(deduce (?p :w/out* 1) (?p :w/a 1) {body})"))
+                .submit(&format!("(assert (?p :w/out* 1) (?p :w/a 1) {body})"))
                 .await?;
             let deduced = notebook.submit("(select (?p :w/out* 1))").await?;
             for (rows, _) in [selected, deduced] {
@@ -134,7 +135,7 @@ fn it_refuses_two_number_types_that_may_be_missing_alike_in_any_order() -> Resul
     let mut analyzer = Analyzer::new()?;
     analyzer.applied(&check(&analyzer, &claims()));
     for names in [&["n", "i"][..], &["n", "f"], &["i", "f"], &["n", "i", "f"]] {
-        for form in ["(select (?p :w/a 1) BODY)", "(deduce (?p :w/out* 1) BODY)"] {
+        for form in ["(select (?p :w/a 1) BODY)", "(assert (?p :w/out* 1) BODY)"] {
             let mut said = BTreeSet::new();
             for order in orders(names) {
                 let text = form.replace("BODY", &reads(&order));

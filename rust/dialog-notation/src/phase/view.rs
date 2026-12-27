@@ -16,7 +16,7 @@
 //! no markup, and a variable no premise binds to markup,
 //! `Error::Unmarked`. It expands to the concept whose premise binds the
 //! markup, each handler lowered to the event of a template,
-//! `(concept (cfg:list :todo/list {:html ?html}) (?todo :todo/title
+//! `(assert (cfg:list :todo/list {:html ?html}) (?todo :todo/title
 //! ?title) (?html = [:ul ... #{[:li {:on/click (todo/pick! item: ?todo)}
 //! ?title]}]))`, which the concept's `markup` rule puts in its head, and
 //! from there on it is a concept like any other: its claim is of

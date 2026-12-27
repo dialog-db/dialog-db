@@ -32,8 +32,8 @@ async fn holding(kind: &str, stored: &str) -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(&format!(
-            "(claim (:c/n {kind}) :xyz.c/n) (claim (:c/f float) :xyz.c/f)
-             (claim (:c/r {{:m {kind}}}) :xyz.c/r) (claim (:c/out any) :xyz.c/out)
+            "(claim :c/n :the xyz.c/n :as {kind}) (claim :c/f :the xyz.c/f :as float)
+             (claim :c/r :the xyz.c/r :as {{:m {kind}}}) (claim :c/out :the xyz.c/out :as any)
              (assert (t:1 :c/n {stored})) (assert (t:1 :c/r {{:m {stored}}}))"
         ))
         .await?;
@@ -43,7 +43,7 @@ async fn holding(kind: &str, stored: &str) -> Result<Notebook> {
 /// What a rule concludes of `body`, `?out`.
 async fn concluded(notebook: &mut Notebook, body: &str) -> Result<Vec<String>> {
     notebook
-        .submit(&format!("(deduce (?p :c/out ?out) {body})"))
+        .submit(&format!("(assert (?p :c/out ?out) {body})"))
         .await?;
     Ok(notebook.submit("(select (?p :c/out ?v))").await?.0)
 }
@@ -125,7 +125,7 @@ async fn it_compares_a_number_of_any_width_with_a_float_by_value() -> Result<()>
 #[dialog_common::test]
 async fn it_leaves_what_it_divides_as_it_is() -> Result<()> {
     const STORED: &str = r#"
-        (claim (:c/n natural) :xyz.c/n) (claim (:c/out any) :xyz.c/out)
+        (claim :c/n :the xyz.c/n :as natural) (claim :c/out :the xyz.c/out :as any)
         (assert (t:1 :c/n 3))"#;
     for (body, out, expected) in [
         (
@@ -153,7 +153,7 @@ async fn it_leaves_what_it_divides_as_it_is() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook.submit(STORED).await?;
         notebook
-            .submit(&format!("(deduce (?p :c/out {out}) {body})"))
+            .submit(&format!("(assert (?p :c/out {out}) {body})"))
             .await?;
         let mut rows = notebook.submit("(select (?p :c/out ?v))").await?.0;
         rows.sort();
@@ -175,13 +175,13 @@ async fn it_divides_nothing_by_a_zero() -> Result<()> {
                 let mut notebook = Notebook::open().await?;
                 notebook
                     .submit(&format!(
-                        "(claim (:c/n {kind}) :xyz.c/n) (claim (:c/d {kind}) :xyz.c/d)
-                         (claim (:c/out any) :xyz.c/out)
+                        "(claim :c/n :the xyz.c/n :as {kind}) (claim :c/d :the xyz.c/d :as {kind})
+                         (claim :c/out :the xyz.c/out :as any)
                          (assert (t:1 :c/n 3)) (assert (t:1 :c/d 0))"
                     ))
                     .await?;
                 notebook
-                    .submit(&format!("(deduce (?p :c/out ?r) (?p :c/n ?x) {quotient})"))
+                    .submit(&format!("(assert (?p :c/out ?r) (?p :c/n ?x) {quotient})"))
                     .await?;
                 let rows = notebook.submit("(select (?p :c/out ?v))").await?.0;
                 assert_eq!(rows, Vec::<String>::new(), "{kind}: {quotient}");
@@ -203,7 +203,7 @@ fn it_refuses_a_quotient_of_a_variable_of_no_type() {
             "(deduce {{:when #{{{when}}} :assert #{{(_ claim/one {{:the :demo.out/a :of ?s :is {is}}})}}}})"
         )
     };
-    for claimed in ["", "(claim (:g/a any) :demo.g/a) "] {
+    for claimed in ["", "(claim :g/a :the demo.g/a :as any) "] {
         for (when, is) in [
             (
                 format!("{read} ({{:of 6 :by ?n}} math/quotient ?r)"),
@@ -281,8 +281,8 @@ fn it_keeps_the_identity_of_a_quotient() {
         ),
     ] {
         let text = format!(
-            "(claim (:c/n {kind}) :xyz.c/n) (claim (:c/out any) :xyz.c/out)
-             (deduce (?p :c/out ?r) (?p :c/n ?x) ({{:of ?x :by 2}} math/quotient ?r))"
+            "(claim :c/n :the xyz.c/n :as {kind}) (claim :c/out :the xyz.c/out :as any)
+             (assert (?p :c/out ?r) (?p :c/n ?x) ({{:of ?x :by 2}} math/quotient ?r))"
         );
         let checked = check(&analyzer, &text);
         let rule = checked.steps().iter().find_map(|step| match step {
@@ -308,7 +308,7 @@ async fn it_divides_what_a_premise_types() -> Result<()> {
             let mut notebook = holding("any", "1").await?;
             notebook
                 .submit(
-                    "(claim (:c/any any) :xyz.c/any)
+                    "(claim :c/any :the xyz.c/any :as any)
                      (assert (t:1 :c/any 2)) (assert (t:2 :c/any 0)) (assert (t:3 :c/any \"a\"))",
                 )
                 .await?;
@@ -346,8 +346,8 @@ async fn it_gives_a_quotient_of_floats_in_every_order() -> Result<()> {
                 let mut notebook = holding("any", "1").await?;
                 notebook
                     .submit(
-                        "(claim (:c/x float) :xyz.c/x) (claim (:c/y float) :xyz.c/y)
-                         (claim (:c/t float) :xyz.c/t)
+                        "(claim :c/x :the xyz.c/x :as float) (claim :c/y :the xyz.c/y :as float)
+                         (claim :c/t :the xyz.c/t :as float)
                          (assert (t:1 :c/x 1.0)) (assert (t:1 :c/y 10.0)) (assert (t:1 :c/t 0.1))",
                     )
                     .await?;

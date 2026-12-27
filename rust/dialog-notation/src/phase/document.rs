@@ -229,7 +229,7 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
 
 /// What the concepts `trees` define come to, before they are declared
 /// ([`infer`], [`declare_concept`]): the relations each a rule of a
-/// tree's expansion is named for, `(concept …)` written, a rule about
+/// tree's expansion is named for, `(assert …)` written, a rule about
 /// syntax's or `view/html`'s, or a `deduce` with a `:name`, whether it
 /// infers its claim or its expansion holds one; and each claim such a
 /// tree's expansion holds beside its rules, no rule of it owns, declared

@@ -13,10 +13,10 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-    (claim (:todo/title text) :app.todo/title)
-    (claim (:todo/flag text) :app.todo/flag)
-    (claim (:todo/raw any) :app.todo/raw)
-    (claim (:todo/plain any) :app.todo/plain)";
+    (claim :todo/title :the app.todo/title :as text)
+    (claim :todo/flag :the app.todo/flag :as text)
+    (claim :todo/raw :the app.todo/raw :as any)
+    (claim :todo/plain :the app.todo/plain :as any)";
 
 /// `t:1` has a flag, in its record too; `t:2` has none in either; `t:3` has
 /// one in its record alone, and `t:4` one that its record lacks.
@@ -40,7 +40,7 @@ async fn answers(head: &str, premises: &[&str]) -> Result<Vec<String>> {
             if reversed {
                 body.reverse();
             }
-            let concept = format!("(concept (?t :c/read {head}) {})", body.join(" "));
+            let concept = format!("(assert (?t :c/read {head}) {})", body.join(" "));
             let mut notebook = Notebook::open().await?;
             notebook.submit(CLAIMS).await?;
             notebook.submit(TODOS).await?;
@@ -155,8 +155,8 @@ async fn it_concludes_a_member_a_premise_requires() -> Result<()> {
     notebook.submit(TODOS).await?;
     notebook
         .submit(
-            "(claim (:todo/copy text) :app.todo/copy)
-             (deduce (?t :todo/copy (text ?y))
+            "(claim :todo/copy :the app.todo/copy :as text)
+             (assert (?t :todo/copy (text ?y))
                (?t :todo/flag (option ?y)) (?t :todo/raw {:y ?y}))",
         )
         .await?;
@@ -322,12 +322,12 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
         notebook.submit(TODOS).await?;
         notebook
             .submit(
-                "(concept (?t :c/opt {:x ?x :y (option ?y)})
+                "(assert (?t :c/opt {:x ?x :y (option ?y)})
                    (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
             )
             .await?;
         notebook
-            .submit(&format!("(concept (?t :c/read {{:x ?x :y ?y}}) {body})"))
+            .submit(&format!("(assert (?t :c/read {{:x ?x :y ?y}}) {body})"))
             .await?;
         let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
         rows.sort();
@@ -342,7 +342,7 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
 /// every order of its premises and whichever concept is defined first.
 #[dialog_common::test]
 async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
-    let concept = "(concept (?t :c/oth {:x ?x :y (option ?y)})
+    let concept = "(assert (?t :c/oth {:x ?x :y (option ?y)})
            (?t :todo/title ?x) (?t :todo/other (option ?y)))";
     let premises = [
         "(?t :todo/title ?x)",
@@ -358,7 +358,7 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
         [2, 1, 0],
     ] {
         let when = order.map(|at: usize| premises[at]).join(" ");
-        let reader = format!("(concept (?t :c/read {{:x ?x :y ?y}}) {when})");
+        let reader = format!("(assert (?t :c/read {{:x ?x :y ?y}}) {when})");
         for documents in [
             vec![format!("{concept} {reader}")],
             vec![format!("{reader} {concept}")],
@@ -367,9 +367,9 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
             let mut notebook = Notebook::open().await?;
             notebook
                 .submit(
-                    r#"(claim (:todo/title text) :xyz.todo/title)
-                       (claim (:todo/flag text) :xyz.todo/flag)
-                       (claim (:todo/other text) :xyz.todo/other)
+                    r#"(claim :todo/title :the xyz.todo/title :as text)
+                       (claim :todo/flag :the xyz.todo/flag :as text)
+                       (claim :todo/other :the xyz.todo/other :as text)
                        (assert (t:1 :todo/title "has both"))
                        (assert (t:1 :todo/flag "f"))
                        (assert (t:1 :todo/other "f"))

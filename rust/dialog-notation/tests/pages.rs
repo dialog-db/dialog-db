@@ -98,7 +98,7 @@ async fn it_gathers_the_tags_of_a_todo_into_a_set() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(&format!(
-            r#"(concept (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}})
+            r#"(assert (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}})
                  (?todo :todo/title ?title)
                  (?todo :todo/tag* ?tags))
                (assert ({MILK} :todo/tag* "dairy" :todo/tag* "cold"))"#
@@ -122,7 +122,7 @@ async fn it_answers_a_record_whose_member_may_be_missing() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(&format!(
-            r#"(concept (?todo :todo/dated {{:title ?title :due (option ?due)}})
+            r#"(assert (?todo :todo/dated {{:title ?title :due (option ?due)}})
                  (?todo :todo/title ?title :todo/due (option ?due)))
                (assert ({MILK} :todo/due "monday"))"#
         ))
@@ -202,7 +202,7 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
     // A concept reading another by fewer members.
     notebook
         .submit(
-            "(concept (?todo :todo/heading ?title)
+            "(assert (?todo :todo/heading ?title)
                (?todo :todo/card {:title ?title}))",
         )
         .await?;
@@ -268,7 +268,7 @@ async fn it_renders_a_page_and_completes_its_todo_through_the_handler() -> Resul
     let mut notebook = todos().await?;
     notebook
         .submit(
-            r#"(claim (:todo/sheet {:html any}) {:the :app.todo/sheet})
+            r#"(claim :todo/sheet :the app.todo/sheet :as {:html any})
                (view/html (?todo :todo/sheet ?view)
                  (?todo :todo/title ?title :todo/status ?status)
                  (?view = [:article
@@ -298,7 +298,7 @@ async fn it_renders_a_page_and_completes_its_todo_through_the_handler() -> Resul
 /// declares is refused at the handler as written.
 #[dialog_common::test]
 fn it_refuses_a_page_handler_of_no_claim() -> Result<()> {
-    let page = r#"(claim (:todo/sheet {:html any}) {:the :app.todo/sheet})
+    let page = r#"(claim :todo/sheet :the app.todo/sheet :as {:html any})
                   (view/html (?todo :todo/sheet ?view)
                     (?todo :todo/title ?title)
                     (?view = [:button {:onclick (:todo/finish {:todo ?todo})} ?title]))"#;
@@ -403,7 +403,7 @@ async fn it_omits_a_repeat_with_no_row() -> Result<()> {
         &analyzer,
         &format!(
             r#"{}
-               (claim (:list/bare {{:html any}}) {{:the :app.list/bare}})
+               (claim :list/bare :the app.list/bare :as {{:html any}})
                (view/html (?list :list/bare ?view)
                  (?list :list/name ?name)
                  (?view = [:section [:h1 ?name] [:ul ... #{{[:li ?title]}}]]))"#,
@@ -465,21 +465,21 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
     notebook
         .submit(&format!(
             r#"(assert ({MILK} :todo/due "monday"))
-               (claim (:todo/due-page {{:html any}}) {{:the :app.todo/due-page}})
+               (claim :todo/due-page :the app.todo/due-page :as {{:html any}})
                (view/html (?todo :todo/due-page ?view)
                  (?todo :todo/title ?title :todo/due (option ?due))
                  (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
                (assert (site:1 :site/param {{:todo {MILK}}}))
                (assert (site:2 :site/param {{:todo {PLUMBER}}}))
-               (claim (:site/due-page {{:html any}}) {{:the :app.site/due-page}})
+               (claim :site/due-page :the app.site/due-page :as {{:html any}})
                (view/html (?site :site/due-page ?view)
                  (?site :site/param {{:todo ?todo}})
                  (?todo :todo/title ?title :todo/due (option ?due))
                  (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
-               (claim (:todo/dated {{:title text :due (option text)}}) :app.todo/dated)
+               (claim :todo/dated :the app.todo/dated :as {{:title text :due (option text)}})
                (assert ({MILK} :todo/dated {{:title "Buy milk" :due "monday"}}))
                (assert ({PLUMBER} :todo/dated {{:title "Call the plumber"}}))
-               (claim (:site/card-due-page {{:html any}}) {{:the :app.site/card-due-page}})
+               (claim :site/card-due-page :the app.site/card-due-page :as {{:html any}})
                (view/html (?site :site/card-due-page ?view)
                  (?site :site/param {{:todo ?todo}})
                  (?todo :todo/dated {{:title ?title :due (option ?due)}})
@@ -531,15 +531,15 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
     notebook
         .submit(&format!(
             r#"(assert ({MILK} :todo/due "monday"))
-               (concept (?todo :todo/brief {{:title ?title :due (option ?due)}})
+               (assert (?todo :todo/brief {{:title ?title :due (option ?due)}})
                  (?todo :todo/card {{:title ?title :due (option ?due)}}))
-               (claim (:todo/card-page {{:html any}}) {{:the :app.todo/card-page}})
+               (claim :todo/card-page :the app.todo/card-page :as {{:html any}})
                (view/html (?todo :todo/card-page ?view)
                  (?todo :todo/card {{:title ?title :due (option ?due)}})
                  (?view = [:article [:h1 ?title] [:p "Due " ?due]]))
                (assert (site:1 :site/param {{:todo {MILK}}}))
                (assert (site:2 :site/param {{:todo {PLUMBER}}}))
-               (claim (:site/card-page {{:html any}}) {{:the :app.site/card-page}})
+               (claim :site/card-page :the app.site/card-page :as {{:html any}})
                (view/html (?site :site/card-page ?view)
                  (?site :site/param {{:todo ?todo}})
                  (?todo :todo/card {{:title ?title :due (option ?due)}})
@@ -594,13 +594,13 @@ async fn it_lays_out_a_handler_in_a_repeat_and_a_repeat_inside_another() -> Resu
     notebook
         .submit(&format!(
             r#"(assert ({MILK} :todo/tag* "dairy" :todo/tag* "cold"))
-               (claim (:list/buttons {{:html any}}) {{:the :app.list/buttons}})
+               (claim :list/buttons :the app.list/buttons :as {{:html any}})
                (view/html (?list :list/buttons ?view)
                  (?list :list/name _)
                  (?list :list/item {{?position ?todo}})
                  (?todo :todo/title ?title)
                  (?view = [:ul ... {{?position [:li [:button {{:onclick (:todo/complete! {{:todo ?todo}})}} ?title]]}}]))
-               (claim (:list/nested {{:html any}}) {{:the :app.list/nested}})
+               (claim :list/nested :the app.list/nested :as {{:html any}})
                (view/html (?list :list/nested ?view)
                  (?list :list/name _)
                  (?list :list/item {{?position ?todo}})

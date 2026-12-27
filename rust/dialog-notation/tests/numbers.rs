@@ -38,18 +38,18 @@ use session::Notebook;
 
 /// A relation and a command of each kind and size of number.
 const NUMBERS: &str = r#"
-(claim (:app/title text) :demo.app/title)
-(claim (:app/page {:html any}) :demo.app/page)
-(claim (:board/num* natural) :demo.board/num)
-(claim (:board/int integer) :demo.board/int)
-(claim (:board/flt float) :demo.board/flt)
-(claim (:board/n8 natural8) :demo.board/n8)
-(claim (:board/score* text) :demo.board/score)
-(claim (:app/n {:n natural}) :demo.app/n)
-(claim (:app/n8 {:n natural8}) :demo.app/n8)
-(claim (:app/i {:n integer}) :demo.app/i)
-(claim (:app/f {:n float}) :demo.app/f)
-(claim (:got/v* any) :demo.got/v)"#;
+(claim :app/title :the demo.app/title :as text)
+(claim :app/page :the demo.app/page :as {:html any})
+(claim :board/num* :the demo.board/num :as natural)
+(claim :board/int :the demo.board/int :as integer)
+(claim :board/flt :the demo.board/flt :as float)
+(claim :board/n8 :the demo.board/n8 :as natural8)
+(claim :board/score* :the demo.board/score :as text)
+(claim :app/n :the demo.app/n :as {:n natural})
+(claim :app/n8 :the demo.app/n8 :as {:n natural8})
+(claim :app/i :the demo.app/i :as {:n integer})
+(claim :app/f :the demo.app/f :as {:n float})
+(claim :got/v* :the demo.got/v :as any)"#;
 
 /// The refusals of `document` checked whole after [`NUMBERS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -315,12 +315,12 @@ async fn it_reads_a_number_written_out_through_its_relations_lens() -> Result<()
 fn it_types_a_rules_head_by_its_numbers_kind() {
     for (rule, declared, bound) in [
         (
-            "(deduce (?p :board/num* ?r) (?p :board/int ?x) ({:of ?x :subtract 1} math/difference ?r))",
+            "(assert (?p :board/num* ?r) (?p :board/int ?x) ({:of ?x :subtract 1} math/difference ?r))",
             "natural",
             "integer",
         ),
         (
-            "(deduce (?p :board/num* ?r) (?p :board/n8 ?x) ({:of ?x :subtract 1} math/difference ?r))",
+            "(assert (?p :board/num* ?r) (?p :board/n8 ?x) ({:of ?x :subtract 1} math/difference ?r))",
             "natural",
             "integer",
         ),
@@ -331,7 +331,7 @@ fn it_types_a_rules_head_by_its_numbers_kind() {
             "integer",
         ),
         (
-            "(deduce (?p :board/int ?x) (?p :board/flt ?x))",
+            "(assert (?p :board/int ?x) (?p :board/flt ?x))",
             "integer",
             "float",
         ),
@@ -342,7 +342,7 @@ fn it_types_a_rules_head_by_its_numbers_kind() {
             "integer",
         ),
         (
-            "(deduce (?p :board/n8 ?x) (?p :board/num* ?x))",
+            "(assert (?p :board/n8 ?x) (?p :board/num* ?x))",
             "natural8",
             "natural",
         ),
@@ -355,9 +355,9 @@ fn it_types_a_rules_head_by_its_numbers_kind() {
         );
     }
     for rule in [
-        "(deduce (?p :board/int ?x) (?p :board/n8 ?x))",
-        "(deduce (?p :board/int ?r) (?p :board/n8 ?x) ({:of ?x :subtract 1} math/difference ?r))",
-        "(deduce (?p :board/num* ?x) (?p :board/n8 ?x))",
+        "(assert (?p :board/int ?x) (?p :board/n8 ?x))",
+        "(assert (?p :board/int ?r) (?p :board/n8 ?x) ({:of ?x :subtract 1} math/difference ?r))",
+        "(assert (?p :board/num* ?x) (?p :board/n8 ?x))",
     ] {
         let refused = refusals(rule);
         assert!(refused.is_empty(), "{rule}: {refused:?}");
@@ -434,7 +434,7 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
     // A `natural8` product concluded into a natural relation is a mix of
     // number types, refused at the check (the maintainer, 2026-12-17).
     let mixed =
-        "(deduce (?p :board/num* ?r) (?p :board/n8 ?x) ({:of ?x :times 2.0} math/product ?r))";
+        "(assert (?p :board/num* ?r) (?p :board/n8 ?x) ({:of ?x :times 2.0} math/product ?r))";
     let refused = refusals(mixed);
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(_)]),
@@ -442,21 +442,21 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
     );
     for (rule, data, read, expected) in [
         (
-            "(claim (:board/less integer) :demo.board/less)
-(deduce (?p :board/less ?r) (?p :board/int ?x) ({:of ?x :with -2.0} math/sum ?r))",
+            "(claim :board/less :the demo.board/less :as integer)
+(assert (?p :board/less ?r) (?p :board/int ?x) ({:of ?x :with -2.0} math/sum ?r))",
             "(assert (x:1 :board/int 3))",
             "(select (?p :board/less ?v))",
             "(x:1 :board/less 1)",
         ),
         (
-            "(deduce (?p :board/flt ?r) (?p :board/n8 ?x) ({:of 2 :with 1} math/sum ?r))",
+            "(assert (?p :board/flt ?r) (?p :board/n8 ?x) ({:of 2 :with 1} math/sum ?r))",
             "(assert (x:1 :board/n8 3))",
             "(select (?p :board/flt ?v))",
             "(x:1 :board/flt 3.0)",
         ),
         (
-            "(claim (:board/more float) :demo.board/more)
-(deduce (?p :board/more ?r) (?p :board/flt ?x) ({:of ?x :with 9007199254740993} math/sum ?r))",
+            "(claim :board/more :the demo.board/more :as float)
+(assert (?p :board/more ?r) (?p :board/flt ?x) ({:of ?x :with 9007199254740993} math/sum ?r))",
             "(assert (x:1 :board/flt 0.0))",
             "(select (?p :board/more ?v))",
             "(x:1 :board/more 9007199254740992.0)",
@@ -490,25 +490,25 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
         // maintainer, 2026-12-15), so `?x / 0.5` is no misfit: what is
         // refused is its float concluded into a natural field.
         (
-            "(deduce (?p :board/num* ?r) (?p :board/num* ?x) ({:of ?x :by 0.5} math/quotient ?r))",
+            "(assert (?p :board/num* ?r) (?p :board/num* ?x) ({:of ?x :by 0.5} math/quotient ?r))",
             "?r",
             "natural",
             "float",
         ),
         (
-            "(deduce (?p :board/int ?r) (?p :board/num* ?x) ({:of ?x :subtract 1.5} math/difference ?r))",
+            "(assert (?p :board/int ?r) (?p :board/num* ?x) ({:of ?x :subtract 1.5} math/difference ?r))",
             "1.5",
             "natural",
             "float",
         ),
         (
-            "(deduce (?p :board/int ?r) (?p :board/n8 ?x) ({:of ?x :with -1} math/sum ?r))",
+            "(assert (?p :board/int ?r) (?p :board/n8 ?x) ({:of ?x :with -1} math/sum ?r))",
             "-1",
             "natural",
             "integer",
         ),
         (
-            "(deduce (?p :board/flt ?r) (?p :board/flt ?x) (?p :board/int ?y) ({:of ?x :by ?y} math/modulo ?r))",
+            "(assert (?p :board/flt ?r) (?p :board/flt ?x) (?p :board/int ?y) ({:of ?x :by ?y} math/modulo ?r))",
             "?y",
             "float",
             "integer",
@@ -549,7 +549,7 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
     }
     // Two sizes of a kind are two number types, a mix refused at the
     // check (the maintainer, 2026-12-16, "Approve narrowing").
-    let mixed = "(deduce (?p :board/num* ?r) (?p :board/n8 ?x) (?p :board/num* ?y) ({:of ?x :with ?y} math/sum ?r))";
+    let mixed = "(assert (?p :board/num* ?r) (?p :board/n8 ?x) (?p :board/num* ?y) ({:of ?x :with ?y} math/sum ?r))";
     let refused = refusals(mixed);
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(_)]),
@@ -558,9 +558,9 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
     // One type, and a number written out the type holds exactly, are
     // accepted.
     for rule in [
-        "(deduce (?p :board/num* ?r) (?p :board/num* ?x) (?p :board/num* ?y) ({:of ?x :with ?y} math/sum ?r))",
-        "(deduce (?p :board/flt ?r) (?p :board/flt ?x) ({:of ?x :with 1} math/sum ?r))",
-        "(deduce (?p :board/int ?r) (?p :board/int ?x) ({:of ?x :times -1} math/product ?r))",
+        "(assert (?p :board/num* ?r) (?p :board/num* ?x) (?p :board/num* ?y) ({:of ?x :with ?y} math/sum ?r))",
+        "(assert (?p :board/flt ?r) (?p :board/flt ?x) ({:of ?x :with 1} math/sum ?r))",
+        "(assert (?p :board/int ?r) (?p :board/int ?x) ({:of ?x :times -1} math/product ?r))",
     ] {
         let refused = refusals(rule);
         assert!(refused.is_empty(), "{rule}: {refused:?}");
@@ -578,12 +578,12 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
 #[dialog_common::test]
 fn it_types_what_a_formula_makes_whatever_its_operands_are() {
     const MORE: &str = r#"
-(claim (:any/v any) :demo.any/v)
-(claim (:any/out any) :demo.any/out)
-(claim (:dst/t text) :demo.dst/t)
-(claim (:dst/e entity) :demo.dst/e)
-(claim (:app/t {:t text}) :demo.app/t)
-(claim (:app/b {:b boolean}) :demo.app/b)"#;
+(claim :any/v :the demo.any/v :as any)
+(claim :any/out :the demo.any/out :as any)
+(claim :dst/t :the demo.dst/t :as text)
+(claim :dst/e :the demo.dst/e :as entity)
+(claim :app/t :the demo.app/t :as {:t text})
+(claim :app/b :the demo.app/b :as {:b boolean})"#;
     for (formula, send, declared, bound) in [
         (
             "({:of ?x :subtract 1} math/difference ?r)",
@@ -651,7 +651,7 @@ fn it_types_what_a_formula_makes_whatever_its_operands_are() {
         }
     }
     let rule = format!(
-        "{MORE}\n(deduce (?p :any/out ?r) (?p :any/v ?x) ({{:of ?x :with 1}} math/sum ?r))"
+        "{MORE}\n(assert (?p :any/out ?r) (?p :any/v ?x) ({{:of ?x :with 1}} math/sum ?r))"
     );
     let refused = refusals(&rule);
     assert!(

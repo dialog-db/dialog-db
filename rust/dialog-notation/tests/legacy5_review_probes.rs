@@ -26,21 +26,21 @@ use session::Notebook;
 const KINDS: [&str; 4] = ["n", "i", "f", "any"];
 
 const CLAIMS: &str = r#"
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:a/f float) :xyz.a/f)
-(claim (:a/f2 float) :xyz.a/f2)
-(claim (:a/any any) :xyz.a/any)
-(claim (:b/n natural) :xyz.b/n)
-(claim (:b/i integer) :xyz.b/i)
-(claim (:b/f float) :xyz.b/f)
-(claim (:b/any any) :xyz.b/any)
-(claim (:r/n natural) :xyz.r/n)
-(claim (:r/i integer) :xyz.r/i)
-(claim (:r/f float) :xyz.r/f)
-(claim (:r/f2 float) :xyz.r/f2)
-(claim (:r/any any) :xyz.r/any)
-(claim (:dst/any any) :xyz.dst/any)"#;
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/i :the xyz.a/i :as integer)
+(claim :a/f :the xyz.a/f :as float)
+(claim :a/f2 :the xyz.a/f2 :as float)
+(claim :a/any :the xyz.a/any :as any)
+(claim :b/n :the xyz.b/n :as natural)
+(claim :b/i :the xyz.b/i :as integer)
+(claim :b/f :the xyz.b/f :as float)
+(claim :b/any :the xyz.b/any :as any)
+(claim :r/n :the xyz.r/n :as natural)
+(claim :r/i :the xyz.r/i :as integer)
+(claim :r/f :the xyz.r/f :as float)
+(claim :r/f2 :the xyz.r/f2 :as float)
+(claim :r/any :the xyz.r/any :as any)
+(claim :dst/any :the xyz.dst/any :as any)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -316,7 +316,7 @@ async fn it_negates_arithmetic_of_a_concepts_fields_as_its_exact_complement() ->
             let concept = format!("c/p{x}{y}");
             let (_, said) = notebook
                 .submitted(&format!(
-                    "(concept (?p :{concept} {{:x ?x :y ?y}}) (?p :a/{x} ?x) (?p :b/{y} ?y))"
+                    "(assert (?p :{concept} {{:x ?x :y ?y}}) (?p :a/{x} ?x) (?p :b/{y} ?y))"
                 ))
                 .await?;
             assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -436,7 +436,7 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
     }
     let concluded = answer(
         &mut notebook,
-        "(deduce (?p :dst/any ?x) (?p :a/any ?x) (?p :a/f2 ?x))",
+        "(assert (?p :dst/any ?x) (?p :a/any ?x) (?p :a/f2 ?x))",
     )
     .await;
     let rows = answer(&mut notebook, "(select (?p :dst/any ?v))").await;
@@ -461,11 +461,11 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
 async fn it_compares_a_variable_of_two_number_types_with_a_number_only_exactly() -> Result<()> {
     let mut notebook = two_reads().await?;
     let (_, said) = notebook
-        .submitted("(concept (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f2 ?x))")
+        .submitted("(assert (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f2 ?x))")
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let (_, said) = notebook
-        .submitted("(concept (?p :c/j {:x ?x}) (?p :a/f2 ?x) (?p :a/any ?x))")
+        .submitted("(assert (?p :c/j {:x ?x}) (?p :a/f2 ?x) (?p :a/any ?x))")
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let mut wrong = Vec::new();

@@ -13,14 +13,14 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:src/f2 float) :xyz.src/f2)
-(claim (:dst/f2 float) :xyz.dst/f2)
-(claim (:dst/n natural) :xyz.dst/n)
-(claim (:hit/a natural) :xyz.hit/a)
-(claim (:hit/b natural) :xyz.hit/b)
-(claim (:x/pair {:a any :b any}) :xyz.x/pair)
-(claim (:app/title text) :xyz.app/title)
-(claim (:app/page {:html any}) :xyz.app/page)"#;
+(claim :src/f2 :the xyz.src/f2 :as float)
+(claim :dst/f2 :the xyz.dst/f2 :as float)
+(claim :dst/n :the xyz.dst/n :as natural)
+(claim :hit/a :the xyz.hit/a :as natural)
+(claim :hit/b :the xyz.hit/b :as natural)
+(claim :x/pair :the xyz.x/pair :as {:a any :b any})
+(claim :app/title :the xyz.app/title :as text)
+(claim :app/page :the xyz.app/page :as {:html any})"#;
 
 /// A notebook holding [`CLAIMS`] and then each of `steps`, none refused.
 async fn notebook(steps: &[&str]) -> Result<Notebook> {
@@ -87,7 +87,7 @@ async fn it_compares_a_float_read_under_unless_with_the_nearest_float() -> Resul
     let mut notebook = notebook(&[
         "(assert (x:1 :dst/f2 9007199254740993 :app/title \"a\")) \
          (assert (x:2 :dst/f2 9007199254740996 :app/title \"b\"))",
-        "(deduce (?p :dst/n 1) (?p :dst/f2 ?v) (unless (?v = 9007199254740993)))",
+        "(assert (?p :dst/n 1) (?p :dst/f2 ?v) (unless (?v = 9007199254740993)))",
         "(view/html (?p :app/page [:b \"kept\"]) (?p :dst/f2 ?v) \
          (unless (?v = 9007199254740993)))",
     ])
@@ -124,7 +124,7 @@ async fn it_keeps_a_number_reaching_a_float_field_through_a_variable_as_its_near
 {
     for (rule, literal, kept, found) in [
         (
-            "(deduce (?p :dst/f2 ?k) (?p :app/title ?t) (?k = 0.1))",
+            "(deduce {:when #{(?p :app/title ?t) (?k = 0.1)} :assert #{(?p :dst/f2 ?k)}})",
             "0.1",
             ":dst/f2 0.1)",
             1,
@@ -138,7 +138,7 @@ async fn it_keeps_a_number_reaching_a_float_field_through_a_variable_as_its_near
             1,
         ),
         (
-            "(deduce (?p :dst/f2 ?j) (?p :app/title ?t) (?k = 9007199254740993) (?j = ?k))",
+            "(deduce {:when #{(?p :app/title ?t) (?k = 9007199254740993) (?j = ?k)} :assert #{(?p :dst/f2 ?j)}})",
             "9007199254740993",
             ":dst/f2 9007199254740992.0)",
             1,
@@ -191,8 +191,8 @@ async fn it_reads_a_peers_float_under_a_float_claim_one_way() -> Result<()> {
     let mut notebook = notebook(&[
         "(assert (x:1 :app/title \"a\")) (assert (x:2 :app/title \"b\"))",
         "(assert (x:3 :app/title \"c\")) (assert (x:3 :dst/f2 0.5))",
-        "(deduce (?p :hit/a 1) (?p :dst/f2 0.1))",
-        "(deduce (?p :hit/b 1) (?p :dst/f2 ?v) (?v = 0.1))",
+        "(assert (?p :hit/a 1) (?p :dst/f2 0.1))",
+        "(deduce {:when #{(?p :dst/f2 ?v) (?v = 0.1)} :assert #{(?p :hit/b 1)}})",
     ])
     .await?;
     planted(

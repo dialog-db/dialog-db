@@ -152,16 +152,16 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
                 .flat_map(|one| orders(&base).into_iter().map(move |two| (one.clone(), two)))
             {
                 programs.push(format!(
-                    "(claim (:n/w* natural) :app.n/w)
-                     (claim (:n/one natural) :app.n/one)
-                     (claim (:n/v* natural) :app.n/v)
-                     (claim (:h/i{many} natural) :demo.h/i)
-                     (claim (:h/j* natural) :demo.h/j)
-                     (claim (:h/r* natural) :demo.h/r)
-                     (deduce (?a :h/i{many} ?x) (?a :n/{weight} ?x) (?a :n/v* (option ?y)))
-                     (deduce (?a :h/j* ?x) (?a :n/w* ?x))
-                     (deduce (?a :h/r* ?x) {recursion})
-                     (deduce (?a :h/r* ?x) {base})"
+                    "(claim :n/w* :the app.n/w :as natural)
+                     (claim :n/one :the app.n/one :as natural)
+                     (claim :n/v* :the app.n/v :as natural)
+                     (claim :h/i{many} :the demo.h/i :as natural)
+                     (claim :h/j* :the demo.h/j :as natural)
+                     (claim :h/r* :the demo.h/r :as natural)
+                     (assert (?a :h/i{many} ?x) (?a :n/{weight} ?x) (?a :n/v* (option ?y)))
+                     (assert (?a :h/j* ?x) (?a :n/w* ?x))
+                     (assert (?a :h/r* ?x) {recursion})
+                     (assert (?a :h/r* ?x) {base})"
                 ));
             }
         }
@@ -227,9 +227,9 @@ async fn it_answers_the_entries_of_a_collection_whatever_keys_others_hold() -> R
     for keys in [["b", "a"], ["a", "b"]] {
         let [mine, other] = keys;
         let replica = Replica::open(&format!(
-            r#"(claim (:a/k* {{text text}}) :xyz.ka)
-               (claim (:a/b* text) :xyz.q/b)
-               (claim (:a/o text) :xyz.q/o)
+            r#"(claim :a/k* :the xyz.ka :as {{text text}})
+               (claim :a/b* :the xyz.q/b :as text)
+               (claim :a/o :the xyz.q/o :as text)
                (assert (x:2 :a/k* {{"{mine}" "t"}}))
                (assert (x:3 :a/k* {{"{other}" "t"}}))
                (assert (x:2 :a/b* "t"))

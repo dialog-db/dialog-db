@@ -5,8 +5,8 @@
 //! follows it bare, or in a map:
 //!
 //! ```clj
-//! (claim (:grocery/done boolean) :demo.grocery/done)
-//! (claim (:grocery/done boolean) {:the :demo.grocery/done})
+//! (claim :grocery/done :the demo.grocery/done :as boolean)
+//! (claim :grocery/done :the demo.grocery/done :as boolean)
 //! ```
 //!
 //! A claim says no layer (R46–R48; decision A', taken by agents
@@ -638,7 +638,7 @@ pub struct Claim {
     /// Whether a `concept` declared it.
     pub concept: bool,
     /// What a read of a concept binds, where `value` does not say: a
-    /// variable its head concludes, `(concept (?x :k/w ?v) …)`, and a
+    /// variable its head concludes, `(assert (?x :k/w ?v) …)`, and a
     /// record's member read from one, which `value` types as the record of
     /// no members. Only the warning on a write asks ([`reads`](Self::reads)):
     /// a concept can gain a definition of another type later, so what is
@@ -789,7 +789,7 @@ impl Claim {
     /// way to the name as written.
     ///
     /// After its head a claim says its attribute, `:the`, as a bare
-    /// keyword, `(claim (:todo/title text) :app.todo/title)`, or a map of
+    /// keyword, `(claim :todo/title :the app.todo/title :as text)`, or a map of
     /// what it says, `{:the :app.todo/title}`. A layer, ending its head,
     /// `(:todo/title text :in :memory)`, or said in the map, is refused
     /// ([`Error::ClaimLayer`]): a claim says no layer. Whatever it was
@@ -806,7 +806,7 @@ impl Claim {
         let refused = |path: Path, message: String| (path, Error::Refused(message));
         let shape = || {
             format!(
-                "{tree} is no claim: a claim is `(claim (:name type) :domain.name/name)`, its \
+                "{tree} is no claim: a claim is `(claim :name :the domain.name/name :as type)`, its \
                  short name applied to its value's type and the attribute its facts are kept \
                  under; a command is a claim, sent as `(:name! {{…}})`"
             )
@@ -897,8 +897,8 @@ impl Claim {
                     at(&[Segment::Operator]),
                     format!(
                         "{tree} is of {operator}: a claim's head is its short name applied to \
-                         its value's type, `(claim (:todo/title text) :app.todo/title)`; a \
-                         command is a claim, `(claim (:todo/create {{…}}) :app.todo/create)`, \
+                         its value's type, `(claim :todo/title :the app.todo/title :as text)`; a \
+                         command is a claim, `(claim :todo/create :the app.todo/create :as {{…}})`, \
                          sent as `(:todo/create! {{…}})`"
                     ),
                 ));

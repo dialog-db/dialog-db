@@ -22,10 +22,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// them: a byline, an author's `span` repeated after the title, and one
 /// with two repeats of the authors under one `li` before a static `hr`.
 const AUTHORED: &str = r#"
-    (claim (:todo/title text) :xyz.todo/title)
-    (claim (:todo/author* text) {:the :xyz.todo/author :cardinality :many})
-    (claim (:todo/byline {:html any}) :xyz.todo/byline)
-    (claim (:todo/apart {:html any}) :xyz.todo/apart)
+    (claim :todo/title :the xyz.todo/title :as text)
+    (claim :todo/author* :the xyz.todo/author :as text)
+    (claim :todo/byline :the xyz.todo/byline :as {:html any})
+    (claim :todo/apart :the xyz.todo/apart :as {:html any})
     (view/html (?t :todo/byline ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
@@ -37,11 +37,11 @@ const AUTHORED: &str = r#"
 
 /// Notebooks, each a section of its cards.
 const NOTEBOOKS: &str = r#"
-    (claim (:notebook/name text) :xyz.notebook/name)
-    (claim (:card/notebook entity) :xyz.card/notebook)
-    (claim (:card/title text) :xyz.card/title)
-    (claim (:card/item {:html any}) :xyz.card/item)
-    (claim (:notebook/cards {:html any}) :xyz.notebook/cards)
+    (claim :notebook/name :the xyz.notebook/name :as text)
+    (claim :card/notebook :the xyz.card/notebook :as entity)
+    (claim :card/title :the xyz.card/title :as text)
+    (claim :card/item :the xyz.card/item :as {:html any})
+    (claim :notebook/cards :the xyz.notebook/cards :as {:html any})
     (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:li ?title]))
@@ -329,8 +329,8 @@ fn links(text: bool) -> String {
     let text = if text { " ?path" } else { "" };
     format!(
         r#"
-        (claim (:link/path text) :xyz.link/path)
-        (claim (:link/item {{:html any}}) :xyz.link/item)
+        (claim :link/path :the xyz.link/path :as text)
+        (claim :link/item :the xyz.link/item :as {{:html any}})
         (view/html (?l :link/item ?item)
           (?l :link/path ?path)
           (?item = [:a {{:href ["/" ?path] :title ?path}}{text}]))"#
@@ -403,8 +403,8 @@ async fn it_draws_a_view_once_as_a_page_draws_it() -> Result<()> {
 #[dialog_common::test]
 async fn it_writes_a_void_element_with_no_end_tag() -> Result<()> {
     const VOID: &str = r#"
-        (claim (:note/text text) :xyz.note/text)
-        (claim (:note/item {:html any}) :xyz.note/item)
+        (claim :note/text :the xyz.note/text :as text)
+        (claim :note/item :the xyz.note/item :as {:html any})
         (view/html (?n :note/item ?item)
           (?n :note/text ?text)
           (?item = [:p ?text [:br] [:img {:src "/a.png" :alt ?text}] [:input {:value ?text}] "end"]))"#;
@@ -425,9 +425,9 @@ async fn it_writes_a_void_element_with_no_end_tag() -> Result<()> {
 #[dialog_common::test]
 async fn it_leaves_out_an_attribute_whose_value_is_false() -> Result<()> {
     const DONE: &str = r#"
-        (claim (:todo/title text) :xyz.todo/title)
-        (claim (:todo/done boolean) :xyz.todo/done)
-        (claim (:todo/item {:html any}) :xyz.todo/item)
+        (claim :todo/title :the xyz.todo/title :as text)
+        (claim :todo/done :the xyz.todo/done :as boolean)
+        (claim :todo/item :the xyz.todo/item :as {:html any})
         (view/html (?t :todo/item ?item)
           (?t :todo/title ?title :todo/done ?done)
           (?item = [:input {:type "checkbox" :checked ?done :title ?title}]))"#;
@@ -456,9 +456,9 @@ async fn it_leaves_out_an_attribute_whose_value_is_false() -> Result<()> {
 #[dialog_common::test]
 async fn it_writes_a_boolean_into_an_aria_or_data_attribute_as_text() -> Result<()> {
     const PRESSED: &str = r#"
-        (claim (:toggle/title text) :xyz.toggle/title)
-        (claim (:toggle/on boolean) :xyz.toggle/on)
-        (claim (:toggle/item {:html any}) :xyz.toggle/item)
+        (claim :toggle/title :the xyz.toggle/title :as text)
+        (claim :toggle/on :the xyz.toggle/on :as boolean)
+        (claim :toggle/item :the xyz.toggle/item :as {:html any})
         (view/html (?t :toggle/item ?item)
           (?t :toggle/title ?title :toggle/on ?on)
           (?item = [:button {:aria-pressed ?on :data-active ?on :hidden ?on} ?title]))"#;
@@ -490,9 +490,9 @@ async fn it_writes_a_boolean_into_an_aria_or_data_attribute_as_text() -> Result<
 /// once where it has one and not at all where it has none, as the
 /// element of a `:many` field is.
 const ACCOUNTS: &str = r#"
-    (claim (:account/name text) :xyz.account/name)
-    (claim (:account/retired-at text) :xyz.account/retired-at)
-    (claim (:account/row {:html any}) :xyz.account/row)
+    (claim :account/name :the xyz.account/name :as text)
+    (claim :account/retired-at :the xyz.account/retired-at :as text)
+    (claim :account/row :the xyz.account/row :as {:html any})
     (view/html (?a :account/row ?row)
       (?a :account/name ?n)
       (?a :account/retired-at ?r)

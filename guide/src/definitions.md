@@ -11,12 +11,12 @@ Most of the design described here is settled. [The end of the chapter](#what-is-
 Here is everything Bob writes for his grocery list:
 
 ```clj
-(claim (:grocery/name text) :demo.grocery/name)
-(claim (:grocery/done boolean) :demo.grocery/done)
-(claim (:grocery/toggle {:item entity}) :demo.grocery/toggle)
+(claim :grocery/name :the demo.grocery/name :as text)
+(claim :grocery/done :the demo.grocery/done :as boolean)
+(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 
 ; Something on the list.
-(concept (?item :grocery/item {:name ?name :done ?done})
+(assert (?item :grocery/item {:name ?name :done ?done})
   (?item :grocery/name ?name)
   (?item :grocery/done ?done))
 
@@ -34,7 +34,7 @@ Here is everything Bob writes for his grocery list:
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 
-A **claim** gives a relation a short name and says what it holds. `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. An entity has one value of it. A name that ends in a star, as in `(claim (:grocery/tag* text) :demo.grocery/tag)`, holds many. A claim says nothing of a layer.
+A **claim** gives a relation a short name and says what it holds. `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. An entity has one value of it. A name that ends in a star, as in `(claim :grocery/tag* :the demo.grocery/tag :as text)`, holds many. A claim says nothing of a layer.
 
 The third claim is of a **command**, which nothing in the claim shows. A command is any relation written into the channel, with a `!` after its name (see [Layers and Commands](./layers.md)).
 
@@ -101,7 +101,7 @@ The Out of each step below is the In of the next.
 
 Reading parses the text into forms. The layout is gone. What is left is data: lists, keywords and variables that later steps can take apart. A comma is a blank inside `[ ]`, `{ }` and `#{ }`.
 
-A comment directly above a form is that form's description. An `@key value` among a form's parts, such as `@name :demo.grocery/flip`, says something about the definition. Neither is a part of what the definition means. Each becomes a fact about it, beside it in the store. A name with no domain, such as `@name`, is Dialog's own. An app declares its own with a claim, `(claim (:docs/tag* keyword) :demo.docs/tag)`, and writes `@docs/tag* :list, :toggle`.
+A comment directly above a form is that form's description. An `@key value` among a form's parts, such as `@name :demo.grocery/flip`, says something about the definition. Neither is a part of what the definition means. Each becomes a fact about it, beside it in the store. A name with no domain, such as `@name`, is Dialog's own. An app declares its own with a claim, `(claim :docs/tag* :the demo.docs/tag :as keyword)`, and writes `@docs/tag* :list, :toggle`.
 
 **Out:**
 
@@ -136,7 +136,7 @@ The premises are the ones Bob wrote. A premise in `(unless …)`, which holds wh
 Expanding is itself done by rules. A **rule about syntax** is an ordinary rule that reads a form and concludes the form it becomes. An app can define a form of its own this way:
 
 ```clj
-(concept (?form :syntax/expansion* `(assert (?who :app/greeting ?text)))
+(assert (?form :syntax/expansion* `(assert (?who :app/greeting ?text)))
   (?form :syntax/form `(app/greet ?who ?text)))
 ```
 
@@ -220,15 +220,15 @@ The concept takes the same steps. It expands to a `deduce`, since what it derive
 
 The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in no layer, so the canonical form writes `_` where the layer of its conclusion would stand.
 
-If a head holds `(max ?x)`, the concept picks: `(concept (?shop :grocery/newest {:at (max ?at) :item ?item}) …)` gives each shop the one record with the greatest `:at`. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather.
+If a head holds `(max ?x)`, the concept picks: `(assert (?shop :grocery/newest {:at (max ?at) :item ?item}) …)` gives each shop the one record with the greatest `:at`. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather.
 
 The view becomes a concept first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to `concept`:
 
 ```clj
-(concept (?item :grocery/row {:html [:li
-                                     [:input {:type "checkbox" :checked ?done
-                                              :onchange (:grocery/toggle! {:item ?item})}]
-                                     ?name]})
+(assert (?item :grocery/row {:html [:li
+                                    [:input {:type "checkbox" :checked ?done
+                                             :onchange (:grocery/toggle! {:item ?item})}]
+                                    ?name]})
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 

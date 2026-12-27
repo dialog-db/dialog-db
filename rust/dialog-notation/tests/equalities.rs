@@ -13,15 +13,15 @@ use dialog_query::{DeductiveRule, InductiveRule};
 mod spellings;
 use spellings::spellings;
 
-const CLAIMS: &str = "(claim (:c/any* any) :xyz.c/any)
-    (claim (:c/other* any) :xyz.c/other)
-    (claim (:c/entity* entity) :xyz.c/entity)
-    (claim (:c/natural* natural) :xyz.c/natural)
-    (claim (:c/float* float) :xyz.c/float)
-    (claim (:c/integer* integer) :xyz.c/integer)
-    (claim (:c/r* {:m any}) :xyz.c/r)
-    (claim (:out/v* any) :xyz.out/v)
-    (claim (:out/w* any) :xyz.out/w)";
+const CLAIMS: &str = "(claim :c/any* :the xyz.c/any :as any)
+    (claim :c/other* :the xyz.c/other :as any)
+    (claim :c/entity* :the xyz.c/entity :as entity)
+    (claim :c/natural* :the xyz.c/natural :as natural)
+    (claim :c/float* :the xyz.c/float :as float)
+    (claim :c/integer* :the xyz.c/integer :as integer)
+    (claim :c/r* :the xyz.c/r :as {:m any})
+    (claim :out/v* :the xyz.out/v :as any)
+    (claim :out/w* :the xyz.out/w :as any)";
 
 /// Check `text` and tell `analyzer` it is on the branch, as a host does once
 /// it is applied: a later document is read beside what it defines.
@@ -68,8 +68,8 @@ fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
 
 /// What a rule is written as, its premises at `%`.
 const FORMS: [&str; 4] = [
-    "(deduce (?t :out/v* ?v) %)",
-    "(concept (?t :k/v* {:v ?v}) %)",
+    "(assert (?t :out/v* ?v) %)",
+    "(assert (?t :k/v* {:v ?v}) %)",
     "(effect (?t :c/other* ?o) @name :app/e % (assert (?t :out/v* ?v)))",
     "(induce {:when #{%} :assert #{(?t :out/v* ?v)}})",
 ];
@@ -147,7 +147,7 @@ fn it_holds_an_equality_written_both_ways_once() -> Result<()> {
     for (one, other) in [("?v", "1"), ("?v", "?w"), ("?v", "\"a\"")] {
         let of = |ties: &str| {
             rules(&format!(
-                "(deduce (?t :out/v* ?v) (?t :c/any* ?v) (?t :c/other* ?w) (?t :out/w* ?w) {ties})"
+                "(assert (?t :out/v* ?v) (?t :c/any* ?v) (?t :c/other* ?w) (?t :out/w* ?w) {ties})"
             ))
         };
         let once = of(&format!("(unless ({one} = {other}))"))?;
@@ -210,7 +210,7 @@ fn it_tells_apart_rules_that_compare_other_things() -> Result<()> {
     ];
     let mut found = std::collections::BTreeSet::new();
     for body in bodies {
-        match rules(&format!("(deduce (?t :out/v* [?v ?w ?n]) {body})"))? {
+        match rules(&format!("(assert (?t :out/v* [?v ?w ?n]) {body})"))? {
             Ok(rules) => found.extend(rules),
             Err(why) => panic!("{body}: {why:?}"),
         }

@@ -570,7 +570,7 @@ impl Asking<'_> {
                     Error::Unsupported(format!(
                         "(?{count} count ?{counted}) in a select: a count is a read's term, \
                          `(?l :list/item* (count ?{count}))`, binding ?{count} to how many \
-                         items ?l has, or a field of a concept, `(concept (?l :list/size {{:n \
+                         items ?l has, or a field of a concept, `(assert (?l :list/size {{:n \
                          (count ?t)}}) (?l :list/item* ?t))`"
                     )),
                 ));

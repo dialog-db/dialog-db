@@ -1,5 +1,5 @@
 //! A concept's head field bound by an `=` among its premises to a list
-//! written out, `(concept (?p :app/page {:html ?h}) … (?h = [:h1 ?t]))`,
+//! written out, `(assert (?p :app/page {:html ?h}) … (?h = [:h1 ?t]))`,
 //! holds the list in its head, and the list is put wherever else the
 //! variable is written (`prelude.clj`, `:bound`; `syntax/bound`). Nothing
 //! of it knows a display: any field is put so, and the concept answers
@@ -18,11 +18,11 @@ use session::Notebook;
 /// Two pages: app:main's cached value differs from the markup its title
 /// makes, app:sec's is that markup.
 const PAGES: &str = r#"
-(claim (:app/title text) :demo.app/title)
-(claim (:app/cached any) :demo.app/cached)
-(claim (:app/page {:html any}) :demo.app/page)
-(claim (:app/both {:html any :more any}) :demo.app/both)
-(claim (:app/screen {:tui any}) :demo.app/screen)
+(claim :app/title :the demo.app/title :as text)
+(claim :app/cached :the demo.app/cached :as any)
+(claim :app/page :the demo.app/page :as {:html any})
+(claim :app/both :the demo.app/both :as {:html any :more any})
+(claim :app/screen :the demo.app/screen :as {:tui any})
 (assert (app:main :app/title "Home"))
 (assert (app:main :app/cached "other"))
 (assert (app:sec :app/title "Second"))
@@ -57,9 +57,9 @@ async fn a_premise_reading_a_bound_field_reads_the_list() -> Result<()> {
     .await?;
     assert_eq!(kept, ["app:sec"]);
     for definition in [
-        "(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]) (?p :app/cached ?h))",
-        "(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]) (?h = ?g) (?p :app/cached ?g))",
-        "(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]) (?g = ?h) (?p :app/cached ?g))",
+        "(assert (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]) (?p :app/cached ?h))",
+        "(assert (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]) (?h = ?g) (?p :app/cached ?g))",
+        "(assert (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]) (?g = ?h) (?p :app/cached ?g))",
         "(view/html (?p :app/page ?h) (?p :app/title ?t) (?h = [:h1 ?t]) (?p :app/cached ?h))",
     ] {
         let answered = subjects(definition, "(select (?p :app/page ?page))").await?;
@@ -73,7 +73,7 @@ async fn a_premise_reading_a_bound_field_reads_the_list() -> Result<()> {
 #[dialog_common::test]
 async fn an_unless_reading_a_bound_field_reads_the_list() -> Result<()> {
     let answered = subjects(
-        "(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t])
+        "(assert (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t])
            (unless (?p :app/cached ?h)))",
         "(select (?p :app/page ?page))",
     )
@@ -88,7 +88,7 @@ async fn an_unless_reading_a_bound_field_reads_the_list() -> Result<()> {
 #[dialog_common::test]
 async fn a_list_bound_to_any_field_is_put_in_the_head() -> Result<()> {
     let concept = dialog_notation::parse(
-        "(concept (?p :demo.app/screen {:tui ?h}) (?p :demo.app/title ?t) (?h = [:h1 ?t]))",
+        "(assert (?p :demo.app/screen {:tui ?h}) (?p :demo.app/title ?t) (?h = [:h1 ?t]))",
     )?
     .remove(0);
     let core = dialog_notation::phase::expand(&concept)
@@ -104,7 +104,7 @@ async fn a_list_bound_to_any_field_is_put_in_the_head() -> Result<()> {
         core.when
     );
     let answered = subjects(
-        "(concept (?p :app/screen {:tui ?h}) (?p :app/title ?t) (?h = [:h1 ?t]) (?p :app/cached ?h))",
+        "(assert (?p :app/screen {:tui ?h}) (?p :app/title ?t) (?h = [:h1 ?t]) (?p :app/cached ?h))",
         "(select (?p :app/screen ?screen))",
     )
     .await?;
@@ -113,7 +113,7 @@ async fn a_list_bound_to_any_field_is_put_in_the_head() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(&format!(
-            "{PAGES}\n(concept (?p :app/both {{:html ?h :more {{:x ?h}}}}) (?p :app/title ?t) \
+            "{PAGES}\n(assert (?p :app/both {{:html ?h :more {{:x ?h}}}}) (?p :app/title ?t) \
              (?h = [:h1 ?t]))"
         ))
         .await?;
@@ -138,7 +138,7 @@ fn a_bound_field_read_where_the_list_cannot_stand_is_refused() -> Result<()> {
         let checked = check(
             &Analyzer::new()?,
             &format!(
-                "{PAGES}\n(concept (?p :app/page {{:html ?h}}) (?p :app/title ?t) (?h = [:h1 \
+                "{PAGES}\n(assert (?p :app/page {{:html ?h}}) (?p :app/title ?t) (?h = [:h1 \
                  ?t]) {premise})"
             ),
         );
@@ -263,7 +263,7 @@ fn a_select_or_deduce_equating_a_list_to_a_variable_it_holds_is_refused() -> Res
     let binding = "(?h = [1 ?t])";
     let forms: [fn(&str) -> String; 3] = [
         |premises| format!("(select (?p :app/title ?t) {premises})"),
-        |premises| format!("(deduce (?p :app/cached ?h) (?p :app/title ?t) {premises})"),
+        |premises| format!("(assert (?p :app/cached ?h) (?p :app/title ?t) {premises})"),
         |premises| {
             format!(
                 "(deduce {{:when #{{(?p :app/title ?t) {premises}}} \
@@ -465,11 +465,11 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
 /// deduction and a view, and answers what the other clause holds.
 #[dialog_common::test]
 async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<()> {
-    let claims = "(claim (:x/pair* {:a any :b any}) :demo.x/pair)
-(claim (:x/seen* any) :demo.x/seen)";
+    let claims = "(claim :x/pair* :the demo.x/pair :as {:a any :b any})
+(claim :x/seen* :the demo.x/seen :as any)";
     let holding =
-        "(concept (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
-    let agreeing = "(concept (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = ?t) (?b = ?t))";
+        "(assert (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
+    let agreeing = "(assert (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = ?t) (?b = ?t))";
     let read = "(select (?p :x/pair* {:a ?h :b ?h}))";
     let document = format!("{claims}\n{holding}\n{read}");
     let refused = refusals(&document)?;
@@ -483,7 +483,7 @@ async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<
     let (rows, _) = notebook.submit(read).await?;
     assert_eq!(rows.len(), 2, "a page by the other clause: {rows:?}");
     for definition in [
-        "(deduce (?p :x/seen* ?h) (?p :x/pair* {:a ?h :b ?h}))",
+        "(assert (?p :x/seen* ?h) (?p :x/pair* {:a ?h :b ?h}))",
         "(view/html (?p :app/page [:ul ... #{[:li ?h]}]) (?p :app/title _) (?p :x/pair* {:a ?h :b ?h}))",
     ] {
         let (_, said) = notebook.submit(definition).await?;
@@ -508,14 +508,14 @@ async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<
 /// refused, `Error::Circular`.
 #[dialog_common::test]
 async fn a_read_of_a_concept_is_answered_warm_as_cold() -> Result<()> {
-    let claim = "(claim (:x/pair* {:a any :b any}) :demo.x/pair)";
+    let claim = "(claim :x/pair* :the demo.x/pair :as {:a any :b any})";
     let read = "(select (?p :x/pair* {:a ?h :b ?h}))";
     let mut warm = Notebook::open_with(dialog_html::policies()).await?;
     warm.submit(PAGES).await?;
     warm.submit(claim).await?;
     for clause in ["(?a = [:w ?b]) (?b = ?t)", "(?a = ?t) (?b = ?t)"] {
         warm.submit(&format!(
-            "(concept (?p :x/pair* {{:a ?a :b ?b}}) (?p :app/title ?t) {clause})"
+            "(assert (?p :x/pair* {{:a ?a :b ?b}}) (?p :app/title ?t) {clause})"
         ))
         .await?;
     }
