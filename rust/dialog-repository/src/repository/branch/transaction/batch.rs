@@ -89,6 +89,10 @@ use dialog_query::query::Output as _;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
+#[cfg(not(target_arch = "wasm32"))]
+use futures_util::future::BoxFuture;
+#[cfg(target_arch = "wasm32")]
+use futures_util::future::LocalBoxFuture;
 use futures_util::future::try_join3;
 use futures_util::{StreamExt as _, TryFutureExt as _, stream};
 use std::iter::once;
@@ -1075,6 +1079,16 @@ impl TransactionPublish<&Branch> {
     }
 }
 
+/// A link being minted, its type erased. A host that spawns a commit has
+/// the compiler prove the commit's future `Send`, through every future it
+/// awaits, and the futures below this one are nested deep enough to use up
+/// most of the default recursion limit. The proof stops at a `dyn`.
+#[cfg(not(target_arch = "wasm32"))]
+type Minting<'a, T> = BoxFuture<'a, T>;
+/// A link being minted, its type erased.
+#[cfg(target_arch = "wasm32")]
+type Minting<'a, T> = LocalBoxFuture<'a, T>;
+
 impl TransactionPublish<TransactionBatch> {
     /// Commit the link, then publish the whole staged chain — returning
     /// the newly-published [`Revision`].
@@ -1284,7 +1298,7 @@ impl TransactionCommit<&Branch> {
         };
         let root = base.as_ref().map(|head| head.tree.clone());
         let written = written_layers(stack.as_ref(), &self.changes);
-        let minted = Box::pin(mint_link(
+        let minting: Minting<'_, _> = Box::pin(mint_link(
             View::at(Live::Branch(branch), base.as_ref()),
             |profile, issuer| branch.commit_identity(profile, issuer),
             self.changes,
@@ -1298,8 +1312,8 @@ impl TransactionCommit<&Branch> {
             self.tell,
             names,
             env,
-        ))
-        .await;
+        ));
+        let minted = minting.await;
         let (outcome, induced, shares, durables, dispatched, ticks, declared, owing, retractions) =
             match minted {
                 Ok(minted) => minted,
@@ -1458,7 +1472,7 @@ impl TransactionCommit<TransactionBatch> {
         let asleep = batch.owing.asleep();
         let written = written_layers(self.stack.as_ref(), &self.changes);
 
-        let minted = Box::pin(mint_link(
+        let minting: Minting<'_, _> = Box::pin(mint_link(
             View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
             |_, issuer| (line.clone(), origin_of(&line, issuer)),
             self.changes,
@@ -1472,8 +1486,8 @@ impl TransactionCommit<TransactionBatch> {
             self.tell,
             None,
             env,
-        ))
-        .await;
+        ));
+        let minted = minting.await;
         let (outcome, induced, shares, durables, dispatched, ticks, declared, owing, retractions) =
             match minted {
                 Ok(minted) => minted,
