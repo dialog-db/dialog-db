@@ -75,6 +75,9 @@
 //! The four effects of the grocery and haiku todo fixtures were recorded
 //! again when their names left their bodies (#1481); an effect's label is
 //! the attribute it fires on alone.
+//! The deductions of a concept, and what reads one, were recorded again when
+//! a concept came to need a claim (#1848): the relation is the one its claim
+//! says, where it was one of the domain `concept.` before.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -90,7 +93,7 @@ const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :card
 (deduce {:when   #{(?list :list/item {?position ?todo})
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title])}
-         :assert #{(?list :list/rows (list ?row by: ?position))}})
+         :assert #{(?list :list/rows (list ?row :by ?position))}})
 (claim (:list/view {:html any}) {:the :app.list/view})
 (view/html (?list :list/view ?view)
   (?list :list/rows ?rows)
@@ -185,8 +188,8 @@ const BEFORE: &[(&str, &[&str])] = &[
     (
         "haiku-todo",
         &[
-            "deduce rule:5NfhFyJY3h3syd4euVSHJmggouSkyMKC7TvsW8oHcrFf",
-            "deduce rule:EAE2hdbGfKaFkm4q6FsMAao15xcayQrT1wUjHkQombf6",
+            "deduce rule:538AWFcD26Sqpn4jPiV2NmUvqyM5TPA58uFbnMqPmS6p",
+            "deduce rule:3soJ1sEv9CUncQC3v3uZAJzRRia8LurWvq67X7W1GBYu",
             "induce rule:v6MrmTud8eAK3oFwikvk8fqAksQNd4FPxbtsdCh24xm",
             "induce rule:ApreTRhdkqh8THQD9qDqjgA3kHNUrtDcqpsLJAjk7DNY",
             "induce rule:CEqne857u3e2nJuhkTruMviKHTcCEsRGuJGn9cZAPHcK",
@@ -195,8 +198,8 @@ const BEFORE: &[(&str, &[&str])] = &[
     (
         "haiku-todo, hand-written list",
         &[
-            "deduce rule:5NfhFyJY3h3syd4euVSHJmggouSkyMKC7TvsW8oHcrFf",
-            "deduce rule:EAE2hdbGfKaFkm4q6FsMAao15xcayQrT1wUjHkQombf6",
+            "deduce rule:538AWFcD26Sqpn4jPiV2NmUvqyM5TPA58uFbnMqPmS6p",
+            "deduce rule:3soJ1sEv9CUncQC3v3uZAJzRRia8LurWvq67X7W1GBYu",
             "induce rule:v6MrmTud8eAK3oFwikvk8fqAksQNd4FPxbtsdCh24xm",
             "induce rule:ApreTRhdkqh8THQD9qDqjgA3kHNUrtDcqpsLJAjk7DNY",
             "induce rule:CEqne857u3e2nJuhkTruMviKHTcCEsRGuJGn9cZAPHcK",
@@ -210,17 +213,17 @@ const BEFORE: &[(&str, &[&str])] = &[
             "induce rule:3Vjv4ss4577nsYxko8wL5zok7jqR7HS5CUpH2u1PKUQj",
             "induce rule:BVty47AmmpJ6KBQgjurbs2qFDzzjzeFYmKNijD6kutBG",
             "induce rule:Fwz9sy2rGbBTHcXoqRgkeojxZbJj7v1b97makY3FRRsW",
-            "deduce rule:9G7uNeMsnmNebCzBuGJjwV6Kz6AsTDtreJmeUaXV9HJ8",
+            "deduce rule:2pBgoBvZFtJ6SwCwbkKQEq6U5f84o4yHjwDTcfsR2h31",
         ],
     ),
     (
         "notebook",
         &[
             "deduce rule:9XkAs7gRMEwZWDBFdsx1FemwuSREh8WbyYw3v3SEXhA7",
-            "deduce rule:CUEgkUvBXvXhHo1Dg4qPtBvxUYdVJXsVC2AKrvHrWyBp",
-            "deduce rule:BzfwxURXViAGFSUHa4BHWQKrVDUypG2PmXxu5dNG63e6",
-            "deduce rule:DbCvfwvyfvX1AGq4nGWk7m53BzmFQcWWkTFgtqNko8WX",
-            "deduce rule:7uDUF9jwbaeQtgASQ7GdsWVTLhr5NGiSEjUUadj5Ai5X",
+            "deduce rule:GRx7WRaF2oyrw5ntGzydoX3bQWY8e5JQxtrMGXTcJCLt",
+            "deduce rule:6RR7iCA4upRaAhHftGJvfcHnDMSHdJdcVH49gYnnpNqZ",
+            "deduce rule:8pWPrmgR6uyQSFZKeLGwArP7GinEU8pTGBSrz8Kuwihz",
+            "deduce rule:HSWpJVvCek82sH38y9n87aUdJFNCZswffjU2MKzjZrCK",
             "induce rule:6aLg87FnJAj9sXbdzhv6NtxamhAG6rQipxZvNvEwmBLQ",
             "induce rule:FA4Viacjry4Tij4nPHQM5jexaChbVJgBGVjEMD8E4At8",
             "deduce rule:8M7T8WXJvq7RPHC4pWknniHTMXJvqxPjQMNDhaQw12nP",
@@ -246,10 +249,10 @@ const BEFORE: &[(&str, &[&str])] = &[
     (
         "table",
         &[
-            "deduce rule:3KMFS2f94kUgGVeSxLyBPxqzJ1zgF3CAuCPXUqbvJAQo",
-            "deduce rule:HJYE6vW8EvS255rYgaf4Dm9rSAppK6muKRKLeTySBj1",
-            "deduce rule:84dGYTStXrZJwGZ7wfhe7K8eyc2ujsiiZ82NKkZvLmfo",
-            "deduce rule:AHQdXRfb3dEHNP9bc6jgRr1d3hfNZ6bf1SZeSYvJyLC3",
+            "deduce rule:CUhEKUfF1nB5ZJ31cJ4iZ5e9voDn1iMP32ZGJiguNkJ3",
+            "deduce rule:GMxNo1bquc7DDcK5TWejuPJQyuXTEKkCQgvhAkWBVEeK",
+            "deduce rule:7wfdsvS42uo6qmHtFfL8tNLXVwPwuFpKp9tAJYCLgEaH",
+            "deduce rule:Gq6h2p1Q4uJepTBwrX4dNhYavsR7mFjgLUYvLnRi8dfs",
             "induce rule:8hNAdu1Uz7UKU2TwDzGpV9RjdSnmiq3TEK6rKaq1Hyk3",
             "induce rule:8KfuJyBfhHZCQF5sSS5LYxizChxAbiz5vb2oevNFQDZ",
             "induce rule:BXZCL3A5eTHaBE72NijzMFftw5xUrypkbQ281YNFvP5c",

@@ -18,6 +18,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"(claim (:r/o text) :xyz.r/o)
 (claim (:d/v text) :xyz.d/v)
+(claim (:r/item {:o text}) :xyz.r/item)
 (concept (?t :r/item {:o ?o}) (?t :r/o ?o))"#;
 
 /// The steps of `text`, refused if any form of it is.

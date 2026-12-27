@@ -379,11 +379,14 @@ async fn it_reads_a_whole_number_written_with_a_point_as_the_number() -> Result<
 async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> {
     let mut wrong = Vec::new();
     for document in [
-        "(concept (?p :c/u {:x ?x}) (?p :src/any ?x) (?p :src/f2 ?x)) \
+        "(claim (:c/u {:x float}) :app.c/u)
+         (concept (?p :c/u {:x ?x}) (?p :src/any ?x) (?p :src/f2 ?x)) \
          (deduce (?q :dst/f2 ?v) (?q :c/u {:x ?v}))",
-        "(concept (?p :c/u {:x ?x}) (?p :src/f2 ?x) (?p :src/any ?x)) \
+        "(claim (:c/u {:x float}) :app.c/u)
+         (concept (?p :c/u {:x ?x}) (?p :src/f2 ?x) (?p :src/any ?x)) \
          (deduce (?q :dst/f2 ?v) (?q :c/u {:x ?v}))",
-        "(concept (?p :c/m {:x ?x}) (?p :src/any ?x) (?p :src/n ?x)) \
+        "(claim (:c/m {:x natural}) :app.c/m)
+         (concept (?p :c/m {:x ?x}) (?p :src/any ?x) (?p :src/n ?x)) \
          (deduce (?q :dst/n ?v) (?q :c/m {:x ?v}))",
     ] {
         let refused = refusals(document);
@@ -502,7 +505,10 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         [
             format!("(select {reads} {tie})"),
             format!("(deduce (?p :dst/any ?x) {reads} {tie})"),
-            format!("(concept (?p :c/v {{:x ?x}}) {reads} {tie})"),
+            format!(
+                "(claim (:c/v {{:x any}}) :app.c/v)
+                     (concept (?p :c/v {{:x ?x}}) {reads} {tie})"
+            ),
         ]
     };
     for reads in [
@@ -563,7 +569,7 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         "(select (?p :src/any ?x) (?p :src/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
         "(select (?p :src/any ?x) (?p :src/f2 ?y) (?x = 0.1))",
         "(deduce (?p :dst/any ?x) (?p :src/f ?x) (?p :src/g ?x) (?x = 0.1))",
-        "(concept (?p :c/w {:x ?x}) (?p :src/any ?x) (?x = 0.1))",
+        "(concept (?p :xyz.c/w {:x ?x}) (?p :src/any ?x) (?x = 0.1))",
     ] {
         let refused = refusals(document);
         if !refused.is_empty() {

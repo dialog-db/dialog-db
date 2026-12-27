@@ -33,7 +33,7 @@ fn ways(absent: &str) -> [(String, String); 5] {
     [
         (String::new(), format!("(select {body})")),
         (
-            format!("(concept (?x :k/c* {{:v ?v}}) {body})"),
+            format!("(claim (:k/c* {{:v any}}) :xyz.k/c) (concept (?x :k/c* {{:v ?v}}) {body})"),
             "(select (?x :k/c* {:v ?v}))".into(),
         ),
         (format!("(deduce (?x :o/x* ?v) {body})"), read()),

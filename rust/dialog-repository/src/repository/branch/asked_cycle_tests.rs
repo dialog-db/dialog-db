@@ -11,11 +11,13 @@ use anyhow::Result;
 use dialog_corpus::{Entity, Relation as CorpusRelation, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::concept::descriptor::ConceptConclusion;
+use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
 use dialog_query::{
-    AttributeQuery, AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Proposition,
-    Relation, Term,
+    AttributeQuery, AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Parameters,
+    Proposition, Relation, Term,
 };
 use serde_json::{Value as Json, json};
 
@@ -404,5 +406,94 @@ async fn it_follows_whether_a_fact_of_a_cycle_was_deduced() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+/// `ring/a` of every thing, one value of each and only a text, asking whether
+/// it was deduced: as a premise, and as a concept a recursion carries on from
+/// change to change.
+fn typed(deduced: bool) -> Result<(PremiseQuery, ConceptQuery)> {
+    let text = || Term::<String>::var("value");
+    let read = AttributeQuery::new(
+        Term::from(relation("ring/a")),
+        Term::<Entity>::var("this"),
+        text().into(),
+        Term::blank(),
+        Some(Cardinality::One),
+    );
+    let premise = PremiseQuery::new(
+        vec![read.with_deduced(Term::from(deduced)).into()],
+        ["this", "value"],
+    )?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("value".into(), text().into());
+    terms.insert("~deduced".into(), Term::from(deduced).into());
+    let predicate = serde_json::from_value(json!({
+        "with": { "value": { "the": "ring/a", "cardinality": "one" } }
+    }))?;
+    Ok((premise, ConceptQuery { predicate, terms }))
+}
+
+/// A live read that asks whether a fact of a cycle was deduced, and reads one
+/// type of it, holds what one asked anew answers: also where a change leaves
+/// every row of the cycle as it was, and moves only what is stored beside them.
+#[dialog_common::test]
+async fn it_follows_a_cycle_asked_by_a_type() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repository = test_repo(&session, &peer).await;
+    let mut answered = [0, 0];
+    for deduced in [true, false] {
+        let branch = repository.branch(format!("typed-{deduced}"));
+        let branch = branch.open().perform(&session).await?;
+        install(&branch, &session, &ring()?).await?;
+        let (premise, concept) = typed(deduced)?;
+        let mut by_premise = branch.subscribe(premise.clone());
+        let mut by_concept = branch.subscribe(concept.clone());
+        let number = AttributeStatement {
+            is: Value::from(7u128),
+            ..claim("ring/a", "a", "")
+        };
+        let turns = [
+            (claim("ring/source", "a", "one"), true),
+            (claim("ring/source", "b", "two"), true),
+            (claim("ring/a", "a", "one"), true),
+            (number.clone(), true),
+            (claim("ring/a", "c", "three"), true),
+            (claim("ring/source", "a", "one"), false),
+            (number, false),
+            (claim("ring/a", "a", "one"), false),
+        ];
+        for (turn, (change, holds)) in turns.into_iter().enumerate() {
+            let transaction = branch.transaction();
+            let transaction = match holds {
+                true => transaction.assert(change),
+                false => transaction.retract(change),
+            };
+            transaction.commit().publish().perform(&session).await?;
+            by_premise.poll(&session).await?;
+            by_concept.poll(&session).await?;
+            let select = branch.query().select(premise.clone()).perform(&session);
+            let anew: Vec<PremiseRow> = select.try_vec().await?;
+            let anew = spelled(anew, &["this", "value"]);
+            let held = spelled(by_premise.results().to_vec(), &["this", "value"]);
+            assert_eq!(held, anew, "premise, {deduced} after {turn}");
+            let told = |rows: &[ConceptConclusion]| {
+                let mut told: Vec<String> = rows.iter().map(|row| format!("{row:?}")).collect();
+                told.sort();
+                told
+            };
+            let select = branch.query().select(concept.clone()).perform(&session);
+            let fresh: Vec<ConceptConclusion> = select.try_vec().await?;
+            assert_eq!(
+                told(by_concept.results()),
+                told(&fresh),
+                "concept, {deduced} after {turn}"
+            );
+            assert_eq!(fresh.len(), anew.len(), "{deduced} after {turn}: {anew:?}");
+            answered[usize::from(deduced)] += anew.len();
+        }
+    }
+    assert!(answered.iter().all(|rows| *rows > 0), "{answered:?}");
     Ok(())
 }

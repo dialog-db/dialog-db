@@ -17,14 +17,11 @@ mod driven;
 /// with no code, the generic refusal.
 const GREET: &str = r#"
 (deduce {:when   #{(?f :syntax-form `(app/greet ?who)) (keyword ?who)}
-         :assert #{(refusal ?who "is a keyword, and a greeting names someone" :app/keyword-greeted)}
-         :name   :app/greet})
+         :assert #{(refusal ?who "is a keyword, and a greeting names someone" :app/keyword-greeted)}} @name :app/greet)
 (deduce {:when   #{(?f :syntax-form `(app/greet ?who)) (list ?who)}
-         :assert #{(refusal ?who "is a list, and a greeting names someone" :app/list-greeted)}
-         :name   :app/greet})
+         :assert #{(refusal ?who "is a list, and a greeting names someone" :app/list-greeted)}} @name :app/greet)
 (deduce {:when   #{(?f :syntax-form `(app/greet ?who)) (unless (keyword ?who)) (unless (list ?who))}
-         :assert #{(refusal ?who "is not greeted yet")}
-         :name   :app/greet})
+         :assert #{(refusal ?who "is not greeted yet")}} @name :app/greet)
 "#;
 
 /// The refusals a check of `text` gives, each the error it is.
@@ -69,8 +66,7 @@ async fn it_refuses_a_code_with_no_namespace_where_the_rule_is_read() -> Result<
     for code in [":greeted", "\"app/greeted\"", "42", "?code"] {
         let rule = format!(
             r#"(deduce {{:when   #{{(?f :syntax-form `(app/greet ?who))}}
-         :assert #{{(refusal ?who "is not greeted" {code})}}
-         :name   :app/greet}})"#
+         :assert #{{(refusal ?who "is not greeted" {code})}}}} @name :app/greet)"#
         );
         let refused = refusals(&rule).await?;
         assert!(

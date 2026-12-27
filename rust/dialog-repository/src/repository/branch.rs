@@ -117,6 +117,8 @@ pub use set_upstream::*;
 use shown::Shown;
 
 pub(crate) mod transaction;
+
+mod twin;
 pub use transaction::*;
 
 pub(crate) mod upstream;
@@ -203,6 +205,8 @@ mod laid_refusal_tests;
 mod last_across_layers_tests;
 #[cfg(test)]
 mod list_rule_tests;
+#[cfg(test)]
+mod live_recursion_tests;
 #[cfg(test)]
 mod log_tests;
 #[cfg(test)]
@@ -314,6 +318,8 @@ mod subscribe_rule_tests;
 mod supplied_tests;
 #[cfg(test)]
 mod syntax_rule_tests;
+#[cfg(test)]
+mod twin_tests;
 #[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]

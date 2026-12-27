@@ -126,7 +126,10 @@ impl Replicas {
             self.write(&deduce).await?;
             let select = format!("(select (?p :out/r{at}* _))");
             assert_eq!(self.read(&select).await?, set(expected), "{deduce}");
-            let concept = format!("(concept (?p :out/c{at}* {{:v 1}}) {body})");
+            let concept = format!(
+                "(claim (:out/c{at}* {{:v natural}}) :xyz.out/c{at})
+                                   (concept (?p :out/c{at}* {{:v 1}}) {body})"
+            );
             self.write(&concept).await?;
             let select = format!("(select (?p :out/c{at}* _))");
             assert_eq!(self.read(&select).await?, set(expected), "{concept}");
@@ -147,7 +150,10 @@ impl Replicas {
             for document in [
                 format!("(select {body})"),
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :out/any* 1)}}}})"),
-                format!("(concept (?p :out/c* {{:v 1}}) {body})"),
+                format!(
+                    "(claim (:out/c* {{:v natural}}) :xyz.out/c)
+                         (concept (?p :out/c* {{:v 1}}) {body})"
+                ),
             ] {
                 if document.starts_with("(select") && order[0] != premises[0] {
                     continue;
@@ -176,8 +182,8 @@ async fn it_reads_a_concepts_plain_value_by_a_constant_and_by_a_fold() -> Result
     let mut replicas = Replicas::open(
         &[
             "(claim (:c/v* integer) :xyz.c/v)",
-            "(concept (?x :k/w ?v) (?x :c/v* (max ?v)))",
-            "(concept (?x :k/s* ?v) (?x :c/v* ?v))",
+            "(claim (:k/w integer) :demo.k/w) (concept (?x :k/w ?v) (?x :c/v* (max ?v)))",
+            "(claim (:k/s* integer) :demo.k/s) (concept (?x :k/s* ?v) (?x :c/v* ?v))",
             "(assert (x:1 :c/v* 3)) (assert (x:1 :c/v* 5)) (assert (x:2 :c/v* 7))",
         ],
         &[],
@@ -258,7 +264,7 @@ const TIED: &[&str] = &[
      (claim (:a/f float) :xyz.a/f) (claim (:a/t text) :xyz.a/t)
      (claim (:a/u any) :xyz.a/u) (claim (:a/n8 natural8) :xyz.a/n8)
      (claim (:a/r {:a integer}) :xyz.a/r) (claim (:out/any* any) :xyz.out/any)",
-    "(concept (?p :k/c {:x ?x}) (?p :a/i ?x))",
+    "(claim (:k/c {:x integer}) :demo.k/c) (concept (?p :k/c {:x ?x}) (?p :a/i ?x))",
 ];
 
 /// A variable tied to a constant that its read holds matches it, through a
@@ -346,8 +352,8 @@ async fn it_judges_a_write_as_after_the_retraction_beside_it() -> Result<()> {
         "(claim (:c/s [:done :todo]) :xyz.c/s) (claim (:c/t text) :xyz.c/t)
          (claim (:out/s* [:done :todo]) :xyz.out/s) (claim (:out/t* text) :xyz.out/t)",
     )?;
-    kept("(concept (?x :k/w* ?v) (?x :c/s ?v))")?;
-    let retracted = kept("(concept (?x :k/w* ?v) (?x :c/t ?v))")?
+    kept("(concept (?x :app.k/w ?v) (?x :c/s ?v))")?;
+    let retracted = kept("(concept (?x :app.k/w ?v) (?x :c/t ?v))")?
         .ok_or_else(|| anyhow::anyhow!("a concept is a rule"))?;
     let retract = format!("(retract {retracted})");
     let verdict = |analyzer: &Analyzer, document: &str| -> Vec<String> {
@@ -360,7 +366,7 @@ async fn it_judges_a_write_as_after_the_retraction_beside_it() -> Result<()> {
     let mut after = analyzer.clone();
     after.applied(&check(&analyzer, &retract));
     for into in [":out/s*", ":out/t*"] {
-        let write = format!("(deduce {{:when #{{(?t :k/w* ?v)}} :assert #{{(?t {into} ?v)}}}})");
+        let write = format!("(deduce {{:when #{{(?t :app.k/w ?v)}} :assert #{{(?t {into} ?v)}}}})");
         let alone = verdict(&after, &write);
         assert!(!alone.is_empty(), "{write}");
         for document in [format!("{retract} {write}"), format!("{write} {retract}")] {
@@ -377,15 +383,15 @@ async fn it_judges_a_write_as_after_the_retraction_beside_it() -> Result<()> {
 fn it_checks_a_long_chain_of_concepts_that_hold_the_one_before_twice() -> Result<()> {
     let analyzer = Analyzer::new()?;
     let concept = |at: usize, reads: &str| {
-        format!("(concept (?x :k/w{at}* {{:m ?v :n ?v}}) (?x {reads} ?v))")
+        format!("(concept (?x :app.k/w{at} {{:m ?v :n ?v}}) (?x {reads} ?v))")
     };
     let mut chain = vec![
         "(claim (:c/t text) :xyz.c/t)".to_string(),
         concept(0, ":c/t"),
     ];
-    chain.extend((1..200).map(|at| concept(at, &format!(":k/w{}*", at - 1))));
+    chain.extend((1..200).map(|at| concept(at, &format!(":app.k/w{}", at - 1))));
     let mut ring = chain.clone();
-    ring.push(concept(0, ":k/w199*"));
+    ring.push(concept(0, ":app.k/w199"));
     for document in [chain, ring] {
         let checked = check(&analyzer, &document.join("\n"));
         assert_eq!(checked.refusals().count(), 0);

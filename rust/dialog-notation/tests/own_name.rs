@@ -80,8 +80,8 @@ async fn it_refuses_a_concept_over_the_relation_of_its_name() -> Result<()> {
 /// Through a second concept, saved before it or with it.
 #[dialog_common::test]
 async fn it_refuses_one_through_another_concept() -> Result<()> {
-    let second = "(concept (?t :k/m {:v ?n}) (?t :k/n ?n))";
-    let own = "(concept (?t :k/n {:left ?n}) (?t :k/m {:v ?n}))";
+    let second = "(concept (?t :concept.k/m {:v ?n}) (?t :k/n ?n))";
+    let own = "(concept (?t :k/n {:left ?n}) (?t :concept.k/m {:v ?n}))";
     refused(&[CLAIM, second, own], "app.k/n").await?;
     let together = format!("{second}\n{own}");
     refused_concluding(&[CLAIM, &together], &["app.k/n", "concept.k/m"], "app.k/n").await
@@ -124,9 +124,9 @@ async fn it_refuses_one_in_every_order_of_saving() -> Result<()> {
 /// Of a member it wraps again.
 #[dialog_common::test]
 async fn it_refuses_one_that_wraps_its_own_member() -> Result<()> {
-    let base = "(claim (:k/o integer) :app.k/o)\n(assert (t:1 :k/o 4))\n\
-                (concept (?t :k/n {:left ?n}) (?t :k/o ?n))";
-    let own = "(concept (?t :k/n {:left {:left ?n}}) (?t :k/n {:left ?n}))";
+    let base = "(claim (:k/n any) :concept.k/n)\n(claim (:k/o integer) :app.k/o)\n(assert (t:1 :k/o 4))\n\
+                (concept (?t :concept.k/n {:left ?n}) (?t :k/o ?n))";
+    let own = "(concept (?t :concept.k/n {:left {:left ?n}}) (?t :concept.k/n {:left ?n}))";
     refused(&[base, own], "concept.k/n").await
 }
 
@@ -138,15 +138,15 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
         (
             [
                 "(claim (:k/c any) :app.k/n)\n(assert (t:1 :k/c 3))",
-                "(concept (?t :k/n {:left ?n}) (?t :k/c ?n))",
+                "(concept (?t :app.k/m {:left ?n}) (?t :k/c ?n))",
             ],
-            HELD,
-            "(t:1 :k/n {:left 3})",
+            "(select (?t :app.k/m ?v))",
+            "(t:1 :app.k/m {:left 3})",
         ),
         (
-            [CLAIM, "(concept (?t :k/c {:left ?n}) (?t :k/n ?n))"],
-            "(select (?t :k/c ?v))",
-            "(t:1 :k/c {:left 3})",
+            [CLAIM, "(concept (?t :app.k/c {:left ?n}) (?t :k/n ?n))"],
+            "(select (?t :app.k/c ?v))",
+            "(t:1 :app.k/c {:left 3})",
         ),
     ] {
         let mut book = Notebook::open().await?;

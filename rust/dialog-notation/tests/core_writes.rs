@@ -76,7 +76,7 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
     type Refused = fn(&Error) -> bool;
-    let cases: [(&str, Refused, &str); 20] = [
+    let cases: [(&str, Refused, &str); 21] = [
         (
             r#"(n:1 :n/a "x")"#,
             |error| matches!(error, Error::Bare(_)),
@@ -110,14 +110,20 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
             "as a premise of its own, `(unless ",
         ),
         (
-            r#"(assert (?n :n/a "x") (?n :n/b _))"#,
+            r#"(retract (?n :n/a "x") (?n :n/b _))"#,
             |error| matches!(error, Error::PremisedWrite(_)),
-            "as an effect",
+            "write an effect",
         ),
         (
-            r#"(assert (n:1 :n/a "x") :when #{(n:1 :n/b _)})"#,
+            r#"(retract (n:1 :n/a "x") :when #{(n:1 :n/b _)})"#,
             |error| matches!(error, Error::PremisedWrite(_)),
-            "as an effect",
+            "write an effect",
+        ),
+        // The premises of an `assert` follow its head: `:when` is the map's.
+        (
+            r#"(assert (n:1 :n/a "x") :when #{(n:1 :n/b _)})"#,
+            |error| matches!(error, Error::Unread(_)),
+            "`:when` is written on a form",
         ),
         (
             r#"(assert (n:1 :n/a "x") :assert #{(n:1 :n/b "x")})"#,
@@ -144,17 +150,17 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
         (
             r#"(assert (?n :n/a "x"))"#,
             |error| matches!(error, Error::Refused(_)),
-            r#"(?n :n/a "x") is written once and leaves its entity open: a top-level `assert`"#,
+            r#"(?n :n/a "x") is written once and leaves its entity open: this `assert`"#,
         ),
         (
             r#"(retract (?n :n/a "x"))"#,
             |error| matches!(error, Error::Refused(_)),
-            r#"(?n :n/a "x") is written once and leaves its entity open: a top-level `retract`"#,
+            r#"(?n :n/a "x") is written once and leaves its entity open: this `retract`"#,
         ),
         (
             r#"(assert (:memory claim-one {:the :xyz.n/a :of ?n :is "x"}))"#,
             |error| matches!(error, Error::Refused(_)),
-            "leaves its entity open: a top-level `assert`",
+            "leaves its entity open: this `assert`",
         ),
         // The short form of a rule has no `:when`.
         (
