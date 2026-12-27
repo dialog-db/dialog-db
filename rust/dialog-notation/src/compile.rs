@@ -3769,9 +3769,17 @@ impl Scope {
                 Ok(json!({ "assert": engine_name(PARTITION)?, "where": cells }))
             }
             "value" | "==" if result.is_none() => {
-                let this = self.term(subject()?, None)?;
-                let is = self.term(formula.at("is").ok_or_else(|| missing("`is:` part"))?, None)?;
-                Ok(json!({ "assert": "==", "where": { "this": this, "is": is } }))
+                let this = subject()?;
+                let is = formula.at("is").ok_or_else(|| missing("`is:` part"))?;
+                // A pattern set equal to `_` is compared with it, as in a
+                // rule: read into a variable of its own, neither would give
+                // the other a value.
+                let facts = self.facts;
+                self.facts |= *this == Term::Blank || *is == Term::Blank;
+                let this = self.term(this, None);
+                let is = self.term(is, None);
+                self.facts = facts;
+                Ok(json!({ "assert": "==", "where": { "this": this?, "is": is? } }))
             }
             kind if TYPES.contains(&kind) && result.is_none() => {
                 let of = self.term(subject()?, Some(kind))?;
@@ -4234,6 +4242,35 @@ fn deductive(
         serde_json::from_value(written).map_err(|error| refused("the rule", error))?;
     descriptor.when.extend(patterns);
     descriptor.compile().map_err(refusal)
+}
+
+/// The cell of `premise`, one that must not hold where `negated`, that needs
+/// a value and holds `_`, by Dialog-DB's name of it: what Dialog-DB refuses
+/// any rule or query holding the premise for. `bound` names its variables.
+pub(crate) fn blank_input(
+    premise: &Premise,
+    bound: BTreeSet<String>,
+    negated: bool,
+) -> Option<String> {
+    let Premise::Formula(formula) = premise else {
+        return None;
+    };
+    let mut scope = Scope {
+        facts: true,
+        bound,
+        negated,
+        ..Scope::default()
+    };
+    let compiled = scope.formula(formula, None).ok()?;
+    scope.when.push(compiled);
+    scope.when.into_iter().find_map(|written| {
+        let proposition = serde_json::from_value::<Proposition>(written).ok()?;
+        let premise = match negated {
+            true => DialogPremise::Unless(Negation(proposition)),
+            false => DialogPremise::Assert(proposition),
+        };
+        premise.blank_input().map(str::to_string)
+    })
 }
 
 /// Dialog-DB's refusal of a rule, said in the author's terms: a binding
