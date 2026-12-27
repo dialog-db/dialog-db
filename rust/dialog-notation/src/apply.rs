@@ -752,9 +752,7 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
 ) -> Result<(T, Taken), ApplyError> {
     use dialog_corpus::Value;
     use dialog_query::Term;
-    use dialog_query::rule::statement::{
-        name_attr, on_attr, on_entity, source_attr, trigger_attr,
-    };
+    use dialog_query::rule::statement::{name_attr, on_attr, on_entity, source_attr, trigger_attr};
     let relation = trigger
         .parse::<dialog_corpus::Relation>()
         .map_err(|error| Error::Refused(format!("{trigger} is no attribute: {error}")))?;

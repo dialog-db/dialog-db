@@ -14,6 +14,45 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: the parts of an `effect` stand in any order
+
+For [#2132](https://github.com/dialog-db/dialog-db/issues/2132).
+
+The first fact of an `effect` was its trigger. Written with another read
+first, a toggle did nothing when it was toggled, and nothing was said of it.
+What fires an effect is told from what it reads now, and not from the order:
+
+- the command it reads, wherever it stands;
+- where it reads no command, each stored relation it reads;
+- where it reads two commands, the turn that holds both.
+
+What this changes for you:
+
+- A command, other reads, `(assert …)` and `(retract …)` stand in any order,
+  and each order is one stored rule. `@name` and `:description` follow the
+  first part, as before.
+- An effect that reads several stored relations and no command fires when any
+  of them is written, where only its first did. It writes again for what it
+  reads through a rule, for rows that were there before too: a mark taken back
+  by hand comes back. To keep one relation as the trigger, write
+  `(induce {:on :order/paid :when #{…} :assert #{…}})`.
+- An effect that reads an entry of a collection and no command,
+  `(?x :todo/tags* {"home" ?v})`, was refused, and is taken.
+- `(retract (effect RELATION @name …))` takes an effect by any relation that
+  fires it, and `@name _` every effect the relation fires. An `induce` with no
+  `:on` is among them; no revoke took one before.
+- An effect that reads no command and asserts what it reads, as it stands or
+  through a rule, is warned of (`REFIRES`): its own write fires it again.
+- The warning `UNREVOCABLE` is given only of a named effect that reads
+  collections whole and nothing else. Its text differs.
+- An effect with nothing to read, or nothing that must hold, is refused.
+- `effect` expands to an `induce` with `:on _`, and an `induce` may be written
+  so. `InductiveRule` has `fires_on` and `fires_on_one`.
+
+Why: "you could write assert in the head and command it tail it should not
+matter". This replaces the choice of #1361, that the first relation alone fires
+an effect.
+
 ### A constant that several claims of one name hold is refused with advice that works
 
 [#2081](https://github.com/dialog-db/dialog-db/pull/2081), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
@@ -73,6 +112,15 @@ retraction that named another was the one use that did not.
 
 #### Compatibility and migration
 
+- An `effect` that reads a command, or a single stored relation, keeps its
+  identity (#2132). One that reads several stored relations and no command has a
+  new one, as has one that reads two commands: it is stored with no
+  `dialog.rule/trigger`. One stored before runs as it did, fired by its first
+  relation alone, and is not rewritten. Submit its source again and both stand,
+  so retract the old one first, `(retract (effect RELATION @name …))` with that
+  relation, which takes both where they have one name. An older release runs
+  what this one stores: it is an `induce` with no `:on`, which it has. It does
+  not find it to revoke it.
 - Nothing stored is rewritten. A stored rule that retracts through a relation of
   one value now takes the last value alone, by the count it was stored with. To
   have it take any, submit it again with a star.

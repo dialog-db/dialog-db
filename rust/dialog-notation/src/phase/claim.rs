@@ -2409,23 +2409,6 @@ impl Relations {
         derived.view.then(|| format!(":{}", derived.name))
     }
 
-    /// `attribute`, and every attribute the rules that conclude it read, one
-    /// through another.
-    pub(crate) fn rests_on(&self, attribute: &str) -> BTreeSet<String> {
-        let mut found = BTreeSet::new();
-        let mut open = vec![attribute.to_string()];
-        while let Some(attribute) = open.pop() {
-            let reads = self.derived.get(&attribute).map(|derived| &derived.reads);
-            for read in reads.into_iter().flatten() {
-                let claims = self.claims(read.trim_start_matches(':'));
-                open.extend(claims.iter().map(|claim| claim.the.clone()));
-            }
-            found.insert(attribute);
-            open.retain(|attribute| !found.contains(attribute));
-        }
-        found
-    }
-
     /// The refusal of `write`, a write of `attribute`, where a concept or a
     /// view derives into it ([`derive`](Self::derive)): what it names to
     /// write instead leaves out a relation that is itself derived.

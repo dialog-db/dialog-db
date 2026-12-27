@@ -451,11 +451,25 @@ impl Definition {
             })
     }
 
-    /// The relation this rule asserts though it fires it, read through the
-    /// rules `relations` holds or as it stands: `None` where it reads a
+    /// The attributes this rule reads where they must hold.
+    pub(crate) fn read_attributes(&self) -> impl Iterator<Item = &str> {
+        self.when.iter().filter_map(|premise| match premise {
+            Premise::Fact(fact) => match &fact.the {
+                The::Attribute(attribute) => Some(attribute.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// The relation this rule asserts though it fires it, as it stands or
+    /// through what `rests_on` says an attribute is concluded from: `None` where it reads a
     /// command, which is there for one round, and where it asserts nothing
     /// that fires it.
-    pub(crate) fn refires(&self, relations: &super::Relations) -> Option<&str> {
+    pub(crate) fn refires(
+        &self,
+        rests_on: impl Fn(&str) -> std::collections::BTreeSet<String>,
+    ) -> Option<&str> {
         let read = self.when.iter().filter_map(|premise| match premise {
             Premise::Fact(fact) => Some(&**fact),
             _ => None,
@@ -473,9 +487,7 @@ impl Definition {
         };
         let read: Vec<_> = read
             .filter_map(|fact| match &fact.the {
-                The::Attribute(read) if self.fires_on(read) => {
-                    Some((fact, relations.rests_on(read)))
-                }
+                The::Attribute(read) if self.fires_on(read) => Some((fact, rests_on(read))),
                 _ => None,
             })
             .collect();
@@ -485,7 +497,8 @@ impl Definition {
             };
             read.iter()
                 .any(|(fact, rests)| {
-                    rests.contains(the) && !(fact.the == written.the && apart(&fact.layer, &written.layer))
+                    rests.contains(the)
+                        && !(fact.the == written.the && apart(&fact.layer, &written.layer))
                 })
                 .then_some(the.as_str())
         })

@@ -869,13 +869,25 @@ fn momentary(checked: &mut Checked, trees: &[Syntax]) {
 fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
     use crate::phase::primitive::Definition;
     let mut found = Vec::new();
+    let concluded = std::cell::LazyCell::new(|| analyzer.concluded_from());
+    // An attribute, and every one it is concluded from, one through another.
+    let rests_on = |attribute: &str| {
+        let mut rests = BTreeSet::new();
+        let mut open = vec![attribute.to_string()];
+        while let Some(attribute) = open.pop() {
+            let from = concluded.get(&attribute).into_iter().flatten();
+            open.extend(from.filter(|read| !rests.contains(*read)).cloned());
+            rests.insert(attribute);
+        }
+        rests
+    };
     for (tree, at) in checked.analyzed.iter().zip(&checked.analyzed_forms) {
         if tree.applies() != Some("induce") {
             continue;
         }
         let Some(asserted) = Definition::read(tree)
             .ok()
-            .and_then(|definition| Some(definition.refires(analyzer.relations())?.to_string()))
+            .and_then(|definition| Some(definition.refires(rests_on)?.to_string()))
         else {
             continue;
         };

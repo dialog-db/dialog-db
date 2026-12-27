@@ -338,32 +338,42 @@ fn it_keeps_the_identity_of_the_rules() -> Result<()> {
 }
 
 /// An effect installed over facts writes for each of them, a row whose
-/// field is missing among them. Woken later it writes for the fact that
-/// woke it, and for none that was there.
+/// field is missing among them. Woken later by a title, one stored with the
+/// title as its trigger writes for that title, and for none that was there.
+/// An `effect` that reads the title and the concept fires on both (#2132):
+/// the concept is derived, and the rows of it that were there write again.
 #[dialog_common::test]
 async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
     const FIRST: &str = r#"(t:1 :todo/seen {:x "with" :y "f"})"#;
     const SECOND: &str = r#"(t:2 :todo/seen {:x "without"})"#;
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(DEFINED).await?;
-    notebook.submit(TODOS).await?;
-    let installed = r#"
-        (claim :todo/seen :the app.todo/seen :as any)
-        (claim :todo/other :the app.todo/other :as text)
-        (effect (?t :todo/title ?x)
+    const THIRD: &str = r#"(t:3 :todo/seen {:x "new"})"#;
+    let claims = "(claim :todo/seen :the app.todo/seen :as any)
+        (claim :todo/other :the app.todo/other :as text)";
+    let on_title = r#"(induce {:on :todo/title
+          :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})}
+          :assert #{(?t :todo/seen {:x ?x :y ?y})}})"#;
+    let effect = r#"(effect (?t :todo/title ?x)
           (?t :concept.c/opt {:x ?x :y (option ?y)})
           (assert (?t :todo/seen {:x ?x :y ?y})))"#;
-    let third = r#"(t:3 :todo/seen {:x "new"})"#;
-    for (submitted, expected) in [
-        (installed, &[FIRST, SECOND][..]),
-        (r#"(retract (t:2 :todo/seen {:x "without"}))"#, &[FIRST]),
-        (r#"(assert (t:3 :todo/other "x"))"#, &[FIRST]),
-        (r#"(assert (t:3 :todo/title "new"))"#, &[FIRST, third]),
+    for (rule, last) in [
+        (on_title, &[FIRST, THIRD][..]),
+        (effect, &[FIRST, SECOND, THIRD]),
     ] {
-        notebook.submit(submitted).await?;
-        let mut rows = notebook.submit("(select (?t :todo/seen ?v))").await?.0;
-        rows.sort();
-        assert_eq!(rows, expected, "{submitted}");
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(DEFINED).await?;
+        notebook.submit(TODOS).await?;
+        let installed = format!("{claims}\n{rule}");
+        for (submitted, expected) in [
+            (installed.as_str(), &[FIRST, SECOND][..]),
+            (r#"(retract (t:2 :todo/seen {:x "without"}))"#, &[FIRST]),
+            (r#"(assert (t:3 :todo/other "x"))"#, &[FIRST]),
+            (r#"(assert (t:3 :todo/title "new"))"#, last),
+        ] {
+            notebook.submit(submitted).await?;
+            let mut rows = notebook.submit("(select (?t :todo/seen ?v))").await?.0;
+            rows.sort();
+            assert_eq!(rows, expected, "{rule}: {submitted}");
+        }
     }
     Ok(())
 }

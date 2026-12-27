@@ -50,7 +50,18 @@ An **effect** listens:
   (assert (?item :grocery/done ?flipped)))
 ```
 
-Its first fact is its **trigger**. After it come conditions, as in a rule, and then what to write. Read it as: *when a toggle arrives for an item, find the item's line, take the opposite of its `done`, and assert that*.
+The command it reads is its **trigger**: what it waits for. The next two parts are conditions, as in a rule, and `(assert …)` says what to write. Read it as: *when a toggle arrives for an item, find the item's line, take the opposite of its `done`, and assert that*.
+
+The parts may stand in any order. This is the same effect, and Dialog stores the two as one:
+
+```clj
+(effect (assert (?item :grocery/done ?flipped))
+  (?item :grocery/item {:done ?done})
+  (?done boolean-not ?flipped)
+  (_ :grocery/toggle! {:item ?item}))
+```
+
+Bob writes the command first, since that is what he looks for when he reads one.
 
 Bob taps again:
 
@@ -89,14 +100,24 @@ A rule and an effect look alike, and they differ in the one way that matters.
 
 | | A rule | An effect |
 |---|---|---|
-| Written | `(assert FACT condition…)` | `(effect TRIGGER condition… (assert FACT))` |
-| Says | the fact holds *while* the conditions are met | *when* the trigger arrives and the conditions are met, write the fact |
+| Written | `(assert FACT condition…)` | `(effect COMMAND condition… (assert FACT))` |
+| Says | the fact holds *while* the conditions are met | *when* the command arrives and the conditions are met, write the fact |
 | Its fact | is stored nowhere, and goes when a condition does | is stored, and stays until something retracts it |
 | Can it retract? | no | yes |
 
 A rule describes. An effect changes. Neither is a procedure that some code has to call: both are stored in the repository with the data, and Dialog runs them where the data is.
 
-That an effect needs a trigger is what keeps it from running forever. "Whenever an item is done, flip it" has no end. "When a toggle arrives" happens once for each tap.
+An effect may read stored facts alone. With no command to wait for, it runs whenever one of the facts it reads is written, whichever one that is. That suits what should be noted down whenever something is stored, whoever stored it.
+
+Such an effect must not write what it reads. "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its own write makes it run again:
+
+```clj
+(effect (?item :grocery/done ?done)
+  (?done boolean-not ?flipped)
+  (assert (?item :grocery/done ?flipped)))
+```
+
+Dialog warns of it where it is defined. While there is an item for it to flip, the commit that would run it fails, and nothing of that commit is stored.
 
 ## Adding an item
 
@@ -233,11 +254,12 @@ So far Bob still invokes them by typing. The next chapter draws the list, and pu
 | Form | What it does |
 |---|---|
 | `(:name! VALUE)` | Invokes a command: a fact that is there for one turn and is not stored |
-| `(effect TRIGGER condition… write…)` | When the trigger arrives, does its writes once for each way the conditions are met |
+| `(effect COMMAND condition… write…)` | When the command arrives, does its writes once for each way the conditions are met. Its parts stand in any order |
+| `(effect condition… write…)` | The same, whenever a fact that a condition reads is written |
 | `(assert FACT)` in an effect | Writes one fact |
 | `(retract FACT)` in an effect | Takes a fact back. A `_` as its value takes back whatever is there |
 
-| In a trigger | Means |
+| The command in an effect | Means |
 |---|---|
 | `(_ :name! {…})` | The command, whatever its entity |
 | `(?x :name! {…})` | The command, and `?x` is the entity made of its relation and its value |

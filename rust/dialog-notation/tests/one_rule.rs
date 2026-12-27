@@ -319,7 +319,7 @@ const WHOLE: &[Case] = &[
                 &["(?t :c/k _)", "(?v = :tui)"],
             ),
             (
-                "(induce {:when #{%} :assert #{(?t :out/v* ?v)} :on :c/b})",
+                "(induce {:when #{%} :assert #{(?t :out/v* ?v)}})",
                 &[B, "(?t :c/k _)", "(:tui = ?v)"],
             ),
         ],

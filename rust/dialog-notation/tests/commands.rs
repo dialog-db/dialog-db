@@ -189,7 +189,7 @@ fn it_reads_a_send_as_the_assert_of_it() -> Result<()> {
         core_form(
             r#"(induce {:when   #{(_ :todo/complete! {:todo ?todo})}
                         :assert #{(?todo :todo/status :done)}
-                        :on     :todo/complete!
+                        :on     _
                         :description "No receipt is wanted, so the rule does not bind the invocation."})"#
         )
     );
