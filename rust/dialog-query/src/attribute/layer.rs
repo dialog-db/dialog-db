@@ -4,16 +4,17 @@
 //! one its body binds the head's layer variable to, or the primary where it
 //! says none. A read finds it as it finds a fact stored there: one naming no
 //! layer finds every layer's, one naming a layer that layer's, and one
-//! binding the layer binds it. No layer is a channel, whose facts last one
-//! invocation, so a head bound to one deduces nothing.
+//! binding the layer binds it. A head bound to a channel, whose facts last
+//! one invocation, or to an entity that names no layer deduces nothing.
 
 use std::sync::Arc;
 
-use dialog_corpus::{Entity, LayerId, Value, is_channel};
+use dialog_corpus::{Entity, LayerId, Value, is_channel, is_layer};
 
 use crate::Term;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::parameters::Parameters;
+use crate::recall::Recall;
 use crate::rule::deductive::DeductiveRule;
 use crate::selection::Match;
 
@@ -24,15 +25,41 @@ pub(crate) enum HeadLayer {
     In(LayerId),
     /// In the one its body binds the variable to.
     Bound(Term<Entity>),
+    /// In none: it names what no conclusion can be in.
+    Nowhere,
+}
+
+/// The id of `layer` where a conclusion can be in it: a layer, and no
+/// channel. Asked before the layer is entered in the process's table, which
+/// keeps every name, since a body may bind any entity.
+fn concluding(layer: &Entity) -> Option<LayerId> {
+    (is_layer(layer) && !is_channel(layer)).then(|| LayerId::of(layer))
 }
 
 impl HeadLayer {
-    /// The layer `rule` concludes in.
+    /// The layer `rule` concludes in, a variable one by its name in the rows
+    /// of `rule`'s own body. A head split from a rule names the variables of
+    /// its body anew, so the rows of that rule's body are read by
+    /// [`recalled`](Self::recalled) instead.
     pub(crate) fn of(rule: &DeductiveRule) -> Self {
-        match rule.write_layer() {
-            Some(Term::Constant(Value::Entity(layer))) => HeadLayer::In(LayerId::of(layer)),
+        let head = rule.conclusion().with().iter().next();
+        Self::said(head.and_then(|(_, field)| field.descriptor().layer()))
+    }
+
+    /// The layer the head `recall` evaluates concludes in, a variable one by
+    /// its name in the rows recalled.
+    pub(crate) fn recalled(recall: &Recall) -> Self {
+        Self::said(recall.layer.as_deref())
+    }
+
+    fn said(layer: Option<&Term<Entity>>) -> Self {
+        match layer {
+            Some(Term::Constant(Value::Entity(layer))) => {
+                concluding(layer).map_or(HeadLayer::Nowhere, HeadLayer::In)
+            }
             Some(layer @ Term::Variable { name: Some(_), .. }) => HeadLayer::Bound(layer.clone()),
-            _ => HeadLayer::In(LayerId::primary()),
+            Some(_) => HeadLayer::Nowhere,
+            None => HeadLayer::In(LayerId::primary()),
         }
     }
 
@@ -43,9 +70,10 @@ impl HeadLayer {
         match self {
             HeadLayer::In(layer) => Some(*layer),
             HeadLayer::Bound(layer) => match row.value_of(layer.name()?) {
-                Some(Value::Entity(layer)) if !is_channel(layer) => Some(LayerId::of(layer)),
+                Some(Value::Entity(layer)) => concluding(layer),
                 _ => None,
             },
+            HeadLayer::Nowhere => None,
         }
     }
 }
@@ -66,10 +94,14 @@ enum LayerRead {
     In(LayerId),
     /// Each, bound to a variable.
     Each,
+    /// None: what it names is no layer.
+    Nothing,
 }
 
 /// The layers the fields of a concept are read in, in the order of the
 /// fields: what tells one read of a concept's stored facts from another.
+/// Empty where no field names one, as in most reads, so that such a read
+/// allocates nothing for it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LayersRead(Arc<[LayerRead]>);
 
@@ -90,17 +122,19 @@ impl LayersRead {
                     .and_then(Term::as_constant),
             };
             match named {
-                Some(Value::Entity(layer)) => LayerRead::In(LayerId::of(layer)),
-                _ => LayerRead::Each,
+                Some(Value::Entity(layer)) if is_layer(layer) => LayerRead::In(LayerId::of(layer)),
+                Some(_) => LayerRead::Nothing,
+                None => LayerRead::Each,
             }
         };
-        let fields = concept.with();
-        Self(
-            fields
-                .iter()
-                .map(|(_, field)| read(field.descriptor().layer()))
-                .collect(),
-        )
+        let layers = || {
+            let fields = concept.with().iter();
+            fields.map(|(_, field)| read(field.descriptor().layer()))
+        };
+        match layers().all(|read| read == LayerRead::Every) {
+            true => Self(Arc::default()),
+            false => Self(layers().collect()),
+        }
     }
 
     /// Whether the read finds what is deduced in `layer`.
@@ -108,6 +142,7 @@ impl LayersRead {
         self.0.iter().all(|read| match read {
             LayerRead::Every | LayerRead::Each => true,
             LayerRead::In(read) => *read == layer,
+            LayerRead::Nothing => false,
         })
     }
 
@@ -116,6 +151,7 @@ impl LayersRead {
         match head {
             HeadLayer::In(layer) => self.find(*layer),
             HeadLayer::Bound(_) => true,
+            HeadLayer::Nowhere => false,
         }
     }
 

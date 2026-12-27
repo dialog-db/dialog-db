@@ -32,6 +32,8 @@ mod answers_kept;
 mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
+#[path = "blank_inputs.rs"]
+mod blank_inputs;
 #[path = "bound_field.rs"]
 mod bound_field;
 #[path = "channel_shorthand.rs"]
@@ -42,6 +44,8 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "claim_takes.rs"]
+mod claim_takes;
 #[path = "closure.rs"]
 mod closure;
 #[path = "collection_member.rs"]
@@ -98,6 +102,8 @@ mod election;
 mod engine_rules;
 #[path = "equalities.rs"]
 mod equalities;
+#[path = "every_problem.rs"]
+mod every_problem;
 #[path = "fallback_types.rs"]
 mod fallback_types;
 #[path = "fired_numbers.rs"]
@@ -124,6 +130,8 @@ mod fresh;
 mod gaps;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "guide_definitions.rs"]
+mod guide_definitions;
 #[path = "guide_macros.rs"]
 mod guide_macros;
 #[path = "h2_review.rs"]
@@ -160,6 +168,10 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
+#[path = "last_installed_goes.rs"]
+mod last_installed_goes;
+#[path = "layer_after_commit.rs"]
+mod layer_after_commit;
 #[path = "layer_cardinality.rs"]
 mod layer_cardinality;
 #[path = "layered_todo.rs"]
@@ -208,6 +220,8 @@ mod live;
 mod live_equal_rows;
 #[path = "live_in_layers.rs"]
 mod live_in_layers;
+#[path = "lone_of_member.rs"]
+mod lone_of_member;
 #[path = "lower.rs"]
 mod lower;
 #[path = "many_negated.rs"]
@@ -224,6 +238,8 @@ mod mount;
 mod mutual_concepts;
 #[path = "narrowing.rs"]
 mod narrowing;
+#[path = "natural_and_integer.rs"]
+mod natural_and_integer;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]
@@ -238,6 +254,8 @@ mod number_meet;
 mod numbers;
 #[path = "older_reports.rs"]
 mod older_reports;
+#[path = "one_answer.rs"]
+mod one_answer;
 #[path = "one_name.rs"]
 mod one_name;
 #[path = "option_select.rs"]
@@ -270,6 +288,8 @@ mod phases;
 mod pick_of_one_value;
 #[path = "places.rs"]
 mod places;
+#[path = "plan_order.rs"]
+mod plan_order;
 #[path = "policy.rs"]
 mod policy;
 #[path = "positional.rs"]
@@ -404,6 +424,8 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "unless_any_key.rs"]
+mod unless_any_key;
 #[path = "unless_missing.rs"]
 mod unless_missing;
 #[path = "unless_number_types.rs"]

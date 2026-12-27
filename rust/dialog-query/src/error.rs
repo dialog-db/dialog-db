@@ -581,6 +581,21 @@ pub enum TypeError {
         premise: Box<Premise>,
     },
 
+    /// A constraint needs a value where its premise holds a blank, which
+    /// binds none: a side of a comparison, `?a > _`, a blank in both sides of
+    /// an equality, `[_ 1] = _`, or the source of a `coalesce`. No other
+    /// premise can give it one, in any order.
+    #[error(
+        "The premise {premise} can never run: it needs a value for `{input}`, \
+         and a blank has none"
+    )]
+    BlankInput {
+        /// The premise, as the rule is analyzed.
+        premise: Box<Premise>,
+        /// The slot of the constraint the blank stands in.
+        input: &'static str,
+    },
+
     /// A rule's variables are too symmetric for its canonical spelling
     /// to be found: telling them apart would try more than `bound`
     /// spellings, and the best of the ones tried would depend on the
@@ -1114,8 +1129,7 @@ pub enum EvaluationError {
 
     /// A rule the query was given to read with, laid over it by the
     /// caller (`query().with(rule)`), is no rule the store reads: one
-    /// concluding into a channel, say, since a deduced fact is in no
-    /// layer. A rule a peer synced is set aside and reported; one the
+    /// concluding into a channel, say, whose facts last one invocation. A rule a peer synced is set aside and reported; one the
     /// caller lays is refused, where the caller can act: at the first
     /// select or poll, before anything is read and whatever is reached.
     #[error("the rule {rule} laid over this query is refused: {reason}")]
