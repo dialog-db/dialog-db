@@ -21,6 +21,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const READER: &str = r#"
 (claim (:list/item* {text entity}) :xyz.list.item)
 (claim (:todo/title text) :xyz.todo/title)
+(claim (:list/keyed* {:key text :member entity}) :xyz.list/keyed)
 (concept (?l :list/keyed* {:key ?k :member ?r})
   (?l :list/item* {?k ?r}))
 (claim (:todo/done text) :xyz.todo/done)
@@ -41,6 +42,7 @@ const CONCLUDER: &str = r#"
 const READER_AT_KEY: &str = r#"
 (claim (:list/item* {text entity}) :xyz.list.item)
 (claim (:todo/title text) :xyz.todo/title)
+(claim (:list/keyed* {:key text :member entity}) :xyz.list/keyed)
 (concept (?l :list/keyed* {:key ?k :member ?r})
   (?l :list/item* {?k ?r}))
 (claim (:todo/done text) :xyz.todo/done)
@@ -53,6 +55,7 @@ const READER_AT_KEY: &str = r#"
 const READER_OPTIONAL: &str = r#"
 (claim (:list/item* {text entity}) :xyz.list.item)
 (claim (:todo/title text) :xyz.todo/title)
+(claim (:list/keyed* {:key text :member entity}) :xyz.list/keyed)
 (concept (?l :list/keyed* {:key ?k :member ?r})
   (?l :list/item* {?k ?r}))
 (claim (:todo/done text) :xyz.todo/done)
@@ -249,6 +252,7 @@ async fn a_negation_cycle_through_a_named_relation_is_set_aside() -> Result<()> 
         r#"(claim (:list/item* {text entity}) :xyz.list.item)
            (claim (:list/next* entity) :xyz.list/next)
            (claim (:todo/title text) :xyz.todo/title)
+           (claim (:list/keyed* {:key text :member entity}) :xyz.list/keyed)
            (concept (?l :list/keyed* {:key ?k :member ?r})
              (?l :list/item* {?k ?r}))
            (claim (:todo/done text) :xyz.todo/done)

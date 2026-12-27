@@ -80,7 +80,7 @@ async fn it_accepts_and_stores_every_form_of_the_chat() -> Result<()> {
         "{:?}",
         checked.diagnostics()
     );
-    assert_eq!(phase::read(CHAT)?.len(), 30);
+    assert_eq!(phase::read(CHAT)?.len(), 31);
     chat().await?;
     Ok(())
 }
@@ -747,6 +747,7 @@ fn named_as(word: &str) -> String {
 (view/html (?d :doc/row ?view)
   (?d :doc/meta {{:{word} ?t}})
   (?view = [:button {{:onclick (:doc/say! {{:{word} ?t}})}} ?t]))
+(claim (:doc/seen {{:{word} text}}) {{:the :demo.doc/seen}})
 (concept (?d :doc/seen {{:{word} ?t}})
   (?d :doc/card {{:{word} ?t}}))
 (claim (:doc/panel {{:{word} text :html any}}) {{:the :demo.doc/panel}})
@@ -860,9 +861,11 @@ async fn it_reads_a_concept_whose_member_a_comparison_bounds() -> Result<()> {
     notebook
         .submit(&format!(
             "{}
+             (claim (:chat/entry* {{:key text :text text}}) :xyz.chat/entry)
              (concept (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))
+             (claim (:chat/after* {{:key any :text any}}) :xyz.chat/after)
              (concept (?c :chat/after* {{:key ?k :text ?x}})
                (?c :chat/entry* {{:key ?k :text ?x}})
                (?k > \"a\"))",
@@ -897,9 +900,11 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
              {}
              (:chat/open! {{:page page:1 :channel channel:general}})
              (:chat/scroll! {{:page page:1 :from \"b\" :to \"c\"}})
+             (claim (:chat/entry* {{:key text :text text}}) :xyz.chat/entry)
              (concept (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))
+             (claim (:chat/stamp {{:time natural}}) :xyz.chat/stamp)
              (concept (?m :chat/stamp {{:time ?t}})
                (?m :message/time ?t))",
             post("hello", "1", "person:ada", "b"),
@@ -950,7 +955,8 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(concept ({subject} :chat/bounded-{at}* {{:key ?k}}) {premises})"
+                "(claim (:chat/bounded-{at}* {{:key any}}) :xyz.chat/bounded-{at})
+                 (concept ({subject} :chat/bounded-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
         assert!(said.is_empty(), "{premises}: {said:?}");
@@ -968,7 +974,7 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
     }
     notebook
         .submit(
-            "(concept (?m :chat/late {:time ?t})
+            "(claim (:chat/late {:time any}) :xyz.chat/late) (concept (?m :chat/late {:time ?t})
                (?m :chat/stamp {:time ?t})
                (?t > 5))",
         )
@@ -998,6 +1004,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
              {}
              {}
              (:chat/open! {{:page page:1 :channel channel:general}})
+             (claim (:chat/entry* {{:key text :text text}}) :xyz.chat/entry)
              (concept (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))",
@@ -1036,7 +1043,8 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(concept (?c :chat/unequal-{at}* {{:key ?k}}) {premises})"
+                "(claim (:chat/unequal-{at}* {{:key any}}) :xyz.chat/unequal-{at})
+                 (concept (?c :chat/unequal-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
         assert!(said.is_empty(), "{premises}: {said:?}");
@@ -1066,7 +1074,9 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
     let (_, said) = notebook
         .submit(
             "(claim (:seat/number integer) :xyz.seat/number)
+             (claim (:seat/entry {:n integer}) :xyz.seat/entry)
              (concept (?s :seat/entry {:n ?n}) (?s :seat/number ?n))
+             (claim (:seat/next {:n any}) :xyz.seat/next)
              (concept (?s :seat/next {:n ?more})
                (?s :seat/entry {:n (integer ?n)})
                ({:of ?n :with 1} math-sum ?more))

@@ -17,7 +17,8 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "(claim (:c/v natural) :xyz.c/v) (claim (:o/r* any) :xyz.o/r) \
-    (claim (:c/m natural) :xyz.c/m) (claim (:c/l any) :xyz.c/l)";
+    (claim (:c/m natural) :xyz.c/m) (claim (:c/l any) :xyz.c/l) \
+    (claim (:k/r* any) :xyz.k/r)";
 
 /// Each form that holds premises, one of them at the `%`.
 const FORMS: [&str; 5] = [
@@ -176,7 +177,7 @@ async fn it_says_a_premise_a_syntax_rule_made_of_the_form() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let claims = check(&analyzer, CLAIMS);
     analyzer.applied(&claims);
-    let rule = "(deduce (?f :syntax-expansion* `(?x > _)) :name :app/above \
+    let rule = "(deduce (?f :syntax-expansion* `(?x > _)) @name :app/above \
         (?f :syntax-form `(app/above ?x)))";
     let used = "(deduce (?e :o/r* 1) (?e :c/v ?a) (app/above ?a))";
     let text = format!("{rule} {used}");
