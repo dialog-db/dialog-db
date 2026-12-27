@@ -45,6 +45,7 @@ use futures_util::StreamExt as _;
 use ipld_core::cid::Cid;
 use std::collections::HashSet;
 use std::fmt::Display;
+use std::str::from_utf8;
 
 use super::{
     DELEGATION_AUDIENCE, DELEGATION_COMMAND, DELEGATION_EXPIRATION, DELEGATION_ISSUER,
@@ -331,7 +332,7 @@ async fn carrying(
             continue;
         }
         let key = AttributeKey(entry.key);
-        let of = std::str::from_utf8(key.entity().raw())
+        let of = from_utf8(key.entity().raw())
             .ok()
             .and_then(|uri| Entity::from_stored(uri).ok());
         match of {

@@ -33,7 +33,7 @@ use dialog_ucan_core::subject::Subject;
 use dialog_ucan_core::time::timestamp::Timestamp;
 use dialog_ucan_core::{DelegationBuilder, DelegationChain};
 use dialog_varsig::Principal as _;
-use futures_util::TryStreamExt as _;
+use futures_util::{TryStreamExt as _, stream};
 use ipld_core::cid::Cid;
 
 use super::*;
@@ -423,7 +423,7 @@ async fn forget<S: PeerSpace>(
     let facts: Vec<Fact> = facts.perform(session).await?.try_collect().await?;
     ensure!(!facts.is_empty(), "there is {the} to take out");
     let retractions = facts.into_iter().map(dialog_corpus::Instruction::Retract);
-    let retractions = futures_util::stream::iter(retractions.collect::<Vec<_>>());
+    let retractions = stream::iter(retractions.collect::<Vec<_>>());
     let commit = branch.commit(retractions).machinery();
     commit.perform(session).await?;
     Ok(())
