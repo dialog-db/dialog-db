@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a page lists the hyphenated attributes its custom elements take
+
+For [#2101](https://github.com/dialog-db/dialog-db/issues/2101).
+
+A view was refused any hyphenated attribute that is not `data-…`, `aria-…` or
+HTML's own, `copy-label` of `<wa-copy-button>` among them. The page that defines
+an element now lists the names it reads:
+
+```rust
+let html = Html::default().listing("wa-copy-button", ["copy-label", "success-label"])?;
+let analyzer = Analyzer::new()?.with_policies(Policies::new().with(UI, html));
+```
+
+What this changes for you:
+
+- A listed name is taken on that element alone, with a constant or a row's value.
+  With no list, `dialog_html::policies()` refuses what it did.
+- The value is written as text and not checked further: list no name whose value
+  the element runs, puts in the page as markup, or loads as a URL.
+- `Html::listing` refuses `x-…`, `hx-…`, `v-…`, `ng-…` and `on-…` names, and an
+  element that is not custom, so no list opens a way to script that the policy
+  closes.
+- `dialog_html::Html` has a field now and is not `Copy`: write `Html::default()`
+  where you wrote `Html`.
+
+Why: a name that a script library reads as code cannot be told from an element's
+own by its shape, and the page knows which elements it defines.
+
 ### Breaking: a retraction through a plain name takes the last value alone
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).

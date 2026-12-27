@@ -23,13 +23,97 @@
 //! renderrer chooses what to accept and what to reject". They are
 //! unchanged.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use dialog_notation::view::policy::{Policies, Policy, UI};
 use dialog_notation::view::{Attribute, Piece, attribute};
 use dialog_notation::{Error, Syntax};
 
 /// The HTML renderer's policy, for the `ui` display.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Html;
+///
+/// It takes a hyphenated attribute that is not `data-…`, `aria-…` or
+/// HTML's own only on the custom element the page lists it for
+/// ([`Html::listing`]). The default lists none.
+#[derive(Clone, Debug, Default)]
+pub struct Html {
+    /// The hyphenated attributes each custom element takes.
+    listed: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Html {
+    /// This policy, taking the hyphenated `attributes` of the custom
+    /// element `element` too, `copy-label` of `wa-copy-button`: the page
+    /// that defines an element knows the names it reads.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// use dialog_html::Html;
+    /// use dialog_notation::view::policy::{Policies, UI};
+    ///
+    /// let html = Html::default()
+    ///     .listing("wa-copy-button", ["copy-label", "success-label"])?
+    ///     .listing("tonk-blob-media", ["content-type"])?;
+    /// let analyzer =
+    ///     dialog_notation::Analyzer::new()?.with_policies(Policies::new().with(UI, html));
+    /// # let _ = analyzer;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// A listed name is taken on that element alone, and its value is
+    /// written as text, whatever it is: list no name whose value the
+    /// element runs, puts in the page as markup, or loads as a URL. A
+    /// page's places are read under the same policies as its analyzer's
+    /// views.
+    ///
+    /// Refused here, and never at a view: an `element` that is no custom
+    /// element, and a name no list opens, as `Error::Unsafe`: a handler's,
+    /// `on-…`, one not lowercase words joined by hyphens, and one a script
+    /// library reads as code on any element, `x-…`, `hx-…`, `v-…` and
+    /// `ng-…`.
+    pub fn listing<'a>(
+        mut self,
+        element: &str,
+        attributes: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, Error> {
+        if !custom(element) {
+            return Err(Error::Refused(format!(
+                "{element} is no custom element, a lowercase name with a `-`: a page lists the \
+                 attributes of the elements it defines"
+            )));
+        }
+        let names = self.listed.entry(element.to_string()).or_default();
+        for name in attributes {
+            let refused = |why: &str| {
+                Error::Unsafe(format!("{name} listed as an attribute of {element}: {why}"))
+            };
+            shaped(name).map_err(refused)?;
+            if name
+                .split('-')
+                .next()
+                .is_some_and(|first| LIBRARIES.contains(&first))
+            {
+                return Err(refused(
+                    "a script library reads a name that starts so as code, on any element",
+                ));
+            }
+            names.insert(name.to_string());
+        }
+        Ok(self)
+    }
+
+    /// Whether the page lists the attribute `name` for the element `tag`.
+    fn lists(&self, tag: &str, name: &str) -> bool {
+        self.listed
+            .get(&tag.trim().to_ascii_lowercase())
+            .is_some_and(|names| names.contains(name))
+    }
+}
+
+/// The first words of the hyphenated names script libraries read as code:
+/// Alpine's `x-init`, htmx's `hx-get`, Vue's `v-html` and AngularJS's
+/// `ng-click`. No list opens them.
+const LIBRARIES: [&str; 4] = ["x", "hx", "v", "ng"];
 
 impl Policy for Html {
     fn element(&self, tag: &str, tree: &Syntax) -> Result<(), Error> {
@@ -60,7 +144,7 @@ impl Policy for Html {
                 if let Syntax::Reference(name) = key
                     && let Ok(attribute) = attribute(name, value)
                 {
-                    safe(tag, name, &attribute)?;
+                    safe(tag, name, &attribute, self.lists(tag, name))?;
                 }
             }
         }
@@ -68,7 +152,7 @@ impl Policy for Html {
     }
 
     fn attribute(&self, tag: &str, name: &str, value: &Attribute) -> Result<(), Error> {
-        safe(tag, name, value)
+        safe(tag, name, value, self.lists(tag, name))
     }
 }
 
@@ -244,13 +328,17 @@ fn scripted(tree: &Syntax) -> bool {
 /// not reserve, which the page defines.
 fn made(tag: &str) -> bool {
     let tag = tag.trim().to_ascii_lowercase();
-    let custom = tag.starts_with(|first: char| first.is_ascii_lowercase())
+    ELEMENTS.contains(&tag.as_str()) || custom(&tag)
+}
+
+/// Whether `tag` is a custom element's name.
+fn custom(tag: &str) -> bool {
+    tag.starts_with(|first: char| first.is_ascii_lowercase())
         && tag.contains('-')
         && tag
             .chars()
             .all(|part| part.is_ascii_lowercase() || part.is_ascii_digit() || part == '-')
-        && !RESERVED.contains(&tag.as_str());
-    ELEMENTS.contains(&tag.as_str()) || custom
+        && !RESERVED.contains(&tag)
 }
 
 /// The elements a page parses with no end tag, which hold nothing.
@@ -350,7 +438,25 @@ const HYPHENATED: [&str; 1] = ["accept-charset"];
 /// `draft`). What it cannot see is a library that reads `data-…` names
 /// as code, htmx's `data-hx-…` among them: the page that loads such a
 /// library is the boundary there.
-fn named(name: &str) -> Result<(), &'static str> {
+fn named(name: &str, listed: bool) -> Result<(), &'static str> {
+    shaped(name)?;
+    let first = name.split('-').next().unwrap_or_default();
+    if name.contains('-')
+        && !matches!(first, "data" | "aria")
+        && !HYPHENATED.contains(&name)
+        && !listed
+    {
+        return Err(
+            "a hyphenated name is data-…, aria-…, an HTML attribute's, or one the page lists for \
+             its custom element: any other is a script library's directive",
+        );
+    }
+    Ok(())
+}
+
+/// Whether `name` is shaped as an attribute's and is no handler's,
+/// whoever defines it.
+fn shaped(name: &str) -> Result<(), &'static str> {
     let segments: Vec<&str> = name.split('-').collect();
     let shaped = name.starts_with(|first: char| first.is_ascii_lowercase())
         && segments.iter().all(|segment| {
@@ -379,13 +485,6 @@ fn named(name: &str) -> Result<(), &'static str> {
              HTML key, `:onclick (:todo/pick! {:item ?t})`",
         );
     }
-    if segments.len() > 1 && !matches!(segments[0], "data" | "aria") && !HYPHENATED.contains(&name)
-    {
-        return Err(
-            "a hyphenated name is data-…, aria-… or an HTML attribute's: any other is a \
-             script library's directive",
-        );
-    }
     Ok(())
 }
 
@@ -394,8 +493,9 @@ fn named(name: &str) -> Result<(), &'static str> {
 /// document, a `style` a value writes, and a URL whose scheme is not
 /// settled as the web's or mail's by fixed text. Names are compared in
 /// any case. A value is written into the others as text, which the back
-/// end escapes.
-fn safe(tag: &str, name: &str, attribute: &Attribute) -> Result<(), Error> {
+/// end escapes. A name the page `listed` for the element needs no other
+/// leave for its hyphen.
+fn safe(tag: &str, name: &str, attribute: &Attribute, listed: bool) -> Result<(), Error> {
     let refuse = |why: &str| Err(Error::Unsafe(format!("[:{tag} {{:{name} …}}]: {why}")));
     let written = |attribute: &Attribute| match attribute {
         Attribute::Variable(_) => true,
@@ -404,7 +504,7 @@ fn safe(tag: &str, name: &str, attribute: &Attribute) -> Result<(), Error> {
             .any(|piece| matches!(piece, Piece::Variable(_))),
         _ => false,
     };
-    if let Err(why) = named(name) {
+    if let Err(why) = named(name, listed) {
         return refuse(why);
     }
     if name == "srcdoc" {
@@ -452,9 +552,11 @@ fn safe(tag: &str, name: &str, attribute: &Attribute) -> Result<(), Error> {
 
 /// The policies of the HTML renderer: [`Html`] for `ui`. What an
 /// analyzer that checks views a page draws is given:
-/// `Analyzer::new()?.with_policies(dialog_html::policies())`.
+/// `Analyzer::new()?.with_policies(dialog_html::policies())`. A page whose
+/// custom elements take hyphenated attributes gives its own list,
+/// [`Html::listing`].
 pub fn policies() -> Policies {
-    Policies::new().with(UI, Html)
+    Policies::new().with(UI, Html::default())
 }
 
 #[cfg(test)]
@@ -659,6 +761,88 @@ mod tests {
             "[:img {:src [\"/image/\" ?n]}]",
         ] {
             assert!(read(text).is_ok(), "{text}: {:?}", read(text));
+        }
+    }
+
+    /// A template read under a policy whose page lists `copy-label` for
+    /// `wa-copy-button`.
+    fn listed(text: &str) -> Result<Node, Error> {
+        let html = Html::default().listing("wa-copy-button", ["copy-label"])?;
+        template(
+            &dialog_notation::parse(text)?.remove(0),
+            UI,
+            &Policies::new().with(UI, html),
+        )
+    }
+
+    /// A hyphenated attribute the page lists for its custom element is
+    /// taken there, with a constant and with a row's value, and nowhere
+    /// else: another element and another name are refused as before
+    /// (#2101).
+    #[test]
+    fn it_takes_a_hyphenated_attribute_on_the_element_the_page_lists_it_for() {
+        for value in ["?v", "\"copy\"", "[\"copy \" ?v]"] {
+            let text = format!("[:div [:wa-copy-button {{:copy-label {value}}}]]");
+            assert!(listed(&text).is_ok(), "{text}: {:?}", listed(&text));
+            assert!(matches!(read(&text), Err(Error::Unsafe(_))), "{text}");
+        }
+        for text in [
+            "[:wa-button {:copy-label ?v}]",
+            "[:button {:copy-label ?v}]",
+            "[:wa-copy-button {:error-label ?v}]",
+            "[:wa-copy-button {:x-init ?v}]",
+            "[:wa-copy-button {:hx-get ?v}]",
+            "[:wa-copy-button {:onclick \"go()\"}]",
+            "[:wa-copy-button {:href ?v}]",
+        ] {
+            let refused = listed(text);
+            assert!(
+                matches!(refused, Err(Error::Unsafe(_))),
+                "{text}: {refused:?}"
+            );
+        }
+    }
+
+    /// What no page may list is refused at the list: a handler's name, a
+    /// name script libraries read as code, one of no attribute's shape,
+    /// and any name for an element that is not custom.
+    #[test]
+    fn it_refuses_a_list_that_would_open_a_way_to_script() {
+        for name in [
+            "x-init",
+            "x-html",
+            "hx-get",
+            "hx-on",
+            "v-html",
+            "ng-click",
+            "onclick",
+            "on-click",
+            "my-on-click",
+            "copy--label",
+            "copy-",
+            "copy:label",
+            "Copy-Label",
+            "",
+        ] {
+            let refused = Html::default().listing("my-card", ["copy-label", name]);
+            assert!(
+                matches!(refused, Err(Error::Unsafe(_))),
+                "{name}: {refused:?}"
+            );
+        }
+        for element in [
+            "button",
+            "script",
+            "annotation-xml",
+            "My-Card",
+            "my card",
+            "",
+        ] {
+            let refused = Html::default().listing(element, ["copy-label"]);
+            assert!(
+                matches!(refused, Err(Error::Refused(_))),
+                "{element}: {refused:?}"
+            );
         }
     }
 
