@@ -12,10 +12,14 @@ index 521e8f09f..3ebb2465a 100644
  pub use commit::*;
  
 diff --git a/rust/dialog-repository/src/repository/branch/pull.rs b/rust/dialog-repository/src/repository/branch/pull.rs
-index cb2860fc3..34e488a03 100644
+index cb2860fc3..05ff16c34 100644
 --- a/rust/dialog-repository/src/repository/branch/pull.rs
 +++ b/rust/dialog-repository/src/repository/branch/pull.rs
-@@ -912,6 +912,8 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
+@@ -909,9 +909,12 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
+                 store,
+                 (local, &local_context),
+                 (&upstream_revision, theirs),
++                matches!(ZZ_MODE.load(SeqCst), 8 | 9).then_some((&local_index, &upstream_tree)),
              )
              .await?
          {
@@ -24,12 +28,94 @@ index cb2860fc3..34e488a03 100644
              let (new_revision, dropped) = if upstream_revision.version() > local.version() {
                  // Another replica may have taken our merge already. Our
                  // next revision carries its record (see `dropped`).
-@@ -933,6 +935,45 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
+@@ -933,598 +936,714 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
              })));
          }
  
+-        // The upstream published its watermark: the merge paths below that
+-        // pick a direction or a strategy compare the two contexts.
+-        if let Some(their_context) = &upstream_context {
+-            let theirs: &Context = their_context;
+-            // The graft merge, for tracked pulls where at least one
+-            // side's delta is substantial: partition the key space by
+-            // each side's node-level divergence from the sync base,
+-            // stitch the merged tree from whole subtrees of the
+-            // unilaterally-changed spans (adopted by hash, unread), and
+-            // do real merge work only where both sides changed. Cost is
+-            // the intersection of the two change sets plus coverage and
+-            // seams, independent of either side's bulk.
+-            //
+-            // Tiny deltas skip the graft: a couple of commits fragment
+-            // into as many divergence spans as they have keys, and the
+-            // stitch pays edge-spine lifts per piece that a direct
+-            // replay of so few entries never touches. Below the
+-            // threshold the direct paths (replay ours or screen theirs,
+-            // whichever side is smaller) are strictly cheaper; the
+-            // graft's economics need bulk on both sides.
+-            if let Some(local) = &local_revision
+-                && let Some(base_sync) = &merge_base
+-                && local_context
+-                    .divergence(theirs)
+-                    .min(theirs.divergence(&local_context))
+-                    > SMALL_DIVERGENCE
+-            {
+-                let tree_store = store;
+-                // The three trees, aligned: a side a release before the
+-                // band laid out meets the others rewritten.
+-                let _ = base_sync;
+-                let base_tree = aligned(branch, base_tree.clone(), &store, env).await?;
+-                let local_tree = aligned(branch, local_index.clone(), &store, env).await?;
+-                let upstream_tree = aligned(branch, upstream_tree.clone(), &store, env).await?;
+-
+-                // Node-level divergence spans of each side against the
+-                // base: conservative supersets read from the pruned diff
+-                // frontiers, no entry enumeration.
+-                let full = merge::full_scope();
+-                let ours_spans = merge::spans_from_bounds(
+-                    dialog_search_tree::TreeDifference::compute_within(
+-                        &base_tree,
+-                        &local_tree,
+-                        &tree_store,
+-                        &tree_store,
+-                        &full,
+-                    )
+-                    .await?
+-                    .divergent_bounds(),
+-                );
+-                let theirs_spans = merge::spans_from_bounds(
+-                    dialog_search_tree::TreeDifference::compute_within(
+-                        &base_tree,
+-                        &upstream_tree,
+-                        &tree_store,
+-                        &tree_store,
+-                        &full,
+-                    )
+-                    .await?
+-                    .divergent_bounds(),
+-                );
+-                let pieces = merge::partition_spans(&ours_spans, &theirs_spans);
+-                // The context region is never integrated entry by entry: the
+-                // merge revision minted below writes its full context there.
+-                let contested = merge::without_context(
+-                    pieces
+-                        .iter()
+-                        .filter(|(_, source)| *source == merge::SpanSource::Contested)
+-                        .map(|(span, _)| span.clone())
+-                        .collect(),
+-                );
+-
+-                // Stitch: each unilaterally-changed span adopts the
+-                // changed side's subtree; unchanged space is identical
+-                // in all three trees. Contested spans start from the
+-                // BIGGER divergence's content and take the smaller
+-                // side's screened changes below, so the entry-level work
+-                // inside contested spans also tracks the smaller side.
+-                let ours_smaller =
+-                    local_context.divergence(theirs) <= theirs.divergence(&local_context);
+-                let contested_substrate = if ours_smaller {
+-                    &upstream_tree
 +        let zz = ZZ_MODE.load(SeqCst);
-+        if zz > 0
++        if (zz == 2 || zz == 3)
 +            && let Some(local) = &local_revision
 +            && let Some(theirs) = &upstream_context
 +            && let Some(ours_alone) = merges_alone(
@@ -51,9 +137,50 @@ index cb2860fc3..34e488a03 100644
 +                        .dropped()
 +                        .keep(ours_alone, [&*local_context, &**theirs]);
 +                    (upstream_revision.clone(), Some(local.version()))
-+                } else {
+                 } else {
+-                    &local_tree
 +                    (local.clone(), None)
-+                };
+                 };
+-                let stitch_pieces = pieces
+-                    .iter()
+-                    .map(|(span, source)| dialog_search_tree::Piece::Range {
+-                        source: match source {
+-                            merge::SpanSource::Ours => &local_tree,
+-                            merge::SpanSource::Contested => contested_substrate,
+-                            merge::SpanSource::Theirs => &upstream_tree,
+-                        },
+-                        range: span.clone(),
+-                    })
+-                    .collect();
+-                let mut stitched =
+-                    dialog_search_tree::TransientTree::stitch(&subject, stitch_pieces, &tree_store)
+-                        .await?;
+-
+-                // Contested spans: apply the smaller side's screened
+-                // delta onto the substrate. Data adds screen by the
+-                // SUBSTRATE side's watermark (an add it observed is
+-                // either already present or was covered by its log);
+-                // removes stay byte-guarded; history and coverage
+-                // entries are append-only and observed copies are
+-                // already in the substrate, so the same screen passes
+-                // exactly the novel ones.
+-                if !contested.is_empty() {
+-                    let (changed_side, screen_context) = if ours_smaller {
+-                        (&local_tree, their_context.clone())
+-                    } else {
+-                        (&upstream_tree, local_context.clone())
+-                    };
+-                    // Every one of pull's differentials is streamed to
+-                    // completion, so the eager prefetch fetches each
+-                    // frontier level in one round trip instead of one
+-                    // per node; against a hydrating store that turns a
+-                    // per-block network chain into a per-level one.
+-                    let changes = base_tree.differentiate_within_with(
+-                        changed_side,
+-                        &contested,
+-                        &tree_store,
+-                        &tree_store,
+-                        dialog_search_tree::Prefetch::Eager,
 +                return Ok(PreparedPull::Merged(Box::new(Merged {
 +                    branch,
 +                    head,
@@ -67,10 +194,1136 @@ index cb2860fc3..34e488a03 100644
 +            }
 +        }
 +
-         // The upstream published its watermark: the merge paths below that
-         // pick a direction or a strategy compare the two contexts.
-         if let Some(their_context) = &upstream_context {
-@@ -1852,6 +1893,107 @@ async fn rival_merges(
++        let ahead = match (&local_revision, &upstream_context) {
++            (Some(local), Some(theirs)) if matches!(zz, 5 | 6 | 7 | 9 | 10) => Some((
++                local.clone(),
++                Arc::clone(&local_context),
++                Arc::clone(theirs),
++            )),
++            _ => None,
++        };
++        let (subject_too, upstream_too) = (subject.clone(), upstream_revision.clone());
++        let (local_too, theirs_too) = (local_index.clone(), upstream_tree.clone());
++        let settling = async {
++            let Some((local, ours, theirs)) = &ahead else {
++                return Ok::<_, PullError>(None);
++            };
++            let alone = merges_alone(&subject_too, store, (local, ours), (&upstream_too, theirs));
++            if zz == 10 {
++                // The facts are compared once the merges are known to stand alone.
++                let Some(alone) = alone.await? else {
++                    return Ok(None);
++                };
++                let same = same_facts(&local_too, &theirs_too, store).await?;
++                return Ok(same.then_some(alone));
++            }
++            let same = same_facts(&local_too, &theirs_too, store);
++            let (alone, same) = try_join(alone, same).await?;
++            Ok(alone.filter(|_| same))
++        };
++        let (base_too, upstream_ref) = (base.clone(), upstream.clone());
++        let head_too = branch.revision.checkpoint();
++        let merging = async {
++            // The upstream published its watermark: the merge paths below that
++            // pick a direction or a strategy compare the two contexts.
++            if let Some(their_context) = &upstream_context {
++                let theirs: &Context = their_context;
++                // The graft merge, for tracked pulls where at least one
++                // side's delta is substantial: partition the key space by
++                // each side's node-level divergence from the sync base,
++                // stitch the merged tree from whole subtrees of the
++                // unilaterally-changed spans (adopted by hash, unread), and
++                // do real merge work only where both sides changed. Cost is
++                // the intersection of the two change sets plus coverage and
++                // seams, independent of either side's bulk.
++                //
++                // Tiny deltas skip the graft: a couple of commits fragment
++                // into as many divergence spans as they have keys, and the
++                // stitch pays edge-spine lifts per piece that a direct
++                // replay of so few entries never touches. Below the
++                // threshold the direct paths (replay ours or screen theirs,
++                // whichever side is smaller) are strictly cheaper; the
++                // graft's economics need bulk on both sides.
++                if let Some(local) = &local_revision
++                    && let Some(base_sync) = &merge_base
++                    && local_context
++                        .divergence(theirs)
++                        .min(theirs.divergence(&local_context))
++                        > SMALL_DIVERGENCE
++                {
++                    let tree_store = store;
++                    // The three trees, aligned: a side a release before the
++                    // band laid out meets the others rewritten.
++                    let _ = base_sync;
++                    let base_tree = aligned(branch, base_tree.clone(), &store, env).await?;
++                    let local_tree = aligned(branch, local_index.clone(), &store, env).await?;
++                    let upstream_tree = aligned(branch, upstream_tree.clone(), &store, env).await?;
++
++                    // Node-level divergence spans of each side against the
++                    // base: conservative supersets read from the pruned diff
++                    // frontiers, no entry enumeration.
++                    let full = merge::full_scope();
++                    let ours_spans = merge::spans_from_bounds(
++                        dialog_search_tree::TreeDifference::compute_within(
++                            &base_tree,
++                            &local_tree,
++                            &tree_store,
++                            &tree_store,
++                            &full,
++                        )
++                        .await?
++                        .divergent_bounds(),
++                    );
++                    let theirs_spans = merge::spans_from_bounds(
++                        dialog_search_tree::TreeDifference::compute_within(
++                            &base_tree,
++                            &upstream_tree,
++                            &tree_store,
++                            &tree_store,
++                            &full,
++                        )
++                        .await?
++                        .divergent_bounds(),
+                     );
+-                    let screened = if unacquainted {
+-                        Either::Left(changes)
++                    let pieces = merge::partition_spans(&ours_spans, &theirs_spans);
++                    // The context region is never integrated entry by entry: the
++                    // merge revision minted below writes its full context there.
++                    let contested = merge::without_context(
++                        pieces
++                            .iter()
++                            .filter(|(_, source)| *source == merge::SpanSource::Contested)
++                            .map(|(span, _)| span.clone())
++                            .collect(),
++                    );
++
++                    // Stitch: each unilaterally-changed span adopts the
++                    // changed side's subtree; unchanged space is identical
++                    // in all three trees. Contested spans start from the
++                    // BIGGER divergence's content and take the smaller
++                    // side's screened changes below, so the entry-level work
++                    // inside contested spans also tracks the smaller side.
++                    let ours_smaller =
++                        local_context.divergence(theirs) <= theirs.divergence(&local_context);
++                    let contested_substrate = if ours_smaller {
++                        &upstream_tree
+                     } else {
+-                        Either::Right(merge::screen_data(changes, screen_context))
++                        &local_tree
+                     };
+-                    stitched = Box::pin(stitched.integrate(screened, &tree_store)).await?;
+-                }
+-
+-                // Coverage repair: every covering record either side
+-                // minted since the base retires the covered claims still
+-                // live in the stitched tree. Both coverage deltas are
+-                // scoped diffs over the compact coverage region, so this
+-                // costs deletions-and-replacements, never churn. Repair
+-                // is version-exact, so its order relative to the
+-                // contested integrate is immaterial: a re-assert mints a
+-                // fresh version no coverage names.
+-                //
+-                // The records are taken a group at a time. Those of a group
+-                // are settled together, each against the tree as the group
+-                // before left it: what one reads does not wait for another's.
+-                let coverage_scope = merge::coverage_scope();
+-                let [of_ours, of_theirs] = [&local_tree, &upstream_tree].map(|to| {
+-                    base_tree.differentiate_within_with(
+-                        to,
+-                        &coverage_scope,
+-                        &tree_store,
++                    let stitch_pieces = pieces
++                        .iter()
++                        .map(|(span, source)| dialog_search_tree::Piece::Range {
++                            source: match source {
++                                merge::SpanSource::Ours => &local_tree,
++                                merge::SpanSource::Contested => contested_substrate,
++                                merge::SpanSource::Theirs => &upstream_tree,
++                            },
++                            range: span.clone(),
++                        })
++                        .collect();
++                    let mut stitched = dialog_search_tree::TransientTree::stitch(
++                        &subject,
++                        stitch_pieces,
+                         &tree_store,
+-                        dialog_search_tree::Prefetch::Eager,
+                     )
+-                });
+-                // Each record says by a flag whether it is ours: a reference
+-                // to its tree here would keep the pull from being spawned
+-                // (rust-lang/rust#100013).
+-                let records = stream::StreamExt::chain(
+-                    of_ours.map_ok(|change| (true, change)),
+-                    of_theirs.map_ok(|change| (false, change)),
+-                )
+-                .try_filter_map(|(ours, change)| {
+-                    ready(Ok(covering(change).map(|record| (ours, record))))
+-                })
+-                .try_chunks(merge::SCREEN_LOOKAHEAD);
+-                futures_util::pin_mut!(records);
+-                while let Some(records) = records.try_next().await.map_err(|error| error.1)? {
+-                    let mut settling = Vec::with_capacity(records.len());
+-                    for (ours, record) in &records {
+-                        let tree = if *ours { &local_tree } else { &upstream_tree };
+-                        settling.push(covered_by(record, &stitched, tree, &tree_store));
+-                    }
+-                    let covered = try_join_all(settling).await?;
+-                    for (key, surviving) in merge::surviving(covered.into_iter().flatten()) {
+-                        // A claim whose key does not parse is left as it
+-                        // is: its other orderings cannot be read off it.
+-                        let Some(keys) = merge::covered_keys(&key) else {
+-                            continue;
++                    .await?;
++
++                    // Contested spans: apply the smaller side's screened
++                    // delta onto the substrate. Data adds screen by the
++                    // SUBSTRATE side's watermark (an add it observed is
++                    // either already present or was covered by its log);
++                    // removes stay byte-guarded; history and coverage
++                    // entries are append-only and observed copies are
++                    // already in the substrate, so the same screen passes
++                    // exactly the novel ones.
++                    if !contested.is_empty() {
++                        let (changed_side, screen_context) = if ours_smaller {
++                            (&local_tree, their_context.clone())
++                        } else {
++                            (&upstream_tree, local_context.clone())
++                        };
++                        // Every one of pull's differentials is streamed to
++                        // completion, so the eager prefetch fetches each
++                        // frontier level in one round trip instead of one
++                        // per node; against a hydrating store that turns a
++                        // per-block network chain into a per-level one.
++                        let changes = base_tree.differentiate_within_with(
++                            changed_side,
++                            &contested,
++                            &tree_store,
++                            &tree_store,
++                            dialog_search_tree::Prefetch::Eager,
++                        );
++                        let screened = if unacquainted {
++                            Either::Left(changes)
++                        } else {
++                            Either::Right(merge::screen_data(changes, screen_context))
+                         };
+-                        for key in keys {
+-                            stitched = match &surviving {
+-                                None => stitched.delete(&key, &tree_store).await?,
+-                                Some(datum) => {
+-                                    stitched
+-                                        .insert(
+-                                            key,
+-                                            dialog_corpus::State::Added(datum.clone()),
+-                                            &tree_store,
+-                                        )
+-                                        .await?
+-                                }
++                        stitched = Box::pin(stitched.integrate(screened, &tree_store)).await?;
++                    }
++
++                    // Coverage repair: every covering record either side
++                    // minted since the base retires the covered claims still
++                    // live in the stitched tree. Both coverage deltas are
++                    // scoped diffs over the compact coverage region, so this
++                    // costs deletions-and-replacements, never churn. Repair
++                    // is version-exact, so its order relative to the
++                    // contested integrate is immaterial: a re-assert mints a
++                    // fresh version no coverage names.
++                    //
++                    // The records are taken a group at a time. Those of a group
++                    // are settled together, each against the tree as the group
++                    // before left it: what one reads does not wait for another's.
++                    let coverage_scope = merge::coverage_scope();
++                    let [of_ours, of_theirs] = [&local_tree, &upstream_tree].map(|to| {
++                        base_tree.differentiate_within_with(
++                            to,
++                            &coverage_scope,
++                            &tree_store,
++                            &tree_store,
++                            dialog_search_tree::Prefetch::Eager,
++                        )
++                    });
++                    // Each record says by a flag whether it is ours: a reference
++                    // to its tree here would keep the pull from being spawned
++                    // (rust-lang/rust#100013).
++                    let records = stream::StreamExt::chain(
++                        of_ours.map_ok(|change| (true, change)),
++                        of_theirs.map_ok(|change| (false, change)),
++                    )
++                    .try_filter_map(|(ours, change)| {
++                        ready(Ok(covering(change).map(|record| (ours, record))))
++                    })
++                    .try_chunks(merge::SCREEN_LOOKAHEAD);
++                    futures_util::pin_mut!(records);
++                    while let Some(records) = records.try_next().await.map_err(|error| error.1)? {
++                        let mut settling = Vec::with_capacity(records.len());
++                        for (ours, record) in &records {
++                            let tree = if *ours { &local_tree } else { &upstream_tree };
++                            settling.push(covered_by(record, &stitched, tree, &tree_store));
++                        }
++                        let covered = try_join_all(settling).await?;
++                        for (key, surviving) in merge::surviving(covered.into_iter().flatten()) {
++                            // A claim whose key does not parse is left as it
++                            // is: its other orderings cannot be read off it.
++                            let Some(keys) = merge::covered_keys(&key) else {
++                                continue;
+                             };
++                            for key in keys {
++                                stitched = match &surviving {
++                                    None => stitched.delete(&key, &tree_store).await?,
++                                    Some(datum) => {
++                                        stitched
++                                            .insert(
++                                                key,
++                                                dialog_corpus::State::Added(datum.clone()),
++                                                &tree_store,
++                                            )
++                                            .await?
++                                    }
++                                };
++                            }
+                         }
+                     }
+-                }
+ 
+-                let mut delta = ArchiveDelta::zero();
+-                let mut merged = stitched.persist(delta.nodes())?;
+-                let merged_tree = TreeReference::from(*merged.root().as_bytes());
++                    let mut delta = ArchiveDelta::zero();
++                    let mut merged = stitched.persist(delta.nodes())?;
++                    let merged_tree = TreeReference::from(*merged.root().as_bytes());
++
++                    // Head selection mirrors the other merge paths, so
++                    // mutual pulls quiesce.
++                    if merged_tree == upstream_revision.tree {
++                        contexts.insert(upstream_revision.version(), their_context.clone());
++                        return Ok(PreparedPull::Merged(Box::new(Merged {
++                            branch,
++                            head,
++                            new_revision: upstream_revision.clone(),
++                            context: None,
++                            merges: upstream_revision.clone(),
++                            sync: upstream.with_tree(upstream_revision.tree.clone()),
++                            base,
++                            dropped: None,
++                        })));
++                    }
++                    if merged_tree == local.tree {
++                        return Ok(PreparedPull::Merged(Box::new(Merged {
++                            branch,
++                            head,
++                            new_revision: local.clone(),
++                            context: None,
++                            merges: upstream_revision.clone(),
++                            sync: upstream.with_tree(upstream_revision.tree.clone()),
++                            base,
++                            dropped: None,
++                        })));
++                    }
++
++                    let authority = Identify.perform(env).await?;
++                    let branch_entity =
++                        crate::branch_of(branch.of(), authority.profile(), branch.name());
++                    // Mint at the merged tree as it stands; the root is
++                    // finalized once the merge's own record is in the tree.
++                    let revision = local
++                        .merge(
++                            &upstream_revision,
++                            merged_tree.clone(),
++                            branch_entity.clone(),
++                            authority.did(),
++                        )
++                        .map_err(DialogCorpusError::from)?;
++                    // The merged head's context is the union of both sides' plus
++                    // its own version. The stitched tree's
++                    // context region is pieced from both sides' regions, so the
++                    // entries either side may hold differently are written.
++                    let mut context = Context::clone(&local_context);
++                    context.merge(theirs);
++                    let carried = branch.dropped().advance(&mut context, revision.version());
++                    let revision = record_merge::<_, PullError>(
++                        revision,
++                        (
++                            authority.profile(),
++                            vec![local.version(), upstream_revision.version()],
++                            &carried,
++                        ),
++                        &context,
++                        &[
++                            held(local, &local_context),
++                            held(&upstream_revision, theirs),
++                        ],
++                        (&mut merged, &mut delta),
++                        store,
++                        env,
++                    )
++                    .await?;
++
++                    persist(&subject, &mut delta, env).await?;
+ 
+-                // Head selection mirrors the other merge paths, so
+-                // mutual pulls quiesce.
+-                if merged_tree == upstream_revision.tree {
+-                    contexts.insert(upstream_revision.version(), their_context.clone());
+-                    return Ok(PreparedPull::Merged(Box::new(Merged {
+-                        branch,
+-                        head,
+-                        new_revision: upstream_revision.clone(),
+-                        context: None,
+-                        merges: upstream_revision.clone(),
+-                        sync: upstream.with_tree(upstream_revision.tree.clone()),
+-                        base,
+-                        dropped: None,
+-                    })));
+-                }
+-                if merged_tree == local.tree {
+                     return Ok(PreparedPull::Merged(Box::new(Merged {
+                         branch,
+                         head,
+-                        new_revision: local.clone(),
+-                        context: None,
++                        new_revision: revision,
++                        context: Some(Arc::new(context)),
+                         merges: upstream_revision.clone(),
+                         sync: upstream.with_tree(upstream_revision.tree.clone()),
+                         base,
+                         dropped: None,
+                     })));
+                 }
++                // Reverse replay, for first contact when we are the smaller
++                // side: no sync base exists, so the graft has no third tree
++                // to partition against. Adopt their tree as the substrate
++                // and replay our (whole, but smaller) delta onto it.
++                //
++                // This is the same screened merge with the roles swapped,
++                // which is what makes it exact in every case. The screen
++                // rules only ever consult the RECEIVER's state, and here the
++                // receiver is the upstream: our data delta runs through R1
++                // against THEIR published watermark (an add they have
++                // observed is either already live there, a no-op, or was
++                // covered by their log, where applying it would resurrect a
++                // deletion; our fresh claims are above their watermark and
++                // pass as news), our removes stay byte-guarded against their
++                // tree (R2), and our history delta screens their tree
++                // directly (R3: a fact we adopted after the sync base and
++                // then covered nets to nothing in our data diff, so only our
++                // covering record can retire their live copy). Their novelty
++                // needs no screen at all: nothing they minted unseen by us
++                // can have been covered by us.
++                //
++                // Direction is chosen by comparing the two watermarks'
++                // divergence masses (summed per-origin edition excess over
++                // the other side; editions count writes, so the excess is a
++                // zero-read proxy for delta size): replay our delta onto
++                // their tree when ours is the smaller side, screen their
++                // delta onto our tree otherwise. Reads then track the
++                // smaller divergence, never the larger side's churn — in
++                // both directions of asymmetry. A replica that adopted a
++                // bulky third upstream screens a small tracked upstream's
++                // delta in rather than replaying the adopted bulk out; a
++                // small replica facing a churning upstream replays only
++                // what it holds. This applies on tracked and first-contact
++                // pulls alike.
++                else if let Some(local) = &local_revision
++                    && local_context.divergence(theirs) <= theirs.divergence(&local_context)
++                {
++                    let tree_store = store;
++                    // The trees, aligned, their tree the substrate.
++                    let base_tree = aligned(branch, base_tree.clone(), &store, env).await?;
++                    let local_tree = aligned(branch, local_index.clone(), &store, env).await?;
++                    let upstream_tree = aligned(branch, upstream_tree.clone(), &store, env).await?;
++                    let mut merged = upstream_tree.clone();
++                    let upstream_snapshot = upstream_tree.clone();
++
++                    let history_scope = merge::history_scope();
++                    let data_scope = merge::data_scope();
++                    let history_changes = base_tree.differentiate_within_with(
++                        &local_tree,
++                        &history_scope,
++                        &tree_store,
++                        &tree_store,
++                        dialog_search_tree::Prefetch::Eager,
++                    );
++                    let data_changes = base_tree.differentiate_within_with(
++                        &local_tree,
++                        &data_scope,
++                        &tree_store,
++                        &tree_store,
++                        dialog_search_tree::Prefetch::Eager,
++                    );
++                    let screen_store = store;
++                    let screened_history = if unacquainted {
++                        Either::Left(history_changes)
++                    } else {
++                        Either::Right(merge::screen_history(
++                            history_changes,
++                            upstream_snapshot,
++                            screen_store,
++                        ))
++                    };
++                    let screened_data = if unacquainted {
++                        Either::Left(data_changes)
++                    } else {
++                        Either::Right(merge::screen_data(data_changes, their_context.clone()))
++                    };
++                    let screened = followed_by(screened_history, screened_data);
+ 
+-                let authority = Identify.perform(env).await?;
+-                let branch_entity =
+-                    crate::branch_of(branch.of(), authority.profile(), branch.name());
+-                // Mint at the merged tree as it stands; the root is
+-                // finalized once the merge's own record is in the tree.
+-                let revision = local
+-                    .merge(
+-                        &upstream_revision,
+-                        merged_tree.clone(),
+-                        branch_entity.clone(),
+-                        authority.did(),
++                    let mut delta = ArchiveDelta::zero();
++                    merged = Box::pin(merged.edit().integrate(screened, &tree_store))
++                        .await?
++                        .persist(delta.nodes())?;
++                    let merged_tree = TreeReference::from(*merged.root().as_bytes());
++
++                    // The replay can degenerate, and the head selection must
++                    // mirror the screened path's arms or mutual pulls mint
++                    // merge revisions forever instead of quiescing. Nothing
++                    // effective replayed (their tree stands): adopt their
++                    // head. Nothing of theirs was new (our tree stands):
++                    // keep our head and advance only the sync base. In both
++                    // arms the integrate produced no new nodes, so there is
++                    // nothing to import.
++                    if merged_tree == upstream_revision.tree {
++                        contexts.insert(upstream_revision.version(), their_context.clone());
++                        return Ok(PreparedPull::Merged(Box::new(Merged {
++                            branch,
++                            head,
++                            new_revision: upstream_revision.clone(),
++                            context: None,
++                            merges: upstream_revision.clone(),
++                            sync: upstream.with_tree(upstream_revision.tree.clone()),
++                            base,
++                            dropped: None,
++                        })));
++                    }
++                    if merged_tree == local.tree {
++                        return Ok(PreparedPull::Merged(Box::new(Merged {
++                            branch,
++                            head,
++                            new_revision: local.clone(),
++                            context: None,
++                            merges: upstream_revision.clone(),
++                            sync: upstream.with_tree(upstream_revision.tree.clone()),
++                            base,
++                            dropped: None,
++                        })));
++                    }
++
++                    // Mint the merge revision exactly as the screened path
++                    // does; its context needs no derivation at all: the
++                    // merged ancestry is both parents', and both watermarks
++                    // are in hand.
++                    let authority = Identify.perform(env).await?;
++                    let branch_entity =
++                        crate::branch_of(branch.of(), authority.profile(), branch.name());
++                    // Mint at the merged tree as it stands; the root is
++                    // finalized once the merge's own record is in the tree.
++                    let revision = local
++                        .merge(
++                            &upstream_revision,
++                            merged_tree.clone(),
++                            branch_entity.clone(),
++                            authority.did(),
++                        )
++                        .map_err(DialogCorpusError::from)?;
++                    // The merged head's context is the union of both sides' plus
++                    // its own version. The merged tree started as
++                    // theirs, so its context region is theirs, and the entries it
++                    // holds differently are written.
++                    let mut context = Context::clone(&local_context);
++                    context.merge(theirs);
++                    let carried = branch.dropped().advance(&mut context, revision.version());
++                    let revision = record_merge::<_, PullError>(
++                        revision,
++                        (
++                            authority.profile(),
++                            vec![local.version(), upstream_revision.version()],
++                            &carried,
++                        ),
++                        &context,
++                        &[held(&upstream_revision, theirs)],
++                        (&mut merged, &mut delta),
++                        store,
++                        env,
+                     )
+-                    .map_err(DialogCorpusError::from)?;
+-                // The merged head's context is the union of both sides' plus
+-                // its own version. The stitched tree's
+-                // context region is pieced from both sides' regions, so the
+-                // entries either side may hold differently are written.
+-                let mut context = Context::clone(&local_context);
+-                context.merge(theirs);
+-                let carried = branch.dropped().advance(&mut context, revision.version());
+-                let revision = record_merge::<_, PullError>(
+-                    revision,
+-                    (
+-                        authority.profile(),
+-                        vec![local.version(), upstream_revision.version()],
+-                        &carried,
+-                    ),
+-                    &context,
+-                    &[
+-                        held(local, &local_context),
+-                        held(&upstream_revision, theirs),
+-                    ],
+-                    (&mut merged, &mut delta),
+-                    store,
+-                    env,
+-                )
+-                .await?;
++                    .await?;
+ 
+-                persist(&subject, &mut delta, env).await?;
++                    persist(&subject, &mut delta, env).await?;
+ 
+-                return Ok(PreparedPull::Merged(Box::new(Merged {
+-                    branch,
+-                    head,
+-                    new_revision: revision,
+-                    context: Some(Arc::new(context)),
+-                    merges: upstream_revision.clone(),
+-                    sync: upstream.with_tree(upstream_revision.tree.clone()),
+-                    base,
+-                    dropped: None,
+-                })));
+-            }
+-            // Reverse replay, for first contact when we are the smaller
+-            // side: no sync base exists, so the graft has no third tree
+-            // to partition against. Adopt their tree as the substrate
+-            // and replay our (whole, but smaller) delta onto it.
+-            //
+-            // This is the same screened merge with the roles swapped,
+-            // which is what makes it exact in every case. The screen
+-            // rules only ever consult the RECEIVER's state, and here the
+-            // receiver is the upstream: our data delta runs through R1
+-            // against THEIR published watermark (an add they have
+-            // observed is either already live there, a no-op, or was
+-            // covered by their log, where applying it would resurrect a
+-            // deletion; our fresh claims are above their watermark and
+-            // pass as news), our removes stay byte-guarded against their
+-            // tree (R2), and our history delta screens their tree
+-            // directly (R3: a fact we adopted after the sync base and
+-            // then covered nets to nothing in our data diff, so only our
+-            // covering record can retire their live copy). Their novelty
+-            // needs no screen at all: nothing they minted unseen by us
+-            // can have been covered by us.
+-            //
+-            // Direction is chosen by comparing the two watermarks'
+-            // divergence masses (summed per-origin edition excess over
+-            // the other side; editions count writes, so the excess is a
+-            // zero-read proxy for delta size): replay our delta onto
+-            // their tree when ours is the smaller side, screen their
+-            // delta onto our tree otherwise. Reads then track the
+-            // smaller divergence, never the larger side's churn — in
+-            // both directions of asymmetry. A replica that adopted a
+-            // bulky third upstream screens a small tracked upstream's
+-            // delta in rather than replaying the adopted bulk out; a
+-            // small replica facing a churning upstream replays only
+-            // what it holds. This applies on tracked and first-contact
+-            // pulls alike.
+-            else if let Some(local) = &local_revision
+-                && local_context.divergence(theirs) <= theirs.divergence(&local_context)
+-            {
+-                let tree_store = store;
+-                // The trees, aligned, their tree the substrate.
+-                let base_tree = aligned(branch, base_tree.clone(), &store, env).await?;
+-                let local_tree = aligned(branch, local_index.clone(), &store, env).await?;
+-                let upstream_tree = aligned(branch, upstream_tree.clone(), &store, env).await?;
+-                let mut merged = upstream_tree.clone();
+-                let upstream_snapshot = upstream_tree.clone();
+-
+-                let history_scope = merge::history_scope();
+-                let data_scope = merge::data_scope();
+-                let history_changes = base_tree.differentiate_within_with(
+-                    &local_tree,
+-                    &history_scope,
+-                    &tree_store,
+-                    &tree_store,
+-                    dialog_search_tree::Prefetch::Eager,
+-                );
+-                let data_changes = base_tree.differentiate_within_with(
+-                    &local_tree,
+-                    &data_scope,
+-                    &tree_store,
+-                    &tree_store,
+-                    dialog_search_tree::Prefetch::Eager,
+-                );
+-                let screen_store = store;
+-                let screened_history = if unacquainted {
+-                    Either::Left(history_changes)
+-                } else {
+-                    Either::Right(merge::screen_history(
+-                        history_changes,
+-                        upstream_snapshot,
+-                        screen_store,
+-                    ))
+-                };
+-                let screened_data = if unacquainted {
+-                    Either::Left(data_changes)
+-                } else {
+-                    Either::Right(merge::screen_data(data_changes, their_context.clone()))
+-                };
+-                let screened = followed_by(screened_history, screened_data);
+-
+-                let mut delta = ArchiveDelta::zero();
+-                merged = Box::pin(merged.edit().integrate(screened, &tree_store))
+-                    .await?
+-                    .persist(delta.nodes())?;
+-                let merged_tree = TreeReference::from(*merged.root().as_bytes());
+-
+-                // The replay can degenerate, and the head selection must
+-                // mirror the screened path's arms or mutual pulls mint
+-                // merge revisions forever instead of quiescing. Nothing
+-                // effective replayed (their tree stands): adopt their
+-                // head. Nothing of theirs was new (our tree stands):
+-                // keep our head and advance only the sync base. In both
+-                // arms the integrate produced no new nodes, so there is
+-                // nothing to import.
+-                if merged_tree == upstream_revision.tree {
+-                    contexts.insert(upstream_revision.version(), their_context.clone());
+                     return Ok(PreparedPull::Merged(Box::new(Merged {
+                         branch,
+                         head,
+-                        new_revision: upstream_revision.clone(),
+-                        context: None,
+-                        merges: upstream_revision.clone(),
+-                        sync: upstream.with_tree(upstream_revision.tree.clone()),
+-                        base,
+-                        dropped: None,
+-                    })));
+-                }
+-                if merged_tree == local.tree {
+-                    return Ok(PreparedPull::Merged(Box::new(Merged {
+-                        branch,
+-                        head,
+-                        new_revision: local.clone(),
+-                        context: None,
++                        new_revision: revision,
++                        context: Some(Arc::new(context)),
+                         merges: upstream_revision.clone(),
+                         sync: upstream.with_tree(upstream_revision.tree.clone()),
+                         base,
+                         dropped: None,
+                     })));
+                 }
++            }
+ 
+-                // Mint the merge revision exactly as the screened path
+-                // does; its context needs no derivation at all: the
+-                // merged ancestry is both parents', and both watermarks
+-                // are in hand.
+-                let authority = Identify.perform(env).await?;
+-                let branch_entity =
+-                    crate::branch_of(branch.of(), authority.profile(), branch.name());
+-                // Mint at the merged tree as it stands; the root is
+-                // finalized once the merge's own record is in the tree.
+-                let revision = local
+-                    .merge(
+-                        &upstream_revision,
+-                        merged_tree.clone(),
+-                        branch_entity.clone(),
+-                        authority.did(),
++            // Integrate the *upstream's* changes since the sync base onto
++            // the local tree (see [`integrate`]).
++            // The trees, aligned. An upstream head laid out the earlier way is
++            // not adopted here: the head minted below descends from it over
++            // its rewrite, so this replica's head is one it writes into.
++            let base_tree = aligned(branch, base_tree, &store, env).await?;
++            let upstream_tree = aligned(branch, upstream_tree, &store, env).await?;
++            let local_index = aligned(branch, local_index, &store, env).await?;
++            let upstream_rewritten =
++                upstream_tree.root() != &NodeHash::from(*upstream_revision.tree.hash());
++            // The local context as it stood: the merged tree started as ours, so
++            // its context region is what this held.
++            let local_full = Arc::clone(&local_context);
++            let Integrated {
++                mut merged,
++                mut delta,
++                context: merged_context,
++            } = integrate::<PullError>(
++                (&base_tree, &upstream_tree, local_index),
++                local_context,
++                unacquainted,
++                branch.archive(),
++                store,
++            )
++            .await?;
++            let merged_tree = TreeReference::from(*merged.root().as_bytes());
++
++            let had_local_head = local_revision.is_some();
++            let new_revision = match local_revision {
++                // Merging produced the upstream tree verbatim (fast-forward):
++                // adopt the upstream revision — there's nothing novel to
++                // attribute. History lives in the same tree, so trees being
++                // identical means histories are identical too: any novel local
++                // record would have made the roots differ.
++                _ if merged_tree == upstream_revision.tree => upstream_revision.clone(),
++                // Branch has no prior revision; adopt the upstream
++                // revision directly (its identity still applies). Not when
++                // its tree was rewritten under the band: the head minted
++                // below descends from it over the rewrite.
++                None if !upstream_rewritten => upstream_revision.clone(),
++                // The upstream had nothing we lack (its novelty was already
++                // in our ancestry, or was screened out as covered): the
++                // local head stands. No revision is minted — only the sync
++                // base advances, so the next pull from this upstream is
++                // incremental.
++                Some(current) if merged_tree == current.tree => current.clone(),
++                // Real three-way merge: mint a revision attributed to the
++                // current authority combining both sides. The merged tree
++                // already unions the two sides' recorded history (the local
++                // side's records rode the differential like any other entries);
++                // the merge's own DAG edge and attribute claims — cause listing
++                // both parents — are recorded on top, so conflict detection
++                // keeps working across the sync boundary. The placeholder tree
++                // root is replaced once those records are in the tree.
++                local => {
++                    let authority = Identify.perform(env).await?;
++                    let branch_entity =
++                        crate::branch_of(branch.of(), authority.profile(), branch.name());
++                    // Mint at the merged tree as it stands; the root is
++                    // finalized once the merge's own record is in the tree.
++                    let (revision, parents) = match &local {
++                        Some(local) => (
++                            local
++                                .merge(
++                                    &upstream_revision,
++                                    merged_tree.clone(),
++                                    branch_entity.clone(),
++                                    authority.did(),
++                                )
++                                .map_err(DialogCorpusError::from)?,
++                            vec![local.version(), upstream_revision.version()],
++                        ),
++                        // No head of our own, and an upstream head laid out
++                        // the earlier way: the head minted over its rewrite
++                        // descends from it alone.
++                        None => (
++                            upstream_revision
++                                .advance(
++                                    merged_tree.clone(),
++                                    branch_entity.clone(),
++                                    authority.did(),
++                                )
++                                .map_err(DialogCorpusError::from)?,
++                            vec![upstream_revision.version()],
++                        ),
++                    };
++                    // The minted head publishes its watermark: the merged
++                    // context plus its own version, its active set signed with
++                    // the rest of the head and the whole of it in the tree's
++                    // context region, so peers can adopt it without walking.
++                    // The merged tree started as ours (or as the empty tree,
++                    // with no head of our own), so its region is what ours held.
++                    let mut context = merged_context.clone();
++                    let carried = branch.dropped().advance(&mut context, revision.version());
++                    let started = local.as_ref().and_then(|local| held(local, &local_full));
++                    record_merge::<_, PullError>(
++                        revision,
++                        (authority.profile(), parents, &carried),
++                        &context,
++                        &[started],
++                        (&mut merged, &mut delta),
++                        store,
++                        env,
+                     )
+-                    .map_err(DialogCorpusError::from)?;
+-                // The merged head's context is the union of both sides' plus
+-                // its own version. The merged tree started as
+-                // theirs, so its context region is theirs, and the entries it
+-                // holds differently are written.
+-                let mut context = Context::clone(&local_context);
+-                context.merge(theirs);
+-                let carried = branch.dropped().advance(&mut context, revision.version());
+-                let revision = record_merge::<_, PullError>(
+-                    revision,
+-                    (
+-                        authority.profile(),
+-                        vec![local.version(), upstream_revision.version()],
+-                        &carried,
+-                    ),
+-                    &context,
+-                    &[held(&upstream_revision, theirs)],
+-                    (&mut merged, &mut delta),
+-                    store,
+-                    env,
+-                )
+-                .await?;
++                    .await?
++                }
++            };
+ 
+-                persist(&subject, &mut delta, env).await?;
++            // Remember the new head's context: the merged context plus the
++            // head itself. Exact for every arm — an adopted head's ancestry
++            // is covered by the sync base (whose records entered the local
++            // ancestry with the pulls that established it) plus the delta; a
++            // minted merge adds its own version; an unchanged head folds
++            // only versions it already had. The next pull answers from the
++            // memo instead of paying the ancestry walk. The one shape where
++            // base records may be in neither side is a branch with no head
++            // but a stale nonempty sync base — an inconsistent state; skip
++            // the memo and let the next pull derive by the walk.
++            let context = (had_local_head || base.is_none()).then(|| {
++                let mut context = merged_context;
++                branch
++                    .dropped()
++                    .advance(&mut context, new_revision.version());
++                Arc::new(context)
++            });
+ 
+-                return Ok(PreparedPull::Merged(Box::new(Merged {
+-                    branch,
+-                    head,
+-                    new_revision: revision,
+-                    context: Some(Arc::new(context)),
+-                    merges: upstream_revision.clone(),
+-                    sync: upstream.with_tree(upstream_revision.tree.clone()),
+-                    base,
+-                    dropped: None,
+-                })));
+-            }
+-        }
++            // Persist the merged tree's pending nodes to the local archive
++            // before referencing its root in a revision. The whole flush
++            // travels as one `Import` invocation: block buffers are
++            // reference-counted (nothing is copied on the way in) and
++            // providers with native batching persist it in a single round
++            // trip.
++            persist(&subject, &mut delta, env).await?;
+ 
+-        // Integrate the *upstream's* changes since the sync base onto
+-        // the local tree (see [`integrate`]).
+-        // The trees, aligned. An upstream head laid out the earlier way is
+-        // not adopted here: the head minted below descends from it over
+-        // its rewrite, so this replica's head is one it writes into.
+-        let base_tree = aligned(branch, base_tree, &store, env).await?;
+-        let upstream_tree = aligned(branch, upstream_tree, &store, env).await?;
+-        let local_index = aligned(branch, local_index, &store, env).await?;
+-        let upstream_rewritten =
+-            upstream_tree.root() != &NodeHash::from(*upstream_revision.tree.hash());
+-        // The local context as it stood: the merged tree started as ours, so
+-        // its context region is what this held.
+-        let local_full = Arc::clone(&local_context);
+-        let Integrated {
+-            mut merged,
+-            mut delta,
+-            context: merged_context,
+-        } = integrate::<PullError>(
+-            (&base_tree, &upstream_tree, local_index),
+-            local_context,
+-            unacquainted,
+-            branch.archive(),
+-            store,
+-        )
+-        .await?;
+-        let merged_tree = TreeReference::from(*merged.root().as_bytes());
+-
+-        let had_local_head = local_revision.is_some();
+-        let new_revision = match local_revision {
+-            // Merging produced the upstream tree verbatim (fast-forward):
+-            // adopt the upstream revision — there's nothing novel to
+-            // attribute. History lives in the same tree, so trees being
+-            // identical means histories are identical too: any novel local
+-            // record would have made the roots differ.
+-            _ if merged_tree == upstream_revision.tree => upstream_revision.clone(),
+-            // Branch has no prior revision; adopt the upstream
+-            // revision directly (its identity still applies). Not when
+-            // its tree was rewritten under the band: the head minted
+-            // below descends from it over the rewrite.
+-            None if !upstream_rewritten => upstream_revision.clone(),
+-            // The upstream had nothing we lack (its novelty was already
+-            // in our ancestry, or was screened out as covered): the
+-            // local head stands. No revision is minted — only the sync
+-            // base advances, so the next pull from this upstream is
+-            // incremental.
+-            Some(current) if merged_tree == current.tree => current.clone(),
+-            // Real three-way merge: mint a revision attributed to the
+-            // current authority combining both sides. The merged tree
+-            // already unions the two sides' recorded history (the local
+-            // side's records rode the differential like any other entries);
+-            // the merge's own DAG edge and attribute claims — cause listing
+-            // both parents — are recorded on top, so conflict detection
+-            // keeps working across the sync boundary. The placeholder tree
+-            // root is replaced once those records are in the tree.
+-            local => {
+-                let authority = Identify.perform(env).await?;
+-                let branch_entity =
+-                    crate::branch_of(branch.of(), authority.profile(), branch.name());
+-                // Mint at the merged tree as it stands; the root is
+-                // finalized once the merge's own record is in the tree.
+-                let (revision, parents) = match &local {
+-                    Some(local) => (
+-                        local
+-                            .merge(
+-                                &upstream_revision,
+-                                merged_tree.clone(),
+-                                branch_entity.clone(),
+-                                authority.did(),
+-                            )
+-                            .map_err(DialogCorpusError::from)?,
+-                        vec![local.version(), upstream_revision.version()],
+-                    ),
+-                    // No head of our own, and an upstream head laid out
+-                    // the earlier way: the head minted over its rewrite
+-                    // descends from it alone.
+-                    None => (
+-                        upstream_revision
+-                            .advance(merged_tree.clone(), branch_entity.clone(), authority.did())
+-                            .map_err(DialogCorpusError::from)?,
+-                        vec![upstream_revision.version()],
+-                    ),
+-                };
+-                // The minted head publishes its watermark: the merged
+-                // context plus its own version, its active set signed with
+-                // the rest of the head and the whole of it in the tree's
+-                // context region, so peers can adopt it without walking.
+-                // The merged tree started as ours (or as the empty tree,
+-                // with no head of our own), so its region is what ours held.
+-                let mut context = merged_context.clone();
+-                let carried = branch.dropped().advance(&mut context, revision.version());
+-                let started = local.as_ref().and_then(|local| held(local, &local_full));
+-                record_merge::<_, PullError>(
+-                    revision,
+-                    (authority.profile(), parents, &carried),
+-                    &context,
+-                    &[started],
+-                    (&mut merged, &mut delta),
+-                    store,
+-                    env,
+-                )
+-                .await?
++            Ok(PreparedPull::Merged(Box::new(Merged {
++                branch,
++                head,
++                new_revision,
++                context,
++                merges: upstream_revision.clone(),
++                sync: upstream.with_tree(upstream_revision.tree),
++                base,
++                dropped: None,
++            })))
++        };
++        let mut settling = Box::pin(settling);
++        let mut merging = Box::pin(merging);
++        let settled = match futures_util::future::select(&mut settling, &mut merging).await {
++            Either::Left((settled, _)) => settled?,
++            Either::Right((merged, _)) => {
++                if zz >= 5 {
++                    ZZ_LATE.fetch_add(1, SeqCst);
++                }
++                if zz != 5 {
++                    return merged;
++                }
++                let settled = settling.as_mut().await?;
++                if settled.is_none() {
++                    return merged;
++                }
++                settled
+             }
+         };
+-
+-        // Remember the new head's context: the merged context plus the
+-        // head itself. Exact for every arm — an adopted head's ancestry
+-        // is covered by the sync base (whose records entered the local
+-        // ancestry with the pulls that established it) plus the delta; a
+-        // minted merge adds its own version; an unchanged head folds
+-        // only versions it already had. The next pull answers from the
+-        // memo instead of paying the ancestry walk. The one shape where
+-        // base records may be in neither side is a branch with no head
+-        // but a stale nonempty sync base — an inconsistent state; skip
+-        // the memo and let the next pull derive by the walk.
+-        let context = (had_local_head || base.is_none()).then(|| {
+-            let mut context = merged_context;
+-            branch
+-                .dropped()
+-                .advance(&mut context, new_revision.version());
+-            Arc::new(context)
+-        });
+-
+-        // Persist the merged tree's pending nodes to the local archive
+-        // before referencing its root in a revision. The whole flush
+-        // travels as one `Import` invocation: block buffers are
+-        // reference-counted (nothing is copied on the way in) and
+-        // providers with native batching persist it in a single round
+-        // trip.
+-        persist(&subject, &mut delta, env).await?;
+-
++        let Some(ours_alone) = settled.filter(|_| zz != 7) else {
++            return merging.await;
++        };
++        ZZ_RIVAL.fetch_add(1, SeqCst);
++        let (local, ours, theirs) = ahead.as_ref().expect("settled");
++        let (new_revision, dropped) = if upstream_too.version() > local.version() {
++            branch.dropped().keep(ours_alone, [&**ours, &**theirs]);
++            (upstream_too.clone(), Some(local.version()))
++        } else {
++            (local.clone(), None)
++        };
+         Ok(PreparedPull::Merged(Box::new(Merged {
+             branch,
+-            head,
++            head: head_too,
+             new_revision,
+-            context,
+-            merges: upstream_revision.clone(),
+-            sync: upstream.with_tree(upstream_revision.tree),
+-            base,
+-            dropped: None,
++            context: None,
++            merges: upstream_too.clone(),
++            sync: upstream_ref.with_tree(upstream_too.tree.clone()),
++            base: base_too,
++            dropped,
+         })))
+     }
+ }
+@@ -1816,6 +1935,7 @@ async fn rival_merges(
+     store: &dyn TreeEnv,
+     (local, ours): (&Revision, &Context),
+     (upstream, theirs): (&Revision, &Context),
++    compared: Option<(&Index, &Index)>,
+ ) -> Result<Option<RevisionRecord>, PullError> {
+     let (local_version, upstream_version) = (local.version(), upstream.version());
+     let ahead_alone = |head: &Version, own: &Context, other: &Context| {
+@@ -1833,6 +1953,24 @@ async fn rival_merges(
+     {
+         return Ok(None);
+     }
++    let records = rival_records(subject, store, (local, ours), (upstream, theirs));
++    let same = async {
++        match compared {
++            Some((a, b)) => same_facts(a, b, store).await,
++            None => Ok(true),
++        }
++    };
++    let (records, same) = try_join(records, same).await?;
++    Ok(records.filter(|_| same))
++}
++
++async fn rival_records(
++    subject: &Subject,
++    store: &dyn TreeEnv,
++    (local, ours): (&Revision, &Context),
++    (upstream, theirs): (&Revision, &Context),
++) -> Result<Option<RevisionRecord>, PullError> {
++    let (local_version, upstream_version) = (local.version(), upstream.version());
+     let sides = [
+         (local, local_version, theirs),
+         (upstream, upstream_version, ours),
+@@ -1852,6 +1990,107 @@ async fn rival_merges(
      Ok(records.into_iter().next())
  }
  
@@ -193,10 +1446,10 @@ index ce5010c78..7eeca931f 100644
          .map_or(40, |v| v.parse().unwrap());
 diff --git a/rust/dialog-repository/src/repository/branch/zz_same.rs b/rust/dialog-repository/src/repository/branch/zz_same.rs
 new file mode 100644
-index 000000000..27cb78418
+index 000000000..6382064c9
 --- /dev/null
 +++ b/rust/dialog-repository/src/repository/branch/zz_same.rs
-@@ -0,0 +1,321 @@
+@@ -0,0 +1,703 @@
 +#![allow(unused_imports, clippy::all)]
 +
 +use super::pull::{ZZ_LATE, ZZ_MODE, ZZ_NARROW, ZZ_RIVAL};
@@ -331,7 +1584,17 @@ index 000000000..27cb78418
 +                if writing && next(2) == 0 {
 +                    let i = next(count as u64) as usize;
 +                    let mut c = Changes::new();
++                    let split = std::env::var_os("ZSPLIT").is_some();
 +                    for _ in 0..=(if single { 0 } else { next(2) }) {
++                        if split && !c.is_empty() {
++                            at[i]
++                                .transaction()
++                                .integrate(std::mem::take(&mut c))
++                                .commit()
++                                .publish()
++                                .perform(env)
++                                .await?;
++                        }
 +                        let of = format!("it:{}", next(3));
 +                        let is = Value::String(["a", "b", "c"][next(3) as usize].into());
 +                        let many: dialog_corpus::Relation = "it/many".parse()?;
@@ -364,6 +1627,18 @@ index 000000000..27cb78418
 +                        .perform(env)
 +                        .await?;
 +                    continue;
++                }
++                if std::env::var_os("ZTRACE").is_some() {
++                    for (i, b) in at.iter().enumerate() {
++                        let head = b.revision().map(|r| r.version());
++                        let held = many(b, env, "it/many").await?;
++                        let held: Vec<_> = held
++                            .iter()
++                            .map(|f| f.replace("it/many ", "").replace("String", ""))
++                            .collect();
++                        let edition = head.map(|h| format!("{:?}", h.edition));
++                        println!("ZT mode {mode} before step {step} r{i} {edition:?} {held:?}");
++                    }
 +                }
 +                let mut prepared = Vec::new();
 +                for i in 0..count {
@@ -517,4 +1792,364 @@ index 000000000..27cb78418
 +        "files",
 +    )
 +    .await
++}
++
++type Fs = dialog_storage::provider::storage::NativeSpace;
++async fn at_dir(
++    root: &std::path::Path,
++) -> Result<(
++    dialog_peer::Peer<Fs, dialog_peer::Session>,
++    dialog_peer::Peer<Fs>,
++)> {
++    use dialog_capability::Subject;
++    use dialog_peer::helpers::{onboard, test_grant, test_state, test_system};
++    use dialog_storage::provider::storage::{CredentialStore, Storage};
++    use dialog_varsig::Principal as _;
++    let base = Directory::At(root.to_string_lossy().into_owned());
++    let storage = Storage::<Fs>::default().owned_by(test_system().await.did());
++    let credential = dialog_peer::OpenCredential::open("peer".to_string())
++        .at(base.clone())
++        .perform(&CredentialStore::<Fs>::default())
++        .await?;
++    let peer = dialog_peer::Peer::new(credential.clone())
++        .at(Location::new(base.clone(), "peer".to_string()))
++        .with(storage)
++        .space(test_state(&credential.did()))
++        .grant(test_grant().await)
++        .base(base)
++        .await?;
++    onboard(&peer).await?;
++    let session = peer
++        .session(b"test")
++        .space(peer.state())
++        .allow(Subject::any())
++        .await?;
++    Ok((session, peer))
++}
++fn copy(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
++    std::fs::create_dir_all(to)?;
++    for entry in std::fs::read_dir(from)? {
++        let entry = entry?;
++        let to = to.join(entry.file_name());
++        if entry.file_type()?.is_dir() {
++            copy(&entry.path(), &to)?;
++        } else {
++            std::fs::copy(entry.path(), to)?;
++        }
++    }
++    Ok(())
++}
++async fn pairs(
++    count: usize,
++    past: usize,
++    ring: bool,
++    writes: u64,
++    seedn: u64,
++    all: &mut Vec<[(u64, usize); 5]>,
++) -> Result<()> {
++    let seed = Seed::new(1459 + seedn);
++    let (operator, profile) = seed.session_with_peer().await;
++    let repository = profile
++        .space(seed.name("rivals"))
++        .create()
++        .with_credential(seed.signer("space").await?)
++        .perform(&operator)
++        .await?;
++    let location = Location::new(Directory::Temp, unique_name("rivals"));
++    let site = FileSystem::open(&location).await?;
++    repository
++        .did()
++        .credential()
++        .key("self")
++        .save(dialog_credentials::Credential::Signer(
++            repository.credential().clone(),
++        ))
++        .perform(&site)
++        .await?;
++    let layered = std::env::var_os("ZLAYER").is_some();
++    let burst: u64 = std::env::var("ZBURST")
++        .ok()
++        .map_or(1, |v| v.parse().unwrap());
++    let form = |name: &str, or: usize| std::env::var(name).ok().map_or(or, |v| v.parse().unwrap());
++    let (second, third) = (form("ZA", 8), form("ZB2", 6));
++    let served_at = std::env::temp_dir().join(&location.name);
++    anyhow::ensure!(served_at.is_dir(), "the remote is at {served_at:?}");
++    let address = SiteAddress::Fs(FsAddress::new(location));
++    let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
++    let upstream = repository.branch("main").open().perform(&operator).await?;
++    let served = remote.branch("main").open().perform(&operator).await?;
++    upstream.set_upstream(served).perform(&operator).await?;
++    for at in 0..past {
++        upstream
++            .transaction()
++            .integrate(Changes::from_iter([text(
++                &format!("id:{at}"),
++                &format!("{at:0>200}"),
++            )?]))
++            .commit()
++            .publish()
++            .perform(&operator)
++            .await?;
++    }
++    if layered {
++        let notes = crate::LayerDeclaration::new("memory:notes".parse()?, crate::LayerType::Branch);
++        upstream
++            .transaction()
++            .assert(notes)
++            .commit()
++            .publish()
++            .perform(&operator)
++            .await?;
++    }
++    upstream.push().perform(&operator).await?.context("push")?;
++    let mut at = Vec::new();
++    for i in 0..count {
++        let dir = tempfile::tempdir()?;
++        let (session, peer) = at_dir(dir.path()).await?;
++        peer.access()
++            .save(
++                repository
++                    .access()
++                    .claim(&repository)
++                    .delegate(peer.did())
++                    .perform(&operator)
++                    .await?,
++            )
++            .perform(&session)
++            .await?;
++        let replica = peer.space("replica").open().perform(&session).await?;
++        let origin = connect("origin", address.clone(), repository.did(), &session).await?;
++        let branch = replica.branch("main").open().perform(&session).await?;
++        let main = origin.branch("main").open().perform(&session).await?;
++        branch
++            .pull(Download::MinimalRanges)
++            .from(main)
++            .perform(&session)
++            .await?;
++        let own = origin
++            .branch(format!("r{i}"))
++            .open()
++            .perform(&session)
++            .await?;
++        branch.set_upstream(own).perform(&session).await?;
++        branch
++            .transaction()
++            .integrate(Changes::from_iter([text(&format!("id:new-{i}"), "own")?]))
++            .commit()
++            .publish()
++            .perform(&session)
++            .await?;
++        branch.push().perform(&session).await?;
++        let head = branch.revision();
++        let _ = head;
++        at.push(dir);
++    }
++    macro_rules! open {
++        ($i:expr) => {{
++            let (session, peer) = at_dir(at[$i].path()).await?;
++            let replica = peer.space("replica").open().perform(&session).await?;
++            let origin = connect("origin", address.clone(), repository.did(), &session).await?;
++            let branch = replica.branch("main").open().perform(&session).await?;
++            (branch, origin, session)
++        }};
++    }
++    let mut x = (seedn + 7).wrapping_mul(0x9E3779B97F4A7C15);
++    let mut next = |n: u64| {
++        x ^= x << 13;
++        x ^= x >> 7;
++        x ^= x << 17;
++        (x >> 11) % n
++    };
++    for round in 1..=12 {
++        for i in 0..count {
++            if round <= 8 && next(100) < writes {
++                let (b, _, env) = open!(i);
++                for turn in 0..burst {
++                    let row = |many: u64| {
++                        text(
++                            &format!("id:{}", many % past as u64),
++                            &format!("{round}-{i}-{turn}"),
++                        )
++                    };
++                    if layered {
++                        let mut c = Changes::from_iter([row(next(past as u64))?]);
++                        let of = format!("id:{}", next(past as u64)).parse()?;
++                        let is = Value::String(format!("n{round}-{i}-{turn}"));
++                        let (at, the) = ("memory:notes".parse()?, "plain/note".parse()?);
++                        c.associate_in(at, the, of, is, Cardinality::One);
++                        let stack = b.stack().perform(&env).await?;
++                        stack
++                            .transaction()
++                            .integrate(c)
++                            .commit()
++                            .publish()
++                            .perform(&env)
++                            .await?;
++                    } else {
++                        let c = Changes::from_iter([row(next(past as u64))?]);
++                        b.transaction()
++                            .integrate(c)
++                            .commit()
++                            .publish()
++                            .perform(&env)
++                            .await?;
++                    }
++                    b.refresh(&env).await?;
++                }
++                if layered {
++                    continue;
++                }
++                b.push().perform(&env).await?;
++            }
++        }
++        for i in 0..count {
++            let from = if ring {
++                (i + 1) % count
++            } else {
++                (i + 1 + next(count as u64 - 1) as usize) % count
++            };
++            let mut took = [(0, 0); 5];
++            let mut stood = Vec::new();
++            let kept = tempfile::tempdir()?;
++            copy(at[i].path(), kept.path())?;
++            let served = tempfile::tempdir()?;
++            copy(&served_at, served.path())?;
++            // Today, today again, with the check whose answer is not used,
++            // and at last as this history goes on.
++            for (n, mode) in [0usize, 0, second, third, if seedn % 2 == 0 { 0 } else { 6 }]
++                .into_iter()
++                .enumerate()
++            {
++                if n > 0 {
++                    for entry in std::fs::read_dir(at[i].path())? {
++                        let entry = entry?;
++                        if entry.file_type()?.is_dir() {
++                            std::fs::remove_dir_all(entry.path())?;
++                        } else {
++                            std::fs::remove_file(entry.path())?;
++                        }
++                    }
++                    copy(kept.path(), at[i].path())?;
++                    if layered {
++                        std::fs::remove_dir_all(&served_at)?;
++                        std::fs::create_dir(&served_at)?;
++                        copy(served.path(), &served_at)?;
++                    }
++                }
++                ZZ_MODE.store(mode, SeqCst);
++                ZZ_LATE.store(0, SeqCst);
++                let (rivals, narrow) = (ZZ_RIVAL.load(SeqCst), ZZ_NARROW.load(SeqCst));
++                let (branch, origin, session) = open!(i);
++                stood.push(branch.revision().map(|r| r.tree));
++                let source = origin
++                    .branch(format!("r{from}"))
++                    .open()
++                    .perform(&session)
++                    .await?;
++                if layered {
++                    branch.set_upstream(source).perform(&session).await?;
++                    let stack = branch.stack().perform(&session).await?;
++                    let env = Counting::new(session).in_rounds();
++                    stack.sync(Download::MinimalRanges).perform(&env).await?;
++                    if n < 4 {
++                        let (blocks, bytes) = env.fetched_blocks();
++                        let kind = match (
++                            ZZ_RIVAL.load(SeqCst) - rivals,
++                            ZZ_NARROW.load(SeqCst) - narrow,
++                        ) {
++                            (0, _) => "merge",
++                            (_, 0) => "wide",
++                            _ => "narrow",
++                        };
++                        println!("ZP {n} {} {blocks} {bytes} {kind}", env.round_trips());
++                        took[n] = (env.round_trips(), blocks as usize);
++                    }
++                } else {
++                    let env = Counting::new(session).in_rounds();
++                    let pull = branch.pull(Download::MinimalRanges).from(source);
++                    pull.perform(&env).await?;
++                    if n < 4 {
++                        let (blocks, bytes) = env.fetched_blocks();
++                        let kind = match (
++                            ZZ_RIVAL.load(SeqCst) - rivals,
++                            ZZ_NARROW.load(SeqCst) - narrow,
++                        ) {
++                            (0, _) => "merge",
++                            (_, 0) => "wide",
++                            _ => "narrow",
++                        };
++                        println!("ZP {n} {} {blocks} {bytes} {kind}", env.round_trips());
++                        took[n] = (env.round_trips(), blocks as usize);
++                    }
++                }
++                if n == 2 {
++                    took[4] = (ZZ_LATE.load(SeqCst) as u64, 0);
++                }
++            }
++            anyhow::ensure!(
++                stood.iter().all(|s| *s == stood[0]),
++                "each stands at one head: {stood:?}"
++            );
++            all.push(took);
++        }
++        for i in 0..if layered { 0 } else { count } {
++            let (b, _, env) = open!(i);
++            b.push().perform(&env).await?;
++        }
++    }
++    Ok(())
++}
++#[dialog_common::test]
++async fn zz_pairs() -> Result<()> {
++    for (count, past, ring, writes) in [
++        (2, 300, true, 0),
++        (3, 300, true, 0),
++        (4, 300, false, 0),
++        (3, 300, true, 40),
++        (4, 300, false, 40),
++        (4, 2000, false, 40),
++        (2, 2000, true, 100),
++    ]
++    .into_iter()
++    .skip(std::env::var("ZK").map(|v| v.parse().unwrap()).unwrap_or(0))
++    .take(std::env::var("ZN").map(|v| v.parse().unwrap()).unwrap_or(9))
++    {
++        let mut all = Vec::new();
++        let seeds = std::env::var("ZT").map(|v| v.parse().unwrap()).unwrap_or(4);
++        let from = std::env::var("ZF").map(|v| v.parse().unwrap()).unwrap_or(0);
++        for seed in from..seeds {
++            pairs(count, past, ring, writes, seed, &mut all).await?;
++        }
++        let sum = |n: usize| {
++            (
++                all.iter().map(|t| t[n].0).sum::<u64>(),
++                all.iter().map(|t| t[n].1).sum::<usize>(),
++            )
++        };
++        let noise = all.iter().filter(|t| t[0] != t[1]).count();
++        for (n, t) in all.iter().enumerate() {
++            if t[0] != t[1] || t[2].0 != t[3].0 {
++                println!("ZZODD pull {n}: {t:?}");
++            }
++        }
++        print!(
++            "ZZ TWINS count {count} past {past} ring {ring} writes {writes}: pulls {}, noise {noise}, today {:?}",
++            all.len(),
++            sum(0)
++        );
++        for (n, name) in [(2, "today, comparing"), (3, "option 2")] {
++            let mut kinds = std::collections::BTreeMap::<_, usize>::new();
++            for t in &all {
++                if t[n].0 != t[0].0 {
++                    *kinds.entry((t[0].0, t[n].0, t[4].0)).or_default() += 1;
++                }
++            }
++            print!(" | {name} {:?} differ (today, now, late) {kinds:?}", sum(n));
++        }
++        println!(
++            " | same code twice differs in {}",
++            all.iter().filter(|t| t[2].0 != t[3].0).count()
++        );
++    }
++    Ok(())
 +}
