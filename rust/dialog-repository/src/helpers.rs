@@ -1223,7 +1223,8 @@ where
     }
 }
 
-/// How a [`Failing`] env answers the read of the tree node it was given.
+/// How a [`Failing`] env answers the read of the tree node, or of the value too
+/// large for its row, it was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     /// The store fails to answer, however the read is asked: a backend
@@ -1241,6 +1242,12 @@ pub enum Fault {
     /// The local archive does not hold the block and the remote answers
     /// bytes that are not it.
     Tampered,
+}
+
+/// What a read says of the block `name` that is not held here while the remote
+/// that has it does not answer, as a hydrating read says it.
+fn unanswered(name: &Blake3Hash) -> String {
+    format!("block {name} is not in the local archive and could not hydrate: no answer")
 }
 
 /// A [`Provider`] wrapper whose storage does not read some tree nodes:
@@ -1303,8 +1310,9 @@ impl<P> Failing<P> {
         self.fault(node, Fault::Fails);
     }
 
-    /// Answer every read of the tree node `node` as `fault` says from
-    /// now, beside the nodes named before.
+    /// Answer every read of the tree node `node`, or of the value too large
+    /// for its row that `node` names, as `fault` says from now, beside those
+    /// named before.
     pub fn fault(&self, node: Blake3Hash, fault: Fault) {
         self.nodes.lock().insert(node, fault);
     }
@@ -1355,9 +1363,9 @@ where
                 self.nodes
                     .lock()
                     .get(&read.name)
-                    .map(|fault| (*fault, read.local))
+                    .map(|fault| (*fault, read.local, read.name.clone()))
             });
-        if let Some((fault, local)) = hit {
+        if let Some((fault, local, name)) = hit {
             use dialog_storage::DialogStorageError;
             let storage = |error| Err(DialogSearchTreeError::Storage(error));
             let unverified = || {
@@ -1369,9 +1377,29 @@ where
                 (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
                 (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
                 (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
-                (Fault::Away, false) => storage(DialogStorageError::Storage(
-                    "the remote did not answer".into(),
-                )),
+                (Fault::Away, false) => storage(DialogStorageError::Storage(unanswered(&name))),
+            };
+            let answer: Box<dyn Any> = Box::new(answer);
+            if let Ok(output) = answer.downcast::<C::Output>() {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                return Resume::now(*output);
+            }
+        }
+        let hit = (&input as &dyn Any)
+            .downcast_ref::<BlobLoad>()
+            .and_then(|load| {
+                let fault = self.nodes.lock().get(&load.digest).copied()?;
+                Some((fault, load.local, load.digest.clone()))
+            });
+        if let Some((fault, local, name)) = hit {
+            let storage = |text: String| Err(ArchiveError::Storage(text));
+            let answer: Result<Option<Buffer>, ArchiveError> = match (fault, local) {
+                (Fault::Fails, _) => storage("the disk failed".into()),
+                (Fault::Corrupt, _) | (Fault::Tampered, false) => {
+                    storage("Retrieved bytes did not match the provided hash".into())
+                }
+                (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
+                (Fault::Away, false) => storage(unanswered(&name)),
             };
             let answer: Box<dyn Any> = Box::new(answer);
             if let Ok(output) = answer.downcast::<C::Output>() {
