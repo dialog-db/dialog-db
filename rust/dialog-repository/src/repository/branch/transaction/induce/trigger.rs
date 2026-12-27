@@ -50,8 +50,8 @@ use std::sync::Arc;
 
 use dialog_capability::Provider;
 use dialog_corpus::{
-    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Select,
-    Selector, Update as _, Value,
+    Cardinality, Change, Changes, Entity, Fact, Instruction, Relation, Select, Selector,
+    Update as _, Value,
 };
 use dialog_query::concept::query::affected::{affected_by_premise, reads_of_premise};
 use dialog_query::rule::statement::Reach;
@@ -458,8 +458,12 @@ impl Trigger {
 
     /// Whether a round that asserted `asserted`, and in which `derived`
     /// changed derivedly, touched the trigger.
-    pub(super) fn wakes(&self, asserted: &[Fact], derived: &BTreeSet<Reach>) -> bool {
-        asserted.iter().any(|fact| fact.the == self.relation) || self.derived(derived)
+    pub(super) fn wakes<'a>(
+        &self,
+        asserted: impl IntoIterator<Item = &'a Fact>,
+        derived: &BTreeSet<Reach>,
+    ) -> bool {
+        asserted.into_iter().any(|fact| fact.the == self.relation) || self.derived(derived)
     }
 
     /// Whether the trigger is among what changed derivedly.
@@ -698,16 +702,17 @@ async fn claims(
     view: &QueryEnv<'_>,
     cells: &[(Entity, Relation)],
 ) -> Result<Vec<Fact>, EvaluationError> {
-    let store = |error: DialogCorpusError| EvaluationError::Store(format!("cell read: {error}"));
+    // A layer that does not read is said by its own variant, for which the
+    // effect waits.
     let read = cells.iter().map(async |(of, the)| {
         let selector = Selector::new().the(the.clone()).of(of.clone());
         let rows = Provider::<Select<'_>>::execute(view, selector)
             .await
-            .map_err(store)?;
+            .map_err(EvaluationError::from)?;
         rows.map(|row| row.and_then(|row| row.to_owned()))
             .try_collect::<Vec<Fact>>()
             .await
-            .map_err(store)
+            .map_err(EvaluationError::from)
     });
     Ok(try_join_all(read).await?.concat())
 }
