@@ -213,7 +213,7 @@ use crate::repository::source::Source;
 use crate::schema::Replica;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
-use durable::Durables;
+use durable::{Durables, Noted, noted};
 use layout::{Layout, Resolved};
 use subscribe::Subscriptions;
 
@@ -761,6 +761,24 @@ impl Stack {
             .collect())
     }
 
+    /// What `head`, a head of the primary, says of each durable layer it
+    /// declares without the layer being read ([`Noted`]); a layer it points
+    /// nowhere and holds no note of is left out.
+    pub(crate) async fn noted_at<Env: OpenStackEnv>(
+        &self,
+        head: Option<&crate::Revision>,
+        env: &Env,
+    ) -> Result<HashMap<Entity, Noted>, CommitError> {
+        let durables = self.resolve_at(head, env).await?.durables;
+        let Some(head) = head.filter(|_| !durables.layers().is_empty()) else {
+            return Ok(HashMap::new());
+        };
+        let archive = durables.archive();
+        let mut held = noted(&archive, &head.tree, crate::erased(env)).await?;
+        held.retain(|layer, _| durables.layers().contains(layer));
+        Ok(held)
+    }
+
     /// Read again what `head`, a head of the primary, and the primary's
     /// session store declare, when the stack last read either elsewhere,
     /// and build what changed (see [`Layout::resolve`]). A change
@@ -1014,6 +1032,9 @@ mod layer_change_tests;
 mod typed_write_tests;
 #[cfg(test)]
 mod written_through_tests;
+
+#[cfg(test)]
+mod rule_notes_tests;
 
 #[cfg(test)]
 mod one_head_tests;

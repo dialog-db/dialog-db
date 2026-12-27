@@ -9,6 +9,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_common::time::{Duration, sleep};
 use dialog_corpus::{
     Cardinality, Change, Changes, Entity, Relation, Statement as _, Update as _, Value,
 };
@@ -23,7 +24,9 @@ use serde_json::json;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Failing, arrive, test_repo};
-use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
+use crate::placement::{
+    branch_revision_attr, branch_rules_attr, branch_tree_attr, revision_entity, tree_value,
+};
 use crate::repository::caches::HeldCaches;
 use crate::{LayerDeclaration, LayerType, Revision};
 
@@ -99,6 +102,23 @@ fn moved(layer: &Entity, from: Option<&Revision>, to: &Revision) -> Changes {
     pointer
 }
 
+/// `pointer` with the note that `revision` changed a rule of `layer`, in
+/// place of `before`.
+fn with_note(
+    mut pointer: Changes,
+    layer: &Entity,
+    before: Option<&Revision>,
+    revision: &Revision,
+) -> Changes {
+    if let Some(before) = before {
+        let is = revision_entity(before);
+        pointer.dissociate(branch_rules_attr(), layer.clone(), is);
+    }
+    let is = revision_entity(revision);
+    pointer.associate(branch_rules_attr(), layer.clone(), is, Cardinality::One);
+    pointer
+}
+
 /// When the layer the rule arrives in is declared.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Declared {
@@ -164,7 +184,7 @@ async fn follows<S: PeerSpace>(
         subscription.poll(env).await?;
     }
 
-    let mut from = None;
+    let (mut from, mut note) = (None, None);
     for (to, rows, evaluated, when) in [
         (&trees[1], 1, true, "the rule arrived"),
         (&trees[2], 1, false, "a fact arrived beside it"),
@@ -172,7 +192,13 @@ async fn follows<S: PeerSpace>(
         (&trees[4], 0, false, "a fact arrived after it"),
     ] {
         let at = format!("{declared:?}, named {named}, {when}");
-        arrive(&branch, env, moved(&other, from, to)).await?;
+        let mut pointer = moved(&other, from, to);
+        // As the replica that writes the rule, or takes it back, notes it.
+        if evaluated {
+            pointer = with_note(pointer, &other, note, to);
+            note = Some(to);
+        }
+        arrive(&branch, env, pointer).await?;
         branch.refresh(env).await?;
         let before = subscription.recomputes();
         subscription.poll(env).await?;
@@ -261,7 +287,8 @@ async fn it_meets_the_rule_again_after_a_poll_that_failed() -> Result<()> {
         subscription.poll(env).await?;
         subscriptions.push(subscription);
     }
-    arrive(&branch, env, moved(&other, Some(&trees[0]), &trees[1])).await?;
+    let pointer = moved(&other, Some(&trees[0]), &trees[1]);
+    arrive(&branch, env, with_note(pointer, &other, None, &trees[1])).await?;
     branch.refresh(env).await?;
 
     let cold = || HeldCaches::of(env).release(branch.of());
@@ -288,5 +315,164 @@ async fn it_meets_the_rule_again_after_a_poll_that_failed() -> Result<()> {
         assert_eq!(subscription.results(), clean.results());
     }
     assert!(evaluating > 0, "some block fails the evaluation alone");
+    Ok(())
+}
+
+/// What a peer's commit that moved a layer to a rule, or away from one, says
+/// of the layer's rules beside the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Note {
+    /// Nothing, as if no rule had changed.
+    Absent,
+    /// What it said before the rule changed.
+    Unmoved,
+    /// Another revision than the one that changed the rule.
+    Other,
+    /// Something that is no revision.
+    Unreadable,
+}
+
+/// A peer moves a layer to a tree that holds a rule, and then to one that
+/// does not, with `note` beside it. The poll after says at most what was so
+/// before, and once the subscription looked into what it believed it holds
+/// what a fresh read answers.
+async fn misled<S: PeerSpace>((env, peer): &Site<S>, note: Note) -> Result<()> {
+    let repo = test_repo(env, peer).await;
+    let donor = repo.branch("donor").open().perform(env).await?;
+    let mut rules = Changes::new();
+    rule()?.assert(&mut rules);
+    let mut trees = Vec::new();
+    for changes in [fact("doc/base")?, rules.clone(), withdrawn(&rules)] {
+        arrive(&donor, env, changes).await?;
+        donor.refresh(env).await?;
+        trees.push(donor.revision().expect("a revision"));
+    }
+    let notes: Entity = "memory:notes".parse()?;
+    let other: Entity = "memory:other".parse()?;
+    let branch = repo.branch("main").open().perform(env).await?;
+    for layer in [&notes, &other] {
+        let declaration = LayerDeclaration::new(layer.clone(), LayerType::Branch);
+        let declared = branch.transaction().assert(declaration);
+        declared.commit().publish().perform(env).await?;
+    }
+    arrive(&branch, env, moved(&notes, None, &trees[0])).await?;
+    let mut pointer = moved(&other, None, &trees[0]);
+    if note == Note::Unmoved {
+        pointer = with_note(pointer, &other, None, &trees[0]);
+    }
+    arrive(&branch, env, pointer).await?;
+    branch.refresh(env).await?;
+    let stack = branch.stack().perform(env).await?;
+    let mut subscription = stack.subscription(derived(Some(&notes))?);
+    subscription.poll(env).await?;
+    assert!(subscription.results().is_empty());
+
+    for (from, to, rows) in [(0, 1, 1), (1, 2, 0)] {
+        let at = format!("{note:?}, {rows} rows");
+        let mut pointer = moved(&other, Some(&trees[from]), &trees[to]);
+        match note {
+            Note::Absent | Note::Unmoved => {}
+            // Each time another, and never the one that changed the rule.
+            Note::Other => pointer = with_note(pointer, &other, None, &trees[from]),
+            Note::Unreadable => {
+                let is = Value::String("no revision".into());
+                pointer.associate(branch_rules_attr(), other.clone(), is, Cardinality::One);
+            }
+        }
+        arrive(&branch, env, pointer).await?;
+        branch.refresh(env).await?;
+        let held = subscription.results().len();
+        subscription.poll(env).await?;
+        let believed = matches!(note, Note::Absent | Note::Unmoved);
+        assert_eq!(
+            subscription.results().len(),
+            if believed { held } else { rows },
+            "{at}: polled"
+        );
+        assert_eq!(subscription.check(env).await?, believed, "{at}: checked");
+        subscription.poll(env).await?;
+        assert_eq!(subscription.results().len(), rows, "{at}: polled again");
+        assert!(!subscription.check(env).await?, "{at}: checked again");
+        let read = stack.query().select(derived(Some(&notes))?).perform(env);
+        let read: Vec<PremiseRow> = read.try_vec().await?;
+        assert_eq!(read, subscription.results(), "{at}: read afresh");
+    }
+    Ok(())
+}
+
+async fn every_note<S: PeerSpace>(site: &Site<S>) -> Result<()> {
+    for note in [Note::Absent, Note::Unmoved, Note::Other, Note::Unreadable] {
+        misled(site, note).await?;
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_finds_the_rule_a_wrong_note_hides() -> Result<()> {
+    every_note(&test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_finds_the_rule_a_wrong_note_hides_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    every_note(&filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// A stack that settles looks into what its polls believed by itself: a rule
+/// no note speaks of schedules a poll, which delivers its rows, and one whose
+/// notes were right schedules none.
+#[dialog_common::test]
+async fn it_settles_a_rule_no_note_speaks_of() -> Result<()> {
+    let (env, peer) = &test_session_with_peer().await;
+    let repo = test_repo(env, peer).await;
+    let donor = repo.branch("donor").open().perform(env).await?;
+    let mut rules = Changes::new();
+    rule()?.assert(&mut rules);
+    let mut trees = Vec::new();
+    for changes in [fact("doc/base")?, fact("doc/other")?, rules] {
+        arrive(&donor, env, changes).await?;
+        donor.refresh(env).await?;
+        trees.push(donor.revision().expect("a revision"));
+    }
+    let notes: Entity = "memory:notes".parse()?;
+    let other: Entity = "memory:other".parse()?;
+    let branch = repo.branch("main").open().perform(env).await?;
+    for layer in [&notes, &other] {
+        let declaration = LayerDeclaration::new(layer.clone(), LayerType::Branch);
+        let declared = branch.transaction().assert(declaration);
+        declared.commit().publish().perform(env).await?;
+    }
+    arrive(&branch, env, moved(&notes, None, &trees[0])).await?;
+    arrive(&branch, env, moved(&other, None, &trees[0])).await?;
+    branch.refresh(env).await?;
+    let stack = branch.stack().perform(env).await?;
+    let mut live = stack.subscribe(derived(Some(&notes))?);
+    stack.settle(env).await?;
+    live.poll();
+
+    let looked = async || -> bool {
+        for _ in 0..200 {
+            if stack.poll_scheduled() {
+                return true;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        false
+    };
+    arrive(&branch, env, moved(&other, Some(&trees[0]), &trees[1])).await?;
+    branch.refresh(env).await?;
+    stack.schedule_poll();
+    assert_eq!(stack.settle(env).await?, 0, "a fact it does not read");
+    assert!(!looked().await, "there was nothing to find");
+
+    arrive(&branch, env, moved(&other, Some(&trees[1]), &trees[2])).await?;
+    branch.refresh(env).await?;
+    stack.schedule_poll();
+    assert_eq!(stack.settle(env).await?, 0, "no note speaks of the rule");
+    assert!(looked().await, "the look found it");
+    assert_eq!(stack.settle(env).await?, 1);
+    let rows: usize = live.poll().iter().map(|delta| delta.asserted.len()).sum();
+    assert_eq!(rows, 1);
     Ok(())
 }

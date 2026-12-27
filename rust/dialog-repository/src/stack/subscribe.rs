@@ -85,6 +85,7 @@ use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
+use dialog_common::r#async::detach;
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use dialog_query::query::Application;
 use dialog_query::{Conclusion, EvaluationError};
@@ -92,6 +93,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::sync::Notify;
 
+use crate::repository::branch::subscription::{Check, Rules};
 use crate::{Delta, OpenStackEnv, Stack, Subscription};
 
 pub use dialog_query::QueryHash;
@@ -190,6 +192,12 @@ enum Polled {
 trait Poll: ConditionalSend + ConditionalSync + 'static {
     /// Poll the evaluation and deliver what moved.
     fn poll<'a>(&'a self, env: &'a Environment) -> Polling<'a>;
+
+    /// Start looking into what the last poll believed of the durable layers'
+    /// rules ([`Subscription::check`]), as a task nobody waits for. A rule it
+    /// finds schedules a poll of `stack`. Nothing where there is nothing to
+    /// look into, a look is under way, or no executor to run it.
+    fn look(self: Arc<Self>, stack: &Stack, env: &Environment);
 }
 
 /// One subscription: the evaluation, and what its readers have yet to
@@ -199,6 +207,10 @@ struct Shared<Q: Application> {
     /// The evaluation, taken out while a poll runs it, so no lock is held
     /// across the poll's awaits.
     engine: Mutex<Option<Subscription<Q>>>,
+    /// Whether a look into what a poll believed is under way.
+    looking: AtomicBool,
+    /// What the last such look found, for the next poll to take.
+    looked: Mutex<Option<(Check, Rules)>>,
     state: Mutex<State<Q::Conclusion>>,
     /// Woken each time a poll delivers: what [`Subscriber::next`] waits
     /// on.
@@ -255,6 +267,10 @@ where
             let Some(mut engine) = self.engine.lock().take() else {
                 return Ok(Polled::Busy);
             };
+            let looked = self.looked.lock().take();
+            if let Some((check, found)) = looked {
+                engine.checked(&check, found);
+            }
             let polled = engine.poll(env).await;
             let results = match &polled {
                 Ok(Some(_)) => Some(engine.results().to_vec()),
@@ -284,6 +300,36 @@ where
             self.delivered.notify_waiters();
             Ok(Polled::Delivered)
         })
+    }
+
+    fn look(self: Arc<Self>, stack: &Stack, env: &Environment) {
+        let check = self.engine.lock().as_ref().and_then(Subscription::checking);
+        let Some(check) = check else {
+            return;
+        };
+        if self.looking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // Its last reader may close it meanwhile, and the look with it.
+        let (shared, stack, env) = (Arc::downgrade(&self), stack.clone(), env.clone());
+        let started = detach(async move {
+            let found = check.run(&env).await;
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            // One that could not be made is made after the next poll.
+            if let Ok(found) = found {
+                let moved = matches!(found, Rules::Moved);
+                *shared.looked.lock() = Some((check, found));
+                if moved {
+                    stack.schedule_poll();
+                }
+            }
+            shared.looking.store(false, Ordering::Release);
+        });
+        if !started {
+            self.looking.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -347,6 +393,8 @@ impl Stack {
         let subscription = Arc::new(Shared {
             hash: hash.clone(),
             engine: Mutex::new(Some(self.subscription(query))),
+            looking: AtomicBool::new(false),
+            looked: Mutex::new(None),
             state: Mutex::new(State {
                 evaluated: false,
                 results: Vec::new(),
@@ -404,6 +452,15 @@ impl Stack {
     /// polling at the same time is left to it, and scheduled again, so a
     /// write that landed after that poll began is not missed.
     ///
+    /// A poll believes the primary where it says that no rule of a durable
+    /// layer changed. Once every poll is done, `settle` starts a look into
+    /// that ([`Subscription::check`]) as a task of its own, and returns
+    /// without waiting for it. A rule the primary was wrong about schedules a
+    /// poll, so its rows are delivered by the `settle` after. That is one a
+    /// faulty peer wrote, or a release from before there were such notes.
+    /// Where there is no executor to run the task (outside a tokio runtime
+    /// and the browser), nothing looks.
+    ///
     /// The environment is `Clone`: `settle` clones it once into a shared
     /// handle whose type it erases, so one poll serves subscriptions of
     /// every query type. Dialog's environments are cheap handles by
@@ -419,7 +476,8 @@ impl Stack {
         let env: Environment = Arc::new(env.clone());
         let mut delivered = 0;
         let mut failed = None;
-        for subscription in subscriptions.live() {
+        let live = subscriptions.live();
+        for subscription in &live {
             match subscription.poll(&env).await {
                 Ok(Polled::Delivered) => delivered += 1,
                 Ok(Polled::Unchanged) => {}
@@ -429,6 +487,10 @@ impl Stack {
                     failed.get_or_insert(error);
                 }
             }
+        }
+        // Once every poll has read what it reads.
+        for subscription in live {
+            subscription.look(self, &env);
         }
         match failed {
             Some(error) => Err(error),

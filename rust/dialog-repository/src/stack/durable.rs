@@ -94,7 +94,7 @@
 //! reading the layer as empty would hide.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::take;
 use std::ops::{Deref, RangeInclusive};
 use std::sync::Arc;
@@ -112,9 +112,9 @@ use dialog_corpus::history::{
 use dialog_corpus::merge::unacquainted;
 use dialog_corpus::tree::{CorpusNode, WriteScope, fetch_spilled};
 use dialog_corpus::{
-    AttributeKey, AttributeKeyPart, Changes, DialogCorpusError, Entity, EntityKey, EntityKeyPart,
-    Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _, Update as _, Value,
-    make_reference,
+    AttributeKey, AttributeKeyPart, Cardinality, Changes, DialogCorpusError, Entity, EntityKey,
+    EntityKeyPart, Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _, Update as _,
+    Value, make_reference,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveScope;
@@ -125,14 +125,15 @@ use dialog_effects::memory::Resolve;
 use dialog_search_tree::{DialogSearchTreeError, NodeBody, NoveltyOp, nodes};
 use dialog_storage::DialogStorageError;
 use futures_util::StreamExt as _;
-use futures_util::future::join_all;
+use futures_util::future::{join_all, try_join};
 use parking_lot::RwLock;
 
 use dialog_capability::Fork;
 use dialog_capability::identity::Fields;
 
 use crate::placement::{
-    Pointer, SetAsideLayer, branch_revision_attr, branch_tree_attr, layer_type_attr, tree_value,
+    Pointer, SetAsideLayer, branch_revision_attr, branch_rules_attr, branch_tree_attr,
+    layer_type_attr, revision_entity, tree_value,
 };
 use crate::repository::branch::context::{full_context, held};
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
@@ -323,6 +324,82 @@ pub(crate) async fn pointed(
         }
     }
     Ok(pointed)
+}
+
+/// What a primary's tree says of one durable layer without the layer being
+/// read: the revisions the claims of its pointer name, and those its notes
+/// ([`branch_rules_attr`]) name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Noted {
+    revisions: BTreeSet<Entity>,
+    rules: BTreeSet<Entity>,
+    /// Whether a note names something other than a revision, which no
+    /// release writes.
+    strange: bool,
+}
+
+impl Noted {
+    /// Whether `now` says that the layer gained and lost no rule since this
+    /// was read of it.
+    ///
+    /// The notes are compared as a set: two replicas that each wrote a rule
+    /// leave two, so the merge of their primaries says it by itself. While
+    /// the claims of the pointer name two revisions the layer is read at one
+    /// of them, which may lack the rule the other wrote, so then the notes
+    /// say nothing, before or now.
+    pub(crate) fn vouches(&self, now: &Self) -> bool {
+        self.rules == now.rules
+            && !self.strange
+            && !now.strange
+            && self.revisions.len() <= 1
+            && now.revisions.len() <= 1
+            && self.revisions.len() <= now.revisions.len()
+    }
+}
+
+/// What `root`, a primary's tree, says of each layer it points somewhere or
+/// holds a note of ([`Noted`]). Two ranges of the primary's tree, which lie
+/// beside each other, whatever the number of layers; no layer is read.
+pub(crate) async fn noted(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    store: &dyn TreeEnv,
+) -> Result<HashMap<Entity, Noted>, DialogCorpusError> {
+    let (revision, rules) = (branch_revision_attr(), branch_rules_attr());
+    let (pointers, notes) = try_join(
+        claims(archive, root, &revision, None, store),
+        claims(archive, root, &rules, None, store),
+    )
+    .await?;
+    let mut noted: HashMap<Entity, Noted> = HashMap::new();
+    for (layer, value, _) in pointers {
+        if let Value::Entity(revision) = value {
+            noted.entry(layer).or_default().revisions.insert(revision);
+        }
+    }
+    for (layer, value, _) in notes {
+        let noted = noted.entry(layer).or_default();
+        match value {
+            Value::Entity(revision) => {
+                noted.rules.insert(revision);
+            }
+            _ => noted.strange = true,
+        }
+    }
+    Ok(noted)
+}
+
+/// Write into `changes` that `revision` wrote or took back a rule of
+/// `layer`. It stands for every note this replica read; where the pointer is
+/// written beside claims (`apart`, see [`point`]), it is written beside the
+/// notes too.
+pub(crate) fn note_rules(changes: &mut Changes, layer: &Entity, revision: &Revision, apart: bool) {
+    let cardinality = match apart {
+        true => Cardinality::Many,
+        false => Cardinality::One,
+    };
+    let revision = revision_entity(revision);
+    changes.associate(branch_rules_attr(), layer.clone(), revision, cardinality);
 }
 
 /// The range of the attribute index every `dialog.branch/tree` claim of

@@ -53,11 +53,11 @@ use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
-use crate::rules::source_attr;
 use crate::rules::syntax::refuse_joint;
+use crate::rules::{is_noted_attribute, source_attr};
 use crate::stack::durable::{
     Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
-    merge_claims, point, read_failure,
+    merge_claims, note_rules, point, read_failure,
 };
 use crate::stack::layout::{Written, declared_in};
 use crate::stack::registry::{Registry, record as discovery};
@@ -2956,6 +2956,7 @@ where
         let earlier = at.map(|at| staged.remove(at));
         let pointed = writes_pointer(pointers, &layer);
         let tells = asked.is_some();
+        let rules = writes_rules(&share);
         minting.push(Box::pin(async move {
             // A write that cannot read through the tree it would build on
             // takes that tree out of the layer and is made again: at most
@@ -2978,7 +2979,7 @@ where
                     env,
                 );
                 let minted = match Box::pin(minting).await {
-                    Ok(Ok(landed)) => Ok((durable, landed, told)),
+                    Ok(Ok(landed)) => Ok((durable, landed, told, rules)),
                     Ok(Err(_)) if again > 0 => {
                         again -= 1;
                         continue;
@@ -2994,7 +2995,7 @@ where
         // Of the trees that do not read through, the stack learns what the
         // writes up to the first refusal found, as if made one by one.
         finds.settle();
-        let (durable, landed, told) = minted?;
+        let (durable, landed, told, rules) = minted?;
         if let Some(asked) = &mut asked {
             for (fact, held) in told {
                 asked.found(&durable.layer, fact, held);
@@ -3006,10 +3007,22 @@ where
         if let (Some(retract), Some(revision)) = (retract, &stood.revision) {
             let apart = stood.apart.is_some();
             point(pointers, &stood.layer, revision, &retract, apart);
+            if rules {
+                note_rules(pointers, &stood.layer, revision, apart);
+            }
         }
         staged.push(stood);
     }
     Ok(staged)
+}
+
+/// Whether `share` writes or takes back a fact that the layer it is minted
+/// into is noted to have changed for ([`is_noted_attribute`],
+/// [`note_rules`]).
+fn writes_rules(share: &Changes) -> bool {
+    let named = share.iter().map(|(_, the, _)| the);
+    let mut every = named.chain(share.iter_in().map(|(_, _, the, _)| the));
+    every.any(is_noted_attribute)
 }
 
 /// Mint `share`, the writes of one link into the durable layer
