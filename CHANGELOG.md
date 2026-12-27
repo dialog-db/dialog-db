@@ -2356,6 +2356,49 @@ finish reading.
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
 
+### Breaking: a rule that concludes a constant its relation cannot hold is refused
+
+[#1964](https://github.com/dialog-db/dialog-db/pull/1964), for [#1934](https://github.com/dialog-db/dialog-db/issues/1934).
+
+A rule that concluded `"four"` into a natural, `4` into a text or `"four"` into
+an entity compiled and was committed, and no read by the relation's type found
+what it concluded. Only a variable tied to a number its type does not hold, `-4`
+into a natural, was refused. Now each is, tied to a variable or written in the
+conclusion.
+
+What this changes for you:
+
+- A rule that ties a variable to a constant of another kind than a premise reads
+  it as, or than the relation it is concluded into, is refused as it compiles:
+  `TypeError::TypeInference`, "it equals "four" and is read as UnsignedInt, which
+  holds no "four"". A commit of its body is refused with
+  `CommitError::InvalidRule`.
+- A number that another number type holds is taken as before: `2.0` into a
+  natural. So is a read under `unless`, which such a constant makes exclude
+  nothing.
+- An effect that writes such a constant out stores the fact as before. One that
+  ties a variable to it wrote nothing, and is refused.
+- A rule of several conclusions is refused where one of them has such a constant,
+  whatever the others conclude.
+- Of two such constants in a rule the same one is named whichever order its
+  premises and conclusions are written in.
+
+Why: what is accepted has to run. A constant its relation cannot hold is a
+mistake, and its author can only mend it where it is refused.
+
+#### Compatibility and migration
+
+- A stored rule of this kind is set aside whole: `dialog.rule/error` says
+  `ill-typed` and `dialog.rule/invalid` why. Nothing is rewritten, and
+  `Branch::upgrade_rules` lists it as undecodable. An older release still takes
+  it.
+- Two such rules did answer something, and no longer do. A constant written in
+  the conclusion answered a read of the relation that names no type. A rule of
+  several conclusions answered by those that fit.
+- To keep the answers, write a constant of the relation's type or declare the
+  relation of the constant's, or store the conclusions that fit as a rule of
+  their own. Then retract the rule set aside.
+
 ### A field that may be missing is missing for every read of its type
 
 [#1817](https://github.com/dialog-db/dialog-db/pull/1817) · [#1777](https://github.com/dialog-db/dialog-db/issues/1777)
@@ -2660,49 +2703,6 @@ What this changes for you:
 
 Why: a pull with a small change on each side is the common one, and what it
 fetched followed the shape of the tree and not the change.
-
-### Breaking: a rule that concludes a constant its relation cannot hold is refused
-
-[#1964](https://github.com/dialog-db/dialog-db/pull/1964), for [#1934](https://github.com/dialog-db/dialog-db/issues/1934).
-
-A rule that concluded `"four"` into a natural, `4` into a text or `"four"` into
-an entity compiled and was committed, and no read by the relation's type found
-what it concluded. Only a variable tied to a number its type does not hold, `-4`
-into a natural, was refused. Now each is, tied to a variable or written in the
-conclusion.
-
-What this changes for you:
-
-- A rule that ties a variable to a constant of another kind than a premise reads
-  it as, or than the relation it is concluded into, is refused as it compiles:
-  `TypeError::TypeInference`, "it equals "four" and is read as UnsignedInt, which
-  holds no "four"". A commit of its body is refused with
-  `CommitError::InvalidRule`.
-- A number that another number type holds is taken as before: `2.0` into a
-  natural. So is a read under `unless`, which such a constant makes exclude
-  nothing.
-- An effect that writes such a constant out stores the fact as before. One that
-  ties a variable to it wrote nothing, and is refused.
-- A rule of several conclusions is refused where one of them has such a constant,
-  whatever the others conclude.
-- Of two such constants in a rule the same one is named whichever order its
-  premises and conclusions are written in.
-
-Why: what is accepted has to run. A constant its relation cannot hold is a
-mistake, and its author can only mend it where it is refused.
-
-#### Compatibility and migration
-
-- A stored rule of this kind is set aside whole: `dialog.rule/error` says
-  `ill-typed` and `dialog.rule/invalid` why. Nothing is rewritten, and
-  `Branch::upgrade_rules` lists it as undecodable. An older release still takes
-  it.
-- Two such rules did answer something, and no longer do. A constant written in
-  the conclusion answered a read of the relation that names no type. A rule of
-  several conclusions answered by those that fit.
-- To keep the answers, write a constant of the relation's type or declare the
-  relation of the constant's, or store the conclusions that fit as a rule of
-  their own. Then retract the rule set aside.
 
 ### A premise refused for a blank is named as it was written
 
