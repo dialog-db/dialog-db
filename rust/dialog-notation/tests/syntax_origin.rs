@@ -1274,15 +1274,20 @@ async fn the_check_of_a_text_finds_its_rules_by_attribute() -> Result<()> {
   (?f :syntax-form `(app/overdue ?t))
   (?f :app/b* ?made))
 (app/overdue todo:1)"#;
-    let checked =
-        dialog_notation::syntax_rules::check_written(&Analyzer::new()?, text, &operator).await?;
-    let said: Vec<&str> = checked
-        .diagnostics()
-        .iter()
-        .map(|diagnostic| diagnostic.message.as_str())
-        .collect();
-    assert!(checked.refusals().next().is_none(), "{said:?}");
-    assert!(said.contains(&"W"), "{said:?}");
+    // The claims' names may have a star or none.
+    let plain = text.replace("* :the", " :the");
+    for text in [text, &plain] {
+        let checked =
+            dialog_notation::syntax_rules::check_written(&Analyzer::new()?, text, &operator)
+                .await?;
+        let said: Vec<&str> = checked
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert!(checked.refusals().next().is_none(), "{said:?}");
+        assert!(said.contains(&"W"), "{said:?}");
+    }
     Ok(())
 }
 
