@@ -2211,10 +2211,17 @@ What this changes for you:
   later in `texts` stands.
 - A form of a rule about syntax means what the rules the branch holds make of
   it, whether or not the document that defines the rule is told, as `check`
-  reads it. The rules of the words in all the documents are looked up together,
-  and documents of Dialog's own words look up nothing. A rule about syntax
+  reads it. Where the branch holds nothing that makes, as where a peer stored a
+  rule that refuses the form or its author wrote the word anew, the form is read
+  by the rule each document tells of its word, and by each rule the branch holds
+  of it alone, and is in force as the one the branch holds rules for. A form
+  that only claims a name is read as the rules that read the name tell. A
+  document to come is refused by today's rules, as `check` refuses it.
+- The rules of the words in all the documents are looked up together, and
+  beside them the branch is asked of every form that writes no such word.
+  Documents of Dialog's own words look up no rule. A rule about syntax
   retracted since is refused as any other, and what a form written by it
-  defined stays in force.
+  defined stays in force where a document tells the rule.
 - A form that uses a name several claims or concepts define is read by each,
   and is in force as the one whose rule the branch holds. So a document reads
   as it did where it was written, though its author claimed or defined the

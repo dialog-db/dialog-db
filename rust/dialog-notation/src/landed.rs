@@ -505,7 +505,7 @@ fn claimed(trees: &[Syntax]) -> Vec<Claim> {
 /// in force that it holds what it comes to, the others set aside in `aside`.
 async fn at_rest<E: Reader>(
     readings: &mut Readings<'_>,
-    aside: &mut Vec<Aside>,
+    aside: &mut [Aside],
     branch: &Branch,
     told: &mut Asked,
     env: &E,
@@ -575,7 +575,7 @@ async fn at_rest<E: Reader>(
                     accounted.push(others.iter().cloned().chain(own).collect());
                     continue;
                 }
-                let mut aside = aside.clone();
+                let mut aside = aside.to_vec();
                 meant.take(&settled.documents[at], &mut aside[at]);
                 let before = readings.hidden[at].replace(meant.hidden.clone());
                 let gone = absent(held);

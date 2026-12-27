@@ -845,6 +845,58 @@ async fn it_looks_up_the_words_of_all_documents_together() -> Result<()> {
     Ok(())
 }
 
+/// A concept written with no author's word is asked about beside the words of
+/// the other documents: they take as many round trips together as the one of
+/// the two that takes more, in trees of few levels and of more.
+#[dialog_common::test]
+async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result<()> {
+    for many in [30, 400, 3_000] {
+        let origin = Origin::new().await?;
+        let mut facts = Changes::new();
+        for at in 0..many {
+            let word = GREET.replace("greet ", &format!("w{at} "));
+            stored(&tree(&word)?, &[])?.assert(&mut facts);
+        }
+        helpers::arrive(&origin.branch, &origin.writer, facts).await?;
+        let mut author = Analyzer::new()?;
+        run(&mut author, &origin.branch, NAMES, &origin.writer).await?;
+        let others = |at| format!("(concept (?t :app/c{at} ?n) (?t :app/greeting ?n))\n");
+        let others: String = (0..many).map(others).collect();
+        run(&mut author, &origin.branch, &others, &origin.writer).await?;
+        let concept = "(concept (?t :app/greeted ?n) (?t :app/greeting ?n))";
+        run(&mut author, &origin.branch, concept, &origin.writer).await?;
+        let word = "(app/w25 person:1 \"it\")";
+        for order in Order::ALL {
+            for ahead in [false, true] {
+                let mut took = Vec::new();
+                for texts in [
+                    vec![NAMES, concept],
+                    vec![NAMES, word],
+                    vec![NAMES, concept, word],
+                ] {
+                    let (reader, branch) = origin.replica().await?;
+                    let env = match ahead {
+                        true => Counting::new(reader),
+                        false => Counting::new(reader).on_demand(),
+                    };
+                    let mut analyzer = Analyzer::new()?;
+                    let told = landed(&mut analyzer, &branch, &texts, &env);
+                    let (documents, rounds) = env.rounds(order, told).await;
+                    for document in documents? {
+                        assert!(document.refusals().next().is_none(), "{document:?}");
+                    }
+                    took.push(rounds.len());
+                }
+                assert!(
+                    took[2] <= took[0].max(took[1]),
+                    "{many} rules, {order:?}, ahead {ahead}: {took:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The send of a page's event, a command built as a tree, asks the remote
 /// nothing on a replica that holds none of the tree: it has no word of an
 /// author's.
