@@ -407,6 +407,70 @@ async fn accepted_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// A rule concludes `y/a` in `session:` unless `y/d` holds, and another `y/d`
+/// from `y/a` in the layer it names. Where that is `session:` the two close a
+/// cycle, through the layer the head names, and the commit is refused as one.
+/// Where it names none it reads `y/a` in `memory:`, which nothing concludes
+/// there: both are accepted and answer.
+async fn head_layer_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let held = Held {
+        stored: true,
+        another: false,
+    };
+    let mut tests = json!({
+        "deduce": { "with": reads(&[("a", "y/a")])["assert"]["with"] },
+        "when": [reads(&[("a", "x/a")]), reads(&[("b", "x/b")])],
+        "unless": [reads(&[("a", "y/d")])]
+    });
+    tests["deduce"]["with"]["a"]["in"] = json!("session:");
+    let tests = order.rule(tests)?;
+    for closes in [true, false] {
+        let mut premise = reads(&[("a", "y/a")]);
+        if closes {
+            premise["assert"]["with"]["a"]["in"] = json!("session:");
+        }
+        let back = order.rule(json!({
+            "deduce": { "with": reads(&[("a", "y/d")])["assert"]["with"] },
+            "when": [premise]
+        }))?;
+        for last in [&tests, &back] {
+            let first = if last == &tests { &back } else { &tests };
+            let name = &format!("head-layer-{closes}-{}", last == &tests);
+            let branch = prepared(order, &repo, operator, name, held).await?;
+            install(&branch, operator, &[first]).await?;
+            let before = branch.revision();
+            let committed = install(&branch, operator, &[last]).await;
+            if closes {
+                assert!(
+                    matches!(
+                        &committed,
+                        Err(CommitError::InvalidRule { rule, reason: RuleError::Closes { .. } })
+                            if *rule == last.this()
+                    ),
+                    "{name}: {committed:?}"
+                );
+                assert_eq!(branch.revision(), before, "{name}: nothing is written");
+                plant(&branch, operator, &[last]).await?;
+                assert_eq!(set_aside(&branch, operator).await?.0, [last.this()]);
+            } else {
+                committed?;
+                assert!(set_aside(&branch, operator).await?.0.is_empty(), "{name}");
+                assert_eq!(
+                    read(&branch, operator, "y/d", Some("text:")).await?,
+                    ["id:alice text:stored"],
+                    "{name}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// On `y/a`, copies it into `log/seen`.
 fn effect() -> Result<InductiveRule> {
     let mut head = reads(&[("a", "log/seen")]);
@@ -577,4 +641,5 @@ providers!({
     it_follows_what_a_peers_rule_tests_for => followed_scenario,
     it_refuses_a_rule_testing_for_part_of_what_it_concludes_and_answers_a_peers => part_scenario,
     it_accepts_what_no_rule_tests_for_by_itself => accepted_scenario,
+    it_follows_a_cycle_through_the_layer_a_head_names => head_layer_scenario,
 });
