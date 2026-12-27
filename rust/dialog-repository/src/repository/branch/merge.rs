@@ -117,7 +117,8 @@ where
 
         let (merged, merged_context) =
             merged(branch, base.as_ref(), &mine, &theirs, context, env).await?;
-        match head.publish(merged.clone(), env).await {
+        let moved = |landed: &mut dyn FnMut()| branch.shown().moved(&merged, landed);
+        match head.publish_as(merged.clone(), env, moved).await {
             Ok(()) => {
                 branch.owed().pass(&merged);
                 branch.contexts().insert(merged.version(), merged_context);

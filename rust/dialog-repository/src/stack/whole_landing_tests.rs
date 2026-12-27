@@ -9,7 +9,7 @@ use std::future::pending;
 use std::sync::Arc;
 
 use anyhow::Result;
-use dialog_corpus::{Changes, Entity, Statement as _};
+use dialog_corpus::{Cardinality, Changes, Entity, Fact, Instruction, Statement as _};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
@@ -17,6 +17,7 @@ use dialog_query::{
     Attribute, AttributeQuery, Concept, InductiveRule, Query, Relation, Term, Value, the,
 };
 use futures_util::future::{Either, select};
+use futures_util::stream::iter;
 use parking_lot::Mutex;
 use serde_json::json;
 use tokio::sync::Notify;
@@ -25,8 +26,8 @@ use tokio::sync::Notify;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Failing, Interposing, Refusal, Under, test_repo};
 use crate::{
-    CommitError, Delta, LayerDeclaration, LayerType, PublishError, Subscription, memory_layer,
-    session_layer,
+    CommitError, Delta, Download, LayerDeclaration, LayerType, PublishError, Stack, Subscription,
+    memory_layer, session_layer,
 };
 
 /// A page's label (`page/label`), in the branch.
@@ -673,5 +674,198 @@ fn it_shows_a_write_on_another_thread_whole() -> Result<()> {
     assert_eq!(mixed, Vec::<Vec<(String, String)>>::new());
     let last = WRITES.to_string();
     assert_eq!(said(&rows), [(last.clone(), last)]);
+    Ok(())
+}
+
+/// `label` in the branch and `note` in `session:`, each in the place of the
+/// one before it.
+fn says(label: &str, note: &str) -> Changes {
+    let mut changes = Changes::new();
+    the!("page/label")
+        .of(page())
+        .is(label.to_string())
+        .cardinality(Cardinality::One)
+        .assert(&mut changes);
+    the!("page/note")
+        .of(page())
+        .is(note.to_string())
+        .cardinality(Cardinality::One)
+        .at(session_layer())
+        .assert(&mut changes);
+    changes
+}
+
+/// What a query opened now answers.
+async fn seen<S: PeerSpace>(
+    stack: &Stack,
+    session: &Peer<S, Session>,
+) -> Result<Vec<(String, String)>> {
+    let mut rows = Vec::new();
+    let mut live: Subscription<Query<Page>> = stack.subscription(Query::<Page>::default());
+    apply(&mut rows, live.poll(session).await?);
+    Ok(said(&rows))
+}
+
+/// How a write ends without its writer being told that it landed.
+#[derive(Clone, Copy, Debug)]
+enum Lost {
+    /// Its future is dropped at a cell the store has not taken.
+    Dropped,
+    /// Its future is dropped at a cell the store has taken.
+    Taken,
+    /// The store fails at a cell.
+    Failed,
+}
+
+/// Makes a write of `changes` that is lost at the cell numbered `at`, or
+/// answers `false` where it puts no such cell and lands.
+async fn lose<S: PeerSpace>(
+    stack: &Stack,
+    session: &Peer<S, Session>,
+    changes: Changes,
+    lost: Lost,
+    at: u64,
+) -> Result<bool> {
+    let under = match lost {
+        Lost::Failed => {
+            let env = Failing::new(session.clone());
+            env.refuse(Refusal::Cell, at);
+            let written = stack.assert(changes).perform(&env).await;
+            return match env.failed() {
+                0 => written.map(|_| false).map_err(Into::into),
+                _ => Ok(true),
+            };
+        }
+        Lost::Dropped => Under::CellWrite,
+        Lost::Taken => Under::CellTaken,
+    };
+    let env = Interposing::new(session.clone());
+    let stopped = Arc::new(Notify::new());
+    let stop = stopped.clone();
+    env.under(under, at, move |_| {
+        Box::pin(async move {
+            stop.notify_one();
+            pending::<()>().await;
+        })
+    });
+    let write = Box::pin(stack.assert(changes).perform(&env));
+    match select(write, Box::pin(stopped.notified())).await {
+        Either::Left((written, _)) => {
+            written?;
+            Ok(false)
+        }
+        Either::Right(_) => Ok(true),
+    }
+}
+
+/// A write is lost at each cell it puts, in turn, and made again with the
+/// same facts for the branch and another note. The two make one revision, and
+/// what is read is the one made again, also once the head is read again.
+async fn keeps_a_write_made_again<S: PeerSpace>(
+    (session, peer): (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let (mut left, mut wrong) = (0, Vec::new());
+    for lost in [Lost::Dropped, Lost::Taken, Lost::Failed] {
+        for at in 1.. {
+            let repo = test_repo(&session, &peer).await;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            let stack = branch.stack().perform(&session).await?;
+            stack.assert(says("0", "0")).perform(&session).await?;
+            if !lose(&stack, &session, says("1", "first"), lost, at).await? {
+                assert!(at > 1, "a write puts a cell");
+                break;
+            }
+            left += stack.primary().shown().waiting();
+            stack.assert(says("1", "again")).perform(&session).await?;
+            let then = seen(&stack, &session).await?;
+            stack.primary().refresh(&session).await?;
+            let after = seen(&stack, &session).await?;
+            let again = [("1".to_string(), "again".to_string())];
+            if then != again || after != again {
+                wrong.push(format!(
+                    "{lost:?} at cell {at}: {then:?}, read again {after:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(left > 0, "a write was left behind");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_write_made_again() -> Result<()> {
+    keeps_a_write_made_again(test_session_with_peer().await).await
+}
+
+/// Native only: the web has no such provider, and
+/// `it_keeps_a_write_made_again` covers it.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_write_made_again_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    keeps_a_write_made_again(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// How the head moves past a write that was left behind.
+#[derive(Clone, Copy, Debug)]
+enum Past {
+    /// By the next write through the stack.
+    Write,
+    /// By a commit to the primary that runs no rules.
+    Commit,
+    /// By a pull of what another branch holds.
+    Pull,
+}
+
+/// A write that is lost does not stay, with all it holds, once the head has
+/// moved past it, whoever moves it, and the head is not read again for it.
+#[dialog_common::test]
+async fn it_lets_go_of_a_write_the_head_has_passed() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    for past in [Past::Write, Past::Commit, Past::Pull] {
+        for lost in [Lost::Dropped, Lost::Failed] {
+            let mut left = 0;
+            for at in 1.. {
+                let repo = test_repo(&session, &peer).await;
+                let branch = repo.branch("main").open().perform(&session).await?;
+                let stack = branch.stack().perform(&session).await?;
+                stack.assert(says("0", "0")).perform(&session).await?;
+                let other = repo.branch("other").open().perform(&session).await?;
+                if matches!(past, Past::Pull) {
+                    let write = other
+                        .transaction()
+                        .assert(Label::of(page()).is("2".to_string()));
+                    write.commit().publish().perform(&session).await?;
+                    branch.set_upstream(&other).perform(&session).await?;
+                }
+                if !lose(&stack, &session, says("1", "1"), lost, at).await? {
+                    break;
+                }
+                left += branch.shown().waiting();
+                match past {
+                    Past::Write => {
+                        stack.assert(says("2", "2")).perform(&session).await?;
+                    }
+                    Past::Commit => {
+                        let fact = Fact {
+                            the: "page/other".parse()?,
+                            of: page(),
+                            is: Value::String("2".into()),
+                        };
+                        let write = Instruction::Assert(fact, Cardinality::Many);
+                        let commit = branch.commit(iter([write]));
+                        commit.perform(&session).await?;
+                    }
+                    Past::Pull => {
+                        let pull = branch.pull(Download::MinimalRanges);
+                        pull.perform(&session).await?.expect("the head moves");
+                    }
+                }
+                assert_eq!(branch.shown().waiting(), 0, "{past:?}, {lost:?} at {at}");
+            }
+            assert!(left > 0, "{past:?}, {lost:?}: a write was left behind");
+        }
+    }
     Ok(())
 }

@@ -23,9 +23,19 @@ use crate::{CommitError, Revision};
 /// (dialog-db/dialog-db#1971), and a write whose writer is gone lands too
 /// (dialog-db/dialog-db#1972).
 ///
+/// A write whose writer is gone, or was told of an error, may be one the
+/// store never took. The same facts written again on the same head make the
+/// same revision, so the revision does not tell the two apart. It is let go
+/// of as [the head is moved here](Self::moved) as far as it: the store takes
+/// a write over the head its writer read, and one read at a write left behind
+/// has landed that write.
+///
 /// The head has to be found at the write's own revision. Where another
-/// process built on it before this one read the head again, the write lands
-/// as its writer is answered, and not at all where the writer is gone.
+/// process built on it before this one read the head again, or another handle
+/// of the branch in this process, opened by itself, the write lands as its
+/// writer is answered. It then lands over what a later write through this
+/// handle put in a memory layer, and so out of order. It does not land at all
+/// where the writer is gone.
 ///
 /// Neither side awaits or reads a store under the lock: the write is
 /// published before, and a reader evaluates after. It is taken before any
@@ -78,6 +88,11 @@ impl Waiting {
             landed => landed,
         };
     }
+
+    /// Whether its writer is gone and `head` is as far as it, or further.
+    fn is_left_behind(&self, head: &Revision) -> bool {
+        self.tip.edition <= head.edition && matches!(*self.state.lock(), State::Left(_))
+    }
 }
 
 impl fmt::Debug for Shown {
@@ -123,6 +138,26 @@ impl Shown {
         });
     }
 
+    /// The store has put `head` where this process read the head before:
+    /// `landed` takes that in. The writes left behind that it passes are let
+    /// go of, since the store took none of them.
+    pub(crate) fn moved(&self, head: &Revision, landed: &mut dyn FnMut()) {
+        self.change(|| self.pass(head, landed));
+    }
+
+    /// [`moved`](Self::moved), under the lock.
+    fn pass(&self, head: &Revision, landed: &mut dyn FnMut()) {
+        landed();
+        let mut waiting = self.0.waiting.lock();
+        waiting.retain(|write| !write.is_left_behind(head));
+    }
+
+    /// How many writes wait, those left behind among them.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.0.waiting.lock().len()
+    }
+
     /// The head stands at `head`: land the write that waits for it, and let
     /// go of those whose writer is gone and that it has passed. Called under
     /// the lock.
@@ -133,10 +168,7 @@ impl Shown {
             return;
         }
         let reached = waiting.iter().find(|write| write.tip == *head).cloned();
-        waiting.retain(|write| {
-            let passed = write.tip.edition <= head.edition;
-            !(passed && matches!(*write.state.lock(), State::Left(_)))
-        });
+        waiting.retain(|write| !write.is_left_behind(head));
         drop(waiting);
         if let Some(write) = reached {
             write.land();
@@ -156,11 +188,12 @@ pub(crate) struct Write {
 impl Write {
     /// The store has taken the write: move the head as `landed` does, and
     /// land what goes beside it, unless that landed as the head was read
-    /// again. Answers how it landed.
+    /// again. The writes left behind before it are let go of
+    /// ([`Shown::moved`]). Answers how it landed.
     pub(crate) fn show(self, landed: &mut dyn FnMut()) -> Result<(), CommitError> {
         let shown = self.shown.clone();
         shown.change(|| {
-            landed();
+            shown.pass(&self.waiting.tip, landed);
             self.waiting.land();
         });
         match replace(&mut *self.waiting.state.lock(), State::Done) {

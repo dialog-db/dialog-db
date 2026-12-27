@@ -482,7 +482,8 @@ where
         };
 
         branch.save_dropped::<_, CommitError>(env).await?;
-        if let Err(lost) = head.publish(revision.clone(), env).await {
+        let moved = |landed: &mut dyn FnMut()| branch.shown().moved(&revision, landed);
+        if let Err(lost) = head.publish_as(revision.clone(), env, moved).await {
             return match (lost, merging) {
                 (lost @ PublishError::VersionMismatch { .. }, Some(base)) => {
                     merge_with_winner(branch, base, revision, lost, env).await
