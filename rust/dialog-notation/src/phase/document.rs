@@ -1274,7 +1274,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             // beside an `unless`, keeps them: they are what must hold.
             let holds = |tree: &Syntax| {
                 tree.operand().is_some_and(|operand| {
-                    operand.items[1..]
+                    operand
+                        .premises()
                         .iter()
                         .any(|premise| premise.applies() != Some("unless"))
                 })

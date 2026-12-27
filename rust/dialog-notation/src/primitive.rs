@@ -621,7 +621,7 @@ pub(crate) fn layer(at: &Syntax) -> Result<Term, Error> {
         layer @ (Term::Entity(_) | Term::Variable(_) | Term::Blank) => Ok(layer),
         _ => Err(Error::Refused(format!(
             "{at} is not a layer: a layer is named by a keyword, `:in :session`, or a \
-             variable, `in: ?layer`, and `_` is every layer"
+             variable, `:in ?layer`, and `_` is every layer"
         ))),
     }
 }
@@ -747,13 +747,13 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
     {
         let command = match layer == format!(":{CHANNEL}") {
             true => format!(
-                "; a command is a definition of its own, its lines in: {layer}, \
+                "; a command is a definition of its own, its lines `:in {layer}`, \
                  `(rule ({written}-go …) (xyz.… {{:in {layer} :of …}}))`"
             ),
             false => String::new(),
         };
         return Err(Error::Refused(format!(
-            "{node} has `{written}`, a derived attribute, in: {layer}: a derived attribute is \
+            "{node} has `{written}`, a derived attribute, `:in {layer}`: a derived attribute is \
              what rules conclude, on the default layer, and is read there{command}"
         )));
     }

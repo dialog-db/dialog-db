@@ -1005,7 +1005,7 @@ fn repeated(head: &Syntax, found: &mut Vec<Vec<String>>) {
 }
 
 /// Into `found`, each variable `head` folds, `(count ?v)`, or folds by,
-/// `(list ?v by: ?at)`.
+/// `(list ?v :by ?at)`.
 fn folds(head: &Syntax, found: &mut Vec<String>) {
     match head {
         Syntax::Application(_, operand) => {

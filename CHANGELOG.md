@@ -369,9 +369,6 @@ What this changes for you:
 - A struct in a pattern that says keys a form may leave out, `(option ?note)`,
   says at most 64 keys in all, and is refused past that where the rule is
   written.
-- The value a form is kept as has the list of its parts as its `:operand`.
-  `:parameters`, `:items` and `:terms` are gone from it, so the `form:` name of
-  every call changes.
 
 Why: a field had two spellings, and a call of one struct was taken apart into
 fields no author had written, so what a macro took of it depended on whether

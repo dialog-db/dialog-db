@@ -1758,8 +1758,8 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
             _ => None,
         }) {
             return Err(Error::Refused(format!(
-                "{} is written in: ?{layer}, and no premise binds ?{layer}: name its layer, \
-                 `in: :session`, or read ?{layer} in the rule's premises",
+                "{} is written `:in ?{layer}`, and no premise binds ?{layer}: name its layer, \
+                 `:in :session`, or read ?{layer} in the rule's premises",
                 field.attribute
             )));
         }
@@ -1988,8 +1988,8 @@ pub(crate) fn rule_of(
             _ => None,
         }) {
             return Err(Error::Refused(format!(
-                "{} is written in: ?{layer}, and no premise binds ?{layer}: name its layer, \
-                 `in: :session`, or read ?{layer} in the rule's premises",
+                "{} is written `:in ?{layer}`, and no premise binds ?{layer}: name its layer, \
+                 `:in :session`, or read ?{layer} in the rule's premises",
                 field.attribute
             )));
         }
@@ -3043,8 +3043,8 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
     for field in &read.fields {
         if let Some(Term::Variable(layer)) = &field.layer {
             return Err(Error::Refused(format!(
-                "{} is written in: ?{layer}, and a write with no premise binds nothing: name \
-                 its layer, `in: :session`, or read ?{layer} in the write's premises",
+                "{} is written `:in ?{layer}`, and a write with no premise binds nothing: name \
+                 its layer, `:in :session`, or read ?{layer} in the write's premises",
                 field.attribute
             )));
         }

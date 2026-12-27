@@ -454,6 +454,20 @@ async fn a_form_that_expands_to_itself_is_a_cycle() -> Result<()> {
             if form == "(app/ping 1)" && through == &["ping".to_string(), "pong".to_string()]),
         "{error:?}"
     );
+
+    // A whole text says the names its author gave, too.
+    let (operator, _profile) = test_session_with_peer().await;
+    let text = format!("{around}\n(app/ping 1)");
+    let checked =
+        dialog_notation::syntax_rules::check_written(&Analyzer::new()?, &text, &operator).await?;
+    let refused: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+    assert!(
+        refused
+            .iter()
+            .any(|error| matches!(error, Some(Error::Cycle(_, through))
+            if through == &["ping".to_string(), "pong".to_string()])),
+        "{refused:?}"
+    );
     Ok(())
 }
 

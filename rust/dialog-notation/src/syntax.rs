@@ -712,16 +712,22 @@ pub struct Parameters {
 }
 
 impl Parameters {
-    /// Whether something follows the head and its attributes, each a keyword
-    /// and its value: a premise, or in a template what may stand for some.
+    /// Whether something follows the head and its attributes: a premise, or
+    /// in a template what may stand for some.
     pub(crate) fn premised(&self) -> bool {
+        !self.premises().is_empty()
+    }
+
+    /// What follows the head and its attributes, each a keyword and its
+    /// value.
+    pub(crate) fn premises(&self) -> &[Syntax] {
         let mut rest = self.items.get(1..).unwrap_or_default();
         while let [key, _, after @ ..] = rest
             && key.as_label().is_some()
         {
             rest = after;
         }
-        !rest.is_empty()
+        rest
     }
 
     /// The parts as a form has them, a struct the one part it is.

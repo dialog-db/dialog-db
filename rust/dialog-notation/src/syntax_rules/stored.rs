@@ -187,7 +187,11 @@ fn asking(rule: &Syntax) -> Syntax {
 /// is stored ([`phase::closure`]), so one rule about syntax is one rule
 /// however its author wrote it.
 pub(super) fn one_spelling(rule: &Syntax) -> Result<Syntax, Error> {
-    let rule = &asking(rule.bare());
+    // What is said of the rule, its `@name`, is kept around it.
+    if let Syntax::Said(form, said) = rule {
+        return Ok(Syntax::Said(Box::new(one_spelling(form)?), said.clone()));
+    }
+    let rule = &asking(rule);
     let written_out = rule.operand().is_some_and(|operand| {
         operand.items.is_empty() || matches!(operand.items[0], Syntax::Map(_))
     });

@@ -621,8 +621,8 @@ fn printed(form: Syntax) -> Result<Syntax, Error> {
 
 /// The name `form`, a `deduce`, or one of the forms it stands for, says among
 /// its parts, `:name :app/overdue`: in the map of a core form, beside it,
-/// `name: :app/overdue`, or after the head of a short one. What a rule is called is said of it, `@name`
-/// ([`Error::NameWithin`]).
+/// or after the head of a short one. What a rule is called is said of it,
+/// `@name` ([`Error::NameWithin`]).
 pub(crate) fn named(form: &Syntax) -> Option<&Syntax> {
     if let Some(each) = several(form) {
         return each.iter().find_map(named);

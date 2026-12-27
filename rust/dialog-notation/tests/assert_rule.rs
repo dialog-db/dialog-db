@@ -150,6 +150,20 @@ async fn it_stores_a_fact_with_no_premise() -> Result<()> {
     Ok(())
 }
 
+/// A rule whose premises are equalities alone stays a rule, also with an
+/// attribute after its head: put in its place, `milk` leaves no premise, and
+/// the fact would be stored.
+#[dialog_common::test]
+fn it_is_a_rule_where_only_an_equality_must_hold() -> Result<()> {
+    for rule in [
+        "(assert (item:1 :grocery/open ?name) (?name = \"milk\"))",
+        "(assert (item:1 :grocery/open ?name) :description \"To buy.\" (?name = \"milk\"))",
+    ] {
+        assert_eq!(rules(rule)?.len(), 1, "{rule}");
+    }
+    Ok(())
+}
+
 /// Two facts in one `assert` read as two writes and are a rule, which stores
 /// nothing: it is warned of. A rule with a variable is not.
 #[dialog_common::test]
