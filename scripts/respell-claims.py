@@ -20,15 +20,16 @@ they are declared under.
 Usage: scripts/respell-claims.py [--check] [PATH ...]
 
 With no PATH, every tracked `.clj`, `.md` and `.rs` file outside the dated
-records (notes, research, journals, handoffs, the changelog). It may be run
+records (notes, research, design, the changelog). It may be run
 again: a claim in the new spelling is left as it is. `--check` changes
 nothing and fails where there is something to respell.
 
 A claim it cannot respell without a choice is left and listed: one that
 says a layer or a cardinality its name does not, one with a comment inside,
-one whose parts a Rust format string fills by position, and one inside a
-template, whose spelling is part of the macro stored. A file whose subject
-is the older spelling says `older-claim-spelling` in a comment, and is left
+one whose parts a Rust format string fills by position, and one in the oldest
+spelling inside a template. Any other claim of a template is respelled, and
+its spelling is a part of the macro stored, which is another one then. A file
+whose subject is the older spelling says `older-claim-spelling` in a comment, and is left
 whole.
 """
 
@@ -42,7 +43,10 @@ OPEN, CLOSE = "([{", ")]}"
 START = re.compile(r"\(claim(?=\s+\()")
 # A claim that names its parts, with a star on its name or a keyword after
 # `:the`. A Rust format string may fill either.
-NAMED = re.compile(r"(\(claim\s+[:{][^\s()]*?)(\*?)(\s+:the\s+)(:?)(?=[^\s():])")
+BEFORE = r"(?:\s+:description\s+\\?\"[^\"]*\"|\s+:as\s+[^\s(){}\[\]]+)*"
+NAMED = re.compile(
+    r"(\(claim\s+[:{][^\s()]*?)(\*?)(" + BEFORE + r"\s+:the\s+)(:?)(?=[^\s():])"
+)
 RECORDS = ("notes/", "research/", "CHANGELOG.md", "design/")
 KEEP = "older-claim-spelling"
 COMPILER = "dialog-notation/src/"
@@ -243,7 +247,7 @@ def files(paths):
         text=True,
     )
     for name in listed.stdout.splitlines():
-        if not name.startswith(RECORDS) or name == "design/notation-integration.md":
+        if not name.startswith(RECORDS):
             yield root / name
 
 

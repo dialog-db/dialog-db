@@ -244,7 +244,7 @@ fn it_plans_an_election_alike_whatever_it_is_called() -> Result<()> {
                     assert_eq!(costs.len(), 1, "{concept}: {costs:?}");
                     found.extend(costs);
                 }
-                assert_eq!(found.len(), 2, "an election is two rules");
+                assert_eq!(found.len(), 1, "a pick is one rule");
                 let first = first.get_or_insert_with(|| found.clone());
                 assert_eq!(&found, first, "{concept}");
             }
