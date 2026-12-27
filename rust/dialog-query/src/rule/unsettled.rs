@@ -18,7 +18,7 @@
 //! cause of a fact, and whether it was deduced, are compared and not read by,
 //! so two reads that share a variable for either join on it in every order.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ptr;
 use std::rc::Rc;
 
@@ -141,43 +141,52 @@ pub(crate) fn check(premises: &[Premise], types: &TypeEnv) -> Result<(), TypeErr
     // A premise written twice is the premise once.
     let premises = premises.iter().cloned();
     let premises = distinct(premises.map(|it| apply_types(it, types)).collect())?;
-    let mut left: Vec<Left<'_>> = premises.iter().map(Left::of).collect();
-    let mut bound = Environment::new();
+    let left: Vec<Left<'_>> = premises.iter().map(Left::of).collect();
+    Ok(settle(&mut Search::over(&left))?)
+}
+
+/// Runs what `search` holds, and refuses the first two by what they read of
+/// which the one says what the other finds, however the premises are ordered.
+fn settle(search: &mut Search<'_>) -> Result<(), UnsettledError> {
+    // What can run and waits.
+    let mut waiting: BTreeSet<usize> = BTreeSet::new();
+    let mut next: Vec<usize> = (0..search.left.len()).collect();
     loop {
-        run(&mut left, &mut bound);
-        let waiting: Vec<usize> = (0..left.len())
-            .filter(|at| left[*at].needs.feasible(&bound).is_ok())
-            .collect();
+        waiting.extend(search.run(next).waiting);
+        waiting.retain(|at| !search.gone[*at]);
         if waiting.is_empty() {
             return Ok(());
         }
-        if let Some(error) = undecided(&left, &waiting, &bound) {
-            return Err(error.into());
+        if let Some(error) = undecided(search, &waiting) {
+            return Err(error);
         }
         // None of them decides what another finds, so they run in any order.
-        for at in waiting.into_iter().rev() {
-            let read = left.remove(at);
-            if let Ok(binds) = read.needs.feasible(&bound) {
-                bound.absorb(&binds);
-            }
+        next = Vec::new();
+        for at in &waiting {
+            search.take(*at, &mut next, &mut Trail::default());
         }
     }
 }
 
-/// A premise that has not run.
-#[derive(Clone)]
+/// A premise of a rule, with what the search asks of it.
 struct Left<'a> {
     premise: &'a Premise,
-    needs: Rc<Needs>,
-    asked: Rc<Vec<Asked<'a>>>,
+    needs: Needs,
+    asked: Vec<Asked<'a>>,
+    /// The names it asks for twice.
+    twice: BTreeSet<&'a str>,
 }
 
 impl<'a> Left<'a> {
     fn of(premise: &'a Premise) -> Self {
+        let asked = asked(premise);
+        let mut once = BTreeSet::new();
+        let names = asked.iter().map(|it| it.name);
         Left {
             premise,
-            needs: Rc::new(Needs::of(premise)),
-            asked: Rc::new(asked(premise)),
+            needs: Needs::of(premise),
+            twice: names.filter(|name| !once.insert(*name)).collect(),
+            asked,
         }
     }
 
@@ -186,124 +195,305 @@ impl<'a> Left<'a> {
         self.asked.iter().filter(|it| !bound.contains(it.name))
     }
 
-    /// Whether it waits for one of `left`, itself at `at` among them, that
-    /// names what it asks for. A negation runs once that is bound, and a read
-    /// that asks for one thing twice waits for itself.
-    fn waits(&self, at: usize, left: &[Left<'_>], bound: &Environment) -> bool {
-        self.open(bound).any(|asked| {
-            self.asked.iter().filter(|it| it.name == asked.name).count() > 1
-                || left.iter().enumerate().any(|(index, other)| {
-                    index != at
-                        && !matches!(other.premise, Premise::Unless(_))
-                        && other.needs.names().any(|name| name == asked.name)
-                })
-        })
+    fn equates(&self) -> bool {
+        matches!(
+            self.premise,
+            Premise::Assert(Proposition::Constraint(Constraint::Equality(_)))
+        )
     }
 }
 
-/// Runs each of `left` that can run and waits for no other, and adds what it
-/// binds to `bound`.
-fn run(left: &mut Vec<Left<'_>>, bound: &mut Environment) {
-    while let Some((at, binds)) = left.iter().enumerate().find_map(|(at, it)| {
-        let binds = it.needs.feasible(bound).ok()?;
-        (!it.waits(at, left, bound)).then_some((at, binds))
-    }) {
-        left.remove(at);
-        bound.absorb(&binds);
-    }
+/// The premises that have not run, and what those that have bind.
+///
+/// Running one looks again only at the premises it may let run, and is taken
+/// back by its [`Trail`]. So what follows from one premise costs what it
+/// reaches, and not the rule once more for each premise reached.
+struct Search<'a> {
+    left: &'a [Left<'a>],
+    /// Which have run, or are held out.
+    gone: Vec<bool>,
+    bound: Environment,
+    /// The premises that hold a variable.
+    holding: HashMap<&'a str, Vec<usize>>,
+    /// The variables each premise names, for which a read that asks for one
+    /// waits: none of a negation, which runs once they are bound.
+    names: Vec<BTreeSet<&'a str>>,
+    /// How many that have not run name a variable.
+    naming: HashMap<&'a str, usize>,
+    /// How often a premise was asked whether it can run.
+    steps: usize,
 }
 
-/// What is bound once those of `left` at `first` have run, in that order, and
-/// all that can run after them without those at `held`.
-fn after(left: &[Left<'_>], first: &[usize], held: &[usize], bound: &Environment) -> Environment {
-    let mut bound = bound.clone();
-    for at in first {
-        if let Ok(binds) = left[*at].needs.feasible(&bound) {
-            bound.absorb(&binds);
+/// What a run did, to take it back.
+#[derive(Default)]
+struct Trail {
+    gone: Vec<usize>,
+    bound: Vec<String>,
+    /// The premises it met that can run and wait for another.
+    waiting: Vec<usize>,
+}
+
+impl<'a> Search<'a> {
+    fn over(left: &'a [Left<'a>]) -> Self {
+        let mut holding: HashMap<&'a str, Vec<usize>> = HashMap::new();
+        let mut naming: HashMap<&'a str, usize> = HashMap::new();
+        let mut names = Vec::with_capacity(left.len());
+        for (at, it) in left.iter().enumerate() {
+            let held: BTreeSet<&str> = it.needs.held().collect();
+            for name in held {
+                holding.entry(name).or_default().push(at);
+            }
+            let named: BTreeSet<&str> = match it.premise {
+                Premise::Unless(_) => BTreeSet::new(),
+                Premise::Assert(_) => it.needs.names().collect(),
+            };
+            for name in &named {
+                *naming.entry(name).or_default() += 1;
+            }
+            names.push(named);
+        }
+        Search {
+            left,
+            gone: vec![false; left.len()],
+            bound: Environment::new(),
+            holding,
+            names,
+            naming,
+            steps: 0,
         }
     }
-    let kept = |at: &usize| !first.contains(at) && !held.contains(at);
-    let mut rest: Vec<_> = (0..left.len())
-        .filter(kept)
-        .map(|at| left[at].clone())
-        .collect();
-    run(&mut rest, &mut bound);
-    bound
-}
 
-/// Two of `left`, one of them of `waiting`, the reads that can run, of which
-/// the one would bind what the other asks for, and the other can run without
-/// it: the first such two by what they read, however the premises are ordered.
-fn undecided(left: &[Left<'_>], waiting: &[usize], bound: &Environment) -> Option<UnsettledError> {
-    let mut found: Vec<UnsettledError> = Vec::new();
-    for one in waiting {
-        let settled = after(left, &[*one], &[], bound);
-        let others: Vec<usize> = waiting.iter().copied().filter(|at| at != one).collect();
-        for (at, other) in left.iter().enumerate() {
-            let twice = |asked: &Asked<'_>| {
-                let same = |it: &&Asked<'_>| it.name == asked.name;
-                other.asked.iter().filter(same).count() > 1
+    /// What the premise at `at` binds, where it can run.
+    fn binds(&mut self, at: usize) -> Option<Environment> {
+        self.steps += 1;
+        self.left[at].needs.feasible(&self.bound).ok()
+    }
+
+    /// Whether the premise at `at` waits for another that names what it asks
+    /// for. A read that asks for one thing twice waits for itself.
+    fn waits(&self, at: usize) -> bool {
+        let it = &self.left[at];
+        it.open(&self.bound).any(|asked| {
+            let own = usize::from(self.names[at].contains(asked.name));
+            it.twice.contains(asked.name)
+                || self.naming.get(asked.name).is_some_and(|all| *all > own)
+        })
+    }
+
+    /// Runs each of `next` that can run and waits for no other, and all that
+    /// can run after them.
+    fn run(&mut self, mut next: Vec<usize>) -> Trail {
+        let mut trail = Trail::default();
+        while let Some(at) = next.pop() {
+            if self.gone[at] || self.binds(at).is_none() {
+                continue;
+            }
+            match self.waits(at) {
+                true => trail.waiting.push(at),
+                false => self.take(at, &mut next, &mut trail),
+            }
+        }
+        trail
+    }
+
+    /// Runs the premise at `at`, which can run, and adds those to look at
+    /// again to `next`.
+    fn take(&mut self, at: usize, next: &mut Vec<usize>, trail: &mut Trail) {
+        let binds = self.binds(at).unwrap_or_default();
+        for name in binds.iter().filter(|name| !self.bound.contains(name)) {
+            trail.bound.push(name.to_string());
+        }
+        self.bound.absorb(&binds);
+        for name in binds.iter() {
+            next.extend(self.holding.get(name).into_iter().flatten());
+        }
+        self.hold_out(at, next, trail);
+    }
+
+    /// Takes the premise at `at` out without running it, and adds to `next`
+    /// what waited for it alone.
+    fn hold_out(&mut self, at: usize, next: &mut Vec<usize>, trail: &mut Trail) {
+        self.gone[at] = true;
+        trail.gone.push(at);
+        for name in &self.names[at] {
+            let Some(all) = self.naming.get_mut(name) else {
+                continue;
             };
-            for asked in other.open(bound) {
-                let decided = match at == *one {
-                    true => twice(asked),
-                    false => {
-                        let without = after(left, &others, &[*one, at], bound);
-                        settled.contains(asked.name) && other.needs.feasible(&without).is_ok()
-                    }
-                };
-                if decided {
-                    found.push(unsettled(left, &left[*one], asked, bound));
-                }
+            *all -= 1;
+            if *all < 2 && !self.bound.contains(name) {
+                next.extend(self.holding.get(name).into_iter().flatten());
             }
         }
     }
-    found.into_iter().min_by(|a, b| {
-        let by = |error: &UnsettledError| (error.first.clone(), error.second.clone());
-        by(a).cmp(&by(b)).then_with(|| a.names.cmp(&b.names))
+
+    /// Takes back what `trail` says was done.
+    fn undo(&mut self, trail: Trail) {
+        for name in &trail.bound {
+            self.bound.remove(name);
+        }
+        for at in trail.gone {
+            self.gone[at] = false;
+            for name in &self.names[at] {
+                *self.naming.entry(name).or_default() += 1;
+            }
+        }
+    }
+
+    /// Runs those at `first`, whatever they wait for, and all that can run
+    /// after them without the one at `held`. What that binds is given to
+    /// `then`, and all of it taken back.
+    fn after<T>(
+        &mut self,
+        first: &[usize],
+        held: Option<usize>,
+        then: impl FnOnce(&mut Self, &[String]) -> T,
+    ) -> T {
+        let (mut next, mut trail) = (Vec::new(), Trail::default());
+        if let Some(at) = held {
+            self.hold_out(at, &mut next, &mut trail);
+        }
+        for at in first {
+            self.take(*at, &mut next, &mut trail);
+        }
+        let ran = self.run(next);
+        trail.gone.extend(ran.gone);
+        trail.bound.extend(ran.bound);
+        let said = then(self, &trail.bound);
+        self.undo(trail);
+        said
+    }
+}
+
+/// A refusal, by what orders it before another: what the two read, and the
+/// variables.
+type Words<'a> = (&'a str, &'a str, BTreeSet<&'a str>);
+
+/// Two that have not run, one of them of `waiting`, the reads that can run, of
+/// which the one would bind what the other asks for, and the other can run
+/// without it: the first such two by what they read.
+///
+/// Two are tried only where their refusal comes before the first found so
+/// far, and the reads are taken in the order of what they read, so few are.
+fn undecided(search: &mut Search<'_>, waiting: &BTreeSet<usize>) -> Option<UnsettledError> {
+    let left = search.left;
+    let ties = Ties::of(search);
+    let mut others: Vec<(usize, &Asked<'_>)> = Vec::new();
+    for (at, it) in left.iter().enumerate().filter(|(at, _)| !search.gone[*at]) {
+        others.extend(it.open(&search.bound).map(|asked| (at, asked)));
+    }
+    let mut ones: Vec<usize> = waiting.iter().copied().collect();
+    ones.sort_by_key(|at| left[*at].asked.iter().map(|it| &it.the).min());
+    let mut found: Option<Words<'_>> = None;
+    for one in ones {
+        let mut settled: Option<BTreeSet<String>> = None;
+        // Those that cannot run yet, and may without the one.
+        let mut later: Vec<(usize, Words<'_>)> = Vec::new();
+        for (at, asked) in &others {
+            let words = ties.words(&left[one], asked, &search.bound);
+            if found.as_ref().is_some_and(|found| *found <= words) {
+                continue;
+            }
+            if *at == one {
+                if left[one].twice.contains(asked.name) {
+                    found = Some(words);
+                }
+                continue;
+            }
+            let settled = settled.get_or_insert_with(|| {
+                search.after(&[one], None, |_, bound| bound.iter().cloned().collect())
+            });
+            if !settled.contains(asked.name) {
+                continue;
+            }
+            match waiting.contains(at) {
+                true => found = Some(words),
+                false => later.push((*at, words)),
+            }
+        }
+        later.sort_by(|a, b| a.1.cmp(&b.1));
+        later.retain(|(_, words)| found.as_ref().is_none_or(|found| words < found));
+        if later.is_empty() {
+            continue;
+        }
+        let rest: Vec<usize> = waiting.iter().copied().filter(|at| *at != one).collect();
+        let first = search.after(&rest, Some(one), |search, _| {
+            later.into_iter().find(|(at, _)| {
+                search.gone[*at]
+                    || search.binds(*at).is_some()
+                    // Nor does another wait for the read that is asked about.
+                    || search.after(&[], Some(*at), |search, _| search.binds(*at).is_some())
+            })
+        });
+        if let Some((_, words)) = first {
+            found = Some(words);
+        }
+    }
+    found.map(|(first, second, names)| UnsettledError {
+        names: names.into_iter().map(String::from).collect(),
+        first: first.to_string(),
+        second: second.to_string(),
     })
 }
 
-/// The refusal of a read that asks for `asked`, which `one` would bind.
-fn unsettled(
-    left: &[Left<'_>],
-    one: &Left<'_>,
-    asked: &Asked<'_>,
-    bound: &Environment,
-) -> UnsettledError {
-    // An equality ties a variable of the one to that of the other.
-    let mut tied = bound.clone();
-    tied.add(asked.name);
-    let mut equalities: Vec<_> = left
-        .iter()
-        .filter(|it| {
-            matches!(
-                it.premise,
-                Premise::Assert(Proposition::Constraint(Constraint::Equality(_)))
-            )
-        })
-        .cloned()
-        .collect();
-    run(&mut equalities, &mut tied);
-    let theirs = one.open(bound).filter(|it| tied.contains(it.name));
-    let mut names: BTreeSet<&str> = theirs.map(|it| it.name).collect();
-    names.insert(asked.name);
-    // What the one reads: for a read that asks twice, the other of the two.
-    let same = one
-        .asked
-        .iter()
-        .find(|it| !ptr::eq(*it, asked) && tied.contains(it.name) && !bound.contains(it.name));
-    let reads = same.or(one.asked.first());
-    let mut the = [
-        asked.the.clone(),
-        reads.map(|it| it.the.clone()).unwrap_or_default(),
-    ];
-    the.sort();
-    let [first, second] = the;
-    UnsettledError {
-        names: names.into_iter().map(String::from).collect(),
-        first,
-        second,
+/// The variables equalities that have not run tie to each that is asked for.
+struct Ties<'a>(HashMap<&'a str, Rc<BTreeSet<&'a str>>>);
+
+impl<'a> Ties<'a> {
+    fn of(search: &Search<'a>) -> Self {
+        let mut ties = HashMap::new();
+        for at in (0..search.left.len()).filter(|at| !search.gone[*at]) {
+            for asked in search.left[at].open(&search.bound) {
+                if ties.contains_key(asked.name) {
+                    continue;
+                }
+                let (tied, each) = Self::to(asked.name, search);
+                let tied = Rc::new(tied);
+                // Tied each to each, they are found once for all of them.
+                for name in tied.iter().filter(|_| each) {
+                    ties.insert(*name, tied.clone());
+                }
+                ties.insert(asked.name, tied);
+            }
+        }
+        Ties(ties)
+    }
+
+    /// The variables that are said once `name` is, and whether each of them
+    /// says the others too, as where every equality is of two variables.
+    fn to(name: &'a str, search: &Search<'a>) -> (BTreeSet<&'a str>, bool) {
+        let mut tied = BTreeSet::from([name]);
+        let mut each = true;
+        let mut next = vec![name];
+        let mut bound = search.bound.clone();
+        while let Some(name) = next.pop() {
+            bound.add(name);
+            for at in search.holding.get(name).into_iter().flatten() {
+                let it = &search.left[*at];
+                if search.gone[*at] || !it.equates() || it.needs.feasible(&bound).is_err() {
+                    continue;
+                }
+                each &= it
+                    .needs
+                    .held()
+                    .all(|name| it.needs.names().any(|it| it == name));
+                let binds = it.needs.held().filter(|name| !bound.contains(name));
+                next.extend(binds.filter(|name| tied.insert(name)));
+            }
+        }
+        (tied, each)
+    }
+
+    /// The refusal of a read that asks for `asked`, which `one` would bind.
+    fn words<'b>(&self, one: &'b Left<'b>, asked: &'b Asked<'b>, bound: &Environment) -> Words<'b> {
+        let tied = self.0.get(asked.name);
+        let tied = |it: &&Asked<'_>| tied.is_some_and(|tied| tied.contains(it.name));
+        let mut names: BTreeSet<&str> = one.open(bound).filter(tied).map(|it| it.name).collect();
+        names.insert(asked.name);
+        // What the one reads: for a read that asks twice, the other of the two.
+        let same = one.open(bound).filter(tied).find(|it| !ptr::eq(*it, asked));
+        let reads = same.or(one.asked.first()).map_or("", |it| it.the.as_str());
+        let the = asked.the.as_str();
+        (the.min(reads), the.max(reads), names)
     }
 }
 
