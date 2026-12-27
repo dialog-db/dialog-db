@@ -1,12 +1,15 @@
-# Tonk's `core`, `issue` and `tasks` in the 0.6 notation
+# Tonk's library in the 0.6 notation
 
 Work for #2085, not for landing. The source is tonk's
-`rust/tonk-core/assets/library/{core,issue,tasks}.yaml` at 1d7b904, without
-their views, events and elements.
+`rust/tonk-core/assets/library/` at 1d7b904: every file but `profile.yaml` and
+the generated `language/*.yaml`.
 
 - `library/`: the port. The three files are checked and applied as one document,
   `core.clj` first.
-  `views.clj` is read after them.
+  `views.clj` is read after them. Each of the others is read after `core.clj`
+  alone. `"@include ./x/y.js"` is the text of that file of tonk's library, put in
+  by `compare/embed.py FILE.clj DIR`. `table.clj` and `notebook.clj` are
+  `rust/dialog-notation/tests/fixtures/` with tonk's own names.
 - `facts/`: programs over it. `+` writes, `>` prints rows, `live` keeps a select.
 - `one.py`: puts the library and a file of facts into one script for `probe.rs`.
 - `probe.rs`: goes into `rust/dialog-notation/examples/`, with the features
@@ -45,3 +48,9 @@ the files marks what has no spelling or is known to answer otherwise.
 `draw.rs` draws the views of a file of forms, one a line; `compare/drawgen.py`
 writes its facts and draws, and `compare/drawcmp.py` compares the elements with
 those of `tonk render`, run by a wrapper `$TONK_DIR/tk/t.sh`.
+
+`compare/elcmp.py` compares the methods, getters, setters and defaults of an
+element with the YAML's, text by text. `compare/gen.py` writes one list of
+`table` and `notebook` commands both ways. The YAML's have to be sent a document
+at a time: in one document they are one commit, and a rule sees none of the
+others.
