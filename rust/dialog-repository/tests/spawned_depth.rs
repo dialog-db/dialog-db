@@ -1,0 +1,81 @@
+//! How deep in its own calls a host may spawn a write.
+//!
+//! The compiler proves that a spawned future is `Send` by walking through
+//! every future inside it, and gives up after the crate's recursion limit,
+//! 128 steps unless the crate asks for more. The futures a write nests use
+//! up some of them, and the rest is what a host has for its own calls.
+//!
+//! The guard is that this file builds: a write nested deeper fails it with
+//! `overflow evaluating the requirement` (E0275). It is a test target, so a
+//! crate of its own, and says nothing of a recursion limit. It must not.
+//! The levels are the most v0.5.0 built. On the web nothing asks for `Send`,
+//! so there the file builds whatever the depth, and only the writes are
+//! checked.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use dialog_common::ConditionalSend;
+use dialog_peer::Peer;
+use dialog_peer::helpers::{test_peer, test_repo};
+use dialog_repository::Branch;
+use dialog_storage::provider::storage::VolatileSpace;
+
+/// What a runtime asks of a future it spawns.
+fn spawnable<F: Future + ConditionalSend + 'static>(future: F) -> F {
+    future
+}
+
+/// An `async fn` for each name, each awaiting the one before it.
+macro_rules! calls {
+    ($inner:ident) => {};
+    ($inner:ident $outer:ident $($more:ident)*) => {
+        async fn $outer(branch: Branch, peer: Peer<VolatileSpace>) -> bool {
+            $inner(branch, peer).await
+        }
+        calls!($outer $($more)*);
+    };
+}
+
+#[dialog_common::test]
+async fn it_spawns_a_commit_twenty_one_calls_deep() -> anyhow::Result<()> {
+    async fn commit(branch: Branch, peer: Peer<VolatileSpace>) -> bool {
+        branch.transaction().commit().perform(&peer).await.is_ok()
+    }
+    calls!(commit a b c d e f g h i j k l m n o p q r s t u);
+
+    let peer = test_peer().await;
+    let repo = test_repo(&peer, &peer).await;
+    let branch = repo.branch("main").open().perform(&peer).await?;
+    assert!(spawnable(u(branch, peer)).await);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_spawns_a_publish_eighteen_calls_deep() -> anyhow::Result<()> {
+    async fn publish(branch: Branch, peer: Peer<VolatileSpace>) -> bool {
+        let publishing = branch.transaction().commit().publish();
+        publishing.perform(&peer).await.is_ok()
+    }
+    calls!(publish a b c d e f g h i j k l m n o p q r);
+
+    let peer = test_peer().await;
+    let repo = test_repo(&peer, &peer).await;
+    let branch = repo.branch("main").open().perform(&peer).await?;
+    assert!(spawnable(r(branch, peer)).await);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_spawns_an_upgrade_of_rules_eighteen_calls_deep() -> anyhow::Result<()> {
+    async fn upgrade(branch: Branch, peer: Peer<VolatileSpace>) -> bool {
+        branch.upgrade_rules().perform(&peer).await.is_ok()
+    }
+    calls!(upgrade a b c d e f g h i j k l m n o p q r);
+
+    let peer = test_peer().await;
+    let repo = test_repo(&peer, &peer).await;
+    let branch = repo.branch("main").open().perform(&peer).await?;
+    assert!(spawnable(r(branch, peer)).await);
+    Ok(())
+}
