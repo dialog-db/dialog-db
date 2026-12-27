@@ -34,20 +34,20 @@ const WRITTEN: [&str; 5] = ["natural", "natural8", "integer", "integer8", "float
 /// every type, and `c:2`, which holds another number as each.
 fn document() -> String {
     let mut text = String::from(
-        "(claim (:c/label text) :mt.c/label)
+        "(claim :c/label :the mt.c/label :as text)
          (assert (c:1 :c/label \"one\")) (assert (c:2 :c/label \"two\"))",
     );
     for (at, read) in READ.iter().enumerate() {
         let point = if read.starts_with("float") { ".0" } else { "" };
         text.push_str(&format!(
-            " (claim (:c/{read} {read}) :mt.c/{read})
+            " (claim :c/{read} :the mt.c/{read} :as {read})
               (assert (c:1 :c/{read} 3{point})) (assert (c:2 :c/{read} {at}{point}))"
         ));
     }
     for written in WRITTEN {
         text.push_str(&format!(
-            " (claim (:o/{written} {written}) :mt.o/{written})
-              (claim (:send/{written} {{:x {written}}}) :mt.send/{written})"
+            " (claim :o/{written} :the mt.o/{written} :as {written})
+              (claim :send/{written} :the mt.send/{written} :as {{:x {written}}})"
         ));
     }
     text
@@ -91,8 +91,8 @@ const SENT: &str = "%sent%";
 /// `into`, and the command that runs it, sent for each subject.
 fn induce(at: &str, into: &str, premises: &str) -> String {
     format!(
-        "(claim (:ind/k{at} {into}) :mt.ind/k{at})
-         (claim (:go/k{at} {{:c entity}}) :mt.go/k{at})
+        "(claim :ind/k{at} :the mt.ind/k{at} :as {into})
+         (claim :go/k{at} :the mt.go/k{at} :as {{:c entity}})
          (induce {{:when #{{(_ :go/k{at}! {{:c ?c}}) {premises}}} :assert #{{(?c :ind/k{at} ?n)}}}})
          {SENT}(:go/k{at}! {{:c c:1}}) (:go/k{at}! {{:c c:2}}) (:go/k{at}! {{:c c:3}})"
     )
@@ -163,7 +163,7 @@ async fn written_scenario(form: usize) -> Result<()> {
                     ),
                     (
                         format!(
-                            "(claim (:page/k{at} {{:html any}}) :mt.page/k{at})
+                            "(claim :page/k{at} :the mt.page/k{at} :as {{:html any}})
                              (view/html (?c :page/k{at}
                                  [:button {{:onclick (:send/{into}! {{:x ?n}})}} ?l])
                                (?c :c/label ?l) {premises})"
@@ -176,8 +176,8 @@ async fn written_scenario(form: usize) -> Result<()> {
                     ),
                     (
                         format!(
-                            "(claim (:rule/k{at}* {into}) :mt.rule/k{at})
-                             (deduce (?c :rule/k{at}* ?n) {premises})"
+                            "(claim :rule/k{at}* :the mt.rule/k{at} :as {into})
+                             (assert (?c :rule/k{at}* ?n) {premises})"
                         ),
                         format!("(select (?c :rule/k{at}* ?v))"),
                         format!("(c:1 :rule/k{at}* {three})"),
@@ -273,9 +273,9 @@ async fn it_never_writes_the_nearest_float() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!(
-                "(claim (:c/a {kind}) :mt.c/a) (claim (:c/g float) :mt.c/g)
-                 (claim (:o/x {into}) :mt.o/x) (claim (:r/x* {into}) :mt.r/x)
-                 (claim (:send/x {{:x {into}}}) :mt.send/x) {facts}"
+                "(claim :c/a :the mt.c/a :as {kind}) (claim :c/g :the mt.c/g :as float)
+                 (claim :o/x :the mt.o/x :as {into}) (claim :r/x* :the mt.r/x :as {into})
+                 (claim :send/x :the mt.send/x :as {{:x {into}}}) {facts}"
             ))
             .await?;
         for (at, premises) in [
@@ -292,7 +292,7 @@ async fn it_never_writes_the_nearest_float() -> Result<()> {
             let rows = answered(&mut notebook, "", &select).await?;
             assert_eq!(rows, Some(vec![format!("(c:1 :o/x {one})")]), "{select}");
             let page = format!(
-                "(claim (:page/k{at} {{:html any}}) :mt.page/k{at})
+                "(claim :page/k{at} :the mt.page/k{at} :as {{:html any}})
                  (view/html (?c :page/k{at} [:button {{:onclick (:send/x! {{:x ?n}})}} \"b\"])
                    {premises})"
             );
@@ -302,7 +302,7 @@ async fn it_never_writes_the_nearest_float() -> Result<()> {
                 "(c:1 :page/k{at} {{:html [:button {{:onclick (:send/x! {{:x {sent}}})}} \"b\"]}})"
             );
             assert_eq!(rows, Some(vec![row]), "{page}");
-            let rule = format!("(deduce (?c :r/x* ?n) {premises})");
+            let rule = format!("(assert (?c :r/x* ?n) {premises})");
             let rows = answered(&mut notebook, &rule, "(select (?c :r/x* ?v))").await?;
             assert_eq!(rows, Some(vec![format!("(c:1 :r/x* {one})")]), "{rule}");
             let rule = induce(&at.to_string(), into, premises);
@@ -334,7 +334,7 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
         ),
         (
             format!(
-                "(claim (:page/k {{:html any}}) :mt.page/k)
+                "(claim :page/k :the mt.page/k :as {{:html any}})
                  (view/html (?c :page/k [:button {{:onclick (:send/float! {{:x ?n}})}} \"b\"])
                    {premises})"
             ),
@@ -342,7 +342,9 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
             "(c:1 :page/k {:html [:button {:onclick (:send/float! {:x 3})} \"b\"]})",
         ),
         (
-            format!("(claim (:rule/k* float) :mt.rule/k) (deduce (?c :rule/k* ?n) {premises})"),
+            format!(
+                "(claim :rule/k* :the mt.rule/k :as float) (assert (?c :rule/k* ?n) {premises})"
+            ),
             "(select (?c :rule/k* ?v))".to_string(),
             "(c:1 :rule/k* 3.0)",
         ),
@@ -372,8 +374,8 @@ async fn it_writes_the_float_a_whole_number_is_exactly() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim (:c/n natural) :mt.c/n) (claim (:c/f float) :mt.c/f)
-             (claim (:o/natural natural) :mt.o/natural) (claim (:o/float float) :mt.o/float)
+            "(claim :c/n :the mt.c/n :as natural) (claim :c/f :the mt.c/f :as float)
+             (claim :o/natural :the mt.o/natural :as natural) (claim :o/float :the mt.o/float :as float)
              (assert (c:1 :c/n 9007199254740992)) (assert (c:1 :c/f 9007199254740992.0))
              (assert (c:2 :c/n 9007199254740993)) (assert (c:2 :c/f 9007199254740992.0))",
         )
@@ -398,8 +400,8 @@ async fn it_writes_the_float_a_whole_number_is_exactly() -> Result<()> {
                 ),
                 (
                     format!(
-                        "(claim (:rule/k{at}* {into}) :mt.rule/k{at})
-                         (deduce (?c :rule/k{at}* ?n) {premises})"
+                        "(claim :rule/k{at}* :the mt.rule/k{at} :as {into})
+                         (assert (?c :rule/k{at}* ?n) {premises})"
                     ),
                     format!("(select (?c :rule/k{at}* ?v))"),
                     format!("(c:1 :rule/k{at}* {one})"),
@@ -426,27 +428,27 @@ async fn it_writes_the_float_a_whole_number_is_exactly() -> Result<()> {
 fn it_warns_of_another_number_read_through_a_concept_into_a_natural() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let claims =
-        "(claim (:u/f float) :mt.u/f) (claim (:u/i integer) :mt.u/i) (claim (:u/n natural) :mt.u/n)
-        (claim (:u/out* natural) :mt.u/out) (claim (:u/real* float) :mt.u/real)
-        (concept (?p :app.u/c ?x) (?p :u/f ?x)) (concept (?p :app.u/d ?x) (?p :u/i ?x))
-        (concept (?p :app.u/e ?x) (?p :u/n ?x))";
+        "(claim :u/f :the mt.u/f :as float) (claim :u/i :the mt.u/i :as integer) (claim :u/n :the mt.u/n :as natural)
+        (claim :u/out* :the mt.u/out :as natural) (claim :u/real* :the mt.u/real :as float)
+        (assert (?p :app.u/c ?x) (?p :u/f ?x)) (assert (?p :app.u/d ?x) (?p :u/i ?x))
+        (assert (?p :app.u/e ?x) (?p :u/n ?x))";
     let claimed = check(&analyzer, claims);
     assert_eq!(claimed.refusals().count(), 0);
     analyzer.applied(&claimed);
     for (form, bound) in [
-        ("(deduce (?p :u/out* ?x) (?p :app.u/c ?x))", "float"),
+        ("(assert (?p :u/out* ?x) (?p :app.u/c ?x))", "float"),
         (
-            "(deduce (?p :u/out* ?n) (?p :app.u/c ?x) (?n = ?x))",
+            "(assert (?p :u/out* ?n) (?p :app.u/c ?x) (?n = ?x))",
             "float",
         ),
         (
-            "(deduce (?p :u/out* ?n) (?x = ?n) (?p :app.u/c ?x))",
+            "(assert (?p :u/out* ?n) (?x = ?n) (?p :app.u/c ?x))",
             "float",
         ),
-        ("(deduce (?p :u/out* ?n) (?p :app.u/e ?x) (?n = ?x))", ""),
-        ("(deduce (?p :u/real* ?n) (?p :app.u/c ?x) (?n = ?x))", ""),
+        ("(assert (?p :u/out* ?n) (?p :app.u/e ?x) (?n = ?x))", ""),
+        ("(assert (?p :u/real* ?n) (?p :app.u/c ?x) (?n = ?x))", ""),
         (
-            "(deduce (?p :u/out* ?n) (?p :app.u/d ?x) (?n = ?x))",
+            "(assert (?p :u/out* ?n) (?p :app.u/d ?x) (?n = ?x))",
             "integer",
         ),
     ] {

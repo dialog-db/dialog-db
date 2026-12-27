@@ -11,24 +11,23 @@ mod spellings;
 use spellings::orders;
 
 const CLAIMS: &str = "
-    (claim (:n/f float) :xyz.n/f)
-    (claim (:n/int integer) :xyz.n/int)
-    (claim (:n/nat natural) :xyz.n/nat)
-    (claim (:n/t text) :xyz.n/t)
-    (claim (:n/any any) :xyz.n/any)
-    (claim (:n/s [:a :b]) :xyz.n/s)
-    (claim (:n/ab {:a text :b natural}) :xyz.n/ab)
-    (claim (:n/ba {:a natural :b text}) :xyz.n/ba)
-    (claim (:it/is {:f float}) :xyz.it/is)
-    (claim (:out/f* any) :xyz.out/f)";
+    (claim :n/f :the xyz.n/f :as float)
+    (claim :n/int :the xyz.n/int :as integer)
+    (claim :n/nat :the xyz.n/nat :as natural)
+    (claim :n/t :the xyz.n/t :as text)
+    (claim :n/any :the xyz.n/any :as any)
+    (claim :n/s :the xyz.n/s :as [:a :b])
+    (claim :n/ab :the xyz.n/ab :as {:a text :b natural})
+    (claim :n/ba :the xyz.n/ba :as {:a natural :b text})
+    (claim :it/is :the xyz.it/is :as {:f float})
+    (claim :out/f* :the xyz.out/f :as any)";
 
 /// Each form that holds premises, `%` where they stand.
-const FORMS: [&str; 8] = [
+const FORMS: [&str; 7] = [
     "(select (?n :n/f ?f) %)",
-    "(deduce (?n :out/f* ?f) (?n :n/f ?f) %)",
+    "(assert (?n :out/f* ?f) (?n :n/f ?f) %)",
     "(deduce {:when #{(?n :n/f ?f) %} :assert #{(?n :out/f* ?f)}})",
     "(induce {:when #{(?n :n/f ?f) %} :assert #{(?n :out/f* ?f)}})",
-    "(concept (?n :it/is {:f ?f}) (?n :n/f ?f) %)",
     "(assert (?n :it/is {:f ?f}) (?n :n/f ?f) %)",
     "(view/html (?n :it/page [:p ?f]) (?n :n/f ?f) %)",
     "(effect (?n :n/f ?f) @name :app/effect % (assert (?n :out/f* ?f)))",
