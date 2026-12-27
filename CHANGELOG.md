@@ -14,6 +14,51 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: `name:` names no part of a form, and a struct is one part of a call
+
+[#LABELS](https://github.com/dialog-db/dialog-db/pull/LABELS), for [#1346](https://github.com/dialog-db/dialog-db/issues/1346).
+`design/macros/design-clauses.md` has the decision.
+
+```clj
+(todo/rename! {:item ?t :title "Buy milk"})
+(?list :list/rows (list ?row :by ?position))
+```
+
+What this changes for you:
+
+- `(todo/rename! item: ?t title: "Buy milk")` no longer says two fields. `item:`
+  is the entity `item:` wherever it stands, as `store:` is, and the form is
+  refused or read as the four parts it is. Write the fields in a struct.
+- The position of a listing is `(list ?row :by ?position)`. It was `by:`.
+- What is printed, a row, a rule or a refusal, has a struct where it had
+  `name:`. The path of a diagnostic a rule reads says a field as `":title"`,
+  which was `"title:"`.
+- To a macro a struct is one part, alone in a use or beside others. A pattern
+  `(app/p ?x)` takes the struct of `(app/p {:a 1})`, and `(app/p ... ?rest)` fits
+  every use that `(app/p ... _)` fits.
+- `(app/p)` no longer fits a pattern of one struct whose every key may be left
+  out, `(app/p {:a (option ?a)})`: there is no struct in it.
+- Keyword pairs, `... {?key ?value}`, are the pairs written in the call, and no
+  longer the entries of the one struct it is applied to. Take those by
+  `{?key ?value}` in a struct.
+- The value a form is kept as has the list of its parts as its `:operand`.
+  `:parameters`, `:items` and `:terms` are gone from it, so the `form:` name of
+  every call changes.
+
+Why: a field had two spellings, and a call of one struct was taken apart into
+fields no author had written, so what a macro took of it depended on whether
+another part stood beside it.
+
+#### Compatibility and migration
+
+- A document or a view kept as text with `name:` in it has to be respelled, and
+  is refused until it is.
+- Nothing stored is rewritten. A stored rule and a stored view keep their
+  identities, since neither is kept as the form it was written as.
+- No release has stored a rule about syntax. One that a build between releases
+  stored, with a call of one struct in it, is another rule when it is written
+  again: retract the old one.
+
 ### A premise that needs a value refuses a blank
 
 [#1912](https://github.com/dialog-db/dialog-db/pull/1912), for [#1903](https://github.com/dialog-db/dialog-db/issues/1903).
@@ -168,9 +213,9 @@ For [#1876](https://github.com/dialog-db/dialog-db/issues/1876) and
 What this changes for you:
 
 - A pattern `(app/p ... _)` fits `(app/p {:a 1})`. It fitted parts in order
-  alone, and said nothing of the uses it left out. `(app/p ... ?rest)` does not
-  fit it, as before: `?rest` is a list of parts.
-- `(option ?note)` may stand as the value of a key in the named parts of a form
+  alone, and said nothing of the uses it left out. So does
+  `(app/p ... ?rest)`, by the entry above on structs.
+- `(option ?note)` may stand as the value of a key in a struct of a form
   whose word is an author's. It was refused there
   (`CollectedError::NothingLeftOut`). Where the other macro needs the key, the
   use is refused.

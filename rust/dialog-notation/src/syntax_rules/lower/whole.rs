@@ -65,7 +65,7 @@ pub const VALUE_ATTRIBUTE: &str = "syntax.form/value";
 /// pairs, each pair a field, `(app/do #{…} :name :x (p))` kept as
 /// `(app/do {:of #{…} :name :x})` is. The pairs are worked out once, where the
 /// form is kept ([`keyed`]), and read by key as any record is:
-/// `(?f :syntax-form/keyed {:operand {:terms {:name ?name}}})`.
+/// `(?f :syntax-form/keyed {:terms {:name ?name}})`.
 pub const KEYED: &str = "syntax-form/keyed";
 
 /// The attribute the facts of [`KEYED`] are kept under.
