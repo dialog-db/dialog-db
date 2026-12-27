@@ -1063,6 +1063,23 @@ async fn from_many<S: PeerSpace>(
 #[dialog_common::test]
 async fn it_looks_for_the_grantors_of_a_level_together() -> Result<()> {
     let served = Served::new(test_session_with_peer().await).await?;
+    let (upstream, operator) = (&served.upstream, &served.operator);
+    // Delegations among others, so that no two audiences share a node.
+    let others = signers(40).await?;
+    link(upstream, operator, &others[0], &[], &others[1]).await?;
+    let mut facts = Vec::new();
+    for at in 0..1_000 {
+        let of = Entity::from_blob(NodeHash::hash(format!("other {at}").as_bytes()).as_bytes())?;
+        for (step, the) in [DELEGATION_AUDIENCE, DELEGATION_ISSUER, DELEGATION_SUBJECT]
+            .into_iter()
+            .enumerate()
+        {
+            let is = Value::String(others[(at + step) % others.len()].did().to_string());
+            let (the, of) = (the.parse()?, of.clone());
+            facts.push(Fact { the, of, is });
+        }
+    }
+    plant(upstream, operator, &facts).await?;
     let mut trips = Vec::new();
     for grantors in [1, 8] {
         let mut sum = 0;
@@ -1078,6 +1095,6 @@ async fn it_looks_for_the_grantors_of_a_level_together() -> Result<()> {
         }
         trips.push(sum);
     }
-    assert!(trips[1] < trips[0] * 2, "{trips:?}");
+    assert!(trips[1] * 4 < trips[0] * 5, "{trips:?}");
     Ok(())
 }
