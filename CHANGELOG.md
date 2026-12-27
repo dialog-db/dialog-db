@@ -2706,6 +2706,29 @@ What this changes for you:
 Why: the planner chooses which premise runs first and how the reads are made, and
 neither choice may show in an answer.
 
+### A quotient of any whole number has a result
+
+[#2167](https://github.com/dialog-db/dialog-db/pull/2167), for [#2154](https://github.com/dialog-db/dialog-db/issues/2154).
+
+A quotient divides floats, and past 2^53 not every whole number is one. One that
+is not, `9007199254740993` say, had no quotient, and nothing said so. A quotient
+reads it as the float nearest it.
+
+What this changes for you:
+
+- `({:of ?n :by 1} math-quotient ?r)` answers `9007199254740992.0` where `?n` is
+  `9007199254740993`. It answered nothing.
+- `(unless ({:of ?n :by 1} math-quotient 5))` keeps that row. It left it out.
+- What else reads `?n` in the same rule reads the exact number, as before.
+
+Why: a row that a rule leaves out without a word looks like a row that is not
+there.
+
+#### Compatibility and migration
+
+- Nothing stored changes. A rule stored before answers so too, once it is read by
+  this release.
+
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
 [#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
