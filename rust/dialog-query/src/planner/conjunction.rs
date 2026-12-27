@@ -76,7 +76,8 @@ fn checks_cells(query: &DynamicAttributeQuery, selector: &Selector<Constrained>)
 /// later step reads more of (see [`AttributeQueryAll::followed`]): a scan, and
 /// a read of a concept of one attribute, which is a scan of it. So is one
 /// whose value a later step looks up in another relation, where those may be
-/// facts of the same entities.
+/// facts of the same entities. A step under an `unless` reads as it would
+/// outside.
 ///
 /// [`AttributeQueryAll::followed`]: crate::attribute::query::AttributeQueryAll
 fn follow(steps: &mut [Plan]) {
@@ -147,6 +148,7 @@ fn value_read(step: &Plan) -> Option<&str> {
             let (field, _) = query.predicate.attribute_field()?;
             query.terms.get(field)?.name()
         }
+        Plan::Negate(_, step) => value_read(step),
         _ => None,
     }
 }
@@ -157,6 +159,7 @@ fn entity_read(step: &Plan) -> Option<&str> {
         Plan::Scan(_, query) => query.of().name(),
         Plan::OptionalScan(_, query) => query.query().of().name(),
         Plan::Concept(_, query) => query.terms.get("this")?.name(),
+        Plan::Negate(_, step) => entity_read(step),
         _ => None,
     }
 }

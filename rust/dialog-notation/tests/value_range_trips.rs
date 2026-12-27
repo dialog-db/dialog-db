@@ -55,6 +55,7 @@ const MORE: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 type Operator = Peer<VolatileSpace, Session>;
 
 struct Site {
+    claims: &'static str,
     address: SiteAddress,
     vault: Did,
     repository: Repository<dialog_credentials::SignerCredential>,
@@ -100,6 +101,27 @@ async fn site(layers: usize) -> Result<Site> {
 /// So is this, the first layer holding the relations of `more` too.
 async fn site_with(layers: usize, more: &[&str]) -> Result<Site> {
     let seed = Seed::new(1_694 + layers as u64);
+    site_of(seed, CLAIMS, layers, |own, at| {
+        entries(own, at, layers)?;
+        for name in more.iter().filter(|_| at == 0) {
+            for at in 0..SIZE {
+                let (the, is) = (format!("eg.v/{name}"), Value::UnsignedInt(at as u128));
+                own.associate_in(layer(0)?, the.parse()?, entity(at)?, is, Cardinality::One);
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A served repository of `seed` that says `claims`, each of its `layers`
+/// layers holding the facts that `entries` gives for it.
+async fn site_of(
+    seed: Seed,
+    claims: &'static str,
+    layers: usize,
+    entries: impl Fn(&mut Changes, usize) -> Result<()>,
+) -> Result<Site> {
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
     let repository = profile
@@ -139,20 +161,14 @@ async fn site_with(layers: usize, more: &[&str]) -> Result<Site> {
     upstream.set_upstream(served).perform(&operator).await?;
 
     let mut author = Analyzer::new()?;
-    let checked = check(&author, &upstream, CLAIMS, &operator).await?;
+    let checked = check(&author, &upstream, claims, &operator).await?;
     assert_eq!(checked.refusals().next(), None);
     apply(&mut author, &upstream, &checked, &operator).await?;
     let mut own = Changes::new();
     for at in 1..layers {
         LayerDeclaration::new(layer(at)?, LayerType::Branch).assert(&mut own);
     }
-    entries(&mut own, 0, layers)?;
-    for name in more {
-        for at in 0..SIZE {
-            let (the, is) = (format!("eg.v/{name}"), Value::UnsignedInt(at as u128));
-            own.associate_in(layer(0)?, the.parse()?, entity(at)?, is, Cardinality::One);
-        }
-    }
+    entries(&mut own, 0)?;
     upstream
         .transact(async |transaction| {
             Ok::<_, dialog_repository::CommitError>(transaction.integrate(own.clone()))
@@ -164,7 +180,7 @@ async fn site_with(layers: usize, more: &[&str]) -> Result<Site> {
     if layers > 1 {
         let mut changes = Changes::new();
         for at in 1..layers {
-            entries(&mut changes, at, layers)?;
+            entries(&mut changes, at)?;
         }
         stack.assert(changes).perform(&operator).await?;
     }
@@ -173,6 +189,7 @@ async fn site_with(layers: usize, more: &[&str]) -> Result<Site> {
         .perform(&operator)
         .await?;
     Ok(Site {
+        claims,
         address,
         vault,
         repository,
@@ -249,7 +266,7 @@ impl Replica {
             .context("the replica adopts the head")?;
         let stack = branch.stack().perform(&session).await?;
         let mut analyzer = Analyzer::new()?;
-        let told = check(&analyzer, StoredRules::None, CLAIMS, &session).await?;
+        let told = check(&analyzer, StoredRules::None, site.claims, &session).await?;
         analyzer.applied(&told);
         Ok(Self {
             branch,
@@ -471,6 +488,86 @@ async fn a_range_read_with_other_fields_asks_for_them_together() -> Result<()> {
         let open = "(select (?p :v/state \"open\") (?p :v/far ?f))";
         let open = cold(&site, ahead, open, SIZE / 2).await?;
         assert!(open.trips <= 8, "{ahead} {open:?}");
+    }
+    Ok(())
+}
+
+/// A step under an `unless` reads the entities of a range as one outside it
+/// does: the read waits for no more round trips.
+#[tokio::test(start_paused = true)]
+async fn a_range_read_with_an_absence_costs_what_the_presence_does() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for layers in [1, 3] {
+        let site = site(layers).await?;
+        for ahead in [false, true] {
+            for the in [":v/near", ":v/far"] {
+                for rows in [2, 10, 300] {
+                    let from = SIZE / 2;
+                    let to = from + rows;
+                    let range = format!("(?p {the} ?v :in _) (?v >= {from}) (?v < {to})");
+                    let state = "(?p :v/state \"open\" :in _)";
+                    let open = Replica::of(&site, ahead).await?;
+                    let (open, held) = open.read(&format!("(select {range} {state})")).await?;
+                    let done = Replica::of(&site, ahead).await?;
+                    let asked = format!("(select {range} (unless {state}))");
+                    let (done, cost) = done.read(&asked).await?;
+                    assert_eq!(open + done, rows, "{asked}");
+                    assert!(
+                        cost.trips <= held.trips,
+                        "{layers} {ahead} {asked} {cost:?} {held:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `:m/size` numbers three hundred entities, and a rule derives `:m/made*` of
+/// what is written as `:m/told*`.
+const DERIVED: &str = "
+(claim (:m/size natural) :eg.m/size)
+(claim (:m/told* natural) :eg.m/told)
+(claim (:m/made* natural) :eg.m/made)
+(deduce (?x :m/made* ?a) (?x :m/told* ?a))
+";
+
+/// Which leaves of an index a new replica holds, and where a range is cut into
+/// leaves, differs from one database to the next. So a few rows are read of
+/// eight, whose keys and names are others, each with the round trips it takes.
+/// Where the first leaf of the range is held already, its rows are not kept
+/// waiting for the leaves after it, and a relation a rule derives is read of
+/// each row, or found absent, as soon as the row is there.
+#[tokio::test(start_paused = true)]
+async fn a_range_read_with_a_derived_relation_waits_for_no_leaf_it_can_do_without() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let present = "(select (?x :m/size ?k) (?k < 30) (?x :m/made* ?a))";
+    let absent = "(select (?x :m/size ?k) (?k < 30) (unless (?x :m/made* 3)))";
+    for (layers, asked, most) in [
+        (1, present, [1, 2, 2, 1, 2, 2, 2, 2]),
+        (1, absent, [1, 3, 3, 1, 2, 2, 3, 3]),
+        (3, present, [1, 2, 1, 1, 1, 1, 2, 2]),
+        (3, absent, [1, 2, 1, 1, 1, 1, 2, 2]),
+    ] {
+        let mut trips = Vec::new();
+        for database in 0..8 {
+            let seed = Seed::new(1_744 + 10 * database as u64 + layers as u64);
+            let site = site_of(seed, DERIVED, layers, |own, at| {
+                for number in (at..300).step_by(layers) {
+                    let of = entity(database * 10_007 + number)?;
+                    for (the, is) in [("eg.m/size", number), ("eg.m/told", number % 7)] {
+                        let is = Value::UnsignedInt(is as u128);
+                        let (layer, the) = (layer(at)?, the.parse()?);
+                        own.associate_in(layer, the, of.clone(), is, Cardinality::Many);
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+            let replica = Replica::of(&site, false).await?;
+            trips.push(replica.read(asked).await?.1.trips);
+        }
+        assert_eq!(trips, most, "{layers} {asked}");
     }
     Ok(())
 }

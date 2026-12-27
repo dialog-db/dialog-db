@@ -1,6 +1,8 @@
 //! How the rows of a range of a one-valued relation are found.
 
+use std::future::poll_fn;
 use std::pin::Pin;
+use std::task::Poll;
 
 use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
@@ -134,8 +136,10 @@ where
         let measured = Provider::<Measure>::execute(env, Measuring { selector, nodes }).await;
         measured.ok().flatten()
     };
-    let mut found = None;
-    if Provider::<AtHand>::execute(env, range.clone()).await {
+    let (mut rows, mut found) = (Some(rows), None);
+    if Provider::<AtHand>::execute(env, range.clone()).await
+        && let Some(rows) = rows.take()
+    {
         let (beside, rows) = cells_at_hand(env, rows(), relation.as_ref(), cell).await;
         found = Some(rows);
         if let Some(beside) = beside {
@@ -176,13 +180,20 @@ where
     }
     let rest = within.leaves > FEW;
     // The leaves at both ends say how many rows there are. Those of a wide
-    // range hold more than are asked for at once.
-    let rows = match rest {
+    // range hold more than are asked for at once. Where the first rows are at
+    // hand they are not kept waiting for the others to be counted: their cells
+    // are looked up while the other leaves are fetched.
+    let mut at_hand = false;
+    if !rest && within.leaves > 1 {
+        ahead(&range).await;
+        if let Some(rows) = rows.take() {
+            let (first, rows) = begun(rows()).await;
+            (at_hand, found) = (first, Some(rows));
+        }
+    }
+    let rows = match rest || at_hand {
         true => within.entries,
         false => {
-            if within.leaves > 1 {
-                ahead(&range).await;
-            }
             let counted = Provider::<Estimate>::execute(env, range).await;
             counted.ok().flatten().unwrap_or(within.entries)
         }
@@ -193,6 +204,16 @@ where
         rest,
     };
     (way, found)
+}
+
+/// Whether the first of `rows` is there without waiting for it, and the rows
+/// whole.
+async fn begun(mut rows: Rows<'_>) -> (bool, Rows<'_>) {
+    match poll_fn(|context| Poll::Ready(rows.poll_next_unpin(context))).await {
+        Poll::Pending => (false, rows),
+        Poll::Ready(None) => (true, Box::pin(stream::empty())),
+        Poll::Ready(Some(first)) => (true, Box::pin(stream::iter([first]).chain(rows))),
+    }
 }
 
 /// Whether the cells of `rows`, a range that is at hand, are at hand

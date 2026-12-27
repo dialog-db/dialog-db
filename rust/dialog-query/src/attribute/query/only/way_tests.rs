@@ -1,6 +1,6 @@
 //! Which way a range is read, and that every way answers the same.
 
-use super::{Rows, Way, choose};
+use super::{FEW, Rows, Way, choose};
 use crate::attribute::query::AttributeQuery;
 use crate::planner::Planner;
 use crate::selection::{Match, Selection};
@@ -8,7 +8,8 @@ use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
 use crate::types::Any;
 use crate::{Cardinality, Entity, Environment, Premise, Proposition, Term, Value, the};
-use dialog_corpus::Selector;
+use dialog_capability::Provider;
+use dialog_corpus::{Measure, Measuring, Selector};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use futures_util::stream;
 use std::collections::BTreeSet;
@@ -146,10 +147,10 @@ async fn it_answers_a_range_alike_whichever_way_it_is_read() -> anyhow::Result<(
         );
         let found = found.expect("the rows of a range at hand are read to tell");
         assert_eq!(Selection::try_vec(found).await?, items, "handed on whole");
-        let unread = || -> Rows<'_> { unreachable!("a range to fetch is not read to tell") };
-        let (chosen, _) = choose(&cold, range.clone(), Some(whole), unread, cell).await;
+        let waiting = || -> Rows<'_> { Box::pin(stream::pending()) };
+        let (chosen, _) = choose(&cold, range.clone(), Some(whole), waiting, cell).await;
         assert_eq!(chosen, way, "{from}..{to}, to fetch");
-        let (followed, _) = choose(&cold, range, None, unread, cell).await;
+        let (followed, _) = choose(&cold, range, None, waiting, cell).await;
         assert!(
             matches!(
                 followed,
@@ -171,6 +172,36 @@ async fn it_answers_a_range_alike_whichever_way_it_is_read() -> anyhow::Result<(
         // measured to choose.
         assert_eq!(held.measured(), measured, "{from}..{to}");
     }
+    // Of a range in several leaves whose first rows are at hand, those are
+    // handed on with no wait for the others, which the index counts.
+    let mut to = 2_500;
+    let (range, leaves, entries) = loop {
+        to += 50;
+        let selector = ranged(2_500, to);
+        let measuring = Measuring {
+            selector: selector.clone(),
+            nodes: 0,
+        };
+        let extent = Provider::<Measure>::execute(&cold, measuring).await?;
+        let extent = extent.expect("the index is there to measure by");
+        if extent.leaves > 1 {
+            break (selector, extent.leaves, extent.entries);
+        }
+    };
+    assert!(leaves <= FEW, "fifty rows more are in few leaves: {leaves}");
+    let mut row = Match::new();
+    row.bind(&Term::<Any>::var("item"), Value::Entity("item:0".parse()?))?;
+    let begun = [row.clone(), row];
+    let rows = || -> Rows<'_> { Box::pin(stream::iter(begun.clone().map(Ok))) };
+    let (chosen, found) = choose(&cold, range, None, rows, cell).await;
+    let counted = Way::Range {
+        rows: Some(entries as usize),
+        beside: false,
+        rest: false,
+    };
+    assert_eq!(chosen, counted, "counted by the index over its leaves");
+    let found = found.expect("the rows it has begun");
+    assert_eq!(Selection::try_vec(found).await?, begun, "handed on whole");
     // One value, in cells it wins and cells it loses.
     for value in [0, 100, 200, 300, 301, APART, APART + 100, APART + 200] {
         let expected: BTreeSet<_> = winners
