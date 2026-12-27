@@ -167,6 +167,9 @@ pub struct TypeEnv {
     /// The slots that hold values of their type whatever the body binds,
     /// where the body is one that is known of.
     typed_slots: Typed,
+    /// Whether a variable the head requires was taken as present though only
+    /// a record's optional member binds it (see [`Self::infer_requiring`]).
+    relaxed: bool,
     /// The variables whose reads read a number in more than one way
     /// ([`Self::reads_apart`]).
     apart: HashSet<String>,
@@ -233,6 +236,9 @@ impl TypeEnv {
     /// variables `required`. One of them that only a record's optional
     /// member binds is present where another member requires it, so the
     /// rule concludes from the rows that hold it.
+    ///
+    /// A rule stored before such a head was refused where it is written is
+    /// read so (see [`Self::relaxed`]).
     pub(crate) fn infer_requiring(
         premises: &[Premise],
         head: &[(String, Kind)],
@@ -285,6 +291,7 @@ impl TypeEnv {
         // introduces none of its own.
         // Worked out once, where a pattern first needs it.
         let mut optional: Option<HashSet<String>> = None;
+        let mut relaxed = false;
         // The variables a read whose whole value may be missing binds: each
         // read of them meets the others in one number type only, whichever
         // comes first. Dialog-DB reads such a read through the type of the
@@ -323,8 +330,9 @@ impl TypeEnv {
                 // typed by its shape and its leaves, not as the
                 // variable standing for the whole.
                 if let Some(pattern) = shape {
-                    let optional =
-                        optional.get_or_insert_with(|| Self::declared_optional(premises, required));
+                    let optional = optional.get_or_insert_with(|| {
+                        Self::declared_optional(premises, required, &mut relaxed)
+                    });
                     Self::infer_shape(
                         &mut ctx,
                         pattern,
@@ -591,7 +599,14 @@ impl TypeEnv {
             by_name,
             narrowings,
             dead_optionality,
+            relaxed,
         })
+    }
+
+    /// Whether a variable the head requires was taken as present though only
+    /// a record's optional member binds it.
+    pub(crate) fn relaxed(&self) -> bool {
+        self.relaxed
     }
 
     /// Resolve a unifier variable to its current best kind: the
@@ -1617,8 +1632,12 @@ impl TypeEnv {
     /// has `required` is not optional for being such a member. A record that
     /// is read holds each member its pattern names with no type, so a
     /// variable that is such a member is not among them ([`read_members`]).
-    /// One that an equality ties to any of these is.
-    fn declared_optional(premises: &[Premise], required: &dyn Fn(&str) -> bool) -> HashSet<String> {
+    /// One that an equality ties to any of these is. `relaxed` says whether there is one.
+    fn declared_optional(
+        premises: &[Premise],
+        required: &dyn Fn(&str) -> bool,
+        relaxed: &mut bool,
+    ) -> HashSet<String> {
         let mut optional = HashSet::new();
         let mut members = HashSet::new();
         for premise in premises {
@@ -1644,7 +1663,9 @@ impl TypeEnv {
                 }
             }
         }
+        let found = members.len();
         members.retain(|name| !required(name));
+        *relaxed |= members.len() < found;
         optional.extend(members);
         if !optional.is_empty() {
             // One set equal to an optional variable is missing where it is.

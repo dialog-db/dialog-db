@@ -2107,6 +2107,7 @@ pub(crate) fn rule_of(
             descriptor.deduce.needs = needs;
             let rule = descriptor
                 .compile()
+                .and_then(DeductiveRule::strict)
                 .map_err(|error| rule_refused(error, &first))?;
             Step::Deduce(Box::new(concluding_somewhere(rule)?))
         }
@@ -2120,6 +2121,7 @@ pub(crate) fn rule_of(
             Step::Induce(Box::new(
                 descriptor
                     .compile()
+                    .and_then(InductiveRule::strict)
                     .map_err(|error| rule_refused(error, &first))?,
             ))
         }
@@ -4375,7 +4377,11 @@ fn deductive(
     let mut descriptor: DeductiveRuleDescriptor =
         serde_json::from_value(written).map_err(|error| refused("the rule", error))?;
     descriptor.when.extend(patterns);
-    concluding_somewhere(descriptor.compile().map_err(refusal)?)
+    let rule = descriptor
+        .compile()
+        .and_then(DeductiveRule::strict)
+        .map_err(refusal)?;
+    concluding_somewhere(rule)
 }
 
 /// `rule`, refused where its head names what can be no layer.
@@ -4492,14 +4498,17 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
         // named as written, not by the rule's identity.
         TypeError::RequiredHeadFromOptional { variable, .. } => {
             let name = variable.trim_start_matches('?');
-            let written = match crate::syntax::unwritten(name) {
-                true => "a value its head concludes".to_string(),
-                false => format!("?{name}"),
+            let (written, instead) = match crate::syntax::unwritten(name) {
+                true => (
+                    "a value its head concludes".to_string(),
+                    "a variable".to_string(),
+                ),
+                false => (format!("?{name}"), format!("`?{name}`")),
             };
             Error::Refused(format!(
-                "the rule's head says {written}, which only an optional premise binds: where \
-                 the value is absent the rule would conclude nothing; bind it from a premise \
-                 that holds a value, or read it through a rule, `(assert HEAD premise…)`, which keeps the answer"
+                "the rule's head says {written}, which only an optional premise binds, by an \
+                 `(option …)`: where the value is absent the rule would conclude nothing; write \
+                 {instead} in place of that `(option …)`, to read only what holds a value"
             ))
         }
         error => refused("the rule", error),
@@ -4543,6 +4552,7 @@ fn induce(rule: &Rule, read: &Read, head: &str) -> Result<InductiveRule, Error> 
     descriptor.when.extend(patterns);
     descriptor
         .compile()
+        .and_then(InductiveRule::strict)
         .map_err(|error| rule_refused(error, read))
 }
 
