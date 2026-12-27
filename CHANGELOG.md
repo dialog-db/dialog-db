@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### A constant that several claims of one name hold is refused with advice that works
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
+
+Where `:k/a` is claimed as `natural` for one attribute and as `integer` for
+another, `(assert (c:1 :k/a 1))` fits both and is refused. The refusal said to
+type the value, and `(natural 1)` was refused with the same words.
+
+What this changes for you:
+
+- A value with no variable in it is refused with the claims it fits, each with
+  its attribute, and the advice to claim the one meant under a name of its own:
+  `(claim :mine/a :the xyz.k/a :as natural)`.
+- A value with a variable is told both ways, that one and to type the
+  variable, `(natural ?x)`.
+- What is refused and what is accepted is as before, and so is the variant,
+  `Error::Several`. Its texts differ.
+
+Why: a refusal says what its author can do, and that has to be accepted.
+
 ### A rule about syntax may say `:in :memory`
 
 [#2029](https://github.com/dialog-db/dialog-db/pull/2029), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).

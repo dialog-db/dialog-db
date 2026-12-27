@@ -2586,17 +2586,21 @@ impl Relations {
                     [] => several,
                     named => named,
                 };
-                // Of one type, as documents checked apart leave them: no
-                // value tells them apart, so each is said with what it is
-                // claimed for.
-                if meant.iter().all(|claim| claim.same_signature(meant[0])) {
+                // No type tells them apart where they are of one, as
+                // documents checked apart leave them, or where the value
+                // holds no variable to type: a constant is held by each
+                // (#1187). So each is said with what it is claimed for.
+                let mut variables = Vec::new();
+                value.variables(&mut variables);
+                let apart = "claim the attribute meant under a name of its own, and use that name";
+                if variables.is_empty() || meant.iter().all(|claim| claim.same_signature(meant[0]))
+                {
                     return Err((
                         None,
                         Error::Several(
                             written,
                             listed(meant, &|claim| claim.spelled().to_string()),
-                            "claim the attribute meant under a name of its own, and use that name"
-                                .into(),
+                            apart.into(),
                         ),
                     ));
                 }
@@ -2605,7 +2609,9 @@ impl Relations {
                     Error::Several(
                         written,
                         listed(several, &Claim::signature),
-                        "type its value, `(text ?x)`, or write a constant of one type".into(),
+                        format!(
+                            "type a variable of its value as the one meant is typed, `(text ?x)`, or {apart}"
+                        ),
                     ),
                 ))
             }
