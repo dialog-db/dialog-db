@@ -536,7 +536,7 @@ impl TypeEnv {
                 .sized_view()
                 .filter(|view| open.sized_view() != Some(*view))
                 .is_some()
-                && membership.intersect(Primitive::NUMERIC) == Some(membership);
+                && membership.intersect(Primitive::NUMBERS) == Some(membership);
             if !viewed
                 && (membership == target.primitive_part()
                     || !membership.includes(target.primitive_part()))

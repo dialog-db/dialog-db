@@ -4610,6 +4610,10 @@ What this changes for you:
   where the rule reads the number through another type (`natural`, or a decimal
   of other places) or computes it: it is looked for among all the rows the rule
   concludes.
+- A rule that reads a `decimal` and concludes a sized whole number, `natural8`
+  of a `decimal`, reads the number through that type as it does one read as a
+  `natural` or a `float`: a stored 4.3 is concluded as 4. It was concluded as
+  4.3, so a read of 4, also through a second rule, did not find it.
 
 Why: the number was put into the rule's body as one written there, which is
 met by the number stored. What is asked for is the number the rule concludes.
