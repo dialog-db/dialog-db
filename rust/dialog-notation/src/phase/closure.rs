@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::Error;
 use crate::primitive::{FOLDS, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
-use crate::view::shape::spread::{Gather, is_rows};
+use crate::view::shape::spread::{Gather, is_rows, parts};
 
 /// The variable under `term`, when it is written under `(:optional …)`.
 fn optional_variable(term: &Syntax) -> Option<&str> {
@@ -962,14 +962,37 @@ fn is_fold(word: &str) -> bool {
     FOLDS.contains(&word) || word == LIST || word == "distinct"
 }
 
-/// Into `found`, the variables of each row `head` repeats, `... #{[:li ?v]}`.
+/// Into `found`, the variables `row` shows itself, and not those of a row it
+/// repeats.
+fn of_a_row(row: &Syntax, found: &mut Vec<String>) {
+    match row {
+        _ if is_rows(row) => {}
+        Syntax::Application(operator, operand) => {
+            of_a_row(operator, found);
+            for part in operand.items.iter().chain(operand.terms.values()) {
+                of_a_row(part, found);
+            }
+        }
+        Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+            of_a_row(key, found);
+            of_a_row(value, found);
+        }),
+        Syntax::Tuple(items) => items.iter().for_each(|item| of_a_row(item, found)),
+        _ => row.variables(found),
+    }
+}
+
+/// Into `found`, the variables of each row `head` repeats, `... #{[:li ?v]}`,
+/// and the key of each it repeats in the order of one.
 fn repeated(head: &Syntax, found: &mut Vec<Vec<String>>) {
     match head {
         Syntax::Application(_, operand) => {
-            if is_rows(head) {
-                let mut row = Vec::new();
-                head.variables(&mut row);
-                found.push(row);
+            if let Some((row, key)) = parts(head) {
+                let mut own = Vec::new();
+                of_a_row(row, &mut own);
+                found.push(own);
+                // What the rows are in the order of is a variable too.
+                found.extend(key.map(|key| vec![key.to_string()]));
             }
             for part in operand.items.iter().chain(operand.terms.values()) {
                 repeated(part, found);

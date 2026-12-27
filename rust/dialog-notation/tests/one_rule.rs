@@ -596,7 +596,9 @@ const MACROS: &[(&str, &[&str])] = &[
 async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
-    let claims = "(claim (:o/a any) :xyz.o/a) (claim (:o/b any) :xyz.o/b) (claim (:o/n any) :xyz.o/n) (claim (:o/page any) :xyz.o/page)";
+    let claims = "(claim (:o/a any) :xyz.o/a) (claim (:o/b any) :xyz.o/b) (claim (:o/n any) :xyz.o/n) (claim (:o/page any) :xyz.o/page)
+        (claim (:c/item* {text text}) :xyz.c.item) (assert (t:1 :c/item* {\"one\" \"x\" }))
+        (assert (t:1 :c/item* {\"two\" \"y\"}))";
     let gathered =
         "(concept (?t :k/all {:k ?k :all (FOLD ?p)}) (?t :c/b ?k) (?t :c/other* ?p) (?k = ?p))";
     let tied = "(deduce {:when #{(?t :c/b ?b) (?t :c/s ?s) (?t :c/other* ?o) (?b = ?s)}
@@ -607,18 +609,33 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let row = "(deduce (?t :o/n (count ?o)) (?t :c/other* ?o) (?t = t:1))";
     let rows = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/other* ?x) (?x = "x")}
                            :assert #{(?t :o/page {:title ?b :items [... #{{:text ?x}}]})}})"#;
+    let keyed = "(deduce {:when #{(?t :c/b ?b) (?t :c/item* {?at ?x}) TIE}
+                          :assert #{(?t :o/page {:title ?b :items [... {?at {:text ?x}}]})}})";
+    let nested = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/s ?y) (?t :c/other* ?x) (?y = "x")}
+        :assert #{(?t :o/page {:title ?b :items [... #{{:kind ?y :of [... #{{:text ?x}}]}}]})}})"#;
+    let listed: &[&str] = &[
+        r#"(t:1 :o/page {:title "x" :items [{:text "x"}]})"#,
+        r#"(t:2 :o/page {:title "x" :items []})"#,
+        r#"(t:3 :o/page {:title "q" :items []})"#,
+    ];
     let cases: Vec<(String, &str, &[&str])> = vec![
-        (alone.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),
-        (row.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),
         (
-            rows.into(),
+            keyed.replace("TIE", r#"(?at = "one")"#),
+            "(select (?t :o/page ?r))",
+            listed,
+        ),
+        (
+            nested.into(),
             "(select (?t :o/page ?r))",
             &[
-                r#"(t:1 :o/page {:title "x" :items [{:text "x"}]})"#,
+                r#"(t:1 :o/page {:title "x" :items [{:kind "x" :of [{:text "x"} {:text "y"}]}]})"#,
                 r#"(t:2 :o/page {:title "x" :items []})"#,
                 r#"(t:3 :o/page {:title "q" :items []})"#,
             ],
         ),
+        (alone.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),
+        (row.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),
+        (rows.into(), "(select (?t :o/page ?r))", listed),
         (
             gathered.replace("FOLD", "distinct"),
             "(select (?t :k/all ?r))",
