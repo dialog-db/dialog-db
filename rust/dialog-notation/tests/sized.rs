@@ -127,7 +127,7 @@ async fn it_refuses_a_sized_float_wherever_a_type_is_written() -> Result<()> {
     for word in ["float32", "float64"] {
         for form in [
             "(claim :reading/size :the xyz.reading/size :as SIZED)",
-            "(claim :reading/size* :the xyz.reading/size :as SIZED)",
+            "(claim :reading/size :the xyz.reading/size :as SIZED)",
             "(claim :reading/both :the xyz.reading/both :as {:size SIZED :unit text})",
             "(claim :reading/both :the xyz.reading/both :as {:size (option SIZED)})",
             "(claim :reading/named :the xyz.reading.named :as {text SIZED})",

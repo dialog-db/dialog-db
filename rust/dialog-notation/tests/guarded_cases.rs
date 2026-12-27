@@ -19,7 +19,7 @@ use spellings::orders;
 
 const CLAIMS: &str = "(claim :c/s :the xyz.c/s :as [:done :todo])
     (claim :c/wide :the xyz.c/wide :as [:done :huge])
-    (claim :out/s* :the xyz.out/s :as [:done :todo])
+    (claim :out/s :the xyz.out/s :as [:done :todo])
     (assert (c:1 :c/s :done))
     (assert (c:2 :c/wide :huge))";
 
@@ -103,11 +103,11 @@ async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
     let claims = "(claim :c/on :the xyz.c/on :as text)
         (claim :c/s :the xyz.c/s :as [:done :todo]) (claim :c/other :the xyz.c/s :as [:done :huge])
         (claim :c/r :the xyz.c/r :as {:m [:done :todo]}) (claim :c/r2 :the xyz.c/r :as {:m [:done :huge]})
-        (claim :c/k* :the xyz.c.k :as {text [:done :todo]}) (claim :c/k2* :the xyz.c.k :as {text [:done :huge]})
-        (claim :c/many* :the xyz.c/many :as [:done :todo]) (claim :c/many2* :the xyz.c/many :as [:huge])
+        (claim :c/k :the xyz.c.k :as {text [:done :todo]}) (claim :c/k2 :the xyz.c.k :as {text [:done :huge]})
+        (claim :c/many :the xyz.c/many :as [:done :todo]) (claim :c/many2 :the xyz.c/many :as [:huge])
         (claim :c/any :the xyz.c/any :as any) (claim :c/list :the xyz.c/list :as any)
         (claim :c/none :the xyz.c/none :as [:done :todo])
-        (claim :out/s* :the xyz.out/s :as [:done :todo])";
+        (claim :out/s :the xyz.out/s :as [:done :todo])";
     let facts = "(assert (c:1 :c/on \"a\")) (assert (c:2 :c/on \"a\"))
         (assert (c:1 :c/s :done)) (assert (c:2 :c/other :huge))
         (assert (c:1 :c/many* :done)) (assert (c:2 :c/many2* :huge))
@@ -166,7 +166,7 @@ async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()>
     for upgrade in [false, true] {
         // Under a claim that lists nothing the rule is stored as one written
         // into the listing was before.
-        let before = format!("{sources} (claim :out/s* :the xyz.out/s :as entity)");
+        let before = format!("{sources} (claim :out/s :the xyz.out/s :as entity)");
         let mut notebook = Notebook::open().await?;
         notebook.submit(&format!("{before} {rule}")).await?;
         notebook
@@ -192,7 +192,7 @@ async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()>
         notebook.reopen(&[sources])?;
         notebook
             .submit(&format!(
-                "(claim :out/s* :the xyz.out/s :as [:done :todo]) {rule}"
+                "(claim :out/s :the xyz.out/s :as [:done :todo]) {rule}"
             ))
             .await?;
         let mut rows = notebook.submitted(READ).await?.0;
@@ -224,7 +224,7 @@ async fn it_gives_the_fallback_for_a_case_its_target_does_not_list() -> Result<(
                 .submit(
                     "(claim :c/on :the xyz.c/on :as text) (claim :c/s :the xyz.c/s :as [:done :todo])
                      (claim :c/other :the xyz.c/s :as [:done :huge])
-                     (claim :out/s* :the xyz.out/s :as [:done :todo])",
+                     (claim :out/s :the xyz.out/s :as [:done :todo])",
                 )
                 .await?;
             notebook

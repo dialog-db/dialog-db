@@ -9,7 +9,7 @@
 ; collection, each member under its order key, which a rule of the
 ; list's own concludes, and the list names the view that draws its
 ; members. A key is a name, so a list orders by text.
-(claim :list/item* :the xyz.list.item :as {text entity})
+(claim :list/item :the xyz.list.item :as {text entity})
 (claim :list/view :the xyz.list/view :as text)
 
 ; A window: which list, and the range of its keys shown, `from`

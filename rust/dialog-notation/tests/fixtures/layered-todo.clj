@@ -32,9 +32,9 @@
 ; position the first member of an empty list takes. The list's todos and
 ; their positions are kept per layer, in the layer edits go to; the
 ; sidebar's layers live in memory.
-(claim :sidebar/layer* :the app.sidebar/layer :as entity)
+(claim :sidebar/layer :the app.sidebar/layer :as entity)
 (claim :layer/position :the app.layer/position :as text)
-(claim :todo/item* :the app.todo/item :as entity)
+(claim :todo/item :the app.todo/item :as entity)
 (claim :todo/position :the app.todo/position :as text)
 
 (assert (memory: :layer/label "Base" :layer/position "N"))

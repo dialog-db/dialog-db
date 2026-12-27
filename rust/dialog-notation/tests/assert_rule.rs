@@ -19,7 +19,7 @@ const CLAIMS: &str = "
 (claim :grocery/name :the app.grocery/name :as text)
 (claim :grocery/done :the app.grocery/done :as boolean)
 (claim :grocery/open :the app.grocery/open :as text)
-(claim :grocery/tag* :the app.grocery/tag :as natural)
+(claim :grocery/tag :the app.grocery/tag :as natural)
 (claim :grocery/card :the app.grocery/card :as {:name text})
 (claim :grocery/page :the app.grocery/page :as {:html any})
 (claim :grocery/top :the app.grocery/top :as {:tag natural})
@@ -172,7 +172,7 @@ fn it_is_a_rule_where_only_an_equality_must_hold() -> Result<()> {
 #[dialog_common::test]
 async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
     const MORE: &str = "
-(claim :grocery/aisle* :the app.grocery.aisle :as {text text})
+(claim :grocery/aisle :the app.grocery.aisle :as {text text})
 (claim :grocery/count :the app.grocery/count :as integer)
 (claim :grocery/weight :the app.grocery/weight :as float)";
     let mut notebook = Notebook::open().await?;
