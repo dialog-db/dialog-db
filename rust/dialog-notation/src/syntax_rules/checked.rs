@@ -22,7 +22,7 @@ use crate::declare::{Declaration, DeclarationSource};
 use crate::live::Reader;
 use crate::phase;
 use crate::phase::claim::{APPROVED, Claim, Relations, claimed};
-use crate::syntax::Said;
+use crate::syntax::{Said, WHILE};
 use crate::view::shape::ShapeError;
 use crate::{
     Analyzer, Checked, Diagnostic, Error, Parsed, Query, Segment, Severity, Step, Syntax, Written,
@@ -1487,8 +1487,8 @@ fn is_definition(form: &Syntax, words: &phase::Words) -> bool {
     if let Some(parts) = phase::expand::several(form) {
         return parts.iter().any(|part| is_definition(part, words));
     }
-    match form.applies() {
-        Some("deduce" | "deduce*" | "induce" | "effect" | "concept" | "claim") => true,
+    match form.word() {
+        Some("deduce" | "deduce*" | "induce" | "effect" | WHILE | "claim") => true,
         Some(word) if words.builtins().any(|own| own == word) => {
             let made = words.steps(form).ok();
             let made = made.and_then(|mut steps| steps.pop());
