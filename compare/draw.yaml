@@ -1,0 +1,15 @@
+xyz.tonk.site!:
+  this: s:9
+  path: "/p"
+  anchor: "a"
+  space: "sp"
+  branch: "main"
+  replica: v:1
+  branch-entity: v:2
+  profile-branch: "pb"
+  route: v:3
+  concept: tonk:space/route
+  model: "inspector"
+  entity: full:inspector
+  view: "ui"
+  repo: "r"

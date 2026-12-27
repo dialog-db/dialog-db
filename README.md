@@ -6,6 +6,7 @@ their views, events and elements.
 
 - `library/`: the port. The three files are checked and applied as one document,
   `core.clj` first.
+  `views.clj` is read after them.
 - `facts/`: programs over it. `+` writes, `>` prints rows, `live` keeps a select.
 - `one.py`: puts the library and a file of facts into one script for `probe.rs`.
 - `probe.rs`: goes into `rust/dialog-notation/examples/`, with the features
@@ -40,3 +41,7 @@ the rules, compared by eye.
 
 The YAML side was read by tonk's `wip/dialog-0.6-trial` at 5d6ef2e. `; GAP:` in
 the files marks what has no spelling or is known to answer otherwise.
+
+`draw.rs` draws the views of a file of forms, one a line; `compare/drawgen.py`
+writes its facts and draws, and `compare/drawcmp.py` compares the elements with
+those of `tonk render`, run by a wrapper `$TONK_DIR/tk/t.sh`.
