@@ -196,8 +196,8 @@ holds the full one:
 ({:of ?0 :with ?1} dialog/math-sum ?2)   ; stored
 ```
 
-So `math-sum` is now `math-sum`, `text-upper-case` `text-upper-case`,
-`entity-from` `entity-from`, `syntax-read` `syntax-read`, and `position`
+So `math/sum` is now `math-sum`, `text/upper-case` `text-upper-case`,
+`entity/from` `entity-from`, `syntax/read` `syntax-read`, and `dialog/position`
 may be written `position`. A pick in a primitive form is `claim-one`,
 `claim-many`, `claim-max` or `claim-min`. `=`, `<`, `starts-with` and
 `coalesce` are written as before, and stored as `dialog/=` and so on.
@@ -205,7 +205,7 @@ may be written `position`. A pick in a primitive form is `claim-one`,
 
 What this changes for you:
 
-- Text of the notation that says `math-sum` or `claim-one` is refused,
+- Text of the notation that says `math/sum` or `claim/one` is refused,
   `Error::UnknownFormula`, and the message gives the new name.
   `scripts/rename-formulas.py PATH` in the repository respells files.
 - Any other formula there is none of is refused as `Error::UnknownFormula` too,
@@ -469,7 +469,7 @@ the short `deduce` and `deduce*`, are expanded by Rust.
 
 What this changes for you:
 
-- `syntax-analyze` inside a query no longer expands a document's own rules
+- `syntax/analyze` inside a query no longer expands a document's own rules
   about syntax: it has no branch to evaluate them over. Such a rule is refused
   there, `Error::Unsupported`, and a use of it is a form nothing says. A check
   (`check`, `check_forms`, `check_trees`) expands them as before.
@@ -753,14 +753,14 @@ of what the part writes.
 What this changes for you:
 
 - Type tests, `(?x = 1)`, `(?x = [1])`, ``(?x = `(foo 1))``, `(?x > 1)` and
-  `(?xs collection-member 1)` hold of the parts they say, and all but the last
+  `(?xs collection/member 1)` hold of the parts they say, and all but the last
   may stand under `unless`.
 - What cannot be asked of a part is refused by `check` (`Error::Refused`): a
   formula over it, one part ordered against another, a test of a part that
-  another rule passed on (after a backtick, ``(?p = `(foo 1))``, it is compared), and `(unless (?xs collection-member 1))`.
+  another rule passed on (after a backtick, ``(?p = `(foo 1))``, it is compared), and `(unless (?xs collection/member 1))`.
 - The key `{?k ?v}` takes is the keyword it is written as: `(app/o ?k ?v)` gives
   `(app/o :k 1)` where it gave `(app/o k 1)`.
-- `(?xs collection-member ?x)` over the rest of a call gives its parts.
+- `(?xs collection/member ?x)` over the rest of a call gives its parts.
 
 Why: a test that can never hold is a rule that silently does the opposite of what
 it says under `unless`.
@@ -880,7 +880,7 @@ written out, a constant; a part written `... PATTERN` takes every member
 that fits `PATTERN`; `... ?rest` alone is the set of the members no other
 part took. What `... PATTERN` collects is written back under `...` in what
 the rule concludes and read nowhere else. A row for each member is asked
-for by a formula: `#{... ?effects}` with `(?effects collection-member
+for by a formula: `#{... ?effects}` with `(?effects collection/member
 ?effect)` and an equality that takes the member apart, ``(?effect =
 `(assert ?fact))``. In a map pattern a key that is written has to be in the
 map; one that may be left out is written `(option PATTERN)`.
@@ -1058,7 +1058,7 @@ What this changes for you:
   rules, and nothing called it; what tells a rule from another is
   `Rules::told`.
 - A rule about syntax whose set pattern takes a run (`#{... (assert ?a)}`)
-  and reads each member of it by `collection-member` costs the inversion
+  and reads each member of it by `collection/member` costs the inversion
   what it did before set patterns: a run read only that way is kept as one
   fact a member, and a form whose run took no member keeps nothing for that
   rule. What a rule concludes is unchanged.
@@ -1100,7 +1100,7 @@ What this changes for you:
   neither is the more specific (`#{?p ?q}`, two open maps of different
   keys), `PartAndRun` where a part written alone and a run are alike
   (`#{?first ... ?rest}`: a set has no first member, so say that a run is
-  not empty by a premise over what it takes, `(?rest collection-member _)`,
+  not empty by a premise over what it takes, `(?rest collection/member _)`,
   and use a list where a first item is meant), and `CannotTell` where the
   check cannot decide. Two parts no member can fit both of are accepted,
   `#{(assert ?a) (retract ?b)}`. Two open maps written alike, `#{...
@@ -1142,12 +1142,12 @@ What this changes for you:
   for its parts, so `#{(assert ?fact) ... ?others}` matched once for each
   `assert`. It now means exactly one `assert` and the others. Every member
   of a kind is a run and a premise over it: `#{... (assert ?facts) ...}`
-  with `(?facts collection-member ?fact)`. A pattern matches a form in one
+  with `(?facts collection/member ?fact)`. A pattern matches a form in one
   way, so the refusal of a form matched in more than 1024 ways is gone.
 - A rule about syntax of today's expander may say that what a variable took
-  holds a member, `(?assert collection-member _)`, among its premises.
+  holds a member, `(?assert collection/member _)`, among its premises.
 - `collection/apart`, which this section's earlier work added and no
-  release had, is removed: a pattern, or `collection-partition`, says what
+  release had, is removed: a pattern, or `collection/partition`, says what
   it was for.
 
 Why: a set has no order, so a pattern that named "the first member and the
@@ -1158,11 +1158,11 @@ pass, and is the same on every replica.
 
 ### A premise parts a list or a set by a pattern
 
-`collection-partition` (`dialog-query`, `constraint::Partition`) takes a
+`collection/partition` (`dialog-query`, `constraint::Partition`) takes a
 list or a set under `of` and a pattern under `by`, and gives the members
 that fit the pattern under `match` and the others under `rest`, each a
 collection of the kind it was given, a list in the order it had:
-``({:of #{:a '(assert :b) :c} :by ['assert _]} collection-partition {:match
+``({:of #{:a '(assert :b) :c} :by ['assert _]} collection/partition {:match
 ?asserts :rest ?others})``.
 
 What this changes for you:
@@ -1176,9 +1176,9 @@ What this changes for you:
   parts of a member are alike, and none binds or reads a variable of the
   rule, so two rules that differ in what they call them are one rule.
 - The notation writes it as a premise of two records, `({:of ?effects :by
-  [:assert _]} collection-partition {:match ?asserts :rest ?others})`,
+  [:assert _]} collection/partition {:match ?asserts :rest ?others})`,
   in any rule and in a rule of the primitive forms.
-- It is named beside `collection-member`, not `set/partition`, since it
+- It is named beside `collection/member`, not `set/partition`, since it
   parts a list as well.
 
 Why: it is what a set pattern is made of, said as a premise for a rule that
@@ -1258,7 +1258,7 @@ read it short of a formula for each length.
   its pattern, and sets the rule aside as it does any rule it cannot read.
 - A set pattern is stored under `set` (the parts written alone) and `runs`
   in a pattern's wire form, the set a rule concludes under `members` in
-  place of `set`, and `collection-partition` is a premise no
+  place of `set`, and `collection/partition` is a premise no
   release before this one knows. Such a release does not decode a rule that
   holds either, and sets it aside and reports it as it does any rule it
   cannot read, while everything else answers as before (not run against an
@@ -1507,9 +1507,9 @@ What this changes for you:
 - Operands read as a whole number and as a float, `(natural ?n)` plus
   `(float ?f)`, are refused in every order, as release 0.5.0 refuses them.
   They were accepted in some. Read both as floats, or make the float whole
-  with `math-floor`, `math-round` or `math-truncate`. A formula's result may
+  with `math/floor`, `math/round` or `math/truncate`. A formula's result may
   still be read as another number type: the two are compared, not computed.
-- `(?t text-length ?n) (integer ?n)` is accepted in every order. So is a
+- `(?t text/length ?n) (integer ?n)` is accepted in every order. So is a
   formula whose result is read as another number type than its operands, and
   one of a natural and an integer. Each was accepted in some orders, and
   answered rightly there.
@@ -2010,7 +2010,7 @@ numbers.
 
 What this changes for you:
 
-- `({:of ?x :by 2} math-quotient ?r)` with `?x` a `natural8` 3 gives `1.5`. It
+- `({:of ?x :by 2} math/quotient ?r)` with `?x` a `natural8` 3 gives `1.5`. It
   gave `1.0`. By `?x`, `2` divided gives `0.6666666666666666` and gave `0.0`.
 - A select that divides such a number answers the field as it is stored, `3`.
   It answered `3.0`.
@@ -2524,14 +2524,14 @@ What this changes for you:
   gives a top-level write as `(assert FACT)`, not as an `induce` with no
   premises, and takes no step to; `phase::handler::send` and the primitive
   form of a send say the entity itself, not a premise that derives it.
-  `syntax-expand` answers so too. What must not hold prints as `(unless P)`
+  `syntax/expand` answers so too. What must not hold prints as `(unless P)`
   in `:when`.
 - A refusal of a fact with no subject says the fact as written, not
   `(?invocation :todo/note …)`, and one that leaves a variable open says
   so in place of Dialog-DB's own error. So does a top-level write whose
   entity is a variable, `(assert (?t :todo/title "x"))`, which said only
   the domain.
-- `(assert FACT)` takes a primitive fact, `(:memory claim-one {…})`, as
+- `(assert FACT)` takes a primitive fact, `(:memory claim/one {…})`, as
   `induce` does.
 - A rule about syntax is for a word: `phase::Rule::read` refuses one whose
   pattern applies none, `(expand ?form)`. A document's was refused
@@ -2698,9 +2698,9 @@ What this changes for you:
 - A few rules that compiled are refused. Their typing stopped before a type
   reached the premise it does not fit. An integer `?a` and a `decimal(2)` `?c`
   with `(?c = ?b) (?a = ?b) (?a > 0) (?a > (integer -4)) (?b > 4.0)`, where
-  `?b` is the `math-quotient` of `4.0` by `0`, is refused with
-  `TypeError::TypeInference`: `math-quotient` makes no decimal, and
-  `decimal-quotient` does. The same rule without its last bound was refused
+  `?b` is the `math/quotient` of `4.0` by `0`, is refused with
+  `TypeError::TypeInference`: `math/quotient` makes no decimal, and
+  `decimal/quotient` does. The same rule without its last bound was refused
   before too.
 
 Why: a rule arrives from a peer already written, and one that never finishes
@@ -3315,8 +3315,8 @@ read from a fact gave an infinity.
 
 What this changes for you:
 
-- `(?k = 0) ({:of ?x :by ?k} math-quotient ?r)` answers nothing, as
-  `({:of ?x :by 0} math-quotient ?r)` does. It answered `inf`.
+- `(?k = 0) ({:of ?x :by ?k} math/quotient ?r)` answers nothing, as
+  `({:of ?x :by 0} math/quotient ?r)` does. It answered `inf`.
 - A `float` field that holds `0.0` or `-0.0` divides nothing. It gave `inf` or
   `-inf`. `Quotient` built in Rust does the same, and `Number::divide` gives
   `None` for a float zero.
@@ -3814,7 +3814,7 @@ What this changes for you:
 - A head that elects what only it reads, `(select (?t :c/v* (max
   ?v)))`, answers as before, and so does one whose value only a
   comparison names, `(0 < ?v)`, only a formula's input, `({:of ?v
-  :with 1} math-sum ?n)`, or only a premise under `unless`: these read
+  :with 1} math/sum ?n)`, or only a premise under `unless`: these read
   `?v` and bind it not. A read, either side of an equality, and a
   formula's output may bind it: a head beside one folds or is refused.
   So `(select (?t :c/v* (max ?v)) (?v = ?w))`, which elected `:c/v*`
@@ -3830,7 +3830,7 @@ What this changes for you:
   which turns these refusals into answers). Refused:
   - a premise that is not plain, a fact of several relations, infix
     arithmetic, `:in`, `(option …)`, `unless`, or a supplied formula,
-    `syntax-read`, `Error::Unsupported`, naming the premise and the
+    `syntax/read`, `Error::Unsupported`, naming the premise and the
     plain forms;
   - a premise reading a variable no other premise binds, a tie of two
     variables nothing reads, `(?q = ?r)`, or a comparison of them,
@@ -3901,6 +3901,39 @@ cannot fold is refused, never read another way.
   laid family `dialog.n.h`. A commit already refused a fact under that
   name, and a read never answers a stored one. An older release reads
   what this one writes as before.
+
+### A field a rule concludes into elects among the values of the type asked for
+
+[#1799](https://github.com/dialog-db/dialog-db/pull/1799), for
+[#1530](https://github.com/dialog-db/dialog-db/issues/1530).
+
+A field of one value may hold `1` and then `"x"`, and a read for a number
+answers `1`. Once a rule concluded into the same relation, the read elected
+`"x"` before it looked at the type, and found nothing.
+
+What this changes for you:
+
+- With `1` and then `"x"` stored in `:k/e`, and a `deduce` that concludes
+  `:k/e`, `(?t :k/e ?v) (?v = 1)` and `(?t :k/e 1)` answer `1` in a rule, a
+  concept, an effect and an `induce`, as they do where no rule concludes there.
+  `unless` over such a read no longer holds.
+- The same goes for a written entity or text, and for a blank with a type,
+  `(?t :k/e (integer _))`.
+- So it is where the rules are on a cycle, `(deduce (?x :k/e ?v) (?x :k/up ?y)
+  (?y :k/e ?v))`. The value such a read elects is an answer to that read
+  alone, so it may be one the rules of the cycle conclude nothing from. Two
+  reads on a cycle still differ (#1824): that of a rule on it which itself
+  reads by a type, and one whose own typed variable changes what it concludes.
+- A read of any type, `(?t :k/e ?v)`, elects the newest value of all, as before.
+
+Why: that a rule may conclude a relation should not change what a stored value
+of it answers.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and there is nothing to run. A stored rule with such
+a read answers by this once it is read by this release, so a replica of an older
+release may derive differently until it is upgraded.
 
 ### Breaking: a check defines nothing until its document is on the branch
 
@@ -4162,7 +4195,7 @@ which premise ran first decided whether there was an answer.
 Numbers of different types are compared by their exact value (#1120), and a
 count was not: `(?b :board/limit ?n) (?b :board/score* (count ?n))` with
 `:board/limit` an `integer` was refused as one that would match nothing. A
-length, `(?w text-length ?n)`, was taken by the check in a select and matched
+length, `(?w text/length ?n)`, was taken by the check in a select and matched
 no integer and no float, and a rule of it failed as it was applied. Both now
 join as a natural that is read does: a count of 3 is the integer 3 and the
 float 3.0.
@@ -4171,7 +4204,7 @@ What this changes for you:
 
 - A count tied to an `integer`, a `float` or a sized number, by one variable or
   by `=`, is taken at the check, where it was refused (`Error::Refused`).
-- **Results differ**: a select that ties a `text-length` to an integer or a
+- **Results differ**: a select that ties a `text/length` to an integer or a
   float answers the rows where they are one number, where it answered none.
 - A rule, a concept or a view of such premises compiles, where
   the check took some orders of them and the apply failed.
@@ -4180,7 +4213,7 @@ What this changes for you:
 - What is no number, a text, a boolean, an entity, a symbol or bytes, is still
   refused beside a count or a length.
 - A select that starts with a count, `(select (?b :board/score* (count ?n))
-  (?b :board/limit ?n) ({:of 6 :by ?n} math-quotient ?q))`, is taken as a rule
+  (?b :board/limit ?n) ({:of 6 :by ?n} math/quotient ?q))`, is taken as a rule
   of its premises is, where it was refused for the order it was written in.
 - A length, a greatest or a least beside a read that may be missing, `(option
   ?n)`, of an `integer` or a `float` relation is still refused, and the check
@@ -5093,7 +5126,7 @@ would break documents that rely on it.
   defined over its claim (to confirm: refusing the concept there
   instead).
 - Such a fact can be taken away by a primitive retract naming the
-  attribute in full, `(induce {:retract #{(:memory claim-one {:the
+  attribute in full, `(induce {:retract #{(:memory claim/one {:the
   :xyz.item/card :of i:2 :is …})}})`, which is let through; a retract
   through the concept's claim is refused. That a stored fact of a
   concept's relation is set aside and reported, not answered beside
@@ -5952,7 +5985,7 @@ What this changes for you:
   - `?n` tied to a natural and to an integer, folded by a select's head
     or sent by a view's handler into a `natural`. So is one tied to an
     integer and a float, into an `integer`.
-  - `?n` made by a sum, a `text-length` or a rounding that fits the
+  - `?n` made by a sum, a `text/length` or a rounding that fits the
     claim, and by a `coalesce` of a wider number: a sum of naturals
     beside `({:source ?d :fallback 0} coalesce ?n)` of an integer, into
     a `natural`.
@@ -5970,9 +6003,9 @@ What this changes for you:
     into a `float32`: declare the field `float`.
   - `?n` made by a formula or a constant that fits the claim and by
     another that does not, in a rule's write as in a fold or a send:
-    `text-length` and a quotient of naturals into a `float32`,
-    `(?n = 5)` and `text-length` into a `float`, `(?n = 1.5)` and a sum
-    of integers into an `integer`, `text-length` and a `coalesce` of a
+    `text/length` and a quotient of naturals into a `float32`,
+    `(?n = 5)` and `text/length` into a `float`, `(?n = 1.5)` and a sum
+    of integers into an `integer`, `text/length` and a `coalesce` of a
     float into a `float`. Give each its own variable and write the one
     the claim takes.
 - `?n` tied to an integer, or a text, and to a boolean, folded into an
@@ -6004,7 +6037,7 @@ Not covered, and as before
 
 - What Dialog-DB's own type inference refuses still follows the order for
   some programs this check accepts, such as arithmetic over a variable
-  tied to an integer and to a `text-length`.
+  tied to an integer and to a `text/length`.
 - Some refusals still say what is written first, for a program refused in
   every order. A variable tied to an integer read and to a text read is
   refused for either read; one tied to `"a"` and to `:todo` lists the two
@@ -6253,7 +6286,7 @@ What this changes for you:
   written claims it was refused already; these were accepted and matched
   nothing:
   - a count, `(?c :c/title ?n) (?c :c/tag* (count ?n))` of a text `:c/title`;
-  - arithmetic, `({:of ?q :with 1} math-sum ?a) (?c :c/title ?b) (?a = ?b)`;
+  - arithmetic, `({:of ?q :with 1} math/sum ?a) (?c :c/title ?b) (?a = ?b)`;
   - a value written out, `(?c :c/title ?n) (?n = 1)`;
   - a count of a value whose read is given a type,
     `(?c :c/any (text ?n)) (?c :c/tag* (count ?n))`.
@@ -6305,8 +6338,8 @@ it goes over one of these limits:
 
 What this changes for you:
 
-- No rule and no query makes a composite, or a text by `text-concatenate`,
-  `text-upper-case` or `text-lower-case`, out of more than 32 MiB, on a cycle or
+- No rule and no query makes a composite, or a text by `text/concatenate`,
+  `text/upper-case` or `text/lower-case`, out of more than 32 MiB, on a cycle or
   not. What is written or read is not made, and may be larger.
 - If a rule of yours outside any cycle makes such a value, or a query does, the
   row that would hold it is missing from the answer: there is no error, and
@@ -6665,7 +6698,7 @@ is, and is written so:
 ```clj
 (effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
   (?todo :todo/status ?s)
-  (?s boolean-not ?next)
+  (?s boolean/not ?next)
   (assert (?todo :todo/status ?next)))
 
 (retract (effect :todo/toggle! @name :app.todo/flip))
@@ -6915,39 +6948,6 @@ What this changes for you:
 Why: a peer can write any bytes under any entity, and must not be able to
 turn off a rule by it.
 
-### A field a rule concludes into elects among the values of the type asked for
-
-[#1799](https://github.com/dialog-db/dialog-db/pull/1799), for
-[#1530](https://github.com/dialog-db/dialog-db/issues/1530).
-
-A field of one value may hold `1` and then `"x"`, and a read for a number
-answers `1`. Once a rule concluded into the same relation, the read elected
-`"x"` before it looked at the type, and found nothing.
-
-What this changes for you:
-
-- With `1` and then `"x"` stored in `:k/e`, and a `deduce` that concludes
-  `:k/e`, `(?t :k/e ?v) (?v = 1)` and `(?t :k/e 1)` answer `1` in a rule, a
-  concept, an effect and an `induce`, as they do where no rule concludes there.
-  `unless` over such a read no longer holds.
-- The same goes for a written entity or text, and for a blank with a type,
-  `(?t :k/e (integer _))`.
-- So it is where the rules are on a cycle, `(deduce (?x :k/e ?v) (?x :k/up ?y)
-  (?y :k/e ?v))`. The value such a read elects is an answer to that read
-  alone, so it may be one the rules of the cycle conclude nothing from. Two
-  reads on a cycle still differ (#1824): that of a rule on it which itself
-  reads by a type, and one whose own typed variable changes what it concludes.
-- A read of any type, `(?t :k/e ?v)`, elects the newest value of all, as before.
-
-Why: that a rule may conclude a relation should not change what a stored value
-of it answers.
-
-#### Compatibility and migration
-
-Nothing stored is rewritten and there is nothing to run. A stored rule with such
-a read answers by this once it is read by this release, so a replica of an older
-release may derive differently until it is upgraded.
-
 ### `(:name! …)` is the claim `:name` in the channel, whatever declares it
 
 Milestone 1.2, C1 (R46 in `design/notation-requirements.md`). A claim
@@ -7033,7 +7033,7 @@ is deleted. A form in an older spelling now fails at the check as any
 form the notation does not know does, or by the ordinary rule it
 breaks; no refusal is written for an older form. A formula has one
 spelling, the relation from a record of its inputs to its output,
-`({:of ?x :with 1} math-sum ?s)`. Comparisons stay infix.
+`({:of ?x :with 1} math/sum ?s)`. Comparisons stay infix.
 
 What this changes for you:
 
@@ -7049,13 +7049,13 @@ What this changes for you:
   `command` and `(:todo/add! {…})`, as `tests/fixtures/layered-todo.clj`
   does. The cases are in `rust/dialog-notation/tests/not_accepted.rs`.
 - The operator and labelled formulas are refused: `(+ ?x ?y)`,
-  `(+ ?a : ?b is: ?c)`, `(?r = (+ ?x : 1))`, `(text-concatenate … is:
-  ?y)`, `(position ?b after: ?lo before: ?hi is: ?at)`,
-  `(id ?t list: ?l text: ?x)`, `(syntax-read text: ?s …)`, and the
+  `(+ ?a : ?b is: ?c)`, `(?r = (+ ?x : 1))`, `(text/concatenate … is:
+  ?y)`, `(dialog/position ?b after: ?lo before: ?hi is: ?at)`,
+  `(id ?t list: ?l text: ?x)`, `(syntax/read text: ?s …)`, and the
   prefix comparisons `(== ?a is: ?b)`, `(= ?a ?b)`, `(< ?a : ?b)`.
-  Write `({:of ?x :with ?y} math-sum ?z)`, `({:member ?b :after ?lo
-  :before ?hi} position ?at)`, `({:list ?l :text ?x} entity-from
-  ?t)`, `({:text ?s} syntax-read {:at ?n :tree ?t})`, `(?a = ?b)`,
+  Write `({:of ?x :with ?y} math/sum ?z)`, `({:member ?b :after ?lo
+  :before ?hi} dialog/position ?at)`, `({:list ?l :text ?x} entity/from
+  ?t)`, `({:text ?s} syntax/read {:at ?n :tree ?t})`, `(?a = ?b)`,
   `(?a < ?b)`.
 - `!=` is gone, with the prelude's `:unequal` rules: `(?a != ?b)` is
   refused as `Error::Unsupported`, as any formula the notation does not
@@ -7750,7 +7750,7 @@ the reviews of #1108 found that is refused is refused in 0.02 to 0.87
 seconds more than its document takes to check without the rule: two
 thousand uses of a rule padded with a hundred thousand parts in 0.78 to
 0.87 seconds, a single form in at most 0.79, four hundred costly uses
-beside a string of four million bytes in 0.26, and a `syntax-bound`
+beside a string of four million bytes in 0.26, and a `syntax/bound`
 whose output would be quadratic in its input in 0.28. A thousand distinct
 costly uses take 2.2 seconds checked form by form, against 0.08 for the
 same forms no rule expands and 0.5 checked whole: each costs its base,
@@ -7799,7 +7799,7 @@ What this changes for you:
   the document no more than a short one, and its own walk an allowance
   for its bytes: twenty uses of a macro each carrying a string of two
   hundred thousand bytes are taken, checked whole or form by form.
-- A document's `syntax-bound` burns budget for every list it puts, so one
+- A document's `syntax/bound` burns budget for every list it puts, so one
   whose output would be quadratic in its input is refused for its budget
   before it is made. The prelude's own `:bound` rule burns none, and a
   `concept` written that way is still quadratic
@@ -7946,13 +7946,13 @@ The check now treats a read of a relation claimed as `any` as a type hole that t
 What this changes for you:
 
 - Newly accepted, each `Error::Unsupported` before:
-  - arithmetic of a variable read as `any` and as one sized float type (`float32`, `float64`), by one variable or through `=`: `(?p :a/any ?x) (?p :a/f32 ?x) ({:of ?x :with 1} math-sum ?r)`, computed in that type;
+  - arithmetic of a variable read as `any` and as one sized float type (`float32`, `float64`), by one variable or through `=`: `(?p :a/any ?x) (?p :a/f32 ?x) ({:of ?x :with 1} math/sum ?r)`, computed in that type;
   - a number written out tied to such a variable where the type is a sized float (`float32`, `float64`): `(?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1)` meets the stored values as the `float32` nearest the number, and answers what `(?v <= 0.1) (?v >= 0.1)` answers;
   - the same number in a concept's field read so: `(select (?p :c/k {:x 0.1}))`.
 - Newly refused, accepted before: a hole tied by `=` to a typed read and concluded into a field of another type, `(deduce (?p :r/i ?v) (?p :a/f32 ?w) (?p :a/any ?v) (?w = ?v))`, is `Error::Mistyped`, as the same rule written with one variable already was.
 - Changed variant: a number tied to a variable read as `any` and a type that does not hold it, `(?p :a/any ?v) (?p :a/n ?v) (?v = 0.1)` or `(?p :a/any ?v) (?p :a/f32 ?v) (?v = 1e39)`, is `Error::Refused` ("no value is both"), the variant #1074 gives reads no value is of. It was `Error::Unsupported`.
-- Still `Error::Unsupported`, as before: arithmetic of a hole an `integer`, `natural` or unsized `float` read narrows, `(?p :a/any ?x) (?p :a/i ?x) ({:of ?x :with 1} math-sum ?v)`, in either premise order and through `=` (the sum is computed in that type and a fraction tied to it is read through it, so `0.1` would meet a sum of `0`); a number tied to a hole an unsized `float` read narrows (a rule or a concept would compare the number exactly with the hole), and one an `integer` or `natural` read narrows, `(?p :a/any ?v) (?p :a/i ?v) (?v = 1)` (the hole reads a stored fraction rounded down while the number matches exactly, so `1` and `1.0`, a select and a rule, would differ); arithmetic of a hole `unless` reads too, beside a read that must hold; a number tied to a hole the check cannot read it through, a hole behind a concept's field, `(concept (?p :c/u {:x ?x}) (?p :a/any ?x))` then `(select (?p :c/u {:x ?v}) (?p :a/f32 ?v) (?v = 0.1))`, and a hole read under `unless` beside one that must hold. Dialog-DB narrows neither: a concept's field compares a number written into it exactly, and what must not hold is not narrowed (#1073).
-- Still refused as before: arithmetic of a variable read as two declared number types (`Error::Mistyped`, or `Error::Unsupported` through `=`), `?x + 0.5` with `?x` an integer (`Error::Mistyped`), arithmetic of a variable only `any` reads, which nothing narrows (`Error::Unsupported`), a number tied to a variable read as two declared number types, a concept's field included (`Error::Unsupported`), and a hole only arithmetic's result reads, `(?p :a/f32 ?a) ({:of ?a :with 1} math-sum ?w) (?q :a/any ?w)` (`Error::Unsupported`): Dialog-DB would read it through the result's type where the formula must hold and exactly under `unless`, so a fraction stored under `any` would answer both ways.
+- Still `Error::Unsupported`, as before: arithmetic of a hole an `integer`, `natural` or unsized `float` read narrows, `(?p :a/any ?x) (?p :a/i ?x) ({:of ?x :with 1} math/sum ?v)`, in either premise order and through `=` (the sum is computed in that type and a fraction tied to it is read through it, so `0.1` would meet a sum of `0`); a number tied to a hole an unsized `float` read narrows (a rule or a concept would compare the number exactly with the hole), and one an `integer` or `natural` read narrows, `(?p :a/any ?v) (?p :a/i ?v) (?v = 1)` (the hole reads a stored fraction rounded down while the number matches exactly, so `1` and `1.0`, a select and a rule, would differ); arithmetic of a hole `unless` reads too, beside a read that must hold; a number tied to a hole the check cannot read it through, a hole behind a concept's field, `(concept (?p :c/u {:x ?x}) (?p :a/any ?x))` then `(select (?p :c/u {:x ?v}) (?p :a/f32 ?v) (?v = 0.1))`, and a hole read under `unless` beside one that must hold. Dialog-DB narrows neither: a concept's field compares a number written into it exactly, and what must not hold is not narrowed (#1073).
+- Still refused as before: arithmetic of a variable read as two declared number types (`Error::Mistyped`, or `Error::Unsupported` through `=`), `?x + 0.5` with `?x` an integer (`Error::Mistyped`), arithmetic of a variable only `any` reads, which nothing narrows (`Error::Unsupported`), a number tied to a variable read as two declared number types, a concept's field included (`Error::Unsupported`), and a hole only arithmetic's result reads, `(?p :a/f32 ?a) ({:of ?a :with 1} math/sum ?w) (?q :a/any ?w)` (`Error::Unsupported`): Dialog-DB would read it through the result's type where the formula must hold and exactly under `unless`, so a fraction stored under `any` would answer both ways.
 - A variable only `any` reads still reads values as stored. A fraction stored under `any` and read through a variable an `integer` read narrows is still seen rounded down, as the guide's lens says; whether such reads should be explicit is open for milestone 1.2.
 - Where a number is tied to a variable a sized float narrows, the `any` reads of it that must hold are written through that type, `(?p :a/any (float32 ?v))`, since the number becomes the value of every read and a read of `any` would compare it exactly. The rule's identity is that of the rule written so.
 
@@ -8474,22 +8474,22 @@ Why: type inference should decide answers, not premise order. Propagating caller
 
 `design/notation-handoff/2026-12-14-cloud/legacy-number-ruling.md` ("Answered by the maintainer (2026-12-16, evening)"), `design/notation-requirements.md` ("Milestone 1.2").
 
-A formula, by its engine name (`math-sum`, `math-difference`, `math-product`, `math-quotient`, `math-modulo`, `math-floor`, `math-round`, `math-truncate`) or infix (`+ - * /`, nested included), is accepted only where every operand and its result are read as one declared number type, `natural`, `integer`, `float` or `float32`, or are numbers written out that fit it (the maintainer, 2026-12-16: "Approve narrowing"). Three results are what the formula makes, not its operands' type: a quotient is a `float` (a `float32` of `float32` operands), a difference of naturals an `integer`, and a floor, a rounding or a truncation an `integer`. What arithmetic makes that no claim reads, `?s` of `({:of ?x :with 1} math-sum ?s)` or the term of infix inside infix, is of the type the formula makes, and is read so by the arithmetic it flows into. Every other mix is refused at the check, wherever the formula is written: in a select, a rule, a concept and a view, where it must hold, under `unless` and in `!=`. Natural with integer is for milestone 1.1 (#1079); the rest of exactness across number types is for milestone 1.2.
+A formula, by its engine name (`math/sum`, `math/difference`, `math/product`, `math/quotient`, `math/modulo`, `math/floor`, `math/round`, `math/truncate`) or infix (`+ - * /`, nested included), is accepted only where every operand and its result are read as one declared number type, `natural`, `integer`, `float` or `float32`, or are numbers written out that fit it (the maintainer, 2026-12-16: "Approve narrowing"). Three results are what the formula makes, not its operands' type: a quotient is a `float` (a `float32` of `float32` operands), a difference of naturals an `integer`, and a floor, a rounding or a truncation an `integer`. What arithmetic makes that no claim reads, `?s` of `({:of ?x :with 1} math/sum ?s)` or the term of infix inside infix, is of the type the formula makes, and is read so by the arithmetic it flows into. Every other mix is refused at the check, wherever the formula is written: in a select, a rule, a concept and a view, where it must hold, under `unless` and in `!=`. Natural with integer is for milestone 1.1 (#1079); the rest of exactness across number types is for milestone 1.2.
 
 What this changes for you:
 
 - Newly refused at the check, `Error::Unsupported`, naming the formula as written and the types it reads: operands or a result of two number types (`?n + ?m` into a `float32`, a `float` and a `float32` read, a natural sum compared with a `float32` read, a `float32` product joined with a `float` or a natural read); an operand or a result read as `any`, or as two number types (`(?p :a/any ?x) (?p :a/f32 ?x)`); a quotient into a natural or an integer; a difference of naturals into a natural; a floor, rounding or truncation into anything but an integer; and a number written out the type does not hold, `?f32 + 1e39` (a quotient reads its operands as floats, so a number written among them need only be a float's: `?n / 0.5` is accepted). A sized type is its own type (`natural8 + natural` is a mix), and `float64` is `float`. Before, each was accepted and could answer wrongly (re-review 5 found 1199 wrong cases of 3689). A formula or a write refused before as `Error::Mistyped` (`?n + ?i`, `?n + 1.5`, an operand that holds no number, a `float` product concluded into a `float32` field, a sum of `any` sent into text) is refused as before: this check is asked after the others.
 - A number written out in a concept's field, or tied by `=` to it, whose variable the concept's body reads as two number types, `any` counted as one, is `Error::Unsupported`, as one tied to such a variable directly is: `(concept (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f32 ?x))` then `(select (?p :c/k {:x 0.1}))`. Before, its rows depended on which read the concept's body wrote first. For an embedder: `Claim` keeps such a member's types.
-- The refusal names the types that contradict and the formula that converts between them where there is one: a float into an integer is `math-floor`, `math-round` or `math-truncate`; where none exists yet, as a natural into a float, it says so and names #1064.
-- A quotient by a divisor a premise binds refused through `!=`, `(?r != (/ ?x : ?y))`, now says it of the `!=`; it stays `Error::Unsupported`, as the `unless` form is. Nested infix under `unless` or in `!=`, `(unless (?r = (+ (+ ?x : 0) : ?y)))`, stays `Error::Unsupported` (the maintainer, 2026-12-16), and its message now says why, a nested formula needs an intermediate result and `unless` negates one premise, and what to write: bind the intermediate outside `unless`, `({:of ?x :with 0} math-sum ?t) (unless ({:of ?t :with ?y} math-sum ?r))`. It is accepted where it must hold.
+- The refusal names the types that contradict and the formula that converts between them where there is one: a float into an integer is `math/floor`, `math/round` or `math/truncate`; where none exists yet, as a natural into a float, it says so and names #1064.
+- A quotient by a divisor a premise binds refused through `!=`, `(?r != (/ ?x : ?y))`, now says it of the `!=`; it stays `Error::Unsupported`, as the `unless` form is. Nested infix under `unless` or in `!=`, `(unless (?r = (+ (+ ?x : 0) : ?y)))`, stays `Error::Unsupported` (the maintainer, 2026-12-16), and its message now says why, a nested formula needs an intermediate result and `unless` negates one premise, and what to write: bind the intermediate outside `unless`, `({:of ?x :with 0} math/sum ?t) (unless ({:of ?t :with ?y} math/sum ?r))`. It is accepted where it must hold.
 - A `float32` formula compared with a `float32` read answers each row by its own values: before, a read whose value a formula bound through a sized float checked every row against the first row's value, so `(?p :a/f32 ?x) (?p :r/f32 ?r) (?r = (+ ?x : 2))` answered a row of `-3` and `5` beside a row of `3` and `5`, and missed `0.5` and `2.5`. For an embedder: a cardinality-one or many scan whose value is pinned under a sized float decides how it binds each row for that row.
 - What arithmetic makes, concluded into a field of a number type by a `deduce`, an `assert` or a concept, is of that type or refused at the check, `Error::Unsupported`: a natural sum into an integer relation and a `natural8` sum into a natural one are refused; before, both were accepted, and the `natural8` sum past its range concluded `300` into the natural. A `natural8` sum is a `natural8`, so it is accepted into a `natural8` field, where before it was `Error::Mistyped` as a natural; one past the range concludes nothing. A quotient of no float still takes the size of the float field it flows into.
 - A variable tied by `=`, directly or along a chain, to a read of another number type is read as both, so arithmetic of it is `Error::Unsupported` as arithmetic of a variable read as both is: `(?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) (?a = (+ ?x : 1))` is refused like `(?p :r/f ?a) (?p :r/f32 ?a) (?a = (+ ?x : 1))`. Before, the tied form was accepted, and whether it answered depended on which read the planner ran first.
-- The result is checked wherever it flows, not only where the formula writes it: through `=` between variables, in either direction and along a chain, `({:of ?x :with 1} math-sum ?s) (?r = ?s)` with `?r` in the head, and into a field of a command a view sends, `(:app/n! {:n ?n})`. A `natural8` sum written so into a natural field is `Error::Unsupported` as the direct write is; before, it was accepted, and the sum past `natural8`'s range concluded `300` into the natural.
+- The result is checked wherever it flows, not only where the formula writes it: through `=` between variables, in either direction and along a chain, `({:of ?x :with 1} math/sum ?s) (?r = ?s)` with `?r` in the head, and into a field of a command a view sends, `(:app/n! {:n ?n})`. A `natural8` sum written so into a natural field is `Error::Unsupported` as the direct write is; before, it was accepted, and the sum past `natural8`'s range concluded `300` into the natural.
 - A head field of a sized number type, `natural8` to `natural128`, `integer8` to `integer128` or `float32`, a member of a record field among them, concludes or writes what a read of it reads: what the body binds is read through the field's type, so a value past its range concludes nothing and writes nothing, and no read of the relation, through any lens, sees it. A `natural8` `200 + 100` concluded into a `natural8` relation is neither `300` nor the `44` it would wrap to; before, the relation held `300`, which a read of it as `any` answered. Nothing wraps and nothing clips: a result past its head's type is no result, as a division of a whole number by zero is none (the maintainer, 2026-12-17; the guide's Numbers section says so). For an embedder: a compiled rule's head declares a sized natural or integer field's type (`as`), as it did a sized float's, and `dialog_query`'s head narrowing and its derived formula outputs, which read a sized float through its type, read every sized number type through its type.
 - A `float32` result is the `float32` nearest it in whatever order the rule's premises are written: before, a formula whose operand is a `float32` read of a peer's wider float, `(?p :a/f32 ?x) (?p :r/f32 ?r) (?r = (/ ?x : 7))`, answered nothing where the same premises in the other order answered, as the planner could compare the result unrounded. For an embedder: a positive formula's output derived for a sized float is read through it whichever step binds it first.
 - A formula under `unless` reads what it makes into a variable read through a sized float through that type, as the same formula where it must hold does: `(unless (?r = (+ ?x : ?y)))` of `float32` reads `0.1`, `0.5` and `0.6` no longer holds, as `0.1 + 0.5` is the `float32` `0.6`. For an embedder: `planner::Header` has a `viewed` field, the sized-float outputs of a negated formula, and `FormulaQuery::evaluate_viewed` is new.
-- A difference of naturals compared with a number written out answers it: `({:of 5 :subtract ?x} math-difference -2)` finds a natural `7`, and `({:of ?x :subtract 5} math-difference 2)` is accepted and finds it too. Before, the first answered nothing and Dialog-DB refused the second ("Expected binding \"is\" whose kind meets SignedInt|Float"). For an embedder: a formula's literal in the signed image of its scheme adapts to the signed type, and a natural written there is admitted as the integer it is.
+- A difference of naturals compared with a number written out answers it: `({:of 5 :subtract ?x} math/difference -2)` finds a natural `7`, and `({:of ?x :subtract 5} math/difference 2)` is accepted and finds it too. Before, the first answered nothing and Dialog-DB refused the second ("Expected binding \"is\" whose kind meets SignedInt|Float"). For an embedder: a formula's literal in the signed image of its scheme adapts to the signed type, and a natural written there is admitted as the integer it is.
 - `(select (?p :a/f32 _))`, a select whose first part has `_`, answers every subject that has a value; before, it was refused naming a relation of the notation's own, `dialog.n.report…` (#1049).
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`), and the per-path fix rounds kept finding arithmetic of mixed number types answering wrongly. Milestone 1 keeps the forms it can make exact and refuses the rest where their author can act; exactness across number types is milestone 1.2's.
@@ -8507,26 +8507,26 @@ Numbers share one band: one number is stored at any precision, `2`, `2.0` and `+
 
 What this changes for you:
 
-- Writes that ran before and are now compile errors, `Error::Mistyped` naming the field's annotation and the variable's: a variable whose number annotation is not contained in the field's, an integer or a float into a natural, a float into an integer, a natural or an integer into a float, an unsized or a wider number into a sized one, a `float` or a `float64` read into a `float32` among them (the maintainer, 2026-12-14: "wider type can't flow int narrower one"). So `(rule (?x :b/n ?n) (?x :a/n ?n))` with `:a/n` an `integer` and `:b/n` an `integer64`, an `integer8`, a `float32` or a `natural` is refused (before, it ran: `7`, nothing for `300`, `7.0`, nothing for `-3`), and so is `(assert (?m :message/score ?n) (?m :message/n ?n))` from an integer into a float (before, read `7.0`), and a view sending `math-floor` of a natural into a natural field (before, posted the natural). A natural into an integer, and a sized number into a field of its kind of no fewer bits, are accepted. What `math-sum`, `math-product` and `math-modulo` make is the kind of their inputs read from claims, and `math-difference` of two naturals is an integer; before, each was "a number", which fit any number field. Of an input read from `any` it is a number of no kind told, which fits a number field or an `any` one and nothing else: sent or concluded into a text, boolean or entity field it is `Error::Mistyped` ("a number"); in an unreleased build it was accepted and the post refused. The message of `Error::Mistyped` says a value so read is not of the claim's type, no longer that the rule would conclude nothing.
-- A number written out in a formula takes its type from where it flows, as one written into a field does (the maintainer, 2026-12-15: "if it's constant flowing into float it's probably fine, unless it's out of bound. We want to use general inference to decide types"). Beside an input read as a natural, `1.0` is the natural 1: `({:of ?x :with 1.0} math-sum ?r)` into a natural field is accepted and concludes `4` of `3`; before, Dialog-DB refused it ("Type inference failed … Primitive { bits: 4 }"). A formula of numbers written out alone is the number it computes, which fits where that number fits: `({:of 2 :with 1.0} math-sum ?r)` is 3, accepted into a natural, an integer or a float field and read back `3`; `1.0 / 2.0` is 0.5, a float alone. Before, such a formula was typed by how its numbers were written (a point made it a float, so `2 + 1.0` into a natural was `Error::Mistyped`, and `2 + 1` into a float too).
+- Writes that ran before and are now compile errors, `Error::Mistyped` naming the field's annotation and the variable's: a variable whose number annotation is not contained in the field's, an integer or a float into a natural, a float into an integer, a natural or an integer into a float, an unsized or a wider number into a sized one, a `float` or a `float64` read into a `float32` among them (the maintainer, 2026-12-14: "wider type can't flow int narrower one"). So `(rule (?x :b/n ?n) (?x :a/n ?n))` with `:a/n` an `integer` and `:b/n` an `integer64`, an `integer8`, a `float32` or a `natural` is refused (before, it ran: `7`, nothing for `300`, `7.0`, nothing for `-3`), and so is `(assert (?m :message/score ?n) (?m :message/n ?n))` from an integer into a float (before, read `7.0`), and a view sending `math/floor` of a natural into a natural field (before, posted the natural). A natural into an integer, and a sized number into a field of its kind of no fewer bits, are accepted. What `math/sum`, `math/product` and `math/modulo` make is the kind of their inputs read from claims, and `math/difference` of two naturals is an integer; before, each was "a number", which fit any number field. Of an input read from `any` it is a number of no kind told, which fits a number field or an `any` one and nothing else: sent or concluded into a text, boolean or entity field it is `Error::Mistyped` ("a number"); in an unreleased build it was accepted and the post refused. The message of `Error::Mistyped` says a value so read is not of the claim's type, no longer that the rule would conclude nothing.
+- A number written out in a formula takes its type from where it flows, as one written into a field does (the maintainer, 2026-12-15: "if it's constant flowing into float it's probably fine, unless it's out of bound. We want to use general inference to decide types"). Beside an input read as a natural, `1.0` is the natural 1: `({:of ?x :with 1.0} math/sum ?r)` into a natural field is accepted and concludes `4` of `3`; before, Dialog-DB refused it ("Type inference failed … Primitive { bits: 4 }"). A formula of numbers written out alone is the number it computes, which fits where that number fits: `({:of 2 :with 1.0} math/sum ?r)` is 3, accepted into a natural, an integer or a float field and read back `3`; `1.0 / 2.0` is 0.5, a float alone. Before, such a formula was typed by how its numbers were written (a point made it a float, so `2 + 1.0` into a natural was `Error::Mistyped`, and `2 + 1` into a float too).
 - A number written out into a float type takes the float of that type nearest it, and is refused only past the type's range (the maintainer, 2026-12-15); a natural or an integer field keeps the exact rule. So `16777217` and `0.1` written into a `float32` field are accepted and kept as the nearest `float32`, `16777216.0` and `0.10000000149011612`, and `1e39` into a `float32` is `Error::Refused`; before, `16777217` was refused. A number written out is kept so wherever it is written, a write, a rule's head, an inductive rule's head, a command's payload (and so a handler's send), a member of a record or an entry of a keyed collection. A number written out is never kept as written into a sized float field and read rounded: in an unreleased build `(?p :x/f32 16777216)` missed the `16777217` written in and `(?v <= 0.1)` missed the `0.1`. A number the type holds as written, `7` or `0.5` into a float, is kept as written.
-- A field of a sized float type, `float32` or `float64`, a member of a record of that type and an entry of a keyed collection of it hold the nearest value of the type of whatever float of a size no type declares a rule concludes or writes into them, however the rule bound it: a number written out in the head, a variable `=` binds to one, directly or through a chain of variables, a quotient (below), and arithmetic of such floats, of numbers written out and of reads of the type itself. So `(deduce (?p :x/f32 ?k) … (?k = 0.1))` concludes `0.10000000149011612`, `({:of ?x :with 0.1} math-sum ?y)` of a `float32` `0.5` concluded into a `float32` field is `0.6000000238418579`, and so is `(deduce (?p :x/rec {:a ?y …}) …)` into a `float32` member and `(deduce (?p :x/keyed {"k" ?y}) …)` into a `float32` entry. What arithmetic makes of a float read from a claim is of the widest float type its operands are read as, `float32` of `float32` reads (before, an unsized `float`, so a refusal naming it now names `float32`). A value read from a `float` or a `float64` claim is of that declared type, and is refused into a `float32` field or member, `Error::Mistyped`, by a rule, a command an inductive rule asserts and a handler's send alike. A rule's head now declares the type of the field it writes into a sized float field (`as float:32`), and Dialog-DB reads the value the rule binds through that type, as a scan reads a stored fact; a record's sized float member is built of its variable read through the member's type. A handler's send is posted as a write of its command, which keeps a number in a `float32` field as its nearest. In an unreleased build the value was kept as it was bound, `0.1` and `0.6`, in a field, a member and an entry alike.
+- A field of a sized float type, `float32` or `float64`, a member of a record of that type and an entry of a keyed collection of it hold the nearest value of the type of whatever float of a size no type declares a rule concludes or writes into them, however the rule bound it: a number written out in the head, a variable `=` binds to one, directly or through a chain of variables, a quotient (below), and arithmetic of such floats, of numbers written out and of reads of the type itself. So `(deduce (?p :x/f32 ?k) … (?k = 0.1))` concludes `0.10000000149011612`, `({:of ?x :with 0.1} math/sum ?y)` of a `float32` `0.5` concluded into a `float32` field is `0.6000000238418579`, and so is `(deduce (?p :x/rec {:a ?y …}) …)` into a `float32` member and `(deduce (?p :x/keyed {"k" ?y}) …)` into a `float32` entry. What arithmetic makes of a float read from a claim is of the widest float type its operands are read as, `float32` of `float32` reads (before, an unsized `float`, so a refusal naming it now names `float32`). A value read from a `float` or a `float64` claim is of that declared type, and is refused into a `float32` field or member, `Error::Mistyped`, by a rule, a command an inductive rule asserts and a handler's send alike. A rule's head now declares the type of the field it writes into a sized float field (`as float:32`), and Dialog-DB reads the value the rule binds through that type, as a scan reads a stored fact; a record's sized float member is built of its variable read through the member's type. A handler's send is posted as a write of its command, which keeps a number in a `float32` field as its nearest. In an unreleased build the value was kept as it was bound, `0.1` and `0.6`, in a field, a member and an entry alike.
 - A read through a sized float claim answers a number written out as the stored value read as that type compared with the number's nearest value of the type, for a pattern of the number, `(?p :x/f32 0.1)`, and for `=`, `!=`, `<`, `<=`, `>` and `>=`, each in a select, a rule's `:when`, a view, and under `unless` in each, and for a number written in a record's sized float member or a keyed collection's sized float entry, `(?p :x/rec {:a 0.1})` and `(?p :x/keyed {"k" 0.1})`, likewise. That includes a value stored unrounded, by a peer, a wider claim of the attribute or an unreleased build: the 64-bit `0.1` stored under a `float32` claim is found by `(?p :x/f32 0.1)`, `(?v = 0.1)`, a rule with either in its body, and `(unless (?p :x/f32 0.1))`, and `(?v != 0.1)` does not hold of it; a subscription draws it when it arrives. In an unreleased build `!=` and a comparison under a select's `unless` compared the number as written, so the `0.1` written in was both `=` and `!=` `0.1`, and a pattern, `=` and a rule missed a peer's `0.1` while `<=` and `>=` both held of it. A pattern is still an index lookup: Dialog-DB scans the range of stored numbers that read as the value, its bounds the midpoints to the value's neighbours, ties to even, and reads each through the type; a record's member is matched by the number its type reads. A record read under `unless`, `(unless (?p :x/rec {:a 0.1}))`, is now one proposition with its other members blank; before, Dialog-DB refused it ("its premises do not bind what its head concludes").
 - A whole number written out past `2^53` compared with a read of an unsized `float` is compared as its nearest 64-bit float, as one compared with a `float32` read is compared as its nearest `float32`: `(?v < 9007199254740993)` over a stored `2^53` is now false, where it was true, since `9007199254740993` is the float `2^53`. In a formula a whole number beside a float takes the float nearest it, `?f + 9007199254740993` adding `2^53`; before, Dialog-DB refused it. A whole number past 64 bits is still refused as it is read, so `2^128 - 1` cannot be written into a `float`.
-- `/`, `math-quotient` in notation, is a float operation whatever its inputs are (the maintainer, 2026-12-15: "I think it probably should be inferred as float even if it's / 2"): `?x / 2` of a natural `3` is `1.5`, and so is `?x / 2.0` of an `any` holding `3`; before, a quotient of naturals or integers divided as whole numbers (`?x / 2` of `3` was `1`), and `?x / 2.0` of an `any` holding `3` was refused as arithmetic of two kinds. Its result is a float: a quotient concluded or sent into a natural or an integer field is `Error::Mistyped` naming the field's type and `float`, and nothing is written; a quotient into a text field names `float`, where it named "a number". Its size is the widest float type an operand is read as, and of operands of no float type, as of numbers or an `any` read, the size of the float field it flows into: into a `float32` field it is the nearest `float32` of the quotient, `1 / 3` concluding `0.3333333432674408`, while a quotient of a `float` read into a `float32` field is `Error::Mistyped`. An operand read as text, an entity or a layer's name, `(?p :x/n* ?x :in ?l) (?l / 2)`, is `Error::Mistyped`; before, Dialog-DB refused either ("Type inference failed"), and an unreleased build accepted it and divided nothing. Whole-number division is the floor, rounding or truncation of the quotient, `({:of ?q} math-floor ?r)` concluding `-4` of `-7 / 2` into an integer field. `?n / ?i` of a natural and an integer, and `?n / 2.5` of a natural, are now accepted, where they were refused as arithmetic of two kinds. Division by zero is unchanged (#1042): a quotient by a whole zero answers nothing, a zero written out (`0`, `0.0` or `-0.0`) among them and a whole zero read from data whatever it divides, `3.5 / 0` too; a float zero read from data answers nothing either ([#1690](https://github.com/dialog-db/dialog-db/issues/1690)). A quotient under `unless` divides as it does outside it, `(unless ({:of ?x :by 2} math-quotient 1))` keeping a natural `3`, since `3 / 2` is `1.5` (in an unreleased build it divided whole numbers there, `1`, and left the row out); one by a divisor a premise binds, of a result that is no number written out, `(unless ({:of ?x :by ?d} math-quotient _))`, is `Error::Unsupported`, as `unless` is one proposition and cannot say that a whole zero divides nothing (the maintainer, 2026-12-16: kept refused; negating several premises as one is for later). Its message suggests only what asks the same: of `_`, that the negation holds exactly where no quotient exists, a whole-zero divisor, a quotient that is no number or a dividend that holds none, which of a dividend and a divisor read as naturals or integers is `(?d = 0)`; of a variable, nothing, the form being unsupported. An unreleased build's message suggested binding the quotient where it must hold and saying what must not hold of it, which leaves out the rows of a whole zero that `unless` keeps. This is a rule of the notation; `math-quotient` called from Rust divides whole numbers as before, and nothing by a float zero ([#1690](https://github.com/dialog-db/dialog-db/issues/1690)).
-- An operand of arithmetic that holds no number is refused at the check, `Error::Mistyped` naming it, `float` of a quotient and `number` of `math-sum`, `math-difference`, `math-product`, `math-modulo`, `math-floor`, `math-round` and `math-truncate`: a fact's subject, a layer's name, a variable read as a type that holds no number, a value written out that is none (text, a boolean, a keyword, a list or a record) and a variable `=` binds to one or to an entity, `(?t = "a") ({:of ?t :by 2} math-quotient ?r)`. Before, a quotient of any of them was accepted and divided nothing; of the others, one written out or read through a claim was refused by Dialog-DB, `Error::Refused` ("Type inference failed", "Expected binding … whose kind meets UnsignedInt|SignedInt|Float"), and one `=` binds was accepted and computed nothing.
+- `/`, `math/quotient` in notation, is a float operation whatever its inputs are (the maintainer, 2026-12-15: "I think it probably should be inferred as float even if it's / 2"): `?x / 2` of a natural `3` is `1.5`, and so is `?x / 2.0` of an `any` holding `3`; before, a quotient of naturals or integers divided as whole numbers (`?x / 2` of `3` was `1`), and `?x / 2.0` of an `any` holding `3` was refused as arithmetic of two kinds. Its result is a float: a quotient concluded or sent into a natural or an integer field is `Error::Mistyped` naming the field's type and `float`, and nothing is written; a quotient into a text field names `float`, where it named "a number". Its size is the widest float type an operand is read as, and of operands of no float type, as of numbers or an `any` read, the size of the float field it flows into: into a `float32` field it is the nearest `float32` of the quotient, `1 / 3` concluding `0.3333333432674408`, while a quotient of a `float` read into a `float32` field is `Error::Mistyped`. An operand read as text, an entity or a layer's name, `(?p :x/n* ?x :in ?l) (?l / 2)`, is `Error::Mistyped`; before, Dialog-DB refused either ("Type inference failed"), and an unreleased build accepted it and divided nothing. Whole-number division is the floor, rounding or truncation of the quotient, `({:of ?q} math/floor ?r)` concluding `-4` of `-7 / 2` into an integer field. `?n / ?i` of a natural and an integer, and `?n / 2.5` of a natural, are now accepted, where they were refused as arithmetic of two kinds. Division by zero is unchanged (#1042): a quotient by a whole zero answers nothing, a zero written out (`0`, `0.0` or `-0.0`) among them and a whole zero read from data whatever it divides, `3.5 / 0` too; a float zero read from data answers nothing either ([#1690](https://github.com/dialog-db/dialog-db/issues/1690)). A quotient under `unless` divides as it does outside it, `(unless ({:of ?x :by 2} math/quotient 1))` keeping a natural `3`, since `3 / 2` is `1.5` (in an unreleased build it divided whole numbers there, `1`, and left the row out); one by a divisor a premise binds, of a result that is no number written out, `(unless ({:of ?x :by ?d} math/quotient _))`, is `Error::Unsupported`, as `unless` is one proposition and cannot say that a whole zero divides nothing (the maintainer, 2026-12-16: kept refused; negating several premises as one is for later). Its message suggests only what asks the same: of `_`, that the negation holds exactly where no quotient exists, a whole-zero divisor, a quotient that is no number or a dividend that holds none, which of a dividend and a divisor read as naturals or integers is `(?d = 0)`; of a variable, nothing, the form being unsupported. An unreleased build's message suggested binding the quotient where it must hold and saying what must not hold of it, which leaves out the rows of a whole zero that `unless` keeps. This is a rule of the notation; `math/quotient` called from Rust divides whole numbers as before, and nothing by a float zero ([#1690](https://github.com/dialog-db/dialog-db/issues/1690)).
+- An operand of arithmetic that holds no number is refused at the check, `Error::Mistyped` naming it, `float` of a quotient and `number` of `math/sum`, `math/difference`, `math/product`, `math/modulo`, `math/floor`, `math/round` and `math/truncate`: a fact's subject, a layer's name, a variable read as a type that holds no number, a value written out that is none (text, a boolean, a keyword, a list or a record) and a variable `=` binds to one or to an entity, `(?t = "a") ({:of ?t :by 2} math/quotient ?r)`. Before, a quotient of any of them was accepted and divided nothing; of the others, one written out or read through a claim was refused by Dialog-DB, `Error::Refused` ("Type inference failed", "Expected binding … whose kind meets UnsignedInt|SignedInt|Float"), and one `=` binds was accepted and computed nothing.
 - A variable read by facts of claims of different types holds a value of each, and is checked against a field by every one of them: `(deduce (?p :dst/f32 ?x) (?p :src/any ?x) (?p :src/f ?x))` with `:src/f` a `float` is `Error::Mistyped` naming `float32` and `float`, as is a `float` also read as `float32` written into a `float32` field; a read of `any` beside a read of another type is of that type. Before, such a variable was of no type told and every write of it was accepted; text also read as `any` written into a natural field was refused by Dialog-DB ("Type inference failed") and is now `Error::Mistyped` naming `text`.
 - A number read as `-0.0` is the number zero in every comparison: a `float32` read of a peer's negative value too small for `float32`, which reads as `-0.0`, is `= 0.0` and not `!= 0.0`, as a pattern of `0.0` already found it, and it joins a `0.0` read elsewhere. In an unreleased build it was both `= 0.0` and `!= 0.0`. For an embedder: `Value::same_number` is the one equality of numbers, and `Equality::holds`, `Value::reads_as` (so a join of a variable), a formula's output against its constant and a resolver's constant decide by it; `-0.0` and `0.0` are one number to each, where before two floats compared by their bits.
-- Arithmetic computes on each operand as its claim reads it, where it must hold and under `unless` alike, whichever way it is written: infix `+ - * /`, the engine's `math/*` names, and `!=` of infix. Before, Dialog-DB's type inference read a formula's operands and its result through one scheme where the formula must hold, but not under `unless`, so a sum of an `any` holding `0.5` and a natural `1` read the `any` as the natural `0` and made `1`, and a difference of a `float` and a `float32` was computed in `float32`, while the same formula under `unless` computed on what the claims hold: a row could be answered by a formula and kept by its `unless`, or by neither. A formula's value is compared with a number the row already holds as one number (`same_number`), not through that number's type: a `float32` read of `0.1` is not the `0.1` a sum of floats makes, whether the sum must hold or must not (before, it was where the sum must hold). `!=` of infix arithmetic, `(?r != (+ ?x : 1))`, asks what `(unless ({:of ?x :with 1} math-sum ?r))` asks, a quotient by a number written out among them; before, `(?r != (/ ?x : 2))` was `Error::Unsupported` for every divisor. So does `unless` of an `=` of infix arithmetic, `(unless (?r = (+ ?x : 1)))`, and a `!=` of infix in a rule (`deduce`, `assert`) as in a select; before, each was `Error::Unsupported` ("(+ …) inside what must not hold"). By a divisor a premise binds, `(?r != (/ ?x : ?y))` stays `Error::Unsupported`, as the `unless` form is. A stored rule shown back as a primitive form (`phase::engine::shown`) shows arithmetic as written, the variables the compile reads it through left out, so it compiles to the same rule.
-- Arithmetic is checked wherever it stands as it is where it must hold: under `unless`, in `!=`, infix and nested infix. An infix operand that holds no number is `Error::Mistyped` naming it, `(?r = (+ ?o : 1))` and `(?r = (/ ?o : 2))` with `?o` text, a record or an entity, as the formula by name already was; before, it was accepted and computed nothing. Under `unless`, operands of no one kind of number are `Error::Mistyped` as they are outside it; before, `(unless ({:of ?n :with ?i} math-sum ?r))` of a natural and an integer was accepted while the formula outside it was refused.
+- Arithmetic computes on each operand as its claim reads it, where it must hold and under `unless` alike, whichever way it is written: infix `+ - * /`, the engine's `math/*` names, and `!=` of infix. Before, Dialog-DB's type inference read a formula's operands and its result through one scheme where the formula must hold, but not under `unless`, so a sum of an `any` holding `0.5` and a natural `1` read the `any` as the natural `0` and made `1`, and a difference of a `float` and a `float32` was computed in `float32`, while the same formula under `unless` computed on what the claims hold: a row could be answered by a formula and kept by its `unless`, or by neither. A formula's value is compared with a number the row already holds as one number (`same_number`), not through that number's type: a `float32` read of `0.1` is not the `0.1` a sum of floats makes, whether the sum must hold or must not (before, it was where the sum must hold). `!=` of infix arithmetic, `(?r != (+ ?x : 1))`, asks what `(unless ({:of ?x :with 1} math/sum ?r))` asks, a quotient by a number written out among them; before, `(?r != (/ ?x : 2))` was `Error::Unsupported` for every divisor. So does `unless` of an `=` of infix arithmetic, `(unless (?r = (+ ?x : 1)))`, and a `!=` of infix in a rule (`deduce`, `assert`) as in a select; before, each was `Error::Unsupported` ("(+ …) inside what must not hold"). By a divisor a premise binds, `(?r != (/ ?x : ?y))` stays `Error::Unsupported`, as the `unless` form is. A stored rule shown back as a primitive form (`phase::engine::shown`) shows arithmetic as written, the variables the compile reads it through left out, so it compiles to the same rule.
+- Arithmetic is checked wherever it stands as it is where it must hold: under `unless`, in `!=`, infix and nested infix. An infix operand that holds no number is `Error::Mistyped` naming it, `(?r = (+ ?o : 1))` and `(?r = (/ ?o : 2))` with `?o` text, a record or an entity, as the formula by name already was; before, it was accepted and computed nothing. Under `unless`, operands of no one kind of number are `Error::Mistyped` as they are outside it; before, `(unless ({:of ?n :with ?i} math/sum ?r))` of a natural and an integer was accepted while the formula outside it was refused.
 - Two variables read by claims of other types are compared by `=`, `!=` and `unless` as the join of their reads compares them: `(?x != ?y)` of an `any` read of a peer's unrounded `0.1` and a `float32` read of `0.1` does not hold, as `(?x = ?y)` does; before, both held. For an embedder: `Equality` compares two bound variables of declared types through the meet of their types, and the planner types an equality under `unless` as one where it must hold.
 - A concept's field carries every type the clauses reading its variable give it, the one of them that holds every other: a field read as `any` and as `float` is a `float`, and concluded into a `float32` field it is `Error::Mistyped`; before, it took the type of the first clause, `any`, and was accepted.
 - A number written out tied by `=` to a variable read by claims of two number types, `any` counted as one, is `Error::Unsupported` at the check, naming the equality, in a select, a rule and a concept, directly or through a chain of `=`: `(?p :x/any ?x) (?p :x/f32 ?x) (?x = 0.1)`, and so of `float` and `float32`, a natural and a `float`, `any` and a natural. The constant becomes the value of every read of the variable, each read matching it as its own claim holds it, while the reads joined through the variable compare in the type they share, so the two need not agree: before, the select above answered a `float32` `0.1` stored beside an `any` `0.10000000149011612` and left out the one stored beside an `any` `0.1`, which the join of the two reads answers. The same comparison under `unless`, `!=`, `<=` and `>=`, and the join itself, compare through the join and are accepted. Exact typing of a number across number types is for a later milestone (`design/notation-requirements.md`).
 - A whole number written with a point and compared by `=` with a natural or an integer read is the number it is: `(?n = -0.0)` finds a stored natural `0`, `(?n = 1.0)` a `1` and `(?i = -1.0)` an integer `-1`, as the read's pattern `(?p :x/n -0.0)` already did; before, the check refused each, `Error::Refused` ("-0.0 is not natural").
-- Arithmetic whose inputs are no one kind of number is now refused at the check, `Error::Mistyped`, naming the types the author wrote: two inputs read as two kinds (`?n + ?i` with `?n` a natural and `?i` an integer, a natural and a float), and a number written out that the inputs' kind cannot hold exactly (`?n + 1.5`, `?n + -1`, `?n * -1` with `?n` a natural, `?i * 0.5` with `?i` an integer), written in the formula or reaching it through a variable bound to numbers written out alone: `(?k = 1.5)`, renamed by `=` as many times as there are, or what a formula of numbers alone makes, typed by its numbers as Dialog-DB types it, so `({:of 0.5 :with 0.5} math-sum ?k)` is a float (in an unreleased build `(?k = 1.5) (?n + ?k)` was accepted and concluded `4` of `3`, and `0.5 + 0.5` was refused by Dialog-DB, "Type inference failed"). Before, Dialog-DB refused each with "variable with has conflicting kinds … Primitive { bits: 4 }", `Error::Refused`.
-- For an embedder calling Dialog-DB directly: a float literal with no fraction in a formula or a comparison, `1.0`, is the whole number it is, `Numeric::instantiate` adapting it to a natural or an integer that holds it exactly, and `Numeric::admissible` of it is every number type. So `({:of ?x :with 1.0} math-sum ?r)` over natural data infers and runs as `?x + 1`, where before it failed type inference; `?x > 1.0` over natural data answers as before, its bound now pushed to the scan as the natural 1. A float with a fraction, `1.5`, still pins a formula to floats, and a negative number is still no natural. `Numeric::adapt` is new: what a formula's literal adapts to in a row, as `instantiate` but a whole number into a float its nearest float (`?f + 9007199254740993` over floats runs, where before it failed type inference); `Numeric::admissible` now reads it. `instantiate`, which a comparison adapts a literal by, stays exact into a float.
+- Arithmetic whose inputs are no one kind of number is now refused at the check, `Error::Mistyped`, naming the types the author wrote: two inputs read as two kinds (`?n + ?i` with `?n` a natural and `?i` an integer, a natural and a float), and a number written out that the inputs' kind cannot hold exactly (`?n + 1.5`, `?n + -1`, `?n * -1` with `?n` a natural, `?i * 0.5` with `?i` an integer), written in the formula or reaching it through a variable bound to numbers written out alone: `(?k = 1.5)`, renamed by `=` as many times as there are, or what a formula of numbers alone makes, typed by its numbers as Dialog-DB types it, so `({:of 0.5 :with 0.5} math/sum ?k)` is a float (in an unreleased build `(?k = 1.5) (?n + ?k)` was accepted and concluded `4` of `3`, and `0.5 + 0.5` was refused by Dialog-DB, "Type inference failed"). Before, Dialog-DB refused each with "variable with has conflicting kinds … Primitive { bits: 4 }", `Error::Refused`.
+- For an embedder calling Dialog-DB directly: a float literal with no fraction in a formula or a comparison, `1.0`, is the whole number it is, `Numeric::instantiate` adapting it to a natural or an integer that holds it exactly, and `Numeric::admissible` of it is every number type. So `({:of ?x :with 1.0} math/sum ?r)` over natural data infers and runs as `?x + 1`, where before it failed type inference; `?x > 1.0` over natural data answers as before, its bound now pushed to the scan as the natural 1. A float with a fraction, `1.5`, still pins a formula to floats, and a negative number is still no natural. `Numeric::adapt` is new: what a formula's literal adapts to in a row, as `instantiate` but a whole number into a float its nearest float (`?f + 9007199254740993` over floats runs, where before it failed type inference); `Numeric::admissible` now reads it. `instantiate`, which a comparison adapts a literal by, stays exact into a float.
 - A number written out has no annotation: it is accepted where the field's lens holds it exactly, `5` and `5.0` (one number) into a natural, an integer, a float or a `natural8`, and is stored as the one number it is; `4` written into a float field reads back `4.0`, and `5.0` into an integer field reads back `5`. One the lens does not hold exactly is now a compile error, `Error::Refused` ("-3 is no natural"), and nothing is stored: `(assert (x:1 :board/num* -3))`, `2.5` into a natural or an integer, `300` into a `natural8`; before, it was accepted and the lens saw nothing (`-3`, `300`) or saw it rounded down (`2.5` read `2`).
-- A rule's head is typed by its premises as a send is: `(deduce (?p :board/num* ?r) … ({:of ?x :subtract 1} math-difference ?r))` is refused; before, a negative difference concluded nothing.
+- A rule's head is typed by its premises as a send is: `(deduce (?p :board/num* ?r) … ({:of ?x :subtract 1} math/difference ?r))` is refused; before, a negative difference concluded nothing.
 - A read of `any` sent or written into a field of type T reads only values the engine reads as T: `(view/html (?p :app/page [:button {:onclick (:app/t! {:v ?v})} "go"]) (?p :got/v ?v))` draws a button only for the subjects whose value is text, and a rule `(assert (?p :board/txt ?v) (?p :got/v ?v))` stores only text. A number is read as the engine reads it under a number type: `2.5` read for a natural field is `2`. One variable asked to be text and a natural, or a natural and a float, is `Error::Mistyped` naming both. The read is narrowed through the variables `=` renames it to, `(?p :got/v ?v) (?w = ?v)` with `?w` sent or written, as through as many renamings as there are; before, the renamed read was untyped, every value was drawn or concluded, and the post of a value of another type was refused.
 - A list or a record written out with a variable in it, `(?n = [:b ?t])`, is typed as a list or a record when it is sent: into a text field it is `Error::Mistyped`; before, it was accepted and its post refused.
 - An `assert` or a `retract` with premises whose list holds itself is refused, `Error::BoundTwice`, as a `deduce` is. A record holding the variable it is tied to, `(?h = {:a ?t}) (?h = ?t)`, two values that are no one value on one variable, `(?h = [:h1 ?t]) (?h = [:h2 ?t])`, and a list tied to a constant, `([:h1 ?t] = ?h) (?h = 5)`, are `Error::BoundTwice`; `(?h = [:a ?h])` is `Error::Circular`, not `Error::Undetermined`; a read of a concept, of the same document or of one checked before it by the same analyzer while a rule of the concept stands, whose bindings would make a list hold itself is `Error::Circular`, the reading document refused and the concept left standing; once every rule of the concept is retracted, `(retract rule:…)`, its bindings refuse nothing (in an unreleased build they kept refusing the read). What counts is the rules standing once the whole document is applied, whatever order it retracts and defines them in: a document that retracts a concept's rule and defines the concept again keeps its bindings refusing while the rule stands (in an unreleased build they were forgotten). Before, each was accepted and answered nothing. Two lists or records on one variable that differ only by how a number is written, `(?h = [:a 1]) (?h = [:a 1.0])`, are one value (one band) and no conflict; before, `Error::BoundTwice`. So is one variable tied to one number written two ways, `(?h = 1) (?h = 1.0)`, directly or through a chain of variables; before, `Error::Refused` ("tied to both 1 and 1.0"). A concept closes such ties to the number written without a point, whichever order they are written in. `[:a 1]` and `[:a 2]` are still bound twice.
@@ -8539,7 +8539,7 @@ Why: what the check accepts must be read and drawn as its claim says (the mainta
 #### Compatibility and migration
 
 - A rule whose premise reads a relation typed `any` into a variable it writes into a typed field, directly or through variables `=` renames it to, compiles to a rule reading that variable typed, so it has a new identity: storing the document again adds the new rule beside the one an unreleased build stored, which keeps concluding what it did. Nothing stored is rewritten, an older build reads what this one writes, and v0.5.0 has no notation, so no released replica holds such a rule; nothing need be run.
-- A rule with a quotient, `/` or `math-quotient`, compiles to a rule that reads its inputs as floats, so its identity moves; storing the document again adds the new rule beside the one an unreleased build stored, which keeps dividing as before. An unreleased build's rule dividing into a natural or an integer field stays stored and keeps concluding; the same document is now refused. A rule with a quotient moved its identity again in this release, the quotient now naming its operands' floats beside the quotient where it must hold, its own under `unless`, and asking `1` divided by the divisor where it asked the remainder of `1` by it; an unreleased build's rule stays stored beside it, as above. Nothing stored is rewritten, an older build reads what this one writes, and no released replica holds such a rule (v0.5.0 has no notation); nothing need be run.
+- A rule with a quotient, `/` or `math/quotient`, compiles to a rule that reads its inputs as floats, so its identity moves; storing the document again adds the new rule beside the one an unreleased build stored, which keeps dividing as before. An unreleased build's rule dividing into a natural or an integer field stays stored and keeps concluding; the same document is now refused. A rule with a quotient moved its identity again in this release, the quotient now naming its operands' floats beside the quotient where it must hold, its own under `unless`, and asking `1` divided by the divisor where it asked the remainder of `1` by it; an unreleased build's rule stays stored beside it, as above. Nothing stored is rewritten, an older build reads what this one writes, and no released replica holds such a rule (v0.5.0 has no notation); nothing need be run.
 - Every rule with arithmetic, `+ - * /` or a `math/*` name, compiles to a rule reading each variable operand through a variable of its own and, where the arithmetic must hold, binding its result through one, so its identity moves, a quotient's again; a rule with `!=` of infix arithmetic compiles to the `unless` of the formula, so its identity moves too. Storing the document again adds the new rule beside the one an unreleased build stored, which keeps computing as before. Comparing two variables through the meet of their types is planning alone and moves no identity. Nothing stored is rewritten, an older build reads what this one writes, and no released replica holds such a rule (v0.5.0 has no notation); nothing need be run.
 - A rule that writes or concludes into a sized float field now declares the field's type in its head (`as float:32`), so its identity moves: before, a head of a variable declared none and a head of a number written out declared the number's own type (`float`, or `natural` for `1`), and that number is now its nearest value of the field's type, `(deduce (?p :x/f32 16777217) …)` the rule `(deduce (?p :x/f32 16777216.0) …)`. A rule reading a number written out under a sized float claim in its `:when` or `:unless`, `(?p :x/f32 0.1)`, spells the read as a variable of the type ranging over the one value, so its identity moves too. So does a rule writing a variable into a sized float member of a record, the member now typed by it, and one reading a number written in such a member or a keyed collection's sized float entry, now a pin of the value. A comparison of a sized float read with a number written out, `(?v <= 0.1)`, keeps the identity a build of this release before this change gave it, the rule comparing with the nearest value, `0.10000000149011612`; a `!=` is now spelled so too, so a rule with `(?v != 0.1)` moves to the rule of `(?v != 0.10000000149011612)`. A rule whose numbers the type holds as written and that writes no sized float keeps its identity, and so does every rule with no float. A concept tying one variable to `1` and `1.0` has the identity of the concept tying it to `1`. An unreleased build's rule concluding a number written out into a `float32` field declared `float`; standing beside this release's rules concluding into the same field, which declare `float32`, whichever was installed later is set aside as typing the relation otherwise (`dialog.rule/quarantined`): retract the older rule, `(retract rule:…)`, and store the document again. Facts an unreleased build or a peer wrote into a sized float field unrounded are kept as written, and every read through the claim reads them as their nearest value of its type (above). Nothing stored is rewritten, an older build reads what this one writes, and no released replica holds such a rule or fact (v0.5.0 has no notation); nothing need be run.
 
@@ -8547,7 +8547,7 @@ Why: what the check accepts must be read and drawn as its claim says (the mainta
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), review of C35 (items 1, 5 and 6).
 
-Three fixes to the notation. A select answered by the subscription of a rule kept as a shape (one gathering `distinct`, or a view) reports the rules its reads left out, as any other select does. A record member read optionally, `{:due (option ?due)}`, of a concept kept as a shape answers the subjects with no such member, in a select and in a concept or view that reads it. A `deduce` whose head has no subject and whose value a formula computes, `(deduce (:n/up ?u) (?e :n/text ?t) (?t text-upper-case ?u))`, is accepted and derives.
+Three fixes to the notation. A select answered by the subscription of a rule kept as a shape (one gathering `distinct`, or a view) reports the rules its reads left out, as any other select does. A record member read optionally, `{:due (option ?due)}`, of a concept kept as a shape answers the subjects with no such member, in a select and in a concept or view that reads it. A `deduce` whose head has no subject and whose value a formula computes, `(deduce (:n/up ?u) (?e :n/text ?t) (?t text/upper-case ?u))`, is accepted and derives.
 
 What this changes for you:
 
@@ -8724,7 +8724,7 @@ Why: what is accepted runs; a deduction into a layer was accepted and then answe
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-handoff/track-legacy-spellings.md` (review items R9 to R11).
 
-The warning on a send no rule reads fired for no send of the agreed spelling, since a send writes through `claim-one`. It is said now, and only where the notation can know it. Refusals of a relation's name, of a forged handler and of an unlisted write say the part as its author wrote it. A select's answer prints a record's keys in the order of their words.
+The warning on a send no rule reads fired for no send of the agreed spelling, since a send writes through `claim/one`. It is said now, and only where the notation can know it. Refusals of a relation's name, of a forged handler and of an unlisted write say the part as its author wrote it. A select's answer prints a record's keys in the order of their words.
 
 What this changes for you:
 
@@ -8732,7 +8732,7 @@ What this changes for you:
 - `Diagnostic` has a new field, `unread: Option<String>`, the attribute of the unread command, and a constructor `Diagnostic::unread`. Code building a `Diagnostic` by its fields adds `unread: None`.
 - `Diagnostic::place` places a path into a part a rule about syntax made, which nothing written is, at the nearest part of it that is written: a command whose attribute is refused, `(command (:t/go! {:page entity}) :xyz.t/Go)`, is `Error::InvalidRelation` at `:xyz.t/Go`, where it had no span.
 - A claim whose attribute is `:xyz.t/9name` or `:xyz.t/café` is `Error::InvalidRelation` with Dialog-DB's reason, where it was `Error::Refused` from the reader. So is a concept whose inferred relation Dialog-DB refuses, `:todo/Card`.
-- `Error::Forged` says the handler as the record its markup holds, `{:in :memory :claim :one …}`, where it said the primitive write, `(:memory claim-one …)`. `Error::Unlisted`'s `write` is the form its author wrote, where a send's said `(?invocation :k/set! …)`.
+- `Error::Forged` says the handler as the record its markup holds, `{:in :memory :claim :one …}`, where it said the primitive write, `(:memory claim/one …)`. `Error::Unlisted`'s `write` is the form its author wrote, where a send's said `(?invocation :k/set! …)`.
 - A printed record's keys are in the order of their words, `{:list list:home :state :open :text "Buy milk"}`. A key that is a type word (`text`, `entity`) printed first, `{:text "Buy milk" :list list:home :state :open}`.
 - A concept's declaration gives a field a read may find missing, `(?t :t/due (option ?d))`, as a line whose `is` is `?d`, `optional` true, named by its head field (`due`). Its `is` was `(option ?d)` and it was named by no field.
 
@@ -8785,7 +8785,7 @@ What this changes for you:
 - A write, asserted or retracted, at the top level or in an `induce`'s head, of an attribute Dialog-DB keeps for itself, `(claim (:m/x text) :dialog.meta/x) (assert (x:1 :m/x "v"))`, is refused at the check, `Error::DialogOwned`, and nothing of the document is written. It was accepted and then failed at the commit (`ReservedRelation`), or, for an installed rule, when it fired. A claim over one, and a read of it, are taken.
 - A commit writing `dialog.rule/x`, or a report a branch answers of its rules (`dialog.rule/invalid`, `quarantined`, `error`, `set-aside`), is refused, `CommitError::Fact(DialogCorpusError::ReservedRelation)`, nothing written. Before, everything under `dialog.rule/` was admitted; `dialog_corpus::tree::is_reserved` now says so too, so a rule's head writing one is refused or set aside as the entry below says.
 - A claim naming an attribute Dialog-DB cannot keep, `:Xyz.t/name`, `:xyz.t/Name`, `:xyz.t/na_me`, `:xyz.t/name-`, is refused, `Error::InvalidRelation`, with Dialog-DB's own reason (`invalid relation "xyz.t/Name": name must start with a lowercase letter`). `:xyz.t/Name` was accepted at the check and refused when compiled.
-- A send with an explicit subject uses that entity. Two writes with different payloads to the same unstarred relation and subject in one document leave the later payload. For a subjectless send, the invocation is the entity derived by `({:relation :xyz.todo/add :payload {…}} entity-from ?c)`.
+- A send with an explicit subject uses that entity. Two writes with different payloads to the same unstarred relation and subject in one document leave the later payload. For a subjectless send, the invocation is the entity derived by `({:relation :xyz.todo/add :payload {…}} entity/from ?c)`.
 - Claims may share a stored attribute and retain the ordinary cardinality check. A deductive head targeting a channel is refused with `Error::Concluded`. A replica receiving such a rule reports `channel-conclusion` under both `dialog.rule/invalid` and `dialog.rule/error` and continues to answer.
 - `(all …)` is a name nothing defines in every place it can be written, a `select`'s report or premise and an older `rule`'s head included: `Error::Unknown` with that name's words, path and span. It was refused there as "several heads" or "not a premise".
 - A write into a listed type of a variable an equality ties to a wider read, `(assert (?t :k/lvl ?l) (?t :k/raw ?r) (?l = ?r))`, of a formula's output, or what a `deduce` concludes into one, is refused, `Error::Unlisted`; they were accepted and stored the unlisted case. The type mismatch says "no text is an entity" where it said "a entity".
@@ -8811,7 +8811,7 @@ The check types a variable a view's handler sends by every premise that binds it
 
 What this changes for you:
 
-- A variable bound only by `(?n = "x")` or any other value written out (a keyword, an entity, a list, a set), by an `=` to a variable so typed, by an aggregator (`(count ?n)` a natural, `(distinct ?s)` a set) or an elector (`(max ?n)`, what its fact reads), or as the result of a formula (`text-length` a natural, `text-like` text, `math-floor` an integer, `math-sum` the kind of its inputs, `entity-from` an entity, ...), sent where the command's field holds none of its type, is refused at the check, `Error::Mistyped`, and nothing of the document is kept; before, the page drew it and its post was refused. A list or a set fits only a field typed `any`. A primitive `deduce` sending a variable its `:when` reads as another type is refused the same way; before, it was not typed at all.
+- A variable bound only by `(?n = "x")` or any other value written out (a keyword, an entity, a list, a set), by an `=` to a variable so typed, by an aggregator (`(count ?n)` a natural, `(distinct ?s)` a set) or an elector (`(max ?n)`, what its fact reads), or as the result of a formula (`text/length` a natural, `text/like` text, `math/floor` an integer, `math/sum` the kind of its inputs, `entity/from` an entity, ...), sent where the command's field holds none of its type, is refused at the check, `Error::Mistyped`, and nothing of the document is kept; before, the page drew it and its post was refused. A list or a set fits only a field typed `any`. A primitive `deduce` sending a variable its `:when` reads as another type is refused the same way; before, it was not typed at all.
 - `(view/html (?p :app/page ?h) (?p :app/title ?t) (?h = [:h1 ?t]) (?h = ?t))` is refused, `Error::BoundTwice`, and so is the same tie made through another variable, `(?t = ?x) (?x = ?h)`, in a view, a concept, a `select` or a `deduce`; before, it was accepted and answered nothing.
 - `Error::Circular` is new, coded `circular`: a list that holds itself through another list, `(?h = [:h1 ?x]) (?x = [:b ?h])`, is refused naming the bindings; it was refused as `Error::Undetermined`.
 - A list written left of `=`, `([:h1 ?t] = ?h)`, binds as one written right; it was refused as `Error::Unbuilt`.
@@ -8827,17 +8827,17 @@ Why: an accepted view must draw buttons whose posts are accepted, a definition t
 
 What this changes for you:
 
-- A command is written and read through `claim-one`, not `claim-many`; a handler record that writes through `claim-many` is refused as `Error::Forged`. The rules that read or write a command have new identities, since the selector a rule reads through is part of its identity: in the test fixtures (`tests/rule_identities.rs`), every rule of the grocery, haiku-todo, todo, table and notebook documents that reads or writes a command, deductions included (the notebook's `:block/next*` and `:block/inserted-at*`).
+- A command is written and read through `claim/one`, not `claim/many`; a handler record that writes through `claim/many` is refused as `Error::Forged`. The rules that read or write a command have new identities, since the selector a rule reads through is part of its identity: in the test fixtures (`tests/rule_identities.rs`), every rule of the grocery, haiku-todo, todo, table and notebook documents that reads or writes a command, deductions included (the notebook's `:block/next*` and `:block/inserted-at*`).
 - `Claim::command`, `Claim::marks_command` and `Claim::read_as` are removed; `Claim::in_channel` says whether a claim is kept in the channel. A document may write a command's claim out in full; it was refused as `Error::Cardinality`.
 - A view's handler posting a command kept `:in :memory` is refused at the check, `Error::Refused`.
-- `(:todo/title "x")` as data or in a rule's head writes the fact of the entity `({:relation :app.todo/title :payload "x"} entity-from ?e)` derives; it was refused as `Error::Subjectless`. A premise `(:todo/title ?t)` reads any subject's title; it was refused unless the relation was a command's. A retract with no subject is still refused, `Error::Subjectless`.
+- `(:todo/title "x")` as data or in a rule's head writes the fact of the entity `({:relation :app.todo/title :payload "x"} entity/from ?e)` derives; it was refused as `Error::Subjectless`. A premise `(:todo/title ?t)` reads any subject's title; it was refused unless the relation was a command's. A retract with no subject is still refused, `Error::Subjectless`.
 - Two payloads sent under one explicit subject in one document leave the later, as any unstarred relation does; before, the command kept both.
 
 Why: the maintainer's call that a command must not be many with no star (the star rule), and that the subjectless spelling belongs to every claim.
 
 #### Compatibility and migration
 
-- A command's facts in the channel hold for one tick and are not kept, so nothing stored is rewritten. A rule an unreleased build stored that reads or writes a command through `claim-many` keeps its identity and is left as it is; this release compiles the same definition to a rule of another identity, so storing the document again adds the new rule beside the old one. v0.5.0 has no notation, so no released replica holds such a rule, and nothing need be run.
+- A command's facts in the channel hold for one tick and are not kept, so nothing stored is rewritten. A rule an unreleased build stored that reads or writes a command through `claim/many` keeps its identity and is left as it is; this release compiles the same definition to a rule of another identity, so storing the document again adds the new rule beside the old one. v0.5.0 has no notation, so no released replica holds such a rule, and nothing need be run.
 
 ### A write into a layer lands after a commit through the branch
 
@@ -9038,7 +9038,7 @@ What this changes for you:
 
 - Write `(view/html (?p :todo/page [:main …]) …)` where you wrote `(view (?p :todo/page {:html [:main …]}) …)`: the head holds the markup, or a variable a premise binds to it, with no record. A head written with a record, `{:html …}`, with or without other fields, is no markup and is refused at check, `Error::Refused`, showing the direct form; a head variable no premise binds to markup (bound by nothing, to a value, to another variable, or only under `unless`) is refused, `Error::Unmarked` (new). Selects are unchanged. `(view …)` now fails as any form nothing defines does, `(frobnicate …)`; so does the older `(view ?x template)`. `Error::Retired` is removed.
 - A view's claim is of cardinality one, as any unstarred concept's: a view written with its relation in full, `(view/html (?p :demo.app/page […]) …)`, declares `{:cardinality :one}` where it declared `:many`.
-- New: `phase::Macro`, `Rules::with_macro`, `Rules::builtin`, `Analyzer::with_macro`. `Rules::prelude()` returns the rules by value, the `view/html` macro among them; the prelude's `view` rules, its `:markup` rule for views and the formula `syntax/view` are gone; a `:bound` rule for `concept` (formula `syntax-bound`) takes its place.
+- New: `phase::Macro`, `Rules::with_macro`, `Rules::builtin`, `Analyzer::with_macro`. `Rules::prelude()` returns the rules by value, the `view/html` macro among them; the prelude's `view` rules, its `:markup` rule for views and the formula `syntax/view` are gone; a `:bound` rule for `concept` (formula `syntax/bound`) takes its place.
 - A document may write no rule about syntax for a built-in macro's word, `view/html`, nor name one by it, nor name one by a prelude rule's name (`:command`, `:concept`, `:bound`, …) or `:all`: each is refused, `Error::Builtin` (new). A claim an expansion writes many with no star is a command's whatever rule wrote it; nothing is decided by the name `command`.
 - `Analyzer::with_macro` and `Rules::with_macro` return `Result`: a macro for a word a rule about syntax or a registered macro already expands, or a word the notation itself gives meaning (`claim`, `select`, `all`, `unless`, `=`, `max`, `count`, `distinct`, …), is refused, `Error::Builtin`, where it replaced the earlier one.
 - A concept whose head field is a variable an `=` among its premises binds to a list written out, `(concept (?p :app/page {:html ?h}) … (?h = [:h1 ?t]))`, holds the list in its head, whatever the field is named, and the list is put wherever else the variable is written (a fact's value, another `=`, `unless`), so such premises still constrain; with `:html` it is drawn as the same `view/html` is (it was a query answering the markup as a value). A premise reading the variable where the list cannot stand, a fact's subject or a formula, is refused, `Error::Unsubstituted` (new); the field bound twice, `Error::BoundTwice` (new), in a concept and a view.
@@ -9516,7 +9516,7 @@ Superseded by "A reorderable set keeps each member's place as an attribute of th
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (Milestone 1.5, item 7; calls table, 2026-12-13).
 
-The layered todo fixture (`tests/fixtures/layered-todo.clj`) keeps the sidebar's layers in `(claim (:sidebar/layer* {position entity} :in :memory) :app.sidebar.layer)` and the todo list in `:todo/item*`, in place of an integer `:layer/rank` and the `:sidebar/at` keyed collection. Creating a layer places it after the top at a position `position` makes; lowering and raising place it between its new neighbours and take it off every old position.
+The layered todo fixture (`tests/fixtures/layered-todo.clj`) keeps the sidebar's layers in `(claim (:sidebar/layer* {position entity} :in :memory) :app.sidebar.layer)` and the todo list in `:todo/item*`, in place of an integer `:layer/rank` and the `:sidebar/at` keyed collection. Creating a layer places it after the top at a position `dialog/position` makes; lowering and raising place it between its new neighbours and take it off every old position.
 
 What this changes for you:
 
@@ -10069,17 +10069,17 @@ What this changes for you:
 
 Why: the claim says the domain the entries are stored in, and the star keeps its one meaning, how many values one attribute holds.
 
-### A claim declares a positional relation, `{position entity}`, and a rule places its members with `position`
+### A claim declares a positional relation, `{position entity}`, and a rule places its members with `dialog/position`
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/views/differential-subscriptions.md` §3.1.
 
-A keyed collection's key may now be typed `position`: `(claim (:list/item* {position entity}) :app.list.item)` declares a positional relation, the engine's ordered collection whose members stand at fractional positions (`dialog_corpus::position`). It is read `(?l :list/item* {?at ?t})` with any of its parts bound, and written at a position the engine's `position` formula makes, `({:member ?t :after ?lo :before ?hi} position ?at)`, `""` an open end. The same member inserted between the same neighbours gets the same position on every replica. A position holds every member written at it (an ordered bag, ties in the order of the member), so a positional relation is always starred.
+A keyed collection's key may now be typed `position`: `(claim (:list/item* {position entity}) :app.list.item)` declares a positional relation, the engine's ordered collection whose members stand at fractional positions (`dialog_corpus::position`). It is read `(?l :list/item* {?at ?t})` with any of its parts bound, and written at a position the engine's `dialog/position` formula makes, `({:member ?t :after ?lo :before ?hi} dialog/position ?at)`, `""` an open end. The same member inserted between the same neighbours gets the same position on every replica. A position holds every member written at it (an ordered bag, ties in the order of the member), so a positional relation is always starred.
 
 What this changes for you:
 
 - `position` is a key type of a claim, beside `text` and `keyword`; written bare as a map's key, `{position entity}`, it is a key type and never a record member `:position`.
-- `position` is one of the formulas a rule of the notation may name, its inputs `:member`, `:after` and `:before`.
-- A member of a positional relation keyed by what is no position, a keyword or text `position` would not make, is refused where it is written with the new `Error::Unpositioned`, and nothing is written.
+- `dialog/position` is one of the formulas a rule of the notation may name, its inputs `:member`, `:after` and `:before`.
+- A member of a positional relation keyed by what is no position, a keyword or text `dialog/position` would not make, is refused where it is written with the new `Error::Unpositioned`, and nothing is written.
 - A shape over a positional relation orders its rows by position, and a change of position alone is a `move`, as over a keyed collection.
 
 Why: the maintainer asked that order lean on positional relations, since their positions converge across replicas; the notation had no spelling for one.
@@ -10268,7 +10268,7 @@ What this changes for you:
   the notation's `command` writes many with no star, is not refused; the
   same claim written out in full by a document is. A record a document
   means as one a subject (a view's markup, a concept's record) says no
-  cardinality, and a view's head writes through `claim-one`.
+  cardinality, and a view's head writes through `claim/one`.
 - A deduction's head of a relation holding one value a subject, a
   concept's or a plain rule's as much as a view's, that shows a value its
   body leaves several of for one subject, a starred relation's, a
@@ -10462,11 +10462,11 @@ Why: the commit is where the mistake can be refused without leaving
 anything behind. What arrives already written is set aside instead
 (the entry above).
 
-### A rule names the durable memory layer of a typed name, `layer-memory`
+### A rule names the durable memory layer of a typed name, `layer/memory`
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025).
 
-`({:name ?name} layer-memory ?layer)` binds `?layer` to `memory:<name>`
+`({:name ?name} layer/memory ?layer)` binds `?layer` to `memory:<name>`
 where `?name` is a name a durable layer can have: one path segment of
 letters, digits, `.`, `_` and `-`, not empty and not starting with `.`.
 Any other name, `../x`, `a/b`, `my list`, or the empty one, which is
@@ -10479,7 +10479,7 @@ What this changes for you:
 - What a replica stores and syncs is unchanged.
 
 Why: a durable layer must be named `memory:<name>`, so an entity
-`entity-from` derives, `id:…`, cannot be one; and a rule that declared a
+`entity/from` derives, `id:…`, cannot be one; and a rule that declared a
 layer under a name the stack refuses left a notebook that does not open
 again.
 
@@ -10489,7 +10489,7 @@ again.
 
 A subscription derives a touched entity again by restricting the read
 to it. The restriction rebuilt the attribute read without its ranking,
-so a ranked read (`claim-max`) elected the newest claim instead of the
+so a ranked read (`claim/max`) elected the newest claim instead of the
 greatest.
 
 What this changes for you:
@@ -10857,15 +10857,15 @@ an unterminated fragment of the value, so the edge sorted above values it
 should have included and the scan began past them. A subscription
 watches the same range for changes, so it missed writes there too.
 
-### The notation's `(:id …)` derives its entity as the engine's `entity-from` does
+### The notation's `(:id …)` derives its entity as the engine's `entity/from` does
 
 [#1024](https://github.com/dialog-db/dialog-db/pull/1024).
 
-`(:id domain label: term …)` names the entity `entity-derive` makes of
+`(:id domain label: term …)` names the entity `entity/derive` makes of
 the domain, as text, and the record of its parts, each value under its
 parameter name, in one derivation. It was a chain: the domain and the
 sorted parameter names as a seed, then each value in turn. Of the
-domain `entity.from` it is now the engine's `entity-from` of the same
+domain `entity.from` it is now the engine's `entity/from` of the same
 record (`dialog_query::formula::entity::record`), so the notation and
 the engine have one derivation, and a command the host sends and a
 rule that reads it name the same entity.
@@ -10877,9 +10877,9 @@ What this changes for you:
 - A rule that makes an entity with `(:id …)` has another body, and so
   another identity.
 
-Why: the chain and `entity-from` named one record two ways, and the
+Why: the chain and `entity/from` named one record two ways, and the
 chain let two records whose parts split the same words differently
-name one entity, which `entity-from` was fixed not to (#989).
+name one entity, which `entity/from` was fixed not to (#989).
 
 #### Compatibility and migration
 
@@ -11023,19 +11023,19 @@ Why: through the bare branch, a select or view naming a layer the
 document had declared and written into answered nothing, and said
 nothing about why.
 
-### A query asks what a form expands to, `syntax-expand`
+### A query asks what a form expands to, `syntax/expand`
 
 [#997](https://github.com/dialog-db/dialog-db/pull/997). The engine
 declares a third formula whose code the notation supplies:
-`syntax-expand`, a form as data in, what the rules about syntax of the
+`syntax/expand`, a form as data in, what the rules about syntax of the
 prelude expand it to out. It is the expand phase as a relation a query
-asks, after `syntax-read`: a text in, its forms, and each form's
+asks, after `syntax/read`: a text in, its forms, and each form's
 expansion, in one query.
 
 What this changes for you:
 
-- New: `(syntax-expand tree: ?t expanded: ?e said: ?r)`. `tree` is the
-  form as data, as `syntax-read` gives it. Each tree gives one row:
+- New: `(syntax/expand tree: ?t expanded: ?e said: ?r)`. `tree` is the
+  form as data, as `syntax/read` gives it. Each tree gives one row:
   `expanded`, a list of the forms it expands to, each as data, the claim
   it declares beside its rule (a `concept` written in full) and then its
   core form, `(deduce {…})` or `(induce {…})`; and `said`, a list of what
@@ -11052,18 +11052,18 @@ What this changes for you:
   (`FormulaQuery::SyntaxExpand`) and `supply_expand` (hidden from the
   docs, as `supply_read` is). `dialog_notation::supplied::supply` now
   supplies it beside the reader and the analyzer.
-- As `syntax-read`: a document asks it in a `select`, or a `query` a
+- As `syntax/read`: a document asks it in a `select`, or a `query` a
   select asks; a rule holding it is refused (`TypeError::SuppliedInRule`,
   and `Error::Refused` in a document); asked where nothing is supplied it
   fails with `EvaluationError::Unsupplied`; a row that breaks its cells
   fails with `MistypedOutput`, `MissingOutput` or `UndeclaredOutput`.
-  `syntax-expand` is a word of the notation: no concept or query may be
+  `syntax/expand` is a word of the notation: no concept or query may be
   declared under it.
 - `FormulaQuery` has a new variant, so an exhaustive `match` outside the
   crate needs the arm.
 
 Why: the maintainer, 2026-12-08, asked for the phases as formulas a
-query can ask, in the family of `syntax-read`. Expansion by the prelude
+query can ask, in the family of `syntax/read`. Expansion by the prelude
 is a function of the form alone, so its rows are what its input says
 and nothing held in memory. Resolving needs the claims in force, which
 are not facts on a branch yet, and is not offered until they are.
@@ -11073,13 +11073,13 @@ are not facts on a branch yet, and is not offered until they are.
 - Nothing a replica stores or syncs changes. No rule may hold the
   formula, so none is stored; an older release does not know the name.
 
-### The phases a query asks are `syntax-read` and `syntax-analyze`
+### The phases a query asks are `syntax/read` and `syntax/analyze`
 
 [#997](https://github.com/dialog-db/dialog-db/pull/997). The engine's
-formula `notation/read` is renamed `syntax-read`, and its resolver
-`notation/analyze` is renamed `syntax-analyze`: the same cells, the
-same rows, the notation's code behind them. With `syntax-expand`, every
-phase a query can ask is named in one family. `syntax-analyze` is still
+formula `notation/read` is renamed `syntax/read`, and its resolver
+`notation/analyze` is renamed `syntax/analyze`: the same cells, the
+same rows, the notation's code behind them. With `syntax/expand`, every
+phase a query can ask is named in one family. `syntax/analyze` is still
 temporary: it analyzes against the definitions held in memory by the
 analyzer given to `supply`, not the branch's.
 
@@ -11087,7 +11087,7 @@ What this changes for you:
 
 - A premise asking them is `{"assert": "syntax/read", "where": {…}}`
   and `{"assert": "syntax/analyze", "where": {…}}`; a document writes
-  `(syntax-read text: ?s at: ?n tree: ?t)`. The names `notation/read`
+  `(syntax/read text: ?s at: ?n tree: ?t)`. The names `notation/read`
   and `notation/analyze` are no longer the engine's: a premise of
   either does not deserialize, and a document writing `notation/read`
   is refused with `Error::Refused`: it names no concept and no
@@ -11100,10 +11100,10 @@ What this changes for you:
   `ResolverQuery::SyntaxAnalyze`. The constants `READ` and `ANALYZE`
   keep their names and hold the new ones. `EvaluationError::Unsupplied`,
   `TypeError::SuppliedInRule` and the output errors name the new ones.
-- `syntax-read` and `syntax-analyze` are words of the notation, as the
+- `syntax/read` and `syntax/analyze` are words of the notation, as the
   old names were: no concept or query may be declared under them.
 
-Why: the maintainer, 2026-12-08: "Should be syntax-read not
+Why: the maintainer, 2026-12-08: "Should be syntax/read not
 notation/read." The phases of the notation are relations over syntax a
 query asks; `notation/analyze` followed, by the supervising session's
 call on his behalf the same day, so that no phase keeps the old prefix.
@@ -11119,7 +11119,7 @@ call on his behalf the same day, so that no phase keeps the old prefix.
   with no rule and kept in memory, never written. Text a branch holds
   as data that spells `(notation/read …)`, a notebook cell's source, is
   data: applied again, it is refused as naming no concept, and is fixed
-  by writing `syntax-read`.
+  by writing `syntax/read`.
 
 ### A read of one value that names one variable twice answers where the two agree
 
@@ -11328,11 +11328,11 @@ wrote.
   refuses `key`; and it refuses a write of a blank. Such a rule is inert
   there.
 
-### A rule derives an entity from a record with `entity-from`
+### A rule derives an entity from a record with `entity/from`
 
 [#989](https://github.com/dialog-db/dialog-db/pull/989).
 
-A formula, `entity-from`, gives the entity a record names: `{"assert":
+A formula, `entity/from`, gives the entity a record names: `{"assert":
 "entity/from", "where": {"of": <record>, "is": ?entity}}`. The record
 is a map whose keys are text, usually a map pattern the rule builds
 from what it bound, `{"relation": "demo/toggle", "payload": {"item":
@@ -11347,7 +11347,7 @@ differently (`{"a b": 1, "c": 2}` and `{"a": 1, "b c": 2}`) name two.
 
 What this changes for you:
 
-- New: `entity-from` (`dialog_query::formula::entity::FromRecord`, also
+- New: `entity/from` (`dialog_query::formula::entity::FromRecord`, also
   `formula::EntityFromFormula`), with `entity::record` and
   `entity::derive`. It gives no row for an `of` that is not a map, is
   empty, or has a key that is not text.
@@ -11362,7 +11362,7 @@ compiled from.
 
 #### Compatibility and migration
 
-- Nothing stored is rewritten: no rule stored before uses `entity-from`.
+- Nothing stored is rewritten: no rule stored before uses `entity/from`.
   A rule body that does names a formula the previous release does not
   know, which it refuses, so such a rule is inert there.
 
@@ -11370,7 +11370,7 @@ compiled from.
 
 [#987](https://github.com/dialog-db/dialog-db/pull/987), on the engine's
 patterns in cells ([#990](https://github.com/dialog-db/dialog-db/pull/990)).
-A record in a fact's value, in what `entity-from` is given, or in a
+A record in a fact's value, in what `entity/from` is given, or in a
 value a rule writes, compiles to the pattern in that cell, as written:
 each member's type, `(boolean ?done)` or `(entity _)`, is in the
 pattern and takes only a value of that type. A constraint building a record only a
@@ -11394,7 +11394,7 @@ What this changes for you:
 - A record in a fact pattern is open by default: `{:title ?t}` takes a
   stored record holding more than `:title`, `{:title ?t ... _}` means
   the same, and `{:title ?t ... ?rest}` binds the rest. A record `==`
-  compares with, one a rule builds, writes or gives `entity-from` is
+  compares with, one a rule builds, writes or gives `entity/from` is
   closed, and a write of `... _` is refused as `Error::Refused`. A
   stored rule shows an open record back with `... _`.
 - A retraction of a variable no premise binds, `:retract #{(?item
@@ -11402,7 +11402,7 @@ What this changes for you:
   retracted whatever the cell holds, as `_` now does.
 - A rule reading a keyed collection's entries by key compiles; it was
   refused as `Error::Unsupported`.
-- `(select (_ claim-many {… :deduced true}))` reads only what a rule
+- `(select (_ claim/many {… :deduced true}))` reads only what a rule
   deduced, `false` only what was written, a variable both; it was
   refused as `Error::Unsupported`.
 - New: `phase::engine::stated`, the facts a form with no fact premise
@@ -11421,11 +11421,11 @@ Why: a primitive form and the rule it compiles to say the same members.
 ### A rule's fact premise is the engine's attribute premise, and asks `:deduced`
 
 [#987](https://github.com/dialog-db/dialog-db/pull/987). A fact in a
-primitive form's `:when` or `:unless`, `(layer claim-one {:the … :of …
+primitive form's `:when` or `:unless`, `(layer claim/one {:the … :of …
 :is … :deduced …})`, compiles to one attribute premise of its relation,
 cardinality, layer, entity and value, where it compiled to a read of a
 concept of one field. A command's invocation is derived by the engine's
-`entity-from` (#989), one premise, where it was a chain of
+`entity/from` (#989), one premise, where it was a chain of
 derivations. A stored rule reads back as the form it was compiled from,
 member for member (`phase::engine::shown`).
 
@@ -11449,10 +11449,10 @@ so that what a replica stores reads back as what was written.
 - Nothing stored is rewritten. A document applied again installs its
   rules under their new entities beside the ones stored before; retract
   those, or apply to a fresh branch. A command's invocation is the
-  entity the engine's `entity-from` derives from its record, which the
+  entity the engine's `entity/from` derives from its record, which the
   notation works out by the same function (pinned by
   `it_derives_one_entity_in_the_notation_and_the_engine`). The previous
-  release does not know `entity-from` or `deduced`, so these rules are
+  release does not know `entity/from` or `deduced`, so these rules are
   inert there.
 
 ### A primitive `deduce` or `induce` is one engine rule, its facts the rule's writes
@@ -11505,7 +11505,7 @@ written in a rule's conclusion, a handler or as data, and the expansion
 writes it as the fact of its invocation, `(?invocation :grocery/toggle
 {:item ?item})`, beside the derivation of that entity from the relation
 and the payload, `({:relation :grocery/toggle :payload {:item ?item}}
-entity-from ?invocation)`: the same command with the same payload is the
+entity/from ?invocation)`: the same command with the same payload is the
 same invocation. A rule receives a command as any fact,
 `(?invocation :grocery/toggle {:item ?item})` or `(_ :grocery/toggle
 {…})`, and may work under the invocation it binds. The spelling lives in
@@ -11523,7 +11523,7 @@ What this changes for you:
   `(:todo/title "x")`.
 - A rule that wants the invocation writes the derivation and the fact
   itself, `(assert* [(?task :demo/ping {:n ?n}) (?task :demo/note "…")]
-  … ({:relation :demo/ping :payload {:n ?n}} entity-from ?task))`, and
+  … ({:relation :demo/ping :payload {:n ?n}} entity/from ?task))`, and
   may write more facts of it.
 - A command's fact written under an entity named in full is an ordinary
   write; `Error::Forged` is a handler whose entity is not the one its
@@ -11535,7 +11535,7 @@ What this changes for you:
 - A relation is named by a keyword; one named by a variable is refused.
   A command claimed after the rule that reads it works.
 - A keyword key holding `/` or `.`, `{:todo/create …}` in a dictionary
-  or in what `entity-from` derives from, is refused as
+  or in what `entity/from` derives from, is refused as
   `Error::Unsupported`.
 - The variable a send's invocation is bound to is named apart,
   `?invocation[0]`, in the core and primitive forms printed.
@@ -11636,7 +11636,7 @@ have (`design/relations/haiku/guide.md`, "Pages").
 Pull request: the draft stacked on `feat/notation-commands`. In markup a
 rule builds as a value, a handler is a send,
 `[:li [:input {:onchange (:grocery/toggle {:item ?item})}] ?name]`: it
-resolves through its claim to the write, `(:control claim-many {:the
+resolves through its claim to the write, `(:control claim/many {:the
 :demo.grocery/toggle :of ?invocation :is {:item ?item}})`, with the
 derivation of its entity in `:when`, and the uses record it at its place
 in the markup. Dialog-DB holds no fact inside a value, so such markup
@@ -11674,7 +11674,7 @@ function in `dialog_notation::phase` whose output is a form that prints
 and reads back: `read` (the comment above a form as its
 `:description`), `expand` and `expand_once` (to `deduce` or `induce` in
 short names), `resolve` (to the primitive form,
-`(layer claim-one {:the … :of … :is …})`, and the uses), and `compile`
+`(layer claim/one {:the … :of … :is …})`, and the uses), and `compile`
 (to Dialog-DB's rules).
 
 What this changes for you:
@@ -11727,11 +11727,11 @@ What this changes for you:
   binds the record whole.
 - `(assert* [head…] premise…)` and `(retract* [head…] premise…)`: several
   heads over one body, a rule each. `retract` with premises is a rule.
-- Formulas `(input name output)`: one input bare, `(?d boolean-not ?f)`,
-  several as a record, `({:of ?a :with ?b} math-sum ?c)`; Dialog-DB's
-  math, text and boolean formulas by name; `({:k ?v} entity-from ?e)`.
+- Formulas `(input name output)`: one input bare, `(?d boolean/not ?f)`,
+  several as a record, `({:of ?a :with ?b} math/sum ?c)`; Dialog-DB's
+  math, text and boolean formulas by name; `({:k ?v} entity/from ?e)`.
   Constraints `(?a = ?b)`, `(?a != ?b)`, `(?a < ?b)`, `<=`, `>`, `>=`.
-  In the older spelling, `(:boolean-not ?d is: ?f)` and the other
+  In the older spelling, `(:boolean/not ?d is: ?f)` and the other
   formulas by name compile too.
 - `(concept (?s :rel {:m ?m …}) premise…)` and `(query (?s :rel {…})
   premise…)` (or `(?s :rel ?v)`), read back as `(?s :rel {:m v})`.
@@ -12407,7 +12407,7 @@ Why: the notation is to reach storage only through traits the repository impleme
 
 [#773](https://github.com/dialog-db/dialog-db/pull/773). Where a value
 stands, `'(todo ?t title: "x")` is the form as data: the value
-`syntax-read` gives as the tree of that text, equal to it by content.
+`syntax/read` gives as the tree of that text, equal to it by content.
 It was the list of what the parentheses held.
 
 What this changes for you:
@@ -12424,31 +12424,31 @@ What this changes for you:
 Why: the maintainer, 2026-11-26: both quotes as a Lisp user expects them,
 and `[ ]` the only spelling of a list (`design/macros/design-quote.md`).
 
-### The notation supplies its reader to `syntax-read`, and a document asks it in a `select`
+### The notation supplies its reader to `syntax/read`, and a document asks it in a `select`
 
 [#773](https://github.com/dialog-db/dialog-db/pull/773). The engine declares
-`syntax-read` and `syntax-analyze` (#900); the notation now supplies
+`syntax/read` and `syntax/analyze` (#900); the notation now supplies
 their code. `dialog_notation::supplied::supply(env, analyzer)` holds, in the
 environment queries run in, the crate's reader, and an analyzer over the
 definitions `analyzer` holds now.
 
 What this changes for you:
 
-- `syntax-read` of a text answers a row a form the parser reads: `at`,
+- `syntax/read` of a text answers a row a form the parser reads: `at`,
   `tree` (the form as data) and its range, a line and a character from
   zero, the character in UTF-16 units, as an editor speaking LSP counts it.
 - A document asks it in a `select`, or a `query` a select asks:
-  `(syntax-read text: ?s at: ?n start-line: ?l)`. A select kept standing
+  `(syntax/read text: ?s at: ?n start-line: ?l)`. A select kept standing
   answers again as the texts change. A rule, a view's included, and a
   write's premises holding it are refused with `Error::Refused`, saying
   it is asked in a `select` alone.
-- `syntax-analyze` answers what the notation says of a document's forms,
+- `syntax/analyze` answers what the notation says of a document's forms,
   read together, a row a thing said, `at` naming the form. It is
   temporary: it analyzes against the definitions the analyzer given to
   `supply` held, in memory, not the branch's, and reads nothing through
   the engine's `Facts`. A document asking it is refused with
   `Error::Unsupported`: nothing a document writes can build its `forms`.
-- `syntax-read` and `syntax-analyze` are words of the notation: no
+- `syntax/read` and `syntax/analyze` are words of the notation: no
   concept or query may be declared under them.
 
 Why: a notebook cell reads its own text and what is said of it with an
@@ -12702,7 +12702,7 @@ What this changes for you:
   `rule`, `assert`, `retract`, `report`, `unless`, `once`, `is`, `this`,
   `all`, `when`, `view`, `rows`, `expand`, `syntax`, `warning`,
   `quote`, `collect`, `distinct`, the words of a query's plan `call`, `required` and
-  `missing`, `position` and the folds `count`, `count-distinct`, `sum`,
+  `missing`, `dialog/position` and the folds `count`, `count-distinct`, `sum`,
   `min`, `max`, `avg` (`syntax::FORMS`), which it would shadow, and nor
   is a document's macro, whatever its template. The refusal names the
   name and why.
@@ -13192,7 +13192,7 @@ What this changes for you:
 
 - A rule that types a variable, or holds a `type` constraint, has
   another body and another entity than it had. A rule that types
-  nothing keeps both. A rule holding a `boolean-not` moves too, since
+  nothing keeps both. A rule holding a `boolean/not` moves too, since
   that formula types its slots. A comparison (`<`, `<=`, `>`, `>=`) or
   an `==` over variables no type constrains types nothing, and keeps
   its entity and its body.
@@ -13434,7 +13434,7 @@ reordered or extended, and a rule's identity must not depend on them.
   the indexes beside them.
 - Of a corpus of 2039 rules the previous release stored (every way it
   types a value, the comparisons and equalities it reads untyped, and a
-  `boolean-not`), the upgrade moves 1858 under their identity (the 54
+  `boolean/not`), the upgrade moves 1858 under their identity (the 54
   bounded by the infinity at the end of their side among them) and keeps
   37 where they are (the untyped comparisons and `==`), each deriving
   the rows it derived there, and lists 144 under `undecodable`, 132 of
@@ -13497,7 +13497,7 @@ What this changes for you:
   32 zero bytes for every claim, as it did for every claim a repository
   writer stored. A claim stored with a cause no longer binds it.
 - `dialog_corpus::inspect::EntrySummary::cause` is renamed `reserved`;
-  the `tree-entry` resolver still answers it as `cause`.
+  the `tree/entry` resolver still answers it as `cause`.
 - CSV export (`CsvExporter`) writes the columns `the,of,as,is`, with no
   `cause` column. `CsvImporter` still reads a file an earlier export
   wrote: the `cause` column, filled or empty, is ignored, and a cell
@@ -14667,8 +14667,8 @@ What this changes for you:
 - `(1 = ?v)` built through the engine's descriptors is `(?v = 1)` too. There
   an equality with a map or a list of terms keeps the side it is given on, and
   is another rule than the notation's.
-- `({:of ?x :with 1} math-sum ?r)` and `({:of 1 :with ?x} math-sum ?r)` stay
-  two rules, and `math-product` alike: `:of` and `:with` are names of fields, so
+- `({:of ?x :with 1} math/sum ?r)` and `({:of 1 :with ?x} math/sum ?r)` stay
+  two rules, and `math/product` alike: `:of` and `:with` are names of fields, so
   exchanging them writes another rule, though both answer the same rows.
 
 Why: what is written differently and means one thing has one identity.
@@ -15155,11 +15155,11 @@ What this changes for you:
   `elected_attributes_of_body`, the discovery over one. `body` defaults to
   `None`, so no other query changes.
 - A premise query that names no entity, or holds a resolver premise
-  (`syntax-analyze` and the `tree/*` resolvers read through the
+  (`syntax/analyze` and the `tree/*` resolvers read through the
   environment), is still evaluated again whole.
 
-Why: a premise query is how a view asks `syntax-read` and
-`syntax-analyze`, which no rule may hold, so a view over parsed text
+Why: a premise query is how a view asks `syntax/read` and
+`syntax/analyze`, which no rule may hold, so a view over parsed text
 paid a whole evaluation on every commit that touched what it read, where
 the same body as a rule paid for the entities that changed.
 
@@ -15622,12 +15622,12 @@ What this changes for you:
 Why: a rule that would not compile is refused when it is asserted, and
 writing its facts by hand is asserting it.
 
-### The engine declares `syntax-read` and `syntax-analyze`, and a dialog crate supplies their code
+### The engine declares `syntax/read` and `syntax/analyze`, and a dialog crate supplies their code
 
 [#900](https://github.com/dialog-db/dialog-db/pull/900), in place of
 [#894](https://github.com/dialog-db/dialog-db/pull/894). The engine now
-declares two more by name and by their cells: a formula `syntax-read`
-(a text in, a row a form out) and a resolver `syntax-analyze` (a
+declares two more by name and by their cells: a formula `syntax/read`
+(a text in, a row a form out) and a resolver `syntax/analyze` (a
 document's forms in, at once, a row a thing said of one of them out,
 its `at` naming which). Their implementation is not the
 engine's. The notation supplies it to the environment a query runs in,
@@ -15648,15 +15648,15 @@ What this changes for you:
   no entity: its rows are the values it selects, and the entity a
   variable binds only when asked with `.this(variable)`
   (`PremiseRow::entity`, `values`, `get`). So
-  `syntax-read` of a constant text, alone, answers on a branch holding
+  `syntax/read` of a constant text, alone, answers on a branch holding
   nothing. A selected variable a row binds to no value is absent from
   that row.
   `TypeError::UnselectedVariable` refuses one that selects what no
   premise binds.
-- `syntax-analyze`'s `forms` is a list, the document's forms in the
+- `syntax/analyze`'s `forms` is a list, the document's forms in the
   order written, refused as `TypeError::KindMismatch` when a premise
   gives it a constant that is not one. No fold builds an ordered list
-  from rows, so a query cannot gather it from `syntax-read`'s rows:
+  from rows, so a query cannot gather it from `syntax/read`'s rows:
   the caller gives it, a constant or a list a fact holds.
 - A premise asking either where the environment holds no implementation
   fails the query with `EvaluationError::Unsupplied`, naming it, before
@@ -15691,7 +15691,7 @@ replica lacking an implementation judges such a rule at rule assembly.
 #### Compatibility and migration
 
 - Nothing a replica stores or syncs changes. A rule written as data can
-  name `syntax-read` or `syntax-analyze`, which now read back, but
+  name `syntax/read` or `syntax/analyze`, which now read back, but
   every rule holding one is refused when it is compiled, so none is
   stored. An older release does not know either name.
 
@@ -15780,8 +15780,8 @@ it.
 
 [#892](https://github.com/dialog-db/dialog-db/pull/892)
 
-A formula over a whole number and a float (`math-sum`, `math-difference`,
-`math-product`, `math-quotient`, `math-modulo`) gave no row, with no
+A formula over a whole number and a float (`math/sum`, `math/difference`,
+`math/product`, `math/quotient`, `math/modulo`) gave no row, with no
 error, and a fold's `sum` over whole numbers and floats in one group
 failed. A read of the number band yields each number as its narrowest
 type, so a rule that compiled met this on the data alone: `3 + 2.5` over
@@ -16629,7 +16629,7 @@ notation evaluates only what the engine cannot yet state.
 
 A rule that concludes a fact of an entity its premises did not bind, the
 row of a command it issues or a record it creates, had no way to name
-that entity. The formula `entity-derive` makes one from two values: `id:`
+that entity. The formula `entity/derive` makes one from two values: `id:`
 followed by the base58 of the two values' references, as a list under the
 type `id:`. Equal values name one entity on every replica. Deriving again
 from the result takes in one more value, and the order values are taken
@@ -16637,7 +16637,7 @@ in is part of the name.
 
 What this changes for you:
 
-- `entity-derive` is a formula: `{ "assert": "entity/derive", "where":
+- `entity/derive` is a formula: `{ "assert": "entity/derive", "where":
   { "of": …, "with": …, "is": … } }`. In Rust it is
   `dialog_query::formula::entity::Derive`, and
   `dialog_query::formula::entity::derive` is the same function for a
@@ -17376,7 +17376,7 @@ dropping that scope.
   a new identity. Nothing is rewritten automatically.
 - The notation stores nothing of its own: what it writes are concepts'
   facts and rules in the formats this release writes. A rule that uses
-  the formula `entity-derive` is read by no older release, which does
+  the formula `entity/derive` is read by no older release, which does
   not know the formula; nothing an older release wrote is rewritten.
   `Aggregator::Distinct` is never stored. Nothing an embedder has to run.
 
@@ -18253,13 +18253,13 @@ never merged, so its list read probed every field of every entity.
 
 A coverage key carries a hash of the covered value in the spilled form,
 whatever the value's size, so claims can be matched by it; no value is
-stored under that hash. `tree-entry` read it as a spilled value, so an
+stored under that hash. `tree/entry` read it as a spilled value, so an
 inspector offered to read a value that could never be read, and waited
 on it.
 
 What this changes for you:
 
-- `tree-entry` yields no `spill` for an entry at a coverage key, and
+- `tree/entry` yields no `spill` for an entry at a coverage key, and
   `inspect::entries` no `spill` in its `EntrySummary`.
 - `dialog/key-part` reads a coverage key as its index, origin, edition,
   entity and attribute and a part of kind `reference`, `value:<hash>`,
@@ -18277,7 +18277,7 @@ none.
 [#832](https://github.com/dialog-db/dialog-db/pull/832).
 
 An index node buffers writes headed for its children (`novelty`), and
-`tree-entry` gave no rows for an index, so a query could count them but
+`tree/entry` gave no rows for an index, so a query could count them but
 not read them. A separator was split into its tag and one `prefix` part
 of lossy text, which for a history separator was the origin's raw bytes,
 and a forced seam's separator, the last key before the seam padded with
@@ -18286,9 +18286,9 @@ padding.
 
 What this changes for you:
 
-- `tree-entry` of an index node yields one row per operation it
+- `tree/entry` of an index node yields one row per operation it
   buffers, with a new slot `span` naming the span the operation rides,
-  as `tree-span` names it. `span` is absent on a segment's entry. `at`
+  as `tree/span` names it. `span` is absent on a segment's entry. `at`
   counts the node's buffered operations; `rank` is absent on them.
 - `dialog_corpus::inspect::entries` returns an index node's buffered
   operations, and `EntrySummary` has a new field `span: Option<u64>`.
@@ -18371,23 +18371,23 @@ as one.
 The seven `tree/*` resolvers each loaded a node's block and decoded one
 part of it, so a query asking three things of one node decoded it three
 times. A segment's entries were split across three of them (`tree/key`,
-`tree-entry`, `tree/blob`) and paired by position. A node was named by
+`tree/entry`, `tree/blob`) and paired by position. A node was named by
 the base58 string of its hash, which is not an entity, so a rule could
 not derive a concept whose rows were nodes.
 
 A node is now opaque to a query, which holds its handle: the entity
 `node:<base58(hash)>` (`Entity::from_node`, `Entity::node_hash`).
-`dialog.branch/tree` carries the root's handle and `tree-span` yields
+`dialog.branch/tree` carries the root's handle and `tree/span` yields
 each child's. A resolver takes the handle as `of`, asks the environment
 for the decoded node (`nodes::Read`, as the tree's own reads do), and
 yields one part of it. The environment decodes a node once and keeps it.
 
 ```text
-tree-node   what the node is, and the format it was written under
-tree-span   an index node's children, with what the node holds about each
-tree-entry  a segment node's entries, each whole
-tree-block  the node's block as stored
-tree-value  a spilled value's bytes, by its asset: entity
+tree/node   what the node is, and the format it was written under
+tree/span   an index node's children, with what the node holds about each
+tree/entry  a segment node's entries, each whole
+tree/block  the node's block as stored
+tree/value  a spilled value's bytes, by its asset: entity
 ```
 
 What this changes for you:
@@ -18398,26 +18398,26 @@ What this changes for you:
   names `part` among its terms too.
 - `tree/key`, `tree/blob` and `tree/manifest` are gone, with
   `TreeKeyQuery`, `TreeBlobQuery` and `TreeManifestQuery`. A key and its
-  rank, and a blob record's fields, are slots of `tree-entry`; the
-  manifest's fields are slots of `tree-node`. `tree-block` is new.
-- `of` is an entity: a `node:` for every resolver but `tree-value`,
+  rank, and a blob record's fields, are slots of `tree/entry`; the
+  manifest's fields are slots of `tree/node`. `tree/block` is new.
+- `of` is an entity: a `node:` for every resolver but `tree/value`,
   which takes an `asset:`. A base58 string or raw bytes, which `of`
   used to take, match nothing.
 - `dialog.branch/tree` is an entity (`branch::Tree(Entity)`), not text.
   A concept that reads it declares the field as an entity; the hash is
   `tree.0.node_hash()`.
-- `tree-span` yields `node` as a `node:` entity, and a new slot `span`:
-  the span's own entity, `span:<base58(node)>/<position>`. `tree-entry`
+- `tree/span` yields `node` as a `node:` entity, and a new slot `span`:
+  the span's own entity, `span:<base58(node)>/<position>`. `tree/entry`
   yields `entry`, `entry:<base58(node)>/<position>`. A rule deriving a
   concept of spans or of entries has an entity for each row.
-- `tree-entry` yields `spill` and `blob` as `asset:` entities. A slot
+- `tree/entry` yields `spill` and `blob` as `asset:` entities. A slot
   that does not apply to a row is absent: `spill` when the value is
   inline (it was an empty string), `origin` and `edition` when the
   write was unversioned (they were empty and 0), the blob slots on any
   entry that is no blob record, and the claim slots on one that is.
 - Slot names are kebab-case: `max-separator`, `inline-n`,
   `spill-prefix`, `max-segment`, `frame-ceiling-factor`,
-  `anchor-selector`. `fanout_n` is `fanout-exponent`. `tree-node` also
+  `anchor-selector`. `fanout_n` is `fanout-exponent`. `tree/node` also
   yields `entry-overhead`, `key-overhead` and `link-overhead`, which no
   resolver did.
 - `RESOLVER_COST` is 50,000, from 200. Where a rule's body has a fact
@@ -20861,7 +20861,7 @@ BLAKE3 digest.
 What this changes for you:
 
 - `Bias::derive` returns a different bias for the same identity, so
-  `dialog_corpus::position::insert` and the `position` formula
+  `dialog_corpus::position::insert` and the `dialog/position` formula
   derive different positions than before for the same member and
   neighbours. Derivation is still deterministic: every replica on this
   release derives the same position for the same insert.
@@ -20932,7 +20932,7 @@ What this changes for you:
 - A borrowed environment is an environment: `&T` provides every command
   `T` provides (`dialog_capability::Provider`) and holds what `T` holds
   (`dialog_common::Holds`).
-- A resolver premise (`tree-node`, `tree-span`, `tree/key`, `tree-value`)
+- A resolver premise (`tree/node`, `tree/span`, `tree/key`, `tree/value`)
   loads the block it names against the wildcard subject's archive
   (`dialog_query::resolver::anywhere`), and `Scope` asks for the two
   loads instead of `LoadBlock` and `LoadBlob`. A query over several lines
@@ -22227,17 +22227,17 @@ Why: a delivered head can arrive after a newer one was fetched or delivered. Rec
 
 [#617](https://github.com/dialog-db/dialog-db/pull/617), after [#615](https://github.com/dialog-db/dialog-db/issues/615) and [#616](https://github.com/dialog-db/dialog-db/pull/616); the design is in `notes/formula-schemes.md`, "Addendum: the number band"
 
-A compiled rule is meant not to fail or go quiet at run time over the type a number happened to take. Three things made that false for numbers since they became one band. `math-difference` shared one type across its operands and result, so a natural minus a larger natural was a non-match and a decrement over a natural counter could not be written with a `-1` literal at all. A head field's declared type was never checked against what the body binds to it, so a rule could write a negative into a `natural:` field, where no natural reader sees it. And a comparison proved nothing to the type system, so no guard could make a difference a natural again. This change fixes all three and adds the rounding formulas a float needs to reach an integer field.
+A compiled rule is meant not to fail or go quiet at run time over the type a number happened to take. Three things made that false for numbers since they became one band. `math/difference` shared one type across its operands and result, so a natural minus a larger natural was a non-match and a decrement over a natural counter could not be written with a `-1` literal at all. A head field's declared type was never checked against what the body binds to it, so a rule could write a negative into a `natural:` field, where no natural reader sees it. And a comparison proved nothing to the type system, so no guard could make a difference a natural again. This change fixes all three and adds the rounding formulas a float needs to reach an integer field.
 
 What this changes for you:
 
-- `math-difference` yields an integer for integer operands, naturals included (`3 - 5` is `-2`), and a float for float operands. A rule whose natural head took the difference directly no longer compiles (see the next point); the difference used to be a non-match on underflow.
-- Compiling a rule whose head field cannot hold every number the body binds to it fails with `TypeError::HeadField`: an integer that may be negative into a `natural:` field, a float that may have a fraction into an `integer:` field. The error names the field, the variable, both types, why the field does not read it, what to do (`?n >= 0`, `math-floor`, or widening the field) and the premise that gave the variable that shape. A natural into an `integer:` or `float:` field, and an integer into a `float:` field, compile as before.
+- `math/difference` yields an integer for integer operands, naturals included (`3 - 5` is `-2`), and a float for float operands. A rule whose natural head took the difference directly no longer compiles (see the next point); the difference used to be a non-match on underflow.
+- Compiling a rule whose head field cannot hold every number the body binds to it fails with `TypeError::HeadField`: an integer that may be negative into a `natural:` field, a float that may have a fraction into an `integer:` field. The error names the field, the variable, both types, why the field does not read it, what to do (`?n >= 0`, `math/floor`, or widening the field) and the premise that gave the variable that shape. A natural into an `integer:` or `float:` field, and an integer into a `float:` field, compile as before.
 - A comparison that proves a value non-negative (`>= 0`, `> -1`) makes an integer variable a natural, so a decrement guarded by `>= 0` on its result compiles against a natural head and leaves no row for the negative case instead of writing it.
 - A numeric head field narrows a body variable the body left open: a count read through a field with no declared type and stepped by `1` is a natural when the head is, and the scan feeding it reads naturals.
-- `math-floor`, `math-round` (halves away from zero) and `math-truncate` take any number to an integer; a float with no finite value yields no row.
+- `math/floor`, `math/round` (halves away from zero) and `math/truncate` take any number to an integer; a float with no finite value yields no row.
 - Rust: `Difference<N>::is` is `N::Signed`; the `Number` trait has `Signed`, `subtract_signed`, `floor`, `round` and `truncate`; `Cell::signed_of` and `Cell::is_signed`, `Primitive::SIGNED_NUMERIC`, `Primitive::without`, `Type::proves_non_negative` and `Type::normalized` are new; `TypeEnv::infer_for` infers a body against its head's field types.
-- Two values of different integer storage variants (a stored natural and a negative integer) now compute together in `math-sum` and the other arithmetic formulas instead of being a non-match.
+- Two values of different integer storage variants (a stored natural and a negative integer) now compute together in `math/sum` and the other arithmetic formulas instead of being a non-match.
 - Type inference keeps two variables one variable after a static resolves one of them. Before, a polymorphic literal such as `1` resolving a formula's scheme to the whole numeric set split the formula's cells into separate variables, and a field's type reached only the cell it was written on.
 
 Why: numbers are one band and a rule compiles against types; what the body can bind has to be checked against what the head holds at compile time, with the error saying what to do, rather than refused or dropped at run time.
@@ -22960,7 +22960,7 @@ What this changes for you:
   write refuses it, and a commit that would write one by a raw assertion
   fails with `CommitError::Fact(InvalidValue("NaN is not a value"))`
   before anything lands.
-- `float-parse` of `NaN` is no row.
+- `float/parse` of `NaN` is no row.
 - A float formula whose result would be NaN (`0.0 / 0.0`,
   `inf - inf`) yields no row, as integer division by zero already did.
 - A rule constant of NaN is refused when the rule compiles (see above).
