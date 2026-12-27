@@ -750,6 +750,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
     let mut saved = Vec::new();
     if !transaction.is_empty() {
         let mut owed = owed.clone();
+        owed.settle(checked);
         owed.forget(|claim| {
             let taken = |step: &Step| matches!(step, Step::Unrule(of) if of == claim);
             checked.steps.iter().any(taken)

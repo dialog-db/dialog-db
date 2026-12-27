@@ -21,6 +21,7 @@ use dialog_capability::Effect;
 use dialog_capability::Fork;
 use dialog_capability::Site;
 use dialog_common::WeakFlight;
+use dialog_effects::archive::ArchiveError;
 
 /// In-flight block GETs, joined by `(vault URL, digest)`.
 ///
@@ -30,9 +31,7 @@ use dialog_common::WeakFlight;
 /// about *holding* a block (a `None` from one must never answer the
 /// other), so joins never cross vaults even for equal digests.
 ///
-/// Errors are shared as their rendering (`ArchiveError::Storage`): the
-/// site is host-trusted, so a `Get` has no authorization decision to
-/// preserve. Mutable reads (memory cells) deliberately do not come
+/// Errors are shared as they are. Mutable reads (memory cells) deliberately do not come
 /// through here.
 ///
 /// The map holds the work weakly ([`WeakFlight`]): a GET every joiner
@@ -41,7 +40,7 @@ use dialog_common::WeakFlight;
 /// node drops its reads of the others) stayed in the map and answered
 /// that absence to the next read of the digest, after the block was
 /// uploaded, and kept the connection it held.
-pub(crate) type BlockGets = WeakFlight<String, Result<Option<Arc<Vec<u8>>>, String>>;
+pub(crate) type BlockGets = WeakFlight<String, Result<Option<Arc<Vec<u8>>>, ArchiveError>>;
 
 /// Local-filesystem-backed site.
 ///

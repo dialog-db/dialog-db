@@ -12,7 +12,10 @@
 
 use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
+use dialog_capability::access::AuthorizeError;
 use dialog_common::helpers::entropy;
+use dialog_effects::Rejection;
+use dialog_effects::archive::ArchiveError;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_notation::{Analyzer, ApplyError, answer, apply, check, check_on, compiler, stage};
@@ -192,6 +195,8 @@ struct Device {
     branch: Branch,
     /// The claims the space holds, as text.
     claims: String,
+    /// Where the remote keeps its blocks.
+    blocks: std::path::PathBuf,
 }
 
 /// A [`Device`] that holds no block of the tree. `text` was evaluated in the
@@ -207,7 +212,9 @@ async fn device(before: Before, text: &str, layers: usize, ahead: bool) -> Resul
         .with_credential(seed.signer("space").await?)
         .perform(&operator)
         .await?;
-    let location = Location::new(Directory::Temp, unique_name("trips"));
+    let name = unique_name("trips");
+    let blocks = std::env::temp_dir().join(&name).join("archive/index");
+    let location = Location::new(Directory::Temp, name);
     let site = FileSystem::open(&location).await?;
     repository
         .did()
@@ -339,6 +346,7 @@ async fn device(before: Before, text: &str, layers: usize, ahead: bool) -> Resul
         session,
         branch,
         claims,
+        blocks,
     })
 }
 
@@ -354,6 +362,7 @@ async fn cost_after(
         session,
         branch,
         claims,
+        ..
     } = device(before, text, layers, ahead).await?;
     let mut analyzer = Analyzer::new()?;
     if names == Names::Told {
@@ -662,12 +671,12 @@ async fn it_stores_a_claim_beside_what_the_commit_reads() -> Result<()> {
 /// A claim of a name the space does not hold.
 const FRESH: &str = "(claim (:k500/v text) :app.k500/v)";
 
-/// Have every request to the remote fail, or none.
+/// Have no request to the remote answered, or every one.
 fn offline(on: bool) {
-    simulation::fail_gets(match on {
-        true => 1..u64::MAX,
-        false => 0..0,
-    });
+    match on {
+        true => simulation::answer_gets_with(Rejection::unavailable("no network").into()),
+        false => simulation::fail_gets(0..0),
+    }
 }
 
 /// A [`Device`] that has read facts by the names it was told, written
@@ -910,6 +919,58 @@ async fn it_applies_nothing_offline_that_writes_more_than_claims() -> Result<()>
         assert!(used.refusals().next().is_some(), "{more}");
     }
     offline(false);
+    Ok(())
+}
+
+/// A text of plain claims fails, and none is in force, where the remote does
+/// answer and the commit still cannot read what it needs: the access is
+/// refused, the remote fails itself, it holds no such block, or it sends other
+/// bytes. Each goes through the peer, as in an application. A store that fails
+/// on the device is `it_tells_a_failing_store_of_this_device_from_a_silent_remote`
+/// in `dialog-repository`.
+#[tokio::test(start_paused = true)]
+async fn it_applies_no_claim_where_a_remote_answered_and_the_commit_failed() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for case in ["refused", "failed", "missing", "other bytes"] {
+        let (device, mut analyzer) = cut_off(1).await?;
+        let Device {
+            session,
+            branch,
+            blocks,
+            ..
+        } = &device;
+        let head = branch.revision();
+        let checked = check_on(&analyzer, branch, FRESH, session).await?;
+        offline(false);
+        match case {
+            "refused" => simulation::answer_gets_with(ArchiveError::Authorization(
+                AuthorizeError::UnavailableProof {
+                    link: "withdrawn".into(),
+                },
+            )),
+            "failed" => simulation::answer_gets_with(ArchiveError::Storage("a full disk".into())),
+            _ => {
+                for block in std::fs::read_dir(blocks)? {
+                    let block = block?.path();
+                    match case {
+                        "missing" => std::fs::remove_file(block)?,
+                        _ => std::fs::write(block, b"other bytes")?,
+                    }
+                }
+            }
+        }
+        let refused = apply(&mut analyzer, branch, &checked, session).await;
+        println!("{case}: {refused:?}");
+        assert!(
+            matches!(&refused, Err(ApplyError::Commit(error)) if !error.unfetched()),
+            "{case}: {refused:?}"
+        );
+        assert_eq!(branch.revision(), head, "{case}");
+        offline(true);
+        let used = compiler::check(&analyzer, &reads(500));
+        assert!(used.refusals().next().is_some(), "{case}");
+        offline(false);
+    }
     Ok(())
 }
 

@@ -191,3 +191,67 @@ async fn it_commits_a_rule_offline_beside_rules_it_does_not_hold_on_filesystem()
     )
     .await
 }
+
+/// A commit that cannot read a block of its replica is told from one whose
+/// remote is silent ([`CommitError::unfetched`]), through the peer: the store
+/// of the device fails here, and the remote would have answered.
+#[dialog_common::test]
+async fn it_tells_a_failing_store_of_this_device_from_a_silent_remote() -> Result<()> {
+    let (own, root) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let (owner, owner_profile) = filesystem_session_with_peer(own.path()).await?;
+    let (operator, profile) = filesystem_session_with_peer(root.path()).await?;
+    let shared = Shared::new(&owner, &owner_profile).await?;
+    let write =
+        |of: &str| -> Result<_> { Ok(the!("own/b").of(of.parse::<Entity>()?).is("b".to_string())) };
+    let main = &shared.main;
+    main.transaction()
+        .assert(write("id:a")?)
+        .commit()
+        .publish()
+        .perform(&owner)
+        .await?;
+    main.push().perform(&owner).await?;
+    let branch = shared.replica(&owner, &operator, &profile).await?;
+    branch
+        .pull(Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+
+    // Each directory of blocks this device keeps is a file now.
+    let mut found = vec![root.path().to_path_buf()];
+    let mut broken = Vec::new();
+    while let Some(at) = found.pop() {
+        if at.ends_with("archive/index") {
+            broken.push(at.with_extension("kept"));
+            std::fs::rename(&at, at.with_extension("kept"))?;
+            std::fs::write(&at, "no directory")?;
+            continue;
+        }
+        for entry in std::fs::read_dir(&at)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                found.push(entry.path());
+            }
+        }
+    }
+    assert!(!broken.is_empty(), "the peer keeps its blocks in files");
+    let before = branch.revision();
+    let commit = async || -> Result<_> {
+        let staged = branch.transaction().assert(write("id:c")?);
+        Ok(staged.commit().publish().perform(&operator).await)
+    };
+    let failed = commit().await?;
+    assert!(
+        matches!(&failed, Err(error) if !error.unfetched()),
+        "the store failed: {failed:?}"
+    );
+    assert_eq!(branch.revision(), before, "nothing is written");
+
+    for kept in broken {
+        let at = kept.with_extension("");
+        std::fs::remove_file(&at)?;
+        std::fs::rename(kept, at)?;
+    }
+    commit().await??;
+    Ok(())
+}

@@ -89,8 +89,8 @@ pub enum HydrationLane {
 /// futures live only in active joiners — `.perform` calls currently
 /// borrowing the env — so in-flight work makes progress exactly while
 /// someone drives it, drops with its last joiner, and never keeps the
-/// env's own handle alive through the provider's own field. Errors are
-/// shared as their rendering; nothing is cached, so retry semantics are
-/// unchanged.
+/// env's own handle alive through the provider's own field. An error is
+/// shared as it is, so that every joiner can tell a site that did not answer
+/// from one that did; nothing is cached, so retry semantics are unchanged.
 pub type HydrationScheduler =
-    Scheduler<NetworkAddress, Blake3Hash, Result<Option<Arc<Vec<u8>>>, String>>;
+    Scheduler<NetworkAddress, Blake3Hash, Result<Option<Arc<Vec<u8>>>, ArchiveError>>;

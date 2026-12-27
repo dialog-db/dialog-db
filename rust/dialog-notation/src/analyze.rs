@@ -1201,10 +1201,14 @@ impl Analyzer {
         // What a check warns of is what its own document let go.
         self.lost.clear();
         #[cfg(feature = "repository")]
-        self.owed.forget(|claim| {
-            let taken = |step: &crate::Step| matches!(step, crate::Step::Unrule(of) if of == claim);
-            checked.steps().iter().any(taken)
-        });
+        {
+            self.owed.settle(checked);
+            self.owed.forget(|claim| {
+                let taken =
+                    |step: &crate::Step| matches!(step, crate::Step::Unrule(of) if of == claim);
+                checked.steps().iter().any(taken)
+            });
+        }
     }
 
     /// Put `checked` in force as [`applied`](Self::applied) does, though its

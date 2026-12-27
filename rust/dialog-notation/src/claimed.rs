@@ -88,6 +88,20 @@ impl Owed {
         }
     }
 
+    /// Let go of each description of a claim that `checked`, a later text,
+    /// gives another of: a claim has one, the last given, and two saved in one
+    /// commit tie. Two that one text gives tie where they are saved at once
+    /// too, so [`owe`](Self::owe) keeps both.
+    pub(crate) fn settle(&mut self, checked: &crate::Checked) {
+        self.said.retain(|owed| {
+            let anew = |step: &crate::Step| {
+                matches!(step, crate::Step::Relate(said)
+                    if said.the == owed.the && said.of == owed.of)
+            };
+            owed.the.as_str() != META_DESCRIPTION || !checked.steps().iter().any(anew)
+        });
+    }
+
     /// Let go of each claim `gone` names, and of what was said of it.
     pub(crate) fn forget(&mut self, gone: impl Fn(&Entity) -> bool) {
         self.claims.retain(|claim| !gone(&claim.this));

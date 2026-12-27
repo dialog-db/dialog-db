@@ -27,7 +27,6 @@ pub use dialog_network::{Hydrate, HydrationLane, HydrationRequest, HydrationSche
 
 use super::routes::{HydrationRoute, Routes};
 use crate::ConnectedReplica;
-use crate::repository::remote::Unreachable as _;
 use dialog_common::Holds;
 use dialog_corpus::tree::{CorpusCache, CorpusNode};
 use dialog_effects::MethodExt as _;
@@ -285,6 +284,7 @@ where
     let registry = Routes::of(env);
     let routes = registry.to(catalog.subject());
     let mut unavailable = None;
+    let mut unanswered = None;
     let mut failure = None;
     for route in routes {
         let (address, subject) = match route {
@@ -315,17 +315,28 @@ where
                     "block {hash} is not in the local archive and could not hydrate on \
                      lane {lane:?}: {error}"
                 );
-                // A remote that did not answer is told from one that did,
-                // so that a caller can tell a read to be made again later.
-                failure.get_or_insert(match error.unreachable() {
-                    true => ArchiveError::Rejected(Rejection::unavailable(said)),
-                    false => ArchiveError::Storage(said),
-                });
+                // A remote that did not answer is told from one that did, so
+                // that a caller can tell a read to be made again later: that
+                // one may hold the block, so it is what is said, whichever
+                // route was tried first. A storage error is no such thing:
+                // the store here fails with one, and so does a remote that
+                // answers with a failure of its own.
+                match error {
+                    ArchiveError::Rejected(rejection) if rejection.is_transient() => {
+                        unanswered.get_or_insert(said);
+                    }
+                    _ => {
+                        failure.get_or_insert(said);
+                    }
+                }
             }
         }
     }
+    if let Some(unanswered) = unanswered {
+        return Err(ArchiveError::Rejected(Rejection::unavailable(unanswered)));
+    }
     if let Some(failure) = failure {
-        return Err(failure);
+        return Err(ArchiveError::Storage(failure));
     }
     // The block is not local and a remote it could hydrate from could not
     // be loaded: fail with the cause rather than read as absent.
@@ -900,6 +911,90 @@ mod tests {
             Some(block)
         );
         let _ = Subject::from(repo.did());
+        Ok(())
+    }
+
+    /// A remote that cannot be connected to, and one that hangs up on the
+    /// request, are both said to be unavailable by a load through the peer,
+    /// and one that answers is not: with a failure of its own, or with a
+    /// refusal, 401 or 403. Nor is a remote this device has no credential for,
+    /// which is asked nothing. Native only: it
+    /// listens on a socket. In a browser every request that gets no answer is
+    /// the second case.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn it_tells_a_remote_that_does_not_answer_from_one_that_fails() -> Result<()> {
+        use dialog_effects::Rejection;
+        use dialog_remote_s3::S3Credential;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::net::TcpListener;
+
+        let status = |line: &str| {
+            Some(format!(
+                "HTTP/1.1 {line}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            ))
+        };
+        for (case, answer) in [
+            ("no listener", None),
+            ("hangs up", Some(String::new())),
+            ("fails", status("500 Internal Server Error")),
+            ("asks who", status("401 Unauthorized")),
+            ("refuses", status("403 Forbidden")),
+            ("no credential", status("200 OK")),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let endpoint = format!("http://{}", listener.local_addr()?);
+            let serving = answer.map(|answer| {
+                tokio::spawn(async move {
+                    while let Ok((mut stream, _)) = listener.accept().await {
+                        let mut request = [0; 4096];
+                        let _ = stream.read(&mut request).await;
+                        let _ = stream.write_all(answer.as_bytes()).await;
+                    }
+                })
+            });
+
+            let (operator, profile) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &profile).await;
+            let address = dialog_remote_s3::Address::builder(&endpoint)
+                .region("us-east-1")
+                .bucket("blocks")
+                .path_style(true)
+                .build()?;
+            if case != "no credential" {
+                profile
+                    .secrets()
+                    .site(&address)
+                    .save(S3Credential::new("id", "secret"))
+                    .perform(&profile)
+                    .await?;
+            }
+            let origin = connect("origin", address, repo.did(), &operator).await?;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let remote = origin.branch("main").open().perform(&operator).await?;
+            branch.set_upstream(remote).perform(&operator).await?;
+
+            let digest = Buffer::from(b"held nowhere".to_vec()).blake3_hash().clone();
+            let loaded = Load::new(branch.archive().index(), digest)
+                .perform(&operator)
+                .await;
+            if let Some(serving) = serving {
+                serving.abort();
+            }
+            match case {
+                "no listener" | "hangs up" => assert!(
+                    matches!(
+                        &loaded,
+                        Err(ArchiveError::Rejected(Rejection::Unavailable { .. }))
+                    ),
+                    "{case}: {loaded:?}"
+                ),
+                _ => assert!(
+                    matches!(&loaded, Err(ArchiveError::Storage(_))),
+                    "{case}: {loaded:?}"
+                ),
+            }
+        }
         Ok(())
     }
 }
