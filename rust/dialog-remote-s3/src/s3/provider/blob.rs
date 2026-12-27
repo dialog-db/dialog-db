@@ -17,6 +17,7 @@ use futures_util::{Stream, StreamExt};
 use reqwest::StatusCode;
 use std::pin::Pin;
 
+use crate::S3Error;
 use crate::s3::{Permit, S3, S3Invocation};
 
 /// A stream of decoded byte chunks. The `ConditionalSend` supertrait keeps the
@@ -80,15 +81,12 @@ impl Provider<S3Invocation<Read>> for S3 {
         // the whole body, read with the request (see `crate::fetch`): one
         // left for later would hold its connection until somebody read it.
         #[cfg(target_arch = "wasm32")]
-        let (status, body) = crate::fetch::fetch(permit)
-            .await
-            .map_err(|e| BlobError::Storage(e.to_string()))?;
+        let (status, body) = crate::fetch::fetch(permit).await?;
         #[cfg(not(target_arch = "wasm32"))]
         let (status, body) = permit
             .send()
             .await
-            .map(|response| (response.status(), response))
-            .map_err(|e| BlobError::Storage(e.to_string()))?;
+            .map(|response| (response.status(), response))?;
         if status == StatusCode::NOT_FOUND {
             return Err(BlobError::NotFound(
                 input.capability.digest().as_bytes().to_base58(),
@@ -133,7 +131,7 @@ impl From<reqwest::Response> for S3BlobSource {
             stream: Box::pin(response.bytes_stream().map(|chunk| {
                 chunk
                     .map(|b| b.to_vec())
-                    .map_err(|e| BlobError::Storage(e.to_string()))
+                    .map_err(|e| S3Error::from(e).into())
             })),
         }
     }
@@ -190,10 +188,7 @@ impl BlobSink for S3BlobSink {
             });
         }
 
-        let response = permit
-            .upload(buffer)
-            .await
-            .map_err(|e| BlobError::Storage(e.to_string()))?;
+        let response = permit.upload(buffer).await.map_err(S3Error::from)?;
         if response.status().is_success() {
             Ok(hash)
         } else if matches!(
