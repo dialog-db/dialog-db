@@ -569,16 +569,64 @@ async fn follow(program: &Program, seed: u64, steps: usize, apart: bool) -> Resu
     Ok(moved)
 }
 
-#[dialog_common::test]
-async fn it_answers_as_a_query_asked_anew_after_every_change() -> Result<()> {
-    for program in programs()? {
-        let mut moved = 0;
-        for seed in 1..=program.runs() {
-            moved += follow(&program, seed, 24, seed % 2 == 0).await?;
-        }
-        assert!(moved > 0, "{}: nothing ever moved", program.name);
+/// Follows the program called `name`, the one at `nth` of those called so.
+async fn follow_program(name: &str, nth: usize) -> Result<()> {
+    let program = programs()?
+        .into_iter()
+        .filter(|it| it.name == name)
+        .nth(nth);
+    let program = program.expect("a program called so");
+    let mut moved = 0;
+    for seed in 1..=program.runs() {
+        moved += follow(&program, seed, 24, seed % 2 == 0).await?;
     }
+    assert!(moved > 0, "{name}, {nth}: nothing ever moved");
     Ok(())
+}
+
+/// A test for each program, as all of them in one take a browser too long, and
+/// one that no program is left out.
+macro_rules! answers_as_a_query_asked_anew_after_every_change {
+    ($($test:ident: $name:literal, $nth:literal;)*) => {
+        $(
+            #[dialog_common::test]
+            async fn $test() -> Result<()> {
+                follow_program($name, $nth).await
+            }
+        )*
+
+        #[dialog_common::test]
+        fn it_follows_every_program() -> Result<()> {
+            let programs = programs()?;
+            let names: Vec<&str> = programs.iter().map(|program| program.name).collect();
+            let before = |at: usize| names[..at].iter().filter(|it| **it == names[at]).count();
+            let every: BTreeSet<_> = (0..names.len()).map(|at| (names[at], before(at))).collect();
+            assert_eq!(every, BTreeSet::from([$(($name, $nth)),*]));
+            Ok(())
+        }
+    };
+}
+
+answers_as_a_query_asked_anew_after_every_change! {
+    it_follows_the_recursion_first: "the recursion first", 0;
+    it_follows_the_recursion_last: "the recursion last", 0;
+    it_follows_one_joined_with_itself: "joined with itself", 0;
+    it_follows_two_facts_between: "two facts between", 0;
+    it_follows_two_relations_of_one_cycle: "two relations of one cycle", 0;
+    it_follows_what_bars_the_way: "what bars the way", 0;
+    it_follows_fields_of_one_value: "fields of one value on the cycle", 0;
+    it_follows_fields_of_one_value_and_a_value_aside:
+        "fields of one value on the cycle, and a value aside", 0;
+    it_follows_a_concept_of_many_values_from_itself: "a concept concluded whole from itself", 0;
+    it_follows_a_concept_of_one_value_from_itself: "a concept concluded whole from itself", 1;
+    it_follows_a_number_passed_down: "a number passed down", 0;
+    it_follows_a_natural_passed_down: "a number passed down", 1;
+    it_follows_a_float_passed_down: "a number passed down", 2;
+    it_follows_a_number_passed_down_where_it_is_let: "a number passed down where it is let", 0;
+    it_follows_a_natural_passed_down_where_it_is_let: "a number passed down where it is let", 1;
+    it_follows_a_float_passed_down_where_it_is_let: "a number passed down where it is let", 2;
+    it_follows_a_value_read_by_a_type_nothing_declares:
+        "a value read by a type nothing declares", 0;
 }
 
 /// A main branch with `parents` in it, a recursion that follows them, and
