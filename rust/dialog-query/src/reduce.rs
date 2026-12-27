@@ -28,6 +28,9 @@
 //!   from every present value (as SQL groups NULLs). A grouping field
 //!   that is *unbound* — not in the [`Match`] at all — is an
 //!   [`EvaluationError::UnboundVariable`], never a group.
+//! - **What is folded**: every row, or the distinct combinations of the
+//!   variables [`Reduce::over`] names. A rule folds over those its head
+//!   names, a [`Fold`](crate::query::Fold) over those its queries answer.
 //! - **Absent inputs are skipped**: folds consume only `Present`
 //!   bindings. `count` counts present bindings; `count-distinct`
 //!   counts distinct present values by their dag-cbor bytes.
@@ -88,7 +91,7 @@
 
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::fmt::Display;
 use std::pin::pin;
@@ -345,6 +348,11 @@ pub struct ReduceSpec {
     /// list is in the order of the positions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Term<Any>>,
+    /// What the other folds of the head read, which tells the rows of this
+    /// one apart too ([`Reduce::over`]). Set only for a rule that concludes
+    /// one of several folds of the rule it was split from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<Term<Any>>,
 }
 
 impl ReduceSpec {
@@ -355,6 +363,7 @@ impl ReduceSpec {
             of,
             listed: Vec::new(),
             by: None,
+            with: Vec::new(),
         }
     }
 
@@ -379,6 +388,7 @@ impl ReduceSpec {
             of,
             listed,
             by: None,
+            with: Vec::new(),
         }
     }
 }
@@ -390,6 +400,7 @@ impl From<&ReduceEntry> for ReduceSpec {
             of: entry.input.clone(),
             listed: entry.listed.clone(),
             by: entry.by.clone(),
+            with: entry.with.clone(),
         }
     }
 }
@@ -416,6 +427,10 @@ pub struct ReduceEntry {
     /// absent adds nothing to the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Term<Any>>,
+    /// What tells the rows of this fold apart beside what it reads
+    /// ([`ReduceSpec::with`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<Term<Any>>,
 }
 
 impl ReduceEntry {
@@ -433,6 +448,7 @@ impl ReduceEntry {
             input,
             listed: Vec::new(),
             by: None,
+            with: Vec::new(),
         }
     }
 
@@ -444,12 +460,23 @@ impl ReduceEntry {
 
     /// Whether the fold is a selective aggregator, returning one of its
     /// inputs (`min`, `max`, `last`), rather than a computing one, whose
-    /// value none of them is. A selected value stands as the fact it was
-    /// bound from does.
+    /// value none of them is. A selected value stands as the newest fact of
+    /// the row it was selected from, a computed one as the newest of the
+    /// rows it was computed from.
     pub fn is_selective(&self) -> bool {
         matches!(
             self.aggregator,
             Aggregator::Min | Aggregator::Max | Aggregator::Last | Aggregator::Top
+        )
+    }
+
+    /// Whether the fold gives another value over a row and its repeat than
+    /// over the row: `count`, `sum` and the averages. One that chooses, or
+    /// takes a value once, does not.
+    pub(crate) fn weighs(&self) -> bool {
+        matches!(
+            self.typed(),
+            Aggregator::Count | Aggregator::Sum | Aggregator::Avg | Aggregator::DecimalAvg { .. }
         )
     }
 
@@ -483,6 +510,7 @@ impl ReduceEntry {
             input,
             listed: Vec::new(),
             by: None,
+            with: Vec::new(),
         })
     }
 
@@ -503,6 +531,7 @@ impl ReduceEntry {
             input,
             listed,
             by: None,
+            with: Vec::new(),
         };
         entry.output_type(input_type)?;
         Ok(entry)
@@ -513,7 +542,9 @@ impl ReduceEntry {
     /// gives what `top` does; any other entry its own fold's.
     fn typed(&self) -> Aggregator {
         match self.aggregator {
-            Aggregator::Min | Aggregator::Max if !self.listed.is_empty() => Aggregator::Top,
+            Aggregator::Min | Aggregator::Max if !self.listed.is_empty() || self.by.is_some() => {
+                Aggregator::Top
+            }
             aggregator => aggregator,
         }
     }
@@ -548,6 +579,9 @@ impl ReduceEntry {
 /// Grouping fields are the non-reduced head fields of the eventual
 /// `reduce` clause; an empty list means one global group (per input
 /// row — an empty input still yields zero rows).
+///
+/// Each row counts, unless [`over`](Self::over) says which variables tell one
+/// from another.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Reduce {
     /// Names of the grouping fields. Every input row must have each
@@ -555,21 +589,114 @@ pub struct Reduce {
     pub groups: Vec<String>,
     /// The folds computed per group.
     pub entries: Vec<ReduceEntry>,
+    /// The variables that tell one row from another ([`Self::over`]).
+    /// `None` takes every row for one of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<Vec<Term<Any>>>,
 }
 
-/// A present input of a fold: the value, and the standing of the fact it
-/// was bound from, when a fact did.
-type Input = (Value, Option<Standing>);
+/// A present input of a fold that chooses among them.
+#[derive(Debug, Clone)]
+struct Input {
+    value: Value,
+    /// What the value is ranked by, where the fold ranks by something
+    /// else than the value ([`ReduceEntry::by`]).
+    rank: Option<Value>,
+    /// The standing of the fact the value was bound from, when one was:
+    /// what the fold ranks it by.
+    standing: Option<Standing>,
+    /// The standing of the newest fact its row cites, where it is newer
+    /// than the value's own: what a chosen value stands as.
+    newer: Option<Standing>,
+}
 
-/// Buffered per-group state: the decoded key tuple and one column of
-/// present inputs per reduce entry.
+impl Input {
+    /// The input `entry` takes from `row`, which binds it to `value`.
+    fn of(entry: &ReduceEntry, value: Value, row: &Match) -> Self {
+        let standing = entry
+            .input
+            .name()
+            .and_then(|variable| row.standing_of(variable));
+        let newer = row
+            .newest()
+            .filter(|newest| Some(*newest) > standing.as_ref());
+        Self {
+            value,
+            rank: None,
+            newer: newer.cloned(),
+            standing,
+        }
+    }
+
+    /// This input, ranked by `rank`, among inputs that stand as new as
+    /// their rows: of two of one rank the newer row's is chosen.
+    fn ranked(self, rank: Value) -> Self {
+        let standing = match (self.standing, self.newer) {
+            (Some(own), Some(newer)) => Some(own.beside(&newer)),
+            (own, newer) => newer.or(own),
+        };
+        Self {
+            value: self.value,
+            rank: Some(rank),
+            standing,
+            newer: None,
+        }
+    }
+
+    /// What the input is ranked by: its rank, or the value itself.
+    fn ranks(&self) -> &Value {
+        self.rank.as_ref().unwrap_or(&self.value)
+    }
+
+    /// Bind the value to `out` in `row`, a fold's, which stands as new as
+    /// the row the input came from.
+    fn bind(&self, out: &str, row: &mut Match) -> Result<(), EvaluationError> {
+        row.bind(&Term::<Any>::var(out), self.value.clone())?;
+        let standing = match (&self.standing, &self.newer) {
+            (Some(own), Some(newer)) => Some(own.beside(newer)),
+            (own, newer) => newer.as_ref().or(own.as_ref()).cloned(),
+        };
+        if let Some(standing) = standing {
+            row.cite_variable_standing(&Arc::from(out), standing);
+        }
+        Ok(())
+    }
+}
+
+/// What a group keeps of the rows one entry folds.
+#[derive(Default)]
+struct Column {
+    /// The present inputs of an entry that chooses among them.
+    inputs: Vec<Input>,
+    /// The present inputs of an entry that computes a value from them.
+    values: Vec<Value>,
+    /// For an entry ordering by a position ([`ReduceEntry::by`]), the
+    /// position of each of `values`, at its index.
+    positions: Vec<Value>,
+    /// The newest fact a row whose input `values` holds cites: what the
+    /// computed value stands as.
+    newest: Option<Standing>,
+    /// The newest fact cited by a row that gave no input, which a value
+    /// computed from no input stands as.
+    absent: Option<Standing>,
+}
+
+/// Raise `held` to the newest fact `row` cites.
+fn raise_to(held: &mut Option<Standing>, row: &Match) {
+    if let Some(newest) = row.newest()
+        && held.as_ref().is_none_or(|held| held < newest)
+    {
+        *held = Some(newest.clone());
+    }
+}
+
+/// Buffered per-group state: the decoded key tuple and one column per
+/// reduce entry.
 struct Group {
     key: Vec<Option<Value>>,
-    columns: Vec<Vec<Input>>,
-    /// For each entry ordering by a position ([`ReduceEntry::by`]), the
-    /// position of each input of its column, at the input's index; empty
-    /// for every other entry.
-    positions: Vec<Vec<Value>>,
+    columns: Vec<Column>,
+    /// The combinations folded so far ([`Reduce::combination`]).
+    folded: HashSet<Vec<u8>>,
 }
 
 /// The groups a fold has read so far, by key bytes, each with its
@@ -577,6 +704,8 @@ struct Group {
 struct Table {
     group_terms: Vec<Term<Any>>,
     entries: Vec<ReduceEntry>,
+    /// What tells one row from another ([`Reduce::over`]).
+    over: Option<Vec<Term<Any>>>,
     /// The type each entry's inputs are chosen among through, where they
     /// are held as stored ([`Reduce::fold_held`]).
     read: Vec<Option<Type>>,
@@ -585,11 +714,16 @@ struct Table {
 
 impl Table {
     fn new(reduce: Reduce) -> Self {
-        let Reduce { groups, entries } = reduce;
+        let Reduce {
+            groups,
+            entries,
+            over,
+        } = reduce;
         Self {
             group_terms: groups.iter().map(|name| Term::var(name.as_str())).collect(),
             read: vec![None; entries.len()],
             entries,
+            over,
             groups: BTreeMap::new(),
         }
     }
@@ -610,8 +744,8 @@ impl Table {
         let group = match self.groups.entry(key_bytes) {
             Entry::Vacant(vacant) => vacant.insert(Group {
                 key,
-                columns: vec![Vec::new(); entries.len()],
-                positions: vec![Vec::new(); entries.len()],
+                columns: entries.iter().map(|_| Column::default()).collect(),
+                folded: HashSet::new(),
             }),
             // One number held as two types is one group, whose key reads
             // as the narrowest of them, whatever order its rows arrive in.
@@ -627,31 +761,40 @@ impl Table {
                 group
             }
         };
-        for ((column, positions), entry) in group
-            .columns
-            .iter_mut()
-            .zip(group.positions.iter_mut())
-            .zip(entries)
-        {
+        let repeated = Reduce::combination(self.over.as_deref(), row)?
+            .is_some_and(|combination| !group.folded.insert(combination));
+        for (column, entry) in group.columns.iter_mut().zip(entries) {
             // An input with no position has no place in the list.
             if let Some(by) = &entry.by {
                 if let (Binding::Present(value), Binding::Present(position)) =
                     (row.lookup(&entry.input)?, row.lookup(by)?)
                 {
-                    positions.push(position);
-                    column.push((value, None));
+                    if entry.is_selective() {
+                        let input = Input::of(entry, value, row).ranked(position);
+                        column.inputs.push(input);
+                        continue;
+                    }
+                    column.positions.push(position);
+                    column.values.push(value);
+                    raise_to(&mut column.newest, row);
+                } else {
+                    raise_to(&mut column.absent, row);
                 }
                 continue;
             }
             match row.lookup(&entry.input)? {
-                Binding::Present(value) => {
-                    let standing = entry
-                        .input
-                        .name()
-                        .and_then(|variable| row.standing_of(variable));
-                    column.push((value, standing));
+                Binding::Present(value) if entry.is_selective() => {
+                    column.inputs.push(Input::of(entry, value, row));
                 }
-                Binding::Absent => {}
+                Binding::Present(value) => {
+                    // A repeat adds nothing to the value, which still stands as
+                    // new as it: which of the rows comes first says nothing.
+                    if !(repeated && entry.weighs()) {
+                        column.values.push(value);
+                    }
+                    raise_to(&mut column.newest, row);
+                }
+                Binding::Absent => raise_to(&mut column.absent, row),
             }
         }
         Ok(())
@@ -664,6 +807,7 @@ impl Table {
             entries,
             read,
             groups,
+            ..
         } = self;
         let mut output = Vec::with_capacity(groups.len());
         for group in groups.into_values() {
@@ -674,24 +818,25 @@ impl Table {
                     None => row.bind_absent(term)?,
                 }
             }
-            for (((entry, read), column), positions) in entries
-                .iter()
-                .zip(&read)
-                .zip(group.columns)
-                .zip(group.positions)
-            {
+            for ((entry, read), column) in entries.iter().zip(&read).zip(group.columns) {
                 let out: Term<Any> = Term::var(entry.field.as_str());
-                let folded = if entry.by.is_some() {
-                    fold_positioned(entry, column, positions)?.map(|value| (value, None))
-                } else {
-                    fold_column(entry, read.as_ref(), column)?
+                // A chosen value stands as the row it was chosen from; a
+                // computed one as the newest of those it was computed from.
+                if entry.is_selective() {
+                    match choose(entry, read.as_ref(), column.inputs)? {
+                        Some(chosen) => chosen.bind(&entry.field, &mut row)?,
+                        None => row.bind_absent(&out)?,
+                    }
+                    continue;
+                }
+                let folded = match entry.by {
+                    Some(_) => fold_positioned(entry, column.values, column.positions)?,
+                    None => fold_values(entry, column.values)?,
                 };
                 match folded {
-                    Some((value, standing)) => {
+                    Some(value) => {
                         row.bind(&out, value)?;
-                        // A chosen value stands as the fact it was
-                        // bound from; a computed one cites none.
-                        if let Some(standing) = standing {
+                        if let Some(standing) = column.newest.or(column.absent) {
                             row.cite_variable_standing(&Arc::from(entry.field.as_str()), standing);
                         }
                     }
@@ -708,7 +853,47 @@ impl Reduce {
     /// Create a reduce over the given grouping field names and
     /// entries.
     pub fn new(groups: Vec<String>, entries: Vec<ReduceEntry>) -> Self {
-        Self { groups, entries }
+        Self {
+            groups,
+            entries,
+            over: None,
+        }
+    }
+
+    /// This fold over the distinct combinations of `names`, as a query of
+    /// Datomic folds what it finds: rows that agree on them are one, however
+    /// many ways the premises hold for it (#1716). So three items read beside
+    /// two values of another relation count 3, and two inputs that are equal
+    /// are summed once, unless `names` hold what tells them apart.
+    pub fn over<N: AsRef<str>>(mut self, names: impl IntoIterator<Item = N>) -> Self {
+        // A fold that chooses, or that takes a value once, gives the same
+        // over a row and its repeats, so nothing is kept to tell them by.
+        self.over = self.entries.iter().any(ReduceEntry::weighs).then(|| {
+            let names = names.into_iter();
+            names.map(|name| Term::var(name.as_ref())).collect()
+        });
+        self
+    }
+
+    /// What tells `row` from the others of its group: what it binds of `over`,
+    /// or `None` where each row is one of its own. A variable the row does not
+    /// bind tells nothing.
+    fn combination(
+        over: Option<&[Term<Any>]>,
+        row: &Match,
+    ) -> Result<Option<Vec<u8>>, EvaluationError> {
+        let Some(over) = over else {
+            return Ok(None);
+        };
+        let values = over
+            .iter()
+            .map(|term| match row.lookup(term) {
+                Ok(Binding::Present(value)) => Ok(Some(value)),
+                Ok(Binding::Absent) | Err(EvaluationError::UnboundVariable { .. }) => Ok(None),
+                Err(error) => Err(error),
+            })
+            .collect::<Result<Vec<_>, EvaluationError>>()?;
+        Ok(Some(group_key(&values)))
     }
 
     /// Consume the selection, group its rows, and fold each group
@@ -812,23 +997,6 @@ fn fault(entry: &ReduceEntry, reason: impl Into<String>) -> EvaluationError {
     }
 }
 
-/// Fold one group's column of present inputs. `None` means the
-/// output field binds Absent (identity-less fold, no present input).
-/// A selective fold returns it with its standing;
-/// one that computes a value returns it with none.
-fn fold_column(
-    entry: &ReduceEntry,
-    read: Option<&Type>,
-    inputs: Vec<Input>,
-) -> Result<Option<Input>, EvaluationError> {
-    if entry.is_selective() {
-        return choose(entry, read, inputs);
-    }
-    let values: Vec<Value> = inputs.into_iter().map(|(value, _)| value).collect();
-    let folded = fold_values(entry, values)?;
-    Ok(folded.map(|value| (value, None)))
-}
-
 /// The input a selective fold returns: the least or the greatest value
 /// (`min`, `max`) or the newest (`last`). Every one falls back on the order a
 /// cardinality-one read elects a cell's claims by
@@ -844,12 +1012,25 @@ fn choose(
     read: Option<&Type>,
     inputs: Vec<Input>,
 ) -> Result<Option<Input>, EvaluationError> {
-    if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max) && entry.listed.is_empty() {
+    // A fold that says what it ranks by ranks any two values.
+    if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max)
+        && entry.listed.is_empty()
+        && entry.by.is_none()
+    {
         for pair in inputs.windows(2) {
-            if order(&as_read(read, &pair[0].0), &as_read(read, &pair[1].0)).is_none() {
+            if order(
+                &as_read(read, pair[0].ranks()),
+                &as_read(read, pair[1].ranks()),
+            )
+            .is_none()
+            {
                 return Err(fault(
                     entry,
-                    format!("cannot order {:?} against {:?}", pair[0].0, pair[1].0),
+                    format!(
+                        "cannot order {:?} against {:?}",
+                        pair[0].ranks(),
+                        pair[1].ranks()
+                    ),
                 ));
             }
         }
@@ -860,16 +1041,23 @@ fn choose(
             None => candidate,
             Some(incumbent) => {
                 let (ours, theirs) = (
-                    (&candidate.0, candidate.1.as_ref()),
-                    (&incumbent.0, incumbent.1.as_ref()),
+                    (candidate.ranks(), candidate.standing.as_ref()),
+                    (incumbent.ranks(), incumbent.standing.as_ref()),
                 );
                 let ahead = prefers(entry, read, ours, theirs);
                 let behind = prefers(entry, read, theirs, ours);
                 // Neither is preferred: values that compare equal and
                 // stand equal (`-0.0` and `0.0`). The smaller encoding
-                // is kept, so the choice is independent of row order.
+                // is kept, and of one fact in two rows the newer row, so
+                // the choice is independent of row order.
                 let tied = !ahead && !behind;
-                if ahead || (tied && encode(&incumbent.0)? > encode(&candidate.0)?) {
+                if ahead
+                    || (tied
+                        && encode(&incumbent.value)?
+                            .cmp(&encode(&candidate.value)?)
+                            .then_with(|| candidate.newer.cmp(&incumbent.newer))
+                            .is_gt())
+                {
                     candidate
                 } else {
                     incumbent
@@ -907,7 +1095,7 @@ fn prefers(
 /// refused.
 fn fold_positioned(
     entry: &ReduceEntry,
-    column: Vec<Input>,
+    values: Vec<Value>,
     positions: Vec<Value>,
 ) -> Result<Option<Value>, EvaluationError> {
     if entry.aggregator != Aggregator::List {
@@ -915,8 +1103,8 @@ fn fold_positioned(
     }
     let mut placed: Vec<(Value, Vec<u8>, Value, Vec<u8>)> = positions
         .into_iter()
-        .zip(column)
-        .map(|(position, (value, ..))| {
+        .zip(values)
+        .map(|(position, value)| {
             let at = position.identity_key();
             let identity = value.identity_key();
             (position, at, value, identity)
@@ -1219,6 +1407,108 @@ mod tests {
 
     fn dept(name: &str) -> Value {
         Value::String(name.to_string())
+    }
+
+    /// A row that repeats a combination adds nothing to a value, which stands
+    /// as new as the newest of the repeats all the same, whichever of them is
+    /// read first.
+    #[dialog_common::test]
+    async fn it_stands_as_the_newest_of_the_rows_that_repeat() {
+        use dialog_corpus::history::Edition;
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let read = |x: u128, beside: u64| {
+            let mut row = row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", Some(Value::UnsignedInt(x))),
+                ("beside", Some(Value::UnsignedInt(beside.into()))),
+            ]);
+            row.cite_variable_standing(&Arc::from("x"), at(1));
+            row.cite_variable_standing(&Arc::from("beside"), at(beside));
+            row
+        };
+        let rows = [read(4, 2), read(4, 7), read(4, 3), read(8, 5)];
+        for (apply, value) in [
+            (Aggregator::Count, Value::UnsignedInt(2)),
+            (Aggregator::Sum, Value::UnsignedInt(12)),
+            (Aggregator::Avg, Value::Float(6.0)),
+        ] {
+            for order in [[0, 1, 2, 3], [1, 0, 2, 3], [3, 2, 1, 0], [2, 3, 0, 1]] {
+                let rows = order.map(|at| rows[at].clone()).to_vec();
+                let entry = ReduceEntry::new("n", apply, Term::var("x"));
+                let reduce = Reduce::new(vec!["dept".to_string()], vec![entry]).over(["x"]);
+                let folded = reduce.fold(selection(rows)).await.unwrap();
+                let given = folded[0].lookup(&Term::<Any>::var("n")).unwrap();
+                assert_eq!(
+                    given,
+                    Binding::Present(value.clone()),
+                    "{apply:?} {order:?}"
+                );
+                assert_eq!(
+                    folded[0].standing_of("n"),
+                    Some(at(7)),
+                    "{apply:?} {order:?}"
+                );
+            }
+        }
+    }
+
+    /// Every fold stands as the newest fact that contributed to it: a
+    /// computed one as the newest row whose input was there, whichever
+    /// premise read that fact, and a chosen one as the row it was chosen
+    /// from. A row with no input counts only where none has one.
+    #[dialog_common::test]
+    async fn it_stands_as_the_newest_fact_it_folded() {
+        use dialog_corpus::history::Edition;
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let read = |x: Option<u128>, own: u64, beside: u64| {
+            let mut row = row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", x.map(Value::UnsignedInt)),
+                ("beside", Some(Value::Boolean(true))),
+            ]);
+            row.cite_variable_standing(&Arc::from("x"), at(own));
+            row.cite_variable_standing(&Arc::from("beside"), at(beside));
+            row
+        };
+        let rows = [
+            read(Some(5), 1, 2),
+            read(Some(9), 3, 4),
+            read(Some(7), 5, 6),
+            read(None, 8, 9),
+        ];
+        let stands = |apply: Aggregator, rows: Vec<Match>| async move {
+            let entry = ReduceEntry::new("n", apply, Term::var("x"));
+            let folded = Reduce::new(vec!["dept".to_string()], vec![entry])
+                .fold(selection(rows))
+                .await
+                .unwrap();
+            folded[0].standing_of("n")
+        };
+        for apply in [
+            Aggregator::Count,
+            Aggregator::CountDistinct,
+            Aggregator::Sum,
+            Aggregator::Avg,
+        ] {
+            for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+                let rows = order.map(|at| rows[at].clone()).to_vec();
+                assert_eq!(stands(apply, rows).await, Some(at(6)), "{apply:?}");
+            }
+        }
+        for (apply, own, beside) in [
+            (Aggregator::Min, 1, 2),
+            (Aggregator::Max, 3, 4),
+            (Aggregator::Last, 5, 6),
+        ] {
+            let chosen = at(own).beside(&at(beside));
+            assert_eq!(
+                stands(apply, rows.to_vec()).await,
+                Some(chosen),
+                "{apply:?}"
+            );
+        }
+        let none = vec![rows[3].clone()];
+        assert_eq!(stands(Aggregator::Count, none).await, Some(at(9)));
     }
 
     /// One number held as two types is one distinct value, and one

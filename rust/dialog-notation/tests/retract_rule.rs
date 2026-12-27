@@ -34,11 +34,11 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// To-dos, a deductive rule that derives each one's loud title, and an
 /// inductive rule that marks each one seen when its title comes.
 const CONCEPTS: &str = r#"
-    (claim (:todo/title text) :xyz.todo/title)
-    (claim (:todo/loud text) :xyz.todo.loud/title)
-    (claim (:todo/seen text) :xyz.todo.seen/title)"#;
+    (claim :todo/title :the xyz.todo/title :as text)
+    (claim :todo/loud :the xyz.todo.loud/title :as text)
+    (claim :todo/seen :the xyz.todo.seen/title :as text)"#;
 
-const DEDUCE: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x))";
+const DEDUCE: &str = "(assert (?t :todo/loud ?x) (?t :todo/title ?x))";
 const INDUCE: &str = "(induce {:when   #{(?t :todo/title ?x)}
                                :assert #{(?t :todo/seen ?x)}})";
 
@@ -52,7 +52,7 @@ fn landed(analyzer: &mut Analyzer, text: &str) -> Checked {
 
 /// The claim that reads the rule index `attribute`, every value of it.
 fn index_claim(attribute: &str) -> String {
-    format!("(claim (:rule/{attribute}* any) :dialog.rule/{attribute})")
+    format!("(claim :rule/{attribute}* :the dialog.rule/{attribute} :as any)")
 }
 
 /// Every attribute a rule is stored under.
@@ -316,8 +316,8 @@ async fn it_moves_a_watched_view_over_a_retracted_rule() -> Result<()> {
         r#"(assert (todo:1 :todo/title "milk"))"#,
     )
     .await?;
-    let asked = "(claim (:todo/loud-title text) :xyz.todo.loud/title)\n\
-         (claim (:todo/shout {:html any}) :xyz.todo/shout)\n\
+    let asked = "(claim :todo/loud-title :the xyz.todo.loud/title :as text)\n\
+         (claim :todo/shout :the xyz.todo/shout :as {:html any})\n\
          (view/html (?t :todo/shout ?h) (?t :todo/loud-title ?x) (?h = [:b ?x]))\n\
          (select (?t :todo/shout {:html ?h}))";
     let checked = check(
@@ -766,67 +766,53 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
     Ok(())
 }
 
-/// A claim of a concept's name, under the concept's own attribute or
-/// another, is refused while a definition stands, `Error::Supplants`, and
-/// the concept is read as before. Once every definition is retracted, in a
-/// text before it or in its own, wherever the retraction is written in that,
-/// it is taken, and the concept written with it answers as where the claim
-/// came first.
+/// A concept's claim is its own and outlives the concept's rules: a claim of
+/// the name under another attribute is refused, `Error::Supplants`, while a
+/// definition stands, in the text that retracts it and after, and the
+/// concept is read as before until then.
 #[dialog_common::test]
-async fn it_takes_a_claim_of_a_concept_the_text_retracts() -> Result<()> {
-    const BASE: &str = "(claim (:c/k natural) :xyz.c/k) (assert (c:1 :c/k 1))";
-    const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
-    const ROWS: [&str; 1] = ["(c:1 :k/a {:x 1})"];
+async fn it_keeps_the_claim_of_a_concept_the_text_retracts() -> Result<()> {
+    const BASE: &str = "(claim :c/k :the xyz.c/k :as natural) (assert (c:1 :c/k 1))
+                        (claim :k/a :the demo.k/a :as {:x natural})";
+    const CONCEPT: &str = "(assert (?t :k/a {:x ?x}) (?t :c/k ?x))";
     let select = "(select (?t :k/a ?v))";
-    for claim in [
-        "(claim (:k/a {:x natural}) :concept.k/a)",
-        "(claim (:k/a {:x natural}) :xyz.k/a)",
-    ] {
-        let mut first = session::Notebook::open().await?;
-        for text in [BASE, claim, CONCEPT] {
-            first.submit(text).await?;
-        }
-        assert_eq!(first.submit(select).await?.0, ROWS);
-
-        let mut analyzer = Analyzer::new()?;
-        landed(&mut analyzer, BASE);
-        let rule = landed(&mut analyzer, CONCEPT)
-            .steps()
-            .iter()
-            .find_map(|step| match step {
-                Step::Deduce(rule) => Some(rule.this()),
-                _ => None,
-            })
-            .expect("the concept's rule");
-        let retract = format!("(retract {rule})");
-        for texts in [
-            vec![retract.clone(), format!("{claim} {CONCEPT}")],
-            vec![format!("{retract} {claim} {CONCEPT}")],
-            vec![format!("{claim} {retract} {CONCEPT}")],
-        ] {
-            let mut notebook = session::Notebook::open().await?;
-            for text in [BASE, CONCEPT] {
-                notebook.submit(text).await?;
-            }
-            let refused = notebook.submit(claim).await.expect_err("it stands");
-            assert!(
-                matches!(refused.downcast_ref(), Some(Error::Supplants(_, _, true))),
-                "{refused:?}"
-            );
-            assert_eq!(notebook.submit(select).await?.0, ROWS);
-            for text in &texts {
-                notebook.submit(text).await?;
-            }
-            assert_eq!(notebook.submit(select).await?.0, ROWS, "{texts:?}");
-        }
+    let claim = "(claim :k/a :the xyz.k/a :as {:x natural})";
+    let mut analyzer = Analyzer::new()?;
+    landed(&mut analyzer, BASE);
+    let rule = landed(&mut analyzer, CONCEPT)
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this()),
+            _ => None,
+        })
+        .expect("the concept's rule");
+    let retract = format!("(retract {rule})");
+    let mut notebook = session::Notebook::open().await?;
+    for text in [BASE, CONCEPT] {
+        notebook.submit(text).await?;
     }
+    for text in [
+        claim.to_string(),
+        format!("{retract} {claim}"),
+        format!("{claim} {retract}"),
+    ] {
+        let refused = notebook.submit(&text).await.expect_err("the claim stands");
+        assert!(
+            matches!(refused.downcast_ref(), Some(Error::Supplants(_, _, false))),
+            "{text}: {refused:?}"
+        );
+        assert_eq!(notebook.submit(select).await?.0, ["(c:1 :k/a {:x 1})"]);
+    }
+    notebook.submit(&retract).await?;
+    assert!(notebook.submit(claim).await.is_err());
+    assert!(notebook.submit(select).await?.0.is_empty());
     Ok(())
 }
 
-/// A concept's name is no relation once its last rule is retracted, as to a
+/// The name of a concept written in full is no relation once its last rule is retracted, as to a
 /// session that never read it: a write through it is refused, `Undeclared`,
-/// so a claim of the name under another attribute cuts nothing off
-/// (#1180), and is taken (#1355).
+/// so a claim of its attribute is taken (#1180, #1355).
 #[dialog_common::test]
 async fn it_takes_a_claim_of_a_retracted_concepts_name() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
@@ -837,9 +823,9 @@ async fn it_takes_a_claim_of_a_retracted_concepts_name() -> Result<()> {
         &mut analyzer,
         &branch,
         &operator,
-        "(claim (:c/k natural) :xyz.c/k)
+        "(claim :c/k :the xyz.c/k :as natural)
          (assert (c:1 :c/k 1))
-         (concept (?t :k/a {:x ?x}) (?t :c/k ?x))",
+         (assert (?t :demo.k/a {:x ?x}) (?t :c/k ?x))",
     )
     .await?;
     let rule = rule_of(&mut analyzer, &branch, &operator, "derives").await?;
@@ -855,7 +841,7 @@ async fn it_takes_a_claim_of_a_retracted_concepts_name() -> Result<()> {
         &mut analyzer,
         &branch,
         &operator,
-        "(assert (c:2 :k/a {:x 2}))",
+        "(assert (c:2 :demo.k/a {:x 2}))",
     )
     .await;
     assert!(
@@ -868,7 +854,7 @@ async fn it_takes_a_claim_of_a_retracted_concepts_name() -> Result<()> {
         &mut analyzer,
         &branch,
         &operator,
-        "(claim (:k/a {:x natural}) :xyz.k/a) (assert (c:2 :k/a {:x 2}))",
+        "(claim :k/a :the demo.k/a :as {:x natural}) (assert (c:2 :k/a {:x 2}))",
     )
     .await?;
     Ok(())
@@ -883,13 +869,17 @@ mod support {
 
 /// Claims, facts and a claim to derive into, for the concepts below.
 const KEPT: &str = r#"
-    (claim (:c/any any) :xyz.c/any)
-    (claim (:c/k text) :xyz.c/k)
-    (claim (:c/n integer) :xyz.c/n)
-    (claim (:o/v* any) :xyz.o/v)
+    (claim :c/any :the xyz.c/any :as any)
+    (claim :c/k :the xyz.c/k :as text)
+    (claim :c/n :the xyz.c/n :as integer)
+    (claim :o/v* :the xyz.o/v :as any)
     (assert (x:1 :c/k "a")) (assert (x:1 :c/n 3)) (assert (x:1 :c/any "z"))
     (assert (x:2 :c/k "b"))"#;
-const W: &str = "(concept (?x :k/w* {:m ?v}) (?x :c/k ?v))";
+/// A concept written in full, which no claim is written for.
+const W: &str = "(assert (?x :demo.k/w {:m ?v}) (?x :c/k ?v))";
+
+/// A view, whose claim is always its own.
+const VIEW: &str = "(view/html (?x :k/w [:p ?v]) (?x :c/k ?v))";
 
 /// An analyzer that read `texts`, each taken with no warning.
 fn having(texts: &[&str]) -> Result<Analyzer> {
@@ -922,11 +912,11 @@ fn retraction(definition: &str) -> Result<String> {
 fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
     let retract = retraction(W)?;
     for used in [
-        "(deduce (?x :o/v* true) (?x :c/n _) (unless (?x :k/w* _)))",
-        "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v}))",
-        "(concept (?x :k/b* {:m ?v}) (?x :k/w* {:m ?v}))",
-        "(select (?x :k/w* ?v))",
-        r#"(assert (x:9 :k/w* {:m "c"}))"#,
+        "(assert (?x :o/v* true) (?x :c/n _) (unless (?x :demo.k/w _)))",
+        "(assert (?x :o/v* ?v) (?x :demo.k/w {:m ?v}))",
+        "(assert (?x :demo.k/b {:m ?v}) (?x :demo.k/w {:m ?v}))",
+        "(select (?x :demo.k/w ?v))",
+        r#"(assert (x:9 :demo.k/w {:m "c"}))"#,
     ] {
         for text in [format!("{retract} {used}"), format!("{used} {retract}")] {
             let mut analyzer = having(&[KEPT, W])?;
@@ -939,17 +929,17 @@ fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
                 );
             }
             // Refused whole, it retracted nothing.
-            let read = landed(&mut analyzer, "(select (?x :k/w* {:m ?v}))");
+            let read = landed(&mut analyzer, "(select (?x :demo.k/w {:m ?v}))");
             assert!(read.refusals().next().is_none(), "{text}: {read:?}");
         }
     }
     for anew in [
         W.to_string(),
-        format!("(claim (:k/w* {{:m text}}) :xyz.mine/w) {W}"),
+        format!("(claim :k/w :the demo.k/w :as {{:m text}}) {W}"),
     ] {
         for text in [
-            format!("{retract} {anew} (select (?x :k/w* {{:m ?v}}))"),
-            format!("{retract} (select (?x :k/w* {{:m ?v}})) {anew}"),
+            format!("{retract} {anew} (select (?x :demo.k/w {{:m ?v}}))"),
+            format!("{retract} (select (?x :demo.k/w {{:m ?v}})) {anew}"),
         ] {
             let mut analyzer = having(&[KEPT, W])?;
             let checked = landed(&mut analyzer, &text);
@@ -959,81 +949,60 @@ fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
     Ok(())
 }
 
-/// A claim that a read of a defined concept fits too is refused, whatever
-/// order the definitions came in: one that shares a member with a
-/// definition, whatever else it has (`{:m ?v}` names some members only). One
-/// that no read by a member fits is taken: a record of a member no
-/// definition gives, or a text. The concept is read by its member as before
-/// beside either.
+/// A claim that a read of a view fits too is refused: one that shares its
+/// member, whatever else it has (`{:html ?v}` names some members only). One
+/// that no read by the member fits is taken: a record of another member, or
+/// a text. The view is read by its member as before beside either.
 #[dialog_common::test]
-fn it_refuses_a_claim_a_concepts_value_fits_too() -> Result<()> {
-    const W1: &str = "(concept (?x :k/w* {:m ?v}) (?x :c/n ?v))";
-    const W2: &str = "(concept (?x :k/w* {:n ?v}) (?x :c/n ?v))";
-    const B: &str = "(concept (?x :k/b* {:m ?v}) (?x :k/w* {:m ?v}))";
-    const MQ: &str = "(concept (?x :k/w* {:m ?v :q ?q}) (?x :c/any ?v) (?x :c/n ?q))";
-    for (before, claim, refused) in [
-        (&[W][..], "(claim (:k/w* any) :xyz.mine/w)", true),
-        (&[W], "(claim (:k/w* {:m text}) :xyz.mine/w)", true),
+async fn it_refuses_a_claim_a_views_value_fits_too() -> Result<()> {
+    for (claim, refused) in [
+        ("(claim :k/w :the xyz.mine/w :as any)", true),
+        ("(claim :k/w :the xyz.mine/w :as {:html any})", true),
         (
-            &[W],
-            "(claim (:k/w* {:m text :n (option integer)}) :xyz.mine/w)",
+            "(claim :k/w :the xyz.mine/w :as {:html any :n (option integer)})",
             true,
         ),
-        (&[W], "(claim (:k/w* {:m any :z text}) :xyz.mine/w)", true),
-        (&[W], "(claim (:k/w* {:m text :z text}) :xyz.mine/w)", true),
-        (
-            &[W1, W2],
-            "(claim (:k/w* {:n integer :z text}) :xyz.mine/w)",
-            true,
-        ),
-        (&[MQ], "(claim (:k/w* {:m text :q text}) :xyz.mine/w)", true),
-        (&[W1, B, W2], "(claim (:k/b* {:m text}) :xyz.mine/b)", true),
-        (&[W1, W2, B], "(claim (:k/b* {:m text}) :xyz.mine/b)", true),
-        (&[W2, W1, B], "(claim (:k/b* {:m text}) :xyz.mine/b)", true),
-        (&[W], "(claim (:k/w* text) :xyz.mine/w)", false),
-        (&[W], "(claim (:k/w* {:z text}) :xyz.mine/w)", false),
+        ("(claim :k/w :the xyz.mine/w :as {:html any :z text})", true),
+        ("(claim :k/w :the xyz.mine/w :as text)", false),
+        ("(claim :k/w :the xyz.mine/w :as {:z text})", false),
     ] {
-        let mut analyzer = having(&[KEPT])?;
-        for text in before {
-            assert!(landed(&mut analyzer, text).refusals().next().is_none());
+        let mut notebook = session::Notebook::open().await?;
+        notebook.submit(KEPT).await?;
+        notebook.submit(VIEW).await?;
+        match notebook.submit(claim).await {
+            Ok(_) => assert!(!refused, "{claim}"),
+            Err(error) => assert!(
+                refused && matches!(error.downcast_ref(), Some(Error::Supplants(_, _, true))),
+                "{claim}: {error:?}"
+            ),
         }
-        let checked = landed(&mut analyzer, claim);
-        let refusals: Vec<_> = checked.refusals().collect();
-        assert_eq!(
-            matches!(&refusals[..], [one] if matches!(one.refusal, Some(Error::Supplants(_, _, true)))),
-            refused,
-            "{before:?} {claim}: {refusals:?}"
-        );
-        let read = landed(&mut analyzer, "(select (?x :k/w* {:m ?v}))");
-        assert!(
-            read.refusals().next().is_none(),
-            "{before:?} {claim}: {read:?}"
-        );
+        let select = "(select (x:1 :k/w {:html ?v}))";
+        assert_eq!(notebook.submit(select).await?.0.len(), 1, "{claim}");
     }
     Ok(())
 }
 
-/// Of a concept and a claim of its name that shares a member with it and has
+/// Of a view and a claim of its name that shares a member with it and has
 /// one more, whichever is written second is refused, in one text or in two.
-/// Were both taken, `{:m (text ?v)}` would read the claim and answer nothing.
+/// Were both taken, `{:html ?v}` would read the claim and answer nothing.
 #[dialog_common::test]
-async fn it_refuses_a_concept_and_a_claim_that_share_a_member_in_either_order() -> Result<()> {
+async fn it_refuses_a_view_and_a_claim_that_share_a_member_in_either_order() -> Result<()> {
     for claim in [
-        "(claim (:k/w* {:m any :z text}) :xyz.mine/w)",
-        "(claim (:k/w* {:m text :z text}) :xyz.mine/w)",
+        "(claim :k/w :the xyz.mine/w :as {:html any :z text})",
+        "(claim :k/w :the xyz.mine/w :as {:html text :z text})",
     ] {
-        for texts in [vec![claim, W], vec![W, claim]] {
+        for texts in [vec![claim, VIEW], vec![VIEW, claim]] {
             let mut notebook = session::Notebook::open().await?;
             notebook.submit(KEPT).await?;
             assert!(notebook.submit(&texts.concat()).await.is_err(), "{texts:?}");
             notebook.submit(texts[0]).await?;
             assert!(notebook.submit(texts[1]).await.is_err(), "{texts:?}");
-            if texts[0] == W {
-                for read in ["?v", "{:m ?v}", "{:m (text ?v)}", r#"{:m "a"}"#] {
-                    let select = format!("(select (x:1 :k/w* {read}))");
+            if texts[0] == VIEW {
+                for read in ["?v", "{:html ?v}"] {
+                    let select = format!("(select (x:1 :k/w {read}))");
                     assert_eq!(
                         notebook.submit(&select).await?.0,
-                        [r#"(x:1 :k/w* {:m "a"})"#],
+                        [r#"(x:1 :k/w {:html [:p "a"]})"#],
                         "{claim} {read}"
                     );
                 }
@@ -1043,43 +1012,17 @@ async fn it_refuses_a_concept_and_a_claim_that_share_a_member_in_either_order() 
     Ok(())
 }
 
-/// A write of a relation that two names derive, `:k/w` and `:k/w*`, is
-/// refused naming one of them, whichever was defined first.
-#[dialog_common::test]
-fn it_names_one_relation_of_two_in_either_order() -> Result<()> {
-    const ONE: &str = "(concept (?x :k/w {:m ?v}) (?x :c/k ?v))";
-    let mut named = Vec::new();
-    for texts in [[KEPT, W, ONE], [KEPT, ONE, W]] {
-        let mut analyzer = having(&texts)?;
-        for write in [
-            r#"(assert (x:1 :k/w {:m "q"}))"#,
-            r#"(assert (x:1 :k/w* {:m "q"}))"#,
-        ] {
-            let checked = landed(&mut analyzer, write);
-            let refusal = checked.refusals().next().and_then(|it| it.refusal.clone());
-            match refusal {
-                Some(Error::Derived(derived)) => named.push(derived.relation.clone()),
-                other => panic!("{write}: {other:?}"),
-            }
-        }
-    }
-    assert_eq!(named, vec![":k/w"; 4]);
-    Ok(())
-}
-
 /// A retraction that leaves a rule kept before reading nothing says so, at
-/// the retraction: the concept derives into another attribute now, no
-/// definition of it is left, or none left has the member the rule reads.
+/// the retraction: no definition of the concept is left, or none left has
+/// the member the rule reads.
 /// It says nothing where the rule reads on.
 #[dialog_common::test]
 fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
-    const BOTH: &str = "(concept (?x :k/w* {:m ?v :n ?v}) (?x :c/any ?v))";
-    const READS_M: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v}))";
-    const READS_N: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:n ?v}))";
-    const MAY_N: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v :n (option ?n)}))";
-    let mine = format!("(claim (:k/w* {{:m text}}) :xyz.mine/w) {W}");
+    const BOTH: &str = "(assert (?x :demo.k/w {:m ?v :n ?v}) (?x :c/any ?v))";
+    const READS_M: &str = "(assert (?x :o/v* ?v) (?x :demo.k/w {:m ?v}))";
+    const READS_N: &str = "(assert (?x :o/v* ?v) (?x :demo.k/w {:n ?v}))";
+    const MAY_N: &str = "(assert (?x :o/v* ?v) (?x :demo.k/w {:m ?v :n (option ?n)}))";
     for (definition, reader, anew, warned) in [
-        (W, READS_M, mine.as_str(), true),
         (W, READS_M, "", true),
         (W, READS_M, W, false),
         (BOTH, READS_N, W, true),
@@ -1103,7 +1046,7 @@ fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
                     .diagnostics()
                     .iter()
                     .map(|diagnostic| diagnostic.message.clone())
-                    .filter(|message| message.contains("a rule of :o/v* reads of :k/w*"))
+                    .filter(|message| message.contains("a rule of :o/v reads of :demo.k/w"))
                     .collect();
                 assert_eq!(
                     said.len(),
@@ -1122,9 +1065,9 @@ fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
 /// refused, `Undeclared`, where the retraction is, with nothing written.
 #[dialog_common::test]
 async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
-    const READER: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v}))";
+    const READER: &str = "(assert (?x :o/v* ?v) (?x :demo.k/w {:m ?v}))";
     const ROWS: [&str; 2] = ["(x:1 :o/v* \"a\")", "(x:2 :o/v* \"b\")"];
-    const READ: &str = "(select (?x :k/w* {:m ?v}))";
+    const READ: &str = "(select (?x :demo.k/w {:m ?v}))";
     let retract = retraction(W)?;
     let r = retract.as_str();
     for held in [false, true] {
@@ -1151,7 +1094,7 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
             let checked = check(
                 &asking,
                 &format!(
-                    "(claim (:rule/source any) :dialog.rule/source) \
+                    "(claim :rule/source :the dialog.rule/source :as any) \
                      (select ({rule} :rule/source ?s))"
                 ),
             );
@@ -1209,10 +1152,13 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Result<()> {
     const BOTH: &str = "(deduce {:when #{(?form :syntax-form `(app/both ?a ?b))}
-                                 :assert #{(?form :syntax-expansion* `(concept (?t ?a {:m ?y}) (?t :c/k ?y)))
-                                           (?form :syntax-expansion* `(concept (?t ?b {:m ?y}) (?t :c/k ?y)))}})";
-    const FORM: &str = "(app/both :k/w* :k/z*)";
-    const READS: [&str; 2] = ["(select (?x :k/w* {:m ?v}))", "(select (?x :k/z* {:m ?v}))"];
+                                 :assert #{(?form :syntax-expansion* `(assert (?t ?a {:m ?y}) (?t :c/k ?y)))
+                                           (?form :syntax-expansion* `(assert (?t ?b {:m ?y}) (?t :c/k ?y)))}})";
+    const FORM: &str = "(app/both :demo.k/w :demo.k/z)";
+    const READS: [&str; 2] = [
+        "(select (?x :demo.k/w {:m ?v}))",
+        "(select (?x :demo.k/z {:m ?v}))",
+    ];
     let analyzer = having(&[KEPT])?;
     let rules: Vec<_> = driven::check(&analyzer, &format!("{BOTH} {FORM}"))
         .await?
@@ -1304,7 +1250,7 @@ async fn it_leaves_the_later_of_a_fact_asserted_and_retracted() -> Result<()> {
 /// one and its retraction is refused, in either order, and declares nothing.
 #[dialog_common::test]
 fn it_retracts_no_claim() -> Result<()> {
-    const CLAIM: &str = "(claim (:k/c text) :xyz.k/c)";
+    const CLAIM: &str = "(claim :k/c :the xyz.k/c :as text)";
     let retract = format!("(retract {CLAIM})");
     for text in [format!("{CLAIM} {retract}"), format!("{retract} {CLAIM}")] {
         let mut analyzer = having(&[KEPT])?;
@@ -1320,37 +1266,14 @@ fn it_retracts_no_claim() -> Result<()> {
     Ok(())
 }
 
-/// The refusal of a write of a concept names what its definitions read, not
-/// what one retracted did, in one order: as a session that never read that
-/// one says it.
-#[dialog_common::test]
-fn it_names_what_the_definitions_left_read() -> Result<()> {
-    const W1: &str = "(concept (?x :k/w* {:m ?v}) (?x :c/n ?v))";
-    const W2: &str = "(concept (?x :k/w* {:m ?v}) (?x :c/any ?v))";
-    let write = r#"(assert (x:1 :k/w* {:m "c"}))"#;
-    let said = |texts: &[&str]| -> Result<String> {
-        let mut analyzer = having(texts)?;
-        let checked = landed(&mut analyzer, write);
-        let refusal = checked.refusals().next().expect("a refusal");
-        assert!(
-            matches!(refusal.refusal, Some(Error::Derived(..))),
-            "{refusal:?}"
-        );
-        Ok(refusal.message.clone())
-    };
-    let retract = retraction(W)?;
-    assert_eq!(said(&[KEPT, W, W1, &retract])?, said(&[KEPT, W1])?);
-    assert_eq!(said(&[KEPT, W2, W1])?, said(&[KEPT, W1, W2])?);
-    Ok(())
-}
-
 /// A retract of a name alone is refused, whatever the session has read, and
 /// says the entity of each rule of that name it knows, in one order however
 /// the definitions came; retracting those takes the concept away.
 #[dialog_common::test]
 async fn it_refuses_a_retract_by_a_name() -> Result<()> {
-    let one = "(concept (?t :k/w* ?x) (?t :todo/title ?x))";
-    let other = "(concept (?t :k/w* ?x) (?t :todo/seen ?x))";
+    let claim = "(claim :k/w* :the xyz.k/w :as text)";
+    let one = "(assert (?t :k/w* ?x) (?t :todo/title ?x))";
+    let other = "(assert (?t :k/w* ?x) (?t :todo/seen ?x))";
     let mut told = Vec::new();
     for order in [[one, other], [other, one]] {
         let (operator, peer) = test_session_with_peer().await;
@@ -1370,7 +1293,7 @@ async fn it_refuses_a_retract_by_a_name() -> Result<()> {
                 "{name}: {refused:?}"
             );
         }
-        for definition in order {
+        for definition in [claim, order[0], order[1]] {
             submit(&mut analyzer, &branch, &operator, definition).await?;
         }
         let mut rules = Vec::new();

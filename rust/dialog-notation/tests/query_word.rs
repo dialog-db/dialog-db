@@ -24,7 +24,7 @@ mod driven;
 mod session;
 use session::Notebook;
 
-const CARDS: &str = "(claim (:card/title text) :xyz.card/title)\n";
+const CARDS: &str = "(claim :card/title :the xyz.card/title :as text)\n";
 
 /// The one refusal of `text`, checked with nothing installed.
 fn refusal(text: &str) -> Error {
@@ -69,8 +69,8 @@ async fn a_document_may_define_a_macro_named_app_query() -> Result<()> {
     let document = format!(
         "{CARDS}\
          (deduce {{:when #{{(?f :syntax-form `(app/query ?head ?premise))}}\n\
-                   :assert #{{(?f :syntax-expansion* `(concept ?head ?premise))}}\n\
-                   :name :app/query}})\n\
+                   :assert #{{(?f :syntax-expansion* `(assert ?head ?premise))}}}} @name :app/query)\n\
+         (claim :card/heading :the xyz.card/heading :as {{:title text}})\n\
          (app/query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))\n\
          (assert (card:a :card/title \"one\"))\n\
          (select (?c :card/heading {{:title ?t}}))"
@@ -98,8 +98,7 @@ async fn refusals(text: &str) -> Result<Vec<Error>> {
 fn titling(word: &str, name: &str, title: &str) -> String {
     format!(
         "(deduce {{:when #{{(?f :syntax-form `({word}))}}\n\
-                  :assert #{{(?f :syntax-expansion* `(assert (card:a :card/title \"{title}\")))}}\n\
-                  :name :{name}}})\n"
+                  :assert #{{(?f :syntax-expansion* `(assert (card:a :card/title \"{title}\")))}}}} @name :{name})\n"
     )
 }
 
@@ -110,8 +109,7 @@ async fn a_bare_query_macro_is_refused_as_the_cores() -> Result<()> {
     let refused = refusals(&format!(
         "{CARDS}\
          (deduce {{:when #{{(?f :syntax-form `(query ?head ?premise))}}\n\
-                   :assert #{{(?f :syntax-expansion* `(concept ?head ?premise))}}\n\
-                   :name :query}})\n\
+                   :assert #{{(?f :syntax-expansion* `(assert ?head ?premise))}}}} @name :query)\n\
          (query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))"
     ))
     .await?;
@@ -155,7 +153,6 @@ fn titled(titles: &[&str]) -> Vec<String> {
 /// what each rule of a word says is seen.
 fn many(text: &str) -> String {
     text.replace(":card/title ", ":card/title* ")
-        .replace("(claim (:card/title text)", "(claim (:card/title* text)")
 }
 
 /// Clauses named apart are the rules of their word, and each has its say,
@@ -261,8 +258,7 @@ async fn a_refused_documents_definitions_are_not_kept() -> Result<()> {
 fn titling_one(word: &str, name: &str, title: &str) -> String {
     format!(
         "(deduce {{:when #{{(?f :syntax-form `({word} ?c))}}\n\
-                  :assert #{{(?f :syntax-expansion* `(assert (?c :card/title \"{title}\")))}}\n\
-                  :name :{name}}})\n"
+                  :assert #{{(?f :syntax-expansion* `(assert (?c :card/title \"{title}\")))}}}} @name :{name})\n"
     )
 }
 
@@ -307,8 +303,7 @@ async fn a_refused_clause_leaves_the_other_clauses_of_its_word() -> Result<()> {
     let refusing = |code: &str| {
         format!(
             "(deduce {{:when #{{(?f :syntax-form `(app/title ?x))}}\n\
-                      :assert #{{(refusal ?x \"is not taken\" {code})}}\n\
-                      :name :app/title}})\n"
+                      :assert #{{(refusal ?x \"is not taken\" {code})}}}} @name :app/title)\n"
         )
     };
     let document = |code: &str| {
@@ -414,8 +409,7 @@ async fn a_starred_word_keeps_every_candidate() -> Result<()> {
     let titled = |name: &str, card: &str| {
         format!(
             "(deduce {{:when #{{(?f :syntax-form `(app/title*))}}\n\
-                      :assert #{{(?f :syntax-expansion* `(assert ({card} :card/title \"{name}\")))}}\n\
-                      :name :app/{name}}})\n"
+                      :assert #{{(?f :syntax-expansion* `(assert ({card} :card/title \"{name}\")))}}}} @name :app/{name})\n"
         )
     };
     let (report, diagnostics) = notebook

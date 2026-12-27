@@ -150,8 +150,8 @@ names is known when the rule is stored, and it stands in the value.
     that give a relation on a loop two types are such a pair. Not taken: the driver's checks
     copied into the repository, two lists that would drift apart.
 15. **`:a` and `"a"` are one key where a rule is stored, and it is the name.
-    [mine]** The driver tells them apart: `(app/in {:a ?x})` is a call with a
-    named part, `(app/in {"a" ?x})` a call of one map. The stored form writes both
+    [mine]** The driver tells them apart: a struct with the key `:a` is not one
+    with the key `"a"`. The stored form writes both
     as text. A key of text that could be a name is refused when the rule is
     stored. Not taken: a name kept as a symbol, which #1669 keeps for words of
     the grammar.
@@ -311,8 +311,10 @@ are refused together, and with no part in it, take part as before.
 ## Not done
 
 - **A written number's lens** (call 4), until the grammar has the term.
-- **A claim of a type other than `any`**, a premise in a named layer, a key such
-  as `:doc` beside the body. Each is refused by name when the rule is stored.
+- **A claim of a type other than `any`**, and a key such as `:doc` beside the
+  body. Each is refused by name when the rule is stored. A layer other than
+  `:memory` is refused where the rule is read (`Error::FormLayer`): a form being
+  compiled is in no other.
 - **A comparison with a tree after `'`**, or with a whole map or set. Refused by
   name.
 - **A value after `'` in a relation of the author's own**, `(?f :my/n* '[4 5])`,

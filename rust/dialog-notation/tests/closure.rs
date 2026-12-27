@@ -24,7 +24,7 @@ use session::Notebook;
 
 /// Two things, one of size 3 and one of size 30.
 const SIZES: &str = r#"
-    (claim (:thing/size integer) :xyz.thing/size)
+    (claim :thing/size :the xyz.thing/size :as integer)
     (assert (thing:a :thing/size 3))
     (assert (thing:b :thing/size 30))
 "#;
@@ -33,7 +33,8 @@ const SIZES: &str = r#"
 /// rest of its body as `head` and `body` say.
 fn small(head: &str, body: &str) -> String {
     format!(
-        "(concept (?x :thing/label {{:is ?n {head}}})
+        "(claim :thing/label :the xyz.thing/label :as {{:is integer :display any}})
+         (assert (?x :thing/label {{:is ?n {head}}})
            (?x :thing/size ?n)
            (?n < 10)
            {body})"
@@ -217,7 +218,8 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
     );
     let concept = |display: &str, body: &str| {
         format!(
-            "(concept (?x :thing/small {{:display {display} :size ?n}})
+            "(claim :thing/small :the xyz.thing/small :as {{:display entity :size integer}})
+             (assert (?x :thing/small {{:display {display} :size ?n}})
                (?x :thing/size ?n)
                (?n < 10)
                {body})"
@@ -246,9 +248,11 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
 /// The rule of `definition`, beside claims of a todo's title and count
 /// and a configured layer, or the first refusal.
 fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
-    let claims = "(claim (:todo/title text) :app.todo/title)
-(claim (:todo/count natural) :app.todo/count)
-(claim (:app/layer entity) :app.cfg/layer)";
+    let claims = "(claim :todo/title :the app.todo/title :as text)
+(claim :todo/count :the app.todo/count :as natural)
+(claim :app/layer :the app.cfg/layer :as entity)
+(claim :p/x :the demo.p/x :as {:n natural})
+(claim :p/y :the demo.p/y :as {:title text})";
     let checked = check(
         &Analyzer::new().map_err(|error| Error::Refused(format!("{error}")))?,
         &format!("{claims}\n{definition}"),
@@ -283,7 +287,7 @@ fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
 fn it_names_a_reads_layer_as_written_and_keeps_one_identity_whatever_names_it() -> Result<()> {
     for body in ["(?l = ?v)", "(?v = ?l)"] {
         let refused = layered(&format!(
-            "(concept (?t :p/x {{:n ?n}}) (?t :todo/count ?n) (?t :todo/title ?v :in ?l) {body})"
+            "(assert (?t :p/x {{:n ?n}}) (?t :todo/count ?n) (?t :todo/title ?v :in ?l) {body})"
         ));
         // The layer is the title's own value, an entity and a text at
         // once: Dialog-DB's type inference refuses the rule, naming the
@@ -302,13 +306,13 @@ fn it_names_a_reads_layer_as_written_and_keeps_one_identity_whatever_names_it() 
             .collect())
     };
     let plain = identity(
-        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?t :todo/title ?v :in ?l))",
+        "(assert (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?t :todo/title ?v :in ?l))",
     )?;
     assert_eq!(plain.len(), 1);
     for definition in [
-        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?k) (?k = ?l) (?t :todo/title ?v :in ?l))",
-        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?l = ?k) (?t :todo/title ?v :in ?k))",
-        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?a) (?t :todo/title ?v :in ?a))",
+        "(assert (?t :p/y {:title ?v}) (cfg:main :app/layer ?k) (?k = ?l) (?t :todo/title ?v :in ?l))",
+        "(assert (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?l = ?k) (?t :todo/title ?v :in ?k))",
+        "(assert (?t :p/y {:title ?v}) (cfg:main :app/layer ?a) (?t :todo/title ?v :in ?a))",
     ] {
         assert_eq!(identity(definition)?, plain, "{definition}");
     }

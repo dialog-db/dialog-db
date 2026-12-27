@@ -68,7 +68,7 @@ fn deduce(to: &str, from: &str, unless: Option<&str>) -> Result<DeductiveRule> {
 /// The rules numbered `at` of `layer`, as a peer may have written them: one
 /// that is sound, two that close a cycle through an absence, one whose need
 /// no rule derives and one the index does not list as reading what it needs,
-/// one refused for the layer variable its source map names, a body that is
+/// one refused for the layer variable its source map names, bound to a text, a body that is
 /// no rule, two source maps that do not read, an effect on a relation that
 /// [`revoked`] puts to sleep, and two rules about syntax, of which the index
 /// does not list the operator of the second.
@@ -98,7 +98,7 @@ fn group(layer: usize, at: usize, changes: &mut Changes) -> Result<()> {
             "text": { "the": name("placed"), "as": "text:", "in": var("place") }
         } },
         "when": [read(&name("base"), var("text")), {
-            "assert": { "with": { "layer": { "the": name("place"), "as": "entity:" } } },
+            "assert": { "with": { "layer": { "the": name("place"), "as": "text:" } } },
             "where": { "this": var("this"), "layer": var("place") }
         }]
     }))?;

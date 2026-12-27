@@ -18,8 +18,8 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = r#"(claim (:t/name text) :xyz.t/name)
-    (claim (:t/num integer) :xyz.t/num)
+const CLAIMS: &str = r#"(claim :t/name :the xyz.t/name :as text)
+    (claim :t/num :the xyz.t/num :as integer)
     (assert (x:1 :t/name "A"))
     (assert (x:2 :t/name "C"))
     (assert (x:1 :t/num 7))
@@ -110,9 +110,9 @@ async fn a_peers_report_facts_change_no_constrained_or_unless_select() -> Result
 }
 
 const BLOCKS: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:blk/name text) :app.blk/name)
-(claim (:app/blocks {:html any}) :app.app/blocks)
+(claim :app/name :the app.app/name :as text)
+(claim :blk/name :the app.blk/name :as text)
+(claim :app/blocks :the app.app/blocks :as {:html any})
 (assert (app:main :app/name "main"))
 (assert (blk:1 :blk/name "one"))
 (assert (blk:2 :blk/name "two"))
@@ -196,10 +196,10 @@ async fn no_select_with_an_unbound_relation_answers_a_peers_report_fact() -> Res
 async fn no_document_names_a_laid_relation_for_a_command_or_a_claim() -> Result<()> {
     let mut accepted = Vec::new();
     for document in [
-        "(claim (:t/evil {:a text}) :dialog.n.report.qabc123/c0)",
-        "(claim (:t/evil {:a text}) :dialog.n.view.layer/row)",
-        "(claim (:t/evil text) :dialog.n.report.qabc123/c0)",
-        "(claim (:t/evil text) :dialog.n.live/holder)",
+        "(claim :t/evil :the dialog.n.report.qabc123/c0 :as {:a text})",
+        "(claim :t/evil :the dialog.n.view.layer/row :as {:a text})",
+        "(claim :t/evil :the dialog.n.report.qabc123/c0 :as text)",
+        "(claim :t/evil :the dialog.n.live/holder :as text)",
     ] {
         let mut notebook = Notebook::open().await?;
         if let Ok(said) = notebook.submitted(document).await {

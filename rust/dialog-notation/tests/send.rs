@@ -31,8 +31,8 @@ type Operator = Peer<VolatileSpace, Session>;
 
 /// What a write and a query of it make.
 const DOCUMENT: &str = r#"
-    (claim (:todo/title text) :xyz.todo/title)
-    (claim (:todo/seen boolean) :xyz.todo/seen)
+    (claim :todo/title :the xyz.todo/title :as text)
+    (claim :todo/seen :the xyz.todo/seen :as boolean)
     (assert (todo:1 :todo/title "Buy milk"))
     (induce {:when   #{(?t :todo/title ?title)}
              :assert #{(?t :todo/seen true)}})
@@ -42,10 +42,11 @@ const DOCUMENT: &str = r#"
 /// A select of a concept joined to a fact, so it is a `Query` with a
 /// rule of its own, and a select of a view, so it is a `Subscription`.
 const ASKED: &str = r#"
-    (claim (:task/title text) :xyz.task/title)
-    (concept (?t :task/named ?title) (?t :task/title ?title))
+    (claim :task/title :the xyz.task/title :as text)
+    (claim :task/named :the xyz.task/named :as text)
+    (assert (?t :task/named ?title) (?t :task/title ?title))
     (select (?t :task/named ?n) (?t :task/title ?n))
-    (claim (:task/row {:html any}) :xyz.task/row)
+    (claim :task/row :the xyz.task/row :as {:html any})
     (view/html (?t :task/row ?row)
       (?t :task/title ?title)
       (?row = [:li ?title]))

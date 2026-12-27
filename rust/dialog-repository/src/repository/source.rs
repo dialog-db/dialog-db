@@ -263,6 +263,12 @@ impl<'a> View<'a> {
         }
     }
 
+    /// The session overlay of this view's line, read live (see
+    /// [`Live::overlay`]).
+    pub(crate) fn overlay(&self) -> &'a Ephemeral {
+        self.live.overlay()
+    }
+
     /// The revision this view names: `None` for a branch with no
     /// commits yet.
     pub(crate) fn revision(&self) -> Option<&Revision> {

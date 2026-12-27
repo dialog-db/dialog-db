@@ -514,9 +514,9 @@ async fn it_answers_guarded_rules_on_a_cycle_by_their_fixpoint() -> anyhow::Resu
     Ok(())
 }
 
-/// A read `:in` the primary finds what rules deduce, so it asks the guard
-/// and evaluates the rules it admits. One in another layer, or binding each,
-/// finds nothing deduced: it evaluates no rule and asks no guard.
+/// A read `:in` the primary, or binding the layer, finds what rules deduce
+/// there, so it asks the guard and evaluates the rules it admits. One in a
+/// layer no rule concludes in evaluates no rule and asks no guard.
 #[dialog_common::test]
 async fn it_dispatches_a_read_in_a_layer_by_that_layer() -> anyhow::Result<()> {
     let (operator, branch) = stocked().await?;
@@ -530,9 +530,9 @@ async fn it_dispatches_a_read_in_a_layer_by_that_layer() -> anyhow::Result<()> {
         skipped: 3,
     };
     for (layer, expected, tallied) in [
-        (Term::from(memory), two, dispatched),
+        (Term::from(memory), two.clone(), dispatched),
         (Term::from(session), rows(&[]), Tally::default()),
-        (Term::var("where"), rows(&[]), Tally::default()),
+        (Term::var("where"), two, dispatched),
     ] {
         let layer = || Some(layer.clone());
         assert_eq!(read(&source, Some("two"), layer()).await?, expected);
@@ -544,7 +544,7 @@ async fn it_dispatches_a_read_in_a_layer_by_that_layer() -> anyhow::Result<()> {
 }
 
 /// A guard written as an attribute premise, in a rule concluding a
-/// write: the shape a notation compiles `(deduce (?f :shown ?x) (?f
+/// write: the shape a notation compiles `(assert (?f :shown ?x) (?f
 /// :kind "a") …)` to, each head split from its rule and read through
 /// the rows its body is remembered to yield.
 #[dialog_common::test]

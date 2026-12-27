@@ -20,13 +20,13 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "
-(claim (:n/a text) :xyz.n/a)
-(claim (:n/b text) :xyz.n/b)
-(claim (:n/tag* text) :xyz.n/tag)
-(claim (:n/note {:x text}) :xyz.n/note)
-(claim (:n/copy {:x text}) :xyz.n/copy)
-(claim (:n/go {:x text}) :xyz.n/go)
-(claim (:n/went* {:to entity}) :xyz.n/went)
+(claim :n/a :the xyz.n/a :as text)
+(claim :n/b :the xyz.n/b :as text)
+(claim :n/tag* :the xyz.n/tag :as text)
+(claim :n/note :the xyz.n/note :as {:x text})
+(claim :n/copy :the xyz.n/copy :as {:x text})
+(claim :n/go :the xyz.n/go :as {:x text})
+(claim :n/went* :the xyz.n/went :as {:to entity})
 (effect (?task :n/go! {:x _}) @name :n/hear (assert (n:log :n/went* {:to ?task})))";
 
 /// What the check refuses `text` with, after [`CLAIMS`].
@@ -76,7 +76,7 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
     type Refused = fn(&Error) -> bool;
-    let cases: [(&str, Refused, &str); 20] = [
+    let cases: [(&str, Refused, &str); 21] = [
         (
             r#"(n:1 :n/a "x")"#,
             |error| matches!(error, Error::Bare(_)),
@@ -110,14 +110,20 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
             "as a premise of its own, `(unless ",
         ),
         (
-            r#"(assert (?n :n/a "x") (?n :n/b _))"#,
+            r#"(retract (?n :n/a "x") (?n :n/b _))"#,
             |error| matches!(error, Error::PremisedWrite(_)),
-            "as an effect",
+            "write an effect",
         ),
         (
-            r#"(assert (n:1 :n/a "x") :when #{(n:1 :n/b _)})"#,
+            r#"(retract (n:1 :n/a "x") :when #{(n:1 :n/b _)})"#,
             |error| matches!(error, Error::PremisedWrite(_)),
-            "as an effect",
+            "write an effect",
+        ),
+        // The premises of an `assert` follow its head: `:when` is the map's.
+        (
+            r#"(assert (n:1 :n/a "x") :when #{(n:1 :n/b _)})"#,
+            |error| matches!(error, Error::Unread(_)),
+            "`:when` is written on a form",
         ),
         (
             r#"(assert (n:1 :n/a "x") :assert #{(n:1 :n/b "x")})"#,
@@ -144,21 +150,21 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
         (
             r#"(assert (?n :n/a "x"))"#,
             |error| matches!(error, Error::Refused(_)),
-            r#"(?n :n/a "x") is written once and leaves its entity open: a top-level `assert`"#,
+            r#"(?n :n/a "x") is written once and leaves its entity open: this `assert`"#,
         ),
         (
             r#"(retract (?n :n/a "x"))"#,
             |error| matches!(error, Error::Refused(_)),
-            r#"(?n :n/a "x") is written once and leaves its entity open: a top-level `retract`"#,
+            r#"(?n :n/a "x") is written once and leaves its entity open: this `retract`"#,
         ),
         (
             r#"(assert (:memory claim-one {:the :xyz.n/a :of ?n :is "x"}))"#,
             |error| matches!(error, Error::Refused(_)),
-            "leaves its entity open: a top-level `assert`",
+            "leaves its entity open: this `assert`",
         ),
         // The short form of a rule has no `:when`.
         (
-            r#"(deduce (?n :n/b ?x) :unless #{(?n :n/tag* "s")} (?n :n/a ?x))"#,
+            r#"(assert (?n :n/b ?x) :unless #{(?n :n/tag* "s")} (?n :n/a ?x))"#,
             |error| matches!(error, Error::Retired(..)),
             "as a premise of its own, `(unless ",
         ),
@@ -247,7 +253,10 @@ async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
             "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
             "an inductive head",
         ),
-        ("(deduce (:n/note {:x ?x}) (?n :n/a ?x))", "a deduced head"),
+        (
+            "(deduce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
+            "a deduced head",
+        ),
     ] {
         let mut notebook = self::notebook().await?;
         notebook.submit(rule).await?;
@@ -312,7 +321,8 @@ fn it_counts_a_command_once_however_it_is_written() -> Result<()> {
 /// invocation however often it is written.
 #[dialog_common::test]
 async fn it_keeps_the_last_of_several_commands_to_one_entity() -> Result<()> {
-    const HEAR: &str = "(claim (:n/say text) :xyz.n/say) (claim (:n/heard* text) :xyz.n/heard)
+    const HEAR: &str =
+        "(claim :n/say :the xyz.n/say :as text) (claim :n/heard* :the xyz.n/heard :as text)
         (effect (?t :n/say! ?x) @name :n/h (assert (?t :n/heard* ?x)))";
     type Spelled = fn(&str) -> String;
     let spellings: [Spelled; 3] = [
@@ -443,7 +453,7 @@ fn it_checks_a_rule_of_many_unless_in_linear_time() -> Result<()> {
         let unless: String = (0..count)
             .map(|at| format!("(unless (?n :n/tag* \"t{at}\")) "))
             .collect();
-        let text = format!("{CLAIMS} (deduce (?n :n/b ?x) (?n :n/a ?x) {unless})");
+        let text = format!("{CLAIMS} (assert (?n :n/b ?x) (?n :n/a ?x) {unless})");
         let mut least = std::time::Duration::MAX;
         for _ in 0..5 {
             let analyzer = Analyzer::new()?;

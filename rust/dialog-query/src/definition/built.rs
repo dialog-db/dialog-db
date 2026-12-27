@@ -81,8 +81,12 @@ impl TryFrom<&DeductiveRule> for Definition {
         let mut when = body.members(premises)?;
         needing(rule.needs(), &when)?;
         let assert = body.writes(&mut when, &writes.assert, folds, |layer| match layer {
-            Layer::Unsaid => Ok(layer),
-            _ => Err(Unsayable::LayeredConclusion),
+            // Where a conclusion that says no layer is.
+            Layer::Named(layer) if layer == dialog_corpus::memory_layer() => Ok(Layer::Unsaid),
+            Layer::Named(layer) if dialog_corpus::is_channel(&layer) => {
+                Err(Unsayable::ChannelConclusion)
+            }
+            layer => Ok(layer),
         })?;
         Ok(Definition::Deduce(Deduce {
             when,
@@ -663,6 +667,11 @@ impl Body {
             (Aggregator::Count, _) => Fold::Count(of),
             (Aggregator::Distinct, _) => Fold::Distinct(of),
             (Aggregator::List, Some(by)) => Fold::List { of, by: named(by)? },
+            (Aggregator::Max | Aggregator::Min, by) => Fold::Pick {
+                greatest: with == Aggregator::Max,
+                of,
+                by: by.map(named).transpose()?,
+            },
             _ => return Err(refused()),
         })
     }
