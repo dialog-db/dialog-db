@@ -167,8 +167,8 @@ pub(crate) mod test {
     use dialog_search_tree::nodes;
     use dialog_storage::provider::storage::VolatileSpace;
     use futures_util::StreamExt;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     type Operator = DialogOperator<VolatileSpace, dialog_peer::Session>;
 
@@ -184,6 +184,8 @@ pub(crate) mod test {
         measured: AtomicUsize,
         /// Whether what it reads is held locally, as it says it is.
         at_hand: bool,
+        /// What it was asked to fetch ahead of the reads of it.
+        asked: Mutex<Vec<Selector<Constrained>>>,
     }
 
     /// What evaluation keeps between queries is the operator's to hold.
@@ -215,6 +217,7 @@ pub(crate) mod test {
                 streamed: Arc::default(),
                 measured: AtomicUsize::new(0),
                 at_hand: true,
+                asked: Mutex::new(Vec::new()),
             }
         }
 
@@ -222,6 +225,12 @@ pub(crate) mod test {
         pub fn holding_nothing(mut self) -> Self {
             self.at_hand = false;
             self
+        }
+
+        /// What evaluation asked this env to fetch ahead since it was made,
+        /// in the order it asked.
+        pub fn asked(&self) -> Vec<Selector<Constrained>> {
+            self.asked.lock().expect("a list of what was asked").clone()
         }
 
         /// How often evaluation asked this env what a range holds, or
@@ -383,7 +392,11 @@ pub(crate) mod test {
     // evaluation stops composing hints after the first.
     #[dialog_capability::provider]
     impl Provider<dialog_corpus::Preload> for TestEnv<'_> {
-        async fn execute(&self, _input: dialog_corpus::PreloadRequest) -> bool {
+        async fn execute(&self, input: dialog_corpus::PreloadRequest) -> bool {
+            self.asked
+                .lock()
+                .expect("a list of what was asked")
+                .push(input.selector);
             false
         }
     }

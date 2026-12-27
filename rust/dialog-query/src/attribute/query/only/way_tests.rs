@@ -215,3 +215,32 @@ async fn it_answers_a_range_alike_whichever_way_it_is_read() -> anyhow::Result<(
     }
     Ok(())
 }
+
+/// A small relation is read whole for a few of its rows by who holds nothing.
+/// The leaves of those rows are asked for beside it, so that the next read of
+/// them, or of one of them, is by those and not by the whole relation again.
+#[dialog_common::test]
+async fn it_asks_for_the_leaves_of_few_rows_beside_the_whole_relation() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let size = the!("item/size");
+    let mut claims = branch.transaction();
+    for at in 0..1_000u64 {
+        let entity: Entity = format!("item:{}", at * 7_919 % 1_000).parse()?;
+        claims = claims.assert(size.clone().of(entity).is(at));
+    }
+    claims.commit().publish().perform(&operator).await?;
+
+    let whole = Selector::new().the(size.into());
+    for (from, to) in [(500, 501), (500, 510)] {
+        let cold = TestEnv::new(&branch, &operator, RuleRegistry::new()).holding_nothing();
+        let range = whole.clone();
+        let range = range.is_at_least(number(from)).is_less_than(number(to));
+        let rows = || -> Rows<'_> { Box::pin(stream::pending()) };
+        let (way, _) = choose(&cold, range.clone(), Some(whole.clone()), rows, |_| None).await;
+        assert_eq!(way, Way::Whole { rest: false }, "{from}..{to}");
+        assert_eq!(cold.asked(), [whole.clone(), range], "{from}..{to}");
+    }
+    Ok(())
+}
