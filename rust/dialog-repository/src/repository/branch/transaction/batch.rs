@@ -2295,6 +2295,7 @@ where
             asleep,
             declarations: written.declarations(),
             restates: written.restates(),
+            report: written.report(),
         },
         &mut changes,
         transients,
