@@ -10,8 +10,9 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, bail};
 use dialog_corpus::{Changes, Statement as _, Value};
 use dialog_notation::apply::ApplyError;
+use dialog_notation::compiler::check;
 use dialog_notation::live::Reader;
-use dialog_notation::{Analyzer, Checked, Error, Step, answer, apply, check, landed};
+use dialog_notation::{Analyzer, Checked, Error, Step, answer, apply, landed};
 use dialog_notation::{told_by, try_apart};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::DeductiveRule;
@@ -1567,6 +1568,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
     use dialog_effects::storage::{Directory, Location};
     use dialog_peer::helpers::unique_name;
     use dialog_remote_fs::FsAddress;
+    use dialog_repository::helpers::Order;
     use dialog_repository::{Download, RepositoryExt as _, SiteAddress, contact};
     use dialog_storage::provider::FileSystem;
     use dialog_storage::resource::Resource as _;
@@ -1644,7 +1646,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
             main.push().perform(&owner).await?;
 
             let mut taken = Vec::new();
-            for doubted in [false, true] {
+            for (ahead, doubted) in [(false, false), (false, true), (true, false), (true, true)] {
                 let (operator, mine_too) = test_session_with_peer().await;
                 let grant = source.access().claim(&source).delegate(mine_too.did());
                 let grant = grant.perform(&owner).await?;
@@ -1661,13 +1663,18 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                 let pull = branch.pull(Download::MinimalRanges);
                 pull.perform(&operator).await?;
 
-                let counting = Counting::new(operator.clone()).in_rounds().on_demand();
+                let counting = match ahead {
+                    true => Counting::new(operator.clone()),
+                    false => Counting::new(operator.clone()).on_demand(),
+                };
                 let mut told = vec![claims.as_str(), mine];
                 if doubted {
                     told.extend(theirs.iter().map(String::as_str));
                 }
                 let mut analyzer = Analyzer::new()?;
-                let documents = landed(&mut analyzer, &branch, &told, &counting).await?;
+                let reading = landed(&mut analyzer, &branch, &told, &counting);
+                let (documents, rounds) = counting.rounds(Order::Together, reading).await;
+                let documents = documents?;
                 let said: Vec<_> = documents.iter().flat_map(refusals).collect();
                 let right = match case {
                     GONE => matches!(said.as_slice(), [Error::Unheld(..) | Error::Several(..)]),
@@ -1676,14 +1683,13 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                 if !right {
                     wrong.push(format!("{case}, {peers}: {said:?}"));
                 }
-                taken.push(counting.round_trips());
+                taken.push(rounds.len());
             }
-            let (none, doubted) = (taken[0], taken[1]);
-            trips.push((peers, none, doubted));
-            let right = match peers {
-                70 if case != GONE => none < doubted && doubted <= 2 * none,
-                _ => none == doubted,
-            };
+            trips.push((peers, taken.clone()));
+            let right = taken.chunks(2).all(|taken| match (peers, taken) {
+                (70, [none, doubted]) if case != GONE => none < doubted && *doubted <= 2 * none,
+                (_, taken) => taken[0] == taken[1],
+            });
             match (right, more) {
                 (true, _) => {}
                 (false, 1) => wrong.push(format!("{case}: {trips:?} trips")),

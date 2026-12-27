@@ -73,6 +73,9 @@ macro_rules! define_formulas {
         }
 
         impl FormulaQuery {
+            /// The formal name of every formula a rule can hold.
+            pub const NAMES: &'static [&'static str] = &[ $( $name ),* ];
+
             /// Returns the formal notation name (e.g. `"math/sum"`).
             pub fn name(&self) -> &'static str {
                 match self { $( Self::$variant(_) => $name, )* Self::SyntaxRead(_) => READ, Self::SyntaxExpand(_) => EXPAND }
@@ -168,6 +171,8 @@ define_formulas! {
     "text/upper-case"         => Uppercase(Uppercase, super::string::UppercaseQuery),
     "text/lower-case"         => Lowercase(Lowercase, super::string::LowercaseQuery),
     "text/like"               => Like(Like, super::string::LikeQuery),
+
+    "collection/member"       => CollectionMember(super::collection::Member, super::collection::MemberQuery),
 
     "boolean/and"             => And(And, super::logic::AndQuery),
     "boolean/or"              => Or(Or, super::logic::OrQuery),
@@ -286,7 +291,14 @@ impl FormulaQuery {
             let Ok(literal) = Numeric::try_from(value.clone()) else {
                 continue;
             };
-            let instantiated = literal.adapt(*target)?;
+            // A natural and an integer compute as integers, so `-1` beside a
+            // natural is the integer it is.
+            let instantiated = match target {
+                ValueType::UnsignedInt => literal
+                    .adapt(ValueType::UnsignedInt)
+                    .or_else(|| literal.adapt(ValueType::SignedInt)),
+                target => literal.adapt(*target),
+            }?;
             adapted.push((slot.to_string(), Term::Constant(Value::from(instantiated))));
         }
         for (slot, term) in adapted {

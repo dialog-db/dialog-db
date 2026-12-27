@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, Checked, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Checked, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -444,7 +445,7 @@ fn it_warns_of_a_definition_of_other_members() -> Result<()> {
     let plain = "(concept (?x :k/b ?v) (?x :c/i ?v))";
     let same = "(concept (?x :k/b {:m ?v}) (?x :c/k ?v))";
     type Check = fn(&Analyzer, &str) -> Checked;
-    for run in [check as Check, dialog_notation::check_forms] {
+    for run in [check as Check, dialog_notation::compiler::check_forms] {
         let told = |analyzer: &mut Analyzer, text: &str| -> Vec<String> {
             let checked = run(analyzer, text);
             analyzer.applied(&checked);

@@ -228,6 +228,15 @@ impl Context {
         }
     }
 
+    /// Makes `var` be of `ty`, a type that is within what it is of so far,
+    /// and says whether that is another type than it was of.
+    pub fn narrow(&mut self, var: VarId, ty: StaticType) -> bool {
+        let root = self.root(var);
+        self.constraints.insert(root, ty.primitive_part());
+        let ty = Type::Static(ty);
+        self.substitution.insert(root, ty.clone()) != Some(ty)
+    }
+
     fn unify_inner(&mut self, a: &Type, b: &Type) -> Result<Type, UnifyError> {
         match (a, b) {
             (Type::Variable(x), Type::Variable(y)) => {

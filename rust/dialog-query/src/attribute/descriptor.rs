@@ -1,7 +1,7 @@
 use crate::Parameters;
 use crate::attribute::Relation;
 use crate::attribute::query::AttributeQuery;
-use crate::corpus::{CorpusRelation, Entity, Value, decode_value};
+use crate::corpus::{CorpusRelation, Entity, Value};
 use crate::error::{FieldTypeError, TypeError};
 use crate::schema::{Cardinality, estimate_cost};
 use crate::term::Term;
@@ -34,6 +34,11 @@ pub struct Attribution {
     /// one field's write succeeds the newest claim the cell holds, a
     /// cardinality many field's lands beside the others.
     pub cardinality: Cardinality,
+    /// The type the attribute declares, if any. A number of a cardinality
+    /// one field is compared with what its cell holds through it, so
+    /// writing back what the field read changes nothing.
+    #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<Type>,
     /// The layer the write lands in (`in:`), when the descriptor names
     /// one or the instance binds the descriptor's variable; the primary
     /// otherwise.
@@ -176,14 +181,11 @@ impl The {
             return None;
         }
         let interval = key.refinement()?.interval.as_ref()?;
-        if interval.value_type != Type::String {
-            return None;
-        }
         let mut attribute = attribute;
         let mut bounded = false;
         for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
             let Some(bound) = bound else { continue };
-            let Some((Value::String(key), [])) = decode_value(Type::String, &bound.encoded) else {
+            let Some(Value::String(key)) = bound.value() else {
                 continue;
             };
             let Ok(entry) = CorpusRelation::try_from(format!("{}/{key}", domain.as_str())) else {
@@ -779,6 +781,7 @@ impl AttributeDescriptor {
                     _ => value,
                 },
                 cardinality: self.cardinality,
+                lens: self.content_type(),
                 layer: self.constant_layer(),
             })
         } else {
