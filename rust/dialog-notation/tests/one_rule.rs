@@ -451,6 +451,23 @@ const WHOLE: &[Case] = &[
         ],
     ),
     (
+        "a count in a layer",
+        &[
+            (
+                "(deduce (?t :out/v* (count ?o) :in :session) %)",
+                &["(?t :c/other* ?o)"],
+            ),
+            (
+                "(deduce (?t :out/v* (count ?o) :in ?l) %)",
+                &["(?t :c/other* ?o)", "(?l = :session)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* (count ?o) :in ?l)}})",
+                &["(?t :c/other* ?o)", "(:session = ?l)"],
+            ),
+        ],
+    ),
+    (
         "a greatest beside the member it is of",
         &[
             (
@@ -573,21 +590,35 @@ const MACROS: &[(&str, &[&str])] = &[
 
 /// A head that folds keeps two of its variables that are tied: a value is
 /// gathered from the rows of the variable it is, and every other fact beside
-/// a count holds a variable of its own. A constant tied to one beside a count
-/// is kept so too.
+/// a count holds a variable of its own. A constant tied to what a count is of,
+/// to a value beside it or to one a spread repeats is kept so too.
 #[dialog_common::test]
 async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
-    let claims =
-        "(claim (:o/a any) :xyz.o/a) (claim (:o/b any) :xyz.o/b) (claim (:o/n any) :xyz.o/n)";
+    let claims = "(claim (:o/a any) :xyz.o/a) (claim (:o/b any) :xyz.o/b) (claim (:o/n any) :xyz.o/n) (claim (:o/page any) :xyz.o/page)";
     let gathered =
         "(concept (?t :k/all {:k ?k :all (FOLD ?p)}) (?t :c/b ?k) (?t :c/other* ?p) (?k = ?p))";
     let tied = "(deduce {:when #{(?t :c/b ?b) (?t :c/s ?s) (?t :c/other* ?o) (?b = ?s)}
                          :assert #{(?t :o/a ?b) (?t :o/b ?s) (?t :o/n (count ?o))}})";
     let fixed = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/other* ?o) (?b = "x")}
                             :assert #{(?t :o/a ?b) (?t :o/n (count ?o))}})"#;
-    let cases: [(String, &str, &[&str]); 5] = [
+    let alone = "(deduce {:when #{(?t :c/other* ?o) (?t = t:1)} :assert #{(?t :o/n (count ?o))}})";
+    let row = "(deduce (?t :o/n (count ?o)) (?t :c/other* ?o) (?t = t:1))";
+    let rows = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/other* ?x) (?x = "x")}
+                           :assert #{(?t :o/page {:title ?b :items [... #{{:text ?x}}]})}})"#;
+    let cases: Vec<(String, &str, &[&str])> = vec![
+        (alone.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),
+        (row.into(), "(select (?t :o/n ?n))", &["(t:1 :o/n 2)"]),
+        (
+            rows.into(),
+            "(select (?t :o/page ?r))",
+            &[
+                r#"(t:1 :o/page {:title "x" :items [{:text "x"}]})"#,
+                r#"(t:2 :o/page {:title "x" :items []})"#,
+                r#"(t:3 :o/page {:title "q" :items []})"#,
+            ],
+        ),
         (
             gathered.replace("FOLD", "distinct"),
             "(select (?t :k/all ?r))",
@@ -617,7 +648,7 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     for (rule, ask, expected) in cases {
         let mut notebook = Notebook::open().await?;
         for text in [CLAIMS, claims, facts, &rule] {
-            notebook.submitted(text).await?;
+            notebook.submit(text).await?;
         }
         assert_eq!(notebook.submitted(ask).await?.0, expected, "{rule}");
     }

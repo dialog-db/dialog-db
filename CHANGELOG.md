@@ -49,8 +49,8 @@ What this changes for you:
 
 Left with its `=`, and so a rule of its own, is a number tied outside a
 `concept`, and a constant tied to a variable with a type written on it,
-`(text ?v)`, or to one the head folds, `(count ?v)`, or concludes in another
-fact beside a fold. `(?n > 3)` and `(3 < ?n)` are two rules, as they were.
+`(text ?v)`, or to one the head folds, `(count ?v)`, or concludes beside a
+fold, what the fold is of among them. `(?n > 3)` and `(3 < ?n)` are two rules, as they were.
 
 Why: how an author spells a rule is not part of what it means, and two entities
 of one rule are two rules to retract, approve and sync.
