@@ -36,6 +36,7 @@ const SIZED: [(&str, &str); 10] = [
 fn declared(word: &str) -> AttributeDescriptor {
     let text = format!(
         "(claim (:reading/size {word}) :xyz.reading/size)\n\
+         (claim (:reading/item {{:size {word}}}) :xyz.reading/item)\n\
          (concept (?r :reading/item {{:size ?size}})\n  (?r :reading/size ?size))\n"
     );
     let checked = check(&Analyzer::new().expect("the prelude"), &text);
@@ -221,6 +222,7 @@ async fn it_reads_back_what_it_writes_under_a_sized_type() -> Result<()> {
         .submit(
             r#"
             (claim (:reading/size natural8) :xyz.reading/size)
+            (claim (:reading/item {:size natural8}) :xyz.reading/item)
             (concept (?r :reading/item {:size ?size})
               (?r :reading/size ?size))
             (assert (reading:a :reading/size 25))

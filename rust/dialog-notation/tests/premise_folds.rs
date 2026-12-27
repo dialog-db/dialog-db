@@ -1325,7 +1325,8 @@ async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Resul
     replica.write(SCORES).await?;
     replica
         .write(
-            "(concept (?b :p/head {:all (distinct ?x)}) (?b :board/name _) (?b :board/score* ?x))
+            "(claim (:p/head {:all any}) :app.p/head)
+             (concept (?b :p/head {:all (distinct ?x)}) (?b :board/name _) (?b :board/score* ?x))
 (claim (:p/body {:all any}) :app.p/body)
 (concept (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
 (claim (:p/kept any) :app.p/kept)

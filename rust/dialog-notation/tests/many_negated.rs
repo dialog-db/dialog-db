@@ -102,7 +102,8 @@ fn numbered(at: usize) -> String {
 #[dialog_common::test]
 async fn it_drops_what_a_rule_reading_every_layer_deduces() -> Result<()> {
     let rules = format!(
-        "{MARKED} (concept (?x :k/row* {{:v ?v}}) (?x :g/a ?v) (unless (?x :d/marked* _)))"
+        "{MARKED} (claim (:k/row* {{:v natural}}) :demo.k/row)
+                  (concept (?x :k/row* {{:v ?v}}) (?x :g/a ?v) (unless (?x :d/marked* _)))"
     );
     answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
 }
@@ -113,6 +114,7 @@ async fn it_drops_what_a_rule_reading_every_layer_deduces() -> Result<()> {
 async fn it_keeps_what_an_unless_below_another_drops() -> Result<()> {
     let rules = format!(
         r#"{MARKED} (deduce (?x :d/plain* "y") (?x :g/a _) (unless (?x :d/marked* _)))
+           (claim (:k/row* {{:v natural}}) :demo.k/row)
            (concept (?x :k/row* {{:v ?v}}) (?x :g/a ?v) (unless (?x :d/plain* _)))"#
     );
     answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 != 2).await
@@ -123,6 +125,7 @@ async fn it_keeps_what_an_unless_below_another_drops() -> Result<()> {
 async fn it_drops_what_a_recursive_rule_reaches() -> Result<()> {
     let rules = "(deduce (?x :d/reach* ?y) (?x :g/next* ?y :in _))
                  (deduce (?x :d/reach* ?z) (?x :d/reach* ?y) (?y :g/next* ?z :in _))
+                 (claim (:k/row* {:v natural}) :demo.k/row)
                  (concept (?x :k/row* {:v ?v}) (?x :g/a ?v) (unless (?x :d/reach* _)))";
     answers(rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
 }
@@ -276,7 +279,9 @@ const RANDOM: &str = "(claim (:h/n any) :xyz.h/n) (claim (:h/w any) :xyz.h/w)
     (claim (:h/p any) :xyz.h/p) (claim (:h/q any) :xyz.h/q)
     (claim (:h/d* any) :xyz.h/d) (claim (:h/e* any) :xyz.h/e)
     (claim (:h/log* {text any}) :xyz.h.log)
+    (claim (:h/pair {:a any :b any}) :xyz.h/pair)
     (concept (?x :h/pair {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q ?b))
+    (claim (:h/part {:a any :b (option any)}) :xyz.h/part)
     (concept (?x :h/part {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q (option ?b)))
     (deduce (?x :h/d* ?v) (?x :h/m* ?v :in _))
     (deduce (?x :h/e* ?v) (?x :h/m* ?v) (unless (?x :h/w ?v)))";
@@ -396,7 +401,10 @@ async fn it_drops_the_same_of_random_rows_asked_at_once_and_one_by_one() -> Resu
             let mut all = premises.clone();
             if !selects {
                 for (name, body) in [("row", &ask), ("all", &all)] {
-                    let rule = format!("(concept (?x :h/{name}{nth}* {{{shows}}}) {body})");
+                    let rule = format!(
+                        "(claim (:h/{name}{nth}* any) :xyz.h/{name}{nth})
+                         (concept (?x :h/{name}{nth}* {{{shows}}}) {body})"
+                    );
                     notebook.submit(&rule).await?;
                 }
                 let read = match rng.below(4) {
