@@ -6,7 +6,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
 use dialog_corpus::Entity;
-use dialog_notation::{Analyzer, Checked, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Checked, Error, Step};
 use dialog_query::{DeductiveRule, InductiveRule};
 
 #[path = "support/spellings.rs"]

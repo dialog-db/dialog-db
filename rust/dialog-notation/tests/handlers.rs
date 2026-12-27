@@ -7,7 +7,8 @@
 
 use anyhow::Result;
 use dialog_html::{Fired, StringHost};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -176,8 +177,8 @@ fn it_refuses_an_undeclared_command_in_the_primitive_form_of_a_view() -> Result<
         format!(
             r#"{CLAIMS}
             (deduce
-              {{:when   #{{(_ claim/one {{:the :app.app/name :of ?a :is (text ?n)}})}}
-               :assert #{{(_ claim/one
+              {{:when   #{{(_ claim-one {{:the :app.app/name :of ?a :is (text ?n)}})}}
+               :assert #{{(_ claim-one
                            {{:the :app.app/button :of ?a
                             :is {{:html [:button {{:on/click ({command} item: ?a done: true)}} ?n]}}}})}}}})"#
         )

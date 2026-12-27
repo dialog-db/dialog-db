@@ -208,7 +208,8 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
         return Ok(Arrivals::default());
     };
-    let mark = branch.owed().beside(branch.induction_cell(), env);
+    let owed = branch.owed();
+    let mark = owed.beside(branch.induction_cell(), Some(head), env);
     let Some((watermark, owes)) = mark.await? else {
         // Never induced: adopt the head, fire-forward only.
         let now = Stand {
@@ -749,7 +750,9 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     let archive = ArchiveScope::new(branch.subject());
     let store = erased(env);
     let local = Local(store);
-    let mark = branch.induction_cell().content();
+    // The rules ran up to a head the cell names, wherever the mark stands.
+    let named = branch.owed().goes_on(branch.induction_cell(), head);
+    let mark = branch.induction_cell().content().filter(|_| !named);
     let ran = mark.map_or_else(|| head.tree.clone(), |mark| mark.tree);
     let mut settled = BTreeSet::new();
     let mut settle = |rule: &Entity| {
@@ -1187,14 +1190,13 @@ fn beyond<'r>(
     let mut beyond = Vec::new();
     for (layer, rows) in received {
         let seen = foreseen.iter().filter(|(seen, _)| *seen == layer);
-        let seen = seen.flat_map(|(_, rows)| rows).filter_map(|row| match row {
-            Instruction::Assert(fact, _) => Some(identity(fact)),
-            Instruction::Retract(_) => None,
-        });
+        let seen = seen
+            .flat_map(|(_, rows)| rows)
+            .filter_map(|row| row.asserted().map(identity));
         let seen: BTreeSet<_> = seen.collect();
-        let rest = rows.iter().filter(|row| match row {
-            Instruction::Assert(fact, _) => !seen.contains(&identity(fact)),
-            Instruction::Retract(_) => false,
+        let rest = rows.iter().filter(|row| {
+            row.asserted()
+                .is_some_and(|fact| !seen.contains(&identity(fact)))
         });
         let rest: Vec<_> = rest.take(left).cloned().collect();
         left -= rest.len();
@@ -1489,7 +1491,7 @@ fn parted(rows: Vec<Instruction>) -> (Vec<Fact>, Vec<Fact>) {
     let (mut added, mut removed) = (Vec::new(), Vec::new());
     for row in rows {
         match row {
-            Instruction::Assert(fact, _) => added.push(fact),
+            Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _) => added.push(fact),
             Instruction::Retract(fact) => removed.push(fact),
         }
     }
@@ -1603,10 +1605,9 @@ async fn difference(
     // A row written again while it was held neither entered nor left. One
     // taken back and written anew shares no write with what it was.
     if !stands.is_empty() {
-        rows.retain(|row| match row {
-            Instruction::Assert(fact, _) | Instruction::Retract(fact) => {
-                (fact.the != on && fact.the != source) || !stands.contains(&identity(fact))
-            }
+        rows.retain(|row| {
+            let fact = row.fact();
+            (fact.the != on && fact.the != source) || !stands.contains(&identity(fact))
         });
     }
     Ok(Difference {

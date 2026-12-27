@@ -18,11 +18,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use dialog_corpus::Value;
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::store::Read;
 use dialog_notation::view::lower::{Level, column, keyed_level_query};
 use dialog_notation::view::mount::{Broadcast, LevelRow, RowKey};
-use dialog_notation::{Analyzer, Step, Syntax, check};
+use dialog_notation::{Analyzer, Step, Syntax};
 
 #[path = "support/session.rs"]
 mod session;
