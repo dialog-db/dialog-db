@@ -1038,6 +1038,7 @@ impl Analyzer {
             }
             Ruled::Supersedes(rule) => {
                 self.unrule(rule);
+                self.names.remove(rule);
                 return;
             }
             Ruled::Calls(said) => {

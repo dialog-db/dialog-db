@@ -680,13 +680,15 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             Step::Shaped(shaped) => {
                 did.push(Did::Shaped);
                 if let Some(superseded) = &shaped.replaced {
-                    let rule = &superseded.rule;
-                    did.push(Did::Uninstalled(rule.this()));
-                    transaction = transaction.retract(rule.clone());
-                    if let Some(source) = &superseded.source {
-                        transaction =
-                            transaction.retract(crate::view::synced::beside(rule, source));
+                    // With what was said of it: its form and its names are
+                    // of the rule that takes its place.
+                    let rule = superseded.this();
+                    let stored = transaction.read(rule_facts(&rule), &[], env).await?;
+                    let facts = stored.rows.iter();
+                    for claim in facts.filter(|claim| goes_with_rule(&claim.the().to_string())) {
+                        transaction = withdraw(transaction, claim);
                     }
+                    did.push(Did::Uninstalled(rule));
                 }
                 for rule in &shaped.stored {
                     did.push(Did::Installed(Installation::Deduction, Some(rule.this())));

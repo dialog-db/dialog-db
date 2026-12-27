@@ -51,6 +51,13 @@ What this changes for you:
   last, and is told of both and which to retract to keep that one alone.
 - `collection-concatenate`, one list of two, and `collection-firsts`, the first
   value of each key of a list of pairs, are new formulas.
+- A list ordered by a tuple, `(list ?row :by [?at ?id])`, orders by its parts,
+  the first first, each as its values do: `"Eggs"` before `"Ice"` and `-4` before
+  `3`. It ordered by how the tuple is written in bytes, a shorter text before a
+  longer one. Among positions of several types, a number now stands after a
+  record of bytes and a symbol.
+- A value nested too deep for a replica to read its rule back is refused where it
+  is written.
 - `Shaped` has `stored`, `source` and `replaced`.
 
 Why: everything a document defines is stored and synced, and what a view

@@ -21,6 +21,7 @@ const CLAIMS: &str = r#"
 (claim :item/title :the app.item/title :as text)
 (claim :item/price :the app.item/price :as natural)
 (claim :item/tag* :the app.item/tag :as text)
+(claim :item/rank :the app.item/rank :as any)
 (claim :list/shape :the app.list/shape :as any)
 (claim :list/read* :the app.list/read :as any)
 "#;
@@ -35,6 +36,12 @@ const FACTS: &str = r#"
 (assert (i:1 :item/tag* "cold"))
 (assert (i:1 :item/tag* "white"))
 (assert (i:2 :item/tag* "white"))
+(assert (r:1 :item/list l:1 :item/rank 12))
+(assert (r:2 :item/list l:1 :item/rank -4))
+(assert (r:3 :item/list l:1 :item/rank "last"))
+(assert (r:4 :item/list l:1 :item/rank 2.5))
+(assert (r:5 :item/list l:1 :item/rank "by far"))
+(assert (r:6 :item/list l:1 :item/rank 3))
 "#;
 
 /// What is written after the first answers, one document at a time: a row
@@ -71,8 +78,85 @@ fn shapes() -> Vec<String> {
             "{:name ?n :items [... #{?t}] :tags (distinct ?g)}",
             &format!("{ITEMS} (?i :item/tag* ?g)"),
         ),
+        // Rows in the order of a value: texts as texts stand, of any length,
+        // and numbers as numbers do.
+        of("{:items [... {?t {:title ?t}}]}", ITEMS),
+        of(
+            "{:items [... {?p {:title ?t}}]}",
+            &format!("{ITEMS} (?i :item/price ?p)"),
+        ),
+        of(
+            "{:items [... {?r {:rank ?r}}]}",
+            "(?l :list/name _) (?i :item/list ?l) (?i :item/rank ?r)",
+        ),
+        // Rows that share nothing with what they stand under.
+        of("{:all [... #{?a}]}", "(?l :list/name _) (?m :list/name ?a)"),
+        "(assert (all:lists :list/shape {:many (count ?l)}) (?l :list/name _))".into(),
+        "(assert (all:lists :list/shape {:names [... #{?n}]}) (?l :list/name ?n))".into(),
     ]
 }
+
+/// What each of [`shapes`] is stored as, the author's rule last. A form
+/// another program stored is drawn only where it still compiles to the very
+/// rule it stands beside, so a change here leaves what every branch holds
+/// undrawn, and is one to what a replica stores.
+const STORED: &[&[&str]] = &[
+    &[
+        "rule:BNNCRNTSJ2FszG9bepfny97g4rNHNHo22P8zBzDLUY57",
+        "rule:5qk2mukNmrfTfc3JQgany9NCsc27kUWKxJDzsyZPpmZW",
+    ],
+    &[
+        "rule:DYRgm6R7a4xaafwx2qzerf77t8xbehLh3ygSYNqZxhz4",
+        "rule:HgGG6XNyJwg7K5uaZ16vbWoexCqXeGLojTyVW8Nr8q3J",
+    ],
+    &[
+        "rule:EborWS4VopW96NDo1NJdmmwRck8Ycczri8ZaQDQGCkCo",
+        "rule:FDaK5VimC184TuAdgP5qKW5cZZG1MJLTKXe8g5tWCxbr",
+    ],
+    &[
+        "rule:9jC2Xhi8NuAsUBNFS7HJvhzGzcUAMssUF4kdPuDgaEcK",
+        "rule:69wA7tKE1qRMGumB3i83pX7V1FxMCiPuWVXZXM4cj8T3",
+    ],
+    &[
+        "rule:6N12B6meR6Rwey2ZvAgECsuRscAPhG375dqUVisPE5Ys",
+        "rule:Dc14C4kvA6ftWvuHB8dRQruJ7duUonTPsJzbhjePqWp2",
+        "rule:2NVdxiT2bFNnw5tpw8tkMbLPop8jKugoWQiqGGATLK7m",
+    ],
+    &[
+        "rule:3pfMJ7taN5zgprdt4MqqqdHdZ58RHgYcNDQWpAQgiuE6",
+        "rule:Eb3kJR58VuYLSgwAnYaCobBWxfJWjjVPgVd48Swo9aVT",
+        "rule:AZWitx5P7MvFDMN6EWtntoaHerRZt3jMGB4x5vCC4zhU",
+    ],
+    &[
+        "rule:5e411LWypN8MaGALP11fgedp98TZ9oDAnwdvQ5Hp8ah2",
+        "rule:joFLYttc3M64tGb3u7zzjmdamKVsJoDJQZkxJReoaqB",
+        "rule:85qsSRWp6jxsR3kgFmE6b4PrKSX7y7zed7miPz18oVyi",
+    ],
+    &[
+        "rule:5Eci24d5yahSDnDEyJ5UVFFGTmJ92EVWhhL4EtEnmTMY",
+        "rule:5juFnZ7c7ZYt83Hyg5xDNNEXhDV9TmUN18VdvFABnoS8",
+    ],
+    &[
+        "rule:5cZaea7e8eeESvkTnSM6MMpZEWcRfq1PWi7sp33xVMgu",
+        "rule:A9uanyT7FpXnCUQqeJapTFNGLXxn19qaxXw67AWfkWWi",
+    ],
+    &[
+        "rule:4BYvJU4vtFw2ovSi1dEobK2dayihyXuKfTZteFMKxw3y",
+        "rule:Ah9YkyAvwUMd1vavZWJpp71rpQgkwwDHmRhKT3gHcYnx",
+    ],
+    &[
+        "rule:A6MbraDXr2hQvyTy2L1Hsd8MxpBYpL32iDDJBgLf5Xgi",
+        "rule:3o9rsCZS4SJ52ctXGrtoGvpCymhqEc8dRqXdftWYaM9i",
+    ],
+    &[
+        "rule:Fdgpy8u1tpcRzSujAvPVgeSwoePpSwKZ87dnoQnx2GMT",
+        "rule:3yUR48aQkTdrZd9AiymJ9qtYQgM6uxpkBw5soPvU3aDY",
+    ],
+    &[
+        "rule:A6MbraDXr2hQvyTy2L1Hsd8MxpBYpL32iDDJBgLf5Xgi",
+        "rule:3qFCiZHvDrMwvKdRbdHUQWTpwVJyfyCnXQBXZR1ruRpZ",
+    ],
+];
 
 struct Program<'a, E> {
     branch: &'a Branch,
@@ -137,6 +221,30 @@ fn values(rows: &[Syntax]) -> Result<Vec<Value>> {
 }
 
 #[dialog_common::test]
+fn it_stores_each_shape_as_it_did() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let told = dialog_notation::compiler::check(&analyzer, CLAIMS);
+    analyzer.applied(&told);
+    let mut stored = Vec::new();
+    for shape in shapes() {
+        let checked = dialog_notation::compiler::check(&analyzer, &shape);
+        let rules = checked.steps().iter().find_map(|step| match step {
+            Step::Shaped(shaped) => Some(&shaped.stored),
+            _ => None,
+        });
+        let rules = rules.with_context(|| shape.clone())?;
+        stored.push(
+            rules
+                .iter()
+                .map(|rule| rule.this().to_string())
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(stored, STORED);
+    Ok(())
+}
+
+#[dialog_common::test]
 async fn it_answers_a_stored_shape_as_its_author_does_asked_and_live() -> Result<()> {
     const SELECT: &str = "(select (?l :list/shape ?v))";
     let (env, peer) = test_session_with_peer().await;
@@ -164,6 +272,34 @@ async fn it_answers_a_stored_shape_as_its_author_does_asked_and_live() -> Result
             assert_eq!(values(&shown)?, now, "{shape} kept live after {change}");
         }
     }
+    Ok(())
+}
+
+/// A shape nested deeper than a replica reads back is refused where it is
+/// written, not by the commit, and nothing of it is kept.
+#[dialog_common::test]
+async fn it_refuses_a_shape_no_replica_reads_back() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("deep").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    let nested = |deep: usize| {
+        let (open, close) = ("{:in ".repeat(deep), "}".repeat(deep));
+        format!("(assert (?l :list/shape {{:n (count ?i) :in {open} ?n {close}}}) {ITEMS})")
+    };
+    let head = branch.revision();
+    let checked = check(&author.analyzer, &branch, &nested(58), &env).await?;
+    let refused: Vec<_> = checked.refusals().map(|said| &*said.message).collect();
+    assert!(
+        matches!(refused[..], [said] if said.contains("nested too deep")),
+        "{refused:?}"
+    );
+    assert_eq!(branch.revision(), head);
+    author.write(&nested(30)).await?;
+    author.write(FACTS).await?;
+    let select = "(select (?l :list/shape ?v))";
+    let reader = Program::open(&branch, &env).await?;
+    assert_eq!(reader.ask(select).await?, author.ask(select).await?);
     Ok(())
 }
 

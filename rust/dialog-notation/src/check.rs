@@ -146,7 +146,7 @@ impl Checked {
         self.refusals().next().is_none()
             && self.declarations.iter().any(claims)
             && self.steps.iter().all(|step| match step {
-                Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) => true,
+                Step::Query(_) | Step::Subscribed(_) => true,
                 Step::Relate(said) => crate::claimed::of_claim(said).is_some(),
                 _ => false,
             })
@@ -653,7 +653,7 @@ fn checked_without(
                 }
                 Step::Shaped(shaped) => {
                     if let Some(superseded) = &shaped.replaced {
-                        trial.supersede(&superseded.rule.this());
+                        trial.supersede(&superseded.this());
                     }
                 }
                 _ => {}
@@ -1332,12 +1332,7 @@ fn compiled_under(
             shaped.replaced = kept
                 .rule()
                 .filter(|rule| !shaped.stored.contains(rule))
-                .map(|rule| {
-                    Box::new(crate::view::shape::Superseded {
-                        rule: rule.clone(),
-                        source: kept.source.clone(),
-                    })
-                });
+                .map(|rule| Box::new(rule.clone()));
         }
         shaped.source = crate::view::synced::source(tree, shaped);
         analyzer.keep_shape(shaped);
@@ -1615,7 +1610,7 @@ fn read_forms(
             if let Step::Shaped(shaped) = step
                 && let Some(superseded) = &shaped.replaced
             {
-                analyzer.supersede(&superseded.rule.this());
+                analyzer.supersede(&superseded.this());
             }
         }
         if !rules.is_empty() {

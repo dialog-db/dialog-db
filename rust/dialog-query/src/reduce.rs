@@ -1087,12 +1087,10 @@ fn prefers(
 }
 
 /// Fold one group's column of present inputs, each at the position
-/// beside it, into the list of them in the order of their positions:
-/// the order positions have where they are comparable
-/// ([`order_positions`]), two inputs at one position in the order of
-/// their identities, and an input held at one position twice listed
-/// once. Only a `list` takes positions; any other fold given them is
-/// refused.
+/// beside it, into the list of them in the order of their positions
+/// ([`Place`]), two inputs at one position in the order of their
+/// identities, and an input held at one position twice listed once. Only
+/// a `list` takes positions; any other fold given them is refused.
 fn fold_positioned(
     entry: &ReduceEntry,
     values: Vec<Value>,
@@ -1101,34 +1099,40 @@ fn fold_positioned(
     if entry.aggregator != Aggregator::List {
         return Err(fault(entry, "only a list is ordered by a position"));
     }
-    let mut placed: Vec<(Value, Vec<u8>, Value, Vec<u8>)> = positions
-        .into_iter()
+    let mut placed: Vec<(Place, Vec<u8>, Value)> = positions
+        .iter()
         .zip(values)
-        .map(|(position, value)| {
-            let at = position.identity_key();
-            let identity = value.identity_key();
-            (position, at, value, identity)
-        })
+        .map(|(position, value)| (Place::of(position), value.identity_key(), value))
         .collect();
-    placed.sort_by(|a, b| order_positions(&a.0, &a.1, &b.0, &b.1).then_with(|| a.3.cmp(&b.3)));
-    placed.dedup_by(|a, b| a.1 == b.1 && a.3 == b.3);
-    Composite::tuple(placed.into_iter().map(|(_, _, value, _)| value))
+    placed.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    placed.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+    Composite::tuple(placed.into_iter().map(|(_, _, value)| value))
         .map(|tuple| Some(Value::Composite(tuple)))
         .map_err(|error| fault(entry, error.to_string()))
 }
 
-/// The order of two positions: the range-predicate ordering where the
-/// two compare ([`order`]), so texts sort as texts and numbers as
-/// numbers; else, and between positions that compare equal but are not
-/// one value, by their kind and then their identities, so every replica
-/// orders any two positions alike.
-fn order_positions(a: &Value, a_key: &[u8], b: &Value, b_key: &[u8]) -> Ordering {
-    match order(a, b) {
-        Some(Ordering::Equal) | None => {
-            let kind = |value: &Value| u8::from(value.data_type());
-            kind(a).cmp(&kind(b)).then_with(|| a_key.cmp(b_key))
+/// Where a position stands among others: by its type, numbers of every
+/// type as one, and then as its values order, texts as texts and numbers
+/// as numbers. A tuple stands by its parts, the first first, each as it
+/// would alone. Every replica orders any two positions alike, and two
+/// stand together exactly when they are one value
+/// ([`Value::identity_key`]).
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    /// Any value but a tuple.
+    One(Vec<u8>),
+    /// A tuple, part by part.
+    Parts(Vec<Vec<u8>>),
+}
+
+impl Place {
+    fn of(position: &Value) -> Self {
+        match position {
+            Value::Composite(parts) if parts.is_tuple() => {
+                Self::Parts(parts.items().map(|part| part.identity_key()).collect())
+            }
+            one => Self::One(one.identity_key()),
         }
-        Some(ordering) => ordering,
     }
 }
 
@@ -2078,6 +2082,45 @@ mod tests {
 
     /// min/max order through the range-predicate machinery for
     /// numerics and through natural order for strings.
+    /// Positions that are tuples order part by part, each as its values do:
+    /// a text by its letters and not its length, a number by its size
+    /// whatever type holds it, and a part that is no value at all, no bytes,
+    /// before any other.
+    #[dialog_common::test]
+    fn it_orders_tuple_positions_by_their_parts() {
+        let text = |text: &str| Value::String(text.into());
+        let tuple = |parts: Vec<Value>| Value::Composite(Composite::tuple(parts).unwrap());
+        let entry = ReduceEntry::new("answer", Aggregator::List, Term::var("row"));
+        let orders = |parts: Vec<Value>| {
+            for reversed in [false, true] {
+                let mut positions: Vec<Value> = parts
+                    .iter()
+                    .flat_map(|part| ["a", "b"].map(|then| tuple(vec![part.clone(), text(then)])))
+                    .collect();
+                let expected = tuple(positions.clone());
+                if reversed {
+                    positions.reverse();
+                }
+                let folded = fold_positioned(&entry, positions.clone(), positions).unwrap();
+                assert_eq!(folded, Some(expected));
+            }
+        };
+        orders(vec![text("Air"), text("Eggs"), text("Ice"), text("Milk")]);
+        orders(vec![
+            Value::SignedInt(-4),
+            Value::UnsignedInt(0),
+            Value::Float(2.5),
+            Value::UnsignedInt(3),
+            Value::UnsignedInt(12),
+        ]);
+        orders(vec![
+            Value::Bytes(Vec::new()),
+            text(""),
+            text("a"),
+            Value::Float(1.0),
+        ]);
+    }
+
     #[dialog_common::test]
     async fn it_orders_min_max_via_the_compare_machinery() {
         let reduce = Reduce::new(

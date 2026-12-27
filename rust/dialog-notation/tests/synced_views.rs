@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use dialog_common::{Held, Holds as _};
-use dialog_corpus::{Changes, Entity, Statement as _, Value};
+use dialog_corpus::{Changes, Composite, Entity, Selector, Statement as _, Update as _, Value};
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -22,6 +22,8 @@ use dialog_notation::{
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
+use dialog_query::rule::statement::source_attr;
+use dialog_query::stream::TryStreamExt as _;
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::helpers::arrive;
 use dialog_repository::{
@@ -700,5 +702,122 @@ async fn it_takes_a_view_back_with_its_form() -> Result<()> {
             "{rows:?} {said:?}"
         );
     }
+    Ok(())
+}
+
+/// The rules and claims `the` is said of.
+async fn said_of<E: Writer>(branch: &Branch, env: &E, the: &str) -> Result<Vec<Entity>> {
+    let of = Selector::new().the(the.parse()?);
+    let facts = branch.claims().select(of).perform(env).await?;
+    let facts: Vec<_> = facts.try_collect().await?;
+    let mut said = Vec::new();
+    for fact in facts {
+        let of = fact.to_owned()?.of;
+        if of.as_str().starts_with("rule:") {
+            said.push(of);
+        }
+    }
+    Ok(said)
+}
+
+/// A view defined again by its own program takes the place of the first
+/// whole: its rule, its form and the name it went by.
+#[dialog_common::test]
+async fn it_leaves_nothing_said_of_a_view_defined_again() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    let named = |tag: &str| {
+        format!("(view/html (?l :list/view [:{tag} ?n]) @name :app/page (?l :list/name ?n))")
+    };
+    author.write(&named("h1")).await?;
+    let again = author.write(&named("h2")).await?;
+    let rule = stored(&again, "app.list/view")?;
+    for the in [
+        "dialog.rule/source",
+        "dialog.meta/shape",
+        "dialog.meta/name",
+    ] {
+        assert_eq!(said_of(&branch, &env, the).await?, [rule.clone()], "{the}");
+    }
+    Ok(())
+}
+
+/// A form is drawn of a rule that stands: where a peer takes the rule's body
+/// away and leaves the rest, a page shows what a select answers, nothing.
+#[dialog_common::test]
+async fn it_draws_no_view_whose_rule_is_gone() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    let view = author
+        .write("(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))")
+        .await?;
+    author.write(FACTS).await?;
+    let (rows, drawn, _) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
+    assert_eq!((rows.len(), drawn), (1, true));
+
+    let rule = view.steps().iter().find_map(|step| match step {
+        Step::Shaped(shaped) => shaped.rule(),
+        _ => None,
+    });
+    let rule = rule.context("the rule of the view")?;
+    let mut changes = Changes::new();
+    changes.dissociate(source_attr(), rule.this(), Value::Bytes(rule.encode()));
+    arrive(&branch, &env, changes).await?;
+    let (rows, drawn, _) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
+    assert_eq!((rows.len(), drawn), (0, false));
+    Ok(())
+}
+
+/// A form a peer writes beside a view, false and naming more relations than
+/// are read for one document, takes no room from those the author's names.
+#[dialog_common::test]
+async fn it_draws_a_view_beside_a_form_that_reads_far_too_much() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    let views = author.write(VIEWS).await?;
+    author.write(FACTS).await?;
+    let list = stored(&views, "app.list/view")?;
+    let Value::Composite(held) = form(&views)? else {
+        bail!("a form is a map");
+    };
+    let many = (0..5000).map(|at| Value::String(format!("evil.r{at}/x")));
+    let many = Value::Composite(Composite::set(many)?);
+    let reads = Value::String("reads".into());
+    let entries = held.entries().map(|(key, value)| match key == reads {
+        true => (key, many.clone()),
+        false => (key, value),
+    });
+    let mut changes = Changes::new();
+    beside(&list, &Value::Composite(Composite::map(entries)?))?.assert(&mut changes);
+    arrive(&branch, &env, changes).await?;
+    let (rows, drawn, said) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
+    assert_eq!((rows.len(), drawn, said), (1, true, vec![]));
+    Ok(())
+}
+
+/// What the views of [`VIEWS`] are stored as. A page draws a view another
+/// program stored only where its form still compiles to the very rule it
+/// stands beside, so a change here leaves every view a branch holds undrawn.
+#[dialog_common::test]
+async fn it_stores_each_view_as_it_did() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let views = Program::open(&branch, &env).await?.write(VIEWS).await?;
+    let item = stored(&views, "app.item/view")?.to_string();
+    let list = stored(&views, "app.list/view")?.to_string();
+    assert_eq!(
+        [item.as_str(), list.as_str()],
+        [
+            "rule:3qkTyHdumFFYZgdKBdznMbfkrri28h2EuDyPpPn5q3Fi",
+            "rule:GaBmYduAE821RgHKGSkesuUXpWSG3FWZxexWuMFcuqXK"
+        ]
+    );
     Ok(())
 }

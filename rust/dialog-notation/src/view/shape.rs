@@ -131,22 +131,12 @@ pub struct Shaped {
     /// What it is written as beside its author's rule, for another program
     /// to draw it by ([`super::synced`]).
     pub source: Option<Value>,
-    /// The shape this one supersedes, taken back where this one is stored:
-    /// one program keeps one shape of a relation.
-    pub replaced: Option<Box<Superseded>>,
+    /// The rule of the shape this one supersedes, taken back where this one
+    /// is stored: one program keeps one shape of a relation.
+    pub replaced: Option<Box<dialog_query::DeductiveRule>>,
     /// The relations of other shapes its premises read, whether as calls or
     /// not.
     pub(crate) reads: BTreeSet<String>,
-}
-
-/// A shape's rule and what was written beside it, once another shape of its
-/// relation takes its place.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Superseded {
-    /// The rule its author wrote.
-    pub rule: dialog_query::DeductiveRule,
-    /// What it was written as beside the rule.
-    pub source: Option<Value>,
 }
 
 impl Shaped {

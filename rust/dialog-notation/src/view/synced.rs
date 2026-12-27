@@ -96,10 +96,10 @@ mod from_branch {
 
     use dialog_corpus::history::Edition;
     use dialog_corpus::{Entity, Relation, Selector, Value};
-    use dialog_query::rule::statement::{derives_attr, on_entity};
+    use dialog_query::rule::statement::{derives_attr, on_entity, source_attr};
     use dialog_query::stream::TryStreamExt as _;
     use dialog_repository::Branch;
-    use futures_util::future::try_join_all;
+    use futures_util::future::{try_join, try_join_all};
 
     use super::{SHAPE, Shaped, read};
     use crate::analyze::{read_attributes, read_values};
@@ -140,13 +140,18 @@ mod from_branch {
     }
 
     impl Held {
-        /// The relations its forms read.
-        fn reads(&self) -> impl Iterator<Item = &String> {
+        /// Each form, with the relations it reads.
+        fn forms(&self) -> impl Iterator<Item = &(Syntax, Vec<String>)> {
             let forms = self
                 .views
                 .iter()
                 .filter_map(|view| view.forms.as_ref().ok());
-            forms.flatten().flat_map(|(_, reads)| reads)
+            forms.flatten()
+        }
+
+        /// The relations its forms read.
+        fn reads(&self) -> impl Iterator<Item = &String> {
+            self.forms().flat_map(|(_, reads)| reads)
         }
     }
 
@@ -233,22 +238,36 @@ mod from_branch {
         while !next.is_empty() {
             let asking = std::mem::take(&mut next);
             let read = try_join_all(asking.keys().map(|relation| held(branch, relation, env)));
+            // What is read next: how much the least form that reads it reads,
+            // and the document's form that asks.
+            let mut wanted: BTreeMap<String, (usize, usize)> = BTreeMap::new();
             for ((relation, at), held) in asking.iter().zip(read.await?) {
                 let Some(held) = held else {
                     continue;
                 };
-                next.extend(held.reads().map(|read| (read.clone(), *at)));
+                for (_, reads) in held.forms() {
+                    let new = reads.iter().filter(|read| {
+                        !asked.contains_key(*read)
+                            && !own.contains(read.as_str())
+                            && !analyzer.shapes().contains_key(*read)
+                    });
+                    for read in new {
+                        let of = wanted.entry(read.clone()).or_insert((reads.len(), *at));
+                        *of = (*of).min((reads.len(), *at));
+                    }
+                }
                 found.insert(relation.clone(), held);
             }
-            next.retain(|relation, _| {
-                !asked.contains_key(relation)
-                    && !own.contains(relation.as_str())
-                    && !analyzer.shapes().contains_key(relation)
-            });
+            // A form that says it reads more than there is room for takes no
+            // room from one that reads a few, as an author's does.
+            let mut wanted: Vec<(usize, String, usize)> = wanted
+                .into_iter()
+                .map(|(read, (many, at))| (many, read, at))
+                .collect();
+            wanted.sort();
+            wanted.truncate(MOST.saturating_sub(asked.len()));
+            next.extend(wanted.into_iter().map(|(_, read, at)| (read, at)));
             asked.extend(next.iter().map(|(relation, at)| (relation.clone(), *at)));
-            if asked.len() > MOST {
-                break;
-            }
         }
         if found.is_empty() {
             return Ok(None);
@@ -339,11 +358,20 @@ mod from_branch {
         let mut seen = BTreeSet::new();
         rules.retain(|rule| seen.insert(rule.of.clone()));
         let the: Relation = SHAPE.parse().expect("a relation");
+        // A form is drawn of a rule that stands: one whose body was taken
+        // away answers nothing, and what was said of it says nothing.
         let sources = rules.iter().map(|rule| {
             let written = Selector::new().the(the.clone()).of(rule.of.clone());
-            facts(branch, written, env)
+            let body = Selector::new().the(source_attr()).of(rule.of.clone());
+            try_join(facts(branch, written, env), facts(branch, body, env))
         });
         let sources = try_join_all(sources).await?;
+        let (rules, sources): (Vec<Read>, Vec<Vec<Read>>) = rules
+            .into_iter()
+            .zip(sources)
+            .filter(|(_, (_, body))| !body.is_empty())
+            .map(|(rule, (written, _))| (rule, written))
+            .unzip();
         let rules: Vec<Entity> = rules.into_iter().map(|rule| rule.of).collect();
         let mut views = Vec::new();
         for (rule, sources) in rules.iter().zip(sources) {

@@ -32,7 +32,8 @@
 //! The rows of one level that stand under one row above are told by the
 //! variables the level shares with what is above it. Where that is one
 //! entity, the fold is of that entity; where it is several values, or one
-//! that is no entity, of the entity derived from the record of them.
+//! that is no entity, of the entity derived from the record of them; where
+//! it is nothing, of one entity for all.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -196,7 +197,15 @@ impl Body {
             &head.form(),
         )?;
         match <[Step; 1]>::try_from(steps) {
-            Ok([Step::Deduce(rule)]) => Ok(*rule),
+            Ok([Step::Deduce(rule)]) => match DeductiveRule::decode(&rule.encode()) {
+                Ok(_) => Ok(*rule),
+                // What no replica reads back is refused where it is written,
+                // before the commit would.
+                Err(error) => Err(Error::Refused(format!(
+                    "the value is nested too deep for a replica to read its rule back: conclude \
+                     a part of it by a rule of its own and place that ({error})"
+                ))),
+            },
             _ => Err(Error::Refused(format!(
                 "{} is stored as a rule, and no premise of it reads a fact",
                 head.form()
@@ -393,14 +402,15 @@ impl Split<'_> {
         body.equal("at", Syntax::Tuple(at))
     }
 
-    /// What tells rows apart by the variables `by`: the value of each, or
-    /// an empty list where a read finds none, which is another row.
+    /// What tells rows apart by the variables `by`: the value of each, or no
+    /// bytes at all where a read finds none, which is another row and
+    /// stands before any that has one.
     fn told(&self, by: &[String], body: &mut Body) -> Result<Vec<Syntax>, Error> {
         by.iter()
             .map(|name| {
                 let variable = Syntax::Variable(name.clone());
                 match optional(&body.premises, name) {
-                    true => body.or("told", variable, Syntax::Tuple(Vec::new())),
+                    true => body.or("told", variable, Syntax::Constant(Value::Bytes(Vec::new()))),
                     false => Ok(variable),
                 }
             })
@@ -414,15 +424,17 @@ impl Split<'_> {
         {
             return Ok(Syntax::Variable(one.clone()));
         }
-        body.formula(
-            "under",
-            "entity-from",
-            under
-                .iter()
-                .enumerate()
-                .map(|(at, name)| (format!("v{at}"), Syntax::Variable(name.clone())))
-                .collect(),
-        )
+        let mut record: Vec<(String, Syntax)> = under
+            .iter()
+            .enumerate()
+            .map(|(at, name)| (format!("v{at}"), Syntax::Variable(name.clone())))
+            .collect();
+        // Rows that share nothing with what is above them stand under it
+        // all the same: a record of nothing names no entity.
+        if record.is_empty() {
+            record.push(("all".into(), Syntax::Constant(Value::Boolean(true))));
+        }
+        body.formula("under", "entity-from", record)
     }
 
     /// The rows of `part`, as the row above it reads them.
