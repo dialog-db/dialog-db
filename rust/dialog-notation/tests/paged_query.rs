@@ -238,7 +238,7 @@ async fn it_takes_bounds_from_the_windows_session_facts() -> Result<()> {
     let mut notebook = opened().await?;
     write(
         &mut notebook,
-        r#"(claim (:list/span* {:key text}) :demo.list/span) (concept (?w :list/span* {:key ?k})
+        r#"(claim :list/span* :the demo.list/span :as {:key text}) (assert (?w :list/span* {:key ?k})
              (?w :window/list ?l :in :session) (?w :window/from ?lo :in :session) (?w :window/to ?hi :in :session)
              (?l :list/item* {?k ?r})
              (?lo <= ?k)
@@ -374,7 +374,7 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
 #[dialog_common::test]
 async fn it_pages_a_list_keyed_under_the_list() -> Result<()> {
     const STARRED: &str = r#"
-        (deduce (list:starred :list/item* {?title ?t})
+        (assert (list:starred :list/item* {?title ?t})
           (?t :todo/title ?title)
           ("c" <= ?title)
           (?title < "d"))

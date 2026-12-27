@@ -19,7 +19,7 @@
 //! (claim :todo/title :the xyz.todo/title :as text)
 //! (claim :todo/done :the xyz.todo/done :as boolean)
 //! (claim :todo/item :the xyz.todo/item :as {:done boolean :title text})
-//! (concept (?t :todo/item {:title ?x :done ?d})
+//! (assert (?t :todo/item {:title ?x :done ?d})
 //!   (?t :todo/title ?x)
 //!   (?t :todo/done ?d))
 //! (assert (todo:1 :todo/title "Buy milk" :todo/done false))
@@ -51,7 +51,7 @@
 //!     r#"(claim :todo/title :the xyz.todo/title :as text)
 //!        (claim :todo/done :the xyz.todo/done :as boolean)
 //!        (claim :todo/item :the xyz.todo/item :as {:done boolean :title text})
-//!        (concept (?t :todo/item {:title ?x :done ?d})
+//!        (assert (?t :todo/item {:title ?x :done ?d})
 //!          (?t :todo/title ?x)
 //!          (?t :todo/done ?d))
 //!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
@@ -174,9 +174,9 @@
 //!   (assert (item:2 :item/title "same"))
 //!   (assert (item:3 :item/title "other"))
 //!
-//!   (concept (?l :list/titles {:all (distinct ?x) :n (count ?x)})
+//!   (assert (?l :list/titles {:all (distinct ?x) :n (count ?x)})
 //!     (?l :list/name _) (?l :list/item* ?t) (?t :item/title ?x))
-//!   (concept (?l :list/size {:items (count ?t)})
+//!   (assert (?l :list/size {:items (count ?t)})
 //!     (?l :list/name _) (?l :list/item* ?t))
 //!
 //!   (select (?l :list/titles ?v))
@@ -213,6 +213,7 @@ pub mod apply;
 // Without the repository nothing in the crate checks a document.
 #[cfg_attr(not(feature = "repository"), allow(dead_code))]
 mod check;
+mod claimed;
 mod compile;
 mod data;
 mod declare;
@@ -220,6 +221,8 @@ mod diagnostic;
 mod form;
 #[cfg(feature = "repository")]
 pub mod live;
+#[cfg(feature = "repository")]
+mod names;
 mod parse;
 // Rules about syntax match and fill, and they are read with a repository.
 #[cfg_attr(not(feature = "repository"), allow(dead_code))]
@@ -246,10 +249,13 @@ pub use apply::{
     apply, stage,
 };
 pub use check::Checked;
+pub use claimed::{Aside, SetAside, StoredClaim, Taken};
 pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
-pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
+pub use diagnostic::{Diagnostic, LeftOut, Severity, UNORDERED, UNREVOCABLE};
 pub use form::{Form, Part, read};
+#[cfg(feature = "repository")]
+pub use names::{check_forms_on, check_on};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use pattern::collected::CollectedError;
 pub use print::print;
@@ -460,7 +466,6 @@ impl Error {
             Error::EventType(a, b, c) => Error::EventType(a, b, c),
             // A claim and the names a document wrote are shown as written.
             Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
-            Error::Uncardinal(a, b) => Error::Uncardinal(a, b),
             Error::Starred(a) => Error::Starred(a),
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
@@ -470,6 +475,7 @@ impl Error {
             Error::FormLayer(a, b) => Error::FormLayer(say(&a), b),
             Error::InNoLayer(relation, layer) => Error::InNoLayer(relation, layer),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
+            Error::Contested(name, claims) => Error::Contested(name, claims),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
@@ -567,6 +573,25 @@ impl Mistyped {
             self.bound,
             self.declared,
             self.a_declared()
+        )
+    }
+
+    /// The warning on a write into a claim that lists its cases, of a concept
+    /// whose definitions known give `left`, cases it does not list, too.
+    pub(crate) fn left_out(
+        &self,
+        concepts: &str,
+        left: &std::collections::BTreeSet<&String>,
+    ) -> String {
+        let left: Vec<String> = left.iter().map(|case| format!(":{case}")).collect();
+        format!(
+            "{} writes {}, which the definitions of {concepts} known here bind as {}, where its \
+             claim takes {}: {} is not concluded, as the claim does not list it",
+            self.write,
+            self.variable,
+            self.bound,
+            self.declared,
+            left.join(" or ")
         )
     }
 
@@ -889,6 +914,19 @@ fn dialog_owned(attribute: &str) -> String {
     )
 }
 
+/// How many claims or definitions a refusal lists: a peer may have written
+/// any number of them.
+const LISTED: usize = 8;
+
+/// `all` joined by `between`, the first [`LISTED`] of more with how many
+/// are left out.
+fn few(all: &[String], between: &str) -> String {
+    match all.len().checked_sub(LISTED) {
+        None | Some(0) => all.join(between),
+        Some(more) => format!("{}, and {more} more", all[..LISTED].join(between)),
+    }
+}
+
 fn declaration(relation: &str) -> String {
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
@@ -1004,7 +1042,7 @@ pub enum Error {
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name
     /// and its signature, and the use's terms fit neither.
-    #[error("{0} fits no claim of its name: {claims}", claims = .1.join(", "))]
+    #[error("{0} fits no claim of its name: {claims}", claims = few(.1, ", "))]
     Unfitting(String, Vec<String>),
     /// A handler built for a row that is not the command its rule built,
     /// the handler given as written: its entity is not the one its
@@ -1207,7 +1245,7 @@ pub enum Error {
     /// heads, and what to write in the call to choose one. A query has
     /// one body, and one call ranging over several definitions, chosen
     /// per row, is not built (the maintainer, 2026-12-02: open).
-    #[error("{0} fits more than one definition, {heads}: {2}", heads = .1.join(" and "))]
+    #[error("{0} fits more than one definition, {heads}: {2}", heads = few(.1, " and "))]
     Several(String, Vec<String>, String),
     /// Rules about syntax that are each fine cannot be evaluated together:
     /// the places of those rules among the forms they were read from, what
@@ -1235,20 +1273,10 @@ pub enum Error {
     #[error("{} exceeds {}, through {}", .0.form, .0.past, .0.through.join(", then "))]
     Endless(Box<Endless>),
     /// A claim whose `:cardinality`, the one given, says the opposite
-    /// of its name: a name ending in `*` holds many values a subject,
-    /// any other one. The claim as written, and what to write instead.
-    #[error("{0} says `:cardinality {1}`, and its name says otherwise: {2}")]
+    /// of its name, where a claim says no count and each use does. The
+    /// claim as written, and what to write instead.
+    #[error("{0} says `:cardinality {1}`: {2}")]
     Cardinality(String, String, String),
-    /// A claim over an attribute another claim declares with the other
-    /// cardinality: one says a subject holds one value, the other many,
-    /// so a read through either would elect, or not, over the same
-    /// facts. The claim as written, and the one it differs from.
-    #[error(
-        "{0} keeps its facts under the attribute {1} declares with the other cardinality: one \
-         attribute is one value a subject or many, so declare it once, starred where it holds \
-         many, and read it through that claim"
-    )]
-    Uncardinal(String, String),
     /// A write whose value, or a collection's key, is a variable its
     /// premises read as a type of which no value is of the type the
     /// claim gives it: the write as written, the variable, the claim's
@@ -1291,23 +1319,23 @@ pub enum Error {
          attribute its facts are kept under, a domain and a name, `:app.todo/title`"
     )]
     AttributeDomain(String, String),
-    /// A positional relation named without the star, the claim and the
-    /// name to give it: a position holds every member written at it.
+    /// A positional collection used without the star, the name used and the
+    /// one to use: a position holds every member written at it.
     #[error(
-        "{0} is a positional relation without a `*`: a position holds every member written at \
-         it, so its name ends in `*`, {1}"
+        "{0} is a positional collection, and a position holds every member written at it, so \
+         none of them is the last: say `*` where it is used, {1}"
     )]
     UnstarredPosition(String, String),
     /// A premise that elects, `(?t :todo/rank (max ?r))`, of a relation
-    /// whose name has no star: a subject holds one value of it, so there
+    /// used with no star: the read is of the last value alone, so there
     /// is nothing to elect among, and the election would count a value a
     /// concurrent write lost to the relation's own. Read `:in _` it is
     /// refused alike: the greatest of the layers' values is elected in a
     /// concept's head. The premise as written, the relation and the
     /// electing word.
     #[error(
-        "{0} elects by `{2}` where {1} has no star, and so holds one value a subject: take the \
-         `{2}` away and keep the rest as it is, or claim the relation as `{claim}*` to hold many. \
+        "{0} elects by `{2}` where {1} has no star, and so reads the last value alone: take the \
+         `{2}` away and keep the rest as it is, or read every value, `{claim}*`. \
          The `{2}` of its values in several layers is elected in a head, `(assert (?e :my/pick \
          {{:v ({2} ?v)}}) (?e {claim} ?v :in ?layer))`",
         claim = .1.trim_end_matches('!')
@@ -1346,7 +1374,7 @@ pub enum Error {
     /// variant of its own, `:in (max ?layer)`.
     #[error("{0} is {1}, which is not built")]
     Unbuilt(String, String),
-    /// A listing at a variable in what is written, `(deduce (?t :out/v
+    /// A listing at a variable in what is written, `(assert (?t :out/v
     /// ([:done :todo] ?v)) …)`, or in a view's markup: it says which cases
     /// are read, and a write reads nothing. The listing, and what to write
     /// instead.
@@ -1388,6 +1416,18 @@ pub enum Error {
          channel by its `!` name, `({1} …)`"
     )]
     BangClaim(String, String, String),
+    /// A name the document uses and does not claim, which the claims a
+    /// database holds under it, with those the analyzer has been told,
+    /// leave open: two of one type keep their facts under different
+    /// relations, one relation is claimed both one value a subject and
+    /// many, or the use fits two claims, `(text ?x)` one of `text` and one
+    /// of `any`. The name as written, and those claims, each as the document
+    /// would write it to say which it means.
+    #[error(
+        "{0} is claimed in more than one way, and nothing here tells which is meant: write the \
+         claim it means in this document, one of {claims}", claims = few(.1, " or ")
+    )]
+    Contested(String, Vec<String>),
     /// A relation no claim declares, the one given as written, where a
     /// claim declares the name it differs from by a trailing `!` or `*`,
     /// the second given.

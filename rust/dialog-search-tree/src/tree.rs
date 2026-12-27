@@ -19,8 +19,8 @@ use rkyv::{
 use crate::nodes::{Preload, Read};
 use crate::{
     DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest, NodeBody,
-    NoveltyOp, PersistentNode, Prefetch, Reading, SearchOptions, SearchResult, TreeDifference,
-    TreeWalker, Value, into_owned,
+    NoveltyOp, PersistentNode, Prefetch, Reading, Relevance, SearchOptions, SearchResult,
+    TreeDifference, TreeWalker, Value, into_owned,
 };
 use dialog_capability::{Provider, Subject};
 
@@ -637,11 +637,14 @@ where
     /// [`KeyHandle`](crate::KeyHandle) instead of the typed `Key`: warm
     /// leaves' entries borrow the memoized decoded-keys arena with no
     /// per-entry key copy. For consumers that work directly on the raw key
-    /// bytes (the fact scan paths).
-    pub fn stream_range_handles<R, Env>(
+    /// bytes (the fact scan paths). Subtrees that hold no key `sought` is
+    /// after ([`Relevance`]) are passed over, not read; `()` is after every
+    /// key.
+    pub fn stream_range_handles<R, Env, Sought>(
         &self,
         range: R,
         storage: &Env,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<crate::KeyHandle, Value>, DialogSearchTreeError>>
     + ConditionalSend
     where
@@ -649,11 +652,13 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
         R: RangeBounds<Key> + ConditionalSend,
+        Sought: Relevance,
     {
         TreeWalker::<Key, Value>::new(self.stored_root().cloned()).stream_handles(
             range,
             storage,
             self.reading.clone(),
+            sought,
         )
     }
 
@@ -681,10 +686,11 @@ where
 
     /// [`stream_range_handles`](Self::stream_range_handles) in reverse, as
     /// [`stream_range_reverse`](Self::stream_range_reverse) reads.
-    pub fn stream_range_handles_reverse<R, Env>(
+    pub fn stream_range_handles_reverse<R, Env, Sought>(
         &self,
         range: R,
         storage: &Env,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<crate::KeyHandle, Value>, DialogSearchTreeError>>
     + ConditionalSend
     where
@@ -692,11 +698,13 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
         R: RangeBounds<Key> + ConditionalSend,
+        Sought: Relevance,
     {
         TreeWalker::<Key, Value>::new(self.stored_root().cloned()).stream_handles_reverse(
             range,
             storage,
             self.reading.clone(),
+            sought,
         )
     }
 

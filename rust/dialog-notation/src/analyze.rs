@@ -779,11 +779,22 @@ pub struct Analyzer {
     /// What is in force now: another once a document that defines or
     /// retracts something has landed ([`is_current`](Self::is_current)).
     edition: Edition,
+    /// The claims in force that no commit has stored yet
+    /// ([`applied_unsaved`](Self::applied_unsaved)).
+    #[cfg(feature = "repository")]
+    owed: crate::claimed::Owed,
 }
 
 impl Analyzer {
     pub(crate) fn relations(&self) -> &crate::phase::Relations {
         &self.state.relations
+    }
+
+    /// The relations, to supply claims to
+    /// ([`crate::phase::Relations::supply`]).
+    #[cfg(feature = "repository")]
+    pub(crate) fn relations_mut(&mut self) -> &mut crate::phase::Relations {
+        &mut self.state.relations
     }
 
     pub(crate) fn document_claims(&self) -> &[(usize, crate::phase::Claim)] {
@@ -818,6 +829,8 @@ impl Analyzer {
             unrooted: Vec::new(),
             served: std::collections::BTreeSet::new(),
             ruled: Vec::new(),
+            #[cfg(feature = "repository")]
+            owed: Default::default(),
             retracted: Vec::new(),
             edition: Edition::next(),
         })
@@ -846,9 +859,9 @@ impl Analyzer {
     /// #     env: &E,
     /// # ) -> Result<(), dialog_notation::Error> {
     /// let mut analyzer = Analyzer::new()?;
-    /// let title = "(claim (:todo/title text) :app.todo/title)";
+    /// let title = "(claim :todo/title :the app.todo/title :as text)";
     /// let one = check(&analyzer, branch, title, env).await?;
-    /// let done = "(claim (:todo/done boolean) :app.todo/done)";
+    /// let done = "(claim :todo/done :the app.todo/done :as boolean)";
     /// let other = check(&analyzer, branch, done, env).await?;
     /// analyzer.applied(&one);
     /// assert!(!analyzer.is_current(&other));
@@ -961,15 +974,6 @@ impl Analyzer {
     /// Keep `shaped`, so that a select of its relation is kept by it.
     pub(crate) fn keep_shape(&mut self, shaped: &crate::view::shape::Shaped) {
         self.shapes.insert(shaped.name.clone(), shaped.clone());
-    }
-
-    /// The relations a read of which holds one value a subject though the
-    /// analyzed form reads it `(:many …)`: every concept and claim of a
-    /// record whose claim is cardinality one, by attribute. A concept's
-    /// claim is unless its name is starred; a claim declared `:many` is
-    /// not, star or not.
-    pub(crate) fn functional(&self) -> std::collections::BTreeSet<String> {
-        self.state.relations.functional()
     }
 
     /// What each fold a premise reads in an aggregator's place is answered
@@ -1216,6 +1220,47 @@ impl Analyzer {
         self.settle_derived();
         // What a check warns of is what its own document let go.
         self.lost.clear();
+        #[cfg(feature = "repository")]
+        {
+            self.owed.settle(checked);
+            self.owed.forget(|claim| {
+                let taken =
+                    |step: &crate::Step| matches!(step, crate::Step::Unrule(of) if of == claim);
+                checked.steps().iter().any(taken)
+            });
+        }
+    }
+
+    /// Put `checked` in force as [`applied`](Self::applied) does, though its
+    /// commit failed: for a document whose claims are all it writes
+    /// ([`Checked::only_claims`](crate::Checked::only_claims)), where the
+    /// commit could not read what a remote holds
+    /// ([`CommitError::unfetched`](dialog_repository::CommitError::unfetched)).
+    ///
+    /// Its claims hold for this analyzer and are on no branch. What
+    /// [`stage`](crate::stage) stages next that writes anything takes them
+    /// along, and [`saved`](Self::saved) is told of it. An analyzer dropped
+    /// before that takes them with it: evaluate the document again.
+    ///
+    /// [`apply`](crate::apply()) does this itself.
+    #[cfg(feature = "repository")]
+    pub fn applied_unsaved(&mut self, checked: &crate::Checked) {
+        self.applied(checked);
+        self.owed.owe(checked);
+    }
+
+    /// The claims a commit landed of a document staged with `report` are
+    /// owed no more ([`applied_unsaved`](Self::applied_unsaved)).
+    #[cfg(feature = "repository")]
+    pub fn saved(&mut self, report: &crate::DocumentReport) {
+        self.owed
+            .forget(|claim| report.saved.iter().any(|saved| saved.this == *claim));
+    }
+
+    /// What no commit has stored yet.
+    #[cfg(feature = "repository")]
+    pub(crate) fn owed(&self) -> &crate::claimed::Owed {
+        &self.owed
     }
 
     /// Keep the name `said` gives a definition, one it goes by beside any
@@ -1347,6 +1392,21 @@ impl Analyzer {
                 .cloned()
                 .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// Forget the claim stored as `claim`, which the form `at` of the
+    /// document last analyzed retracts, unless a later form of it claims
+    /// it again.
+    pub(crate) fn unclaim(&mut self, claim: &dialog_corpus::Entity, at: usize) {
+        let entity = claim.to_string();
+        let again = self
+            .state
+            .document_claims
+            .iter()
+            .any(|(of, claim)| *of > at && claim.refers() == entity);
+        if crate::claimed::is_claim(claim) && !again {
+            self.state.relations.unclaim(&entity);
         }
     }
 
@@ -1965,8 +2025,8 @@ mod tests {
     /// analyzed tree says which tree it came of.
     #[dialog_common::test]
     fn it_says_where_the_form_a_warning_is_about_is() -> Result<(), Error> {
-        let text = "(claim (:todo/add {:text text}) :xyz.todo.add/text)
-(claim (:draft/text text) :xyz.draft/text)
+        let text = "(claim :todo/add :the xyz.todo.add/text :as {:text text})
+(claim :draft/text :the xyz.draft/text :as text)
 
 (effect (?t :draft/text ?x) @name :draft/add
   (assert (:todo/add! {:text ?x})))
@@ -1995,7 +2055,7 @@ mod tests {
     fn it_gives_an_analyzed_tree_a_form_and_keeps_a_definition() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
-            "(claim (:todo/text text) :xyz.todo/text)
+            "(claim :todo/text :the xyz.todo/text :as text)
              (select (?t :todo/text ?x))",
         )?);
         assert!(
@@ -2012,7 +2072,7 @@ mod tests {
     fn it_says_what_nothing_defines_and_where() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
-            "(claim (:a/n natural) :xyz.a/n)
+            "(claim :a/n :the xyz.a/n :as natural)
              (select (?x :a/n ?n) (nonesuch ?x))",
         )?);
         let [refused] = analysis.diagnostics.as_slice() else {
@@ -2032,17 +2092,16 @@ mod tests {
     /// kept, so it can be analyzed again once it is mended.
     #[dialog_common::test]
     fn it_says_every_refusal_of_a_document_and_keeps_nothing_of_it() -> Result<(), Error> {
-        let broken = "(claim (:todo/text text) :xyz.todo/text)
-(claim (:draft/text text) :xyz.draft/text)
+        let broken = "(claim :todo/text :the xyz.todo/text :as text)
+(claim :draft/text :the xyz.draft/text :as text)
 
 (all (assert (?t :todo/text ?x))
      (retract (?t :draft/text ?x)))
 
 (select (?t :todo/text ?x))
 
-(deduce (?t :seen/text ?x)
-  (?t :todo/text ?x)
-  (frobnicate ?t))
+(deduce {:when #{(?t :todo/text ?x) (frobnicate ?t)}
+         :assert #{(?t :seen/text ?x)}})
 ";
         let mut analyzer = Analyzer::new()?;
         let (trees, written) = parse_written(broken)?;
@@ -2068,17 +2127,24 @@ mod tests {
             &unknown.refusal,
             Some(Error::Refused(_) | Error::Unknown(_))
         ));
-        assert_eq!(unknown.path, vec![Segment::Item(4), Segment::Item(2)]);
+        assert_eq!(
+            unknown.path,
+            vec![
+                Segment::Item(4),
+                Segment::Term("when".into()),
+                Segment::Value(1)
+            ]
+        );
         assert_eq!(
             written.span(&unknown.path),
             Some(Span {
                 start: Point {
-                    line: 10,
-                    column: 2
+                    line: 8,
+                    column: 36
                 },
                 end: Point {
-                    line: 10,
-                    column: 17
+                    line: 8,
+                    column: 51
                 },
             })
         );
@@ -2098,16 +2164,16 @@ mod tests {
 
         // Mended, the same document is analyzed, and its declarations
         // kept once it is applied.
-        let mended = "(claim (:todo/text text) :xyz.todo/text)
-(claim (:draft/text text) :xyz.draft/text)
-(claim (:seen/text text) :xyz.seen/text)
+        let mended = "(claim :todo/text :the xyz.todo/text :as text)
+(claim :draft/text :the xyz.draft/text :as text)
+(claim :seen/text :the xyz.seen/text :as text)
 
 (effect (?t :draft/text ?x)
   (assert (?t :todo/text ?x)))
 
 (select (?t :todo/text ?x))
 
-(deduce (?t :seen/text ?x)
+(assert (?t :seen/text ?x)
   (?t :todo/text ?x))
 ";
         let checked = crate::check::check(&analyzer, mended);
@@ -2165,9 +2231,9 @@ mod tests {
     #[dialog_common::test]
     fn it_refuses_trees_that_name_what_the_notation_makes() -> Result<(), Error> {
         let trees = parse(
-            "(claim (:memo/text text) :xyz.memo/text)
-             (claim (:out/v text) :xyz.out/v)
-             (deduce (?t :out/v ?w) (?t :memo/text ?w))",
+            "(claim :memo/text :the xyz.memo/text :as text)
+             (claim :out/v :the xyz.out/v :as text)
+             (assert (?t :out/v ?w) (?t :memo/text ?w))",
         )?;
         for made in ["z[1]", "[source]b"] {
             let trees: Vec<Syntax> = trees.iter().map(|tree| renamed(tree, "w", made)).collect();

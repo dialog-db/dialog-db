@@ -566,75 +566,75 @@ impl ProveDelegation<'_> {
                     .map(|found| {
                         let (walk, subject) = (&self, &subject);
                         async move {
-                            let (hop, entity) = found?;
+                            let (at, entity) = found?;
                             let candidate = walk.candidate(branch, store, entity, subject).await?;
-                            Ok::<_, AuthorizeError>(candidate.map(|candidate| (hop, candidate)))
+                            Ok::<_, AuthorizeError>(candidate.map(|candidate| (at, candidate)))
                         }
                     })
                     .buffered(WIDTH);
                 futures_util::pin_mut!(candidates);
 
-                let mut direct: Option<Vec<(&Hop, Candidate)>> = None;
-                let mut indirect: Vec<(&Hop, Candidate)> = Vec::new();
+                let mut direct: Option<Vec<(usize, Candidate)>> = None;
+                let mut indirect: Vec<(usize, Candidate)> = Vec::new();
                 while let Some(candidate) = candidates.next().await {
-                    let Some((hop, candidate)) = candidate? else {
+                    let Some((at, candidate)) = candidate? else {
                         continue;
                     };
                     if candidate.issuer != subject {
                         if !met.contains(&candidate.issuer) {
-                            indirect.push((hop, candidate));
+                            indirect.push((at, candidate));
                         }
                     } else if let Some(others) = &mut direct {
-                        others.push((hop, candidate));
+                        others.push((at, candidate));
                     } else {
                         // Direct grant: admit immediately. The first one whose
                         // envelope verifies completes the chain.
                         if let Some(admitted) = self
-                            .admit(branch, env, &candidate, &hop.audience, &subject)
+                            .admit(branch, env, &candidate, &level[at].audience, &subject)
                             .await?
                         {
-                            return Ok(self.proof(hop.chain.clone(), admitted));
+                            return Ok(self.proof(level[at].chain.clone(), admitted));
                         }
                         direct = Some(Vec::new());
                     }
                 }
 
                 // The first direct grant did not serve: the others, together.
-                let admissions = direct.into_iter().flatten().map(|(hop, candidate)| {
-                    let (walk, subject) = (&self, &subject);
+                let admissions = direct.into_iter().flatten().map(|(at, candidate)| {
+                    let (walk, level, subject) = (&self, &level, &subject);
                     async move {
                         let admitted = walk
-                            .admit(branch, env, &candidate, &hop.audience, subject)
+                            .admit(branch, env, &candidate, &level[at].audience, subject)
                             .await;
-                        (hop, admitted)
+                        (at, admitted)
                     }
                 });
                 let mut admissions = stream::iter(admissions).buffered(WIDTH);
-                while let Some((hop, admitted)) = admissions.next().await {
+                while let Some((at, admitted)) = admissions.next().await {
                     if let Some(admitted) = admitted? {
-                        return Ok(self.proof(hop.chain.clone(), admitted));
+                        return Ok(self.proof(level[at].chain.clone(), admitted));
                     }
                 }
 
                 // No direct grant at this level: admit the indirect candidates,
                 // whose issuers are the next one.
-                let admissions = indirect.into_iter().map(|(hop, candidate)| {
-                    let (walk, subject) = (&self, &subject);
+                let admissions = indirect.into_iter().map(|(at, candidate)| {
+                    let (walk, level, subject) = (&self, &level, &subject);
                     async move {
                         let admitted = walk
-                            .admit(branch, env, &candidate, &hop.audience, subject)
+                            .admit(branch, env, &candidate, &level[at].audience, subject)
                             .await;
-                        (hop, candidate.issuer, admitted)
+                        (at, candidate.issuer, admitted)
                     }
                 });
                 let mut admissions = stream::iter(admissions).buffered(WIDTH);
                 let mut next = Vec::new();
-                while let Some((hop, issuer, admitted)) = admissions.next().await {
+                while let Some((at, issuer, admitted)) = admissions.next().await {
                     let Some(admitted) = admitted? else {
                         continue;
                     };
                     if met.insert(issuer.clone()) {
-                        let mut chain = hop.chain.clone();
+                        let mut chain = level[at].chain.clone();
                         chain.insert(0, admitted);
                         next.push(Hop {
                             audience: issuer,
@@ -664,37 +664,40 @@ impl ProveDelegation<'_> {
         &'a self,
         level: &'a [Hop],
         store: &'a dyn TreeEnv,
-    ) -> impl Stream<Item = Result<(&'a Hop, Entity), AuthorizeError>> + ConditionalSend + 'a {
+    ) -> impl Stream<Item = Result<(usize, Entity), AuthorizeError>> + ConditionalSend + 'a {
         match level {
-            [hop] => Either::Left(self.addressed_to(hop, store)),
+            [_] => Either::Left(self.addressed_to(level, 0, store)),
             level => Either::Right(
-                stream::iter(level)
-                    .map(move |hop| self.addressed_to(hop, store).collect::<Vec<_>>())
+                stream::iter(0..level.len())
+                    .map(move |at| self.addressed_to(level, at, store).collect::<Vec<_>>())
                     .buffered(WIDTH)
                     .flat_map(stream::iter),
             ),
         }
     }
 
-    /// The delegations to the audience of `hop`: one scan of its facts.
+    /// The delegations to the audience of the hop `at` of `level`: one scan of
+    /// its facts. A hop is told by its place, as a closure over a stream of
+    /// references is not general enough for a future that is spawned.
     fn addressed_to<'a>(
         &'a self,
-        hop: &'a Hop,
+        level: &'a [Hop],
+        at: usize,
         store: &'a dyn TreeEnv,
-    ) -> impl Stream<Item = Result<(&'a Hop, Entity), AuthorizeError>> + ConditionalSend + 'a {
+    ) -> impl Stream<Item = Result<(usize, Entity), AuthorizeError>> + ConditionalSend + 'a {
         try_stream! {
             let selector = Selector::new()
                 .the(relation(DELEGATION_AUDIENCE)?)
-                .is(Value::String(hop.audience.to_string()));
+                .is(Value::String(level[at].audience.to_string()));
             let facts = Select::new(self.branch, selector)
                 .execute(store)
                 .await
                 .map_err(|error| malformed("candidate scan failed", error))?;
             for await fact in facts {
                 match fact.and_then(|view| view.to_owned()) {
-                    Ok(fact) => yield (hop, fact.of),
+                    Ok(fact) => yield (at, fact.of),
                     Err(error) => {
-                        skip_unread(None, &format!("a delegation to {}", hop.audience), error)?;
+                        skip_unread(None, &format!("a delegation to {}", level[at].audience), error)?;
                     }
                 }
             }

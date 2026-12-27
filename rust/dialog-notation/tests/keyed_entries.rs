@@ -21,9 +21,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// The collection, the relations the rules read and conclude, and the
 /// stored entry under `"b"`.
 const LIST: &str = r#"
-(claim (:list/item* {text entity}) :xyz.list.item)
-(claim (:todo/title text) :xyz.todo/title)
-(claim (:todo/done text) :xyz.todo/done)
+(claim :list/item* :the xyz.list.item :as {text entity})
+(claim :todo/title :the xyz.todo/title :as text)
+(claim :todo/done :the xyz.todo/done :as text)
 (assert (list:todos :list/item* {"b" todo:x}))
 (assert (todo:x :todo/title "x"))
 (assert (todo:y :todo/title "y"))
@@ -31,14 +31,14 @@ const LIST: &str = r#"
 
 /// A rule reading the entry under `"b"`.
 const READ_B: &str = r#"
-(deduce (?t :todo/done "y")
+(assert (?t :todo/done "y")
   (?l :list/item* {"b" ?t}))
 "#;
 
 /// A rule concluding the entry under `"c"` from what `todo/done` does not
 /// hold: it concludes nothing `READ_B` reads.
 const CONCLUDE_C: &str = r#"
-(deduce (list:todos :list/item* {"c" ?t})
+(assert (list:todos :list/item* {"c" ?t})
   (?t :todo/title ?x)
   (unless (?t :todo/done _)))
 "#;
@@ -47,30 +47,30 @@ const CONCLUDE_C: &str = r#"
 /// under a negation of what this rule concludes: a cycle through the
 /// one entry.
 const READ_C: &str = r#"
-(deduce (?t :todo/done "y")
+(assert (?t :todo/done "y")
   (?l :list/item* {"c" ?t}))
 "#;
 
 /// A domain holding named relations and, under other names, the entries
 /// of a keyed collection: `todo/title` is the entry under `"title"`.
 const DOMAIN: &str = r#"
-(claim (:todo/meta* {text text}) :xyz.todo)
-(claim (:todo/title text) :xyz.todo/title)
-(claim (:todo/done text) :xyz.todo/done)
+(claim :todo/meta* :the xyz.todo :as {text text})
+(claim :todo/title :the xyz.todo/title :as text)
+(claim :todo/done :the xyz.todo/done :as text)
 (assert (todo:x :todo/title "b"))
 (assert (todo:y :todo/title "c"))
 "#;
 
 /// A rule reading the entry under `"title"`.
 const DONE_BY_TITLE: &str = r#"
-(deduce (?t :todo/done "y")
+(assert (?t :todo/done "y")
   (?t :todo/title "b"))
 "#;
 
 /// A rule concluding the entry under `"seen"`, reading the entry under
 /// `"title"` and negating what `DONE_BY_TITLE` concludes.
 const SEEN: &str = r#"
-(deduce (?t :todo/meta* {"seen" "x"})
+(assert (?t :todo/meta* {"seen" "x"})
   (?t :todo/title ?k)
   (unless (?t :todo/done _)))
 "#;
@@ -106,7 +106,7 @@ async fn answers(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 async fn quarantined(notebook: &mut Notebook) -> Result<Vec<String>> {
     answers(
         notebook,
-        "(claim (:rule/quarantined entity) :dialog.rule/quarantined)
+        "(claim :rule/quarantined :the dialog.rule/quarantined :as entity)
          (select (?r :rule/quarantined ?c))",
     )
     .await
@@ -319,13 +319,13 @@ async fn a_negation_cycle_through_one_entry_answers_without_the_newest_rule() ->
 #[dialog_common::test]
 async fn a_recursion_through_one_entry_reaches_its_fixpoint() -> Result<()> {
     let mut notebook = installed(
-        r#"(claim (:list/item* {text entity}) :xyz.list.item)
-           (claim (:todo/next entity) :xyz.todo/next)
+        r#"(claim :list/item* :the xyz.list.item :as {text entity})
+           (claim :todo/next :the xyz.todo/next :as entity)
            (assert (list:todos :list/item* {"a" todo:one}))
            (assert (list:todos :list/item* {"b" todo:other}))
            (assert (todo:one :todo/next todo:two))
            (assert (todo:two :todo/next todo:three))"#,
-        &[r#"(deduce (?l :list/item* {"a" ?r})
+        &[r#"(assert (?l :list/item* {"a" ?r})
                (?l :list/item* {"a" ?x})
                (?x :todo/next ?r))"#],
     )
@@ -356,13 +356,13 @@ async fn a_deep_chain_of_entries_of_one_collection_is_no_cycle() -> Result<()> {
     let mut rules = String::new();
     for at in 0..DEPTH {
         rules.push_str(&format!(
-            "(deduce (?l :list/item* {{\"k{at}\" ?t}}) (?l :list/item* {{\"k{}\" ?t}}))\n",
+            "(assert (?l :list/item* {{\"k{at}\" ?t}}) (?l :list/item* {{\"k{}\" ?t}}))\n",
             at + 1
         ));
     }
     let mut notebook = installed(
         &format!(
-            r#"(claim (:list/item* {{text entity}}) :xyz.list.item)
+            r#"(claim :list/item* :the xyz.list.item :as {{text entity}})
                (assert (list:todos :list/item* {{"k{DEPTH}" todo:last}}))"#
         ),
         &[&rules],
@@ -379,12 +379,12 @@ async fn a_deep_chain_of_entries_of_one_collection_is_no_cycle() -> Result<()> {
 /// A domain whose collection `todo/meta*` holds an entry under `"tag"`,
 /// the name of the relation `todo/tag`, which rules of its own derive.
 const TAGS: &str = r#"
-(claim (:todo/meta* {text text}) :xyz.todo)
-(claim (:todo/title text) :xyz.todo/title)
-(claim (:todo/done text) :xyz.todo/done)
-(claim (:todo/tag* text) :xyz.todo/tag)
-(claim (:todo/parent entity) :xyz.todo/parent)
-(claim (:todo/hot text) :xyz.todo/hot)
+(claim :todo/meta* :the xyz.todo :as {text text})
+(claim :todo/title :the xyz.todo/title :as text)
+(claim :todo/done :the xyz.todo/done :as text)
+(claim :todo/tag* :the xyz.todo/tag :as text)
+(claim :todo/parent :the xyz.todo/parent :as entity)
+(claim :todo/hot :the xyz.todo/hot :as text)
 (assert (todo:x :todo/title "b"))
 (assert (todo:y :todo/title "c"))
 (assert (todo:y :todo/parent todo:p))
@@ -397,9 +397,9 @@ const TAGS: &str = r#"
 const TAG_RULES: [&str; 5] = [
     DONE_BY_TITLE,
     SEEN,
-    r#"(deduce (?t :todo/meta* {"tag" "seen"}) (?t :todo/meta* {"seen" _}))"#,
-    r#"(deduce (?a :todo/tag* ?v) (?a :todo/parent ?p) (?p :todo/tag* ?v))"#,
-    r#"(deduce (?t :todo/hot "y") (?t :todo/tag* "urgent") (?t :todo/meta* {"seen" _}))"#,
+    r#"(assert (?t :todo/meta* {"tag" "seen"}) (?t :todo/meta* {"seen" _}))"#,
+    r#"(assert (?a :todo/tag* ?v) (?a :todo/parent ?p) (?p :todo/tag* ?v))"#,
+    r#"(assert (?t :todo/hot "y") (?t :todo/tag* "urgent") (?t :todo/meta* {"seen" _}))"#,
 ];
 
 /// A recursion of the rules of a plain relation that is also an entry's
@@ -472,8 +472,8 @@ async fn an_entry_relation_reading_the_collection_whole_closes_no_cycle_from_any
     const RULES: [&str; 4] = [
         DONE_BY_TITLE,
         SEEN,
-        r#"(deduce (?t :todo/meta* {"tag" "seen"}) (?t :todo/meta* {"seen" _}))"#,
-        r#"(deduce (?t :todo/tag* "from-meta") (?t :todo/meta* {?k ?v}))"#,
+        r#"(assert (?t :todo/meta* {"tag" "seen"}) (?t :todo/meta* {"seen" _}))"#,
+        r#"(assert (?t :todo/tag* "from-meta") (?t :todo/meta* {?k ?v}))"#,
     ];
     let ends: [(&str, &[&str]); 4] = [
         (
@@ -536,8 +536,8 @@ async fn an_entry_relation_reading_the_collection_whole_closes_no_cycle_from_any
 async fn a_negation_cycle_between_entry_and_same_named_relation_is_caught_from_any_end()
 -> Result<()> {
     const RULES: [&str; 2] = [
-        r#"(deduce (?t :todo/tag* "from-meta") (?t :todo/meta* {?k _}))"#,
-        r#"(deduce (?t :todo/meta* {"tag" "derived"}) (?t :todo/title _) (unless (?t :todo/tag* "from-meta")))"#,
+        r#"(assert (?t :todo/tag* "from-meta") (?t :todo/meta* {?k _}))"#,
+        r#"(assert (?t :todo/meta* {"tag" "derived"}) (?t :todo/title _) (unless (?t :todo/tag* "from-meta")))"#,
     ];
     let ends: [(&str, &[&str]); 3] = [
         // The second rule (concluding {"tag" "derived"}) is newest, so it
@@ -610,9 +610,9 @@ async fn a_negation_cycle_between_entry_and_same_named_relation_is_caught_from_a
 /// answers what the reader derives whichever was installed first.
 #[dialog_common::test]
 async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_end() -> Result<()> {
-    const READER: &str = r#"(deduce (?t :todo/tag* "a") (?t :todo/meta* {"tag" _}))"#;
+    const READER: &str = r#"(assert (?t :todo/tag* "a") (?t :todo/meta* {"tag" _}))"#;
     const CONCLUDER: &str =
-        r#"(deduce (?t :todo/meta* {"tag" "c"}) (?t :todo/title _) (unless (?t :todo/tag* "a")))"#;
+        r#"(assert (?t :todo/meta* {"tag" "c"}) (?t :todo/title _) (unless (?t :todo/tag* "a")))"#;
     const URGENT: &str = r#"(todo:p :todo/tag* "urgent")"#;
     const DERIVED: &str = r#"(todo:p :todo/tag* "a")"#;
     let ends = [
@@ -688,17 +688,17 @@ async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_en
 #[dialog_common::test]
 async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Result<()> {
     const ENTRIES: &str = r#"
-(claim (:list/item* {text entity}) :xyz.list.item)
-(claim (:todo/title text) :xyz.todo/title)
-(claim (:todo/done text) :xyz.todo/done)
-(claim (:todo/next entity) :xyz.todo/next)
+(claim :list/item* :the xyz.list.item :as {text entity})
+(claim :todo/title :the xyz.todo/title :as text)
+(claim :todo/done :the xyz.todo/done :as text)
+(claim :todo/next :the xyz.todo/next :as entity)
 (assert (list:todos :list/item* {"b" todo:x}))
 (assert (list:todos :list/item* {"a" todo:x}))
 (assert (todo:x :todo/next todo:z))
 (assert (todo:x :todo/title "x"))
 (assert (todo:y :todo/title "y"))
 "#;
-    const RECURSION: &str = r#"(deduce (?l :list/item* {"a" ?r})
+    const RECURSION: &str = r#"(assert (?l :list/item* {"a" ?r})
       (?l :list/item* {"a" ?x})
       (?x :todo/next ?r))"#;
     let ends: [(&str, &[&str]); 4] = [
@@ -765,23 +765,23 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
 #[dialog_common::test]
 async fn a_live_read_of_entries_on_a_loop_holds_no_fact_of_another_relation() -> Result<()> {
     let claims = r#"
-(claim (:doc/note* {text text}) :xyz.note)
-(claim (:doc/up entity) :xyz.doc/up)
-(claim (:by/from text) :xyz.by/from)
-(claim (:near/from text) :xyz.note-by/from)
+(claim :doc/note* :the xyz.note :as {text text})
+(claim :doc/up :the xyz.doc/up :as entity)
+(claim :by/from :the xyz.by/from :as text)
+(claim :near/from :the xyz.note-by/from :as text)
 "#;
     let inherited = r#"
-(deduce (?d :doc/note* {"a" ?t})
+(assert (?d :doc/note* {"a" ?t})
   (?d :doc/up ?u)
   (?u :doc/note* {"a" ?t}))
 "#;
     let every_inherited = r#"
-(deduce (?d :doc/note* {?k ?t})
+(assert (?d :doc/note* {?k ?t})
   (?d :doc/up ?u)
   (?u :doc/note* {?k ?t}))
 "#;
-    let from = r#"(deduce (?d :doc/note* {"c" ?t}) (?d :by/from ?t))"#;
-    let near = r#"(deduce (?d :doc/note* {"e" ?t}) (?d :near/from ?t))"#;
+    let from = r#"(assert (?d :doc/note* {"c" ?t}) (?d :by/from ?t))"#;
+    let near = r#"(assert (?d :doc/note* {"e" ?t}) (?d :near/from ?t))"#;
     let writes = [
         r#"(assert (doc:1 :by/from "yes"))"#,
         r#"(assert (doc:2 :doc/note* {"a" "open"}))"#,
