@@ -14,6 +14,422 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule about syntax may say `:in :memory`
+
+[#2029](https://github.com/dialog-db/dialog-db/pull/2029), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+
+A form being compiled is in `:memory`, and so is what a rule about syntax
+concludes of it. A rule that said so was refused.
+
+What this changes for you:
+
+- `(?form :syntax-form ?tree :in :memory)` reads what
+  `(?form :syntax-form ?tree)` reads, and a conclusion may say it too. The two
+  are one rule, stored under one name.
+- Any other layer, a variable and `_` among them, is refused by
+  `Error::FormLayer`, which says why. It was refused as not supported yet.
+
+Why: the layer a conclusion names is the one it is visible in, here as in any
+other rule.
+
+### A rule is written `(assert HEAD premise…)`
+
+[#1995](https://github.com/dialog-db/dialog-db/pull/1995), for [#1982](https://github.com/dialog-db/dialog-db/issues/1982).
+
+```clj
+; Holds while its premises do: a rule.
+(assert (?item :grocery/open ?name)
+  (?item :grocery/name ?name)
+  (unless (?item :grocery/done true)))
+
+; Holds until it is retracted: a fact, stored once.
+(assert (item:1 :grocery/name "milk"))
+```
+
+An `assert` says that something holds. With premises it holds while they do,
+and nothing is stored but the rule. With none it is a write, as before, and
+makes no rule. This is what `(concept HEAD premise…)` said, and the messages
+now say "rule" where they said "concept".
+
+What this changes for you:
+
+- Write `(assert HEAD premise…)` where you wrote `(concept HEAD premise…)`.
+  The older word is still read as the same rule.
+- An `assert` with premises was refused, `Error::PremisedWrite`. That refusal
+  is now of a `retract` with premises alone, and says to write an effect.
+- `(assert (item:1 :grocery/name "milk") (item:1 :grocery/done true))`, two
+  facts in one `assert`, was refused too. It is now a rule that stores nothing,
+  and is warned of: write each fact in its own `assert`.
+- A rule with a command among its premises, `(assert (?item :grocery/done true)
+  (_ :grocery/buy! {:item ?item}))`, holds for the one turn the command is
+  there, as a `concept` did. It is now warned of, with the effect that would
+  store the fact.
+- An `assert` in an `effect` is as it was: it stores its fact, and has no
+  premises of its own.
+- A `concept` with no premise has no `assert` that says the same. Markup that
+  is always shown is written `(view/html HEAD)`.
+- `scripts/respell-rules.py PATH…` rewrites text in the older word, and lists
+  what it leaves for you. `--check` only counts.
+- A step of an expansion that was called `concept` is called `assert`.
+
+Why: one word says that something holds, and the premises say for how long. A
+concept beside a claim read as a second kind of thing, and it is a rule for
+how a claim comes to hold.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule is one entity under either word, since
+  the word is not in what is stored.
+- A macro whose template writes `concept` holds that word as data. Rewriting
+  the template makes it another macro, under another entity: retract the older
+  one. It keeps working if it is left.
+- An older release refuses a document written with the new word. It reads and
+  syncs the rules such a document stored. A macro whose template writes
+  `assert` with premises is refused there where it is used.
+
+### A claim names its parts: `(claim :todo/title :the app.todo/title :as text)`
+
+[#1984](https://github.com/dialog-db/dialog-db/pull/1984), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+```clj
+(claim :todo/title :the app.todo/title :as text)
+(claim :todo/tag* :the app.todo/tag :as text)
+(claim :todo/create :the app.todo/create :as {:title text :due (option text)})
+(claim :list/item* :the app.list.item :as {position entity})
+```
+
+A claim says a short name, the attribute its facts are kept under and the
+type of its value, each under its own word. The older spelling, `(claim
+(:todo/title text) :app.todo/title)`, looked like a fact.
+
+What this changes for you:
+
+- Write claims this way. `:the` and `:as` come in any order, and `:the` may
+  also be the keyword the attribute is elsewhere, `:app.todo/title`.
+- The older spelling is still read, and is the same claim. Two documents may
+  declare one relation in the two spellings.
+- `:cardinality` is no part of the new spelling: the star of the name says it.
+- A refusal that shows a claim shows it in the new spelling, whichever it was
+  written in.
+- `scripts/respell-claims.py PATH…` rewrites text in the older spelling, and
+  lists what it leaves for you. `--check` only counts.
+
+Why: only a name, an attribute and a type are left for a claim to say, and
+labelled they cannot be taken for a fact or for each other.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A claim has one form and one reference in both
+  spellings, and what a macro stores of its author's claims is the same.
+- An older release does not read a document in the new spelling. It reads and
+  syncs what such a document stored.
+
+### Breaking: a rule is one entity in whichever form it is written
+
+[#2007](https://github.com/dialog-db/dialog-db/pull/2007), for [#1541](https://github.com/dialog-db/dialog-db/issues/1541).
+
+A constant or a variable that `=` ties in a rule's premises is put in its place
+before the rule is stored. This was so of a `concept` and of a `deduce` with its
+premises in a row. It now is of one written as a map, `(deduce {:when #{…}
+:assert #{…}})`, of an `induce`, of an `effect` and of a rule about syntax. So
+`(?v = :tui)`, `(:tui = ?v)` and `:tui` written in place are one rule, and two
+replicas whose authors wrote it differently hold one.
+
+What this changes for you:
+
+- The entity of such a rule moves, where it was written with an `=` between two
+  variables, or a variable and a constant that is no number.
+- A handler in a map that sends a command a variable tied to a constant of
+  another type is refused as one that sends the constant, `Error::EventType`.
+  It was `Error::Mistyped`.
+- A map or an effect whose premises tie one variable to two constants is
+  refused, as a row is.
+- A map whose head is a variable tied to one that only an `(option …)` binds is
+  refused, as a row is and as the head that names that one is. It answered where
+  the value was there. Read it without `(option …)`.
+- A key tied to a constant its listing cannot hold is quoted in the refusal as
+  that constant and no longer as the variable.
+- A member that may be missing, tied to a constant, is that constant: `{:nick
+  (option ?n)}` beside `(?n = "Al")` reads `{:nick "Al"}`. The row refused it.
+- Two variables of a head tied to each other are one, in the row and in a
+  `concept` too, and so are two that an effect writes. A head that folds,
+  `(count ?v)`, keeps the two.
+- A map that repeats rows, `[... #{{:text ?x :kind ?y}}]`, answers as the row
+  does where a value of them is tied, `(?t :c/kind ?y) (?y = "a")`: a subject of
+  another kind has no answer. It had one with no rows.
+- A pair of variables that nothing else in a map says, `(?x = ?y)`, is no
+  condition, as in a row. It was refused.
+
+Left with its `=`, and so a rule of its own, is a number tied outside a
+`concept`, and a constant tied to a variable with a type written on it,
+`(text ?v)`, or to one the head folds, `(count ?v)`, or concludes beside a
+fold, what the fold is of among them. `(?n > 3)` and `(3 < ?n)` are two rules, as they were.
+
+Why: how an author spells a rule is not part of what it means, and two entities
+of one rule are two rules to retract, approve and sync.
+
+#### Compatibility and migration
+
+- A stored rule is not rewritten, answers as before, and there is nothing to
+  run. Writing its text again stores a second rule beside it where the text ties
+  by `=`: retract the older one.
+- An older release reads what this one stores: it is what that release stores
+  for the rule with the constant in place.
+
+### Breaking: a rule concludes in the layer its head says
+
+[#1918](https://github.com/dialog-db/dialog-db/pull/1918), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+
+A `deduce` or a `concept` concludes in `:memory`, or in the layer its head
+names: `:in :session`, or any other memory or session layer. A variable makes
+the rule one of every layer: `(deduce (?d :a/x ?v :in ?l) (?d :a/y ?v :in ?l))`
+concludes each fact in the layer its premise was read in. A rule may read one
+layer and conclude in another. A channel is refused, as before.
+
+This replaces "what a definition derives is in no layer" of
+[#1591](https://github.com/dialog-db/dialog-db/pull/1591), below.
+
+What this changes for you:
+
+- A read `:in ?layer` finds what is derived too, and binds the layer it is in.
+  It found stored facts only.
+- A read of a concept `:in` a layer is accepted, and finds what the concept
+  concludes there. It was refused, `Error::InNoLayer`, which a view's still is.
+- A relation of one value holds one in each layer, so a rule may conclude
+  `(?d :a/title ?t :in ?l)` from `(?d :b/title ?t :in ?l)`.
+- Two fields of one attribute in different layers are a head that runs.
+- A head bound to a text is refused when it is written, and one bound to a
+  channel or to an entity that names no layer concludes nothing while it is.
+- In Rust, `RuleError::Placed` is the refusal of a head naming what is no
+  layer. It was of a head naming any. `Unsayable::LayeredConclusion` is
+  `Unsayable::ChannelConclusion`. `dialog_notation::Error::Placed` is gone.
+- A rule that reads itself through a concept of several fields, binding the
+  layer of one, is set aside, as one that reads itself under `unless` is.
+
+Why: rules derive across layers, from a stored fact and a draft in the session,
+and what they conclude has to have a place a reader can name.
+
+#### Compatibility and migration
+
+- A rule whose head names no layer keeps its identity and its answers. Nothing
+  is rewritten, and there is nothing to run.
+- A rule whose head names a layer, which this release set aside until now and
+  0.5.0 refuses to commit, runs once it is read. Release 0.5.0 sets such a rule
+  aside, `placed`, and answers the rest as before.
+
+### A concept concludes a relation a claim declares
+
+[#1962](https://github.com/dialog-db/dialog-db/pull/1962), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+
+**Breaking:** `(concept (?i :grocery/item {:name ?n}) …)` needs a
+`(claim :grocery/item :the demo.grocery/item :as {:name text})`, in its document,
+before the concept or after it, or in one submitted earlier. A rule written
+`(assert HEAD premise…)` needs one alike, and a view needs none.
+
+What this changes for you:
+
+- A concept whose name no claim declares is refused, `Error::ClaimlessConcept`,
+  code `claimless-concept`. The message gives the claim to write, with the type its body
+  gives the relation.
+- `Error` has the new variant `ClaimlessConcept`.
+- A concept of a narrower type goes into a claim of a wider one, as a `deduce`
+  does: `7` or a natural into `integer`, a listed keyword into `keyword`. It
+  was refused as if there were no claim.
+- A concept named in full, `(concept (?i :demo.grocery/item {:name ?n}) …)`,
+  needs no claim. Its members are of `any` type to the rules that read it: they
+  were of the type its body gave them, so a write of one into a claim of
+  another type is a warning now and not a refusal. One of a single value was
+  taken for an empty record, and a rule that read it was wrongly refused.
+- A read of a relation a rule concludes asks for the stored facts and reads the
+  rule together. They were read one after the other, a round trip or two more
+  on a replica that holds neither.
+
+Why: a concept without a claim inferred one of its own, so whether a relation
+could be written, and what its type was, depended on which of the two was there.
+
+#### Compatibility and migration
+
+- A replica that holds the rule of such a concept opens, and the rule answers
+  as before. It concludes `concept.grocery/item`, and a rule written with a
+  claim concludes the claim's attribute, so the two are two rules. A claim that
+  gives that attribute, `(claim :grocery/item :the concept.grocery/item :as {…})`,
+  keeps the rule the one it was.
+- What an embedder has to do otherwise: add the claims, submit the document again, and
+  retract the earlier rules, of the concepts and of the effects that read them,
+  by their identities. An earlier effect left in place still runs beside the
+  new one.
+
+### A relation a concept derives is written as any other
+
+[#1894](https://github.com/dialog-db/dialog-db/pull/1894), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+
+A claim gives a relation a name, a type and a place for facts. A concept of the
+same name is a rule that concludes it. So `assert`, `retract` and an effect
+write `:grocery/item` beside `(concept (?i :grocery/item …) …)`, as they do
+beside the `(deduce {…})` it stands for.
+
+What this changes for you:
+
+- A write of a relation a concept derives is accepted where a claim declares
+  it. It was refused, `Error::Derived`.
+- A starred relation answers what is written and what is derived. One of one
+  value answers the newer, the same on every replica.
+- A retract takes back what was written. What the concept concludes stands for
+  as long as its premises do.
+- A write of a view's page is refused as before.
+
+Why: a concept and the `deduce` it stands for are one stored rule, and a write
+beside one was refused where beside the other it was accepted.
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. An older release reads
+  such facts beside the concept as this one does, and refuses to write them.
+
+### Breaking: a derived value is as new as the newest fact that contributed to it
+
+[#1885](https://github.com/dialog-db/dialog-db/pull/1885), for [#1852](https://github.com/dialog-db/dialog-db/issues/1852).
+
+Where a relation of one value holds a stored value and a rule derives another,
+or two rules derive two, a read gives the newest. A derived value now is as
+new as the newest fact its rule read, whichever premise read it, and a count,
+a sum or an average as the newest fact it was computed from. It used to be as
+new as the one fact its value came from, and a computed value was older than
+anything stored.
+
+What this changes for you:
+
+- A stored total gives way to the count once an item is added after it. It
+  used to hide the count for good.
+- A stored label gives way to a derived one once any fact the rule reads is
+  written after it: with a label that is the name of the next item, choosing
+  another next item is enough. Writing the label again puts the stored one
+  back in front.
+- Of two rules that derive one relation, the value of the rule that read the
+  newer fact is given, even where the value itself comes from an older one. So
+  a write to any premise of a rule, a flag say, can change which rule's value
+  is read. Where both read the same newest fact, the value that comes from the
+  newer fact is given, as before.
+- A fact of the `:session` layer is newer than anything committed, so a value
+  derived from one is read before a stored one, even one written later, until
+  the session's fact is gone.
+- `max`, `min`, `top` and `last` choose as before. What they choose is as new
+  as the newest fact of the row it was in, which is the row's, not the group's.
+- A value derived because a fact was retracted, by `unless` or by a count of
+  what is left, is no newer for it: a retraction leaves nothing a read can see.
+  A value stored before it still hides the derived one, as before.
+- `Standing::version` is no longer a public field: build a standing with
+  `Standing::new`, and ask `Standing::is_versioned`.
+
+Why: "the newest is read" has to compare when each value last changed. A
+stored value that was right when it was written stayed in front of a derived
+one that had changed since.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A replica on an
+  older release holds the same facts, and may read another of the competing
+  values from them until it is upgraded.
+
+### Breaking: a form with a backtick is a value, and a form is kept as a list
+
+[#2018](https://github.com/dialog-db/dialog-db/pull/2018), for [#1550](https://github.com/dialog-db/dialog-db/issues/1550) and [#1573](https://github.com/dialog-db/dialog-db/issues/1573).
+`design/macros/design-quote.md` has the values and the reasons.
+
+```clj
+(assert (note:1 :note/form `(app/greet person:ada "Hello")))
+
+(claim :note/greets :the demo.note/greets :as any)
+(concept (?note :note/greets ?who)
+  (?note :note/form `(app/greet ?who ... _)))
+```
+
+What this changes for you:
+
+- A form with a backtick stands wherever a value does: in an `assert`, a
+  `select`, and the head and the premises of a rule. A variable in it is the
+  value it is bound to, where the form is written, and takes the part that
+  stands there, where one is read. It was refused, with `'(…)` as the advice.
+- After a quote, `'(app/greet ?who)`, a variable is itself, as before.
+- A form is a list, `'(1 2)`, a tuple in one a tuple, `[1 2]`, a struct a map
+  and a name or a variable a symbol. It was a map of `:type`, `:operator` and
+  `:operand`, so a pattern that names those keys finds nothing. Write the form
+  with a backtick in its place: `` `(todo ... _) `` for every use of `todo`.
+- A list and a tuple are never equal, and a pattern of one does not take the
+  other. A map in a pattern after a backtick holds the keys it says and no
+  more, unless it says `...`.
+- An answer says a list as `'(1 2)`, which reads back as it. It said `…`. A
+  list no text says, such as an empty one or one that holds bytes, is still
+  `…`. A view shows a list, a tuple, a map or a set as an answer says it.
+- `/todo` in a form is the symbol `todo`, as it is outside one.
+- `Syntax::value` gives this value, and so do the trees of `syntax-read`,
+  `syntax-expand` and `:syntax-origin*`. `Syntax::try_from` takes one back.
+  A form of one word is a value of one part, and `Syntax::encode` refuses it.
+- The `form:` name of every form changes.
+
+Why: a rule about syntax writes a form with a backtick, and the same text was
+refused where any other value stands. The value a quote gave was the map the
+compiler worked with, which no text said and no answer could show.
+
+#### Compatibility and migration
+
+- A form an earlier build kept under a claim of `any` stays the map it is, and
+  is answered as that map. Nothing rewrites it. Write the form again to keep it
+  as a list. Under a claim of many values that adds the list beside the map, so
+  retract the map first. Retract it as the map the answer says: `'(…)` names
+  the list.
+- A stored rule with a quoted form in it holds the map too, and matches only
+  what was kept as one. Retract it and write it again.
+- An earlier build reads a list as the value it is, and shows it as `…`.
+
+### Breaking: `name:` names no part of a form, and a struct is one part of a call
+
+[#2029](https://github.com/dialog-db/dialog-db/pull/2029), for [#1346](https://github.com/dialog-db/dialog-db/issues/1346).
+`design/macros/design-clauses.md` has the decision.
+
+```clj
+(todo/rename! {:item ?t :title "Buy milk"})
+(?list :list/rows (list ?row :by ?position))
+```
+
+What this changes for you:
+
+- `(todo/rename! item: ?t title: "Buy milk")` no longer says two fields. `item:`
+  is the entity `item:` wherever it stands, as `store:` is, and the form is
+  refused or read as the four parts it is. Write the fields in a struct.
+- The position of a listing is `(list ?row :by ?position)`. It was `by:`.
+- What is printed, a row, a rule or a refusal, has a struct where it had
+  `name:`. The path of a diagnostic a rule reads says a field as `":title"`,
+  which was `"title:"`.
+- To a macro a struct is one part, alone in a use or beside others. A pattern
+  `(app/p ?x)` takes the struct of `(app/p {:a 1})`, and `(app/p ... ?rest)` fits
+  every use that `(app/p ... _)` fits.
+- `(todo {:of 3})` is no longer `(todo 3)`. The struct is kept, whatever stands
+  before it, and `(?w {:of ?v})` in a pattern takes the struct and not the bare
+  part.
+- `(app/p)` no longer fits a pattern of one struct whose every key may be left
+  out, `(app/p {:a (option ?a)})`: there is no struct in it.
+- Keyword pairs, `... {?key ?value}`, are the pairs written in the call, and no
+  longer the entries of the one struct it is applied to. Take those by
+  `{?key ?value}` in a struct.
+- A struct in a pattern that says keys a form may leave out, `(option ?note)`,
+  says at most 64 keys in all, and is refused past that where the rule is
+  written.
+
+Why: a field had two spellings, and a call of one struct was taken apart into
+fields no author had written, so what a macro took of it depended on whether
+another part stood beside it.
+
+#### Compatibility and migration
+
+- A document or a view kept as text with `name:` in it has to be respelled, and
+  is refused until it is.
+- Nothing stored is rewritten. A stored rule and a stored view keep their
+  identities, since neither is kept as the form it was written as.
+- No release has stored a rule about syntax. One that a build between releases
+  stored, with a call of one struct in it, is another rule when it is written
+  again: retract the old one.
+
 ### A check ends where a rule about syntax writes a view of a host's own
 
 [#2014](https://github.com/dialog-db/dialog-db/pull/2014).
@@ -34,6 +450,77 @@ Why: no rule a peer can write may stop a replica from working.
 #### Compatibility and migration
 
 - Nothing stored is rewritten, and no rule changes its identity.
+
+### Breaking: what is said of a use of a macro is stored
+
+[#2004](https://github.com/dialog-db/dialog-db/pull/2004), for [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
+
+`@name` and any other `@key value` on a form that a rule about syntax takes, or
+that has a part one takes, was dropped, and nothing said so. It is now a fact about
+each definition the form comes to.
+
+What this changes for you:
+
+- `(app/toggle :grocery/toggle! :grocery/done @name :demo.grocery/flip)` names the
+  effect the form gives, and `(retract (effect :grocery/toggle! @name
+  :demo.grocery/flip))` finds it. So does an effect with a premise that a rule about
+  syntax takes.
+- A form that comes to several definitions has the fact stored of each.
+- On a form that comes to no definition, such as one that gives an `assert`, it is
+  `Error::MisplacedSaid`, as on an `assert` written by hand.
+- A form that a rule about syntax carries over from inside another keeps what is
+  said of it, beside what is said of the one around it: `(app/do (effect …
+  @description "a") @name :app/b)` has both. One relation of one value said of both
+  is `Error::SaidTwice`, as it is twice on one form.
+
+Why: who writes a form says what it is called, and no rule about syntax has to pass
+that along.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity.
+- A name that was dropped before is stored when its document is applied again,
+  beside the rule it already gave.
+- An older release reads the new facts as it reads those of any other definition.
+
+### Breaking: a rule is named with `@name`, and `:name` in one is refused
+
+[#1993](https://github.com/dialog-db/dialog-db/pull/1993), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481) and the first part of [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
+
+What a rule is called is no part of what the rule is, so it is said of the form:
+`(deduce {:when #{…} :assert #{…}} @name :app.todo/overdue)`. A `:name` among the
+parts of a `deduce` was still taken, with a warning in a rule and with none in a
+rule about syntax.
+
+What this changes for you:
+
+- `(deduce {… :name :app/x})` and `(deduce HEAD :name :app/x …)` are
+  `Error::NameWithin`, in a rule and in a rule about syntax. The message shows the
+  form with `@name`. `induce` and `effect` refused `:name` before.
+- A rule about syntax takes `@name`, and any other `@key value` a claim is
+  declared for. Each is stored as a fact beside the rule, as for any other rule.
+  All of them were refused there before.
+- `(deduce {…} name: :app/x)`, beside the map, is refused too.
+- A rule about syntax whose template writes a `deduce` with a `:name` is refused
+  where it is written.
+- The warning about a `:name` in a rule is gone.
+- An `@name` on a form that stands in the same document as a rule about syntax is
+  stored.
+
+Why: the same rule under two names is one rule, and one way to write the name says
+so.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity. A name was never
+  part of it.
+- A document that writes `:name` in a `deduce` has to write `@name`: after the map,
+  or in the same place where the head comes first.
+- A rule about syntax that is already stored, or that a peer wrote, and whose
+  template writes a `deduce` with a `:name`, is used as before. The rule it gives
+  has no name, as before, and each use is warned of it.
+- An older release reads the name of a rule about syntax as a fact like any other,
+  and does nothing with it.
 
 ### A premise that needs a value refuses a blank
 
@@ -109,9 +596,9 @@ the app reads in place cannot be told from one that failed.
 - Nothing stored is rewritten, and no fact is stored in a new form.
 - A rule that retracts a number through a claim of a number type is stored with
   that type, so it is another rule than the one an earlier release stored for
-  the same document. An effect submitted again under its name replaces the
-  earlier one. An `induce` with no name submitted again stands beside it:
-  retract the earlier one.
+  the same document. An effect or an `induce` submitted again stands beside the
+  earlier one, under the same name too, and both fire: retract the earlier one
+  first.
 - A rule stored before that retracts a number written out says the type the
   number was spelled in, `natural` for a `4`, and is now retracted through
   that. An older release retracts the number the rule names, as it did.
@@ -189,9 +676,9 @@ For [#1876](https://github.com/dialog-db/dialog-db/issues/1876) and
 What this changes for you:
 
 - A pattern `(app/p ... _)` fits `(app/p {:a 1})`. It fitted parts in order
-  alone, and said nothing of the uses it left out. `(app/p ... ?rest)` does not
-  fit it, as before: `?rest` is a list of parts.
-- `(option ?note)` may stand as the value of a key in the named parts of a form
+  alone, and said nothing of the uses it left out. So does
+  `(app/p ... ?rest)`, by the entry above on structs.
+- `(option ?note)` may stand as the value of a key in a struct of a form
   whose word is an author's. It was refused there
   (`CollectedError::NothingLeftOut`). Where the other macro needs the key, the
   use is refused.
@@ -1256,14 +1743,9 @@ What this changes for you:
   `integer`, so the record was refused where a subject was written.
 - Under a claim of `integer`, `(:app/sum {:of 3})` is refused. It was taken
   as `3`.
-- `(todo {:of 3})`, a call of anything but a relation, is `(todo 3)` as
-  before.
 - In a rule about syntax, the pattern `(?w {:of ?v})`, and `(_ {:of ?v})`,
-  takes a relation's record and a word's one part, and no longer the bare
-  value of a relation, `(:app/sum 3)`: write `(?w ?v)` for it. Inside a set
-  or after `...` such a call is refused when the rule is written.
-- `(?w ... ?rest)` no longer takes `(:app/sum {:of 3})`, as it takes no
-  other record.
+  takes a relation's record, and no longer its bare value, `(:app/sum 3)`:
+  write `(?w ?v)` for it.
 
 Why: a value that is changed on its way in is found wrong only when it is
 read.
@@ -1524,7 +2006,7 @@ the expansion.
 ```clj
 ; before
 (deduce {:when #{(expand (app/overdue ?t)) (:keyword ?r)}
-         :assert #{(syntax (?t :todo/overdue true))} :name :app/overdue})
+         :assert #{(syntax (?t :todo/overdue true))}} @name :app/overdue)
 
 ; now
 (deduce (?f :syntax/expansion* `(?t :todo/overdue true))
@@ -1586,7 +2068,7 @@ among the premises of a rule, under `(unless …)`, in a head and in markup.
 
 ```clj
 (deduce {:when #{(expand (app/overdue ?t))}
-         :assert #{(syntax (?t :todo/overdue true))} :name :app/overdue})
+         :assert #{(syntax (?t :todo/overdue true))}} @name :app/overdue)
 
 (concept (?t :todo/on-time {:title ?title})
   (?t :todo/title ?title)
@@ -1738,6 +2220,32 @@ can be asked.
 #### Compatibility and migration
 
 - Nothing stored or synced changes, and there is nothing to run.
+
+### Two optional reads of one value answer the same whichever runs first
+
+[#1927](https://github.com/dialog-db/dialog-db/pull/1927), for [#1895](https://github.com/dialog-db/dialog-db/issues/1895).
+
+An `OptionalAttributeQuery` that finds nothing says that the value is missing,
+and a second read of the value is held against that. With a variable for its
+`cause`, its `deduced` or its layer, the second read answered otherwise than it
+does when it runs first.
+
+What this changes for you:
+
+- A variable bound by nothing is missing after the second read, as the value
+  is. It stayed unbound.
+- A row that binds the `cause` or `deduced` of the second read to a value is
+  dropped, since no fact matched it. It was kept.
+- Where the first read left missing the layer, the `cause` or the `deduced`
+  that the second names too, the second finds a value whatever those are of it,
+  and the row is dropped. It looked for none, said that a stored value was
+  missing, and the row was kept.
+- On a branch large enough that the reads are merged instead of made one row
+  at a time, the answer is the same as on a small one. A `deduced` that nothing
+  bound stayed unbound there, and a row that bound the `cause` was kept.
+
+Why: the planner chooses which premise runs first and how the reads are made, and
+neither choice may show in an answer.
 
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
@@ -2880,10 +3388,6 @@ What this changes for you:
   :a)`, the value does.
 - To ask whether the value elected among every type is `:a`, read it in a rule
   of its own and compare what that concludes.
-- Not yet so where a rule concludes into the relation read
-  ([#1530](https://github.com/dialog-db/dialog-db/issues/1530)): with `1` and then
-  `"x"` stored in `:k/e` and a `deduce` that concludes `:k/e`, `(?t :k/e ?v) (?v
-  = 1)` holds in a select and not in a rule, an effect or an `induce`.
 - A tie refuses nothing it did not refuse: a constant no value of the
   variable's type equals holds of no row, as before.
 
@@ -3817,7 +4321,7 @@ There is one definition now, and every read asks it:
 What this changes for you:
 
 - **A number written in a read**, `(?p :a/f 1)`, finds the `1` and the `1.0` and not the `1.5`, in a select and in the body of a `deduce`, a rule and a concept alike. A constant given for a concept's member meets the number the concept concluded.
-- **A constant read of a derived field of one value**, `(?p :d/v 1)`, elects among the values of the constant's type in a rule, a concept, an effect and an `induce`, as it did in a select and does over a stored field. Where two rules conclude a `1` and an `"x"` for one entity, those forms found neither before. Where the two values are both stored, and some rule concludes into the field too, those forms still miss the older one ([#1530](https://github.com/dialog-db/dialog-db/issues/1530)).
+- **A constant read of a derived field of one value**, `(?p :d/v 1)`, elects among the values of the constant's type in a rule, a concept, an effect and an `induce`, as it did in a select and does over a stored field. Where two rules conclude a `1` and an `"x"` for one entity, those forms found neither before.
 - **`coalesce`** meets a number another read bound by its value, so a chosen `1.0` meets a natural `1` in every premise order.
 - **A number under a claim that reads it as another.** A peer's `4.3` stored under `integer` is found by the constant `4.3`, not by `4`. A variable still reads it as `4`. A constant the claim's type reads no number as, `-3` under `natural`, answers nothing.
 - **A literal where a `float` stands** is still the float nearest it, in a write, a read, under `unless` and in `(?v = K)` alike, and is met exactly after that: `9007199254740993` is `9007199254740992.0`. A natural 2^53 + 1 that a peer or an older release stored under `float` is therefore found by no literal under that claim, while a variable reads it as 2^53. A decimal `0.10000000000000000001` stored beside a `0.1` is not found by `0.1`.
@@ -4155,6 +4659,39 @@ cannot fold is refused, never read another way.
   laid family `dialog.n.h`. A commit already refused a fact under that
   name, and a read never answers a stored one. An older release reads
   what this one writes as before.
+
+### A field a rule concludes into elects among the values of the type asked for
+
+[#1799](https://github.com/dialog-db/dialog-db/pull/1799), for
+[#1530](https://github.com/dialog-db/dialog-db/issues/1530).
+
+A field of one value may hold `1` and then `"x"`, and a read for a number
+answers `1`. Once a rule concluded into the same relation, the read elected
+`"x"` before it looked at the type, and found nothing.
+
+What this changes for you:
+
+- With `1` and then `"x"` stored in `:k/e`, and a `deduce` that concludes
+  `:k/e`, `(?t :k/e ?v) (?v = 1)` and `(?t :k/e 1)` answer `1` in a rule, a
+  concept, an effect and an `induce`, as they do where no rule concludes there.
+  `unless` over such a read no longer holds.
+- The same goes for a written entity or text, and for a blank with a type,
+  `(?t :k/e (integer _))`.
+- So it is where the rules are on a cycle, `(deduce (?x :k/e ?v) (?x :k/up ?y)
+  (?y :k/e ?v))`. The value such a read elects is an answer to that read
+  alone, so it may be one the rules of the cycle conclude nothing from. Two
+  reads on a cycle still differ (#1824): that of a rule on it which itself
+  reads by a type, and one whose own typed variable changes what it concludes.
+- A read of any type, `(?t :k/e ?v)`, elects the newest value of all, as before.
+
+Why: that a rule may conclude a relation should not change what a stored value
+of it answers.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and there is nothing to run. A stored rule with such
+a read answers by this once it is read by this release, so a replica of an older
+release may derive differently until it is upgraded.
 
 ### Breaking: a check defines nothing until its document is on the branch
 
@@ -6468,7 +7005,7 @@ shape that a replica already holds, or that a peer sends, is set aside and
 reported as before. It refuses no commit, not even one that writes it again. A
 new rule that closes such a cycle with it is refused.
 
-### Breaking: a premise of a definition that names no layer reads `:memory`, and what a definition derives is in no layer
+### Breaking: a premise of a definition that names no layer reads `:memory`
 
 [#1591](https://github.com/dialog-db/dialog-db/pull/1591), for [#1261](https://github.com/dialog-db/dialog-db/issues/1261).
 
@@ -6478,12 +7015,9 @@ in `!` reads `:channel`. It is so whatever reads the definition, at any depth,
 in a fold, under `unless`, for an optional premise and on a cycle of rules. It
 read every layer, or the layer the definition was read in.
 
-What a definition derives is stored in no layer. A read finds it that names no
-layer, `:in :memory` or `:in _`; any other layer, and `:in ?layer`, find stored
-facts only. A variable tied to the primary is the primary, so
-`(?l = :memory) (?t :title ?v :in ?l)` finds what is derived, while
-`(?t :at ?l) (?t :title ?v :in ?l)`, whose layer a fact gives, finds stored facts
-only where that layer is `:memory` too.
+What a definition whose head names no layer derives is in the primary. A read
+finds it that names no layer, `:in :memory`, `:in _` or `:in ?layer`, and one of
+any other layer does not.
 
 With the titles `"mem1"` of `t:1` and `"mem2"` of `t:2` in the primary, and
 `"ses1"` of `t:1` and `"ses3"` of `t:3` in the session, a concept of a title:
@@ -6500,10 +7034,8 @@ What this changes for you:
 - A definition that has to see the session, a durable layer or every layer
   says so on its premises, `:in :session` or `:in _`. Writing it on the read of
   the definition does not do it.
-- A read of a definition `:in` a layer other than the primary, or `:in ?layer`,
-  is refused at the check with `Error::InNoLayer` where the relation is
-  only ever a definition's. Where a `claim` lets it hold stored facts, the read
-  finds those.
+- A read of a view `:in` a layer other than the primary, or `:in ?layer`, is
+  refused at the check with `Error::InNoLayer`.
 - A recursive definition follows the primary's facts alone unless its premises
   name another layer. It followed every layer's.
 - A rule built in Rust whose premise names no layer reads every layer, as it

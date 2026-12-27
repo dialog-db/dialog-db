@@ -16,6 +16,7 @@ const HELD: &str = r#"
     (claim (:todo/title text) :app.todo/title)
     (claim (:todo/flag text) :app.todo/flag)
     (claim (:todo/any any) :app.todo/flag)
+    (claim (:c/opt {:x text :y (option text)}) :demo.c/opt)
     (concept (?t :c/opt {:x ?x :y (option ?y)}) (?t :todo/title ?x) (?t :todo/flag (option ?y)))
     (assert (t:1 :todo/title "with" :todo/flag "f"))
     (assert (t:2 :todo/title "without"))
@@ -27,7 +28,10 @@ async fn read(body: &str) -> Result<(Vec<String>, usize)> {
     notebook.submit(HELD).await?;
     let selected = notebook.submit(&format!("(select {body})")).await?.0;
     notebook
-        .submit(&format!("(concept (?t :c/read {{:x ?x :y ?y}}) {body})"))
+        .submit(&format!(
+            "(claim (:c/read {{:x any :y (option any)}}) :demo.c/read)
+                          (concept (?t :c/read {{:x ?x :y ?y}}) {body})"
+        ))
         .await?;
     let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
     rows.sort();

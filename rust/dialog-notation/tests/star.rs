@@ -427,6 +427,7 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
 const CARDS: &str = r#"
     (claim (:doc/local* {:rank integer :title text}) :app.doc/local)
     (claim (:doc/shared* {:rank integer :title text}) :app.doc/shared)
+    (claim (:doc/card {:rank any :title any}) :demo.doc/card)
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
@@ -520,11 +521,13 @@ const CARD_CLAIMS: &str = r#"
 
 /// The definition of the card that reads the local claim.
 const LOCAL_CARD: &str = r#"
+    (claim (:doc/card {:rank any :title any}) :demo.doc/card)
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))"#;
 
 /// The definition of the card that reads the shared claim.
 const SHARED_CARD: &str = r#"
+    (claim (:doc/card {:rank any :title any}) :demo.doc/card)
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/shared* {:rank ?r :title ?t}))"#;
 
@@ -711,8 +714,8 @@ fn it_refuses_a_record_elected_by_two_fields() -> Result<()> {
 /// written again, are not refused.
 #[dialog_common::test]
 async fn it_refuses_a_second_claim_of_an_attribute_with_the_other_cardinality() -> Result<()> {
-    let one = "(claim (:todo/tag text) :app.todo/tag)";
-    let many = "(claim (:todo/tags* text) :app.todo/tag)";
+    let one = "(claim :todo/tag :the app.todo/tag :as text)";
+    let many = "(claim :todo/tags* :the app.todo/tag :as text)";
     for (first, second) in [(one, many), (many, one)] {
         let refused = refusals(&format!("{first}\n{second}"))?;
         assert!(

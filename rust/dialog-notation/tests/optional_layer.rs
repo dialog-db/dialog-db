@@ -18,8 +18,8 @@ use session::Notebook;
 /// that holds none of its, `doc:3` with an entity no layer has the name of,
 /// `doc:4` with a layer its note is not in, and `doc:5` with one of the two
 /// that hold a note of it. `:doc/lent*` holds the same as `:doc/shared*`,
-/// derived, and `:doc/memo` as the primary's `:doc/note`: derived, it is in
-/// no layer, so no document has a memo in the layer it is shared with.
+/// derived, and `:doc/memo` as the primary's `:doc/note`, concluded in the
+/// primary, so `doc:5` alone has a memo in the layer it is shared with.
 const DOCUMENTS: &str = r#"
 (claim (:doc/title text) :app.doc/title)
 (claim (:doc/shared* entity) :app.doc/shared)
@@ -70,13 +70,14 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         "(?d :doc/lent* ?l)",
     ] {
         for note in ["note", "memo"] {
-            let at_memo = note == "memo";
+            let of_session = if note == "memo" { "" } else { " :n \"hello\"" };
             let note = format!("(?d :doc/{note} (option ?n) :in ?l)");
             for body in orders(["(?d :doc/title ?t)", layer, &note]) {
                 at += 1;
                 let rows = match notebook
                     .submit(&format!(
-                        "(concept (?d :row/r{at}* {{:l ?l :t ?t :n (option ?n)}}) {body})
+                        "(claim (:row/r{at}* {{:l entity :n (option text) :t text}}) :demo.row/r{at})
+                         (concept (?d :row/r{at}* {{:l ?l :t ?t :n (option ?n)}}) {body})
                          (select (?d :row/r{at}* ?r))"
                     ))
                     .await
@@ -84,13 +85,12 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                     Ok((rows, _)) => rows,
                     Err(error) => vec![format!("{error:#}")],
                 };
-                let of = |held: &'static str| if at_memo { "" } else { held };
                 let expected: Vec<String> = [
-                    ("doc:1", ":session", of(" :n \"hello\""), "one"),
+                    ("doc:1", ":session", of_session, "one"),
                     ("doc:2", ":session", "", "two"),
                     ("doc:3", "memory:none", "", "three"),
                     ("doc:4", ":memory", "", "four"),
-                    ("doc:5", ":memory", of(" :n \"there\""), "five"),
+                    ("doc:5", ":memory", " :n \"there\"", "five"),
                 ]
                 .map(|(doc, layer, note, title)| {
                     format!("({doc} :row/r{at}* {{:l {layer}{note} :t \"{title}\"}})")
@@ -127,7 +127,8 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
             at += 1;
             let rows = match notebook
                 .submit(&format!(
-                    "(concept (?d :row/r{at}* {{:t ?t :n (option ?n)}}) {body})
+                    "(claim (:row/r{at}* {{:n (option text) :t text}}) :demo.row/r{at})
+                     (concept (?d :row/r{at}* {{:t ?t :n (option ?n)}}) {body})
                      (select (?d :row/r{at}* ?r))"
                 ))
                 .await
@@ -159,7 +160,8 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         let body = format!("(?d :doc/title {title}) (?d :doc/shared* ?l) {read}");
         let rows = match notebook
             .submit(&format!(
-                "(concept (?d :row/r{at}* {{:l ?l :n (option ?n)}}) {body})
+                "(claim (:row/r{at}* {{:l entity :n (option text)}}) :demo.row/r{at})
+                 (concept (?d :row/r{at}* {{:l ?l :n (option ?n)}}) {body})
                  (select (?d :row/r{at}* ?r))"
             ))
             .await
@@ -184,7 +186,8 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         at += 1;
         notebook
             .submit(&format!(
-                "(concept (?d :row/r{at}* {{:l ?l :n (option ?n) :a (option ?a)}}) {body})"
+                "(claim (:row/r{at}* {{:a (option text) :l entity :n (option text)}}) :demo.row/r{at})
+                 (concept (?d :row/r{at}* {{:l ?l :n (option ?n) :a (option ?a)}}) {body})"
             ))
             .await?;
         let expected: Vec<String> = [

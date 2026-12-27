@@ -85,7 +85,7 @@ async fn it_takes_every_example() -> Result<()> {
         format!("{PERSON} {FRIEND} (app/friend person:bob {{:name \"Bob\" :nick \"B\"}})"),
         format!("{GREET} {NUMBER} (app/greet person:ada \"Hello\")"),
         format!("{TAGGED} (app/tagged todo:1 :later)"),
-        format!("{MEMO} (app/memo-kind :memo/kind)"),
+        format!("{MEMO} (claim (:memo/kind text) :demo.memo/kind) (app/memo-kind :memo/kind)"),
     ] {
         assert_eq!(said(&text).await?, (Vec::new(), 0), "{text}");
     }
