@@ -6092,22 +6092,26 @@ mod tests {
             "the carried footprint keeps riding rules-free commits"
         );
 
-        let stamp: InductiveRule = serde_json::from_value(json!({
-            "assert!": {
-                "with": { "target": { "the": "result.carry/target", "as": "entity:" } }
-            },
-            "when": [{
-                "assert": {
-                    "with": { "target": { "the": "cmd.carry/target", "as": "entity:" } }
+        let stamping = |on: &str| -> InductiveRule {
+            serde_json::from_value(json!({
+                "assert!": {
+                    "with": { "target": { "the": "result.carry/target", "as": "entity:" } }
                 },
-                "where": {
-                    "this": { "?": { "name": "this" } },
-                    "target": { "?": { "name": "target" } }
-                }
-            }]
-        }))
-        .expect("rule compiles");
-        let install = branch.transaction().assert(stamp.clone());
+                "when": [{
+                    "assert": {
+                        "with": { "target": { "the": on, "as": "entity:" } }
+                    },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "target": { "?": { "name": "target" } }
+                    }
+                }]
+            }))
+            .expect("rule compiles")
+        };
+        let stamp = stamping("cmd.carry/target");
+        let stays = stamping("cmd.stays/target");
+        let install = branch.transaction().assert(stamp.clone()).assert(stays);
         install.commit().publish().perform(&operator).await?;
         branch.refresh(&operator).await?;
         let head = branch.revision().expect("committed");
@@ -6124,7 +6128,8 @@ mod tests {
             "a withdrawal drops the footprint; the next dispatch rescans"
         );
 
-        // Read ahead of a commit, it is kept for the commit of that head.
+        // Read ahead of a commit, it is kept for the commit of that head,
+        // with what the rule that stays watches.
         branch.transaction().read_ahead(&operator).await;
         let ahead = branch.rule_cache().footprint(&head);
         let ahead = ahead.expect("what was read ahead is kept");
