@@ -43,9 +43,9 @@ const ORDERS: [[usize; 3]; 6] = [
 ];
 
 /// Asserts, retracts and asserts again `number` beside the cycle, in every
-/// order of the rules. While it is stored each read answers the one row, and
-/// the relation holds `total` values; after it, none.
-async fn assert_answers_once(number: &str, total: usize) -> Result<()> {
+/// order of the rules. While it is stored each read answers the one row, and a
+/// count of what an integer reads is of that one; after it, none.
+async fn assert_answers_once(number: &str) -> Result<()> {
     for order in ORDERS {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;
@@ -63,12 +63,11 @@ async fn assert_answers_once(number: &str, total: usize) -> Result<()> {
             kept.poll(&notebook.operator).await?;
             let at = format!("{number}, rules {order:?}, after {step}");
             assert_eq!(kept.results().len(), usize::from(stored), "live: {at}");
-            let count = format!("(p:3 :z/total {total})");
             for (select, row) in [
                 ("(select (?p :x/vi* ?v))", "(p:3 :x/vi* 2)"),
                 ("(select (?p :y/w* ?v))", "(p:3 :y/w* 2)"),
                 ("(select (?p :z/copy* ?v))", "(p:3 :z/copy* 2)"),
-                ("(select (?p :z/total ?v))", count.as_str()),
+                ("(select (?p :z/total ?v))", "(p:3 :z/total 1)"),
             ] {
                 let rows = notebook.submit(select).await?.0;
                 let expected = if stored {
@@ -89,10 +88,10 @@ async fn assert_answers_once(number: &str, total: usize) -> Result<()> {
 /// integer reads both as 2.
 #[dialog_common::test]
 async fn it_answers_a_row_of_a_cycle_and_of_a_rule_beside_it_once() -> Result<()> {
-    assert_answers_once("2.5", 2).await
+    assert_answers_once("2.5").await
 }
 
 #[dialog_common::test]
 async fn it_answers_once_where_the_number_beside_a_cycle_is_the_same() -> Result<()> {
-    assert_answers_once("2.0", 1).await
+    assert_answers_once("2.0").await
 }
