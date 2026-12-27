@@ -3418,9 +3418,7 @@ mod tests {
 
     use crate::error::TypeError;
 
-    use crate::Entity;
     use crate::concept::query::ConceptRules;
-    use crate::rule::DeduceDescriptor;
     use crate::rule::deductive::DeductiveRule;
     use crate::rule::deductive::descriptor::DeductiveRuleDescriptor;
 
@@ -3752,7 +3750,7 @@ mod tests {
             "as": "entity:" });
         let title = json!({ "the": "doc/title", "as": "text:" });
         let var = |name: &str| json!({ "?": { "name": name } });
-        let compile = |with: Value, conformed: bool| {
+        let compile = |with: serde_json::Value, conformed: bool| {
             let (with, field) = match conformed {
                 false => (with, "parts"),
                 true => (

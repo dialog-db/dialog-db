@@ -162,7 +162,7 @@ fn it_reads_back_a_rule_that_says_a_fact_twice() -> Result<()> {
     for name in ["a", "b"] {
         let said = writes("xyz.o/e", &variable(name));
         let other = writes("xyz.o/f", &variable("v"));
-        let once = stored_with(&[said.clone()], &when, &[])?;
+        let once = stored_with(std::slice::from_ref(&said), &when, &[])?;
         assert_eq!(once.0, once.1);
         assert_eq!(
             stored_with(&[said.clone(), said.clone()], &when, &[])?,

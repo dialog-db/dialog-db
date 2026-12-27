@@ -99,8 +99,14 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
     let steps = rules(&sent(definition)?, description.as_deref(), label)?;
     for step in &steps {
         match step {
-            Step::Deduce(rule) => kept(&rule.this(), &rule.encode())?,
-            Step::Induce(rule) => kept(&rule.this(), &rule.encode())?,
+            Step::Deduce(rule) => {
+                let read = DeductiveRule::decode(&rule.encode());
+                kept(&rule.this(), read.map(|read| read.this()))?;
+            }
+            Step::Induce(rule) => {
+                let read = InductiveRule::decode(&rule.encode());
+                kept(&rule.this(), read.map(|read| read.this()))?;
+            }
             _ => {}
         }
     }
@@ -111,13 +117,10 @@ pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<C
     })
 }
 
-/// Refuse the rule `entity` where `body`, what a branch would store of it,
-/// reads back as another rule or as none ([`Error::Unkept`]): a commit
+/// Refuse the rule `entity` where `read`, what the body a branch would store
+/// of it reads back as, is another rule or none ([`Error::Unkept`]): a commit
 /// refuses it, and a branch that holds it sets it aside.
-fn kept(entity: &Entity, body: &[u8]) -> Result<(), Error> {
-    let read = DeductiveRule::decode(body)
-        .map(|rule| rule.this())
-        .or_else(|_| InductiveRule::decode(body).map(|rule| rule.this()));
+fn kept(entity: &Entity, read: Result<Entity, String>) -> Result<(), Error> {
     let found = match read {
         Ok(read) if read == *entity => return Ok(()),
         Ok(read) => read.to_string(),
@@ -1076,7 +1079,7 @@ mod tests {
     /// rule's, and takes one whose body is its own.
     #[dialog_common::test]
     fn it_refuses_a_rule_whose_body_is_not_its_own() -> Result<(), String> {
-        let rule = |read: &str| -> Result<(Entity, Vec<u8>), String> {
+        let rule = |read: &str| -> Result<DeductiveRule, String> {
             let field = |the: &str| serde_json::json!({ "with": { "is": { "the": the } } });
             let variable = |name: &str| serde_json::json!({ "?": { "name": name } });
             let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
@@ -1087,17 +1090,17 @@ mod tests {
                 }]
             }))
             .map_err(|error| error.to_string())?;
-            let rule = descriptor.compile().map_err(|error| error.to_string())?;
-            Ok((rule.this(), rule.encode()))
+            descriptor.compile().map_err(|error| error.to_string())
         };
         let (one, other) = (rule("xyz.s/a")?, rule("xyz.s/b")?);
-        assert!(kept(&one.0, &one.1).is_ok());
-        let refused = kept(&one.0, &other.1);
+        let read = |body: &[u8]| DeductiveRule::decode(body).map(|rule| rule.this());
+        assert!(kept(&one.this(), read(&one.encode())).is_ok());
+        let refused = kept(&one.this(), read(&other.encode()));
         assert!(
-            matches!(&refused, Err(Error::Unkept(_, read)) if *read == other.0.to_string()),
+            matches!(&refused, Err(Error::Unkept(_, read)) if *read == other.this().to_string()),
             "{refused:?}"
         );
-        let refused = kept(&one.0, b"no body");
+        let refused = kept(&one.this(), read(b"no body"));
         assert!(matches!(refused, Err(Error::Unkept(..))), "{refused:?}");
         Ok(())
     }
