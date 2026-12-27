@@ -345,7 +345,8 @@ async fn it_finds_no_derived_row_in_a_layer_named_or_bound() -> Result<()> {
 /// A layer beside the primary that holds nothing of the cell a write changes
 /// costs the poll after that write nothing. Something always stands beside
 /// it, a notation query's own rules on the session overlay, so what a poll
-/// counts on both sides for it, every poll pays: 68 rows here, and not 51.
+/// counts on both sides for it, every poll pays. One evaluation reads the
+/// facts of the few rows alone, so it answers here, and not the join.
 #[dialog_common::test]
 async fn it_reads_no_more_for_a_fact_beside_that_a_write_does_not_touch() -> Result<()> {
     let rules = r#"(concept (?i :o/row* {:k ?k :b ?b})
@@ -380,7 +381,7 @@ async fn it_reads_no_more_for_a_fact_beside_that_a_write_does_not_touch() -> Res
         assert_eq!(kept.results().len(), 4);
         read.push((kept.rows_read()).zip(before).map(|(now, then)| now - then));
     }
-    assert_eq!(read, [Some(51); 3]);
+    assert_eq!(read, [Some(18); 3]);
     Ok(())
 }
 

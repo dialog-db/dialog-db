@@ -177,10 +177,13 @@ async fn it_reads_little_for_a_change_a_named_page_does_not_show() -> Result<()>
     // rule derives, which then reads the page's items once.
     let page = [[2, 3], [2, 3]];
     let beside = [[213, 214], [813, 814]];
+    // The four rows of the item appended are read once more, to weigh the way
+    // it is answered by, however many items there are.
+    let hidden = [[217, 214], [817, 814]];
     for (text, pinned) in [
         (PAGE, page),
         (SHOWN_BY_PAGE, beside),
-        (HIDDEN_BY_PAGE, beside),
+        (HIDDEN_BY_PAGE, hidden),
     ] {
         let mut read = Vec::new();
         for items in [200, 800] {
@@ -243,9 +246,9 @@ async fn it_answers_a_window_over_lists_the_cheaper_way() -> Result<()> {
     for at in 20..40 {
         read.push(kept.after(&moved(at)).await?);
     }
-    let mut pinned = [868; 20];
+    let mut pinned = [877; 20];
     // The first move leaves two lists of the first window and enters one.
-    (pinned[0], pinned[16]) = (1_008, 1_736);
+    (pinned[0], pinned[16]) = (1_052, 1_756);
     assert_eq!(read, pinned);
     let mut read = Vec::new();
     for round in 0..6 {
