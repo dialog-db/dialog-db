@@ -383,7 +383,7 @@ impl<Q> Nested<Q> {
 
 /// `fold`, the level at `depth` of `levels`; every level but the root
 /// projected for the level above.
-fn level<Q: Application, I>(
+fn level<Q: Application, I: Application>(
     view: &str,
     levels: &[Level],
     depth: usize,
