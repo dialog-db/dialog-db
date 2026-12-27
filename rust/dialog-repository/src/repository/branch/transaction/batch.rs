@@ -2665,7 +2665,10 @@ async fn refuse_self_test(
 ) -> Result<(), CommitError> {
     let mut refused: Vec<(Entity, &DeductiveRule, RuleError)> = rules
         .iter()
-        .filter_map(|rule| Some((rule.this(), rule, RuleError::tests_itself(rule)?)))
+        .filter_map(|rule| {
+            let reason = RuleError::tests_itself(rule)?;
+            Some((rule.this(), rule, reason))
+        })
         .collect();
     if refused.is_empty() {
         return Ok(());

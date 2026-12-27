@@ -540,23 +540,22 @@ fn read_key(query: &ConceptQuery) -> By {
 /// cardinality one, or one that declares a selective aggregator. It
 /// has no cell of its own to rewrite.
 fn decides(rule: &DeductiveRule, index: usize, query: &ConceptQuery) -> bool {
-    let named = |term: &Term<Any>| term.name().map(str::to_string);
     let Some((name, _)) = query.predicate.attribute_field() else {
         return query.predicate.with().iter().any(|(name, field)| {
             (field.pick().is_some() || field.cardinality() == Cardinality::One)
                 && decides_on(rule, index, query.terms.get(name))
         });
     };
-    let this = query.terms.get("this").and_then(named);
-    let node = ProgramAnalysis::node(&query.predicate);
-    let rewrites = this.as_deref() == Some("this")
-        && rule.conclusion().with().iter().any(|(_, field)| {
-            ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)) == node
-        });
-    if rewrites {
+    if !decides_on(rule, index, query.terms.get(name)) {
         return false;
     }
-    decides_on(rule, index, query.terms.get(name))
+    if query.terms.get("this").and_then(Term::name) != Some("this") {
+        return true;
+    }
+    let node = ProgramAnalysis::node(&query.predicate);
+    let mut concluded = rule.conclusion().with().iter();
+    !concluded
+        .any(|(_, field)| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)) == node)
 }
 
 /// Whether `rule` decides on the value `term` binds in its premise
@@ -566,6 +565,8 @@ fn decides_on(rule: &DeductiveRule, index: usize, term: Option<&Term<Any>>) -> b
     let mut carried: HashSet<String> = match term {
         None => return false,
         Some(Term::Constant(_)) => return true,
+        // No other premise is there to decide.
+        _ if rule.analysis().premises.len() == 1 => return false,
         Some(term) => match named(term) {
             Some(variable) => HashSet::from([variable]),
             None => return false,
@@ -682,6 +683,10 @@ fn makes_another<'a>(
     index: usize,
     read: impl IntoIterator<Item = &'a Term<Any>>,
 ) -> bool {
+    // No other premise is there to make one.
+    if rule.analysis().premises.len() == 1 {
+        return false;
+    }
     // How much deeper than what the premise binds the deepest value of each
     // variable holds it.
     let mut depths: HashMap<String, isize> = read
@@ -743,6 +748,10 @@ fn makes_another<'a>(
 /// Whether `rule` makes another value ([`makes_another`]) of what a premise
 /// reading a concept `among` says binds.
 fn makes_another_of(rule: &DeductiveRule, among: impl Fn(&Entity) -> bool) -> bool {
+    // No other premise is there to make one.
+    if rule.analysis().premises.len() == 1 {
+        return false;
+    }
     let premises = rule.analysis().premises().enumerate();
     premises.into_iter().any(|(index, premise)| {
         let read = match premise {
@@ -857,7 +866,8 @@ struct Testing {
 }
 
 impl Testing {
-    /// How `rule` may.
+    /// How `rule` may, but for each of its premises
+    /// ([`premise`](Self::premise)).
     fn of(rule: &DeductiveRule) -> Self {
         if !rule.reduce().is_empty() {
             return Self {
@@ -865,16 +875,22 @@ impl Testing {
                 ..Self::default()
             };
         }
-        let mut found = Self::default();
-        for (index, premise) in rule.analysis().premises().enumerate() {
-            if let Premise::Assert(Proposition::Attribute(read)) = premise {
-                found.opaque |= read.unrewritten_collection_read().is_some();
-                found.passes |=
-                    read.cardinality() == Cardinality::One && !tests(rule, index, premise);
-            }
+        Self {
+            makes: makes_another_of(rule, |_| true),
+            ..Self::default()
         }
-        found.makes = makes_another_of(rule, |_| true);
-        found
+    }
+
+    /// Add how `premise`, one of the rule's, may, where it `tests` for
+    /// absence by itself or not.
+    fn premise(&mut self, premise: &Premise, tests: bool) {
+        if self.folds {
+            return;
+        }
+        if let Premise::Assert(Proposition::Attribute(read)) = premise {
+            self.opaque |= read.unrewritten_collection_read().is_some();
+            self.passes |= read.cardinality() == Cardinality::One && !tests;
+        }
     }
 }
 
@@ -2996,8 +3012,11 @@ impl ProgramAnalysis {
             naming.reads(premise);
         }
         let read = settle(naming.list, needed);
+        let mut testing = Testing::of(rule);
         for (index, premise) in rule.analysis().premises().enumerate() {
-            if tests(rule, index, premise) {
+            let tests = tests(rule, index, premise);
+            testing.premise(premise, tests);
+            if tests {
                 naming.reads(premise);
             }
         }
@@ -3008,7 +3027,7 @@ impl ProgramAnalysis {
             needed,
             read,
             builds: deepening::builds(rule),
-            testing: Testing::of(rule),
+            testing,
         }
     }
 
