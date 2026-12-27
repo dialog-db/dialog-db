@@ -33,7 +33,9 @@ use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, w
 /// declared for it, or, where none is, into the claim it infers for itself,
 /// its record typed by its premises (`document.rs`).
 ///
-/// A head that is any other fact is refused.
+/// A head may name the layer it concludes in, `:in :session` or `:in
+/// ?layer`, as a `deduce`'s may (#1848). A head that is any other fact is
+/// refused.
 pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> {
     let Some(operand) = form.operand() else {
         return Ok(None);
@@ -46,11 +48,11 @@ pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> 
     else {
         return Ok(None);
     };
-    if let Some((subject, relation, value)) = derived(head) {
+    if let Some((subject, relation, value, layer)) = derived(head) {
         unnamed(form, operand)?;
         let bound = bound(subject, relation, value, body).map_err(|error| refused(form, error))?;
         if let Some((value, premises)) = bound {
-            let head = fact(subject, relation, value);
+            let head = fact(subject, relation, value, layer);
             let items = std::iter::once(head)
                 .chain(written(&attributes))
                 .chain(premises)
@@ -60,6 +62,15 @@ pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> 
         if let Some(name) = relation.as_label() {
             let election = Election::of(name, value).map_err(|error| refused(form, error))?;
             if let Some(election) = election {
+                if let Some(layer) = layer {
+                    return Err(refused(
+                        form,
+                        Error::Refused(format!(
+                            "{head} elects a record among all that match, and is said to be in \
+                             {layer}: such a concept is in `:memory`, and names no layer"
+                        )),
+                    ));
+                }
                 return Ok(Some(Made {
                     step: election.by.step(),
                     forms: election.forms(subject, relation, &attributes, body, tag),
@@ -70,7 +81,10 @@ pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> 
                 "deduce",
                 vec![
                     ("when", set(body.to_vec())),
-                    ("assert", set(vec![fact(subject, relation, value.clone())])),
+                    (
+                        "assert",
+                        set(vec![fact(subject, relation, value.clone(), layer)]),
+                    ),
                     ("name", relation.clone()),
                 ],
                 &attributes,
@@ -97,12 +111,15 @@ pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> 
 }
 
 /// The subject, the relation and the value of `head`, written as one fact
-/// of one subject.
-fn derived(head: &Syntax) -> Option<(&Syntax, &Syntax, &Syntax)> {
+/// of one subject, and the layer it says it is in, `:in ?layer`.
+fn derived(head: &Syntax) -> Option<(&Syntax, &Syntax, &Syntax, Option<&Syntax>)> {
     match head {
         Syntax::Application(subject, operand) if operand.terms.is_empty() => {
             match operand.items.as_slice() {
-                [relation, value] => Some((subject, relation, value)),
+                [relation, value] => Some((subject, relation, value, None)),
+                [relation, value, key, layer] if key.as_label() == Some("in") => {
+                    Some((subject, relation, value, Some(layer)))
+                }
                 _ => None,
             }
         }
@@ -110,12 +127,16 @@ fn derived(head: &Syntax) -> Option<(&Syntax, &Syntax, &Syntax)> {
     }
 }
 
-/// `(subject relation value)`.
-fn fact(subject: &Syntax, relation: &Syntax, value: Syntax) -> Syntax {
+/// `(subject relation value)`, `:in layer` where one is given.
+fn fact(subject: &Syntax, relation: &Syntax, value: Syntax, layer: Option<&Syntax>) -> Syntax {
+    let mut items = vec![relation.clone(), value];
+    if let Some(layer) = layer {
+        items.extend([keyword("in"), layer.clone()]);
+    }
     Syntax::Application(
         Box::new(subject.clone()),
         Parameters {
-            items: vec![relation.clone(), value],
+            items,
             terms: Default::default(),
         },
     )
@@ -201,7 +222,7 @@ fn bound(
             return Err(Error::Unsubstituted(
                 variable.to_string(),
                 binding.to_string(),
-                fact(subject, relation, value.clone()).to_string(),
+                fact(subject, relation, value.clone(), None).to_string(),
             ));
         }
         let given = BTreeMap::from([(variable.to_string(), list.clone())]);
@@ -529,7 +550,7 @@ impl Election {
             .chain(premises.iter().cloned())
             .chain([slotted.clone()])
             .collect();
-        let elected = std::iter::once(fact(subject, relation, self.record.clone()))
+        let elected = std::iter::once(fact(subject, relation, self.record.clone(), None))
             .chain(written(attributes))
             .chain([
                 of(self.by.read(), &self.ranks, subject, &self.rank),
