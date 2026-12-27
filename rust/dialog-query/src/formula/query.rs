@@ -508,6 +508,39 @@ mod tests {
     use crate::types::Any;
     use serde_json::json;
 
+    /// A `3` written bare as what a floor makes is read as the integer, the
+    /// same formula as one applied to it, and is read again from the body it
+    /// is stored as. A sum's numbers are of whichever type the row is, and
+    /// are read as they were written.
+    #[dialog_common::test]
+    fn it_reads_a_number_written_as_the_result_in_the_type_made() -> anyhow::Result<()> {
+        let mut terms = Parameters::new();
+        terms.insert("of".into(), Term::var("x"));
+        terms.insert("is".into(), Term::Constant(Value::UnsignedInt(3)));
+        let applied = FormulaQuery::from(Floor::<Numeric>::apply(terms)?);
+        assert_eq!(
+            applied.parameters().get("is"),
+            Some(&Term::Constant(Value::SignedInt(3)))
+        );
+        let written: FormulaQuery = serde_json::from_value(json!({
+            "assert": "math/floor",
+            "where": { "of": { "?": { "name": "x" } }, "is": 3 }
+        }))?;
+        assert_eq!(written, applied);
+        let stored = serde_json::to_value(&applied)?;
+        assert_eq!(serde_json::from_value::<FormulaQuery>(stored)?, applied);
+
+        let sum: FormulaQuery = serde_json::from_value(json!({
+            "assert": "math/sum",
+            "where": { "of": { "?": { "name": "x" } }, "with": 1, "is": 3 }
+        }))?;
+        assert_eq!(
+            sum.parameters().get("is"),
+            Some(&Term::Constant(Value::UnsignedInt(3)))
+        );
+        Ok(())
+    }
+
     fn assert_round_trip(fq: FormulaQuery, expected_name: &str, expected_fields: &[&str]) {
         let json = serde_json::to_value(&fq).unwrap();
 
