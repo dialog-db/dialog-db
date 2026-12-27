@@ -168,6 +168,8 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
+#[path = "last_installed_goes.rs"]
+mod last_installed_goes;
 #[path = "layer_after_commit.rs"]
 mod layer_after_commit;
 #[path = "layer_cardinality.rs"]
