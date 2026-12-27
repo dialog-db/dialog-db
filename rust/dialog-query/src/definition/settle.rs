@@ -170,6 +170,10 @@ fn names_of_write(write: &mut Write, names: &mut BTreeSet<String>) {
             each(of);
             each(by);
         }
+        Written::Fold(Fold::Pick { of, by, .. }) => {
+            each(of);
+            by.iter_mut().for_each(each);
+        }
     }
 }
 
