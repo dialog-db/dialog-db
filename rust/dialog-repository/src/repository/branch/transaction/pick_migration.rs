@@ -372,6 +372,15 @@ async fn the_upgrade_rewrites_ranked_reads_to_electors_and_reports_chains() -> R
         chained,
         "the chain is left as the release stored it"
     );
+    assert_eq!(
+        errors(&branch, &operator).await?,
+        [(
+            stored_by_release("reach_from_contact"),
+            "older: the body is in format 3, and `upgrade_rules` leaves it as it is (a chain of \
+             relations: user/email, user/phone): retract the rule and write it again"
+                .to_string()
+        )]
+    );
     assert!(
         read(&branch, &operator, "user/reach", "text:", "one", &alice)
             .await?

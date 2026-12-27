@@ -7,6 +7,8 @@ mod later_links_tests;
 #[cfg(test)]
 mod later_session_tests;
 #[cfg(test)]
+mod layer_head_migration;
+#[cfg(test)]
 mod migration;
 #[cfg(test)]
 mod oracle;

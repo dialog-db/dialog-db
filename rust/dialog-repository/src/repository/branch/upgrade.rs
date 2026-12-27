@@ -179,7 +179,7 @@
 //!
 //! [`DeductiveRule::stored_as`]: dialog_query::rule::DeductiveRule::stored_as
 
-use crate::rules::error::{Hydrated, RuleError, judge, stored as stored_body, unknown_layer};
+use crate::rules::error::{Hydrated, RuleError, read_as, stored as stored_body, unknown_layer};
 use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
@@ -210,6 +210,7 @@ use dialog_search_tree::nodes;
 use futures_util::TryStreamExt as _;
 use futures_util::stream;
 use serde_json::Value as Json;
+use std::fmt::{Display, Formatter, Result as FmtResult};
 
 use crate::CHANNEL;
 
@@ -498,6 +499,106 @@ pub(crate) fn moved_to(body: &[u8]) -> Option<Entity> {
     }
 }
 
+/// Why the upgrade leaves a stored body as it is.
+pub(crate) enum Left {
+    /// No rewriting reads it with its meaning ([`RulesUpgraded::unmapped`]).
+    Unmapped(Vec<Unmapped>),
+    /// It names a layer under no layer scheme
+    /// ([`RulesUpgraded::unknown_layers`]).
+    UnknownLayer(Entity),
+    /// It holds no rule this release reads, or one a commit refuses
+    /// ([`RulesUpgraded::undecodable`]).
+    Undecodable,
+}
+
+impl Display for Left {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self {
+            Left::Unmapped(unmapped) => {
+                let unmapped: Vec<String> = unmapped.iter().map(ToString::to_string).collect();
+                f.write_str(&unmapped.join("; "))
+            }
+            Left::UnknownLayer(layer) => write!(f, "it names {layer}, which is no layer"),
+            Left::Undecodable => f.write_str("it holds no rule this release can store"),
+        }
+    }
+}
+
+/// A rule the upgrade writes, of a body it read.
+struct Carried {
+    rule: Decoded,
+    /// Whether it named the earlier loopback, and names the channel now.
+    renamed: bool,
+    /// Whether it is no rule here, and is written to be set aside.
+    placed: bool,
+}
+
+/// What the upgrade writes for the rule `read` from the body `bytes` stored
+/// under `entity`, or why it leaves that.
+fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> {
+    // A rule naming the earlier loopback, `control:`, or a
+    // `control:<name>`, names the channel it is now.
+    let (rule, renamed) = match read.renamed() {
+        Some(rule) => (rule, true),
+        None => (read, false),
+    };
+    // A rule naming a layer under no layer scheme is refused by
+    // the commit that would install it again, and with it the
+    // whole upgrade: it is left as it is, and reported. Its
+    // entity keeps it, beside any body that moves from there.
+    if let Some(layer) = unknown_layer(&rule.hydrated()) {
+        return Err(Left::UnknownLayer(layer));
+    }
+    // A build of 0.6 wrote a tuple's pattern under the word a
+    // list's has now, so its body reads as another rule than its
+    // author wrote. It is under an entity that is not that
+    // rule's, and stays there, inert and reported.
+    if rule.identity() != *entity && says_list(bytes) {
+        return Err(Left::Undecodable);
+    }
+    // A rule whose body, as this release writes it, a commit
+    // would refuse is not installed: one body must not fail the
+    // upgrade of every other rule on the branch.
+    //
+    // One that concludes into the channel, an earlier release's
+    // deduction into `control:`, or into what is no layer, is no
+    // rule here, nor is one concluding a relation Dialog-DB keeps or only the
+    // notation lays (`Reserved`). It
+    // is moved or rewritten all the same, and written as
+    // machinery, past the commit's check, as a peer's would
+    // arrive: the branch then sets it aside and reports it,
+    // `dialog.rule/invalid`, and every other rule answers as
+    // before ([`RulesUpgraded::set_aside`]).
+    // What the upgrade writes is stored: judged as a commit judges
+    // it ([`stored`](crate::rules::error::stored)), so a body the commit installing it would
+    // refuse is set aside here, never left to fail every other
+    // rule's upgrade.
+    let placed = match stored_body(read_as(&rule.identity(), &rule.encode())) {
+        Ok(_) => false,
+        Err(
+            RuleError::ChannelConclusion { .. }
+            | RuleError::Placed { .. }
+            | RuleError::Reserved { .. },
+        ) => true,
+        Err(_) => return Err(Left::Undecodable),
+    };
+    Ok(Carried {
+        rule,
+        renamed,
+        placed,
+    })
+}
+
+/// Why [`Branch::upgrade_rules`] leaves the body `bytes`, stored under
+/// `entity`, as it is, or `None` where it moves or rewrites the rule.
+pub(crate) fn left_behind(entity: &Entity, bytes: &[u8]) -> Option<Left> {
+    match Decoded::read(bytes) {
+        Read::Rule(rule) => carry(entity, rule, bytes).err(),
+        Read::Unmapped(unmapped) => Some(Left::Unmapped(unmapped)),
+        Read::Undecodable => Some(Left::Undecodable),
+    }
+}
+
 /// Rename, in place, `term`, where it names a layer as `naming` says,
 /// from `control:` or `control:<name>` (or a prefix beginning with
 /// either) to its channel. Whether it did. A bound an ordering
@@ -693,69 +794,33 @@ impl UpgradeRules<'_> {
             {
                 upgraded.ordered_layers.push((stored.of.clone(), bounds));
             }
-            // A rule naming the earlier loopback, `control:`, or a
-            // `control:<name>`, names the channel it is now.
-            let (rule, renamed) = match read.renamed() {
-                Some(rule) => (rule, true),
-                None => (read, false),
+            let carried = match carry(&stored.of, read, bytes) {
+                Ok(carried) => carried,
+                Err(why) => {
+                    match why {
+                        Left::UnknownLayer(layer) => {
+                            let known = &mut upgraded.unknown_layers;
+                            if !known.iter().any(|(of, _)| *of == stored.of) {
+                                known.push((stored.of.clone(), layer));
+                            }
+                        }
+                        Left::Unmapped(_) | Left::Undecodable => {
+                            if !upgraded.undecodable.contains(&stored.of) {
+                                upgraded.undecodable.push(stored.of.clone());
+                            }
+                        }
+                    }
+                    left.push(stored.of);
+                    continue;
+                }
             };
-            // A rule naming a layer under no layer scheme is refused by
-            // the commit that would install it again, and with it the
-            // whole upgrade: it is left as it is, and reported. Its
-            // entity keeps it, beside any body that moves from there.
-            if let Some(layer) = unknown_layer(&rule.hydrated()) {
-                if !upgraded
-                    .unknown_layers
-                    .iter()
-                    .any(|(of, _)| *of == stored.of)
-                {
-                    upgraded.unknown_layers.push((stored.of.clone(), layer));
-                }
-                left.push(stored.of);
-                continue;
-            }
-            // A build of 0.6 wrote a tuple's pattern under the word a
-            // list's has now, so its body reads as another rule than its
-            // author wrote. It is under an entity that is not that
-            // rule's, and stays there, inert and reported.
-            if rule.identity() != stored.of && says_list(bytes) {
-                upgraded.undecodable.push(stored.of.clone());
-                left.push(stored.of);
-                continue;
-            }
-            // A rule whose body, as this release writes it, a commit
-            // would refuse is not installed: one body must not fail the
-            // upgrade of every other rule on the branch.
-            //
-            // One that concludes into the channel, an earlier release's
-            // deduction into `control:`, or into what is no layer, is no
-            // rule here, nor is one concluding a relation Dialog-DB keeps or only the
-            // notation lays (`Reserved`). It
-            // is moved or rewritten all the same, and written as
-            // machinery, past the commit's check, as a peer's would
-            // arrive: the branch then sets it aside and reports it,
-            // `dialog.rule/invalid`, and every other rule answers as
-            // before ([`RulesUpgraded::set_aside`]).
-            // What the upgrade writes is stored: judged as a commit judges
-            // it ([`stored`](crate::rules::error::stored)), so a body the commit installing it would
-            // refuse is set aside here, never left to fail every other
-            // rule's upgrade.
-            let judged = stored_body(judge(&rule.identity(), &rule.encode()));
-            if matches!(
-                judged,
-                Err(RuleError::ChannelConclusion { .. }
-                    | RuleError::Placed { .. }
-                    | RuleError::Reserved { .. })
-            ) {
-                if !placed.contains(&rule.identity()) {
-                    placed.push(rule.identity());
-                }
-            } else if judged.is_err() {
-                if !upgraded.undecodable.contains(&stored.of) {
-                    upgraded.undecodable.push(stored.of.clone());
-                }
-                left.push(stored.of);
-                continue;
+            let Carried {
+                rule,
+                renamed,
+                placed: aside,
+            } = carried;
+            if aside && !placed.contains(&rule.identity()) {
+                placed.push(rule.identity());
             }
             if renamed && !upgraded.renamed.contains(&stored.of) {
                 upgraded.renamed.push(stored.of.clone());

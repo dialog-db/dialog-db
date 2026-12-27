@@ -35,6 +35,7 @@ use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
+use crate::repository::branch::upgrade::left_behind;
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::{derives_attr, operator_attr, reads_attr, source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
@@ -48,10 +49,13 @@ pub enum RuleError {
     /// no rule here as it stands: it does not decode, or it decodes to a
     /// rule whose identity is not the entity it is stored under (a rule
     /// of format 4 or 5, whose identity moved when this release began
-    /// hashing a rule's writes). `Branch::upgrade_rules` rewrites it.
+    /// hashing a rule's writes). `Branch::upgrade_rules` rewrites it,
+    /// but one it leaves as it is, which its author has to write again.
     Older {
         /// The format the body names.
         format: u64,
+        /// Why the upgrade leaves it, where it does.
+        left: Option<String>,
     },
     /// The body is in a format newer than this release reads: a newer
     /// release reads it.
@@ -582,9 +586,17 @@ impl Display for RuleError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         write!(f, "{}: ", self.code())?;
         match self {
-            RuleError::Older { format } => write!(
+            RuleError::Older { format, left: None } => write!(
                 f,
                 "the body is in format {format}, which `upgrade_rules` rewrites to {FORMAT}"
+            ),
+            RuleError::Older {
+                format,
+                left: Some(why),
+            } => write!(
+                f,
+                "the body is in format {format}, and `upgrade_rules` leaves it as it is \
+                 ({why}): retract the rule and write it again"
             ),
             RuleError::Newer { format } => write!(
                 f,
@@ -774,6 +786,16 @@ pub(crate) enum Hydrated {
 pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError> {
     #[cfg(test)]
     judged::note();
+    read_as(entity, bytes)
+}
+
+/// [`judge`], for the upgrade and for what it would make of a body in an
+/// earlier format.
+pub(crate) fn read_as(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError> {
+    let older = |format| RuleError::Older {
+        format,
+        left: left_behind(entity, bytes).map(|left| left.to_string()),
+    };
     // The stamp is read once and handed to both readers: reading it
     // skips the whole rule.
     let stamp = Stamp::of(bytes);
@@ -816,7 +838,7 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         other => other,
     };
     if let Some(format) = format.filter(|format| *format < TERMS_FORMAT) {
-        return Err(RuleError::Older { format });
+        return Err(older(format));
     }
     match (deductive, inductive) {
         // A body in an earlier format that decodes but is not stored
@@ -826,7 +848,7 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         // identity. Only a body in the current format, whose identity is
         // the one this release gives it, is forged.
         (Ok(_), _) | (_, Ok(_)) => match format.filter(|format| *format < FORMAT) {
-            Some(format) => Err(RuleError::Older { format }),
+            Some(format) => Err(older(format)),
             None => Err(RuleError::Forged),
         },
         (Err(BodyError::IllTyped(reason)), _) | (_, Err(BodyError::IllTyped(reason))) => {
@@ -1688,7 +1710,7 @@ mod tests {
             .expect("a body");
             let judged = judge(&earlier, &bytes);
             assert!(
-                matches!(judged, Err(RuleError::Older { format: named }) if named == format),
+                matches!(judged, Err(RuleError::Older { format: named, .. }) if named == format),
                 "format {format}: {judged:?}"
             );
             assert!(matches!(

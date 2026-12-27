@@ -1679,12 +1679,12 @@ fn a_pattern_under_an_earlier_format_is_judged_by_that_format() -> Result<()> {
         };
         let judged = judge(&this, &descriptor(Some(3))?);
         assert!(
-            matches!(judged, Err(RuleError::Older { format: 3 })),
+            matches!(judged, Err(RuleError::Older { format: 3, .. })),
             "{judged:?}"
         );
         let judged = judge(&this, &descriptor(None)?);
         assert!(
-            matches!(judged, Err(RuleError::Older { format: 0 })),
+            matches!(judged, Err(RuleError::Older { format: 0, .. })),
             "{judged:?}"
         );
         assert!(
