@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A view draws bytes as an answer writes them
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1428](https://github.com/dialog-db/dialog-db/issues/1428).
+[#2099](https://github.com/dialog-db/dialog-db/pull/2099), for [#1428](https://github.com/dialog-db/dialog-db/issues/1428).
 
 What this changes for you:
 
