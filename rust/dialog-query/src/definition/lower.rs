@@ -585,9 +585,8 @@ fn name_constants(members: &mut [Member], taken: &mut BTreeSet<String>, made: &m
     }
 }
 
-/// Names each blank among `members` that an `=` has for a side or that
-/// `coalesce` takes, so that it is lowered, or refused, as a variable named
-/// nowhere else is.
+/// Names each blank among `members` that an `=` has for a side, so that it is
+/// lowered, or refused, as a variable named nowhere else is.
 fn name_blanks(members: &mut [Member], taken: &mut BTreeSet<String>) {
     let mut at = 0;
     let mut name = |shape: &mut Shape| {
@@ -605,24 +604,14 @@ fn name_blanks(members: &mut [Member], taken: &mut BTreeSet<String>) {
         *shape = Shape::Term(Term::Variable { name, kind });
     };
     for member in members {
-        match member {
-            Member::Holds(Premise::Constraint(Constraint {
-                left,
-                is: Comparison::Equal,
-                right,
-            })) => {
-                name(left);
-                name(right);
-            }
-            Member::Holds(Premise::Formula(formula))
-            | Member::Unless(Premise::Formula(formula))
-                if engine_name(formula) == Some(COALESCE) =>
-            {
-                if let Shape::Record { entries, .. } = &mut formula.input {
-                    entries.iter_mut().for_each(|(_, held)| name(held));
-                }
-            }
-            _ => {}
+        if let Member::Holds(Premise::Constraint(Constraint {
+            left,
+            is: Comparison::Equal,
+            right,
+        })) = member
+        {
+            name(left);
+            name(right);
         }
     }
 }

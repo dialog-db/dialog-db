@@ -1256,43 +1256,46 @@ fn it_refuses_a_number_its_conclusion_does_not_have() {
     ));
 }
 
-/// What `coalesce` takes is bound by a premise, so a blank there is refused
-/// as a variable that nothing binds is.
+/// The source of a `coalesce` is needed, so a blank there is refused, and so
+/// is a variable that nothing binds in either cell. With a blank for its
+/// fallback it falls back on nothing and runs, as the engine has it.
 #[dialog_common::test]
-fn it_refuses_a_coalesce_of_a_blank() {
+fn it_refuses_a_coalesce_of_no_source() {
     let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})";
-    for taken in [
-        ":source _ :fallback 4",
-        ":source ?3 :fallback 4",
-        ":source ?1 :fallback _",
-        ":source ?1 :fallback ?3",
+    for (taken, blank) in [
+        (":source _ :fallback 4", true),
+        (":source _ :fallback _", true),
+        (":source ?3 :fallback 4", false),
+        (":source ?1 :fallback ?3", false),
     ] {
         for given in ["_", "?1"] {
-            let held = concluding(
-                &format!("{one} ({{{taken}}} dialog/coalesce {given})"),
-                "?1",
-            );
+            let formula = format!("({{{taken}}} dialog/coalesce {given})");
+            let held = concluding(&format!("{one} {formula}"), "?1");
             let error = refused(&held);
-            assert!(
-                matches!(error, LowerError::Rule(TypeError::RequiredBindings { .. })),
-                "{held}: {error:?}"
-            );
-            let held = concluding(
-                &format!("{one} (unless ({{{taken}}} dialog/coalesce {given}))"),
-                "?1",
-            );
+            let is_said = match &error {
+                LowerError::Rule(TypeError::BlankInput { .. }) => blank,
+                LowerError::Rule(TypeError::RequiredBindings { .. }) => !blank,
+                _ => false,
+            };
+            assert!(is_said, "{held}: {error:?}");
+            let held = concluding(&format!("{one} (unless {formula})"), "?1");
             let error = refused(&held);
-            assert!(
-                matches!(error, LowerError::UnboundInUnless(_)),
-                "{held}: {error:?}"
-            );
+            let is_said = match &error {
+                LowerError::Rule(TypeError::BlankInput { .. }) => blank,
+                LowerError::UnboundInUnless(_) => !blank,
+                _ => false,
+            };
+            assert!(is_said, "{held}: {error:?}");
         }
     }
-    // What it gives may be a blank.
-    deduced(&concluding(
-        &format!("{one} ({{:source ?1 :fallback 4}} dialog/coalesce _)"),
-        "?1",
-    ));
+    for formula in [
+        "({:source ?1 :fallback 4} dialog/coalesce _)",
+        "({:source ?1 :fallback _} dialog/coalesce _)",
+        "({:source ?1 :fallback _} dialog/coalesce ?1)",
+        "(unless ({:source ?1 :fallback _} dialog/coalesce 4))",
+    ] {
+        deduced(&concluding(&format!("{one} {formula}"), "?1"));
+    }
 }
 
 /// A constant in a cell of `coalesce`, or a number that a formula gives, is
