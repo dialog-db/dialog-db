@@ -69,10 +69,13 @@ async fn it_writes_a_form_and_answers_it_as_it_reads_back() -> Result<()> {
             let mut notebook = open(&[&format!("(assert (x:1 :t/form `{form}))")]).await?;
             let said = format!("(x:1 :t/form '{})", answered.unwrap_or(form));
             let rows = answers(&mut notebook, "(select (?x :t/form _))").await?;
-            assert_eq!(rows, [said.clone()]);
+            assert_eq!(rows, std::slice::from_ref(&said));
             for mark in ["`", "'"] {
                 let select = format!("(select (?x :t/form {mark}{form}))");
-                assert_eq!(answers(&mut notebook, &select).await?, [said.clone()]);
+                assert_eq!(
+                    answers(&mut notebook, &select).await?,
+                    std::slice::from_ref(&said)
+                );
             }
         }
         let mut notebook = open(&[&format!("(assert (x:1 :t/form '{form}))")]).await?;

@@ -1685,10 +1685,6 @@ mod tests {
         Syntax::try_from(&read(text).unwrap()[0]).unwrap_err()
     }
 
-    fn keyword(name: &str) -> Value {
-        data::entity(&format!("{name}:")).unwrap()
-    }
-
     /// A call as the value it is kept as: its operator, and the list of its
     /// parts, a struct one of them.
     #[test]
