@@ -140,11 +140,11 @@ impl<'a> Pull<'a> {
     /// got, so the next pull from it is incremental, but does not make the
     /// target an upstream: that is [`Branch::pull_from`]'s to record.
     pub fn from(self, source: impl Into<UpstreamBranch>) -> Self {
-        self.from_upstream(Upstream::from(source.into()))
+        self.taking_from(Upstream::from(source.into()))
     }
 
     /// Pull from `upstream` alone, as [`from`](Self::from) does.
-    pub(crate) fn from_upstream(mut self, upstream: Upstream) -> Self {
+    pub(crate) fn taking_from(mut self, upstream: Upstream) -> Self {
         self.from = Some(upstream);
         self
     }

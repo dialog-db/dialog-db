@@ -674,7 +674,7 @@ where
         + Provider<Fork<RemoteSite, BlobImport>>
         + Provider<Fork<RemoteSite, BlobRead>>,
 {
-    let pull = branch.pull(download.clone()).from_upstream(upstream);
+    let pull = branch.pull(download.clone()).taking_from(upstream);
     let pull = if confirm {
         pull
     } else {
