@@ -9,8 +9,9 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step};
 use dialog_repository::Download;
 
 #[path = "support/filesystem.rs"]
