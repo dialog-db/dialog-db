@@ -14,7 +14,7 @@ Then they sync. A merge never throws a fact away because another disagrees with 
 (select (item:3 :grocery/name ?name))
 ```
 
-answers with one name, and with the same one on Bob's phone and on Alice's laptop. Which of the two is decided by an **election** over the stored facts: the write whose commit had seen more history wins, and a hash breaks a tie. No clock is consulted, and no device has to hear from the other to agree with it.
+It answers with one name, and with the same one on Bob's phone and on Alice's laptop. Which of the two is decided by an **election** over the stored facts: the write whose commit had seen more history wins, and a hash breaks a tie. No clock is consulted, and no device has to hear from the other to agree with it.
 
 One of them finds their name gone from the page. That is the right outcome for a name. A list can only show one, any rule for choosing is as good as another as long as both devices use it, and the person who lost can see it and type again. When Bob then writes "Rye sourdough", his write has seen both earlier names, so it replaces the winner on both devices.
 
