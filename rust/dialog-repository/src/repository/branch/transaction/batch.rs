@@ -89,6 +89,10 @@ use dialog_query::query::Output as _;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
+#[cfg(not(target_arch = "wasm32"))]
+use futures_util::future::BoxFuture;
+#[cfg(target_arch = "wasm32")]
+use futures_util::future::LocalBoxFuture;
 use futures_util::future::try_join3;
 use futures_util::{StreamExt as _, TryFutureExt as _, stream};
 use std::iter::once;
@@ -1087,10 +1091,10 @@ impl TransactionPublish<&Branch> {
 /// awaits, and the futures below this one are nested deep enough to use up
 /// most of the default recursion limit. The proof stops at a `dyn`.
 #[cfg(not(target_arch = "wasm32"))]
-type Minting<'a, T> = futures_util::future::BoxFuture<'a, T>;
+type Minting<'a, T> = BoxFuture<'a, T>;
 /// A link being minted, its type erased.
 #[cfg(target_arch = "wasm32")]
-type Minting<'a, T> = futures_util::future::LocalBoxFuture<'a, T>;
+type Minting<'a, T> = LocalBoxFuture<'a, T>;
 
 impl TransactionPublish<TransactionBatch> {
     /// Commit the link, then publish the whole staged chain — returning

@@ -81,3 +81,23 @@ async fn it_spawns_an_upgrade_of_rules_eighteen_calls_deep() -> anyhow::Result<(
     assert!(spawnable(r(branch, peer)).await);
     Ok(())
 }
+
+/// A stack writes through its branch and one future more. What v0.5.0 built
+/// of it is not measured, so it gets as many calls as a publish.
+#[dialog_common::test]
+async fn it_spawns_a_publish_through_a_stack_eighteen_calls_deep() -> anyhow::Result<()> {
+    async fn publish(branch: Branch, peer: Peer<VolatileSpace>) -> bool {
+        let Ok(stack) = branch.stack().perform(&peer).await else {
+            return false;
+        };
+        let publishing = stack.transaction().commit().publish();
+        publishing.perform(&peer).await.is_ok()
+    }
+    calls!(publish a b c d e f g h i j k l m n o p q r);
+
+    let peer = test_peer().await;
+    let repo = test_repo(&peer, &peer).await;
+    let branch = repo.branch("main").open().perform(&peer).await?;
+    assert!(spawnable(r(branch, peer)).await);
+    Ok(())
+}
