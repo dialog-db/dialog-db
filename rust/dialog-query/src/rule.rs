@@ -648,8 +648,8 @@ fn compile_rule_as<T: Compile>(
     if let Some(premise) = shaped::negated(&premises) {
         return Err(TypeError::TypeInference {
             reason: format!(
-                "{premise} is negated: a read or a formula holding a pattern, or a read by key, \
-                 is more than one premise, and a negation is of one"
+                "{premise} is negated: a read or a formula holding a pattern, or a read by a \
+                 key it binds, is more than one premise, and a negation is of one"
             ),
         });
     }
