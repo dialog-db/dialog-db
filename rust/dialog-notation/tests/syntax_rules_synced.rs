@@ -1361,7 +1361,10 @@ async fn it_asks_of_a_key_that_may_be_missing_by_a_stored_rule() -> Result<()> {
         "(app/p {:b 1 :a 2 :c 2})",
         "(app/p {:b 1 :a 2 :c 1})",
         "(app/p {})",
+        "(app/p {:b 1 :a (item :tui)})",
+        "(app/p {:b 1 :a (item 2)})",
     ])?;
+    let part = "{:b ?b :a (option (item ?a))}";
     let one = "{:b ?b :a (option ?a)}";
     let two = "{:b (option ?b) :a (option ?a) :c (option ?c)}";
     for (parts, tie, fit) in [
@@ -1371,7 +1374,9 @@ async fn it_asks_of_a_key_that_may_be_missing_by_a_stored_rule() -> Result<()> {
         (one, "(?a = \"x\")", vec![4]),
         (one, "(?a = true)", vec![5]),
         (one, "(?a = ?b)", vec![1]),
-        (one, "(?a = ?a)", vec![1, 2, 3, 4, 5]),
+        (one, "(?a = ?a)", vec![1, 2, 3, 4, 5, 10, 11]),
+        (part, "(?a = :tui)", vec![10]),
+        (part, "(?a = 2)", vec![11]),
         (two, "(?a = ?c)", vec![7]),
         (two, "(?a = ?c) (?a = ?b)", vec![]),
     ] {
@@ -2236,6 +2241,48 @@ async fn it_sets_aside_a_stored_rule_with_a_formula_it_has_none_of() -> Result<(
     }
     let kept = held(branch, "dialog.rule/source", writer).await?;
     assert!(kept.is_empty(), "{kept:?}");
+    Ok(())
+}
+
+/// A run of parts, `... ?xs`, is no one part, so a constant tied to it is
+/// refused as before, and not read as each part being it. A rule is taken in
+/// every spelling or in none.
+#[dialog_common::test]
+async fn it_takes_a_rule_about_syntax_alike_in_every_spelling() -> Result<()> {
+    let run = "(deduce {:when #{(?f :syntax-form `(app/p ... ?xs)) (?xs = :tui)}
+                        :assert #{(?f :syntax-expansion* `(app/out 1))}})";
+    let refused = stored(&tree(run)?, &[]).expect_err("a run is no one part");
+    assert!(refused.to_string().contains("several parts"), "{refused}");
+
+    let origin = Origin::new().await?;
+    let analyzer = Analyzer::new()?;
+    let own = async |text: &str| -> Result<(usize, Vec<String>)> {
+        let checked = check(&analyzer, &origin.branch, text, &origin.writer).await?;
+        let refused = checked.refusals().count();
+        let rules = checked.steps().iter().filter_map(|step| match step {
+            Step::Syntax(rule) => Some(rule.entity().to_string()),
+            _ => None,
+        });
+        Ok((refused, rules.collect()))
+    };
+    assert_eq!(own(run).await?.0, 1);
+    for (tied, put) in [
+        (
+            "(deduce {:when #{(?f :syntax-form `(app/n ?x ?z)) (unless (?f :syntax-form `(app/n ?x ?y))) (?y = :skip)}
+                      :assert #{(?f :syntax-expansion* `(app/out ?x))}})",
+            "(deduce {:when #{(?f :syntax-form `(app/n ?x ?z)) (unless (?f :syntax-form `(app/n ?x :skip)))}
+                      :assert #{(?f :syntax-expansion* `(app/out ?x))}})",
+        ),
+        // A name nobody claims, written in a template or put in it.
+        (
+            "(deduce {:when #{(?f :syntax-form `(app/g ?w ?t)) (?r = :app/nope)}
+                      :assert #{(?f :syntax-expansion* `(assert (?w ?r ?t)))}})",
+            "(deduce {:when #{(?f :syntax-form `(app/g ?w ?t))}
+                      :assert #{(?f :syntax-expansion* `(assert (?w :app/nope ?t)))}})",
+        ),
+    ] {
+        assert_eq!(own(tied).await?, own(put).await?, "{tied}");
+    }
     Ok(())
 }
 

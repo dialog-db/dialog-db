@@ -12,7 +12,8 @@
 //! beside the map, a layer, a name, a `retract`. [`MACROS`] lists rules
 //! about syntax.
 //!
-//! A view stores no rule, so it has no entity to hold.
+//! A view stores no rule, and nor does a concept with a field that counts or
+//! gathers, so neither has an entity to hold.
 //!
 //! This is not every spelling. Left out: arithmetic (an exchanged sum, `{:of ?n :with 1}` and `{:of 1 :with ?n}`, among it), `coalesce`,
 //! a constant under a key or in a list, a rule asserting several facts, a
@@ -459,23 +460,6 @@ const WHOLE: &[Case] = &[
             (
                 "(concept (?t :k/last {:at (max ?m) :item ?o}) %)",
                 &["(?t :c/n ?n)", "(?t :c/other* ?o)", "(?m = ?n)"],
-            ),
-        ],
-    ),
-    (
-        "values gathered under a constant",
-        &[
-            (
-                "(concept (?t :k/all {:k :tui :all (distinct ?o)}) %)",
-                &[B, "(?t :c/other* ?o)"],
-            ),
-            (
-                "(concept (?t :k/all {:k ?k :all (distinct ?o)}) %)",
-                &[B, "(?t :c/other* ?o)", "(?k = :tui)"],
-            ),
-            (
-                "(concept (?t :k/all {:k ?k :all (distinct ?p)}) %)",
-                &[B, "(?t :c/other* ?o)", "(:tui = ?k)", "(?o = ?p)"],
             ),
         ],
     ),

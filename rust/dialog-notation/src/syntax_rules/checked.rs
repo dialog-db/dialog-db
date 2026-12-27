@@ -481,6 +481,20 @@ impl Own {
         if !own.refused.is_empty() {
             return own;
         }
+        // Each is read in the one spelling it is stored in, so every spelling
+        // is taken or refused alike.
+        let mut theirs = theirs;
+        for (at, tree) in from.iter().zip(&mut theirs) {
+            if about.contains(at) {
+                match one_spelling(tree) {
+                    Ok(rule) => *tree = rule,
+                    Err(error) => own.refused.push(refusal(*at, error)),
+                }
+            }
+        }
+        if !own.refused.is_empty() {
+            return own;
+        }
         if let Err(error) = rules_of(&theirs, &from) {
             let at = faulty(&theirs, &from, &about, &error);
             own.refused.push(refusal(at, error));
@@ -499,20 +513,13 @@ impl Own {
             .into_iter()
             .filter(|tree| tree.applies() == Some("claim"))
             .collect();
-        for at in about {
-            // A name an equality puts in a template is written there.
-            let rule = match one_spelling(&trees[at]) {
-                Ok(rule) => rule,
-                Err(error) => {
-                    own.refused.push(refusal(at, error));
-                    continue;
-                }
-            };
-            if let Some(error) = unclaimed(&rule, &known) {
+        let rules = (from.iter().zip(&theirs)).filter(|(at, _)| about.contains(at));
+        for (&at, rule) in rules {
+            if let Some(error) = unclaimed(rule, &known) {
                 own.refused.push(refusal(at, error));
                 continue;
             }
-            match stored_by(&rule, &claims, &known) {
+            match stored_by(rule, &claims, &known) {
                 Ok(rule) => {
                     let taken = (analyzer.words().builtins())
                         .find(|word| rule.operators().contains(*word))

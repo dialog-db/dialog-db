@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::primitive::{OPTIONAL, QUASIQUOTE, QUOTE};
+use crate::primitive::{FOLDS, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 
 /// The variable under `term`, when it is written under `(:optional …)`.
@@ -299,6 +299,22 @@ fn closed_keeping(
         }
         let into = match constant {
             Some(constant) => constant.clone(),
+            // Two variables a select reports are left as written: each is
+            // read as its own relation's type, `3` and `3.0`.
+            None if keep == Keep::ReadNumbers && heads.len() > 1 => {
+                for (at, premise) in body.iter().enumerate() {
+                    if consumed[at]
+                        && equated(premise).is_some_and(|(this, is)| {
+                            [this, is].iter().any(|side| {
+                                matches!(side, Syntax::Variable(name) if members.contains(name))
+                            })
+                        })
+                    {
+                        consumed[at] = false;
+                    }
+                }
+                continue;
+            }
             // A head parameter keeps its name; otherwise a variable
             // naming a read's layer does, so a refusal of that read's
             // layer names the variable its author wrote there.
@@ -397,9 +413,73 @@ fn put(tree: &Syntax, given: &BTreeMap<String, Syntax>, there: bool) -> Syntax {
     }
 }
 
+/// Whether `premise` reads a form by a pattern after a backtick.
+fn reads_syntax(premise: &Syntax) -> bool {
+    premise.operand().is_some_and(|operand| {
+        (operand.items.iter()).any(|part| part.applies() == Some(QUASIQUOTE))
+    })
+}
+
+/// Into `found`, the variables that patterns of syntax in `tree` bind to more
+/// than one part, `... ?xs`, or after a `'`, `'?x`. An equality says something
+/// else of such a variable than of one part, so it is kept, and is refused or
+/// asked where the rule is read.
+fn unlike_a_part(tree: &Syntax, syntax: bool, found: &mut BTreeSet<String>) {
+    let special = tree.applies() == Some(QUOTE) || crate::pattern::rest_of(tree).is_some();
+    if syntax && special {
+        let mut within = Vec::new();
+        tree.variables(&mut within);
+        found.extend(within);
+        return;
+    }
+    let syntax = syntax || tree.applies() == Some(QUASIQUOTE);
+    match tree {
+        Syntax::Application(operator, operand) => {
+            unlike_a_part(operator, syntax, found);
+            for part in operand.items.iter().chain(operand.terms.values()) {
+                unlike_a_part(part, syntax, found);
+            }
+        }
+        Syntax::Map(entries) => {
+            for (key, value) in entries {
+                let taken = matches!(key, Syntax::Reference(name) if name == crate::pattern::REST);
+                match (syntax && taken, value) {
+                    (true, Syntax::Variable(name)) => {
+                        found.insert(name.clone());
+                    }
+                    _ => {
+                        unlike_a_part(key, syntax, found);
+                        unlike_a_part(value, syntax, found);
+                    }
+                }
+            }
+        }
+        Syntax::Tuple(items) => {
+            for item in items {
+                unlike_a_part(item, syntax, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The variables of `body` that no equality ties: those only an optional
+/// field binds, and those that hold no one part of a form.
+fn untied(body: &[Syntax]) -> BTreeSet<String> {
+    let mut found = Vec::new();
+    for premise in body {
+        optional_fields(premise, &mut found);
+    }
+    let mut untied = optional_only(body, &found);
+    for premise in body {
+        unlike_a_part(premise, false, &mut untied);
+    }
+    untied
+}
+
 /// `rule`, a rule about syntax, with the mark taken off each key its patterns
-/// say may be left out, `:a (option ?a)`, whose variable an equality of its
-/// own premises names, `(?a = :tui)`: such a premise holds of no form without
+/// say may be left out, `:a (option ?a)`, where an equality of its own
+/// premises names a variable of what the key holds, `(?a = :tui)`: such a premise holds of no form without
 /// the key, so the rule asks for it. Said of the pattern, it stands when the
 /// equality is closed away.
 pub(crate) fn asking(rule: &Syntax) -> Syntax {
@@ -407,10 +487,12 @@ pub(crate) fn asking(rule: &Syntax) -> Syntax {
         if tree.applies() == Some(QUOTE) {
             return tree.clone();
         }
-        if let Some(inner @ Syntax::Variable(name)) = crate::phase::option(tree)
-            && named.contains(name)
-        {
-            return inner.clone();
+        if let Some(inner) = crate::phase::option(tree) {
+            let mut within = Vec::new();
+            inner.variables(&mut within);
+            if within.iter().any(|name| named.contains(name)) {
+                return held(inner, named);
+            }
         }
         let each = |part: &Syntax| held(part, named);
         match tree {
@@ -447,7 +529,7 @@ pub(crate) fn asking(rule: &Syntax) -> Syntax {
             })
             .collect();
         for premise in premises {
-            if premise.applies() != Some("unless") {
+            if premise.applies() != Some("unless") && reads_syntax(premise) {
                 *premise = held(premise, &named);
             }
         }
@@ -938,16 +1020,15 @@ fn types_written<'a>(tree: &'a Syntax, found: &mut Vec<(String, &'a Syntax)>) {
     }
 }
 
-/// Into `found`, each variable `head` folds, `(count ?v)` or `(max ?v)`.
+/// Into `found`, each variable `head` folds, `(count ?v)`, or folds by,
+/// `(list ?v by: ?at)`.
 fn folds(head: &Syntax, found: &mut Vec<String>) {
     match head {
         Syntax::Application(_, operand) => {
-            if matches!(
-                head.applies(),
-                Some("count" | "distinct" | "list" | "max" | "min")
-            ) && let Some(Syntax::Variable(name)) = operand.items.first()
+            if (head.applies())
+                .is_some_and(|word| FOLDS.contains(&word) || word == LIST || word == "distinct")
             {
-                found.push(name.clone());
+                head.variables(found);
             }
             if !matches!(head.applies(), Some(QUASIQUOTE | QUOTE)) {
                 for part in operand.items.iter().chain(operand.terms.values()) {
@@ -1167,17 +1248,12 @@ fn closed_definition_keeping(
     let Some((head, body)) = operand.items.split_first() else {
         return Ok(definition.clone());
     };
-    let mut found = Vec::new();
-    for premise in body {
-        optional_fields(premise, &mut found);
-    }
-    let optional = optional_only(body, &found);
     let keep = if keep_numbers {
         Keep::Numbers
     } else {
         Keep::Nothing
     };
-    let (head, body) = closed_keeping(head, body, &optional, keep)?;
+    let (head, body) = closed_keeping(head, body, &untied(body), keep)?;
     let mut items = vec![head];
     items.extend(body.into_iter().map(|(_, premise)| premise));
     Ok(Syntax::Application(
@@ -1307,12 +1383,7 @@ pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {
 
 /// `head` and `body` closed as a `deduce`'s are: a tie to a number stays.
 fn closed_deduction(head: &Syntax, body: &[Syntax]) -> Result<(Syntax, Vec<Syntax>), Vec<Error>> {
-    let mut found = Vec::new();
-    for premise in body {
-        optional_fields(premise, &mut found);
-    }
-    let optional = optional_only(body, &found);
-    let (head, body) = closed_keeping(head, body, &optional, Keep::Numbers)?;
+    let (head, body) = closed_keeping(head, body, &untied(body), Keep::Numbers)?;
     Ok((head, body.into_iter().map(|(_, premise)| premise).collect()))
 }
 

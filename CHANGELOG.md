@@ -42,7 +42,8 @@ What this changes for you:
 - A member that may be missing, tied to a constant, is that constant: `{:nick
   (option ?n)}` beside `(?n = "Al")` reads `{:nick "Al"}`. The row refused it.
 - Two variables of a head tied to each other are one, in the row and in a
-  `concept` too, and so are two that an effect writes.
+  `concept` too, and so are two that an effect writes. Where the two were read
+  as numbers of two types, both fields hold the number as the one read gives it.
 - A pair of variables that nothing else in a map says, `(?x = ?y)`, is no
   condition, as in a row. It was refused.
 
