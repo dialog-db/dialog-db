@@ -1,6 +1,6 @@
-//! Dialog's own written forms, `assert` with premises, `effect` and the
-//! short `deduce`,
-//! each expanded by Rust: one module a word, one function a step.
+//! Dialog's own written forms, `assert` with premises, `effect` and
+//! `deduce`, each expanded by Rust: one module a word, one function a
+//! step.
 //!
 //! The rules about syntax a library or a document writes are evaluated by
 //! [`crate::syntax_rules`]. Dialog's own words are not among them yet,
@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `assert` with premises | A rule about syntax is itself written as one, or as a `deduce`, so one of the two is expanded before any rule is there to do it. A rule gives the `deduce` and no claim, and a relation with no claim is refused, `Undeclared`. Its two electors, `(max ?rank)` and `(min ?rank)` in a head, name relations by a hash of the one it concludes, which no rule computes ([#1413](https://github.com/dialog-db/dialog-db/issues/1413)). |
 //! | `effect` | A rule for it is written and passes, but for the engine evaluating alone, which does not read a gathered set beside the other members of a set. |
-//! | `deduce` with its head first, `deduce*` | Nothing: they go ([#1625](https://github.com/dialog-db/dialog-db/issues/1625)). |
+//! | `deduce` with its head first, `deduce*` | They are refused ([#1625](https://github.com/dialog-db/dialog-db/issues/1625)). |
 //! | `view/html` | It checks a tree of any depth, which no rule does ([#1238](https://github.com/dialog-db/dialog-db/issues/1238)): a [`Macro`](super::Macro), in `phase/view.rs`. |
 //!
 //! A word becomes a rule by taking its line out of [`WORDS`] and its
@@ -30,7 +30,7 @@ use super::super::member_key;
 use super::is_shaped;
 
 pub(crate) mod conclude;
-mod deduce;
+pub(crate) mod deduce;
 mod effect;
 
 /// What a word makes of a form in one step.
@@ -65,7 +65,7 @@ type Expand = fn(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused>;
 const WORDS: [(&str, Expand); 4] = [
     (WHILE, conclude::expand),
     ("deduce", deduce::expand),
-    ("deduce*", deduce::expand_each),
+    ("deduce*", deduce::expand),
     ("effect", effect::expand),
 ];
 
@@ -171,6 +171,11 @@ fn core(
     for (key, value) in attributes {
         let label = key.as_label().unwrap_or_default();
         if !said.insert(label.to_string()) {
+            // The rule of an `assert` is called by its relation, so a name
+            // among its parts is a second one: it goes after `@name`.
+            if label == "name" {
+                return Err(refused(value, Error::NameWithin(value.to_string())));
+            }
             return Err(refused(
                 form,
                 Error::Refused(format!(
