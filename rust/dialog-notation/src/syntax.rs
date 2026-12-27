@@ -479,6 +479,16 @@ pub fn declarable(name: &str) -> bool {
     named(name) == Named::Declarable
 }
 
+/// The word [`Syntax::word`] reads a rule that concludes a relation by. It
+/// holds a space, so nothing written is it.
+pub(crate) const WHILE: &str = "assert while";
+
+/// The older word of the same rule, `(concept HEAD premise…)`. It is still
+/// read, and a warning says to write `assert`. It is also how a macro of
+/// Dialog's own gives a rule that has no premise, since `(assert HEAD)` is a
+/// write.
+pub(crate) const CONCEPT: &str = "concept";
+
 /// The notation's own words: its forms, the formula of a position,
 /// the formulas whose code is the notation's, and the folds. A macro
 /// registered under one would shadow what the notation means by it, so
@@ -698,6 +708,20 @@ pub struct Parameters {
     pub items: Vec<Syntax>,
     /// The named parts. The order they were written in is not kept.
     pub terms: BTreeMap<String, Syntax>,
+}
+
+impl Parameters {
+    /// Whether something follows the head and its attributes, each a keyword
+    /// and its value: a premise, or in a template what may stand for some.
+    pub(crate) fn premised(&self) -> bool {
+        let mut rest = self.items.get(1..).unwrap_or_default();
+        while let [key, _, after @ ..] = rest
+            && key.as_label().is_some()
+        {
+            rest = after;
+        }
+        !rest.is_empty()
+    }
 }
 
 fn refused(what: &str, error: impl Display) -> Error {
@@ -1283,6 +1307,21 @@ impl Syntax {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    /// The word this form is read by: [`Syntax::applies`], but for a rule
+    /// that concludes a relation while its premises hold, which is
+    /// [`WHILE`] in either of its spellings.
+    ///
+    /// `(assert HEAD premise…)` is such a rule, and `(assert FACT)` is a
+    /// write, read by `assert`. What follows the head is its attributes, each
+    /// a keyword and its value, then its premises.
+    pub(crate) fn word(&self) -> Option<&str> {
+        match self.applies()? {
+            CONCEPT => Some(WHILE),
+            "assert" if self.operand()?.premised() => Some(WHILE),
+            word => Some(word),
         }
     }
 

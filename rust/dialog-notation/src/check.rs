@@ -14,6 +14,8 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
+use crate::primitive::QUOTE;
+use crate::syntax::{CONCEPT, Parameters, WHILE};
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
 use crate::written::{Segment, Written};
@@ -232,7 +234,7 @@ impl Checked {
             }
         }
         for (at, tree) in trees.iter().enumerate() {
-            if tree.applies() != Some("concept") || refused.contains(&at) {
+            if tree.word() != Some(WHILE) || refused.contains(&at) {
                 continue;
             }
             match declare::concept(tree, at, &self.written, analyzer) {
@@ -603,6 +605,8 @@ fn checked_without(
         trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
         unlike(&mut checked, &trees, &trial);
+        older(&mut checked, &trees);
+        constant(&mut checked, &trees);
         silenced(&mut checked, &trees, &trial);
         checked.analyzed = analyzed;
         said(&mut steps, &forms, &trees);
@@ -779,6 +783,98 @@ fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
         diagnostic.span = diagnostic.place(&checked.written);
         checked.diagnostics.push(diagnostic);
     }
+}
+
+/// A warning on each form that writes a rule with the older word
+/// ([`older_word`]).
+fn older(checked: &mut Checked, trees: &[Syntax]) {
+    for (at, tree) in trees.iter().enumerate() {
+        let Some(mut diagnostic) = older_word(tree, at) else {
+            continue;
+        };
+        diagnostic.span = diagnostic.place(&checked.written);
+        checked.diagnostics.push(diagnostic);
+    }
+}
+
+/// The warning on `tree`, the form at `at`, where it writes a rule with the
+/// older word, `(concept HEAD premise…)`, itself or in the template of a
+/// macro it defines: it is read as `(assert HEAD premise…)`, the same rule.
+pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
+    let form = find(tree, |part| part.applies() == Some(CONCEPT))?;
+    let premised = form.operand().is_some_and(Parameters::premised);
+    let message = match premised {
+        true => {
+            "`concept` is the older word for this rule: write `(assert HEAD premise…)`, which is \
+             the same rule"
+        }
+        false => {
+            "`concept` is the older word for a rule, and this one has no premise, which `assert` \
+             would store as a fact: write markup that is always shown as `(view/html HEAD)`"
+        }
+    };
+    Some(Diagnostic::warned(
+        Some(tree.clone()),
+        vec![Segment::Item(at)],
+        message.to_string(),
+    ))
+}
+
+/// A warning on each `assert` of facts alone that hold no variable, `(assert
+/// (item:1 :grocery/name "milk") (item:1 :grocery/done true))`. It reads as
+/// two writes and is a rule, whose first fact holds while the others do, so
+/// it stores nothing.
+fn constant(checked: &mut Checked, trees: &[Syntax]) {
+    for (at, tree) in trees.iter().enumerate() {
+        let written = |part: &Syntax| {
+            let open = |part: &Syntax| matches!(part, Syntax::Variable(_) | Syntax::Blank);
+            crate::phase::is_fact(part) && find(part, open).is_none()
+        };
+        let Some([head, premises @ ..]) = tree
+            .operand()
+            .filter(|_| tree.applies() == Some("assert"))
+            .map(|operand| operand.items.as_slice())
+        else {
+            continue;
+        };
+        if premises.is_empty() || !written(head) || !premises.iter().all(written) {
+            continue;
+        }
+        let message = format!(
+            "this stores nothing: it is a rule, and {head} holds only while what follows it \
+             does. To store each fact, write each in its own `(assert …)`"
+        );
+        let mut diagnostic =
+            Diagnostic::warned(Some(tree.clone()), vec![Segment::Item(at)], message);
+        diagnostic.span = diagnostic.place(&checked.written);
+        checked.diagnostics.push(diagnostic);
+    }
+}
+
+/// The first part of `tree` that `held` says, itself among them. What is
+/// quoted, `'(assert a b)`, is a value, and no part of it is asked.
+fn find(tree: &Syntax, held: impl Fn(&Syntax) -> bool) -> Option<&Syntax> {
+    let mut open = vec![tree];
+    while let Some(part) = open.pop() {
+        if held(part) {
+            return Some(part);
+        }
+        match part {
+            _ if part.applies() == Some(QUOTE) => {}
+            Syntax::Said(form, _) => open.push(form),
+            Syntax::Application(operator, operand) => {
+                open.extend(operand.terms.values());
+                open.extend(operand.items.iter().rev());
+                open.push(operator);
+            }
+            Syntax::Tuple(items) => open.extend(items.iter().rev()),
+            Syntax::Map(entries) => {
+                open.extend(entries.iter().rev().flat_map(|(key, value)| [value, key]));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// What the forms of a document that retract a rule by its entity come to
@@ -1080,8 +1176,8 @@ fn compiled_under(
         let instead = analyzer.shapes().get(relation).and_then(|it| it.instead());
         return Err(Error::Unsupported(format!(
             "{relation} is kept as a shape, its value structured: a select reads it alone, \
-             whole or by its fields, `(select (?s :rel ?value))`, and a concept whose head is a \
-             record reads it, `(concept (?s :name {{:part ?value}}) …)`; no other premise does yet{}",
+             whole or by its fields, `(select (?s :rel ?value))`, and a rule whose head is a \
+             record reads it, `(assert (?s :name {{:part ?value}}) …)`; no other premise does yet{}",
             instead.unwrap_or_default()
         )));
     }
@@ -1372,6 +1468,8 @@ fn read_forms(
     analyzer.undefine_refused(&refused);
     analyzer.settle_derived();
     unlike(&mut checked, &trees, analyzer);
+    older(&mut checked, &trees);
+    constant(&mut checked, &trees);
     silenced(&mut checked, &trees, analyzer);
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {
@@ -1936,15 +2034,15 @@ mod tests {
             vec![
                 "(claim :todo/text :the xyz.todo/text :as text)",
                 "(claim :out/n :the xyz.out/n :as text)",
-                "(concept (?t :task/item {:title ?x}) (?t :todo/text ?x))",
+                "(assert (?t :task/item {:title ?x}) (?t :todo/text ?x))",
                 "(deduce (?t :out/n ?x) (?t :task/item {:title ?x}))",
                 "(select (?t :task/item {:title ?x}))",
             ],
             // A concept over another concept beside what reads it.
             vec![
                 "(claim :alt/text :the xyz.alt/text :as text)",
-                "(concept (?a :alt/card {:text ?x}) (?a :alt/text ?x))",
-                "(concept (?d :doc/plain {:text ?x}) (?d :alt/card {:text ?x}))",
+                "(assert (?a :alt/card {:text ?x}) (?a :alt/text ?x))",
+                "(assert (?d :doc/plain {:text ?x}) (?d :alt/card {:text ?x}))",
                 "(select (?d :doc/plain {:text ?x}))",
             ],
         ];
@@ -1974,7 +2072,7 @@ mod tests {
             r#"(claim :todo/text :the xyz.todo/text :as text)
                (claim :todo/state* :the xyz.todo/state :as [:open :done])
                (claim :todo/list :the xyz.todo/list :as entity)
-               (concept (?t :todo/card* {:text ?x :state ?s :list ?l})
+               (assert (?t :todo/card* {:text ?x :state ?s :list ?l})
                  (?t :todo/text ?x)
                  (?t :todo/state* ?s)
                  (?t :todo/list ?l))"#,
@@ -2225,12 +2323,12 @@ mod tests {
 
     const LIST: &str = "(claim :todo/text :the xyz.todo/text :as text)
 (claim :todo/list :the xyz.todo/list :as entity)
-(concept (?t :todo/item {:text ?x :list ?l})
+(assert (?t :todo/item {:text ?x :list ?l})
   (?t :todo/text ?x)
   (?t :todo/list ?l))
 
 (claim :list/items* :the xyz.list :as {position entity})
-(concept (?l :list/entry* {:key ?k :item ?i})
+(assert (?l :list/entry* {:key ?k :item ?i})
   (?l :list/items* {?k ?i}))
 ";
 
@@ -2428,13 +2526,13 @@ mod tests {
         let claims = "(claim :b/n :the xyz.b/n :as text)
                       (claim :b/m :the xyz.b/m :as text)
                       (claim :b/o :the xyz.b/o :as text)";
-        let counts = "(concept (?t :c/n ?n) (?t :b/n ?n) (?t :b/m (count ?m)))";
+        let counts = "(assert (?t :c/n ?n) (?t :b/n ?n) (?t :b/m (count ?m)))";
         // Two rules, the second of which the compiler refuses.
         let refused = "(select (?t :b/n ?n) (?t :b/m (count ?m)) (unless (?t :b/o ?q)))";
-        let plain = "(concept (?t :c/o ?o) (?t :b/o ?o))";
+        let plain = "(assert (?t :c/o ?o) (?t :b/o ?o))";
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.
-        let shape = "(concept (?t :c/v {:l [... #{?n}]}) (?t :b/m _) (?t :b/n ?n))";
+        let shape = "(assert (?t :c/v {:l [... #{?n}]}) (?t :b/m _) (?t :b/n ?n))";
         let steps = |checked: &Checked, at: usize| -> Vec<String> {
             let steps = checked.steps.iter().zip(&checked.step_forms);
             let of = steps.filter(|(_, form)| **form == at);

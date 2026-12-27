@@ -401,7 +401,7 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Option<(&'a Syn
             {
                 // A statement has no premise for the listing to move to, and
                 // a blank names nothing a premise could bind.
-                let instead = match (tree.applies(), typed) {
+                let instead = match (tree.word(), typed) {
                     (Some("assert" | "retract"), _) => {
                         "write the value here, such as one of the cases".to_string()
                     }
@@ -451,7 +451,7 @@ fn written<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<&'a Syntax>
         return Vec::new();
     };
     let write = |word: Option<&str>| matches!(word, Some("assert" | "retract"));
-    match tree.applies() {
+    match tree.word() {
         word if write(word) => operand.items.iter().collect(),
         Some("effect") => operand
             .items
@@ -550,9 +550,9 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
     let Syntax::Application(_, operand) = tree else {
         return;
     };
-    let read = match tree.applies() {
+    let read = match tree.word() {
         Some("select" | "effect") => operand.items.as_slice(),
-        Some("deduce" | "induce" | "concept") => {
+        Some("deduce" | "induce" | crate::syntax::WHILE) => {
             // `{:when #{…}}` and `when: #{…}`.
             let within = match operand.items.first() {
                 Some(Syntax::Map(entries)) => entries.as_slice(),

@@ -47,7 +47,7 @@ use crate::phase::claim::{Cardinality, Claim, Field, Relations, Type, attribute_
 use crate::phase::view::HTML;
 use crate::phase::{self, core::Core};
 use crate::primitive::{QUASIQUOTE, QUOTE};
-use crate::syntax::{Parameters, Said, Syntax};
+use crate::syntax::{Parameters, Said, Syntax, WHILE};
 
 /// The key a rule says its names under.
 pub(super) const NAMES: &str = "names";
@@ -281,9 +281,9 @@ impl Named {
             return;
         }
         let items = form.operand().map_or(&[][..], |parts| &parts.items);
-        match form.applies() {
+        match form.word() {
             // The first part names what the form defines.
-            Some(word @ ("concept" | HTML)) => {
+            Some(word @ (WHILE | HTML)) => {
                 if let Some((head, body)) = items.split_first() {
                     self.defined.extend(relations_of(head));
                     if word == HTML {

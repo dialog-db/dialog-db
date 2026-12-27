@@ -83,7 +83,7 @@ use crate::phase::claim::{APPROVED, Claim};
 use crate::phase::primitive::CONSTRAINTS;
 use crate::phase::{self, Core, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::{Parameters, Syntax, WHILE};
 use crate::{Error, syntax};
 
 pub(super) mod tested;
@@ -1057,14 +1057,10 @@ pub(super) fn mentions(form: &Syntax, relation: &str) -> bool {
         }
 }
 
-/// The word a rule is written by beside `deduce`: Dialog's word brings a
-/// `concept` to the `deduce` it is, named by the relation it defines.
-pub(super) const CONCEPT: &str = "concept";
-
 /// Whether `form` is written as a rule about syntax may be: as a
 /// `deduce`, or as the `concept` that is one.
 pub(super) fn written_as_rule(form: &Syntax) -> bool {
-    matches!(form.applies(), Some(word) if word == Kind::Deduce.word() || word == CONCEPT)
+    matches!(form.word(), Some(word) if word == Kind::Deduce.word() || word == WHILE)
 }
 
 /// The rule about syntax `form` is, read.
@@ -1079,7 +1075,7 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
     if mentions(written, APPROVED) || mentions(written, APPROVED_WITH) {
         return Err(Error::Approves);
     }
-    if written.applies() == Some(CONCEPT)
+    if written.word() == Some(WHILE)
         && let Some(operand) = written.operand()
         && operand
             .items
@@ -1087,7 +1083,7 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
             .any(|item| item.as_label() == Some("name"))
     {
         return Err(Error::Refused(format!(
-            "{written} gives a `concept` a name: it is called by the relation it defines, and a \
+            "{written} gives a rule written with `assert` a name: it is called by the relation it defines, and a \
              rule with a name of its own is written `deduce`"
         )));
     }
@@ -1190,7 +1186,7 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
     });
     // The name a `concept` is given is the relation it defines,
     // which every rule that concludes the relation would share.
-    let name = name.filter(|_| written.applies() != Some(CONCEPT));
+    let name = name.filter(|_| written.word() != Some(WHILE));
     let names = names::said(&core)?.unwrap_or_default();
     Ok(Read {
         core,
@@ -1231,7 +1227,7 @@ pub(super) fn said(form: &Syntax, prelude: &phase::Words) -> Said {
         Err(_) => None,
     };
     let Some(core) = core else {
-        said.syntax = form.applies() != Some(CONCEPT) && quoted(form);
+        said.syntax = form.word() != Some(WHILE) && quoted(form);
         return said;
     };
     let relation = |member: &phase::Member| {

@@ -136,7 +136,7 @@ impl Write<'_> {
     /// which no claim is written.
     fn unknown(&self, name: &str, concept: &Claim, read: &Read) -> Option<Mistyped> {
         let mut why =
-            "no claim says which members the concept it is read through gives it".to_string();
+            "no claim says which members the relation it is read through gives it".to_string();
         if !self.retracted {
             // Of a record inside the one it concludes, or what a pattern of
             // it leaves, the definitions are not asked.
@@ -167,7 +167,7 @@ impl Write<'_> {
             let claim = known
                 .filter(|_| misfit.is_none())
                 .and_then(|known| written_claim(concept, &known, read))
-                .map(|claim| format!("write a claim for the concept before it, `{claim}`"));
+                .map(|claim| format!("write a claim for the relation before its rule, `{claim}`"));
             let ways: Vec<String> = way.into_iter().chain(claim).collect();
             if !ways.is_empty() {
                 why = format!("{why}; {}", ways.join(", or "));

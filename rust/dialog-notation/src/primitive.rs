@@ -666,7 +666,7 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
         {
             return Err(Error::Refused(format!(
                 "`{domain}/{label}` names no attribute of a domain, which holds a `.`, `{}`, and \
-                 no concept or derived attribute `{domain}/{label}` is declared above what reads \
+                 no derived attribute `{domain}/{label}` is declared above what reads \
                  it",
                 syntax::stored(&format!("{domain}/{label}"))
             )));
@@ -724,8 +724,8 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
     {
         let command = match layer == format!(":{CHANNEL}") {
             true => format!(
-                "; a command is a concept of its own, its lines in: {layer}, \
-                 `(concept ({written}-go …) (xyz.… in: {layer} …))`"
+                "; a command is a definition of its own, its lines in: {layer}, \
+                 `(rule ({written}-go …) (xyz.… in: {layer} …))`"
             ),
             false => String::new(),
         };
@@ -785,7 +785,7 @@ fn head(node: &Syntax) -> Result<Head, Error> {
     };
     if matches!(node.applies(), Some("assert" | "retract")) && inner.written.is_some() {
         return Err(Error::Refused(format!(
-            "{node} writes an attribute in a concept's domain, which rules conclude and nothing \
+            "{node} writes an attribute in a domain of its own, which rules conclude and nothing \
              writes: derive it with a rule, `(rule (list/count-open ?l ?n) …)`"
         )));
     }

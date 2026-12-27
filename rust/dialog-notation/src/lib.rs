@@ -557,7 +557,7 @@ impl Mistyped {
         };
         format!(
             "{} writes {}, which the definitions of {concepts} known here bind as {}, where its \
-             claim takes {}: {why}; declare a claim for the concept, or define it with {}",
+             claim takes {}: {why}; declare a claim for it, or define it with {}",
             self.write,
             self.variable,
             self.bound,
@@ -724,10 +724,10 @@ fn by_name(name: &str, rules: &[String]) -> String {
 fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
     match concept {
         true => format!(
-            "{claim} would take the place of the claim a concept of {earlier} gave it: what \
-             reads {earlier} would stop reading what that concept derived or what was written \
-             under its claim; give the claim another name, or retract the concept's rules and \
-             write the claim and then the concept, in one text or in two, and any rule that \
+            "{claim} would take the place of the claim a rule for {earlier} gave it: what \
+             reads {earlier} would stop reading what that rule concluded or what was written \
+             under its claim; give the claim another name, or retract the rules for {earlier} and \
+             write the claim and then the rules, in one text or in two, and any rule that \
              reads {earlier} after them"
         ),
         false => format!(
@@ -776,7 +776,8 @@ fn derived(derived: &Derived) -> String {
         ),
     };
     format!(
-        "{} writes `{}`, a concept: a concept is read and never written; {instead}",
+        "{} writes `{}`, which a rule concludes: what a rule concludes is read and never written; \
+         {instead}",
         derived.write, derived.relation
     )
 }
@@ -834,7 +835,7 @@ impl Unlisted {
     fn remedy(&self) -> String {
         match &self.claim {
             Some(claim) => format!(
-                "no claim says the type of the concept {} is read through: write one before it, \
+                "no claim says the type of the relation {} is read through: write one before its rule, \
                  `{claim}`",
                 self.variable
             ),
@@ -937,7 +938,7 @@ pub enum Error {
     /// view kept as a shape.
     #[error(
         "`{0}` is said of no definition: a relation is written among the parts of the form it \
-         is about, `(concept (?t :todo/card {{…}}) @name :todo/card …)`"
+         is about, `(assert (?t :todo/card {{…}}) @name :todo/card …)`"
     )]
     MisplacedSaid(String),
     /// A rule given a name among its parts, `:name :app.todo/flip`, the
@@ -1118,7 +1119,7 @@ pub enum Error {
     /// written. A concept's field gathers `(distinct ?x)` or `(count ?x)`
     /// and elects `(max ?x)` or `(min ?x)`, and no other fold.
     #[error(
-        "{0} is no fold a field takes: a concept's field gathers the set of the values, \
+        "{0} is no fold a field takes: a field of a rule's head gathers the set of the values, \
          `(distinct ?x)`, or their count, `(count ?x)`, and elects one, `(max ?x)` or `(min ?x)`; \
          a sum or a mean is a formula over what a field holds"
     )]
@@ -1310,7 +1311,7 @@ pub enum Error {
     #[error(
         "{0} elects by `{2}` where {1} has no star, and so holds one value a subject: take the \
          `{2}` away and keep the rest as it is, or claim the relation as `{claim}*` to hold many. \
-         The `{2}` of its values in several layers is elected in a head, `(concept (?e :my/pick \
+         The `{2}` of its values in several layers is elected in a head, `(assert (?e :my/pick \
          {{:v ({2} ?v)}}) (?e {claim} ?v :in ?layer))`",
         claim = .1.trim_end_matches('!')
     )]
@@ -1320,7 +1321,7 @@ pub enum Error {
     /// several of is a concept or a rule whose head holds the tree.
     #[error(
         "{0} is starred, and a view's relation holds one page a subject: name it without the \
-         star, or write a concept or a rule whose head holds the tree, which holds every one"
+         star, or write a rule whose head holds the tree, which holds every one"
     )]
     StarredView(String),
     /// An event handler's key not spelled as HTML spells it, `:on/click`,
@@ -1368,7 +1369,7 @@ pub enum Error {
     /// concludes, `(?t :todo/open ?o :in :session)`: what is concluded is
     /// in no layer. The relation and the layer, as written.
     #[error(
-        "{0} holds only what a concept or a view concludes, which is in no layer, so no read of \
+        "{0} holds only what a rule or a view concludes, which is in no layer, so no read of \
          it `:in {1}` finds any: write `:in {1}` on the premises of its definition, and read \
          {0} with no `:in`"
     )]
@@ -1581,16 +1582,16 @@ pub enum Error {
          the same name, and a rule about it reads the name: claim one of them by another name"
     )]
     TwoMeanings(String, String),
-    /// A top-level `assert` or `retract` written with premises, the form
-    /// as written: retired once `effect` landed (R58). A top-level write
-    /// writes once, and what is written whenever a fact comes to hold is
-    /// an effect, which names the fact it fires on and is called by a name
-    /// a revoke takes.
+    /// A top-level `retract` written with premises, the form as written. An
+    /// `assert` with premises is a rule, whose head holds while they do; a
+    /// rule takes back nothing, and what is retracted whenever a fact comes
+    /// to hold is retracted by an effect.
     #[error(
-        "{0} writes at the top level with premises, and a top-level `assert` or `retract` \
-         writes once: write what is written when a fact comes to hold as an effect, \
-         `(effect (?todo :todo/toggle! {{}}) @name :app.todo/flip premise… (assert (?todo \
-         :todo/status ?next)))`"
+        "{0} has premises, and a `retract` outside an effect takes one fact back, once: to \
+         retract when a fact comes to hold, write an effect, `(effect (?todo :todo/drop! {{}}) \
+         premise… (retract (?todo :todo/status ?status)))`; for a fact that holds only while \
+         something else does, write `(assert (?todo :todo/status ?status) premise…)`, which \
+         ends by itself"
     )]
     PremisedWrite(String),
     /// A fact written on its own that is no command, the fact as written:

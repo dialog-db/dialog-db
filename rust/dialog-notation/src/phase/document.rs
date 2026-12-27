@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::Error;
 use crate::diagnostic::Diagnostic;
-use crate::syntax::{Named, Syntax};
+use crate::syntax::{Named, Syntax, WHILE};
 use crate::written::{Path, Segment};
 
 use super::claim::{Cardinality, Claim, Concept, Defined, Derivation, Relations, Type};
@@ -237,7 +237,7 @@ fn concepts_of(trees: &[Syntax], words: &Words) -> (BTreeSet<String>, Vec<Claim>
 fn derives(tree: &Syntax, words: &Words) -> bool {
     // The steps up to a refusal, bounded as any expansion is.
     let (steps, _) = words.walk(tree);
-    steps.iter().any(|step| step.rule == "concept")
+    steps.iter().any(|step| step.rule == "assert")
 }
 
 /// A form a built-in macro expanded on the way from a tree: the macro,
@@ -929,7 +929,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             continue;
         }
         let about_syntax = || {
-            let rule = matches!(tree.applies(), Some("deduce" | "concept"));
+            let rule = matches!(tree.word(), Some("deduce" | WHILE));
             (rule && reads_form(tree)).then(|| about_syntax(tree))
         };
         if let Some(error) = super::core::unwritten(tree).or_else(about_syntax) {
@@ -1039,11 +1039,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         let Some(operand) = tree.operand() else {
             continue;
         };
-        let premises: Vec<Syntax> = match tree.applies() {
+        let premises: Vec<Syntax> = match tree.word() {
             Some("select") => operand.items.clone(),
-            Some("concept" | "deduce" | "induce" | "assert" | "retract")
-                if operand.items.first().is_some_and(is_fact) =>
-            {
+            Some(WHILE | "deduce" | "induce") if operand.items.first().is_some_and(is_fact) => {
                 operand.items.get(1..).unwrap_or_default().to_vec()
             }
             // An effect's head is a premise, and so is each part of its
@@ -1068,7 +1066,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             }
             // The map form, `(deduce {:when #{…} :assert #{…}})`: the
             // members of its `:when`.
-            Some("concept" | "deduce" | "induce") => match when_of(operand) {
+            Some(WHILE | "deduce" | "induce") => match when_of(operand) {
                 Some(Syntax::Map(members)) => {
                     members.iter().map(|(_, member)| member.clone()).collect()
                 }
@@ -1110,7 +1108,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     // about syntax is a template.
     let mut claimed: Option<Relations> = None;
     for (at, tree) in trees.iter_mut().enumerate() {
-        let defines = matches!(tree.applies(), Some("concept" | "deduce" | "induce"));
+        let defines = matches!(tree.word(), Some(WHILE | "deduce" | "induce"));
         if !defines || refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
@@ -1125,7 +1123,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             .operand()
             .and_then(|operand| operand.items.first())
             .is_some_and(is_fact);
-        if agreed_head && matches!(tree.applies(), Some("concept" | "deduce")) {
+        if agreed_head && matches!(tree.word(), Some(WHILE | "deduce")) {
             // A number written out tied to a variable read as two number
             // types is refused before the closure makes it the constant
             // of every read (`super::resolve::tied_across_number_types`).

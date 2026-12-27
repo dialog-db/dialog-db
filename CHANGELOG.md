@@ -14,6 +14,57 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule is written `(assert HEAD premise…)`
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1982](https://github.com/dialog-db/dialog-db/issues/1982).
+
+```clj
+; Holds while its premises do: a rule.
+(assert (?item :grocery/open ?name)
+  (?item :grocery/name ?name)
+  (unless (?item :grocery/done true)))
+
+; Holds until it is retracted: a fact, stored once.
+(assert (item:1 :grocery/name "milk"))
+```
+
+An `assert` says that something holds. With premises it holds while they do,
+and nothing is stored but the rule. With none it is a write, as before, and
+makes no rule. This is what `(concept HEAD premise…)` said, and the messages
+and the guide now say "rule" where they said "concept".
+
+What this changes for you:
+
+- Write `(assert HEAD premise…)` where you wrote `(concept HEAD premise…)`.
+  The older word is still read as the same rule, with a warning.
+- An `assert` with premises was refused, `Error::PremisedWrite`. That refusal
+  is now of a `retract` with premises alone, and says to write an effect.
+- `(assert (item:1 :grocery/name "milk") (item:1 :grocery/done true))`, two
+  facts in one `assert`, was refused too. It is now a rule that stores nothing,
+  and is warned of: write each fact in its own `assert`.
+- An `assert` in an `effect` is as it was: it stores its fact, and has no
+  premises of its own.
+- A `concept` with no premise has no `assert` that says the same. Markup that
+  is always shown is written `(view/html HEAD)`.
+- `scripts/respell-rules.py PATH…` rewrites text in the older word, and lists
+  what it leaves for you. `--check` only counts.
+- A step of an expansion that was called `concept` is called `assert`.
+
+Why: one word says that something holds, and the premises say for how long. A
+concept beside a claim read as a second kind of thing, and it is a rule for
+how a claim comes to hold.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule is one entity under either word, since
+  the word is not in what is stored.
+- A macro whose template writes `concept` holds that word as data. Rewriting
+  the template makes it another macro, under another entity: retract the older
+  one. It keeps working if it is left.
+- An older release refuses a document written with the new word. It reads and
+  syncs the rules such a document stored. A macro whose template writes
+  `assert` with premises is refused there where it is used.
+
 ### A claim names its parts: `(claim :todo/title :the app.todo/title :as text)`
 
 [#1984](https://github.com/dialog-db/dialog-db/pull/1984), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).

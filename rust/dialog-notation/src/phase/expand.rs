@@ -93,7 +93,7 @@
 //!    `it_receives_one_invocation_from_data_a_rule_and_a_handler`
 //!    (`tests/commands.rs`).
 //! 5. **A handler no display macro holds**, a send or an options map
-//!    under an `on<kind>` key of markup a concept, a rule or a select
+//!    under an `on<kind>` key of markup a rule or a select
 //!    computes as a value, is refused where it is written,
 //!    `Error::Handler` ([`unheld_handler`]): no display checked it, so
 //!    nothing says a page could bind it. A display macro's markup holds
@@ -628,7 +628,7 @@ fn parts(form: &Syntax) -> (Option<Syntax>, Option<Syntax>) {
     let mut core = None;
     let mut claim = None;
     for form in forms {
-        match form.applies() {
+        match form.word() {
             Some("claim") => claim = Some(form),
             Some(word) if Kind::of(word).is_some() => core = Some(form),
             _ => {}
@@ -1343,7 +1343,7 @@ impl Words {
             let Some(node) = super::node_at(&whole, &inner.path) else {
                 continue;
             };
-            let held = match node.applies() {
+            let held = match node.word() {
                 // What a backtick holds is syntax a rule holds, and what
                 // is quoted is data: no form in it is expanded where it
                 // stands.
@@ -1649,7 +1649,7 @@ impl Words {
         let mut claims = Vec::new();
         let of_several = forms.len() > 1;
         for each in forms {
-            match each.applies() {
+            match each.word() {
                 Some("claim") => claims.push(each),
                 Some(word) if Kind::of(word).is_some() => written.push(each),
                 // A command on its own is the write of it.
@@ -1802,7 +1802,7 @@ fn held_by_no_view(handler: String) -> Error {
         "a handler binds an event only in the markup of a display macro, which checks it, \
          `(view/html (?t :todo/row ?row) \
          (?t :todo/title ?title) (?row = [:li {:onclick (:todo/pick! {:item ?t})} ?title]))`: \
-         markup a concept, a rule or a select computes as a value is checked by no display, \
+         markup a rule or a select computes as a value is checked by no display, \
          so nothing says a page could bind its handler"
             .into(),
     )

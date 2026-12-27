@@ -644,7 +644,7 @@ impl Query {
             Error::Unsupported(
                 "a select has a premise that means either of several forms, and with one of \
                  them its rows come from no rule: ask for each in a select of its own, or \
-                 read the premise in a concept and select that"
+                 read the premise in a rule and select what it concludes"
                     .into(),
             )
         };
@@ -2520,8 +2520,8 @@ fn shape_as(
             Syntax::Application(..) if matches!(node.applies(), Some("count" | "distinct")) => {
                 return Err(Error::Refused(format!(
                     "{node} folds where no read's whole value stands: an aggregator is a \
-                     read's term, `(?s :domain/name {node})`, or a field of a concept's head, \
-                     `(concept (?s :domain/name {{:n {node}}}) …)`"
+                     read's term, `(?s :domain/name {node})`, or a field of a rule's head, \
+                     `(assert (?s :domain/name {{:n {node}}}) …)`"
                 )));
             }
             Syntax::Application(..)
@@ -4289,7 +4289,7 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
             Error::Refused(format!(
                 "the rule's head says {written}, which only an optional premise binds: where \
                  the value is absent the rule would conclude nothing; bind it from a premise \
-                 that holds a value, or read it through a concept, which keeps the answer"
+                 that holds a value, or read it through a rule, `(assert HEAD premise…)`, which keeps the answer"
             ))
         }
         error => refused("the rule", error),

@@ -41,7 +41,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::{CONCEPT, Parameters, Syntax};
 use crate::written::Segment;
 
 use super::claim::{Claim, Relations, Type};
@@ -80,11 +80,16 @@ impl Macro for Html {
         if let Some((at, error)) = stray {
             return Err((vec![Segment::Item(at)], error));
         }
-        // The markup stays where it is written: a concept puts a list an
+        // The markup stays where it is written: a rule puts a list an
         // `=` binds a field of its head to in the head (`syntax-bound`),
-        // a concept written by hand as much as this.
+        // a rule written by hand as much as this.
+        let word = match operand.premised() {
+            true => "assert",
+            // An `assert` of a head alone is a write.
+            false => CONCEPT,
+        };
         Ok(Syntax::Application(
-            Box::new(Syntax::Reference("concept".into())),
+            Box::new(Syntax::Reference(word.into())),
             operand,
         ))
     }
@@ -149,7 +154,7 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
                 from += 2;
             }
             let premises = operand.items.get(from..).unwrap_or_default();
-            if let Ok(None) = super::expand::word::concept::bound_at(variable, premises) {
+            if let Ok(None) = super::expand::word::conclude::bound_at(variable, premises) {
                 return Err((
                     at_value,
                     Error::Unmarked(
@@ -230,14 +235,14 @@ fn html_of(value: &Syntax) -> Option<&str> {
 /// `:html` of the head's record `value` to markup is, `(?html = [:ul
 /// …])`; `None` where none does, or the field is no variable. A second
 /// binding of it is refused as a concept's is, [`Error::BoundTwice`]
-/// (`super::expand::word::concept::bound_at`): the view expands to that
+/// (`super::expand::word::conclude::bound_at`): the view expands to that
 /// concept.
 pub(crate) fn markup_at(
     value: &Syntax,
     premises: &[Syntax],
 ) -> Result<Option<usize>, (usize, Error)> {
     match html_of(value) {
-        Some(html) => super::expand::word::concept::bound_at(html, premises),
+        Some(html) => super::expand::word::conclude::bound_at(html, premises),
         None => Ok(None),
     }
 }
