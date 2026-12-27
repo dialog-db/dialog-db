@@ -66,6 +66,9 @@ pub struct Planner {
     /// each with its type: what a formula under `unless` reads its outputs
     /// through ([`Header::viewed`]). Set when the premises are narrowed.
     sized: Vec<(String, Kind)>,
+    /// Whether what relations are called is asked last of all
+    /// ([`Self::by_standing`]).
+    by_standing: bool,
 }
 
 impl Planner {
@@ -82,6 +85,7 @@ impl Planner {
             proved: None,
             relative: None,
             sized: Vec::new(),
+            by_standing: false,
         }
     }
 
@@ -97,6 +101,16 @@ impl Planner {
     /// range. See [`ranged`](Self::ranged).
     pub fn with_ranged(mut self, ranged: Option<Environment>) -> Self {
         self.ranged = ranged.filter(|ranged| !ranged.is_empty());
+        self
+    }
+
+    /// This planner, taking of premises that cost the same the one that comes
+    /// first by where it stands in the body, and by what its relation is
+    /// called only between those that stand alike. For the steps of a
+    /// recursion, which read by the rows of one step what the next is read by:
+    /// there the order moves how much is read by far more than elsewhere.
+    pub(crate) fn by_standing(mut self) -> Self {
+        self.by_standing = true;
         self
     }
 
@@ -184,11 +198,29 @@ impl Planner {
     /// concludes about `this`, and one that holds no entity there is left
     /// out ([`Conjunction::checks`]).
     pub(crate) fn plan_about(
-        mut self,
+        self,
         scope: &Environment,
         given: Given<'_>,
         concludes: bool,
     ) -> Result<Conjunction, TypeError> {
+        self.plan_in_turn(scope, given, concludes)
+            .map(|(plan, _)| plan)
+    }
+
+    /// The premises in the order a plan runs them where `scope` is bound, each
+    /// by its place among those given.
+    pub(crate) fn turns(self, scope: &Environment) -> Result<Vec<usize>, TypeError> {
+        self.plan_in_turn(scope, Given::Fitting, false)
+            .map(|(_, turns)| turns)
+    }
+
+    /// [`plan_about`](Self::plan_about) with [`turns`](Self::turns).
+    fn plan_in_turn(
+        mut self,
+        scope: &Environment,
+        given: Given<'_>,
+        concludes: bool,
+    ) -> Result<(Conjunction, Vec<usize>), TypeError> {
         #[cfg(test)]
         counted::one();
         // A concept premise that holds a map or a list of
@@ -220,6 +252,7 @@ impl Planner {
             relative,
         };
         let (order, bound) = Order::new(costs, scope).plan()?;
+        let turns = order.iter().map(|taken| taken.index).collect();
         let mut waiting: Vec<Option<Premise>> = premises.into_iter().map(Some).collect();
 
         for Taken {
@@ -271,14 +304,15 @@ impl Planner {
 
         let repeats =
             steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
-        Ok(Conjunction {
+        let plan = Conjunction {
             steps,
             cost,
             binds,
             env,
             checks: fit.finish(concludes),
             repeats,
-        })
+        };
+        Ok((plan, turns))
     }
 
     /// The cost of a scan whose value a caller narrows by a range, where
@@ -1144,6 +1178,7 @@ impl From<Vec<Premise>> for Planner {
             proved: None,
             relative: None,
             sized: Vec::new(),
+            by_standing: false,
         }
     }
 }

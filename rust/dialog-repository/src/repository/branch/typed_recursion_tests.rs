@@ -43,6 +43,7 @@ use crate::{Branch, CommitError, Download, Entry, RuleError};
 mod caused;
 mod deepens;
 mod effects;
+mod first_lookup;
 mod graph;
 mod installs;
 mod itself;

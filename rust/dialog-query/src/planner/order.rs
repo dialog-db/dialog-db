@@ -17,7 +17,7 @@ use super::{Planner, RelativeBound, compares_key_with};
 use super::{Waits, awaits_relative_bound, enabled_filters};
 use super::{keyed_cost, narrowed_cost, relative_cost};
 use crate::error::TypeError;
-use crate::rule::canonical;
+use crate::rule::canonical::{self, Colour};
 use crate::{Cardinality, Environment, Premise, Proposition, Term, Value};
 use dialog_corpus::Relation;
 
@@ -201,6 +201,9 @@ pub(super) struct Order<'a> {
     /// with none pays for none.
     shapes: OnceCell<Vec<OnceCell<Vec<u8>>>>,
     places: OnceCell<Vec<Place>>,
+    /// Where each premise stands, whatever its relation is called
+    /// ([`Self::standing`]).
+    standings: OnceCell<Vec<Colour>>,
     /// The variables more than one premise holds, read where a tie asks.
     shared: OnceCell<HashSet<String>>,
     /// How many premises the ties may still look at ([`ALTOGETHER`]).
@@ -221,6 +224,7 @@ impl<'a> Order<'a> {
             scope,
             shapes: OnceCell::new(),
             places: OnceCell::new(),
+            standings: OnceCell::new(),
             shared: OnceCell::new(),
             left: Cell::new(ALTOGETHER),
             #[cfg(test)]
@@ -458,8 +462,9 @@ impl<'a> Order<'a> {
     /// gives no more than a row for each before one that may give
     /// [several](Self::several), as every read after it is made for each row
     /// there is, then one of a [longer](Self::written) value written out,
-    /// then one that reads by what was bound [latest](Self::latest). Then by
-    /// what it is called, by its shape, then by where else the variables it
+    /// then one that reads by what was bound [latest](Self::latest). Then, in
+    /// a recursion, by where it [stands](Self::standing); then by what it is
+    /// called, by its shape, then by where else the variables it
     /// holds occur. Two still tied swap under a renaming that leaves the body what
     /// it is, so the plans that go on from each read the same. Nothing asks
     /// what a variable is called ([`places`](Self::places)).
@@ -469,6 +474,7 @@ impl<'a> Order<'a> {
             .then_with(|| self.several(way, one).cmp(&self.several(way, other)))
             .then_with(|| self.written(other).cmp(&self.written(one)))
             .then_with(|| self.latest(way, other).cmp(&self.latest(way, one)))
+            .then_with(|| self.standing(one).cmp(&self.standing(other)))
             .then_with(|| self.called(one).cmp(&self.called(other)))
             .then_with(|| self.shape(one).cmp(self.shape(other)))
             .then_with(|| self.places()[one].own.cmp(&self.places()[other].own))
@@ -575,6 +581,19 @@ impl<'a> Order<'a> {
             Term::Constant(Value::Symbol(relation)) => (Some(relation), None),
             _ => (None, None),
         }
+    }
+
+    /// Where the premise at `index` stands in the body, its relation counted
+    /// as a variable is: by where else it occurs and never by its name. Asked
+    /// of a plan [by standing](Planner::by_standing) alone.
+    fn standing(&self, index: usize) -> Option<&Colour> {
+        if !self.costs.planner.by_standing {
+            return None;
+        }
+        let standings = self
+            .standings
+            .get_or_init(|| canonical::Body::unnamed(self.costs.premises, self.scope).structure());
+        standings.get(index)
     }
 
     fn shape(&self, index: usize) -> &[u8] {
