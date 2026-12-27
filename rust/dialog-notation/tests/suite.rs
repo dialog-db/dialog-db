@@ -116,6 +116,8 @@ mod float_members;
 mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
+#[path = "folds_over_the_head.rs"]
+mod folds_over_the_head;
 #[path = "forms.rs"]
 mod forms;
 #[path = "formula_names.rs"]

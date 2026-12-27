@@ -446,7 +446,15 @@ impl DeductiveRule {
                     .map(String::from),
             )
             .collect();
-        Some(Reduce::new(groups, self.analysis.reduce.clone()))
+        // A fold runs over the distinct combinations of what the head names:
+        // within a group, whose other fields are one, what the folds name.
+        let entries = self.analysis.reduce.clone();
+        let folded: BTreeSet<String> = entries
+            .iter()
+            .flat_map(|entry| iter::once(&entry.input).chain(&entry.by).chain(&entry.with))
+            .filter_map(|term| term.name().map(String::from))
+            .collect();
+        Some(Reduce::new(groups, entries).over(folded))
     }
 
     /// Returns the conclusion predicate for this rule.

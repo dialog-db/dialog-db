@@ -28,6 +28,9 @@
 //!   from every present value (as SQL groups NULLs). A grouping field
 //!   that is *unbound* — not in the [`Match`] at all — is an
 //!   [`EvaluationError::UnboundVariable`], never a group.
+//! - **What is folded**: every row, or the distinct combinations of the
+//!   variables [`Reduce::over`] names. A rule folds over those its head
+//!   names, a [`Fold`](crate::query::Fold) over those its queries answer.
 //! - **Absent inputs are skipped**: folds consume only `Present`
 //!   bindings. `count` counts present bindings; `count-distinct`
 //!   counts distinct present values by their dag-cbor bytes.
@@ -88,7 +91,7 @@
 
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::fmt::Display;
 use std::pin::pin;
@@ -345,6 +348,11 @@ pub struct ReduceSpec {
     /// list is in the order of the positions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Term<Any>>,
+    /// What the other folds of the head read, which tells the rows of this
+    /// one apart too ([`Reduce::over`]). Set only for a rule that concludes
+    /// one of several folds of the rule it was split from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<Term<Any>>,
 }
 
 impl ReduceSpec {
@@ -355,6 +363,7 @@ impl ReduceSpec {
             of,
             listed: Vec::new(),
             by: None,
+            with: Vec::new(),
         }
     }
 
@@ -379,6 +388,7 @@ impl ReduceSpec {
             of,
             listed,
             by: None,
+            with: Vec::new(),
         }
     }
 }
@@ -390,6 +400,7 @@ impl From<&ReduceEntry> for ReduceSpec {
             of: entry.input.clone(),
             listed: entry.listed.clone(),
             by: entry.by.clone(),
+            with: entry.with.clone(),
         }
     }
 }
@@ -416,6 +427,10 @@ pub struct ReduceEntry {
     /// absent adds nothing to the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Term<Any>>,
+    /// What tells the rows of this fold apart beside what it reads
+    /// ([`ReduceSpec::with`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<Term<Any>>,
 }
 
 impl ReduceEntry {
@@ -433,6 +448,7 @@ impl ReduceEntry {
             input,
             listed: Vec::new(),
             by: None,
+            with: Vec::new(),
         }
     }
 
@@ -450,6 +466,16 @@ impl ReduceEntry {
         matches!(
             self.aggregator,
             Aggregator::Min | Aggregator::Max | Aggregator::Last | Aggregator::Top
+        )
+    }
+
+    /// Whether the fold gives another value over a row and its repeat than
+    /// over the row: `count`, `sum` and the averages. One that chooses, or
+    /// takes a value once, does not.
+    pub(crate) fn weighs(&self) -> bool {
+        matches!(
+            self.typed(),
+            Aggregator::Count | Aggregator::Sum | Aggregator::Avg | Aggregator::DecimalAvg { .. }
         )
     }
 
@@ -483,6 +509,7 @@ impl ReduceEntry {
             input,
             listed: Vec::new(),
             by: None,
+            with: Vec::new(),
         })
     }
 
@@ -503,6 +530,7 @@ impl ReduceEntry {
             input,
             listed,
             by: None,
+            with: Vec::new(),
         };
         entry.output_type(input_type)?;
         Ok(entry)
@@ -548,6 +576,9 @@ impl ReduceEntry {
 /// Grouping fields are the non-reduced head fields of the eventual
 /// `reduce` clause; an empty list means one global group (per input
 /// row — an empty input still yields zero rows).
+///
+/// Each row counts, unless [`over`](Self::over) says which variables tell one
+/// from another.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Reduce {
     /// Names of the grouping fields. Every input row must have each
@@ -555,6 +586,10 @@ pub struct Reduce {
     pub groups: Vec<String>,
     /// The folds computed per group.
     pub entries: Vec<ReduceEntry>,
+    /// The variables that tell one row from another ([`Self::over`]).
+    /// `None` takes every row for one of its own.
+    #[serde(skip)]
+    over: Option<Vec<Term<Any>>>,
 }
 
 /// A present input of a fold: the value, and the standing of the fact it
@@ -570,6 +605,8 @@ struct Group {
     /// position of each input of its column, at the input's index; empty
     /// for every other entry.
     positions: Vec<Vec<Value>>,
+    /// The combinations folded so far ([`Reduce::combination`]).
+    folded: HashSet<Vec<u8>>,
 }
 
 /// The groups a fold has read so far, by key bytes, each with its
@@ -577,6 +614,8 @@ struct Group {
 struct Table {
     group_terms: Vec<Term<Any>>,
     entries: Vec<ReduceEntry>,
+    /// What tells one row from another ([`Reduce::over`]).
+    over: Option<Vec<Term<Any>>>,
     /// The type each entry's inputs are chosen among through, where they
     /// are held as stored ([`Reduce::fold_held`]).
     read: Vec<Option<Type>>,
@@ -585,11 +624,16 @@ struct Table {
 
 impl Table {
     fn new(reduce: Reduce) -> Self {
-        let Reduce { groups, entries } = reduce;
+        let Reduce {
+            groups,
+            entries,
+            over,
+        } = reduce;
         Self {
             group_terms: groups.iter().map(|name| Term::var(name.as_str())).collect(),
             read: vec![None; entries.len()],
             entries,
+            over,
             groups: BTreeMap::new(),
         }
     }
@@ -612,6 +656,7 @@ impl Table {
                 key,
                 columns: vec![Vec::new(); entries.len()],
                 positions: vec![Vec::new(); entries.len()],
+                folded: HashSet::new(),
             }),
             // One number held as two types is one group, whose key reads
             // as the narrowest of them, whatever order its rows arrive in.
@@ -627,12 +672,17 @@ impl Table {
                 group
             }
         };
+        let repeated = Reduce::combination(self.over.as_deref(), row)?
+            .is_some_and(|combination| !group.folded.insert(combination));
         for ((column, positions), entry) in group
             .columns
             .iter_mut()
             .zip(group.positions.iter_mut())
             .zip(entries)
         {
+            if repeated && entry.weighs() {
+                continue;
+            }
             // An input with no position has no place in the list.
             if let Some(by) = &entry.by {
                 if let (Binding::Present(value), Binding::Present(position)) =
@@ -664,6 +714,7 @@ impl Table {
             entries,
             read,
             groups,
+            ..
         } = self;
         let mut output = Vec::with_capacity(groups.len());
         for group in groups.into_values() {
@@ -708,7 +759,47 @@ impl Reduce {
     /// Create a reduce over the given grouping field names and
     /// entries.
     pub fn new(groups: Vec<String>, entries: Vec<ReduceEntry>) -> Self {
-        Self { groups, entries }
+        Self {
+            groups,
+            entries,
+            over: None,
+        }
+    }
+
+    /// This fold over the distinct combinations of `names`, as a query of
+    /// Datomic folds what it finds: rows that agree on them are one, however
+    /// many ways the premises hold for it (#1716). So three items read beside
+    /// two values of another relation count 3, and two inputs that are equal
+    /// are summed once, unless `names` hold what tells them apart.
+    pub fn over<N: AsRef<str>>(mut self, names: impl IntoIterator<Item = N>) -> Self {
+        // A fold that chooses, or that takes a value once, gives the same
+        // over a row and its repeats, so nothing is kept to tell them by.
+        self.over = self.entries.iter().any(ReduceEntry::weighs).then(|| {
+            let names = names.into_iter();
+            names.map(|name| Term::var(name.as_ref())).collect()
+        });
+        self
+    }
+
+    /// What tells `row` from the others of its group: what it binds of `over`,
+    /// or `None` where each row is one of its own. A variable the row does not
+    /// bind tells nothing.
+    fn combination(
+        over: Option<&[Term<Any>]>,
+        row: &Match,
+    ) -> Result<Option<Vec<u8>>, EvaluationError> {
+        let Some(over) = over else {
+            return Ok(None);
+        };
+        let values = over
+            .iter()
+            .map(|term| match row.lookup(term) {
+                Ok(Binding::Present(value)) => Ok(Some(value)),
+                Ok(Binding::Absent) | Err(EvaluationError::UnboundVariable { .. }) => Ok(None),
+                Err(error) => Err(error),
+            })
+            .collect::<Result<Vec<_>, EvaluationError>>()?;
+        Ok(Some(group_key(&values)))
     }
 
     /// Consume the selection, group its rows, and fold each group

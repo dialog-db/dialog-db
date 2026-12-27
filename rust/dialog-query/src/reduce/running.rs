@@ -5,6 +5,9 @@
 //! row changed. A [`Running`] value is what the group's folds keep
 //! instead, so that a row added or taken away is a step:
 //!
+//! - The combinations the fold is over ([`Reduce::over`]), where it names
+//!   any and holds a `count` or a `sum`, and how many rows hold each: a row
+//!   whose combination another row holds too moves neither.
 //! - `count`: the number of present inputs, one more or one less.
 //! - `count-distinct`: each present value's identity
 //!   ([`Value::identity_key`]) and how many rows hold it. The count moves
@@ -33,6 +36,7 @@
 //! exactly what that function needs.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use super::{Aggregator, Input, Reduce, ReduceEntry, encode, order, prefers};
@@ -52,6 +56,9 @@ pub struct Running {
     key: Option<Vec<Option<Value>>>,
     /// How many rows the value folds.
     rows: usize,
+    /// How many of them hold each combination the fold is over
+    /// ([`Reduce::over`]).
+    held: HashMap<Vec<u8>, usize>,
     /// What each entry keeps, in the order of the entries.
     entries: Vec<Accumulator>,
 }
@@ -131,6 +138,7 @@ impl Running {
         Some(Self {
             key: None,
             rows: 0,
+            held: HashMap::new(),
             entries,
         })
     }
@@ -177,7 +185,34 @@ impl Running {
                 None => return false,
             },
         };
+        // A row whose combination another row holds too moves no `count` and no
+        // `sum`.
+        let repeated = match Reduce::combination(reduce.over.as_deref(), row) {
+            Err(_) => return false,
+            Ok(None) => false,
+            Ok(Some(combination)) => match step {
+                Step::Add => {
+                    let held = self.held.entry(combination).or_insert(0);
+                    *held += 1;
+                    *held > 1
+                }
+                Step::Remove => match self.held.entry(combination) {
+                    Entry::Vacant(_) => return false,
+                    Entry::Occupied(mut held) if *held.get() > 1 => {
+                        *held.get_mut() -= 1;
+                        true
+                    }
+                    Entry::Occupied(held) => {
+                        held.remove();
+                        false
+                    }
+                },
+            },
+        };
         for (entry, accumulator) in reduce.entries.iter().zip(&mut self.entries) {
+            if repeated && entry.weighs() {
+                continue;
+            }
             let input = match row.lookup(&entry.input) {
                 Ok(Binding::Present(value)) => {
                     let standing = entry

@@ -11,15 +11,16 @@
 //! See `notes/attribute-heads.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 
-use super::rename::{Rename, fresh_name, rename_premises, variables};
+use super::rename::{Rename, fresh_name, rename_premises, rename_term, variables};
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::constraint::{Constraint, Equality, TypeOf};
 use crate::error::TypeError;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
-use crate::reduce::ReduceSpec;
+use crate::reduce::{ReduceEntry, ReduceSpec};
 use crate::rule::deductive::{DeductiveRule, Origin};
 use crate::rule::write::{Polarity, Write, Writes};
 use crate::rule::{compile_internal, compile_selective};
@@ -171,7 +172,31 @@ impl DeductiveRule {
                 .reduce()
                 .iter()
                 .filter(|entry| entry.field == name)
-                .map(|entry| (value.clone(), ReduceSpec::from(entry)))
+                .map(|entry| {
+                    let renamed = |term: &Term<Any>| rename_term(term, &map);
+                    let mut spec = ReduceSpec::from(entry);
+                    // A rule folds over what all of its folds name, and so
+                    // does the head of one of them.
+                    if entry.weighs() {
+                        let read = |of: &ReduceEntry| {
+                            let read = iter::once(&of.input).chain(&of.by).chain(&of.with);
+                            read.cloned().collect::<Vec<_>>()
+                        };
+                        let own = read(entry);
+                        let others = self.reduce().iter().flat_map(read);
+                        spec.with.extend(others.filter(|term| !own.contains(term)));
+                    }
+                    spec.of = renamed(&spec.of);
+                    spec.by = spec.by.as_ref().map(renamed);
+                    spec.with = spec.with.iter().map(renamed).collect();
+                    let mut seen = Vec::new();
+                    spec.with.retain(|term| {
+                        let new = !seen.contains(term);
+                        seen.push(term.clone());
+                        new
+                    });
+                    (value.clone(), spec)
+                })
                 .collect();
 
             let rule = if reduce.is_empty() {
@@ -244,7 +269,7 @@ impl DeductiveRule {
         }
         let mut body = rename_premises(premises, &map)?;
         for (operand, term) in equated {
-            let term = super::rename::rename_term(&term, &map);
+            let term = rename_term(&term, &map);
             body.push(Premise::Assert(Proposition::Constraint(
                 Constraint::Equality(Equality::new(Term::<Any>::var(&operand), term)),
             )));

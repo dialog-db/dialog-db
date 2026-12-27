@@ -28,7 +28,7 @@
 //! # }
 //! ```
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dialog_corpus::Entity;
@@ -88,13 +88,27 @@ pub struct Fold<G, Q> {
     projection: Option<Arc<(Term<Any>, Pattern)>>,
 }
 
-impl<G, Q> Fold<G, Q> {
+impl<G: Application, Q: Application> Fold<G, Q> {
     /// Fold the rows of `inputs` with `reduce`, one row for each row of
     /// `groups`. The grouping fields of `reduce` are variables both
     /// queries bind; an input row joins the group row it agrees with on
     /// them. A group no input row joins is folded over inputs that are
     /// all absent.
+    ///
+    /// The fold is over the distinct combinations of the variables the two
+    /// queries answer ([`Application::binds`], [`Reduce::over`]): however many
+    /// ways the premises of a query hold for one, it is counted and summed
+    /// once. So a sum of salaries is over the people where `inputs` answers
+    /// the person too, and over the salaries where it answers only those. A
+    /// query that does not say what it answers has each row counted.
     pub fn new(groups: G, inputs: Q, reduce: Reduce) -> Self {
+        let reduce = match (groups.binds(), inputs.binds()) {
+            (Some(groups), Some(inputs)) => {
+                let names = groups.iter().chain(&inputs);
+                reduce.over(names.map(ToString::to_string).collect::<BTreeSet<_>>())
+            }
+            _ => reduce,
+        };
         Self {
             groups,
             inputs,
@@ -102,7 +116,9 @@ impl<G, Q> Fold<G, Q> {
             projection: None,
         }
     }
+}
 
+impl<G, Q> Fold<G, Q> {
     /// Bind a field to a value built from this fold's grouping fields
     /// and aggregate outputs. A map pattern, for example, packages a
     /// group's fields as one record another fold can collect.
