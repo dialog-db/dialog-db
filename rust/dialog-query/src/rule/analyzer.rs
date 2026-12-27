@@ -41,6 +41,7 @@ use crate::proposition::Proposition;
 use crate::query::about_head;
 use crate::reduce::{Aggregator, ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
+use crate::rule::Rule;
 use crate::rule::RuleKind;
 use crate::rule::canonical::{Identity, Label};
 use crate::rule::types::TypeEnv;
@@ -236,6 +237,12 @@ pub struct AnalyzedRule {
     /// as the concept its writes form ([`Writes::view`]) and is
     /// evaluated by its writes alone.
     pub shaped: bool,
+    /// The variable the head concludes, as the author named it, that only
+    /// an optional member of a record binds, where a record built of it
+    /// takes it as present. The rule concludes from the rows that hold it,
+    /// and is refused where it is written
+    /// (`DeductiveRule::strict`).
+    pub unheld: Option<Box<str>>,
 }
 
 /// A rule body as its author spelled it.
@@ -261,6 +268,19 @@ impl AnalyzedRule {
             .as_ref()
             .map(|identity| identity.needs.as_slice())
             .unwrap_or_default()
+    }
+
+    /// Refuse `rule`, whose analysis this is, where its head concludes a
+    /// variable only an optional member of a record binds: what a rule that
+    /// reads the relation itself is refused for.
+    pub(crate) fn strict<T: Into<Rule>>(&self, rule: impl FnOnce() -> T) -> Result<(), TypeError> {
+        match &self.unheld {
+            None => Ok(()),
+            Some(variable) => Err(TypeError::RequiredHeadFromOptional {
+                rule: Box::new(rule().into()),
+                variable: variable.to_string(),
+            }),
+        }
     }
 
     /// This analysis with its rule needing each relation `needs` names
@@ -342,6 +362,7 @@ impl AnalyzedRule {
             canonical: None,
             writes: None,
             shaped: true,
+            unheld: None,
         }
     }
 
@@ -757,10 +778,20 @@ pub(crate) fn analyze_head(
             Some((operand.variable.clone(), declared))
         })
         .collect();
+    // What a `max` or a `min` ranks by, the value itself in `(max ?y)`: a row
+    // without it is not picked, so the head requires it as it does a value
+    // it says.
+    let ranked: Vec<String> = reduce
+        .iter()
+        .filter(|(_, spec)| matches!(spec.apply, Aggregator::Max | Aggregator::Min))
+        .filter_map(|(_, spec)| spec.by.as_ref()?.name())
+        .map(str::to_string)
+        .collect();
     let required = |name: &str| {
-        operands
-            .iter()
-            .any(|operand| !operand.optional && operand.variable == name)
+        ranked.iter().any(|ranked| ranked == name)
+            || operands
+                .iter()
+                .any(|operand| !operand.optional && operand.variable == name)
     };
     let mut types = TypeEnv::infer_requiring(&premises, &head, &required).map_err(|err| {
         AnalysisError::Inference {
@@ -850,14 +881,15 @@ pub(crate) fn analyze_head(
             }
             _ => {}
         }
-        let by = spec.by;
-        let mut entry =
-            ReduceEntry::try_listed(field.clone(), spec.apply, spec.of, spec.listed, &input_type)
-                .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
-        entry.by = by;
+        // What orders the inputs says which types the fold takes, so the
+        // entry is whole before its type is asked.
+        let mut entry = ReduceEntry::new(field.clone(), spec.apply, spec.of);
+        entry.listed = spec.listed;
+        entry.by = spec.by;
+        entry.with = spec.with;
         let output = entry
             .output_type(&input_type)
-            .expect("a checked entry has an output type by construction");
+            .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
         // The output's present shapes must inhabit the head field's
         // declared type. The raw output (optionality included) is
         // what enters the TypeEnv, so the required-head check below
@@ -1018,14 +1050,24 @@ pub(crate) fn analyze_head(
             .map(|operand| operand.variable.clone())
             .collect(),
     };
-    if let Some(variable) = required
-        .into_iter()
-        .find(|name| types.get(name).is_some_and(Kind::is_optional))
-    {
-        return Err(AnalysisError::RequiredHeadFromOptional {
-            variable: variable.to_string(),
-        });
+    let required: Vec<String> = ranked.into_iter().chain(required).collect();
+    let absent = |types: &TypeEnv| {
+        required
+            .iter()
+            .find(|name| types.get(name).is_some_and(Kind::is_optional))
+            .cloned()
+    };
+    if let Some(variable) = absent(&types) {
+        return Err(AnalysisError::RequiredHeadFromOptional { variable });
     }
+    // Asked again without what the head requires, where that decided
+    // anything: what is then optional is what no premise holds.
+    let unheld = types
+        .relaxed()
+        .then(|| TypeEnv::infer_for(&premises, &head).ok())
+        .flatten()
+        .and_then(|types| absent(&types))
+        .map(String::into_boxed_str);
 
     // Each Coalesce constraint validates against a fresh unifier
     // context. Catches wire-format and raw-builder mismatches
@@ -1064,6 +1106,7 @@ pub(crate) fn analyze_head(
         canonical: None,
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),
+        unheld,
     })
 }
 

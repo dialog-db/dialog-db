@@ -2,22 +2,21 @@
 //! (?item :grocery/item {:name ?name}) (?item :grocery/name ?name))`. The
 //! older word for it, `concept`, is the same rule.
 //!
-//! Three steps, each a form of its own that the next is taken of:
+//! Two steps, each a form of its own that the next is taken of:
 //!
 //! | step | takes | gives |
 //! |---|---|---|
 //! | `bound` | a head whose field is a variable an `=` among the premises binds to a list written out | the rule whose head holds the list ([`bound`]) |
-//! | `max-field`, `min-field` | a head with a field `(max ?rank)` or `(min ?rank)` | the rules that keep each candidate, and the one that reads the elected one ([`Election`]) |
-//! | `assert` | any other | its `deduce`, and the claim of a relation written in full |
+//! | `assert` | any other | its `deduce`, and the claim of a relation written in full. Where a field of the head is `(max ?rank)` or `(min ?rank)`, the `deduce` picks the whole record by it, `(max {:rank ?rank …} :by ?rank)` ([`Election`]) |
 
 use std::collections::BTreeMap;
 
 use crate::Error;
 use crate::phase::claim::attribute_shape;
-use crate::syntax::{CONCEPT, Parameters, Syntax, tagged};
+use crate::syntax::{CONCEPT, Parameters, Syntax};
 
 use super::super::super::{
-    apply, apply_parts, fact_parts, formula_parts, keyword, member, member_key, wrapped,
+    apply, apply_parts, fact_parts, formula_parts, keyword, member, wrapped,
 };
 use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, written, wrong};
 
@@ -38,7 +37,7 @@ use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, w
 /// A head may name the layer it concludes in, `:in :session` or `:in
 /// ?layer`, as a `deduce`'s may (#1848). A head that is any other fact is
 /// refused.
-pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> {
+pub(super) fn expand(form: &Syntax, _tag: &str) -> Result<Option<Made>, Refused> {
     let Some(operand) = form.operand() else {
         return Ok(None);
     };
@@ -62,22 +61,16 @@ pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> 
             return Ok(Made::one("bound", rule(items)));
         }
         if let Some(name) = relation.as_label() {
-            let election = Election::of(name, value).map_err(|error| refused(form, error))?;
-            if let Some(election) = election {
-                if let Some(layer) = layer {
-                    return Err(refused(
-                        form,
-                        Error::Refused(format!(
-                            "{head} elects a record among all that match, and is said to be in \
-                             {layer}: such a concept is in `:memory`, and names no layer"
-                        )),
-                    ));
+            let election = Election::of(value).map_err(|error| refused(form, error))?;
+            let (claimed, concluded) = match election {
+                Some(election) => {
+                    let by = [keyword("by"), election.rank];
+                    let picked = std::iter::once(election.record.clone()).chain(by).collect();
+                    let fold = apply(election.by.word(), picked);
+                    (election.record, fold)
                 }
-                return Ok(Some(Made {
-                    step: election.by.step(),
-                    forms: election.forms(subject, relation, &attributes, body, tag),
-                }));
-            }
+                None => (value.clone(), value.clone()),
+            };
             let rule = core(
                 form,
                 "deduce",
@@ -85,7 +78,7 @@ pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> 
                     ("when", set(body.to_vec())),
                     (
                         "assert",
-                        set(vec![fact(subject, relation, value.clone(), layer)]),
+                        set(vec![fact(subject, relation, concluded, layer)]),
                     ),
                     ("name", relation.clone()),
                 ],
@@ -93,7 +86,7 @@ pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> 
             )?;
             let mut forms = Vec::new();
             if attribute_shape(name) {
-                forms.push(claim(relation, value));
+                forms.push(claim(relation, &claimed));
             }
             forms.push(rule);
             return Ok(Some(Made {
@@ -421,32 +414,6 @@ impl Elector {
             Elector::Min => "min",
         }
     }
-
-    /// What the step of a concept that elects by it is called.
-    fn step(self) -> &'static str {
-        match self {
-            Elector::Max => "max-field",
-            Elector::Min => "min-field",
-        }
-    }
-
-    /// The read of the elected rank.
-    fn read(self) -> &'static str {
-        match self {
-            Elector::Max => "claim-max",
-            Elector::Min => "claim-min",
-        }
-    }
-
-    /// What the domain its candidates are kept under is derived for. The
-    /// least and the greatest are kept apart, so two definitions of one
-    /// relation electing by each add to no one set.
-    fn domain(self) -> &'static str {
-        match self {
-            Elector::Max => "record election",
-            Elector::Min => "record election by least",
-        }
-    }
 }
 
 /// The domain the candidates of a record are kept under where `value`, a field
@@ -465,11 +432,6 @@ struct Election {
     rank: Syntax,
     /// The record, the field written as that variable.
     record: Syntax,
-    /// The attribute the ranks of the candidates are kept under, and the
-    /// one their records are: derived from the relation's name, so that every
-    /// definition of the relation adds to one set.
-    ranks: Syntax,
-    records: Syntax,
 }
 
 impl Election {
@@ -477,7 +439,7 @@ impl Election {
     /// `None` where no field elects. Two electing fields are refused, since
     /// which of them orders the records is not said, and so is an elector of
     /// anything but one variable.
-    fn of(name: &str, value: &Syntax) -> Result<Option<Election>, Error> {
+    fn of(value: &Syntax) -> Result<Option<Election>, Error> {
         let Syntax::Map(fields) = value else {
             return Ok(None);
         };
@@ -509,84 +471,10 @@ impl Election {
         let Some((by, rank, _)) = found else {
             return Ok(None);
         };
-        let domain = crate::syntax::derived(by.domain(), name)?;
         Ok(Some(Election {
             by,
             rank,
             record: Syntax::Map(record),
-            ranks: keyword(&format!("{domain}/rank")),
-            records: keyword(&format!("{domain}/record")),
         }))
-    }
-
-    /// The rule that keeps each candidate, and the concept that reads the
-    /// elected one.
-    ///
-    /// Each match of `premises` is a candidate: its rank is kept, many a
-    /// subject, and its record under the slot of its subject and rank. The
-    /// concept reads the elected rank, and the record at its slot through
-    /// `claim-one`, so equal ranks fall to the ordinary election of one
-    /// value. With no candidate there is no record.
-    ///
-    /// ```clj
-    /// (deduce {:when   #{premise…
-    ///                    ({:subject ?subject :rank ?rank} entity-from ?slot)}
-    ///          :assert #{(_ claim-many {:the ranks :of ?subject :is ?rank})
-    ///                    (_ claim-many {:the records :of ?slot :is record})}})
-    /// (assert (?subject relation record) :key value…
-    ///   (_ claim-max {:the ranks :of ?subject :is ?rank})
-    ///   ({:subject ?subject :rank ?rank} entity-from ?slot)
-    ///   (_ claim-one {:the records :of ?slot :is ?winner})
-    ///   (?winner = record))
-    /// ```
-    fn forms(
-        &self,
-        subject: &Syntax,
-        relation: &Syntax,
-        attributes: &[(&Syntax, &Syntax)],
-        premises: &[Syntax],
-        tag: &str,
-    ) -> Vec<Syntax> {
-        let own = |name: &str| Syntax::Variable(tagged(name, tag));
-        let slot = own("slot");
-        let winner = own("winner");
-        let of = |word: &str, the: &Syntax, of: &Syntax, is: &Syntax| {
-            let claim = Syntax::Map(vec![
-                (reference("the"), the.clone()),
-                (reference("of"), of.clone()),
-                (reference("is"), is.clone()),
-            ]);
-            apply_parts(Syntax::Blank, word, claim)
-        };
-        let slotted = apply_parts(
-            Syntax::Map(vec![
-                (reference("subject"), subject.clone()),
-                (reference("rank"), self.rank.clone()),
-            ]),
-            "entity-from",
-            slot.clone(),
-        );
-        let kept = vec![
-            of("claim-many", &self.ranks, subject, &self.rank),
-            of("claim-many", &self.records, &slot, &self.record),
-        ];
-        let candidates = premises.iter().cloned().chain([slotted.clone()]).collect();
-        let candidates = Syntax::Map(vec![
-            (member_key("when"), set(candidates)),
-            (member_key("assert"), set(kept)),
-        ]);
-        let elected = std::iter::once(fact(subject, relation, self.record.clone(), None))
-            .chain(written(attributes))
-            .chain([
-                of(self.by.read(), &self.ranks, subject, &self.rank),
-                slotted,
-                of("claim-one", &self.records, &slot, &winner),
-                apply_parts(winner.clone(), "=", self.record.clone()),
-            ])
-            .collect();
-        vec![
-            crate::pattern::called(apply("deduce", vec![candidates])),
-            rule(elected),
-        ]
     }
 }

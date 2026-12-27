@@ -8,7 +8,7 @@ use std::sync::Arc;
 use dialog_corpus::Entity;
 use dialog_corpus::tree::APPROVED_WITH;
 use dialog_query::definition::syntax::SyntaxRule;
-use dialog_repository::{Branch, SyntaxRules};
+use dialog_repository::{Branch, Stack, SyntaxRules};
 
 use super::approval::{Approvals, unwritten};
 use super::engine::{EITHER_PREMISE, Either, Expanded, Gathered, Rules};
@@ -181,7 +181,25 @@ impl<'a> From<&'a Branch> for StoredRules<'a> {
     }
 }
 
+impl<'a> From<&'a Stack> for StoredRules<'a> {
+    fn from(stack: &'a Stack) -> Self {
+        StoredRules::Of(stack.primary())
+    }
+}
+
 impl<'a> StoredRules<'a> {
+    /// Read the rules `trees` lead to, as far as their templates say, so that
+    /// a check after this one waits for that much less. What is wrong with
+    /// them, and a failure, are the check's to say.
+    pub(crate) async fn begin<E: Reader>(self, analyzer: &Analyzer, trees: &[Syntax], env: &E) {
+        let mut words = BTreeSet::new();
+        trees.iter().for_each(|tree| applied(tree, &mut words));
+        let mut rules = self.rules().except(analyzer.words().builtins());
+        if (rules.take(words.iter().map(String::as_str), env).await).is_ok() {
+            super::ahead::reached(&mut rules, env).await;
+        }
+    }
+
     pub(super) fn rules(self) -> SyntaxRules {
         match self {
             StoredRules::Of(branch) => branch.syntax_rules(),
@@ -432,7 +450,9 @@ fn said_of(
     }
     let mut judge = analyzer.clone();
     judge.analyze_forms(beside);
-    let (facts, refused) = crate::relate::relate(&relations, &defined, &BTreeSet::new(), &judge);
+    // A rule about syntax is no claim, so none is stored under a name said here.
+    let (claims, without) = (BTreeMap::new(), BTreeSet::new());
+    let (facts, refused) = crate::relate::relate(&relations, &defined, &claims, &without, &judge);
     let refused = refused
         .into_iter()
         .filter_map(|said| Some((refused_at(&said)?, said)))
@@ -1233,6 +1253,10 @@ pub(super) fn said_of_text(
         shown(&mut checked, meanings);
     }
     checked.diagnostics = said;
+    let by_rules = made.into_iter().zip(&origin);
+    checked.made = by_rules
+        .filter_map(|(form, (_, as_written))| (!as_written).then_some(form))
+        .collect();
     checked
 }
 

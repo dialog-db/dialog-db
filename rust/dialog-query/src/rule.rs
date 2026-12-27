@@ -334,6 +334,7 @@ fn compile_folding<T: Compile>(
     premises: Vec<Premise>,
     spelling: Spelling,
 ) -> Result<T, TypeError> {
+    let (writes, premises) = writes.varied(premises);
     let first = || {
         writes
             .iter()
@@ -708,7 +709,7 @@ fn compile_rule_as<T: Compile>(
             }
         }
     }
-    let analysis =
+    let mut analysis =
         match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped)
             .and_then(|analysis| {
                 let authored = spelling == Spelling::Stored && T::KIND == RuleKind::Deductive;
@@ -866,7 +867,8 @@ fn compile_rule_as<T: Compile>(
                 .iter()
                 .flat_map(|entry| {
                     iter::once(&entry.input)
-                        .chain(entry.by.as_ref())
+                        .chain(&entry.by)
+                        .chain(&entry.with)
                         .filter_map(Term::name)
                 })
                 .find(|name| !binds.contains(name))
@@ -916,7 +918,6 @@ fn compile_rule_as<T: Compile>(
     if shaped {
         canonical::reserved(&conclusion)?;
     }
-    let mut analysis = analysis;
     analysis.shaped = shaped;
     if spelling == Spelling::Deferred {
         analysis.writes = writes.map(Arc::new);
@@ -976,6 +977,7 @@ fn compile_rule_as<T: Compile>(
     } else {
         canonical.premises
     };
+    let unheld = analysis.unheld.take();
     let mut analysis = analyzer::analyze_head(
         conclusion.clone(),
         working,
@@ -1004,6 +1006,7 @@ fn compile_rule_as<T: Compile>(
         analysis.authored = Some(Arc::new(authored));
     }
     analysis.shaped = shaped;
+    analysis.unheld = unheld;
     analysis.writes = run_writes.or(writes).map(Arc::new);
     analysis.canonical = Some(Arc::new(canonical.identity));
 

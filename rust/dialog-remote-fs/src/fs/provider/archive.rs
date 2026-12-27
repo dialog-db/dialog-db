@@ -48,8 +48,8 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
                     simulation::serve(Provider::<Get>::execute(&filesystem, capability)).await;
                 #[cfg(feature = "helpers")]
                 let result = match simulation::fails_get() {
-                    true => Err(ArchiveError::Storage("a test fails this GET".into())),
-                    false => result,
+                    Some(error) => Err(error),
+                    None => result,
                 };
                 let bytes = match &result {
                     Ok(Some(block)) => block.len(),
@@ -74,16 +74,10 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
                     )
                     .await;
                 }
-                match result {
-                    Ok(block) => Ok(block.map(Arc::new)),
-                    Err(error) => Err(error.to_string()),
-                }
+                result.map(|block| block.map(Arc::new))
             })
             .await;
-        match outcome {
-            Ok(block) => Ok(block.map(|bytes| bytes.as_ref().clone())),
-            Err(message) => Err(ArchiveError::Storage(message)),
-        }
+        Ok(outcome?.map(|bytes| bytes.as_ref().clone()))
     }
 }
 
