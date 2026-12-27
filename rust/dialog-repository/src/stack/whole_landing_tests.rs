@@ -205,6 +205,94 @@ async fn it_answers_at_the_head_it_began_at() -> Result<()> {
     Ok(())
 }
 
+/// The write numbered `at`, into a label of the branch and a note of
+/// `session:`, in the place of the ones before it.
+fn numbered(at: usize) -> Changes {
+    let mut changes = Changes::new();
+    let label = |at: usize| the!("page/label").of(page()).is(at.to_string());
+    let note = |at: usize| the!("page/note").of(page()).is(at.to_string());
+    for last in at.saturating_sub(2)..at {
+        label(last).retract(&mut changes);
+        note(last).at(session_layer()).retract(&mut changes);
+    }
+    label(at).assert(&mut changes);
+    note(at).at(session_layer()).assert(&mut changes);
+    changes
+}
+
+/// What another caller of a stack does while a write waits to be answered.
+#[derive(Clone, Copy, Debug)]
+enum Meanwhile {
+    /// Reads the head again.
+    Refresh,
+    /// Makes the next write.
+    Write,
+}
+
+/// The store has taken a cell of a write and has not answered it, for each
+/// cell in turn, when another caller of the stack reads the head again or
+/// makes the next write. A poll there finds each write in the branch and in
+/// the layer or in neither, and so does every later one: the first write,
+/// answered last, does not land in the layer over the second
+/// (dialog-db/dialog-db#1971).
+#[dialog_common::test]
+async fn it_lands_two_writes_in_the_order_of_their_heads() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let mut wrong = Vec::new();
+    for meanwhile in [Meanwhile::Refresh, Meanwhile::Write] {
+        for at in 1.. {
+            let repo = test_repo(&session, &peer).await;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            let stack = branch.stack().perform(&session).await?;
+            stack.assert(numbered(0)).perform(&session).await?;
+            let mut live: Subscription<Query<Page>> = stack.subscription(Query::<Page>::default());
+            let mut rows = Vec::new();
+            apply(&mut rows, live.poll(&session).await?);
+
+            let env = Interposing::new(session.clone());
+            let kept = Arc::new(Mutex::new(None));
+            let (other, held) = (stack.clone(), kept.clone());
+            env.under(Under::CellTaken, at, move |session| {
+                Box::pin(async move {
+                    match meanwhile {
+                        Meanwhile::Refresh => {
+                            let head = other.primary();
+                            head.refresh(session).await.expect("the head is read");
+                        }
+                        Meanwhile::Write => {
+                            let next = other.assert(numbered(2)).perform(session).await;
+                            next.expect("the second write lands");
+                        }
+                    }
+                    let delta = live.poll(session).await.expect("the poll reads");
+                    apply(&mut rows, delta);
+                    *held.lock() = Some((live, said(&rows), rows));
+                })
+            });
+            stack.assert(numbered(1)).perform(&env).await?;
+            // Every cell the write puts has had its turn.
+            let Some((mut live, under, mut rows)) = kept.lock().take() else {
+                assert!(at > 1, "a write puts a cell");
+                break;
+            };
+            apply(&mut rows, live.poll(&session).await?);
+            let after = said(&rows);
+            let mut anew = Vec::new();
+            let mut fresh: Subscription<Query<Page>> = stack.subscription(Query::<Page>::default());
+            apply(&mut anew, fresh.poll(&session).await?);
+            let whole = |said: &[(String, String)]| said.len() == 1 && said[0].0 == said[0].1;
+            if !whole(&under) || !whole(&after) || said(&anew) != after {
+                wrong.push(format!(
+                    "{meanwhile:?} under cell {at}: {under:?}, then {after:?}, anew {:?}",
+                    said(&anew)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// One thread writes one number into a label of the branch and a note of
 /// `session:`, again and again, while another polls: every answer holds one
 /// number twice. Without the lock both are shown under, about one write in
@@ -222,18 +310,6 @@ fn it_shows_a_write_on_another_thread_whole() -> Result<()> {
 
     const WRITES: usize = 500;
 
-    fn numbered(at: usize) -> Changes {
-        let mut changes = Changes::new();
-        let label = |at: usize| the!("page/label").of(page()).is(at.to_string());
-        let note = |at: usize| the!("page/note").of(page()).is(at.to_string());
-        if let Some(last) = at.checked_sub(1) {
-            label(last).retract(&mut changes);
-            note(last).at(session_layer()).retract(&mut changes);
-        }
-        label(at).assert(&mut changes);
-        note(at).at(session_layer()).assert(&mut changes);
-        changes
-    }
     fn runtime() -> Result<Runtime> {
         Ok(Builder::new_current_thread().enable_all().build()?)
     }

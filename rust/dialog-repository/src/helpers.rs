@@ -1054,6 +1054,19 @@ pub enum Under {
     /// A write of a memory cell ([`Publish`]): a
     /// branch's head, and what a commit keeps beside it.
     CellWrite,
+    /// The same, once the store has taken the write and before its writer
+    /// is answered.
+    CellTaken,
+}
+
+impl Under {
+    /// What it is counted as: a cell write once, before the store takes it.
+    fn counted(self) -> Self {
+        match self {
+            Under::CellTaken => Under::CellWrite,
+            other => other,
+        }
+    }
 }
 
 /// A [`Provider`] wrapper that does something else under one read:
@@ -1163,18 +1176,18 @@ impl<P> Interposing<P> {
 
     /// Count one read of the kind `under`, and take the armed action when
     /// this read is the one it waits for.
-    fn due(&self, under: Under) -> Option<Interposition<P>> {
+    fn due(&self, under: Under) -> Option<(Under, Interposition<P>)> {
         let counter = match under {
             Under::NodeRead => &self.reads,
             Under::BlobLoad => &self.loads,
-            Under::CellWrite => &self.writes,
+            Under::CellWrite | Under::CellTaken => &self.writes,
         };
         let count = counter.fetch_add(1, Ordering::SeqCst) + 1;
         let mut armed = self.armed.lock();
         match armed.as_ref() {
-            Some((kind, at, _)) if *kind == under && *at == count => {
+            Some((kind, at, _)) if kind.counted() == under && *at == count => {
                 self.fired.store(true, Ordering::SeqCst);
-                armed.take().map(|(_, _, action)| action)
+                armed.take().map(|(kind, _, action)| (kind, action))
             }
             _ => None,
         }
@@ -1213,10 +1226,15 @@ where
         } else {
             None
         };
-        let Some(action) = under.and_then(|under| self.due(under)) else {
+        let Some((kind, action)) = under.and_then(|under| self.due(under)) else {
             return self.inner.execute(input);
         };
         Resume::later(async move {
+            if kind == Under::CellTaken {
+                let answer = self.inner.execute(input).await;
+                action(&self.inner).await;
+                return answer;
+            }
             action(&self.inner).await;
             self.inner.execute(input).await
         })
