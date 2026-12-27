@@ -75,9 +75,9 @@ mod hold;
 mod turn;
 
 #[cfg(feature = "helpers")]
-pub use fail::fail_gets;
-#[cfg(feature = "helpers")]
 pub(crate) use fail::fails as fails_get;
+#[cfg(feature = "helpers")]
+pub use fail::{answer_gets_with, fail_gets};
 
 #[cfg(feature = "helpers")]
 pub(crate) use hold::take as take_get_hold;
