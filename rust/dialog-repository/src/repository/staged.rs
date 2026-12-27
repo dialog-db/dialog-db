@@ -184,7 +184,7 @@ impl State {
         // cell written twice. tonk seeds a library's schema into a
         // transaction and then evaluates the document that asserts the
         // same facts, so every cell of a library install arrives twice.
-        if matches!(change, Change::Assert(..))
+        if change.asserted().is_some()
             && let Some((writes, engine)) = self.by_cell.get_mut(&(the.clone(), of.clone()))
             && writes.last().is_some_and(|latest| latest == change)
         {
@@ -215,7 +215,11 @@ impl State {
                 }
                 self.apply(Instruction::Assert(fact(value), *cardinality));
             }
-            Change::Retract(value) => {
+            Change::AssertThrough(value, lens) => {
+                self.electing.insert(the, of);
+                self.apply(Instruction::AssertThrough(fact(value), *lens));
+            }
+            Change::Retract(value) | Change::RetractThrough(value, _) => {
                 self.apply(Instruction::Retract(fact(value)));
             }
         }
@@ -237,7 +241,7 @@ impl State {
             // A write holds its value here and retires nothing: what a
             // cardinality one succeeds is settled against the line when
             // the store is read or committed.
-            Instruction::Assert(fact, _) => {
+            Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _) => {
                 self.facts.insert(fact);
             }
             Instruction::Retract(fact) => {
@@ -321,6 +325,52 @@ impl Staged {
             .rules
             .get_or_init(|| self.0.facts.rules(self.0.retracted.values()))
             .clone()
+    }
+
+    /// The cells bound for the primary that hold a retraction through a
+    /// number type, each once, in order.
+    pub(crate) fn cells_retracted_through(&self) -> Vec<(Relation, Entity)> {
+        let log = self.0.log.iter();
+        let mut cells: Vec<(Relation, Entity)> = log
+            .filter(|(_, _, change)| matches!(change, Change::RetractThrough(..)))
+            .map(|(the, of, _)| (the.clone(), of.clone()))
+            .collect();
+        cells.sort();
+        cells.dedup();
+        cells
+    }
+
+    /// The writes of one cell, in the order the transaction made them.
+    pub(crate) fn cell(&self, the: &Relation, of: &Entity) -> &[Change] {
+        let cell = self.0.by_cell.get(&(the.clone(), of.clone()));
+        cell.map_or(&[], |(writes, _)| writes)
+    }
+
+    /// Put in place of each retraction through a number type the retractions
+    /// of the facts it takes, of `held`, the values each such cell holds, and
+    /// of what the transaction asserts there before it. The store reads and
+    /// commits as if they had been made.
+    pub(crate) fn name_retracted(&mut self, mut held: HashMap<(Relation, Entity), Vec<Value>>) {
+        if held.is_empty() {
+            return;
+        }
+        let mut named = State {
+            assets: self.0.assets.clone(),
+            layer: self.0.layer.clone(),
+            rare: self.0.rare.clone(),
+            ..State::default()
+        };
+        for (the, of, change) in &self.0.log {
+            let cell = (the.clone(), of.clone());
+            let recorded = self.0.by_cell.get(&cell).is_some_and(|(_, engine)| *engine);
+            match held.get_mut(&cell) {
+                Some(held) => {
+                    named.apply_change(the, of, &change.clone().named(held), recorded);
+                }
+                None => named.apply_change(the, of, change, recorded),
+            }
+        }
+        self.0 = Arc::new(named);
     }
 
     /// Every write in the order the transaction made it.
@@ -629,6 +679,9 @@ mod tests {
         match instruction {
             Instruction::Assert(f, cardinality) => {
                 changes.associate(f.the, f.of, f.is, cardinality)
+            }
+            Instruction::AssertThrough(f, lens) => {
+                changes.associate_through(f.the, f.of, f.is, Cardinality::One, Some(lens))
             }
             Instruction::Retract(f) => changes.dissociate(f.the, f.of, f.is),
         }

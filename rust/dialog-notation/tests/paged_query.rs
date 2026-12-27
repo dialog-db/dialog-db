@@ -11,11 +11,12 @@
 
 use anyhow::Result;
 use dialog_html::StringHost;
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Checked, Step, check, stage};
+use dialog_notation::{Analyzer, Checked, Step, stage};
 
 #[path = "support/session.rs"]
 mod session;

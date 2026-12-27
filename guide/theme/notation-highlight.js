@@ -25,8 +25,10 @@
         { className: "attr", begin: SYMBOL + "(/" + SYMBOL + ")?:(?=[\\s)])" },
         { className: "literal", begin: "\\b(true|false|nil)\\b" },
         { className: "number", begin: "[-+]?\\b\\d+(\\.\\d+)?\\b" },
-        // A relation spelled by reference, such as `claim/one` or `math/sum`.
+        // A name spelled by reference, such as `app/greet` or `dialog/math-sum`.
         { className: "title", begin: "\\b" + SYMBOL + "/" + SYMBOL },
+        // A formula or a pick, whose short name has no `/`: `math-sum`.
+        { className: "title", begin: "\\b(boolean|claim|collection|decimal|entity|float|layer|math|syntax|text|tree)-[a-z][a-z-]*" },
         // The word a form opens with, such as `deduce` or `concept`.
         { begin: "\\(" + SYMBOL, returnBegin: true,
           contains: [{ begin: "\\(" }, { className: "keyword", begin: SYMBOL, endsParent: true }] },

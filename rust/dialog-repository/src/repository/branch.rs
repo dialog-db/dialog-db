@@ -147,6 +147,8 @@ mod cold_merge_tests;
 #[cfg(test)]
 mod cold_number_join_tests;
 #[cfg(test)]
+mod cold_report_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
 mod cycle_growth_tests;
@@ -264,6 +266,8 @@ pub(crate) mod rewritten_fact_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
 #[cfg(test)]
+mod rule_dispatch_tests;
+#[cfg(test)]
 mod rule_field_identity_tests;
 #[cfg(test)]
 mod rule_fold_tests;
@@ -306,6 +310,8 @@ mod subscribe_rule_tests;
 #[cfg(test)]
 mod supplied_tests;
 #[cfg(test)]
+mod syntax_rule_tests;
+#[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
 mod typed_recursion_tests;
@@ -316,9 +322,13 @@ mod undecodable_tests;
 #[cfg(test)]
 mod unfit_value_tests;
 #[cfg(test)]
+mod unmet_bounds_tests;
+#[cfg(test)]
 mod unparsed_key_tests;
 #[cfg(test)]
 mod untriggered_effect_tests;
+#[cfg(test)]
+mod upgrade_firing_tests;
 #[cfg(test)]
 mod variable_relation_tests;
 #[cfg(test)]

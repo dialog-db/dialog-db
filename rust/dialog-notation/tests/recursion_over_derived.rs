@@ -7,8 +7,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result, bail};
+use dialog_notation::compiler::check;
 use dialog_notation::live::{Live, Standing};
-use dialog_notation::{Analyzer, Step, check, stage};
+use dialog_notation::{Analyzer, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::{Branch, Download, Stack};

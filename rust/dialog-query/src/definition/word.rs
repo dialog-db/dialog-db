@@ -2,6 +2,7 @@
 
 use super::{Comparison, Pick};
 use crate::corpus::{Entity, Type as ValueType, Value};
+use crate::formula::name::{self as formula, NAMESPACE};
 use dialog_corpus::Relation;
 use std::fmt;
 
@@ -58,6 +59,11 @@ pub(super) fn is_mark(value: &Value) -> bool {
     word(value).is_some_and(|word| word.starts_with('?') || word == BLANK || word == REST)
 }
 
+/// The name of the variable `word` is.
+pub(super) fn variable(word: &str) -> Option<&str> {
+    word.strip_prefix('?').filter(|name| !name.is_empty())
+}
+
 /// Whether a symbol that [is a mark](is_mark) stands anywhere in `value`.
 pub(super) fn holds_mark(value: &Value) -> bool {
     match value {
@@ -92,20 +98,50 @@ const TYPES: [(&str, ValueType); 19] = [
     ("integer128", ValueType::I128),
 ];
 
+/// The kinds of node a part of a form is asked to be, but `text`, which is the
+/// type.
+const NODES: [&str; 8] = [
+    "keyword",
+    "application",
+    "list",
+    "set",
+    "map",
+    "variable",
+    "fact",
+    "relation",
+];
+
+/// A kind of node the grammar has a word for: `keyword`, `list`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeWord(&'static str);
+
+impl NodeWord {
+    /// The kind `word` names. `None` where the grammar has none of the name.
+    pub fn new(word: &str) -> Option<Self> {
+        NODES.into_iter().find(|node| *node == word).map(NodeWord)
+    }
+}
+
+impl fmt::Display for NodeWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 const PICKS: [(&str, Pick); 4] = [
-    ("claim/one", Pick::One),
-    ("claim/many", Pick::Many),
-    ("claim/max", Pick::Max),
-    ("claim/min", Pick::Min),
+    ("dialog/claim-one", Pick::One),
+    ("dialog/claim-many", Pick::Many),
+    ("dialog/claim-max", Pick::Max),
+    ("dialog/claim-min", Pick::Min),
 ];
 
 const COMPARISONS: [(&str, Comparison); 6] = [
-    ("=", Comparison::Equal),
-    ("<", Comparison::Less),
-    ("<=", Comparison::LessOrEqual),
-    (">", Comparison::Greater),
-    (">=", Comparison::GreaterOrEqual),
-    ("starts-with", Comparison::StartsWith),
+    ("dialog/=", Comparison::Equal),
+    ("dialog/<", Comparison::Less),
+    ("dialog/<=", Comparison::LessOrEqual),
+    ("dialog/>", Comparison::Greater),
+    ("dialog/>=", Comparison::GreaterOrEqual),
+    ("dialog/starts-with", Comparison::StartsWith),
 ];
 
 /// What `word` names in `table`.
@@ -196,11 +232,15 @@ pub(super) fn pick(value: &Value) -> Option<Pick> {
 
 pub(super) fn pick_name(pick: Pick) -> &'static str {
     match pick {
-        Pick::One => "claim/one",
-        Pick::Many => "claim/many",
-        Pick::Max => "claim/max",
-        Pick::Min => "claim/min",
+        Pick::One => "dialog/claim-one",
+        Pick::Many => "dialog/claim-many",
+        Pick::Max => "dialog/claim-max",
+        Pick::Min => "dialog/claim-min",
     }
+}
+
+pub(super) fn is_equality(value: &Value) -> bool {
+    matches!(value, Value::Symbol(is) if comparison(is.as_str()) == Some(Comparison::Equal))
 }
 
 pub(super) fn comparison(word: &str) -> Option<Comparison> {
@@ -209,22 +249,34 @@ pub(super) fn comparison(word: &str) -> Option<Comparison> {
 
 pub(super) fn comparison_name(comparison: Comparison) -> &'static str {
     match comparison {
-        Comparison::Equal => "=",
-        Comparison::Less => "<",
-        Comparison::LessOrEqual => "<=",
-        Comparison::Greater => ">",
-        Comparison::GreaterOrEqual => ">=",
-        Comparison::StartsWith => "starts-with",
+        Comparison::Equal => "dialog/=",
+        Comparison::Less => "dialog/<",
+        Comparison::LessOrEqual => "dialog/<=",
+        Comparison::Greater => "dialog/>",
+        Comparison::GreaterOrEqual => "dialog/>=",
+        Comparison::StartsWith => "dialog/starts-with",
     }
 }
 
-/// Whether `name` can name a formula: no word of the grammar that stands
-/// between two shapes.
+/// Whether `name` can name a formula: it is under `dialog/`, and no word of
+/// the grammar that stands between two shapes.
 pub(super) fn is_formula(name: &str) -> bool {
-    !name.is_empty()
+    name.strip_prefix(NAMESPACE)
+        .is_some_and(|short| !short.is_empty() && !short.contains('/'))
         && comparison(name).is_none()
         && find(&PICKS, name).is_none()
-        && name != BLANK
-        && name != REST
-        && !name.starts_with('?')
+}
+
+/// Whether `name`, which stands between two shapes, is one of Dialog's
+/// written in another way than a definition has it: short, `math-sum`, as the
+/// engine spells it, `math/sum`, or with a `/` before it.
+pub(super) fn is_respelled(name: &str) -> bool {
+    if let Some(name) = name.strip_prefix('/') {
+        return is_formula(name) || comparison(name).is_some() || is_respelled(name);
+    }
+    if !name.contains('/') {
+        return !name.is_empty() && !name.starts_with('?') && name != BLANK && name != REST;
+    }
+    let full = format!("{NAMESPACE}{}", name.replacen('/', "-", 1));
+    comparison(&full).is_some() || find(&PICKS, &full).is_some() || formula::engine(&full).is_some()
 }
