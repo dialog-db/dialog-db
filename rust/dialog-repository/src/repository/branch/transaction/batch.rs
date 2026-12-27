@@ -44,6 +44,7 @@ use crate::repository::branch::induction::{
 };
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
+use crate::repository::branch::shown::Shown;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::branch::upstream::Bases;
 use crate::repository::fetch::alongside;
@@ -135,6 +136,8 @@ pub struct TransactionBatch {
     head: Checkpoint<Revision>,
     /// The same cell, for the empty-chain staleness re-check.
     cell: Cell<Revision>,
+    /// What the head and the layers' shares are shown under at publish.
+    shown: Shown,
     /// The cell version staging began at, compared on an empty-chain
     /// publish.
     base_version: Option<MemoryVersion>,
@@ -662,6 +665,7 @@ impl BatchPublish {
             snapshot,
             head,
             cell,
+            shown,
             base_version,
             induction,
             owed,
@@ -779,16 +783,18 @@ impl BatchPublish {
             }
             owed.note(alone, env).await?;
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
-            settle()?;
             let wrote = writes(&shares);
-            land_chain(
-                &overlay,
-                &overlay_retractions,
-                &memories,
-                registry,
-                shares,
-                &commits,
-            )?;
+            shown.change(|| {
+                settle()?;
+                land_chain(
+                    &overlay,
+                    &overlay_retractions,
+                    &memories,
+                    registry,
+                    shares,
+                    &commits,
+                )
+            })?;
             land()?;
             if let Some(stack) = &stack {
                 schedule(stack, false, wrote);
@@ -822,22 +828,29 @@ impl BatchPublish {
             owed.note(Alone::installing(alone.installed.clone()), env),
         )
         .await?;
-        head.publish(tip.clone(), env).await?;
-        settle()?;
-        // The memory layers take their shares only now that the primary's
-        // commit is published: a refused publish shows in no layer. Each
-        // tick lands as its own instant, in the order the ticks ran.
-        // What a link retracted of the session is taken out where that link
-        // stood among them.
+        // The memory layers take their shares only once the primary's
+        // commit is published: a refused publish shows in no layer. They
+        // take them as the head moves, under one lock, so a poll finds the
+        // write in the head and in every layer or in none. Each tick lands
+        // as its own instant, in the order the ticks ran. What a link
+        // retracted of the session is taken out where that link stood
+        // among them.
         let wrote = writes(&shares);
-        land_chain(
-            &overlay,
-            &overlay_retractions,
-            &memories,
-            registry,
-            shares,
-            &commits,
-        )?;
+        let show = |landed: &mut dyn FnMut()| {
+            shown.change(|| {
+                landed();
+                settle()?;
+                land_chain(
+                    &overlay,
+                    &overlay_retractions,
+                    &memories,
+                    registry,
+                    shares,
+                    &commits,
+                )
+            })
+        };
+        head.publish_as(tip.clone(), env, show).await??;
         if let Some(stack) = &stack {
             schedule(stack, true, wrote);
         }
@@ -1242,7 +1255,7 @@ impl TransactionCommit<&Branch> {
             if moved {
                 stack.scheduled.store(true, Ordering::Release);
             }
-            if resolved.revisions != stack.pinned.revisions {
+            if !resolved.stands_as(&stack.pinned) {
                 return Err(PublishError::VersionMismatch {
                     expected: base_version,
                     current: Current::Unknown,
@@ -1323,6 +1336,7 @@ impl TransactionCommit<&Branch> {
                 snapshot: Snapshot::staged(branch.subject(), tip, caches, line),
                 head,
                 cell,
+                shown: branch.shown().clone(),
                 base_version,
                 induction: branch.induction_cell().clone(),
                 owed: branch.owed().clone(),
@@ -1366,6 +1380,7 @@ impl TransactionCommit<&Branch> {
                     snapshot,
                     head,
                     cell,
+                    shown: branch.shown().clone(),
                     base_version,
                     induction: branch.induction_cell().clone(),
                     owed: branch.owed().clone(),
@@ -2277,6 +2292,7 @@ where
             asleep,
             declarations: written.declarations(),
             restates: written.restates(),
+            report: written.report(),
         },
         &mut changes,
         transients,

@@ -545,6 +545,110 @@ async fn it_meets_two_numbers_the_written_type_reads_as_one_whichever_commit_the
     Ok(())
 }
 
+/// A number read from a field of any type into one whose type reads it as
+/// another number is written as that number, once, whichever commit its row
+/// came in: the store holds the number as it was written, and a row that wakes
+/// the rule is read as one the store holds.
+#[dialog_common::test]
+async fn it_writes_a_number_as_the_written_type_reads_it_whichever_commit_it_came_in() -> Result<()>
+{
+    for (head, number, expected) in [
+        ("integer:", Value::Float(7.5), Value::SignedInt(7)),
+        ("integer:", Value::Float(-7.5), Value::SignedInt(-8)),
+        ("natural:", Value::Float(0.1), Value::UnsignedInt(0)),
+        ("natural:8", Value::Float(7.125), Value::UnsignedInt(7)),
+        ("integer:16", Value::Float(7.125), Value::SignedInt(7)),
+        (
+            "float:",
+            Value::UnsignedInt((1 << 53) + 1),
+            Value::Float((1u64 << 53) as f64),
+        ),
+    ] {
+        for turn in 0..3 {
+            let mut body = rows(None);
+            body.rotate_left(turn);
+            let rule = sending(Some(head), body)?;
+            for commits in COMMITS {
+                assert_eq!(
+                    sent(&rule, commits, from_ref(&number)).await?,
+                    from_ref(&expected),
+                    "{number:?} into {head} in the commits {commits:?}, turned {turn}"
+                );
+                // Two commands of one issue, whose numbers are one to the
+                // written type, send it once.
+                if number == Value::Float(7.5) {
+                    let both = [number.clone(), Value::Float(7.25)];
+                    assert_eq!(
+                        sent(&rule, commits, &both).await?,
+                        from_ref(&expected),
+                        "{both:?} into {head} in the commits {commits:?}, turned {turn}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `-0.0` and `0.0` are one number: two commands of one issue that hold them
+/// send it once, whichever commit their rows came in.
+#[dialog_common::test]
+async fn it_sends_the_two_zeros_of_a_float_as_one() -> Result<()> {
+    let zeros = [Value::Float(-0.0), Value::Float(0.0), Value::UnsignedInt(0)];
+    for kind in [None, Some("float:"), Some("number:")] {
+        let rule = sending(Some("float:"), rows(kind))?;
+        for commits in COMMITS {
+            for one in &zeros {
+                for other in &zeros {
+                    let both = [one.clone(), other.clone()];
+                    let sent = sent(&rule, commits, &both).await?;
+                    let said = format!("{both:?} read as {kind:?} in the commits {commits:?}");
+                    assert_eq!(sent, [Value::Float(0.0)], "{said}");
+                    let Value::Float(zero) = sent[0] else {
+                        unreachable!("it is the float zero");
+                    };
+                    assert!(zero.is_sign_positive(), "{said}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Two numbers one command holds in two fields of any type, which the written
+/// type reads as one, meet in it, whichever commit each came in. Numbers it
+/// reads as two do not.
+#[dialog_common::test]
+async fn it_meets_two_numbers_the_written_type_reads_as_one_whichever_commit_they_came_in()
+-> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let mut body = rows(None);
+    body[1] = json!({
+        "assert": { "with": { "m": { "the": "cmd.number/w" } } },
+        "where": { "this": var("command"), "m": var("n") }
+    });
+    for turn in 0..3 {
+        body.rotate_left(turn.min(1));
+        let rule = sending(Some("integer:"), body.clone())?;
+        for (one, other, expected) in [
+            (7.5, 7.25, vec![Value::SignedInt(7)]),
+            (7.5, 7.0, vec![Value::SignedInt(7)]),
+            (7.5, 8.0, vec![]),
+        ] {
+            for (n, w) in [(one, other), (other, one)] {
+                for commits in COMMITS {
+                    assert_eq!(
+                        sent_beside(&rule, commits, &[Value::Float(n)], Value::Float(w)).await?,
+                        expected,
+                        "{n} and {w} in the commits {commits:?}, turned {turn}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A natural `7` sent as a command fires a rule that reads a decimal field
 /// once: one command goes on, in the decimal.
 #[dialog_common::test]
