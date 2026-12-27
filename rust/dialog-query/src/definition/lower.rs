@@ -26,9 +26,10 @@ use thiserror::Error;
 
 use super::error::shown;
 use super::settle::{premise_of, terms_of};
+use super::write::{spelled_premise, spelled_shape};
 use super::{
-    Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind as Said,
-    Layer, Member, Pick, Premise, Shape, Term, The, Write, Written, word,
+    Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items,
+    Kind as Said, Layer, Member, Pick, Premise, Shape, Term, The, Write, Written, word,
 };
 use crate::attribute::{self, AttributeDescriptor, Keyed, The as Attribute};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -36,7 +37,7 @@ use crate::concept::query::ConceptQuery;
 use crate::constraint::{self, Coalesce, Equality};
 use crate::corpus::{Composite, Entity, Type as ValueType, Value};
 use crate::error::TypeError;
-use crate::formula::query::FormulaQuery;
+use crate::formula::{name, query::FormulaQuery};
 use crate::notation::fold::is_fold;
 use crate::parameters::Parameters;
 use crate::pattern::{ListPattern, MapPattern, MapPatternError, Pattern};
@@ -56,6 +57,12 @@ use dialog_corpus::position::Position;
 
 pub(super) const QUOTIENT: &str = "math/quotient";
 
+/// The engine's name of what `formula` applies, which it says in full:
+/// `math/sum` of `dialog/math-sum`.
+fn engine_name(formula: &Formula) -> Option<&'static str> {
+    name::engine(&formula.name)
+}
+
 /// The arithmetic whose result is compared with a variable as a number.
 const ARITHMETIC: [&str; 8] = [
     "math/sum",
@@ -70,6 +77,9 @@ const ARITHMETIC: [&str; 8] = [
 
 /// The formulas that give a whole number of any sign, whatever they are given.
 const WHOLE: [&str; 3] = ["math/floor", "math/round", "math/truncate"];
+
+/// The engine's name of a source and its fallback.
+const COALESCE: &str = "coalesce";
 
 /// The formula that names an entity by a record.
 const ENTITY_FROM: &str = "entity/from";
@@ -158,7 +168,7 @@ impl fmt::Display for Place {
                  record, a tuple or a list"
             }
             Place::Typed => "a premise of a type is of a variable",
-            Place::Pick => "a fact is written `claim/one` or `claim/many`",
+            Place::Pick => "a fact is written `dialog/claim-one` or `dialog/claim-many`",
         })
     }
 }
@@ -247,6 +257,10 @@ pub enum LowerError {
         /// The cell.
         cell: String,
     },
+    /// What a rule about syntax alone says, which a compile reads and no query
+    /// runs: how a form is taken apart, and what the names it writes mean.
+    #[error("{0} is said in a rule about syntax alone, which a compile runs and no query does")]
+    OfSyntax(String),
     /// The name of a relation the engine does not take.
     #[error("{relation} names no relation: {reason}")]
     Relation {
@@ -274,7 +288,7 @@ impl From<&Value> for Found {
 
 impl From<&Shape> for Found {
     fn from(shape: &Shape) -> Self {
-        Found(super::write::spelled_shape(shape))
+        Found(spelled_shape(shape))
     }
 }
 
@@ -317,6 +331,10 @@ impl Definition {
 
 impl Deduce {
     fn lower(&self) -> Result<DeductiveRule, LowerError> {
+        if !self.names.is_empty() {
+            return Err(LowerError::OfSyntax("`:names`".into()));
+        }
+        no_syntax(&self.when, &[&self.assert])?;
         let mut rule = self.clone();
         viewed(&mut rule.when, &mut [&mut rule.assert])?;
         rule.lower_viewed()
@@ -347,6 +365,7 @@ impl Deduce {
 
 impl Induce {
     fn lower(&self) -> Result<InductiveRule, LowerError> {
+        no_syntax(&self.when, &[&self.assert, &self.retract])?;
         let mut rule = self.clone();
         viewed(&mut rule.when, &mut [&mut rule.assert, &mut rule.retract])?;
         rule.lower_viewed()
@@ -437,7 +456,7 @@ fn viewed(when: &mut Vec<Member>, writes: &mut [&mut Vec<Write>]) -> Result<(), 
     for member in when.iter_mut() {
         let negated = matches!(member, Member::Unless(_));
         match premise_of(member) {
-            Premise::Fact(fact) => terms_of(&mut fact.is, &mut |term| view(term, false)),
+            Premise::Fact(fact) => terms_of(&mut fact.is, false, &mut |term, _| view(term, false)),
             Premise::Constraint(constraint) => {
                 present(&mut constraint.left, negated, &mut view);
                 present(&mut constraint.right, negated, &mut view);
@@ -446,14 +465,14 @@ fn viewed(when: &mut Vec<Member>, writes: &mut [&mut Vec<Write>]) -> Result<(), 
                 present(&mut formula.input, negated, &mut view);
                 present(&mut formula.output, negated, &mut view);
             }
-            Premise::Typed(_) => {}
+            Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
         }
     }
     for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
         match &mut write.is {
             Written::Each(Shape::Term(_)) | Written::Fold(_) => {}
             Written::Each(Shape::Optional(held)) if matches!(**held, Shape::Term(_)) => {}
-            Written::Each(is) => terms_of(is, &mut |term| view(term, false)),
+            Written::Each(is) => terms_of(is, false, &mut |term, _| view(term, false)),
         }
     }
     if let Some(refused) = refused {
@@ -469,7 +488,7 @@ fn viewed(when: &mut Vec<Member>, writes: &mut [&mut Vec<Write>]) -> Result<(), 
 fn present(shape: &mut Shape, alone: bool, each: &mut dyn FnMut(&mut Term, bool)) {
     match shape {
         Shape::Term(term) => each(term, alone),
-        Shape::Optional(held) => terms_of(held, &mut |term| each(term, false)),
+        Shape::Optional(held) => terms_of(held, false, &mut |term, _| each(term, false)),
         Shape::Record { entries, .. } => {
             for (_, held) in entries {
                 present(held, alone, each);
@@ -480,6 +499,7 @@ fn present(shape: &mut Shape, alone: bool, each: &mut dyn FnMut(&mut Term, bool)
                 present(held, alone, each);
             }
         }
+        Shape::Set(_) | Shape::Spread(_) => {}
     }
 }
 
@@ -511,15 +531,15 @@ fn name_constants(members: &mut [Member], taken: &mut BTreeSet<String>, made: &m
         let Premise::Formula(formula) = premise_of(member) else {
             continue;
         };
-        let cell = match formula.name.as_str() {
-            "coalesce" => match &mut formula.input {
+        let cell = match engine_name(formula) {
+            Some(COALESCE) => match &mut formula.input {
                 Shape::Record { entries, .. } => entries
                     .iter_mut()
                     .find(|(key, _)| matches!(key, Value::String(key) if key == "source"))
                     .map(|(_, held)| held),
                 _ => None,
             },
-            whole if WHOLE.contains(&whole) => Some(&mut formula.output),
+            Some(whole) if WHOLE.contains(&whole) => Some(&mut formula.output),
             _ => None,
         };
         if let Some(cell @ Shape::Term(Term::Constant(_))) = cell {
@@ -559,7 +579,7 @@ fn name_blanks(members: &mut [Member], taken: &mut BTreeSet<String>) {
             }
             Member::Holds(Premise::Formula(formula))
             | Member::Unless(Premise::Formula(formula))
-                if formula.name == "coalesce" =>
+                if engine_name(formula) == Some(COALESCE) =>
             {
                 if let Shape::Record { entries, .. } = &mut formula.input {
                     entries.iter_mut().for_each(|(_, held)| name(held));
@@ -567,6 +587,63 @@ fn name_blanks(members: &mut [Member], taken: &mut BTreeSet<String>) {
             }
             _ => {}
         }
+    }
+}
+
+/// Refuses what a rule about syntax alone says, wherever it stands: a reading
+/// of every value at once, the kind of a node, and a shape of a form's parts.
+fn no_syntax(members: &[Member], writes: &[&Vec<Write>]) -> Result<(), LowerError> {
+    fn plain(shape: &Shape) -> bool {
+        match shape {
+            Shape::Term(_) => true,
+            Shape::Record {
+                entries,
+                each,
+                rest,
+            } => {
+                each.is_none()
+                    && entries.iter().all(|(_, held)| plain(held))
+                    && matches!(rest.as_deref(), None | Some(Shape::Term(_)))
+            }
+            Shape::Tuple(items) | Shape::List(items) => items.first.iter().all(plain),
+            Shape::Set(_) | Shape::Spread(_) => false,
+            Shape::Optional(held) => plain(held),
+        }
+    }
+    let mut found = BTreeSet::new();
+    let mut see = |shape: &Shape| {
+        if !plain(shape) {
+            found.insert(spelled_shape(shape));
+        }
+    };
+    let mut premises = BTreeSet::new();
+    for member in members {
+        let (Member::Holds(premise) | Member::Unless(premise)) = member;
+        match premise {
+            Premise::Fact(fact) => see(&fact.is),
+            Premise::Constraint(constraint) => {
+                see(&constraint.left);
+                see(&constraint.right);
+            }
+            Premise::Formula(formula) => {
+                see(&formula.input);
+                see(&formula.output);
+            }
+            Premise::Typed(_) => {}
+            Premise::Gathered(_) | Premise::Node { .. } => {
+                premises.insert(spelled_premise(premise));
+            }
+        }
+    }
+    for write in writes.iter().flat_map(|writes| writes.iter()) {
+        if let Written::Each(is) = &write.is {
+            see(is);
+        }
+    }
+    // The least of them, so that no order of the premises shows.
+    match premises.into_iter().chain(found).next() {
+        Some(found) => Err(LowerError::OfSyntax(found)),
+        None => Ok(()),
     }
 }
 
@@ -740,6 +817,9 @@ impl Body {
                 kind: Some(kind),
             }) => Ok(typed(EngineTerm::var(named(name)), kind_of(kind)?)),
             Premise::Typed(term) => misplaced(Place::Typed, term),
+            Premise::Gathered(_) | Premise::Node { .. } => {
+                Err(LowerError::OfSyntax(spelled_premise(premise)))
+            }
         }
     }
 
@@ -872,10 +952,13 @@ impl Body {
     }
 
     fn formula(&mut self, formula: &Formula) -> Result<Proposition, LowerError> {
-        if formula.name == "coalesce" {
+        let said = || formula.name.clone();
+        let Some(name) = engine_name(formula) else {
+            return Err(LowerError::UnknownFormula(said()));
+        };
+        if name == COALESCE {
             return self.coalesce(formula);
         }
-        let name = formula.name.as_str();
         let resolver = resolver(name);
         let schema = match &resolver {
             Some(resolver) => resolver.schema(),
@@ -885,7 +968,7 @@ impl Body {
                     .filter(|(known, _)| *known == name)
                     .map(|(_, schema)| schema)
                     .next()
-                    .ok_or_else(|| LowerError::UnknownFormula(name.into()))?
+                    .ok_or_else(|| LowerError::UnknownFormula(said()))?
             }
         };
         let known = || schema.iter().map(|(cell, _)| cell.as_str());
@@ -901,6 +984,7 @@ impl Body {
         let named = |input: &Shape, one: &str| match input {
             Shape::Record {
                 entries,
+                each: None,
                 rest: None,
             } => {
                 name != ENTITY_FROM
@@ -913,6 +997,7 @@ impl Body {
             (
                 Shape::Record {
                     entries,
+                    each: None,
                     rest: None,
                 },
                 _,
@@ -923,7 +1008,7 @@ impl Body {
             }
             (input, several) => {
                 return Err(LowerError::MissingCell {
-                    formula: name.into(),
+                    formula: said(),
                     cell: match input {
                         Shape::Term(_) => several.iter().find(|cell| **cell != "of"),
                         _ => several.first(),
@@ -939,6 +1024,7 @@ impl Body {
             output if gives(OUTPUT) => cells.push((OUTPUT.into(), output)),
             Shape::Record {
                 entries,
+                each: None,
                 rest: None,
             } => {
                 for (key, held) in entries {
@@ -947,14 +1033,14 @@ impl Body {
             }
             _ => {
                 return Err(LowerError::MissingCell {
-                    formula: name.into(),
+                    formula: said(),
                     cell: OUTPUT.into(),
                 });
             }
         }
         if let Some((cell, _)) = cells.iter().find(|(cell, _)| !gives(cell)) {
             return Err(LowerError::UnknownCell {
-                formula: name.into(),
+                formula: said(),
                 cell: cell.clone(),
                 cells: known().collect::<Vec<_>>().join(", "),
             });
@@ -964,7 +1050,7 @@ impl Body {
             .find(|input| !cells.iter().any(|(cell, _)| cell == *input))
         {
             return Err(LowerError::MissingCell {
-                formula: name.into(),
+                formula: said(),
                 cell: missing.to_string(),
             });
         }
@@ -1097,6 +1183,7 @@ impl Body {
         let name = || formula.name.clone();
         let Shape::Record {
             entries,
+            each: None,
             rest: None,
         } = &formula.input
         else {
@@ -1641,7 +1728,15 @@ fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
     };
     Ok(match shape {
         Shape::Term(term) => leaf(term)?.into(),
-        Shape::Record { entries, rest: run } => {
+        Shape::Set(_) | Shape::Spread(_) => return Err(LowerError::OfSyntax(spelled_shape(shape))),
+        Shape::Record {
+            entries,
+            each,
+            rest: run,
+        } => {
+            if each.is_some() {
+                return Err(LowerError::OfSyntax(spelled_shape(shape)));
+            }
             let map = MapPattern::new(
                 entries
                     .iter()
@@ -1649,7 +1744,10 @@ fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
                     .collect::<Result<Vec<_>, LowerError>>()?,
             )?;
             match run {
-                Some(run) => map.with_rest(rest(run)?),
+                Some(run) => match &**run {
+                    Shape::Term(run) => map.with_rest(rest(run)?),
+                    _ => return Err(LowerError::OfSyntax(spelled_shape(shape))),
+                },
                 None => map,
             }
             .into()
@@ -1760,14 +1858,22 @@ impl Premise {
                 constraint.left.terms(visit);
                 constraint.right.terms(visit);
             }
-            Premise::Typed(term) => visit(term),
+            Premise::Typed(term) | Premise::Node { of: term, .. } => visit(term),
+            Premise::Gathered(gathered) => {
+                if let The::Entry { name, .. } = &gathered.the {
+                    visit(name);
+                }
+                visit(&gathered.of);
+                gathered.is.terms().into_iter().for_each(visit);
+            }
         }
     }
 
     /// Adds the names of its variables to `into`.
     fn name(&self, into: &mut BTreeSet<String>) {
-        if let Premise::Fact(fact) = self {
-            fact.layer.name(into);
+        if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) = self
+        {
+            layer.name(into);
         }
         self.terms(&mut |term| term.name(into));
     }
@@ -1780,11 +1886,7 @@ impl Write {
         self.of.name(into);
         match &self.is {
             Written::Each(shape) => shape.name(into),
-            Written::Fold(Fold::Count(of) | Fold::Distinct(of)) => of.name(into),
-            Written::Fold(Fold::List { of, by }) => {
-                of.name(into);
-                by.name(into);
-            }
+            Written::Fold(fold) => fold.terms().into_iter().for_each(|term| term.name(into)),
         }
     }
 }
@@ -1818,15 +1920,24 @@ impl Shape {
     fn terms(&self, visit: &mut dyn FnMut(&Term)) {
         match self {
             Shape::Term(term) => visit(term),
-            Shape::Record { entries, rest } => {
+            Shape::Record {
+                entries,
+                each,
+                rest,
+            } => {
                 entries.iter().for_each(|(_, held)| held.terms(visit));
-                rest.iter().for_each(visit);
+                if let Some((key, held)) = each.as_deref() {
+                    visit(key);
+                    held.terms(visit);
+                }
+                rest.iter().for_each(|rest| rest.terms(visit));
             }
             Shape::Tuple(items) | Shape::List(items) => {
                 items.first.iter().for_each(|held| held.terms(visit));
                 items.rest.iter().for_each(visit);
             }
-            Shape::Optional(inner) => inner.terms(visit),
+            Shape::Set(parts) => parts.iter().for_each(|held| held.terms(visit)),
+            Shape::Spread(inner) | Shape::Optional(inner) => inner.terms(visit),
         }
     }
 

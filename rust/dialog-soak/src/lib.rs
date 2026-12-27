@@ -51,6 +51,8 @@ pub mod catchup;
 pub mod commit;
 pub mod compare;
 pub mod documents;
+#[cfg(test)]
+mod first_load_tests;
 pub mod join;
 pub mod layers;
 pub mod merge;
@@ -59,6 +61,8 @@ mod negated_tests;
 pub mod numbers;
 #[cfg(test)]
 mod optional_layer_tests;
+#[cfg(test)]
+mod recursion_layer_tests;
 pub mod report;
 pub mod scenario;
 #[cfg(test)]

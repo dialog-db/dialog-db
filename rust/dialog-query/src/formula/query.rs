@@ -73,6 +73,9 @@ macro_rules! define_formulas {
         }
 
         impl FormulaQuery {
+            /// The formal name of every formula a rule can hold.
+            pub const NAMES: &'static [&'static str] = &[ $( $name ),* ];
+
             /// Returns the formal notation name (e.g. `"math/sum"`).
             pub fn name(&self) -> &'static str {
                 match self { $( Self::$variant(_) => $name, )* Self::SyntaxRead(_) => READ, Self::SyntaxExpand(_) => EXPAND }
@@ -181,6 +184,8 @@ define_formulas! {
     "text/lower-case"         => Lowercase(Lowercase, super::string::LowercaseQuery),
     "text/like"               => Like(Like, super::string::LikeQuery),
 
+    "collection/member"       => CollectionMember(super::collection::Member, super::collection::MemberQuery),
+
     "boolean/and"             => And(And, super::logic::AndQuery),
     "boolean/or"              => Or(Or, super::logic::OrQuery),
     "boolean/not"             => Not(Not, super::logic::NotQuery),
@@ -209,6 +214,20 @@ impl FormulaQuery {
     /// Returns the schema for this formula.
     pub fn schema(&self) -> Schema {
         self.cells().into()
+    }
+
+    /// The first of the cells this formula needs a value in, by name, that
+    /// holds a blank.
+    pub(crate) fn blank_input(&self) -> Option<&'static str> {
+        let terms = self.parameters();
+        self.cells()
+            .iter()
+            .filter(|(name, cell)| {
+                cell.requirement().is_required()
+                    && matches!(terms.get(name), Some(Term::Variable { name: None, .. }))
+            })
+            .map(|(name, _)| name)
+            .min()
     }
 
     /// Estimate the cost of this formula given the current environment.
@@ -298,7 +317,14 @@ impl FormulaQuery {
             let Ok(literal) = Numeric::try_from(value.clone()) else {
                 continue;
             };
-            let instantiated = literal.adapt(*target)?;
+            // A natural and an integer compute as integers, so `-1` beside a
+            // natural is the integer it is.
+            let instantiated = match target {
+                ValueType::UnsignedInt => literal
+                    .adapt(ValueType::UnsignedInt)
+                    .or_else(|| literal.adapt(ValueType::SignedInt)),
+                target => literal.adapt(*target),
+            }?;
             adapted.push((slot.to_string(), Term::Constant(Value::from(instantiated))));
         }
         for (slot, term) in adapted {
