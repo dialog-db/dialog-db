@@ -2396,12 +2396,11 @@ switched off what worked before the peer's rule came.
 
 [#1963](https://github.com/dialog-db/dialog-db/pull/1963), for [#1929](https://github.com/dialog-db/dialog-db/issues/1929).
 
-A read of what may be missing can name the layer it reads by a variable, the
-cause of the fact it finds, or whether that was deduced. Where two such reads
-share the variable and no other premise binds it, nothing says what it is
-when one of them finds nothing. The rule answered by which read ran first:
-a person with a nickname and no email had a nickname in one order and none
-in the other. Such a rule is refused when it is compiled.
+A read of what may be missing can name the layer it reads by a variable. Where
+two such reads share the variable and nothing else binds it, the first says
+which layer the second is read in: a person with a nickname and no email had a
+nickname in one order of the reads and none in the other. Such a rule is
+refused when it is compiled.
 
 What this changes for you:
 
@@ -2410,10 +2409,11 @@ What this changes for you:
   `Error::SharedOptional`, in the same words in every order. In the Rust API
   it is `TypeError::Unsettled`. Add a premise that says `?l`, or use two
   variables.
-- Where another premise binds the variable, both reads wait for it. They did
-  for a layer, and do for a `cause` and for `deduced` too.
-- One such read alone, whose layer nothing else names, is accepted as before:
-  it has one answer in every order.
+- It is accepted as before where another premise binds the layer, where
+  another premise takes one of the two values only if it is there, and where
+  one such read is alone.
+- Two reads that share a variable for the `cause` or for `deduced`, which only
+  the Rust API writes, are accepted: they join on it in every order.
 
 Why: no order of the premises may change an answer.
 

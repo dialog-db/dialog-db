@@ -986,13 +986,13 @@ pub enum Error {
          `(?p :app/name _) (?p :app/nick (option ?nick))`"
     )]
     OnlyOptional(String, String),
-    /// A variable, the first with the word it follows, `:in ?layer`, is of
-    /// what two premises find where it may be missing, by the relations they
-    /// read, and no other premise binds it.
+    /// Which layer a variable is, the first as `:in ?layer`, only two
+    /// premises say, which read the second and the third, each where it may
+    /// be missing.
     #[error(
-        "`{0}` is written of {1} and of {2}, which both may be missing, and nothing else says \
-         what it is where one is: say it by another premise, as `(?p :app/kept-in ?layer)` says \
-         a layer, or write a variable for each"
+        "which layer `{0}` is, only the reads of {1} and of {2} say, and both may find nothing, \
+         so it would go by which is read first: say it by another premise, as \
+         `(?p :app/kept-in ?layer)` does, or write a variable for each"
     )]
     SharedOptional(String, String, String),
     /// What a rule or an assertion writes, the first, may be missing, and

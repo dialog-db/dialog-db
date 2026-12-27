@@ -7,12 +7,11 @@ mod segments;
 
 pub use conjunction::*;
 pub use disjunction::*;
-use feasibility::Needs;
-pub(crate) use feasibility::categorize;
+pub(crate) use feasibility::{Needs, categorize};
 pub use fit::{Check, PlanChecks};
 use fit::{Fit, Given};
-pub(crate) use plan::field_kind;
 pub use plan::*;
+pub(crate) use plan::{apply_types, field_kind};
 
 use crate::attribute::query::AttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -209,12 +208,12 @@ impl Planner {
             .iter()
             .map(|premise| (Needs::of(premise), None))
             .collect();
-        // Whether any premise can wait for its fact, asked once: a rule of
+        // Whether any premise can wait for its layer, asked once: a rule of
         // none asks nothing of each premise at each step.
-        let waited = remaining.len() > 1
+        let layered = remaining.len() > 1
             && remaining
                 .iter()
-                .any(|premise| widened(premise) != [None; 3]);
+                .any(|premise| widened_layer(premise).is_some());
 
         while !remaining.is_empty() {
             // Pick the cheapest feasible premise under the current
@@ -271,7 +270,7 @@ impl Planner {
                 // a tie asks, so a rule whose estimates differ plans as
                 // it did, and a tie no filter decides goes to the premise
                 // listed first, as before.
-                let waits = waited && awaits_its_fact(premise, index, &bound, &remaining);
+                let waits = layered && awaits_its_layer(premise, index, &bound, &remaining);
                 let better = match &best {
                     None => true,
                     Some((best_waits, _, _, _)) if waits != *best_waits => *best_waits,
@@ -423,7 +422,7 @@ impl Planner {
         };
         let mut premises = Vec::with_capacity(self.premises.len());
         for premise in self.premises.drain(..) {
-            match within_keys(plan::apply_types(premise, &types), &keys) {
+            match within_keys(apply_types(premise, &types), &keys) {
                 Premise::Assert(Proposition::Attribute(query))
                     if proved
                         .as_ref()
@@ -524,60 +523,45 @@ impl Planner {
     }
 }
 
-/// The variables naming the layer `premise` reads, the cause of the fact it
-/// finds and whether that was deduced, where the premise only widens: an
-/// optional read, which gives a row of an entity with no fact.
-fn widened(premise: &Premise) -> [Option<&str>; 3] {
-    let layer = match premise {
+/// The variable naming the layer `premise` reads, where the premise only
+/// widens: an optional read, which gives a row of an entity with no fact.
+fn widened_layer(premise: &Premise) -> Option<&str> {
+    match premise {
         Premise::Assert(Proposition::OptionalAttribute(optional)) => {
-            let query = optional.query();
-            return [
-                query.layer().name(),
-                query.cause().name(),
-                query.deduced().name(),
-            ];
+            optional.query().layer().name()
         }
         Premise::Assert(Proposition::Concept(query)) => {
             // The layer first: most reads name none, and are not asked more.
-            let layer = query.predicate.attribute_field();
-            let slot = layer.and_then(|(_, field)| field.descriptor().layer()?.name());
-            slot.filter(|_| query.widens())
-                .and_then(|slot| query.terms.get(slot)?.name())
+            let (_, field) = query.predicate.attribute_field()?;
+            let slot = field.descriptor().layer()?.name()?;
+            query.widens().then(|| query.terms.get(slot)?.name())?
         }
         _ => None,
-    };
-    [layer, None, None]
+    }
 }
 
 /// Whether `premise`, at `at` of `remaining`, is an optional read in a
-/// layer `bound` does not hold yet and another of the premises names, or of
-/// a cause, or of what was deduced or was not.
+/// layer `bound` does not hold yet and another of the premises names.
 ///
 /// Run first, it reads every layer: it binds the variable to the layer it
 /// found a fact in, or to none, and the other premise then agrees with
 /// neither. The entity with no fact in the layer asked for is lost, where
-/// the read is there to keep it. So with a cause or whether a fact was
-/// deduced: read first, it chooses among facts the other premise leaves out.
+/// the read is there to keep it.
 ///
-/// A second optional read binds it no better, and a rule in which nothing
-/// else does is refused ([`unsettled`](crate::rule::unsettled)).
-fn awaits_its_fact(
+/// A second optional read says the layer no better, and a rule in which
+/// nothing else does is refused ([`unsettled`](crate::rule::unsettled)).
+fn awaits_its_layer(
     premise: &Premise,
     at: usize,
     bound: &Environment,
     remaining: &[Premise],
 ) -> bool {
-    let awaited = widened(premise).map(|name| name.filter(|name| !bound.contains(name)));
-    if awaited == [None; 3] {
+    let Some(layer) = widened_layer(premise).filter(|layer| !bound.contains(layer)) else {
         return false;
-    }
+    };
     remaining.iter().enumerate().any(|(index, other)| {
-        if index == at || matches!(other, Premise::Unless(_)) {
-            return false;
-        }
-        let widened = widened(other);
-        let awaited = awaited.map(|name| name.filter(|name| !widened.contains(&Some(*name))));
-        if awaited == [None; 3] {
+        if index == at || matches!(other, Premise::Unless(_)) || widened_layer(other) == Some(layer)
+        {
             return false;
         }
         let (binds, requires) = categorize(
@@ -586,8 +570,7 @@ fn awaits_its_fact(
             false,
             &Environment::new(),
         );
-        let named = |name| binds.contains(name) || requires.contains(name);
-        awaited.into_iter().flatten().any(named)
+        binds.contains(layer) || requires.contains(layer)
     })
 }
 

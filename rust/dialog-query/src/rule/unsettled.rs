@@ -1,21 +1,26 @@
-//! What a variable two optional reads share may be.
+//! What the layer two optional reads share may be.
 //!
 //! An optional read keeps the entity it finds nothing of. Where it names the
-//! layer it reads by a variable, or the cause of what it finds, or whether
-//! that was deduced, the variable is of a fact there may not be. Two reads
-//! that share it, each in one of these places, say of two facts that they
-//! have it alike, and there is nothing it is where one of them is missing:
-//! whichever ran first would say what the other is held to.
+//! layer it reads by a variable and runs before anything binds the variable,
+//! it reads every layer, and binds the variable to the one it found a fact
+//! in, or to none. So of two such reads of one variable, the first says what
+//! layer the second is read in: a person with a nickname and no email has the
+//! one where the nickname is read first, and neither where the email is.
 //!
-//! So another premise has to bind it, and the reads wait for that one. A rule
-//! in which none does is refused when its writer compiles it, and one a peer
+//! Another premise has to bind the variable then, and the reads wait for that
+//! one ([`Planner`](crate::planner::Planner)). A rule in which only optional
+//! reads bind it is refused when its writer compiles it, and one a peer
 //! stored is set aside as any that does not compile
 //! ([`TypeError::Unsettled`](crate::error::TypeError::Unsettled)).
 //!
-//! A variable tied to another by an equality is the same one.
+//! A read is optional as the plan runs it: one whose value another premise
+//! takes only where it is there is a plain read, and binds what it names. The
+//! cause of a fact, and whether it was deduced, are compared and not read by,
+//! so two reads that share a variable for either join on it in every order.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::slice::from_ref;
+use std::collections::BTreeSet;
+use std::ptr;
+use std::rc::Rc;
 
 use thiserror::Error;
 
@@ -25,41 +30,26 @@ use crate::concept::descriptor::ConceptFieldDescriptor;
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint;
 use crate::corpus::Value;
-use crate::pattern::Pattern;
-use crate::planner::categorize;
+use crate::error::TypeError;
+use crate::planner::{Needs, apply_types};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
-use crate::proposition::shaped::{Selected, Shaped};
-use crate::rule::deductive::rename;
+use crate::rule::canonical::distinct;
+use crate::rule::types::TypeEnv;
 use crate::term::Term;
-use crate::types::Typed;
 
-/// What a variable of an optional read says of the fact it finds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Place {
-    /// The layer the fact is in.
-    Layer,
-    /// The cause of the fact.
-    Cause,
-    /// Whether the fact was deduced.
-    Deduced,
-}
-
-/// Two optional reads share a variable that no other premise binds. See the
-/// [module](self).
+/// Which layer a variable is goes by which of two optional reads runs first.
+/// See the [module](self).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error(
-    "{} is {} of what is read of {first} and of {second}, which both may be missing, and no other \
-     premise binds it: where one is missing, nothing says what it is. Bind it by a premise, or \
-     use two variables",
-    self.variables(),
-    self.place()
+    "{} is the layer of a fact that may be missing, and only the reads of {first} and of {second}, \
+     which both may find none, say which: it would go by which is read first. Bind it by another \
+     premise, or use two variables",
+    self.variables()
 )]
 pub struct UnsettledError {
     /// The variable, or those an equality ties, in order.
     pub names: Vec<String>,
-    /// What it is of what is found.
-    pub place: Place,
     /// The relation one of the two reads.
     pub first: String,
     /// The relation the other reads.
@@ -72,27 +62,17 @@ impl UnsettledError {
         let named: Vec<_> = self.names.iter().map(|name| format!("?{name}")).collect();
         named.join(" = ")
     }
-
-    /// What it is of what is found, in words.
-    pub fn place(&self) -> &'static str {
-        match self.place {
-            Place::Layer => "the layer",
-            Place::Cause => "the cause",
-            Place::Deduced => "whether it was deduced",
-        }
-    }
 }
 
-/// A variable of an optional read that is of the fact it finds.
+/// The layer of an optional read, where a variable names it.
 pub(crate) struct Asked<'a> {
     /// Its name.
     pub(crate) name: &'a str,
-    place: Place,
     /// The relation read.
     the: String,
 }
 
-/// The variables of `premise` that are of what its optional reads find.
+/// The variables that name the layers of the optional reads of `premise`.
 pub(crate) fn asked(premise: &Premise) -> Vec<Asked<'_>> {
     let Premise::Assert(proposition) = premise else {
         return Vec::new();
@@ -100,19 +80,12 @@ pub(crate) fn asked(premise: &Premise) -> Vec<Asked<'_>> {
     match proposition {
         Proposition::OptionalAttribute(optional) => {
             let query = optional.query();
-            let the = || relation(query.the());
-            places(query.layer(), query.cause(), query.deduced(), the)
+            let asked = query.layer().name().map(|name| Asked {
+                name,
+                the: relation(query.the()),
+            });
+            asked.into_iter().collect()
         }
-        Proposition::Shaped(shaped) => match &**shaped {
-            Shaped::Read(read) if read.optional => {
-                let the = || match &read.the {
-                    Selected::Relation(the) => relation(the),
-                    Selected::Collection(the) => the.to_string(),
-                };
-                places(&read.layer, &read.cause, &read.deduced, the)
-            }
-            _ => Vec::new(),
-        },
         Proposition::Concept(query) => layers(query),
         _ => Vec::new(),
     }
@@ -125,33 +98,6 @@ fn relation(the: &Term<Relation>) -> String {
         (_, Some(name)) => format!("?{name}"),
         _ => "_".to_string(),
     }
-}
-
-fn places<'a, L, C, D>(
-    layer: &'a Term<L>,
-    cause: &'a Term<C>,
-    deduced: &'a Term<D>,
-    the: impl Fn() -> String,
-) -> Vec<Asked<'a>>
-where
-    L: Typed,
-    C: Typed,
-    D: Typed,
-{
-    [
-        (Place::Layer, layer.name()),
-        (Place::Cause, cause.name()),
-        (Place::Deduced, deduced.name()),
-    ]
-    .into_iter()
-    .filter_map(|(place, name)| {
-        Some(Asked {
-            name: name?,
-            place,
-            the: the(),
-        })
-    })
-    .collect()
 }
 
 /// The variables that are the layers of the fields `query` reads where they
@@ -175,157 +121,189 @@ fn layers(query: &ConceptQuery) -> Vec<Asked<'_>> {
             let slot = slot(field).filter(|slot| !settled.contains(slot))?;
             Some(Asked {
                 name: query.terms.get(&slot)?.name()?,
-                place: Place::Layer,
                 the: field.the().to_string(),
             })
         })
         .collect()
 }
 
-/// Refuses two optional reads among `premises` that share a variable no other
-/// premise binds.
-pub(crate) fn check(premises: &[Premise]) -> Result<(), UnsettledError> {
-    let asked: Vec<Vec<Asked<'_>>> = premises.iter().map(asked).collect();
-    if asked.iter().map(Vec::len).sum::<usize>() < 2 {
+/// Refuses `premises`, lowered and typed by `types`, where an answer goes by
+/// which of two optional reads runs first.
+///
+/// It takes the premises as the planner does, each once it can run, and an
+/// optional read last where another premise names what it asks for. Where only
+/// such reads are left, one is refused beside another whose run would bind
+/// what it asks for.
+pub(crate) fn check(premises: &[Premise], types: &TypeEnv) -> Result<(), TypeError> {
+    if premises.iter().map(|it| asked(it).len()).sum::<usize>() < 2 {
         return Ok(());
     }
-    let ties = Ties::of(premises);
-    let mut bound: BTreeSet<String> = BTreeSet::new();
-    for (premise, asked) in premises.iter().zip(&asked) {
-        bound.extend(binds(premise, asked));
-    }
-    ties.spread(&mut bound);
-    // Each variable nothing binds, by one of those it is tied to, with the
-    // reads that name it.
-    let mut shared: BTreeMap<&str, Vec<&Asked<'_>>> = BTreeMap::new();
-    for asked in asked.iter().flatten() {
-        if !bound.contains(asked.name) {
-            shared.entry(ties.one(asked.name)).or_default().push(asked);
+    // A premise written twice is the premise once.
+    let premises = premises.iter().cloned();
+    let premises = distinct(premises.map(|it| apply_types(it, types)).collect())?;
+    let mut left: Vec<Left<'_>> = premises.iter().map(Left::of).collect();
+    let mut bound = Environment::new();
+    loop {
+        run(&mut left, &mut bound);
+        let waiting: Vec<usize> = (0..left.len())
+            .filter(|at| left[*at].needs.feasible(&bound).is_ok())
+            .collect();
+        if waiting.is_empty() {
+            return Ok(());
         }
-    }
-    let refused = shared.into_values().filter(|reads| reads.len() > 1);
-    let refused = refused.map(|mut reads| {
-        reads.sort_by(|a, b| (&a.the, a.place, a.name).cmp(&(&b.the, b.place, b.name)));
-        let names: BTreeSet<&str> = reads[..2].iter().map(|read| read.name).collect();
-        UnsettledError {
-            names: names.into_iter().map(String::from).collect(),
-            place: reads[0].place,
-            first: reads[0].the.clone(),
-            second: reads[1].the.clone(),
+        if let Some(error) = undecided(&left, &waiting, &bound) {
+            return Err(error.into());
         }
-    });
-    // Of several, the one that is first by what it reads, however the
-    // premises are ordered.
-    let first = refused.min_by(|a, b| {
-        let by = |error: &UnsettledError| (error.first.clone(), error.second.clone(), error.place);
-        by(a).cmp(&by(b)).then_with(|| a.names.cmp(&b.names))
-    });
-    first.map_or(Ok(()), Err)
-}
-
-/// The variables `premise` binds, but for those `asked` of what an optional
-/// read of it finds, and for an equality's, which are only of each other.
-fn binds(premise: &Premise, asked: &[Asked<'_>]) -> BTreeSet<String> {
-    let Premise::Assert(proposition) = premise else {
-        return BTreeSet::new();
-    };
-    match proposition {
-        Proposition::Constraint(Constraint::Equality(_)) => BTreeSet::new(),
-        Proposition::Attribute(_)
-        | Proposition::OptionalAttribute(_)
-        | Proposition::Concept(_)
-        | Proposition::Shaped(_) => {
-            let mut bound = rename::variables(from_ref(premise));
-            for asked in asked {
-                bound.remove(asked.name);
+        // None of them decides what another finds, so they run in any order.
+        for at in waiting.into_iter().rev() {
+            let read = left.remove(at);
+            if let Ok(binds) = read.needs.feasible(&bound) {
+                bound.absorb(&binds);
             }
-            bound
-        }
-        Proposition::Constraint(_) | Proposition::Formula(_) | Proposition::Resolver(_) => {
-            let (binds, _) = categorize(
-                &premise.schema(),
-                &premise.parameters(),
-                false,
-                &Environment::new(),
-            );
-            rename::variables(from_ref(premise))
-                .into_iter()
-                .filter(|name| binds.contains(name))
-                .collect()
         }
     }
 }
 
-/// The equalities of a rule, each by the variables of its two sides.
-struct Ties(Vec<[Side; 2]>);
-
-/// The variables of a side, whether it is one alone, and whether part of it
-/// is blank.
-struct Side {
-    names: Vec<String>,
-    alone: bool,
-    /// Whether a part of it is blank, so that its variables do not say it.
-    open: bool,
+/// A premise that has not run.
+#[derive(Clone)]
+struct Left<'a> {
+    premise: &'a Premise,
+    needs: Rc<Needs>,
+    asked: Rc<Vec<Asked<'a>>>,
 }
 
-impl Ties {
-    fn of(premises: &[Premise]) -> Self {
-        let side = |pattern: &Pattern| Side {
-            names: pattern.variables().into_iter().map(String::from).collect(),
-            alone: pattern.name().is_some(),
-            open: pattern.has_blank(),
-        };
-        Ties(
-            premises
-                .iter()
-                .filter_map(|premise| match premise {
-                    Premise::Assert(Proposition::Constraint(Constraint::Equality(held))) => {
-                        Some([side(&held.this), side(&held.is)])
-                    }
-                    _ => None,
+impl<'a> Left<'a> {
+    fn of(premise: &'a Premise) -> Self {
+        Left {
+            premise,
+            needs: Rc::new(Needs::of(premise)),
+            asked: Rc::new(asked(premise)),
+        }
+    }
+
+    /// What it asks for that `bound` does not hold.
+    fn open(&self, bound: &Environment) -> impl Iterator<Item = &Asked<'a>> {
+        self.asked.iter().filter(|it| !bound.contains(it.name))
+    }
+
+    /// Whether it waits for one of `left`, itself at `at` among them, that
+    /// names what it asks for. A negation runs once that is bound, and a read
+    /// that asks for one thing twice waits for itself.
+    fn waits(&self, at: usize, left: &[Left<'_>], bound: &Environment) -> bool {
+        self.open(bound).any(|asked| {
+            self.asked.iter().filter(|it| it.name == asked.name).count() > 1
+                || left.iter().enumerate().any(|(index, other)| {
+                    index != at
+                        && !matches!(other.premise, Premise::Unless(_))
+                        && other.needs.names().any(|name| name == asked.name)
                 })
-                .collect(),
-        )
+        })
     }
+}
 
-    /// Adds to `bound` what is equal to what is bound, or to a constant.
-    fn spread(&self, bound: &mut BTreeSet<String>) {
-        loop {
-            let before = bound.len();
-            for [one, other] in &self.0 {
-                for (from, to) in [(one, other), (other, one)] {
-                    if !from.open && from.names.iter().all(|name| bound.contains(name)) {
-                        bound.extend(to.names.iter().cloned());
+/// Runs each of `left` that can run and waits for no other, and adds what it
+/// binds to `bound`.
+fn run(left: &mut Vec<Left<'_>>, bound: &mut Environment) {
+    while let Some((at, binds)) = left.iter().enumerate().find_map(|(at, it)| {
+        let binds = it.needs.feasible(bound).ok()?;
+        (!it.waits(at, left, bound)).then_some((at, binds))
+    }) {
+        left.remove(at);
+        bound.absorb(&binds);
+    }
+}
+
+/// What is bound once those of `left` at `first` have run, in that order, and
+/// all that can run after them without those at `held`.
+fn after(left: &[Left<'_>], first: &[usize], held: &[usize], bound: &Environment) -> Environment {
+    let mut bound = bound.clone();
+    for at in first {
+        if let Ok(binds) = left[*at].needs.feasible(&bound) {
+            bound.absorb(&binds);
+        }
+    }
+    let kept = |at: &usize| !first.contains(at) && !held.contains(at);
+    let mut rest: Vec<_> = (0..left.len())
+        .filter(kept)
+        .map(|at| left[at].clone())
+        .collect();
+    run(&mut rest, &mut bound);
+    bound
+}
+
+/// Two of `left`, one of them of `waiting`, the reads that can run, of which
+/// the one would bind what the other asks for, and the other can run without
+/// it: the first such two by what they read, however the premises are ordered.
+fn undecided(left: &[Left<'_>], waiting: &[usize], bound: &Environment) -> Option<UnsettledError> {
+    let mut found: Vec<UnsettledError> = Vec::new();
+    for one in waiting {
+        let settled = after(left, &[*one], &[], bound);
+        let others: Vec<usize> = waiting.iter().copied().filter(|at| at != one).collect();
+        for (at, other) in left.iter().enumerate() {
+            let twice = |asked: &Asked<'_>| {
+                let same = |it: &&Asked<'_>| it.name == asked.name;
+                other.asked.iter().filter(same).count() > 1
+            };
+            for asked in other.open(bound) {
+                let decided = match at == *one {
+                    true => twice(asked),
+                    false => {
+                        let without = after(left, &others, &[*one, at], bound);
+                        settled.contains(asked.name) && other.needs.feasible(&without).is_ok()
                     }
+                };
+                if decided {
+                    found.push(unsettled(left, &left[*one], asked, bound));
                 }
-            }
-            if bound.len() == before {
-                return;
             }
         }
     }
+    found.into_iter().min_by(|a, b| {
+        let by = |error: &UnsettledError| (error.first.clone(), error.second.clone());
+        by(a).cmp(&by(b)).then_with(|| a.names.cmp(&b.names))
+    })
+}
 
-    /// The first by name of the variables `name` is tied to, itself among
-    /// them.
-    fn one<'a>(&'a self, name: &'a str) -> &'a str {
-        let mut tied = BTreeSet::from([name]);
-        loop {
-            let before = tied.len();
-            for [one, other] in self
-                .0
-                .iter()
-                .filter(|sides| sides.iter().all(|it| it.alone))
-            {
-                for (from, to) in [(one, other), (other, one)] {
-                    if from.names.iter().any(|name| tied.contains(name.as_str())) {
-                        tied.extend(to.names.iter().map(String::as_str));
-                    }
-                }
-            }
-            if tied.len() == before {
-                return tied.first().expect("the variable itself");
-            }
-        }
+/// The refusal of a read that asks for `asked`, which `one` would bind.
+fn unsettled(
+    left: &[Left<'_>],
+    one: &Left<'_>,
+    asked: &Asked<'_>,
+    bound: &Environment,
+) -> UnsettledError {
+    // An equality ties a variable of the one to that of the other.
+    let mut tied = bound.clone();
+    tied.add(asked.name);
+    let mut equalities: Vec<_> = left
+        .iter()
+        .filter(|it| {
+            matches!(
+                it.premise,
+                Premise::Assert(Proposition::Constraint(Constraint::Equality(_)))
+            )
+        })
+        .cloned()
+        .collect();
+    run(&mut equalities, &mut tied);
+    let theirs = one.open(bound).filter(|it| tied.contains(it.name));
+    let mut names: BTreeSet<&str> = theirs.map(|it| it.name).collect();
+    names.insert(asked.name);
+    // What the one reads: for a read that asks twice, the other of the two.
+    let same = one
+        .asked
+        .iter()
+        .find(|it| !ptr::eq(*it, asked) && tied.contains(it.name) && !bound.contains(it.name));
+    let reads = same.or(one.asked.first());
+    let mut the = [
+        asked.the.clone(),
+        reads.map(|it| it.the.clone()).unwrap_or_default(),
+    ];
+    the.sort();
+    let [first, second] = the;
+    UnsettledError {
+        names: names.into_iter().map(String::from).collect(),
+        first,
+        second,
     }
 }
 

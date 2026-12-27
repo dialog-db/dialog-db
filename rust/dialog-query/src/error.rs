@@ -409,9 +409,8 @@ pub enum TypeError {
     #[error(transparent)]
     Collected(#[from] CollectedError),
 
-    /// Two optional reads of a rule share a variable for the layer, the
-    /// cause or the kind of what they find, and no other premise binds it:
-    /// see [`UnsettledError`].
+    /// Two optional reads of a rule share a variable for the layer they read,
+    /// and no other premise binds it: see [`UnsettledError`].
     #[error(transparent)]
     Unsettled(#[from] UnsettledError),
 

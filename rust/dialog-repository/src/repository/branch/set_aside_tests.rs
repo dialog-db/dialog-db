@@ -486,7 +486,7 @@ async fn sharing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     assert!(
         invalid[0]
             .1
-            .contains("is the layer of what is read of x/email and of x/nick"),
+            .contains("only the reads of x/email and of x/nick"),
         "{invalid:?}"
     );
     let upgraded = branch.upgrade_rules().perform(session).await?;
