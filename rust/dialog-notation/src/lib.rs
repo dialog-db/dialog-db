@@ -902,6 +902,12 @@ fn dialog_owned(attribute: &str) -> String {
              `deduce` (or `induce`), and read `{attribute}` if you need it"
         );
     }
+    if dialog_corpus::tree::is_answered(attribute) {
+        return format!(
+            "`{attribute}` is a command Dialog-DB answers: an `induce` sends it, by the name \
+             of its claim with a `!`, and nothing else writes it"
+        );
+    }
     format!(
         "`{attribute}` is Dialog-DB's own: an attribute under `dialog.` is the database's to \
          write, but for a layer's declaration, a command's status and a page's parameters; \

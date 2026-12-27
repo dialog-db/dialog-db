@@ -1,0 +1,283 @@
+//! An `induce` sends the two commands about nodes the engine answers, a
+//! probe and a fetch, and no other of `dialog.`'s (#2106). A node a person
+//! opens is fetched; the nodes it names are asked after, not fetched.
+
+use anyhow::{Context as _, Result};
+use dialog_common::Blake3Hash;
+use dialog_corpus::{Cardinality, Entity, Relation, Selector, Value};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
+use dialog_query::attribute::AttributeStatement;
+use dialog_remote_fs::simulation;
+use dialog_repository::{Branch, Stack, holdings, session_layer};
+use std::collections::BTreeMap;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[path = "support/replicas.rs"]
+mod replicas;
+use replicas::{Env, Origin, connect};
+
+#[path = "support/spellings.rs"]
+mod spellings;
+use spellings::orders;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+const CLAIMS: &str = "
+    (claim :look/into :the xyz.look/into :as entity)
+    (claim :look/name :the xyz.look/name :as text)
+    (claim :fill/v :the xyz.fill/v :as text)
+    (claim :node/probe :the dialog.node.probe/node :as entity)
+    (claim :node/fetch :the dialog.node.fetch/node :as entity)
+    (claim :node/probed :the dialog.node.probed/node :as entity)
+    (claim :node/probed-local :the dialog.node.probed/local :as boolean)
+    (claim :node/fetched :the dialog.node.fetched/node :as entity)
+    (claim :node/fetched-local :the dialog.node.fetched/local :as boolean)
+    (claim :node/held :the xyz.node/held :as boolean)";
+
+/// Opening a node fetches it, and each answer is kept for the session.
+const RULES: &str = "
+    (induce {:when #{(_ :look/into! ?n)} :assert #{(?n :node/fetch! ?n)}})
+    (induce {:when #{(?a :node/probed! ?n) (?a :node/probed-local! ?local)}
+             :assert #{(?n :node/held ?local :in :session)}})
+    (induce {:when #{(?a :node/fetched! ?n) (?a :node/fetched-local! ?local)}
+             :assert #{(?n :node/held ?local :in :session)}})";
+
+/// Opening a node asks after each node it names, the premises as `order`.
+fn probing(order: &[String]) -> String {
+    format!(
+        "(induce {{:when #{{{}}} :assert #{{(?child :node/probe! ?child)}}}})",
+        order.join(" ")
+    )
+}
+
+/// The premises of [`probing`].
+const OPENED: [&str; 2] = ["(_ :look/into! ?n)", "(?n tree-span {:node ?child})"];
+
+/// The refusals of `text` after the claims.
+fn refused(text: &str) -> Result<Vec<Error>> {
+    let checked = check(
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
+        &format!("{CLAIMS} {text}"),
+    );
+    Ok(checked
+        .refusals()
+        .filter_map(|told| told.refusal.clone())
+        .collect())
+}
+
+/// Send `(_ :look/into! node)` through `stack` and run what it leads to
+/// until no command is left.
+async fn open(stack: &Stack, at: usize, node: &Entity, env: &Env) -> Result<()> {
+    let sent = AttributeStatement {
+        the: "xyz.look/into".parse::<Relation>()?.into(),
+        of: format!("send:{at}").parse()?,
+        is: Value::Entity(node.clone()),
+        cardinality: Some(Cardinality::One),
+    };
+    let report = stack.invoke(sent).perform(env).await?;
+    let mut effect = report.effect().perform(env).await?;
+    for _ in 0..8 {
+        anyhow::ensure!(effect.failed().is_empty(), "{:?}", effect.failed());
+        if !effect.remaining() {
+            return Ok(());
+        }
+        effect = effect.effect().perform(env).await?;
+    }
+    anyhow::bail!("commands are left after eight steps")
+}
+
+/// Whether each node asked after or fetched is held, as the session says.
+fn held(stack: &Stack) -> Result<BTreeMap<Entity, bool>> {
+    let session = stack.session(&session_layer())?;
+    let kept = session.scan(&Selector::new().the("xyz.node/held".parse::<Relation>()?));
+    kept.into_iter()
+        .map(|fact| match fact.is {
+            Value::Boolean(local) => Ok((fact.of, local)),
+            other => anyhow::bail!("{other:?} is no answer"),
+        })
+        .collect()
+}
+
+/// The root of `branch`'s tree.
+fn root(branch: &Branch) -> Result<Entity> {
+    let revision = branch.revision().context("a revision")?;
+    Ok(Entity::from_node(revision.tree.hash())?)
+}
+
+/// As many facts as make a tree of two levels.
+fn filling() -> String {
+    let pad = "p".repeat(160);
+    (0..600)
+        .map(|at| format!("(assert (fill:{at} :fill/v \"{at}-{pad}\"))"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Only an `induce` sends one of the two, into the channel: a deduction, a
+/// document's own assert, a write into a layer that keeps it, a named
+/// channel, a retraction and any other name of `dialog.` are refused, and
+/// nothing is written.
+#[dialog_common::test]
+async fn it_lets_an_induction_alone_send_the_two() -> Result<()> {
+    let probe = "dialog.node.probe/node";
+    let fetch = "dialog.node.fetch/node";
+    for (text, attribute) in [
+        ("(assert (?n :node/probe ?n) (?n :look/name _))", probe),
+        ("(assert (node:1 :node/fetch! node:1))", fetch),
+        ("(assert (node:1 :node/fetch node:1))", fetch),
+        (
+            "(induce {:when #{(_ :look/into! ?n)} :assert #{(?n :node/fetch ?n)}})",
+            fetch,
+        ),
+        (
+            "(induce {:when #{(_ :look/into! ?n)} :assert #{(?n :node/probe ?n :in :session)}})",
+            probe,
+        ),
+        (
+            "(induce {:when #{(_ :look/into! ?n)}
+                      :assert #{(?n :node/probe ?n :in channel:outbox)}})",
+            probe,
+        ),
+        (
+            "(induce {:when #{(_ :look/into! ?n)} :retract #{(?n :node/probe ?n)}})",
+            probe,
+        ),
+        // The answers are the engine's to give.
+        (
+            "(induce {:when #{(_ :look/into! ?n)} :assert #{(?n :node/probed-local! true)}})",
+            "dialog.node.probed/local",
+        ),
+        (
+            "(claim :node/other :the dialog.node.other/node :as entity)
+             (induce {:when #{(_ :look/into! ?n)} :assert #{(?n :node/other! ?n)}})",
+            "dialog.node.other/node",
+        ),
+        (
+            "(claim :rule/invalid :the dialog.rule/invalid :as text)
+             (induce {:when #{(_ :look/into! ?n)} :assert #{(?n :rule/invalid! \"no\")}})",
+            "dialog.rule/invalid",
+        ),
+    ] {
+        let refusals = refused(text)?;
+        assert!(
+            matches!(&refusals[..], [Error::DialogOwned(said)] if said == attribute),
+            "{text}: {refusals:?}"
+        );
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        let before = notebook.branch.revision();
+        let written = notebook.submit(text).await;
+        let error = written.expect_err(text).downcast::<Error>()?;
+        assert!(matches!(&error, Error::DialogOwned(said) if said == attribute));
+        assert_eq!(notebook.branch.revision(), before, "{text}");
+    }
+    let said = refused("(assert (node:1 :node/fetch! node:1))")?[0].to_string();
+    assert!(said.contains("an `induce` sends it"), "{said}");
+    for sent in [
+        "(induce {:when #{(_ :look/into! ?n)} :assert #{(?n :node/probe! ?n)}})",
+        "(induce {:when #{(_ :look/into! ?n)} :assert #{(_ :node/fetch! ?n)}})",
+    ] {
+        assert_eq!(refused(sent)?, [], "{sent}");
+    }
+    Ok(())
+}
+
+/// Opening a node on a replica that has none of it: that node is fetched and
+/// none it names is, each of those is known not to be held, and the program
+/// came with a sync. In either order of the premises.
+#[dialog_common::test]
+async fn it_fetches_the_node_opened_and_asks_after_those_it_names() -> Result<()> {
+    for order in orders(&OPENED) {
+        let origin = Origin::counting().await?;
+        let writer = &origin.writer;
+        let mut author = Notebook::on(writer.clone(), origin.branch.clone())?;
+        author
+            .submit(&format!("{CLAIMS} {RULES} {}", probing(&order)))
+            .await?;
+
+        // A branch the reader does not follow, whose blocks only the remote
+        // has.
+        let other = origin.repository.branch("other");
+        let other = other.open().perform(writer).await?;
+        let remote = connect(&origin.address, origin.repository.did(), writer).await?;
+        let served = remote.branch("other").open().perform(writer).await?;
+        other.set_upstream(served).perform(writer).await?;
+        let mut filled = Notebook::on(writer.clone(), other.clone())?;
+        filled.submit(CLAIMS).await?;
+        filled.submit(&filling()).await?;
+        other.push().perform(writer).await?.context("push")?;
+        let root = root(&other)?;
+
+        let (reader, branch) = origin.replica().await?;
+        let stack = branch.stack().perform(&reader).await?;
+        holdings::provide(&stack, reader.clone())?;
+        // What the replica reads of its own branch it reads before, by
+        // opening a node nobody has.
+        let nowhere = Entity::from_node(&[7u8; 32])?;
+        open(&stack, 1, &nowhere, &reader).await?;
+        assert_eq!(held(&stack)?, BTreeMap::from([(nowhere.clone(), false)]));
+
+        let before = branch.revision();
+        simulation::reset_tally();
+        open(&stack, 2, &root, &reader).await?;
+        let asked = simulation::get_ledger();
+        let mut known = held(&stack)?;
+        known.remove(&nowhere);
+        assert_eq!(known.remove(&root), Some(true), "{order:?}");
+        assert!(known.len() > 1, "{known:?}");
+        assert!(known.values().all(|local| !local), "{known:?}");
+        assert_eq!((asked.requests(), asked.unique_blocks()), (1, 1));
+
+        // Opening one of them brings that one alone.
+        let child = known.keys().next().context("a child")?.clone();
+        simulation::reset_tally();
+        open(&stack, 3, &child, &reader).await?;
+        let mut later = held(&stack)?;
+        later.remove(&nowhere);
+        later.remove(&root);
+        assert_eq!(later.remove(&child), Some(true), "{order:?}");
+        known.remove(&child);
+        assert_eq!(later, known, "{order:?}");
+        assert_eq!(simulation::get_ledger().requests(), 1, "{order:?}");
+        assert_eq!(branch.revision(), before, "nothing is committed");
+    }
+    Ok(())
+}
+
+/// A peer's rule that asks for a node nobody has stops no write and no other
+/// read, and says the node is not held.
+#[dialog_common::test]
+async fn it_goes_on_beside_a_rule_that_asks_for_a_node_nobody_has() -> Result<()> {
+    let origin = Origin::new().await?;
+    let nowhere = Entity::from_node(&Blake3Hash::hash(b"nowhere").as_bytes().to_owned())?;
+    let mut author = Notebook::on(origin.writer.clone(), origin.branch.clone())?;
+    author
+        .submit(&format!(
+            "{CLAIMS} {RULES}
+             (induce {{:when #{{(_ :look/into! _)}} :assert #{{(_ :node/fetch! {nowhere})}}}})
+             (assert (look:1 :look/name \"one\"))"
+        ))
+        .await?;
+    let (reader, branch) = origin.replica().await?;
+    let stack = branch.stack().perform(&reader).await?;
+    holdings::provide(&stack, reader.clone())?;
+    let own = root(&branch)?;
+    open(&stack, 1, &own, &reader).await?;
+    assert_eq!(
+        held(&stack)?,
+        BTreeMap::from([(nowhere, false), (own, true)])
+    );
+    let mut notebook = Notebook::on(reader, branch)?;
+    notebook.reopen(&[CLAIMS])?;
+    notebook
+        .submit("(assert (look:2 :look/name \"two\"))")
+        .await?;
+    let named = notebook.submit("(select (?l :look/name ?name))").await?.0;
+    assert_eq!(named.len(), 2, "{named:?}");
+    Ok(())
+}
