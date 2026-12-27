@@ -14,69 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a branch 0.5.0 wrote is migrated once, before the first commit on it
-
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2036](https://github.com/dialog-db/dialog-db/issues/2036).
-
-A rule 0.5.0 stored and the same rule written for this release are two rules,
-and the new one fired over everything stored: what a person had changed since
-went back to the rule's own value. Now an application replaces its rules in a
-migration, in which no rule fires for what was there before.
-
-```rust
-if branch.needs_migration(&env).await?
-    && let Some(migration) = branch.migration().perform(&env).await?
-{
-    // Withdraw the rules your application stored on 0.5.0, found by your own
-    // record or in `migration.rules`, and install those that take their place.
-    let batch = migration.batch.transaction()/* … */.commit().perform(&env).await?;
-    batch.migrate().perform(&env).await?;
-}
-```
-
-What this changes for you:
-
-- Until a branch 0.5.0 wrote is migrated, a commit on it is refused with
-  `CommitError::NeedsMigration`, and a push of it with
-  `PushError::NeedsMigration`. Reads and pulls go on. Its rules answer nothing
-  and fire for nothing meanwhile. `Branch::replicate` goes on pulling, says so
-  once, and pushes after the migration.
-- After a pull ask `needs_migration` again. It answers from what the replica
-  holds, with no round trip. A read of what such a rule concludes reports it,
-  `Entry::RuleSkipped` with `RuleError::Older`.
-- `Subscriber::report` (new) says what a live query of a stack leaves out, such
-  rules among it. A poll after which it says something else is delivered, with
-  an empty `Delta` where no row moved, so a notice can go once the rules no
-  longer wait. Call `Stack::schedule_poll` after a migration.
-- `Branch::upgrade_rules` is gone. `Branch::migrate` does what it did, and is
-  enough for a branch whose application stores no rules.
-- `Branch::migration` begins one your application adds its own commits to. All
-  of it is published as one move of the head, or none of it.
-- `Migration::rules` lists what 0.5.0 stored, each a `StoredRule` with its
-  names and what it concludes. Retract one in a transaction of the batch to
-  withdraw it: the rules you withdraw are gone, and those you leave are
-  converted, so a person's own goes on as it was.
-- `dialog_notation::stage` takes a transaction of a `TransactionBatch` too, so an
-  application stages its library, written in notation, into the migration.
-- A rule fires once for what 0.5.0 had pulled and not yet run its rules over,
-  and for nothing older. That holds of a rule you install in the migration as
-  well: one that is to fire over what is stored is installed in a commit after.
-- Bring your library's rules as effects where people edit what the rules write,
-  each reading one stored relation or a command. An `induce` with no `:on`
-  writes every match again whenever a relation it reads changes, in the
-  migration and in any later commit
-  ([#2128](https://github.com/dialog-db/dialog-db/issues/2128)).
-- A fact that names a concept a converted rule concludes names it as this
-  release does afterwards. Where you replace the rule, say so with
-  `TransactionBatch::rename(old, new)`.
-- A rule stored in a durable layer is not converted. `Migrated::layers` and
-  `Migration::layers` report it, by the layer and what it concludes.
-- `RulesUpgraded::layered` (new) lists the deductions whose head names a layer:
-  0.5.0 answered them in every layer, this release in that one.
-
-Why: a device is updated once, and everything that let old and new rules live
-side by side was paid for by every commit and every pull after it.
-
 ### Who a person is across their devices is called a persona
 
 [#2078](https://github.com/dialog-db/dialog-db/pull/2078), for [#2035](https://github.com/dialog-db/dialog-db/issues/2035).
@@ -2350,6 +2287,69 @@ What this changes for you:
 
 Why: building the store and naming its rule facts cost more than answering a
 query over a few facts, and neither depends on the facts read.
+### Breaking: a branch 0.5.0 wrote is migrated once, before the first commit on it
+
+[#2156](https://github.com/dialog-db/dialog-db/pull/2156), for [#2036](https://github.com/dialog-db/dialog-db/issues/2036).
+
+A rule 0.5.0 stored and the same rule written for this release are two rules,
+and the new one fired over everything stored: what a person had changed since
+went back to the rule's own value. Now an application replaces its rules in a
+migration, in which no rule fires for what was there before.
+
+```rust
+if branch.needs_migration(&env).await?
+    && let Some(migration) = branch.migration().perform(&env).await?
+{
+    // Withdraw the rules your application stored on 0.5.0, found by your own
+    // record or in `migration.rules`, and install those that take their place.
+    let batch = migration.batch.transaction()/* … */.commit().perform(&env).await?;
+    batch.migrate().perform(&env).await?;
+}
+```
+
+What this changes for you:
+
+- Until a branch 0.5.0 wrote is migrated, a commit on it is refused with
+  `CommitError::NeedsMigration`, and a push of it with
+  `PushError::NeedsMigration`. Reads and pulls go on. Its rules answer nothing
+  and fire for nothing meanwhile. `Branch::replicate` goes on pulling, says so
+  once, and pushes after the migration.
+- After a pull ask `needs_migration` again. It answers from what the replica
+  holds, with no round trip. A read of what such a rule concludes reports it,
+  `Entry::RuleSkipped` with `RuleError::Older`.
+- `Subscriber::report` (new) says what a live query of a stack leaves out, such
+  rules among it. A poll after which it says something else is delivered, with
+  an empty `Delta` where no row moved, so a notice can go once the rules no
+  longer wait. Call `Stack::schedule_poll` after a migration.
+- `Branch::upgrade_rules` is gone. `Branch::migrate` does what it did, and is
+  enough for a branch whose application stores no rules.
+- `Branch::migration` begins one your application adds its own commits to. All
+  of it is published as one move of the head, or none of it.
+- `Migration::rules` lists what 0.5.0 stored, each a `StoredRule` with its
+  names and what it concludes. Retract one in a transaction of the batch to
+  withdraw it: the rules you withdraw are gone, and those you leave are
+  converted, so a person's own goes on as it was.
+- `dialog_notation::stage` takes a transaction of a `TransactionBatch` too, so an
+  application stages its library, written in notation, into the migration.
+- A rule fires once for what 0.5.0 had pulled and not yet run its rules over,
+  and for nothing older. That holds of a rule you install in the migration as
+  well: one that is to fire over what is stored is installed in a commit after.
+- Bring your library's rules as effects where people edit what the rules write,
+  each reading one stored relation or a command. An `induce` with no `:on`
+  writes every match again whenever a relation it reads changes, in the
+  migration and in any later commit
+  ([#2128](https://github.com/dialog-db/dialog-db/issues/2128)).
+- A fact that names a concept a converted rule concludes names it as this
+  release does afterwards. Where you replace the rule, say so with
+  `TransactionBatch::rename(old, new)`.
+- A rule stored in a durable layer is not converted. `Migrated::layers` and
+  `Migration::layers` report it, by the layer and what it concludes.
+- `RulesUpgraded::layered` (new) lists the deductions whose head names a layer:
+  0.5.0 answered them in every layer, this release in that one.
+
+Why: a device is updated once, and everything that let old and new rules live
+side by side was paid for by every commit and every pull after it.
+
 ### Breaking: `...` and the form after it are one node wherever they are read
 
 The reader gives `...` and the form it applies to as one node, the
