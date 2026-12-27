@@ -417,6 +417,7 @@ fn word(error: &Error) -> &str {
         Error::Inert(_) => "inert",
         Error::DialogOwned(_) => "dialog-owned",
         Error::Approves => "approves",
+        Error::Unkept(..) => "unkept",
         Error::Derived(_) => "derived",
         Error::InvalidRelation(_) => "invalid-relation",
         Error::Unlisted(_) => "unlisted",
