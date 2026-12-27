@@ -1622,6 +1622,37 @@ What this changes for you:
   steps inside a form are among `Rules::steps`, each with the way to the
   place it applied at.
 
+### Two writes through one stack land in its memory layers in the order they land in the branch
+
+[#2038](https://github.com/dialog-db/dialog-db/pull/2038), for [#1971](https://github.com/dialog-db/dialog-db/issues/1971) and [#1972](https://github.com/dialog-db/dialog-db/issues/1972).
+
+A write put its facts into `session:` and the other memory layers when its
+writer was answered. A second writer could land on top of it before that. The
+first write's facts then went over the second's: the branch held the later
+value and the layer the earlier one, until something wrote them again. And a
+write whose future was dropped before its answer was in the branch and never
+in the memory layers.
+
+A write now waits beside the branch's head before it is published, and whoever
+finds the head at it lands it in the layers there and then.
+
+What this changes for you:
+
+- After two writes at once, a memory layer holds what the later one left, as
+  the branch does, whichever writer is answered first. A live query meets each
+  write in the branch and in every memory layer, or in none.
+- A write dropped before its answer lands in the memory layers too, once the
+  head is read again, where the store had taken it.
+- No writer waits for another one's answer, and nothing takes a round trip
+  more.
+- Not covered: another process that commits on top of the write before this one
+  has read the head again. The write then lands when its writer is answered, and
+  not at all where it was dropped
+  ([#1972](https://github.com/dialog-db/dialog-db/issues/1972)).
+
+Why: a layer that holds an older write than the branch does is a state no
+writer left.
+
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
