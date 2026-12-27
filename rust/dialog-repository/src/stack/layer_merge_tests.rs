@@ -447,3 +447,8 @@ async fn it_merges_a_head_that_says_too_little() -> Result<()> {
         persist(&sides.subject, &mut second.delta, &operator).await?;
         found.push((whole, seen, second.merged.root().clone(), second.context));
     }
+    assert!(found[0].1, "reading the whole side, the head has seen it");
+    assert!(found[1].1, "reading what differs, the head has seen it");
+    assert_eq!(found[0].2, found[1].2, "the tree after the retraction");
+    Ok(())
+}
