@@ -169,6 +169,70 @@ async fn into_away<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
     Ok(())
 }
 
+/// An effect over what a rule derives waits as well: the save that moves the
+/// derived value of a document linked to lands, and the effect fires once the
+/// layer is back, for that document alone. What was derived and is not any more
+/// by then fires nothing.
+async fn derived<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "done": text("cmd/done", None) } },
+        "when": [
+            {
+                "assert": { "with": { "to": { "the": "doc/link", "as": "entity:" } } },
+                "where": { "this": var("this"), "to": var("to") }
+            },
+            {
+                "assert": { "with": { "asked": text("cmd/asked", None) } },
+                "where": { "this": var("to"), "asked": var("done") }
+            }
+        ]
+    }))?;
+    for (case, fault) in [("away", Fault::Away), ("absent", Fault::Absent)] {
+        let effects = vec![effect(None, None)?];
+        let branch = holding(&repo, &operator, case, effects, &minted).await?;
+        stacked!(branch, &operator, rule.clone().compile()?);
+        let mut links = Changes::new();
+        for (from, to) in [
+            ("doc:1", "doc:11"),
+            ("doc:2", "doc:12"),
+            ("doc:3", "doc:13"),
+        ] {
+            let to = Value::Entity(to.parse()?);
+            links.associate("doc/link".parse()?, from.parse()?, to, Cardinality::One);
+        }
+        stacked!(branch, &operator, links);
+        stacked!(
+            branch,
+            &operator,
+            write(PRIMARY, "cmd/asked", "doc:13", "a")?
+        );
+        let fires = fired(&branch, &operator).await?;
+        assert_eq!(fires, [row("doc:3", "a")], "{case}: with every layer there");
+        let away = [(root(&minted), fault)];
+        let mut undone = Changes::new();
+        let a = Value::String("a".into());
+        undone.dissociate("cmd/asked".parse()?, "doc:12".parse()?, a);
+        for changes in [
+            write(PRIMARY, "cmd/asked", "doc:11", "a")?,
+            write(PRIMARY, "cmd/asked", "doc:12", "a")?,
+            undone,
+        ] {
+            let before = branch.revision();
+            commit_without(&repo, &operator, case, &away, changes).await?;
+            branch.refresh(&operator).await?;
+            assert_ne!(branch.revision(), before, "{case}: it landed");
+        }
+        HeldCaches::of(&operator).clear();
+        assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: before");
+        let fires = after(&branch, &operator).await?;
+        assert_eq!(fires, [vec![row("doc:1", "a")], vec![]], "{case}");
+    }
+    Ok(())
+}
+
 /// An effect that reads and writes layers that read fires with the save, and
 /// one it wakes in turn, which reads every layer, once the one away is back.
 async fn in_turn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
@@ -625,6 +689,9 @@ on_both_providers! {
     arrives:
         it_saves_after_a_peers_effect_arrives_while_a_layer_is_away_on_a_volatile_replica,
         it_saves_after_a_peers_effect_arrives_while_a_layer_is_away_on_a_filesystem_replica;
+    derived:
+        it_saves_while_an_effect_over_what_is_derived_waits_on_a_volatile_replica,
+        it_saves_while_an_effect_over_what_is_derived_waits_on_a_filesystem_replica;
     into_away:
         it_saves_while_a_layer_an_effect_writes_into_is_away_on_a_volatile_replica,
         it_saves_while_a_layer_an_effect_writes_into_is_away_on_a_filesystem_replica;
