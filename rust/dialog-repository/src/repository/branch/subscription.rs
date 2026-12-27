@@ -1478,6 +1478,10 @@ where
         env: &Env,
         head: Option<&Revision>,
     ) -> Result<bool, EvaluationError> {
+        // Asked at every poll, and there is mostly nothing to copy.
+        if self.report.is_empty() {
+            return Ok(false);
+        }
         let mut said = self.report.entries();
         said.retain(|entry| matches!(entry, Entry::LayerUnread { .. }));
         if said.is_empty() {
