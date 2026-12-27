@@ -386,6 +386,8 @@ mod sized_members;
 mod sized_numbers;
 #[path = "star.rs"]
 mod star;
+#[path = "star_at_use.rs"]
+mod star_at_use;
 #[path = "store.rs"]
 mod store;
 #[path = "stored_pick.rs"]
