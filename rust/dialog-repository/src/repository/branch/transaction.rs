@@ -26,6 +26,8 @@ mod transact;
 mod withdraw;
 pub use batch::*;
 use batch::{apply_shares, mint_link, overlay_retractions, retract_from_overlay};
+use induce::Firing;
+pub(crate) use induce::stored_before;
 pub use query::{TransactionQuery, TransactionSelectQuery};
 pub use retractions::{Retraction, Retractions};
 pub(crate) use succession::ReadSettlement;
@@ -609,6 +611,7 @@ impl TransactionCommit<&Snapshot> {
             &[],
             self.tell,
             None,
+            Firing::Lag,
             env,
         ))
         .await?;

@@ -54,28 +54,28 @@ use crate::{CommitError, Index, Revision, Routes, TreeEnv, TreeReference};
 
 /// What entered the branch since the last inducing instant.
 #[derive(Default)]
-pub(super) struct Arrivals<'a> {
+pub(crate) struct Arrivals<'a> {
     /// The facts that entered (`Assert`) or left (`Retract`) each layer,
     /// the primary first.
-    pub(super) rows: Vec<(Entity, Vec<Instruction>)>,
+    pub(crate) rows: Vec<(Entity, Vec<Instruction>)>,
     /// The other trees a layer that moved is pointed at, beside the one it
     /// is read at: two replicas moved it, and no merge has made one tree of
     /// theirs.
-    pub(super) beside: Vec<(Entity, Source)>,
+    pub(crate) beside: Vec<(Entity, Source)>,
     /// The rules of every layer, where this resolved them.
-    pub(super) rules: Option<Dispatch<'a>>,
+    pub(crate) rules: Option<Dispatch<'a>>,
     /// When each rule whose index row left a layer, or was dated anew
     /// there, was installed before.
-    pub(super) dated: Vec<Install>,
+    pub(crate) dated: Vec<Install>,
     /// What each layer that was behind the others and reads again is to
     /// run its rules over, the one least behind first.
-    pub(super) turns: Vec<Turn>,
+    pub(crate) turns: Vec<Turn>,
     /// The rules an upgrade moved again that run here already, and the
     /// entities whose bodies it moved to them: their rows install and
     /// withdraw nothing.
-    pub(super) settled: BTreeSet<Entity>,
+    pub(crate) settled: BTreeSet<Entity>,
     /// What the rules do not run over in this commit.
-    pub(super) owing: Outstanding,
+    pub(crate) owing: Outstanding,
 }
 
 impl Arrivals<'_> {
@@ -98,7 +98,7 @@ pub(super) type Install = (Entity, Entity, Entity, Standing);
 
 /// What came since the rules `own` of a layer last ran, which it reads again
 /// to run: `rows` and `dated` are as those of [`Arrivals`].
-pub(super) struct Turn {
+pub(crate) struct Turn {
     pub(super) own: Asleep,
     pub(super) rows: Vec<(Entity, Vec<Instruction>)>,
     pub(super) dated: Vec<Install>,
@@ -199,18 +199,32 @@ impl Moved<'_> {
 ///
 /// The primary and the layers are read together, so a layer that moved
 /// puts none of its reads behind the primary's.
-pub(super) async fn arrivals<'a, Env: RuleEnv>(
+///
+/// Refused with [`CommitError::NeedsMigration`] where the rules last ran on
+/// the release before this one, unless `migrating`: the rules it stored are
+/// inert here, and a commit would move the mark past what they have yet to
+/// run over.
+pub(crate) async fn arrivals<'a, Env: RuleEnv>(
     view: &View<'a>,
     reads: Reads<'a>,
     changes: &Changes,
+    migrating: bool,
     env: &Env,
 ) -> Result<Arrivals<'a>, CommitError> {
     let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
         return Ok(Arrivals::default());
     };
     let owed = branch.owed();
-    let mark = owed.beside(branch.induction_cell(), Some(head), env);
-    let Some((watermark, owes)) = mark.await? else {
+    let mark = owed
+        .beside(branch.induction_cell(), Some(head), env)
+        .await?;
+    if !migrating && stored_before(mark.as_ref().map_or(head, |(mark, _)| mark)) {
+        return Err(CommitError::NeedsMigration(
+            "the release before this one wrote it, and stored rules in a form that is inert here"
+                .to_string(),
+        ));
+    }
+    let Some((watermark, owes)) = mark else {
         // Never induced: adopt the head, fire-forward only.
         let now = Stand {
             at: head.clone(),
@@ -378,6 +392,12 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         arrivals.turns.push(turn);
     }
     Ok(arrivals)
+}
+
+/// Whether `at`, where the rules last ran, or the head where they never did,
+/// was minted by a release before this one: at format level 0.
+pub(crate) fn stored_before(at: &Revision) -> bool {
+    matches!(at.format.level(), Ok(0))
 }
 
 /// Whether no claim of the pointer of `durable` reads, so its rules cannot

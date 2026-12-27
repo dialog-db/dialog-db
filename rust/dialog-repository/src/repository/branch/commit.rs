@@ -5,6 +5,7 @@ use super::transaction::induction_ignores;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
 use crate::repository::branch::induction::Inherited;
+use crate::repository::branch::transaction::stored_before;
 use crate::repository::source::{Live, View};
 use crate::{
     Branch, CommitError, Index, PublishError, RemoteSite, RepositoryMemoryExt as _, Revision,
@@ -627,7 +628,9 @@ where
     let (Some((standing, owed)), Some(built_on)) = (mark, built_on) else {
         return Ok(());
     };
-    if standing != built_on {
+    // The rules an earlier release stored have yet to be migrated, and run
+    // over what came since this mark then.
+    if standing != built_on || stored_before(&standing) {
         return Ok(());
     }
     let inherited = Inherited::before(Some(&standing), None);

@@ -127,7 +127,8 @@ use crate::stack::effect::invoked;
 use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
-use lag::{Arrivals, Install, Turn, arrivals, upgraded};
+use lag::{Arrivals, Install, Turn, upgraded};
+pub(crate) use lag::{arrivals, stored_before};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
@@ -180,6 +181,24 @@ pub(crate) struct Reads<'a> {
     /// Where the commit names the rules it set aside for not settling, if
     /// its author asked ([`Staged::report`]).
     pub(crate) report: Option<&'a Report>,
+    /// What the rules run over beside the commit's own writes.
+    pub(crate) firing: Firing<'a>,
+}
+
+/// What the rules of a commit run over beside its own writes.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Firing<'a> {
+    /// What arrived since the mark: any commit but a migration's.
+    #[default]
+    Lag,
+    /// Nothing, and not the commit's own writes: a link of a migration, whose
+    /// rules run once it is whole ([`TransactionBatch::migrate`]).
+    ///
+    /// [`TransactionBatch::migrate`]: crate::TransactionBatch::migrate
+    Held,
+    /// These rows of the primary, which arrived before the migration whose last
+    /// link this is.
+    Over(&'a [Instruction]),
 }
 
 /// Whose rules a pass of the first round runs, and over what.
@@ -383,6 +402,10 @@ where
     // comes first, and what a channel carries after it: a rule body among
     // the first installs its rule, one among the rest is a channel's
     // data, which runs no rule (`installable` counts the first).
+    if matches!(reads.firing, Firing::Held) {
+        let owing = Outstanding::default();
+        return Ok((Changes::new(), Vec::new(), 0, Vec::new(), Vec::new(), owing));
+    }
     let mut stimulus = Stimulus::default();
     stimulus.land(changes.clone().into_instructions());
     stimulus.land_layered(changes);
@@ -398,9 +421,17 @@ where
         mut owing,
         dated,
     } = {
-        let mut arrivals = arrivals(view, reads, changes, env).await?;
-        upgraded(view, reads, changes, &mut arrivals, env).await?;
-        arrivals
+        match reads.firing {
+            Firing::Over(rows) => Arrivals {
+                rows: vec![(memory_layer(), rows.to_vec())],
+                ..Arrivals::default()
+            },
+            _ => {
+                let mut arrivals = arrivals(view, reads, changes, false, env).await?;
+                upgraded(view, reads, changes, &mut arrivals, env).await?;
+                arrivals
+            }
+        }
     };
     if let Some((branch, head)) = view.branch().zip(view.revision()) {
         owing.woke |= branch.owed().goes_on(branch.induction_cell(), head);
