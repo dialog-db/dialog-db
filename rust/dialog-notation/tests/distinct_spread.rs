@@ -20,11 +20,11 @@ mod session;
 use session::Notebook;
 
 const CLAIMED: &str = "
-    (claim (:t/a text) :app.t/a)
-    (claim (:t/tag* text) :app.t/tag)
-    (claim (:t/rank* integer) :app.t/rank)
-    (claim (:t/log {text entity}) :app.t.log)
-    (claim (:t/view {:html any}) :app.t/view)";
+    (claim :t/a :the app.t/a :as text)
+    (claim :t/tag* :the app.t/tag :as text)
+    (claim :t/rank* :the app.t/rank :as integer)
+    (claim :t/log :the app.t.log :as {text entity})
+    (claim :t/view :the app.t/view :as {:html any})";
 
 const FACTS: &str = r#"
     (assert (t:1 :t/a "one")) (assert (t:2 :t/a "two")) (assert (t:3 :t/a "three"))
