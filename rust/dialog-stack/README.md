@@ -32,7 +32,8 @@ channel:<name>   a channel, whose rows live one tick
 A session layer and a channel exist by name: the first write into one
 creates it, and before that it reads as empty, so a name never dangles.
 A name with any other scheme is no layer. A rule that names one is
-refused when it is installed (`CommitError::UnknownLayer`), and a layer
+refused when it is installed (`CommitError::UnknownLayer`, or
+`RuleError::Placed` for a deduction's head), and a layer
 a rule binds at run time to such a name reads nothing and takes no
 write.
 

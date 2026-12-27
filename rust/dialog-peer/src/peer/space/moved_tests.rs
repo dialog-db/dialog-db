@@ -15,12 +15,17 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use dialog_capability::Subject;
 use dialog_corpus::{Cardinality, Changes, Selector, Update as _, Value};
+use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location, StorageError};
 use dialog_identity::OpenCredential;
+use dialog_remote_fs::FsAddress;
 use dialog_repository::{
-    LoadRepositoryError, OpenRepositoryError, Repository, RepositoryExt as _, spaces,
+    Branch, Download, LoadRepositoryError, OpenRepositoryError, PullError, PushError, Repository,
+    RepositoryExt as _, SiteAddress, contact, spaces,
 };
+use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
+use dialog_storage::resource::Resource as _;
 use dialog_varsig::{Did, Principal as _};
 use futures_util::TryStreamExt as _;
 use tempfile::TempDir;
@@ -212,6 +217,82 @@ async fn a_copy_leaves_the_original_alone() -> Result<()> {
     let first = start(&a, &a).await?;
     let notes = first.open("notes").await?;
     assert_eq!(first.read(&notes).await?, texts(&["one"]));
+    Ok(())
+}
+
+/// A copy writes under its original's key, so where both write and sync,
+/// each mints the same versions for commits of its own. The second to sync
+/// is refused, by its pull and by its push, and no commit is lost: each
+/// keeps what it wrote, and the remote keeps what the first pushed.
+#[dialog_common::test]
+async fn it_refuses_the_second_writer_of_a_copy_and_its_original_and_loses_nothing() -> Result<()> {
+    let (root, a, b, did) = kept().await?;
+    let served = Location::new(at(&root.path().join("served")), "notes");
+    let site = FileSystem::open(&served).await?;
+    let address = SiteAddress::Fs(FsAddress::new(served));
+    let first = start(&a, &a).await?;
+    let notes = first.open("notes").await?;
+    did.clone()
+        .credential()
+        .key("self")
+        .save(notes.credential().clone())
+        .perform(&site)
+        .await?;
+    let origin = || contact(did.clone());
+    origin()
+        .add_address(address)
+        .name("origin")
+        .perform(&first.session)
+        .await?;
+    let upstream = async |peer: &Started, space: &Repository| -> Result<Branch> {
+        let session = &peer.session;
+        let remote = origin().connect().repository(space.did()).open();
+        let remote = remote.perform(session).await?;
+        let served = remote.branch("main").open().perform(session).await?;
+        let branch = space.branch("main").open().perform(session).await?;
+        branch.set_upstream(served).perform(session).await?;
+        Ok(branch)
+    };
+    let ours = upstream(&first, &notes).await?;
+    ours.push().perform(&first.session).await?;
+    copy(&a, &b)?;
+
+    let second = start(&b, &b).await?;
+    let copied = second.open("notes").await?;
+    assert_eq!(copied.did(), did);
+    let theirs = upstream(&second, &copied).await?;
+    first.write(&notes, "original").await?;
+    second.write(&copied, "copy").await?;
+    ours.refresh(&first.session).await?;
+    ours.push().perform(&first.session).await?;
+
+    theirs.refresh(&second.session).await?;
+    let head = theirs.revision();
+    let pulled = theirs.pull(Download::MinimalRanges);
+    let pulled = pulled.perform(&second.session).await;
+    assert!(
+        matches!(pulled, Err(PullError::WriterRacedItself { .. })),
+        "{pulled:?}"
+    );
+    let pushed = theirs.push().perform(&second.session).await;
+    assert!(
+        matches!(pushed, Err(PushError::WriterRacedItself { .. })),
+        "{pushed:?}"
+    );
+    assert_eq!(theirs.revision(), head);
+    assert_eq!(second.read(&copied).await?, texts(&["copy", "one"]));
+
+    // The remote took nothing of the second, and the first goes on.
+    first.write(&notes, "more").await?;
+    ours.refresh(&first.session).await?;
+    ours.pull(Download::MinimalRanges)
+        .perform(&first.session)
+        .await?;
+    ours.push().perform(&first.session).await?;
+    assert_eq!(
+        first.read(&notes).await?,
+        texts(&["more", "one", "original"])
+    );
     Ok(())
 }
 

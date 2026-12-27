@@ -28,7 +28,7 @@
 //! # }
 //! ```
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dialog_corpus::Entity;
@@ -88,13 +88,27 @@ pub struct Fold<G, Q> {
     projection: Option<Arc<(Term<Any>, Pattern)>>,
 }
 
-impl<G, Q> Fold<G, Q> {
+impl<G: Application, Q: Application> Fold<G, Q> {
     /// Fold the rows of `inputs` with `reduce`, one row for each row of
     /// `groups`. The grouping fields of `reduce` are variables both
     /// queries bind; an input row joins the group row it agrees with on
     /// them. A group no input row joins is folded over inputs that are
     /// all absent.
+    ///
+    /// The fold is over the distinct combinations of the variables the two
+    /// queries answer ([`Application::binds`], [`Reduce::over`]): however many
+    /// ways the premises of a query hold for one, it is counted and summed
+    /// once. So a sum of salaries is over the people where `inputs` answers
+    /// the person too, and over the salaries where it answers only those. A
+    /// query that does not say what it answers has each row counted.
     pub fn new(groups: G, inputs: Q, reduce: Reduce) -> Self {
+        let reduce = match (groups.binds(), inputs.binds()) {
+            (Some(groups), Some(inputs)) => {
+                let names = groups.iter().chain(&inputs);
+                reduce.over(names.map(ToString::to_string).collect::<BTreeSet<_>>())
+            }
+            _ => reduce,
+        };
         Self {
             groups,
             inputs,
@@ -102,7 +116,9 @@ impl<G, Q> Fold<G, Q> {
             projection: None,
         }
     }
+}
 
+impl<G, Q> Fold<G, Q> {
     /// Bind a field to a value built from this fold's grouping fields
     /// and aggregate outputs. A map pattern, for example, packages a
     /// group's fields as one record another fold can collect.
@@ -729,6 +745,110 @@ mod tests {
                 (two.clone(), card(&two, "Call mum")?),
             ])
         );
+        Ok(())
+    }
+
+    mod staff {
+        use crate::{Attribute, Concept};
+
+        /// The firm somebody works at.
+        #[derive(Attribute, Clone, PartialEq)]
+        #[domain("staff")]
+        pub struct Firm(pub String);
+
+        /// Somebody who works at a firm.
+        #[derive(Concept, Clone, Debug)]
+        pub struct Worker {
+            pub this: crate::Entity,
+            pub firm: Firm,
+        }
+    }
+
+    /// A fold of a read counts what the read names, whichever type of query
+    /// the read is written as: three people of one firm, the person read by
+    /// a blank, are one firm, and each is counted where the read names them.
+    #[dialog_common::test]
+    async fn it_counts_what_a_read_names_whatever_type_it_is_written_as() -> Result<()> {
+        use crate::Query;
+        use crate::attribute::query::all::AttributeQueryAll;
+        use crate::attribute::query::only::AttributeQueryOnly;
+        use crate::attribute::query::{DynamicAttributeQuery, StaticAttributeQuery};
+        use crate::optional::OptionalAttributeQuery;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut transaction = branch.transaction();
+        for at in 0..3 {
+            let person: Entity = format!("id:person-{at}").parse()?;
+            transaction =
+                transaction.assert(the!("staff/firm").of(person).is("Initech".to_string()));
+        }
+        let publishing = transaction.commit().publish();
+        publishing.perform(&operator).await?;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+        macro_rules! counted {
+            ($read:expr, $of:expr) => {{
+                let read = $read;
+                let count = ReduceEntry::new("many", Aggregator::Count, Term::var($of));
+                let fold = Fold::new(
+                    read.clone(),
+                    read,
+                    Reduce::new(vec!["firm".into()], vec![count]),
+                );
+                let rows = fold.perform(&source).try_vec().await?;
+                let counts: Vec<_> = rows.iter().map(|row| row.get("many").cloned()).collect();
+                counts
+            }};
+        }
+        let firm = || Term::from(the!("staff/firm"));
+        for (person, of, many) in [
+            (Term::<Entity>::blank(), "firm", 1),
+            (Term::var("person"), "person", 3),
+        ] {
+            let all = AttributeQueryAll::new(
+                firm(),
+                person.clone(),
+                Term::<Any>::var("firm"),
+                Term::blank(),
+            );
+            let only = AttributeQueryOnly::new(
+                firm(),
+                person.clone(),
+                Term::<Any>::var("firm"),
+                Term::blank(),
+            );
+            let optional = OptionalAttributeQuery::new(
+                firm(),
+                Term::var("person"),
+                Term::<Any>::var("firm"),
+                Term::blank(),
+                None,
+            );
+            assert_eq!(optional.binds(), Some(vec!["person", "firm"]));
+            let typed = StaticAttributeQuery::<staff::Firm> {
+                of: person.clone(),
+                is: Term::var("firm"),
+            };
+            let worker = Query::<staff::Worker> {
+                this: person,
+                firm: Term::var("firm"),
+            };
+            let many = vec![Some(Value::UnsignedInt(many))];
+            let counts = [
+                ("all", counted!(all.clone(), of)),
+                ("only", counted!(only.clone(), of)),
+                ("dynamic", counted!(DynamicAttributeQuery::All(all), of)),
+                ("elected", counted!(DynamicAttributeQuery::Only(only), of)),
+                ("typed", counted!(typed, of)),
+                ("concept", counted!(worker, of)),
+            ];
+            for (query, counted) in counts {
+                assert_eq!(counted, many, "{query}, the person named: {of}");
+            }
+        }
         Ok(())
     }
 

@@ -295,11 +295,20 @@ the same claim concurrently each retract it and assert their own; the
 merge keeps both, and the read elects.
 
 A derived candidate competes with a stored claim under `last` by its
-standing: the standing of the fact that bound the value its head
-carries, carried across every concept boundary with the value. A
-change to an unrelated input of the body does not move it. A value a
-formula computed cites no fact of its own and stands as the newest
-fact the body consumed. A candidate that rewrites the cell its body
+standing: the standing of the newest fact its body consumed, whichever
+premise read it, carried across every concept boundary with the value.
+Any fact that contributed can have changed the value, so a claim stored
+before the newest of them gives way (#1852). Until then a value stood as
+the one fact that bound it, and a stored claim held out against a change
+of another premise. Of two values that stand as one newer fact beside
+them, two facts of one relation joined with it, the one drawn from the
+newer fact is elected, so each also carries where the fact that bound it
+stands. A computed fold (`count`, `sum`, `avg`, `distinct`, `list`) stands
+as the newest fact of the rows it folded, and one that chooses (`max`,
+`min`, `top`, `last`) as the newest fact of the row it chose. A retraction
+contributes nothing: a value that is derived because a fact is gone, under
+`unless` or from what is left of a fold, stands as the facts that are
+there. A candidate that rewrites the cell its body
 read ranks one succession past the reading: after the claim, before
 any claim of a newer version, so a later write still succeeds it. Two
 rules rewriting one claim elect by which read newer facts, and by

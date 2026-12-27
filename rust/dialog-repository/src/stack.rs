@@ -211,6 +211,7 @@ use crate::repository::branch::session::Composite;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::Source;
 use crate::schema::Replica;
+use crate::untyped::Untyped;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
 use durable::Durables;
@@ -354,10 +355,13 @@ impl OpenStack {
             self.declared,
             subscriptions.scheduled(),
         );
-        layout.open(head.as_ref(), crate::erased(env)).await?;
+        let opening: Untyped<'_, _> = Box::pin(layout.open(head.as_ref(), crate::erased(env)));
+        opening.await?;
         // A durable layer is where the primary, as the stack read it,
         // points it.
-        layout.durables().refresh(primary.revision(), env).await?;
+        let durables = layout.durables();
+        let refreshing: Untyped<'_, _> = Box::pin(durables.refresh(primary.revision(), env));
+        refreshing.await?;
         // A restored stack starts from the rows the backup holds, and
         // from where the backup saw the primary; a fresh one from
         // nothing, and from the primary's head.
@@ -722,20 +726,43 @@ impl Stack {
 
     /// Read again what `head`, a head of the primary, and the primary's
     /// session store declare (see [`layout`]), and where `head` points
-    /// the durable layers, when the stack last read either elsewhere.
-    /// Answers whether a pointer moved. Schedules nothing for a pointer:
-    /// a poll that reads the layers again is already polling.
+    /// the durable layers, when the stack last read either elsewhere, or a
+    /// layer did not read. Answers whether a pointer moved. Schedules
+    /// nothing for a pointer: a poll that reads the layers again is
+    /// already polling.
     pub(crate) async fn repoint_at<Env: OpenStackEnv>(
         &self,
         head: Option<&crate::Revision>,
         env: &Env,
     ) -> Result<bool, CommitError> {
         let durables = self.resolve_at(head, env).await?.durables;
-        if !durables.stale(head) {
+        if !durables.stale(head) && !durables.is_blocked() {
             return Ok(false);
         }
         let (_, moved) = durables.at(head, crate::erased(env)).await?;
         Ok(moved)
+    }
+
+    /// The durable layers `head`, a head of the primary, declares, each
+    /// where `head` points it, by name and in the stack's order: what a
+    /// read at `head` reads, wherever another reader of the stack points
+    /// them meanwhile. Reads what [`repoint_at`](Self::repoint_at) reads.
+    pub(crate) async fn durables_at<Env: OpenStackEnv>(
+        &self,
+        head: Option<&crate::Revision>,
+        env: &Env,
+    ) -> Result<Vec<(Entity, Source)>, CommitError> {
+        let durables = self.resolve_at(head, env).await?.durables;
+        let mut pinned = durables.pinned();
+        let moved = pinned.at != head.map(|head| head.tree.clone());
+        if !durables.layers().is_empty() && (moved || durables.is_blocked()) {
+            (pinned, _) = durables.at(head, crate::erased(env)).await?;
+        }
+        Ok(durables
+            .lines(&pinned)
+            .iter()
+            .map(|line| (line.layer.clone(), line.source()))
+            .collect())
     }
 
     /// Read again what `head`, a head of the primary, and the primary's
@@ -979,6 +1006,9 @@ mod layout_race_tests;
 mod late_answers_tests;
 
 #[cfg(test)]
+mod layer_stands_tests;
+
+#[cfg(test)]
 mod withdrawn_layers_tests;
 
 #[cfg(test)]
@@ -986,6 +1016,17 @@ mod layer_change_tests;
 
 #[cfg(test)]
 mod typed_write_tests;
+#[cfg(test)]
+mod written_through_tests;
+
+#[cfg(test)]
+mod one_head_tests;
+
+#[cfg(test)]
+mod sync_race_tests;
+
+#[cfg(test)]
+mod whole_landing_tests;
 
 #[cfg(test)]
 mod tests {

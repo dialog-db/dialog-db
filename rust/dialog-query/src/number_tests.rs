@@ -5,7 +5,7 @@
 //! gives the narrowest type holding the number. The number types are
 //! lenses over that one domain: `natural:` floors a fraction and does
 //! not see a negative, a sized type sees only its range, a float type
-//! sees every number (`float:32` through `f32`). Writes are strict:
+//! sees every number. Writes are strict:
 //! a field takes only what its type holds exactly. Each test here
 //! states one of those claims and checks it end to end, from a stored
 //! fact through a scan, a concept field, a rule or an encoding.
@@ -391,8 +391,7 @@ async fn a_constant_of_any_number_type_finds_the_number_through_a_concept_field(
 
 /// A typed variable over mixed rows admits what its lens sees and binds
 /// the viewed value: `natural:` floors `2.5` to `2` and drops `-3` and
-/// infinity, `natural:8` drops `300`, `float:32` rounds `1e30` through
-/// `f32`, `integer:` sees `-3` and `number:` reads every row raw. `-0.0`
+/// infinity, `natural:8` drops `300`, `float:` reads each as a float, `integer:` sees `-3` and `number:` reads every row raw. `-0.0`
 /// is the number zero, so it reads as the natural `0`; `1e30` is a whole
 /// number, so it reads as the natural `10^30`.
 #[dialog_common::test]
@@ -471,13 +470,13 @@ async fn typed_variables_read_mixed_rows_through_their_lens() -> anyhow::Result<
             ],
         ),
         (
-            Kind::from(Type::F32),
+            Kind::from(Type::Float),
             vec![
                 float(5.0),
                 float(2.5),
                 float(-3.0),
                 float(300.0),
-                float(f64::from(1e30f32)),
+                float(1e30),
                 float(0.0),
                 float(f64::INFINITY),
             ],
@@ -895,52 +894,6 @@ async fn sized_concept_fields_observe_only_their_range_at_their_precision() -> a
             ],
         ),
         (
-            "f32",
-            "float:32",
-            vec![
-                float(0.1),
-                natural(16_777_217),
-                float(1e30),
-                float(f64::from(f32::MAX)),
-                float(3.402_823_7e38),
-                float(f64::MAX),
-                float(f64::INFINITY),
-                float(f64::NEG_INFINITY),
-                float(2.5),
-            ],
-            vec![
-                float(f64::from(0.1f32)),
-                float(16_777_216.0),
-                float(f64::from(1e30f32)),
-                float(f64::from(f32::MAX)),
-                float(f64::INFINITY),
-                float(f64::NEG_INFINITY),
-                float(2.5),
-            ],
-        ),
-        (
-            "f64",
-            "float:64",
-            vec![
-                float(0.1),
-                float(2.5),
-                integer(-3),
-                natural(u64::MAX as u128),
-                float(f64::MAX),
-                float(f64::INFINITY),
-                float(1e30),
-            ],
-            vec![
-                float(0.1),
-                float(2.5),
-                float(-3.0),
-                float(u64::MAX as f64),
-                float(f64::MAX),
-                float(f64::INFINITY),
-                float(1e30),
-            ],
-        ),
-        (
             "natural",
             "natural:",
             vec![
@@ -1115,8 +1068,7 @@ async fn a_rule_body_reads_a_typed_field_through_its_lens() -> anyhow::Result<()
 /// A typed field takes only what its type holds exactly, whatever type
 /// spells the number: `natural:` takes `41`, `+41` and `41.0` and refuses
 /// `2.5` and `-1`; `natural:8` refuses `256` and `2.5` and takes `255`
-/// and `255.0`; `float:` takes `3.0`, `3` and `2.5`; `float:32` takes
-/// what an `f32` holds exactly and refuses `0.1`; `integer:` takes `-1`
+/// and `255.0`; `float:` takes `3.0`, `3` and `2.5`; `integer:` takes `-1`
 /// and `1`; `number:` takes any number and refuses text. Each refusal is
 /// a `TypeError::TypeMismatch` naming the field, raised before anything
 /// is written, and an accepted value is written as it was spelled.
@@ -1141,9 +1093,7 @@ async fn typed_concept_writes_take_only_what_the_type_holds() -> anyhow::Result<
         ("float:", natural(3)),
         ("float:", float(2.5)),
         ("float:", float(f64::INFINITY)),
-        ("float:64", natural(3)),
-        ("float:64", float(0.1)),
-        ("float:32", float(f64::from(0.1f32))),
+        ("float:", float(0.1)),
         ("number:", float(2.5)),
         ("number:", integer(-1)),
         ("number:", natural(u128::MAX)),
@@ -1169,8 +1119,6 @@ async fn typed_concept_writes_take_only_what_the_type_holds() -> anyhow::Result<
         ("integer:8", natural(128)),
         ("integer:", float(2.5)),
         ("integer:", natural(u128::MAX)),
-        ("float:32", float(0.1)),
-        ("float:32", float(3.402_823_7e38)),
         ("number:", Value::String("3".into())),
     ];
     for (declared, value) in refused {
@@ -1223,15 +1171,15 @@ async fn a_refused_typed_write_leaves_the_store_untouched() -> anyhow::Result<()
     Ok(())
 }
 
-/// A cardinality-one typed write of the number its cell holds is a
-/// no-op, and of another number a supersession, whatever the field's
-/// type reads (#1145): an `integer:` field over a stored `4.3` observes
-/// `4`, and asserting `4` through the field writes the integer `4`, as
-/// the cell holds the number `4.3` and not `4` (a float reader then sees
-/// `4.0`); asserting `5` supersedes it with `5`, which the integer reader observes as `5` and the float
-/// reader as `5.0`.
+/// A cardinality-one write through a field's type is a no-op where the
+/// field reads the number already, and a supersession where it does not
+/// (#1510): an `integer:` field over a stored `4.3` observes `4`, so
+/// asserting `4` through it changes nothing and a float reader still sees
+/// `4.3`; asserting `5` supersedes it with `5`, which the integer reader
+/// observes as `5` and the float reader as `5.0`.
 #[dialog_common::test]
-async fn a_typed_cardinality_one_write_is_a_no_op_only_over_its_number() -> anyhow::Result<()> {
+async fn a_typed_cardinality_one_write_is_a_no_op_where_its_type_reads_the_number()
+-> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -1269,12 +1217,12 @@ async fn a_typed_cardinality_one_write_is_a_no_op_only_over_its_number() -> anyh
         assert_eq!(field_values(&source, &whole).await?, vec![integer(4)]);
         assert_eq!(
             field_values(&source, &real).await?,
-            vec![float(4.0)],
-            "asserting 4 superseded 4.3"
+            vec![float(4.3)],
+            "asserting 4 left 4.3"
         );
         let claims = live_claims(&source, &the!("cell/value"), &who).await?;
         assert_eq!(claims.len(), 1);
-        assert_eq!(claims[0].is(), &natural(4), "4 superseded 4.3");
+        assert_eq!(claims[0].is(), &float(4.3), "4 left 4.3");
     }
 
     let other = whole.edit(who.clone()).with("value", 5i64).build()?;
@@ -1523,7 +1471,7 @@ fn untagged_json_keeps_the_number() {
 
 /// A tagged number is checked against its tag: `natural:` refuses a
 /// negative, `natural:8` refuses `256` and `2.5` and reads `3.0` as the
-/// natural `3`, `float:64` reads `3` as the float `3.0`, `number:` reads
+/// natural `3`, `number:` reads
 /// a number as its own type, a float tag refuses text, and NaN has no
 /// spelling (a bare `NaN` is not JSON; a tagged one is refused).
 #[dialog_common::test]
@@ -1532,14 +1480,6 @@ fn tagged_json_checks_a_number_against_its_tag() {
     assert_eq!(
         read(serde_json::json!({ "natural:8": 3.0 })).expect("3.0 is 3"),
         natural(3)
-    );
-    assert_eq!(
-        read(serde_json::json!({ "float:64": 3 })).expect("3 is 3.0"),
-        float(3.0)
-    );
-    assert_eq!(
-        read(serde_json::json!({ "float:32": 0.5 })).expect("0.5 is an f32"),
-        float(0.5)
     );
     assert_eq!(
         read(serde_json::json!({ "number:": -1 })).expect("a number"),
@@ -1574,7 +1514,6 @@ fn tagged_json_checks_a_number_against_its_tag() {
             serde_json::json!({ "integer:8": -129 }),
             "is not a integer:8",
         ),
-        (serde_json::json!({ "float:32": 0.1 }), "is not a float:32"),
         (serde_json::json!({ "float:": "NaN" }), "invalid type"),
         (serde_json::json!({ "number:": "3" }), "is not a number:"),
     ] {
@@ -1671,16 +1610,16 @@ fn human_notation_round_trips_numbers() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One `float32` scan step whose entity and value each candidate of the
-/// step before it binds: a candidate binding a number `float32` reads
-/// (`0.1`, `0.5`) pins the scan's value to the stored numbers reading as
-/// it, and one binding a number past `float32`'s range or text pins
-/// nothing. Whatever order the two kinds of candidate come in (unpinned
-/// first, pinned first, interleaved, all pinned, all unpinned), each
+/// One `natural:` scan step whose entity and value each candidate of the
+/// step before it binds: a candidate binding a number `natural:` reads
+/// (`3`, `5`) finds the stored numbers reading as it, and one binding a
+/// number no natural holds or text finds nothing. Whatever order the two
+/// kinds of candidate come in (unread first, read first, interleaved, all
+/// read, all unread), each
 /// candidate answers what it answers alone, by the plain scan and by the
 /// elected read: an entity holding another number answers nothing.
 #[dialog_common::test]
-async fn a_float32_scan_reads_each_candidate_with_its_own_pin() -> anyhow::Result<()> {
+async fn a_typed_scan_reads_each_candidate_by_its_own_value() -> anyhow::Result<()> {
     use futures_util::{TryStreamExt as _, stream};
 
     let (operator, profile) = test_session_with_peer().await;
@@ -1691,17 +1630,11 @@ async fn a_float32_scan_reads_each_candidate_with_its_own_pin() -> anyhow::Resul
         &branch,
         &operator,
         &the,
-        &[
-            float(0.1),
-            float(f64::from(0.1f32)),
-            float(0.5),
-            float(0.25),
-            float(1e300),
-        ],
+        &[natural(3), float(3.5), natural(5), natural(7), float(1e300)],
     )
     .await?;
     let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
-    let is = Term::<Any>::var("v").with_kind(Kind::from(Type::F32));
+    let is = Term::<Any>::var("v").with_kind(Kind::from(Type::UnsignedInt));
     let candidate = |(of, value): &(usize, Value)| -> anyhow::Result<Match> {
         let mut row = Match::new();
         row.bind(&Term::<Any>::var("e"), Value::Entity(stored[*of].clone()))?;
@@ -1742,58 +1675,57 @@ async fn a_float32_scan_reads_each_candidate_with_its_own_pin() -> anyhow::Resul
         Ok(found)
     }
 
-    // Pinned: 0.1 at either stored 0.1 (each reads as the `float32`
-    // 0.1), 0.1 at 0.25, 0.5 at 0.5, 0.5 at 0.25. Unpinned: past the
-    // range at 1e300 and at 0.1, text at 0.1.
-    let tenth = (0, float(0.1));
-    let tenth_rounded = (1, float(0.1));
-    let tenth_elsewhere = (3, float(0.1));
-    let half = (2, float(0.5));
-    let half_elsewhere = (3, float(0.5));
+    // Read: 3 at 3 and at 3.5 (each reads as the natural 3), 3 at 7, 5 at
+    // 5, 5 at 7. Unread: past the range at 1e300 and at 3, text at 3.
+    let three = (0, natural(3));
+    let three_floored = (1, natural(3));
+    let three_elsewhere = (3, natural(3));
+    let five = (2, natural(5));
+    let five_elsewhere = (3, natural(5));
     let past = (4, float(1e300));
     let past_elsewhere = (0, float(1e300));
     let text = (0, Value::String("a".into()));
     let orders: [(&str, Vec<&(usize, Value)>); 5] = [
         (
-            "unpinned first",
-            vec![&past, &tenth_elsewhere, &tenth, &half_elsewhere, &half],
+            "unread first",
+            vec![&past, &three_elsewhere, &three, &five_elsewhere, &five],
         ),
         (
-            "pinned first",
-            vec![&tenth, &past_elsewhere, &text, &tenth_elsewhere, &past],
+            "read first",
+            vec![&three, &past_elsewhere, &text, &three_elsewhere, &past],
         ),
         (
             "interleaved",
             vec![
-                &tenth,
+                &three,
                 &text,
-                &half_elsewhere,
+                &five_elsewhere,
                 &past,
-                &tenth_rounded,
+                &three_floored,
                 &past_elsewhere,
-                &tenth_elsewhere,
+                &three_elsewhere,
             ],
         ),
         (
-            "all pinned",
+            "all read",
             vec![
-                &tenth_elsewhere,
-                &half,
-                &tenth,
-                &half_elsewhere,
-                &tenth_rounded,
+                &three_elsewhere,
+                &five,
+                &three,
+                &five_elsewhere,
+                &three_floored,
             ],
         ),
-        ("all unpinned", vec![&past, &text, &past_elsewhere]),
+        ("all unread", vec![&past, &text, &past_elsewhere]),
     ];
     for only in [false, true] {
         // Each candidate alone, and what it answers there.
         let every = [
-            &tenth,
-            &tenth_rounded,
-            &tenth_elsewhere,
-            &half,
-            &half_elsewhere,
+            &three,
+            &three_floored,
+            &three_elsewhere,
+            &five,
+            &five_elsewhere,
             &past,
             &past_elsewhere,
             &text,
@@ -1810,14 +1742,14 @@ async fn a_float32_scan_reads_each_candidate_with_its_own_pin() -> anyhow::Resul
                 .map_or(0, |(_, found)| found.len())
         };
         assert_eq!(
-            [&tenth, &tenth_rounded, &half].map(count),
+            [&three, &three_floored, &five].map(count),
             [1, 1, 1],
-            "a pinned value finds its entity's number: {alone:?}"
+            "a value read finds its entity's number: {alone:?}"
         );
         assert_eq!(
             [
-                &tenth_elsewhere,
-                &half_elsewhere,
+                &three_elsewhere,
+                &five_elsewhere,
                 &past,
                 &past_elsewhere,
                 &text
@@ -1849,18 +1781,12 @@ async fn a_float32_scan_reads_each_candidate_with_its_own_pin() -> anyhow::Resul
     Ok(())
 }
 
-/// Joining an untyped attribute concept with a `float:32` attribute concept
-/// answers every row whose stored number reads as the `float:32` value (`0.1`
+/// Joining an untyped attribute concept with a `float:` attribute concept
+/// answers every row whose stored number reads as the float value (`0.1`
 /// and `0.5` alike), whatever order the planner executes the steps in and
 /// whether the two reads share a variable or are linked by `=`.
-///
-/// When the `float:32` concept runs first it binds the rounded `f32` value
-/// (`0.10000000149011612`), and the untyped concept's inner scan must inherit
-/// the caller's `float:32` view so its lookup widens to the interval of stored
-/// numbers that read as that `f32` rather than doing an exact key lookup on
-/// the rounded float.
 #[dialog_common::test]
-async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -> anyhow::Result<()>
+async fn a_concept_join_narrows_an_untyped_scan_under_a_float_in_every_order() -> anyhow::Result<()>
 {
     use crate::constraint::{Constraint, Equality};
     use crate::planner::Planner;
@@ -1872,20 +1798,20 @@ async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let a_any = the!("join.a/any");
-    let r_f32 = the!("join.r/f32");
-    let one_f32 = the!("join.one/f32");
+    let r_float = the!("join.r/float");
+    let one_float = the!("join.one/float");
     let mut tx = branch.transaction();
     for (the, of, is) in [
         (&a_any, "x:1", Value::String("a".into())),
         (&a_any, "x:2", Value::Float(0.1)),
         (&a_any, "x:3", Value::String("b".into())),
         (&a_any, "x:4", Value::Float(0.5)),
-        (&r_f32, "y:1", Value::Float(0.1)),
-        (&r_f32, "y:2", Value::Float(0.5)),
-        (&one_f32, "x:1", Value::Float(9.0)),
-        (&one_f32, "x:2", Value::Float(0.1)),
-        (&one_f32, "x:3", Value::Float(9.0)),
-        (&one_f32, "x:4", Value::Float(0.5)),
+        (&r_float, "y:1", Value::Float(0.1)),
+        (&r_float, "y:2", Value::Float(0.5)),
+        (&one_float, "x:1", Value::Float(9.0)),
+        (&one_float, "x:2", Value::Float(0.1)),
+        (&one_float, "x:3", Value::Float(9.0)),
+        (&one_float, "x:4", Value::Float(0.5)),
     ] {
         tx = tx.assert(AttributeStatement {
             the: the.clone(),
@@ -1898,8 +1824,8 @@ async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -
     let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
 
     let c_any = field_concept("join.a/any", None, Some("one"));
-    let c_f32 = field_concept("join.r/f32", Some("float:32"), Some("one"));
-    let c_one = field_concept("join.one/f32", Some("float:32"), Some("one"));
+    let c_float = field_concept("join.r/float", Some("float:"), Some("one"));
+    let c_one = field_concept("join.one/float", Some("float:"), Some("one"));
 
     let concept_premise = |predicate: &ConceptDescriptor, entity: Term<Any>, value: &str| {
         let mut terms = Parameters::new();
@@ -1912,9 +1838,9 @@ async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -
     };
 
     let p_any_v = concept_premise(&c_any, Term::var("p"), "v");
-    let q_f32_v = concept_premise(&c_f32, Term::var("q"), "v");
+    let q_float_v = concept_premise(&c_float, Term::var("q"), "v");
     let p_one_v = concept_premise(&c_one, Term::var("p"), "v");
-    let q_f32_w = concept_premise(&c_f32, Term::var("q"), "w");
+    let q_float_w = concept_premise(&c_float, Term::var("q"), "w");
     let eq_vw = Premise::Assert(Proposition::Constraint(Constraint::Equality(
         Equality::new(Term::<Any>::var("v"), Term::<Any>::var("w")),
     )));
@@ -1924,42 +1850,42 @@ async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -
 
     let expected: BTreeSet<String> = ["x:2", "x:4"].into_iter().map(String::from).collect();
     let cases: Vec<(&str, Vec<Premise>)> = vec![
-        ("any first", vec![p_any_v.clone(), q_f32_v.clone()]),
-        ("f32 first", vec![q_f32_v, p_any_v.clone()]),
+        ("any first", vec![p_any_v.clone(), q_float_v.clone()]),
+        ("float first", vec![q_float_v, p_any_v.clone()]),
         (
             "same subject, any first",
             vec![p_any_v.clone(), p_one_v.clone()],
         ),
-        ("same subject, f32 first", vec![p_one_v, p_any_v.clone()]),
+        ("same subject, float first", vec![p_one_v, p_any_v.clone()]),
         (
-            "v = w: any, f32, eq",
-            vec![p_any_v.clone(), q_f32_w.clone(), eq_vw.clone()],
+            "v = w: any, float, eq",
+            vec![p_any_v.clone(), q_float_w.clone(), eq_vw.clone()],
         ),
         (
-            "v = w: any, eq, f32",
-            vec![p_any_v.clone(), eq_vw.clone(), q_f32_w.clone()],
+            "v = w: any, eq, float",
+            vec![p_any_v.clone(), eq_vw.clone(), q_float_w.clone()],
         ),
         (
-            "v = w: f32, any, eq",
-            vec![q_f32_w.clone(), p_any_v.clone(), eq_vw.clone()],
+            "v = w: float, any, eq",
+            vec![q_float_w.clone(), p_any_v.clone(), eq_vw.clone()],
         ),
         (
-            "v = w: f32, eq, any",
-            vec![q_f32_w.clone(), eq_vw.clone(), p_any_v.clone()],
+            "v = w: float, eq, any",
+            vec![q_float_w.clone(), eq_vw.clone(), p_any_v.clone()],
         ),
         (
-            "v = w: eq, any, f32",
-            vec![eq_vw.clone(), p_any_v.clone(), q_f32_w.clone()],
+            "v = w: eq, any, float",
+            vec![eq_vw.clone(), p_any_v.clone(), q_float_w.clone()],
         ),
         (
-            "v = w: eq, f32, any",
-            vec![eq_vw, q_f32_w.clone(), p_any_v.clone()],
+            "v = w: eq, float, any",
+            vec![eq_vw, q_float_w.clone(), p_any_v.clone()],
         ),
         (
-            "w = v: f32, any, eq",
-            vec![q_f32_w.clone(), p_any_v.clone(), eq_wv.clone()],
+            "w = v: float, any, eq",
+            vec![q_float_w.clone(), p_any_v.clone(), eq_wv.clone()],
         ),
-        ("w = v: eq, f32, any", vec![eq_wv, q_f32_w, p_any_v]),
+        ("w = v: eq, float, any", vec![eq_wv, q_float_w, p_any_v]),
     ];
 
     for (label, premises) in cases {
@@ -2041,7 +1967,7 @@ async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -
 
     // A declared natural field keeps its own lens in both premise orders:
     // a stored `0.5` read through `natural:` is `0`, which does not equal
-    // `0.1` or `0.5` in `float:32`, while `3` joins `3`.
+    // `0.1` or `0.5` in `float:`, while `3` joins `3`.
     let nat_rel = the!("join.a/n");
     branch
         .transaction()
@@ -2058,7 +1984,7 @@ async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -
             cardinality: Some(Cardinality::One),
         })
         .assert(AttributeStatement {
-            the: r_f32.clone(),
+            the: r_float.clone(),
             of: "y:3".parse()?,
             is: Value::UnsignedInt(3),
             cardinality: Some(Cardinality::One),
@@ -2070,11 +1996,11 @@ async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -
     let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
     let c_nat = field_concept("join.a/n", Some("natural:"), Some("one"));
     let p_nat = concept_premise(&c_nat, Term::var("p"), "v");
-    let q_f32_nat = concept_premise(&c_f32, Term::var("q"), "v");
+    let q_float_nat = concept_premise(&c_float, Term::var("q"), "v");
     let expected_nat: BTreeSet<String> = ["n:1"].into_iter().map(String::from).collect();
     for (label, premises) in [
-        ("natural, f32", vec![p_nat.clone(), q_f32_nat.clone()]),
-        ("f32, natural", vec![q_f32_nat, p_nat]),
+        ("natural, float", vec![p_nat.clone(), q_float_nat.clone()]),
+        ("float, natural", vec![q_float_nat, p_nat]),
     ] {
         let plan = Planner::from(premises).plan(&Environment::new())?;
         let rows: Vec<Match> = plan

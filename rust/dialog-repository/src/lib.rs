@@ -77,6 +77,8 @@ pub mod schema;
 mod revision_ext;
 pub use revision_ext::*;
 
+mod untyped;
+
 /// Pluggable deductive-rule resolution seam for query sessions.
 pub(crate) mod rules;
 
@@ -84,6 +86,7 @@ pub(crate) mod rules;
 pub mod report;
 pub use report::{Answered, Entry, Report, ReportStream};
 pub use rules::error::RuleError;
+pub use rules::syntax::SyntaxRules;
 pub use rules::{RuleCache, Transient};
 
 pub use dialog_corpus::{Exporter, Importer};

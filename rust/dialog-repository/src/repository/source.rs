@@ -263,6 +263,12 @@ impl<'a> View<'a> {
         }
     }
 
+    /// The session overlay of this view's line, read live (see
+    /// [`Live::overlay`]).
+    pub(crate) fn overlay(&self) -> &'a Ephemeral {
+        self.live.overlay()
+    }
+
     /// The revision this view names: `None` for a branch with no
     /// commits yet.
     pub(crate) fn revision(&self) -> Option<&Revision> {
@@ -549,6 +555,16 @@ impl Source {
 }
 
 impl Source {
+    /// `branch` pinned at `revision`, a head its reader took, wherever the
+    /// branch stands now, over a handle its owner keeps. `None` reads the
+    /// empty tree.
+    pub(crate) fn at(branch: Arc<Branch>, revision: Option<Revision>) -> Self {
+        Source {
+            held: Held::Branch(branch),
+            revision,
+        }
+    }
+
     /// `snapshot` pinned at `revision`, whatever head it holds: how a
     /// durable layer, a [`Snapshot::detached`] line, is read at the
     /// revision its primary points at. `None` reads the empty tree.

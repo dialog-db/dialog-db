@@ -16,16 +16,18 @@ mod pick_migration;
 mod quarantine;
 #[cfg(test)]
 mod refuse_tests;
-pub(crate) use induce::{induction_ignores, probe_lines};
+#[cfg(test)]
+mod sized_float_migration;
+pub(crate) use induce::{ahead, induction_ignores, probe_lines};
 mod query;
 mod retractions;
 mod succession;
 mod transact;
 mod withdraw;
 pub use batch::*;
-use batch::{apply_shares, mint_link, overlay_retractions, retract_from_overlay};
+use batch::{apply_shares, mint_link, retract_from_overlay};
 pub use query::{TransactionQuery, TransactionSelectQuery};
-pub use retractions::{Retraction, Retractions};
+pub use retractions::{Retraction, RetractionOutcome, Retractions};
 pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
 pub(crate) use succession::{settle, stored_claims};
@@ -36,6 +38,7 @@ use crate::Moment;
 use crate::origin_of;
 use crate::placement::{Observed, channel_layer, is_layer, layer_type_attr, session_layer};
 use crate::repository::branch::commit::{Minted, Outcome};
+use crate::repository::branch::context::begin_successor;
 use crate::repository::branch::session::Composite;
 use crate::repository::source::{Live, View};
 use crate::rules::{SharedRuleCache, TriggerFootprint, is_rule_attribute, on_attr, reads_attr};
@@ -52,13 +55,14 @@ use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{Changes, Entity, Statement};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
-use dialog_effects::authority::{Attest, Identify};
+use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{self, Edition, Publish, Resolve};
 use dialog_search_tree::nodes;
+use futures_util::future::join;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -255,7 +259,9 @@ impl<L: Line> Transaction<L> {
         self
     }
 
-    /// Report into `report` what the commit could not check. The commit of
+    /// Report into `report` what the commit could not check, and each rule
+    /// it set aside because its firings did not settle
+    /// ([`Entry::Unsettled`](crate::Entry::Unsettled)). The commit of
     /// a rule judges it with the rules it may recur through, fetching
     /// those this replica does not hold. One that cannot be fetched now
     /// refuses nothing: the commit lands, and `report` holds
@@ -337,6 +343,12 @@ impl<L: Line> Transaction<L> {
         self
     }
 
+    /// Whether nothing is written in this transaction yet: committed so, it
+    /// makes no revision.
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.transients.is_empty()
+    }
+
     /// Finalize the transaction into a commit command.
     ///
     /// `perform` first runs commit-time induction: the commit's delta
@@ -388,7 +400,10 @@ impl<L: Line> Transaction<L> {
             if !is_layer(layer) {
                 continue;
             }
-            if !composite.absorb(layer, share, Moment::PENDING) {
+            // One whose retractions are not named is applied once the
+            // read has named the facts they take.
+            let named = share.cells_retracted_through().is_empty();
+            if !named || !composite.absorb(layer, share, Moment::PENDING) {
                 layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
             }
         }
@@ -424,6 +439,48 @@ impl Transaction<&Branch> {
         };
         let layers = self.layers_over(&mut composite);
         TransactionQuery::new(self.view(), layers).over(composite)
+    }
+
+    /// Read ahead what the commit of this transaction reads whatever it
+    /// writes: which relations the stored rules watch and read, in the
+    /// primary and in each durable layer, and, atop a head another branch or
+    /// another issuer minted, what that head counts of this one's own. The
+    /// commit does not wait for it again, and where an earlier commit left it
+    /// for this head nothing is read. A failure is left for the commit to say.
+    pub async fn read_ahead<Env>(&self, env: &Env)
+    where
+        Env: Provider<BlobRead>
+            + Provider<Get>
+            + Provider<Put>
+            + Provider<Resolve>
+            + Provider<Identify>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let composite = self.stack.as_ref().map(|stack| &stack.composite);
+        let count = async {
+            let Some(head) = self.pinned.as_ref().map(|edition| &edition.content) else {
+                return;
+            };
+            let Ok(operator) = Identify.perform(env).await else {
+                return;
+            };
+            let (_, origin) = self
+                .line
+                .commit_identity(operator.profile(), &operator.did());
+            let (contexts, subject) = (self.line.contexts(), self.line.subject());
+            begin_successor(head, &origin, &contexts, &subject, &crate::erased(env)).await;
+        };
+        join(ahead(self.view(), composite, env), count).await;
     }
 
     /// The branch at the revision this transaction pinned.
@@ -576,7 +633,6 @@ impl TransactionCommit<&Snapshot> {
         // `UnboundLayer`, nothing written, and what a rule derives into
         // one is set aside and reported in `session:`.
         let overlay = snapshot.overlay().clone();
-        let retractions = overlay_retractions(&self.changes, &overlay);
         // The line the commit mints on is inherited from the snapshot's
         // earlier commits, or allocated now for its first: random rather
         // than derived, because two clones of one base must not share
@@ -589,7 +645,7 @@ impl TransactionCommit<&Snapshot> {
         // A snapshot commit reports only its revision: the transients
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
-        let (outcome, _, ticks, _, _, _, _, _) = Box::pin(mint_link(
+        let (outcome, _, ticks, _, _, _, _, _, retractions) = Box::pin(mint_link(
             View::at(Live::Snapshot(snapshot), Some(&previous)),
             |_, issuer| (lineage.clone(), origin_of(&lineage, issuer)),
             self.changes,
@@ -601,6 +657,7 @@ impl TransactionCommit<&Snapshot> {
             Vec::new(),
             &[],
             self.tell,
+            None,
             env,
         ))
         .await?;

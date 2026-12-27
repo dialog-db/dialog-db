@@ -80,10 +80,13 @@ impl Asked<'_> {
         }
         let members = kind.primitive_part();
         let whole = members.contains(ValueDataType::UnsignedInt)
-            || members.contains(ValueDataType::SignedInt);
+            || members.contains(ValueDataType::SignedInt)
+            // A sized type reads whole numbers whatever types hold them:
+            // a float read as a `natural:8` is the whole one below it.
+            || kind.sized_view().is_some();
         let near = members
             .contains(ValueDataType::Float)
-            .then(|| neighbours(bound, kind.sized_view() == Some(ValueDataType::F32)))
+            .then(|| neighbours(bound))
             .flatten();
         let above = whole.then(|| following(bound)).flatten();
         match (near, whole) {
@@ -160,9 +163,8 @@ type End = Option<(Value, bool)>;
 
 /// The floats on either side of the float nearest `number`, each `None`
 /// where the range has no end: a number past the greatest float reads as
-/// infinity. Of `single` precision, the floats of 32 bits, which stand
-/// further apart. `None` for no number.
-fn neighbours(number: &Value, single: bool) -> Option<(End, End)> {
+/// infinity. `None` for no number.
+fn neighbours(number: &Value) -> Option<(End, End)> {
     let Some(Value::Float(near)) = number.clone().viewed_as(ValueDataType::Float) else {
         return None;
     };
@@ -170,10 +172,6 @@ fn neighbours(number: &Value, single: bool) -> Option<(End, End)> {
         return None;
     }
     let end = |float: f64| float.is_finite().then_some((Value::Float(float), true));
-    if single {
-        let near = near as f32;
-        return Some((end(near.next_down().into()), end(near.next_up().into())));
-    }
     Some((end(near.next_down()), end(near.next_up())))
 }
 
@@ -258,24 +256,39 @@ mod tests {
             numbers.push(decimal(&format!("-{text}")));
         }
         let mut missed = Vec::new();
-        for declared in [
+        // A sized type reads whole numbers whichever type holds them, where a
+        // formula narrowed the read to the type it computes in.
+        let sized = |held: Primitive| {
+            let views: Kind = serde_json::from_value(serde_json::json!({
+                "type": { "decimal": {}, "float": {}, "int": {}, "uint": {} },
+                "views": ["natural:8"]
+            }))
+            .expect("a sized type");
+            views.intersect(&Kind::Primitive(held)).expect("numbers")
+        };
+        let kinds = [
             ValueDataType::UnsignedInt,
             ValueDataType::SignedInt,
             ValueDataType::Float,
-            ValueDataType::F32,
-            ValueDataType::F64,
             ValueDataType::Decimal,
             ValueDataType::DecimalPlaces(0),
             ValueDataType::DecimalPlaces(1),
             ValueDataType::DecimalPlaces(2),
-        ] {
-            let kind = Kind::from(declared);
+        ]
+        .map(Kind::from)
+        .into_iter()
+        .chain([
+            sized(Primitive::NUMBERS),
+            sized(ValueDataType::Float.into()),
+            sized(ValueDataType::UnsignedInt.into()),
+        ]);
+        for kind in kinds {
             for asked in &numbers {
                 let bound = Asked::Bound(asked, Some(&kind));
                 let reach = bound.reach();
                 for stored in &numbers {
                     if bound.met_by(stored) && !within(&reach, asked, stored) {
-                        missed.push(format!("{declared:?}: {asked:?} misses {stored:?}"));
+                        missed.push(format!("{kind:?}: {asked:?} misses {stored:?}"));
                     }
                 }
             }

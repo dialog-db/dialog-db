@@ -144,17 +144,19 @@ where
         let the = desc.the().attribute().expect(STATIC_ATTRIBUTE);
         let attr: A = is.into();
         let value = attr.value().clone().into();
-        update.associate(the, of, value, desc.cardinality());
+        update.associate_through(the, of, value, desc.cardinality(), desc.content_type());
     }
 
     fn retract(self, update: &mut impl Update) {
         let (of, is) = self.into_parts();
         let desc = <A as Descriptor<AttributeDescriptor>>::descriptor();
         let attr: A = is.into();
-        update.dissociate(
+        update.dissociate_through(
             desc.the().attribute().expect(STATIC_ATTRIBUTE),
             of,
             attr.value().clone().into(),
+            desc.cardinality(),
+            desc.content_type(),
         );
     }
 }

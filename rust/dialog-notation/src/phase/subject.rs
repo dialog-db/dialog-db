@@ -2,7 +2,7 @@
 //!
 //! `(:todo/create! {:title "milk"})` names no entity: it is the fact of
 //! the entity its relation and value derive, the one the engine's
-//! `entity/from` gives `{:relation … :payload …}`. This is the one place
+//! `entity-from` gives `{:relation … :payload …}`. This is the one place
 //! a fact is given it, wherever one is written: in a rule's head, in a
 //! top-level `(assert …)`, as a command on its own, and in a value a rule
 //! binds, as a handler in markup is. So one relation and one value are
@@ -13,7 +13,7 @@
 //!
 //! ```clj
 //! (?invocation :todo/create! {:title ?title})
-//! ({:relation :todo/create! :payload {:title ?title}} entity/from ?invocation)
+//! ({:relation :todo/create! :payload {:title ?title}} entity-from ?invocation)
 //! ```
 //!
 //! A write made once has no premises, and its entity is worked out where
@@ -166,10 +166,16 @@ pub(crate) fn settle(definition: &mut Definition, written: &Core) -> Result<(), 
             return Err((
                 member.at.clone(),
                 Error::Refused(format!(
-                    "{} is written once and leaves its entity open: a top-level `{}` has no \
-                     premise to bind a variable, so write the entity out",
+                    "{} is written once and leaves its entity open: this `{}` has no premise to \
+                     bind a variable, so write the entity out{}",
                     member.form,
-                    written.kind.word()
+                    written.kind.word(),
+                    match written.kind {
+                        Kind::Assert => {
+                            ", or add the premises that say when it holds, `(assert HEAD premise…)`"
+                        }
+                        _ => "",
+                    }
                 )),
             ));
         }
@@ -244,7 +250,7 @@ impl Names {
                 (Syntax::Reference("relation".into()), (**relation).clone()),
                 (Syntax::Reference("payload".into()), payload.clone()),
             ]),
-            "entity/from",
+            "entity-from",
             entity.clone(),
         );
         let mut items = vec![(**relation).clone(), payload];

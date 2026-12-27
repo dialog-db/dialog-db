@@ -365,6 +365,21 @@ impl FactView {
         }
     }
 
+    /// This row with a copy of its key, for a reader that holds it for a
+    /// while: a row of a warm leaf keeps the decoded keys of the whole leaf
+    /// alive otherwise.
+    pub fn detached(self) -> Self {
+        match self.backing {
+            Backing::Scanned {
+                key,
+                layout,
+                datum,
+                spilled,
+            } => Self::new(key.detached(), layout, datum, spilled),
+            Backing::Owned { .. } => self,
+        }
+    }
+
     /// The layer this row was read from, when it is not the primary and
     /// the read said so ([`in_layer`](Self::in_layer)). Inlined: a scan
     /// asks it of every row it reads.

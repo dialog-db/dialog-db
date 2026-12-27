@@ -77,7 +77,7 @@ use serde::{Deserialize, Serialize};
 use crate::corpus::Type as ValueType;
 use crate::error::EvaluationError;
 use crate::formula::cell::Cells;
-use crate::query::Application;
+use crate::query::{Application, distinct};
 use crate::selection::{Match, Selection};
 use crate::supplied::{ANALYZE, ANALYZE_CELLS, SyntaxAnalyzeQuery};
 use crate::term::Term;
@@ -181,6 +181,11 @@ macro_rules! accessor {
                 parameters.insert("of".into(), self.of.clone());
                 $( parameters.insert($name.into(), self.$field.clone()); )*
                 parameters
+            }
+
+            /// The variables its slots name.
+            fn binds(&self) -> Vec<&str> {
+                distinct([self.of.name(), $( self.$field.name() ),*])
             }
 
             /// Replace each slot `terms` names; the others keep theirs.
@@ -315,6 +320,16 @@ pub enum ResolverQuery {
 pub(crate) type Slot<'a> = (&'a Term<Any>, Option<Value>);
 
 impl ResolverQuery {
+    /// The formal name of every resolver.
+    pub const NAMES: [&'static str; 6] = [
+        "tree/node",
+        "tree/span",
+        "tree/entry",
+        "tree/block",
+        "tree/value",
+        ANALYZE,
+    ];
+
     /// Returns the formal notation name (e.g. `"tree/node"`).
     pub fn name(&self) -> &'static str {
         match self {
@@ -735,6 +750,17 @@ impl Application for ResolverQuery {
             }
         }
         Ok(row)
+    }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        Some(match self {
+            Self::TreeNode(query) => query.binds(),
+            Self::TreeSpan(query) => query.binds(),
+            Self::TreeEntry(query) => query.binds(),
+            Self::TreeBlock(query) => query.binds(),
+            Self::TreeValue(query) => query.binds(),
+            Self::SyntaxAnalyze(query) => distinct(query.terms().leaves().map(Term::name)),
+        })
     }
 }
 
