@@ -2622,6 +2622,38 @@ What this changes for you:
 
 Why: a live query is a read that is kept, and must hold what the read answers.
 
+### A whole number is written as what `math-floor` makes
+
+[#2062](https://github.com/dialog-db/dialog-db/pull/2062), for [#1909](https://github.com/dialog-db/dialog-db/issues/1909).
+
+`math-floor`, `math-round` and `math-truncate` make an integer. A number
+written as their result is that integer, in whichever type it is spelled.
+
+What this changes for you:
+
+- `({:of ?x} math-floor 3)` is accepted, in a select, a concept, a rule, an
+  effect and under `unless`, and so is `({:of ?x} math-floor ?r) (?r = 3)`.
+  Both were refused in most of these places, where `-3` was accepted. `3.0`
+  is `3`.
+- The same goes for every formula that makes one number type:
+  `(?x text-length 3.0)` and `(?x float-parse 3)` are accepted. For
+  `float-parse` the number is the float nearest it, so `9007199254740993`
+  finds the text `"9007199254740992"`.
+- `2.5`, which is no integer, is refused as before.
+- A refusal of two types that do not meet names them, `SignedInt and Float`,
+  where it printed `Primitive { bits: 8 }`.
+- In Rust, `Formula::apply` takes a whole number of any type for a result of
+  one number type, and holds it in that type.
+
+Why: a `3` written bare is a natural, and it was compared with the integer
+made by its type and not by its value.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no identity changes. A replica on an older
+release that syncs a rule with such a number sets it aside and answers the rest
+as before.
+
 ### Breaking: a replacement takes out the value it replaced, and none that was written with it
 
 [#1794](https://github.com/dialog-db/dialog-db/pull/1794), the second half of [#1419](https://github.com/dialog-db/dialog-db/issues/1419).

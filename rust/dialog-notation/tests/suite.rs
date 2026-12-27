@@ -246,6 +246,8 @@ mod live_in_layers;
 mod lone_of_member;
 #[path = "lower.rs"]
 mod lower;
+#[path = "made_numbers.rs"]
+mod made_numbers;
 #[path = "many_negated.rs"]
 mod many_negated;
 #[path = "match_bound.rs"]
