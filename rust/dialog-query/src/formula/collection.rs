@@ -236,4 +236,52 @@ mod tests {
         assert_eq!(members(list, Term::var("member")).await?, [pair]);
         Ok(())
     }
+
+    /// `one` and then `other`, as the formula gives it.
+    fn concatenated(one: Value, other: Value) -> Vec<Value> {
+        let input = ConcatenateInput {
+            first: one,
+            second: other,
+        };
+        let rows = Concatenate::compute(input).into_iter();
+        rows.map(|row| row.is).collect()
+    }
+
+    /// The first value of each key of `pairs`, as the formula gives it.
+    fn firsts(pairs: Value) -> Vec<Value> {
+        let rows = Firsts::compute(FirstsInput { of: pairs }).into_iter();
+        rows.map(|row| row.is).collect()
+    }
+
+    fn tuple(items: impl IntoIterator<Item = Value>) -> anyhow::Result<Value> {
+        Ok(Composite::tuple(items)?.into())
+    }
+
+    #[dialog_common::test]
+    fn it_makes_one_list_of_two_in_their_order() -> anyhow::Result<()> {
+        let (one, other) = (tuple([text("b"), text("a")])?, tuple([text("a")])?);
+        assert_eq!(
+            concatenated(one.clone(), other)[..],
+            [tuple([text("b"), text("a"), text("a")])?]
+        );
+        assert_eq!(concatenated(tuple([])?, one.clone()), vec![one.clone()]);
+        let set = Value::from(Composite::set([text("a")])?);
+        assert!(concatenated(one.clone(), set).is_empty());
+        assert!(concatenated(text("a"), one).is_empty());
+        Ok(())
+    }
+
+    #[dialog_common::test]
+    fn it_gives_the_first_value_of_each_key() -> anyhow::Result<()> {
+        let pair = |key: &str, value: &str| tuple([text(key), text(value)]);
+        assert_eq!(
+            firsts(tuple([pair("k", "a")?, pair("j", "b")?, pair("k", "c")?])?)[..],
+            [tuple([text("a"), text("b")])?]
+        );
+        assert_eq!(firsts(tuple([])?)[..], [tuple([])?]);
+        assert!(firsts(tuple([pair("k", "a")?, text("k")])?).is_empty());
+        assert!(firsts(tuple([tuple([text("k")])?])?).is_empty());
+        assert!(firsts(text("k")).is_empty());
+        Ok(())
+    }
 }

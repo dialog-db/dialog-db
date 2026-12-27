@@ -10,8 +10,8 @@
 //!
 //! The drawn list moves as tasks are added, moved and removed, down to no
 //! task and back; a button drawn in a row sends the command of that row's
-//! task; the view stores no rule, and defined again it is drawn as the
-//! new definition says.
+//! task; the view is stored as two rules, its rows' and its own, and
+//! defined again it is drawn as the new definition says.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);

@@ -98,7 +98,6 @@ mod from_branch {
     use crate::live::Reader;
     use crate::phase::claim::{Claim, Type};
     use crate::syntax::Syntax;
-    use crate::view::policy::UI;
     use crate::view::shape::selected;
     use crate::{Analyzer, Checked, Diagnostic, Error, Segment, Step};
 

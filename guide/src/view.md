@@ -189,6 +189,8 @@ A view is a rule that concludes a tree. The view layer is whatever keeps a selec
 
 So the app is not a program that walks the data and paints it. It is the rules that say what follows from the groceries, three of them concluding markup, the effects that say what a request means, and a page that applies edits.
 
+A view is stored and synced as every rule is. A phone that never read Bob's file can ask for the list and draw it: the view layer finds the view among the synced facts, checks its markup and its handlers as it checks one written there, and draws it with the same edits. A view with markup the page does not allow is not drawn, and the select says why.
+
 So far there is one phone and one person. The next chapter brings in Alice.
 
 ## The forms so far

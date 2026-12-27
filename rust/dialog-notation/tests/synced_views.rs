@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use dialog_common::{Held, Holds as _};
-use dialog_corpus::{Entity, Value};
+use dialog_corpus::{Changes, Entity, Statement as _, Value};
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -23,6 +23,7 @@ use dialog_notation::{
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_remote_fs::{FsAddress, simulation};
+use dialog_repository::helpers::arrive;
 use dialog_repository::{
     Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
 };
@@ -366,12 +367,13 @@ async fn it_reads_whole_a_view_whose_form_is_another_rule() -> Result<()> {
     let garbage = Syntax::try_from(&read("[1 2]")?[0])?.value()?;
     for written in [form(&list)?, garbage] {
         for alone in [false, true] {
-            let mut transaction = branch.transaction().assert(beside(&rule, &written)?);
-            transaction = match alone {
-                true => transaction.retract(beside(&rule, &own)?),
-                false => transaction.assert(beside(&rule, &own)?),
-            };
-            transaction.commit().publish().perform(&env).await?;
+            let mut changes = Changes::new();
+            beside(&rule, &written)?.assert(&mut changes);
+            match alone {
+                true => beside(&rule, &own)?.retract(&mut changes),
+                false => beside(&rule, &own)?.assert(&mut changes),
+            }
+            arrive(&branch, &env, changes).await?;
             let reader = Program::open(&branch, &env).await?;
             let (rows, drawn, said) = reader.ask(select).await?;
             assert_eq!(rows, whole);
@@ -383,8 +385,9 @@ async fn it_reads_whole_a_view_whose_form_is_another_rule() -> Result<()> {
             );
             assert!(reader.ask("(select (l:1 :list/view {:html ?h}))").await?.1);
         }
-        let taken = branch.transaction().retract(beside(&rule, &written)?);
-        taken.commit().publish().perform(&env).await?;
+        let mut changes = Changes::new();
+        beside(&rule, &written)?.retract(&mut changes);
+        arrive(&branch, &env, changes).await?;
     }
     Ok(())
 }
