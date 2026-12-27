@@ -634,3 +634,48 @@ async fn it_sends_one_command_where_untyped_fields_meet() -> Result<()> {
     }
     Ok(())
 }
+
+/// Two reads of one number that is written into a sized field are read
+/// within the range of its type and compared by value: the rule writes the
+/// number as that type reads it, or nothing past its range, whichever commit
+/// each row came in.
+#[dialog_common::test]
+async fn it_writes_a_number_two_reads_agree_on_into_a_sized_field_whichever_commit_it_came_in()
+-> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let some = |number: u128| Some(Value::UnsignedInt(number));
+    for kind in [None, Some("number:"), Some("float:")] {
+        let mut body = rows(kind);
+        let mut with = json!({ "m": { "the": "cmd.number/w" } });
+        if let Some(kind) = kind {
+            with["m"]["as"] = json!(kind);
+        }
+        body[1] = json!({
+            "assert": { "with": with },
+            "where": { "this": var("command"), "m": var("n") }
+        });
+        for turn in 0..3 {
+            let mut body = body.clone();
+            body.rotate_left(turn);
+            let rule = sending(Some("natural:8"), body)?;
+            for (one, other, expected) in [
+                (3.5, 3.5, some(3)),
+                (3.5, 3.25, None),
+                (255.9, 255.9, some(255)),
+                (256.0, 256.0, None),
+                (-0.5, -0.5, None),
+                (-0.0, 0.0, some(0)),
+            ] {
+                for commits in COMMITS {
+                    let number = [Value::Float(one)];
+                    assert_eq!(
+                        sent_beside(&rule, commits, &number, Value::Float(other)).await?,
+                        expected.clone().into_iter().collect::<Vec<_>>(),
+                        "{one} and {other} read as {kind:?} in the commits {commits:?}, turned {turn}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
