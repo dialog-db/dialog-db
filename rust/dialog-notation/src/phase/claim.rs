@@ -1903,6 +1903,7 @@ impl Declared {
     }
 
     /// The claims it gives that keep their facts under `attribute`.
+    #[cfg(feature = "repository")]
     pub(crate) fn given_under(&self, attribute: &str) -> impl Iterator<Item = &Claim> {
         self.claims
             .values()

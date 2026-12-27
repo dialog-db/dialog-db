@@ -106,6 +106,16 @@ impl<'a, E: Writer> Program<'a, E> {
         Ok(checked)
     }
 
+    /// The values `text`, a select, answers.
+    async fn whole(&self, text: &str) -> Result<Vec<Value>> {
+        let checked = self.check(text).await?;
+        let mut rows = Vec::new();
+        for form in answer(self.branch, &checked, self.env).await.forms {
+            rows.extend(form.answered?);
+        }
+        values(&rows)
+    }
+
     /// What `text`, a select, answers, with whether it is drawn and what is
     /// said of it.
     async fn ask(&self, text: &str) -> Result<(Vec<String>, bool, Vec<String>)> {
@@ -309,13 +319,137 @@ async fn it_draws_a_view_that_came_by_a_sync() -> Result<()> {
     author
         .write(r#"(assert (i:1 :item/title "Oat milk"))"#)
         .await?;
-    let pushed = origin.branch.push().perform(&origin.writer).await?;
-    pushed.context("the author pushes")?;
-    let pulled = branch.pull(Download::MinimalRanges).perform(&env).await?;
-    pulled.context("the reader pulls")?;
+    sync(&origin, &branch, &env).await?;
     let edits = mount.apply(leveled.poll(&env).await?)?;
     assert_eq!(edits.len(), 1, "{edits:?}");
     Ok(())
+}
+
+/// The rules of [`it_answers_a_live_query_by_a_rule_that_syncs_later`], one of
+/// each kind of value,
+/// and the name of the relation it concludes.
+const LATER: [(&str, &str); 7] = [
+    ("plain", "(assert (?l :list/plain ?n) (?l :list/name ?n))"),
+    (
+        "many",
+        "(assert (?l :list/many {:name ?n :many (count ?i)})
+           (?l :list/name ?n) (?i :item/list ?l))",
+    ),
+    (
+        "titles",
+        "(assert (?l :list/titles {:name ?n :titles (distinct ?t)})
+           (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
+    ),
+    (
+        "rows",
+        "(assert (?l :list/rows {:name ?n :items [... #{{:title ?t}}]})
+           (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
+    ),
+    (
+        "deep",
+        "(assert (?l :list/deep {:name ?n :items [... #{{:title ?t :tags [... #{?g}]}}]})
+           (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t) (?i :item/tag* ?g))",
+    ),
+    (
+        "read",
+        "(assert (?l :list/read ?m) (?l :list/many {:many ?m}) (?m > 1))",
+    ),
+    (
+        "page",
+        "(view/html (?l :list/page [:section [:h1 ?n] [:ul ... #{[:li ?t]}]])
+           (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
+    ),
+];
+
+/// A query kept live on one replica before any rule answers it: a rule that
+/// another stores and syncs answers it at the next poll, each fact that syncs
+/// later changes its answers, and the rule retracted there empties it. The
+/// replica that only pulls never evaluates another's text.
+#[dialog_common::test]
+async fn it_answers_a_live_query_by_a_rule_that_syncs_later() -> Result<()> {
+    let claims: String = LATER
+        .iter()
+        .map(|(name, _)| format!("(claim :list/{name} :the app.list/{name} :as any)\n"))
+        .chain(["(claim :item/tag* :the app.item/tag :as text)".to_string()])
+        .collect();
+    let select = |name: &str| format!("(select (?l :list/{name} ?v))");
+    let origin = Origin::new().await?;
+    let mut author = Program::open(&origin.branch, &origin.writer).await?;
+    author.write(&claims).await?;
+    author.write(FACTS).await?;
+    for tag in [r#"(i:1 :item/tag* "cold")"#, r#"(i:2 :item/tag* "white")"#] {
+        author.write(&format!("(assert {tag})")).await?;
+    }
+
+    let (env, branch) = origin.replica().await?;
+    let mut reader = Program::open(&branch, &env).await?;
+    reader.write(&claims).await?;
+    let mut kept = Vec::new();
+    for (name, _) in LATER {
+        let checked = reader.check(&select(name)).await?;
+        let [Step::Query(query)] = checked.steps() else {
+            bail!("{name}: no select of what is stored");
+        };
+        let mut live = Live::from(&branch).standing(&**query)?;
+        let shown = live.poll(&env).await?.unwrap_or_default();
+        assert!(shown.is_empty(), "{name}: {shown:?}");
+        kept.push((name, live, shown));
+    }
+
+    let mut rules = Vec::new();
+    let mut texts: Vec<String> = LATER.iter().map(|(_, rule)| rule.to_string()).collect();
+    texts.push(r#"(assert (i:1 :item/title "Oat milk"))"#.into());
+    texts.push(r#"(assert (i:3 :item/list l:1 :item/title "Salt" :item/tag* "dry"))"#.into());
+    texts.push("(retract (i:2 :item/list l:1))".into());
+    for text in &texts {
+        let checked = author.write(text).await?;
+        rules.extend(checked.steps().iter().filter_map(|step| match step {
+            Step::Shaped(shaped) => Some(shaped.rule()?.this()),
+            Step::Deduce(rule) => Some(rule.this()),
+            _ => None,
+        }));
+        sync(&origin, &branch, &env).await?;
+        for (name, live, shown) in &mut kept {
+            if let Some(rows) = live.poll(&env).await? {
+                *shown = rows;
+            }
+            let theirs = author.whole(&select(name)).await?;
+            assert_eq!(values(shown)?, theirs, "{name} after {text}");
+        }
+    }
+    assert!(kept.iter().all(|(_, _, shown)| !shown.is_empty()));
+
+    assert_eq!(rules.len(), LATER.len(), "{rules:?}");
+    for rule in rules {
+        author.write(&format!("(retract {rule})")).await?;
+    }
+    sync(&origin, &branch, &env).await?;
+    for (name, live, shown) in &mut kept {
+        if let Some(rows) = live.poll(&env).await? {
+            *shown = rows;
+        }
+        assert!(shown.is_empty(), "{name} retracted: {shown:?}");
+    }
+    Ok(())
+}
+
+/// What the author of `origin` wrote, pushed and pulled into `branch`.
+async fn sync(origin: &Origin, branch: &Branch, env: &Env) -> Result<()> {
+    let pushed = origin.branch.push().perform(&origin.writer).await?;
+    pushed.context("the author pushes")?;
+    let pulled = branch.pull(Download::MinimalRanges).perform(env).await?;
+    pulled.context("the reader pulls")?;
+    Ok(())
+}
+
+/// The values `rows` are, in one order: a record's fields are in none.
+fn values(rows: &[Syntax]) -> Result<Vec<Value>> {
+    let mut values = rows
+        .iter()
+        .map(Syntax::value)
+        .collect::<Result<Vec<_>, _>>()?;
+    values.sort_by_key(|value| value.reference().as_bytes().to_vec());
+    Ok(values)
 }
 
 /// A program that defines a view reading one it found on the branch puts
@@ -406,6 +540,23 @@ impl Policy for Careless {
     }
 }
 
+/// Accepts every element but a page's title.
+#[derive(Clone, Copy, Debug)]
+struct NoTitles;
+
+impl Policy for NoTitles {
+    fn element(&self, name: &str, _: &Syntax) -> Result<(), Error> {
+        match name {
+            "h1" => Err(Error::Refused("no `h1` here".into())),
+            _ => Ok(()),
+        }
+    }
+
+    fn attribute(&self, _: &str, _: &str, _: &Attribute) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
 /// A peer whose program lets a view script the page stores one: the page of
 /// another holds it to its own policy, and does not draw it.
 #[dialog_common::test]
@@ -434,10 +585,10 @@ async fn it_holds_a_stored_view_to_the_policy_of_the_page() -> Result<()> {
 }
 
 /// Two programs that define one view apart leave two rules, and a reader
-/// draws neither: it is answered as the engine elects, and is told which to
-/// retract. Once one is retracted the other is drawn.
+/// draws the one stored last, whichever its author, and is told of both and
+/// which to retract. A last one the page refuses takes no other's place.
 #[dialog_common::test]
-async fn it_warns_of_two_views_of_one_relation() -> Result<()> {
+async fn it_draws_the_last_of_two_views_of_one_relation() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
     let branch = test_repo(&env, &peer).await;
     let branch = branch.branch("main").open().perform(&env).await?;
@@ -451,22 +602,72 @@ async fn it_warns_of_two_views_of_one_relation() -> Result<()> {
         .write(r#"(view/html (?l :list/view [:h2 ?n]) (?l :list/name ?n))"#)
         .await?;
 
-    let mut reader = Program::open(&branch, &env).await?;
-    let (rows, drawn, said) = reader.ask(SHOWN).await?;
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert!(!drawn);
     let (first, second) = (
         stored(&first, "app.list/view")?.to_string(),
         stored(&second, "app.list/view")?.to_string(),
     );
+    let mut reader = Program::open(&branch, &env).await?;
+    let (rows, drawn, said) = reader.ask(SHOWN).await?;
+    assert!(drawn);
+    assert_eq!(rows, [r#"(l:1 :list/view {:html [:h2 "Groceries"]})"#]);
+    let [why] = said.as_slice() else {
+        bail!("one warning: {said:?}");
+    };
+    assert!(why.contains(&second), "{why}");
+    assert!(why.contains(&format!("`(retract {first})`")), "{why}");
+
+    // The first stored again is the last, as any fact is.
+    reader.write(&format!("(retract {first})")).await?;
+    let (_, drawn, said) = reader.ask(SHOWN).await?;
+    assert!(drawn && said.is_empty(), "{said:?}");
+    let mut three = Program::open(&branch, &env).await?;
+    three
+        .write(r#"(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))"#)
+        .await?;
+    let (rows, drawn, said) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
+    assert!(drawn && said.len() == 1, "{said:?}");
+    assert_eq!(rows, [r#"(l:1 :list/view {:html [:h1 "Groceries"]})"#]);
+
+    // A page that takes no `h1` draws the one before it, and says why.
+    let mut strict = Program::open(&branch, &env).await?;
+    strict.analyzer = Analyzer::new()?.with_policies(Policies::new().with("ui", NoTitles));
+    strict.write(CLAIMS).await?;
+    let (rows, drawn, said) = strict.ask(SHOWN).await?;
+    assert!(drawn);
+    assert_eq!(rows, [r#"(l:1 :list/view {:html [:h2 "Groceries"]})"#]);
     assert!(
-        matches!(said.as_slice(), [why] if why.contains(&first) && why.contains(&second)),
+        matches!(said.as_slice(), [why] if why.contains(&format!("{first} is not drawn"))),
         "{said:?}"
     );
-    reader.write(&format!("(retract {first})")).await?;
+    Ok(())
+}
+
+/// Two programs' views of one item, placed by a list's: the list is drawn
+/// with the item's view stored last, and the select of the list says so.
+#[dialog_common::test]
+async fn it_places_the_last_of_two_views_and_says_so() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("main").open().perform(&env).await?;
+    let mut one = Program::open(&branch, &env).await?;
+    one.write(VIEWS).await?;
+    one.write(FACTS).await?;
+    let mut two = Program::open(&branch, &env).await?;
+    let item = two
+        .write("(view/html (?i :item/view [:li [:b ?t]]) (?i :item/title ?t))")
+        .await?;
+    let item = stored(&item, "app.item/view")?.to_string();
+    let reader = Program::open(&branch, &env).await?;
     let (rows, drawn, said) = reader.ask(SHOWN).await?;
-    assert!(drawn && said.is_empty(), "{said:?}");
-    assert_eq!(rows, [r#"(l:1 :list/view {:html [:h2 "Groceries"]})"#]);
+    assert!(drawn, "{said:?}");
+    assert!(
+        matches!(rows.as_slice(), [row] if row.contains("[:li [:b \"Milk\"]]")),
+        "{rows:?}"
+    );
+    assert!(
+        matches!(said.as_slice(), [why] if why.contains("app.item/view") && why.contains(&item)),
+        "{said:?}"
+    );
     Ok(())
 }
 

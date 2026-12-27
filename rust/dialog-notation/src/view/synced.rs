@@ -14,16 +14,21 @@
 //! there is. One that fails either is said so in a warning, and the view is
 //! answered whole, as the engine answers the rule.
 
+#[cfg(feature = "repository")]
 use std::collections::BTreeMap;
 
 use dialog_corpus::Value;
+#[cfg(feature = "repository")]
 use dialog_query::DeductiveRule;
 
 use super::shape::Shaped;
+use crate::data;
 use crate::syntax::Syntax;
-use crate::{Error, Meta, data};
+#[cfg(feature = "repository")]
+use crate::{Error, Meta};
 
 /// The relation a view's form is written under, beside its rule.
+#[cfg(feature = "repository")]
 pub(crate) const SHAPE: &str = "dialog.meta/shape";
 
 /// The key of the form.
@@ -42,6 +47,7 @@ pub(crate) fn source(tree: &Syntax, shaped: &Shaped) -> Option<Value> {
 }
 
 /// The fact that `source` is what `rule` was written as.
+#[cfg(feature = "repository")]
 pub(crate) fn beside(rule: &DeductiveRule, source: &Value) -> Meta {
     Meta {
         the: SHAPE.parse().expect("a relation"),
@@ -51,6 +57,7 @@ pub(crate) fn beside(rule: &DeductiveRule, source: &Value) -> Meta {
 }
 
 /// The form and the relations it reads that `source` says.
+#[cfg(feature = "repository")]
 fn read(source: &Value) -> Result<(Syntax, Vec<String>), Error> {
     let unread = || Error::Read("what it is written as is no form of a view".into());
     let Value::Composite(held) = source else {
@@ -87,6 +94,7 @@ pub(crate) use from_branch::known;
 mod from_branch {
     use std::collections::{BTreeMap, BTreeSet};
 
+    use dialog_corpus::history::Edition;
     use dialog_corpus::{Entity, Relation, Selector, Value};
     use dialog_query::rule::statement::{derives_attr, on_entity};
     use dialog_query::stream::TryStreamExt as _;
@@ -113,13 +121,40 @@ mod from_branch {
         pub(crate) said: Vec<Diagnostic>,
     }
 
-    /// A view as the branch holds it.
+    /// What the branch holds of one relation a view concludes.
     struct Held {
+        /// The rules that conclude it and have a form beside them, the one
+        /// stored last first.
+        views: Vec<View>,
+        /// Every rule that concludes it, with a form or without.
+        rules: Vec<Entity>,
+    }
+
+    /// A view as the branch holds it.
+    struct View {
         /// The entity of its rule.
         rule: Entity,
         /// Each form written beside it and the relations it reads: one, and
-        /// whatever a peer wrote beside that.
-        forms: Vec<(Syntax, Vec<String>)>,
+        /// whatever a peer wrote beside that. Refused where none is read.
+        forms: Result<Vec<(Syntax, Vec<String>)>, Error>,
+    }
+
+    impl Held {
+        /// The relations its forms read.
+        fn reads(&self) -> impl Iterator<Item = &String> {
+            let forms = self
+                .views
+                .iter()
+                .filter_map(|view| view.forms.as_ref().ok());
+            forms.flatten().flat_map(|(_, reads)| reads)
+        }
+    }
+
+    /// A fact read of the branch: its entity, its value and where it stands.
+    struct Read {
+        of: Entity,
+        is: Value,
+        standing: Option<(Edition, [u8; 32])>,
     }
 
     /// The views `branch` holds that `trees`, which came to `checked`, ask
@@ -192,28 +227,26 @@ mod from_branch {
         if asked.is_empty() {
             return Ok(None);
         }
-        let mut found: BTreeMap<String, Result<Held, Error>> = BTreeMap::new();
-        let mut next: BTreeSet<String> = asked.keys().cloned().collect();
+        let mut found: BTreeMap<String, Held> = BTreeMap::new();
+        // Each relation to look for, at the form that asks for it.
+        let mut next = asked.clone();
         while !next.is_empty() {
-            let relations = std::mem::take(&mut next);
-            let read = try_join_all(relations.iter().map(|relation| held(branch, relation, env)));
-            for (relation, held) in relations.iter().zip(read.await?) {
+            let asking = std::mem::take(&mut next);
+            let read = try_join_all(asking.keys().map(|relation| held(branch, relation, env)));
+            for ((relation, at), held) in asking.iter().zip(read.await?) {
                 let Some(held) = held else {
                     continue;
                 };
-                if let Ok(held) = &held {
-                    let reads = held.forms.iter().flat_map(|(_, reads)| reads);
-                    next.extend(reads.cloned());
-                }
+                next.extend(held.reads().map(|read| (read.clone(), *at)));
                 found.insert(relation.clone(), held);
             }
-            next.retain(|relation| {
-                !found.contains_key(relation)
-                    && !relations.contains(relation)
+            next.retain(|relation, _| {
+                !asked.contains_key(relation)
                     && !own.contains(relation.as_str())
                     && !analyzer.shapes().contains_key(relation)
             });
-            if found.len() + next.len() > MOST {
+            asked.extend(next.iter().map(|(relation, at)| (relation.clone(), *at)));
+            if asked.len() > MOST {
                 break;
             }
         }
@@ -221,17 +254,14 @@ mod from_branch {
             return Ok(None);
         }
         let mut with = analyzer.clone();
-        let mut refused: BTreeMap<String, String> = BTreeMap::new();
+        let mut said: BTreeMap<String, String> = BTreeMap::new();
         for relation in found.keys() {
-            keep(relation, &found, &mut with, &mut refused, &mut Vec::new());
+            keep(relation, &found, &mut with, &mut said, &mut Vec::new());
         }
-        let said = refused
-            .iter()
-            .filter_map(|(relation, why)| {
-                let at = *asked.get(relation)?;
-                let message = format!(
-                    "the view the branch holds of {relation} is read whole, not drawn: {why}"
-                );
+        let said = said
+            .into_iter()
+            .filter_map(|(relation, message)| {
+                let at = *asked.get(&relation)?;
                 Some(Diagnostic::warned(None, vec![Segment::Item(at)], message))
             })
             .collect();
@@ -287,13 +317,13 @@ mod from_branch {
         }
     }
 
-    /// The one view `branch` holds of `relation`: `None` where it holds none,
-    /// and refused where it holds several, or one that cannot be read.
+    /// What `branch` holds of `relation`: `None` where no rule that concludes
+    /// it has a form beside it.
     async fn held<E: Reader>(
         branch: &Branch,
         relation: &str,
         env: &E,
-    ) -> Result<Option<Result<Held, Error>>, Error> {
+    ) -> Result<Option<Held>, Error> {
         let Some(on) = relation
             .parse::<Relation>()
             .ok()
@@ -302,50 +332,49 @@ mod from_branch {
             return Ok(None);
         };
         let deriving = Selector::new().the(derives_attr()).is(Value::Entity(on));
-        let rules: BTreeSet<Entity> = facts(branch, deriving, env)
-            .await?
-            .into_iter()
-            .map(|(rule, _)| rule)
-            .collect();
+        let mut rules = facts(branch, deriving, env).await?;
+        // The one stored last first, by the order every read of one value
+        // elects by, so that replicas holding the same facts agree.
+        rules.sort_by(|one, two| (&two.standing, &two.of).cmp(&(&one.standing, &one.of)));
+        let mut seen = BTreeSet::new();
+        rules.retain(|rule| seen.insert(rule.of.clone()));
         let the: Relation = SHAPE.parse().expect("a relation");
         let sources = rules.iter().map(|rule| {
-            let written = Selector::new().the(the.clone()).of(rule.clone());
+            let written = Selector::new().the(the.clone()).of(rule.of.clone());
             facts(branch, written, env)
         });
         let sources = try_join_all(sources).await?;
-        if sources.iter().all(Vec::is_empty) {
-            return Ok(None);
-        }
-        if rules.len() > 1 {
-            let named: Vec<String> = rules.iter().map(ToString::to_string).collect();
-            return Ok(Some(Err(Error::Refused(format!(
-                "{} rules conclude it, {}. Retract all but one, `(retract {})`",
-                named.len(),
-                named.join(" and "),
-                named[0]
-            )))));
-        }
-        let mut forms = Vec::new();
-        let mut unread = None;
-        for (_, source) in sources.iter().flatten() {
-            match read(source) {
-                Ok(form) => forms.push(form),
-                Err(error) => unread = Some(error),
+        let rules: Vec<Entity> = rules.into_iter().map(|rule| rule.of).collect();
+        let mut views = Vec::new();
+        for (rule, sources) in rules.iter().zip(sources) {
+            if sources.is_empty() {
+                continue;
             }
+            let mut forms = Vec::new();
+            let mut unread = None;
+            for source in &sources {
+                match read(&source.is) {
+                    Ok(form) => forms.push(form),
+                    Err(error) => unread = Some(error),
+                }
+            }
+            views.push(View {
+                rule: rule.clone(),
+                forms: match unread {
+                    Some(error) if forms.is_empty() => Err(error),
+                    _ => Ok(forms),
+                },
+            });
         }
-        Ok(match (rules.into_iter().next(), unread) {
-            (Some(_), Some(error)) if forms.is_empty() => Some(Err(error)),
-            (Some(rule), _) => Some(Ok(Held { rule, forms })),
-            _ => None,
-        })
+        Ok((!views.is_empty()).then_some(Held { views, rules }))
     }
 
-    /// Each fact of `selector`, its entity and its value.
+    /// Each fact of `selector`.
     async fn facts<E: Reader>(
         branch: &Branch,
         selector: Selector<dialog_corpus::selector::Constrained>,
         env: &E,
-    ) -> Result<Vec<(Entity, Value)>, Error> {
+    ) -> Result<Vec<Read>, Error> {
         let refused = |error: &dyn std::fmt::Display| {
             Error::Read(format!("the views of the branch were not read: {error}"))
         };
@@ -358,54 +387,102 @@ mod from_branch {
         let mut rows = std::pin::pin!(rows);
         let mut found = Vec::new();
         while let Some(row) = rows.try_next().await.map_err(|error| refused(&error))? {
+            let standing = row.standing();
             let fact = row.to_owned().map_err(|error| refused(&error))?;
-            found.push((fact.of, fact.is));
+            found.push(Read {
+                of: fact.of,
+                is: fact.is,
+                standing,
+            });
         }
         Ok(found)
     }
 
-    /// Have `analyzer` keep the shape of `relation` as `found` holds it, and
-    /// those it reads before it; or say in `refused` why it has none.
+    /// Have `analyzer` keep the shape of the view of `relation` that `found`
+    /// holds, after those it reads, and say in `said` what its author has to
+    /// know: that no view is drawn and why, or that several rules conclude
+    /// the relation and which is drawn.
+    ///
+    /// Of several the one stored last is drawn, or the last before it that
+    /// can be: a peer's view that this page refuses takes no other's place.
     fn keep(
         relation: &str,
-        found: &BTreeMap<String, Result<Held, Error>>,
+        found: &BTreeMap<String, Held>,
         analyzer: &mut Analyzer,
-        refused: &mut BTreeMap<String, String>,
+        said: &mut BTreeMap<String, String>,
         within: &mut Vec<String>,
     ) {
         if analyzer.shapes().contains_key(relation)
-            || refused.contains_key(relation)
+            || said.contains_key(relation)
             || within.iter().any(|name| name == relation)
         {
             return;
         }
-        let held = match found.get(relation) {
-            Some(Ok(held)) => held,
-            Some(Err(error)) => {
-                refused.insert(relation.to_string(), error.to_string());
-                return;
-            }
-            None => return,
+        let Some(held) = found.get(relation) else {
+            return;
         };
         within.push(relation.to_string());
-        for read in held.forms.iter().flat_map(|(_, reads)| reads) {
-            keep(read, found, analyzer, refused, within);
+        for read in held.reads() {
+            keep(read, found, analyzer, said, within);
         }
         within.pop();
-        match shape(relation, held, analyzer) {
-            Ok(shaped) => analyzer.keep_shape(&shaped),
-            Err(error) => {
-                refused.insert(relation.to_string(), error.to_string());
+        let mut refused = Vec::new();
+        let mut drawn = None;
+        for view in &held.views {
+            match shape(relation, view, analyzer) {
+                Ok(shaped) => {
+                    analyzer.keep_shape(&shaped);
+                    drawn = Some(&view.rule);
+                    break;
+                }
+                Err(error) => refused.push((&view.rule, error)),
             }
         }
+        let why = |(rule, error): &(&Entity, Error)| format!("{rule} is not drawn: {error}");
+        let whole = || format!("the view the branch holds of {relation} is read whole, not drawn");
+        let message = match (drawn, held.rules.as_slice()) {
+            (Some(_), [_]) => return,
+            (None, [_]) => {
+                let errors = refused.iter().map(|(_, error)| error.to_string());
+                format!("{}: {}", whole(), errors.collect::<Vec<_>>().join("; "))
+            }
+            (drawn, rules) => {
+                let others: Vec<String> = rules
+                    .iter()
+                    .filter(|rule| Some(*rule) != drawn)
+                    .map(|rule| format!("`(retract {rule})`"))
+                    .collect();
+                let first = match drawn {
+                    Some(rule) => format!(
+                        "{} rules conclude {relation}, and the view stored last is drawn, \
+                         {rule}. To keep it alone, {}",
+                        rules.len(),
+                        others.join(" and ")
+                    ),
+                    None => format!(
+                        "{}. {} rules conclude it: to take one away, {}",
+                        whole(),
+                        rules.len(),
+                        others.join(" or ")
+                    ),
+                };
+                let first = [first].into_iter().chain(refused.iter().map(why));
+                first.collect::<Vec<_>>().join(". ")
+            }
+        };
+        said.insert(relation.to_string(), message);
     }
 
-    /// The shape a form of `held` compiles to, where it is the rule it is
+    /// The shape a form of `view` compiles to, where it is the rule it is
     /// written beside and the page's policy takes its markup.
-    fn shape(relation: &str, held: &Held, analyzer: &Analyzer) -> Result<Shaped, Error> {
+    fn shape(relation: &str, view: &View, analyzer: &Analyzer) -> Result<Shaped, Error> {
+        let forms = match &view.forms {
+            Ok(forms) => forms,
+            Err(error) => return Err(Error::Refused(error.to_string())),
+        };
         let mut refused =
-            Error::Refused(format!("what {} is written as is another rule", held.rule));
-        for (form, _) in &held.forms {
+            Error::Refused(format!("what {} is written as is another rule", view.rule));
+        for (form, _) in forms {
             let steps = match crate::compile::compiled_with(form, analyzer.shapes()) {
                 Ok(steps) => steps,
                 Err(error) => {
@@ -416,10 +493,12 @@ mod from_branch {
             for step in steps {
                 if let Step::Shaped(shaped) = step
                     && shaped.name == relation
-                    && shaped.rule().is_some_and(|rule| rule.this() == held.rule)
+                    && shaped.rule().is_some_and(|rule| rule.this() == view.rule)
                 {
-                    shaped.templated(analyzer.policies())?;
-                    return Ok(*shaped);
+                    match shaped.templated(analyzer.policies()) {
+                        Ok(_) => return Ok(*shaped),
+                        Err(error) => refused = error,
+                    }
                 }
             }
         }

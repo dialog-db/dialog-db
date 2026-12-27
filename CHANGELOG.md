@@ -47,8 +47,8 @@ What this changes for you:
   > 1)`. `ShapeError::Filtered` and `ShapeError::Stored`, which refused that,
   are gone.
 - Two programs that each define a view of one relation, neither knowing of the
-  other's, leave both stored. Each draws its own, and any other draws neither
-  and is told which rules to retract.
+  other's, leave both stored. Each draws its own. Any other draws the one stored
+  last, and is told of both and which to retract to keep that one alone.
 - `collection-concatenate`, one list of two, and `collection-firsts`, the first
   value of each key of a list of pairs, are new formulas.
 - `Shaped` has `stored`, `source` and `replaced`.

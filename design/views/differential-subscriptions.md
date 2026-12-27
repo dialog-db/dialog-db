@@ -835,10 +835,17 @@ storing and syncing. That includes views" (#2041). Built
   either is said so in a warning, and the value is answered whole.
 - **Two views of one relation**, two programs' that did not know of each
   other, are both stored. The program that defines one draws its own; any
-  other is answered as the engine elects, draws neither, and is told to
-  retract one. A program replaces a view only where it holds the one before
-  it: one that replaced every other's would take a newer view back wherever
-  an older copy of an app starts.
+  other draws the one stored last that its page's policy takes, by the order
+  every read of one value elects by, and is told of both and which to retract.
+  A program replaces a view only where it holds the one before it: one that
+  replaced every other's would take a newer view back wherever an older copy
+  of an app starts.
+  This is short of §3.3 in one way. The engine elects a value for each
+  subject, the one whose newest fact is the latest, so a plain read may find
+  one subject's value from one view and another's from the other, and an edit
+  may turn either over. A drawn view is one view for every subject. Electing
+  as the engine does takes a subscription that keeps every candidate and
+  replaces the subject's markup whole when the election turns.
 - **Only a select of markup looks for a form**: one of a relation claimed
   `:as {:html any}`, or of any value read as `{:html ?html}`. The look comes
   before the read, so it is waited for.
