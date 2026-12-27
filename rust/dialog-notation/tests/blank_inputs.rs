@@ -368,23 +368,35 @@ fn it_refuses_a_fallback_tied_to_its_source() -> Result<()> {
     Ok(())
 }
 
-/// Another variable is let through, and gives a row where the source has no
-/// value.
+/// Another variable is let through, one tied by an `=` to anything but the
+/// source too, and gives a row where the source has no value.
 #[dialog_common::test]
 async fn it_answers_a_fallback_that_is_another_variable() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(CLAIMS).await?;
-    notebook
-        .submit("(assert (c:1 :c/v 3 :c/m 7)) (assert (c:2 :c/v 4))")
-        .await?;
-    let premises = "(?e :c/v ?a) (?e :c/m (option ?m)) ({:source ?m :fallback ?a} coalesce ?b)";
-    let selected = notebook.submit(&format!("(select {premises})")).await?;
-    assert_eq!(selected.0.len(), 2);
-    notebook
-        .submit(&format!("(assert (?e :o/r* ?b) {premises})"))
-        .await?;
-    let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
-    assert_eq!(answered.0, ["(c:1 :o/r* 7)", "(c:2 :o/r* 4)"]);
+    for (fallback, given) in [
+        ("({:source ?m :fallback ?a} coalesce ?b)", "4"),
+        ("(?f = ?a) ({:source ?m :fallback ?f} coalesce ?b)", "4"),
+        ("({:source ?m :fallback ?f} coalesce ?b) (?a = ?f)", "4"),
+        (
+            "(?f = ?g) (?g = ?a) ({:source ?m :fallback ?f} coalesce ?b)",
+            "4",
+        ),
+        ("(?f = 9) ({:source ?m :fallback ?f} coalesce ?b)", "9"),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook
+            .submit("(assert (c:1 :c/v 3 :c/m 7)) (assert (c:2 :c/v 4))")
+            .await?;
+        let premises = format!("(?e :c/v ?a) (?e :c/m (option ?m)) {fallback}");
+        let selected = notebook.submit(&format!("(select {premises})")).await?;
+        assert_eq!(selected.0.len(), 2, "{premises}");
+        notebook
+            .submit(&format!("(assert (?e :o/r* ?b) {premises})"))
+            .await?;
+        let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+        let expected = ["(c:1 :o/r* 7)".to_string(), format!("(c:2 :o/r* {given})")];
+        assert_eq!(answered.0, expected, "{premises}");
+    }
     Ok(())
 }
 
