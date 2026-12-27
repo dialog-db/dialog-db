@@ -1077,10 +1077,12 @@ fn compiled_under(
     };
     let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
     if !shaped && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes()) {
+        let instead = analyzer.shapes().get(relation).and_then(|it| it.instead());
         return Err(Error::Unsupported(format!(
             "{relation} is kept as a shape, its value structured: a select reads it alone, \
-             whole or by its fields, `(select (?s :rel ?value))`, and no premise of a rule, a \
-             concept or a view reads it yet"
+             whole or by its fields, `(select (?s :rel ?value))`, and a concept whose head is a \
+             record reads it, `(concept (?s :name {{:part ?value}}) …)`; no other premise does yet{}",
+            instead.unwrap_or_default()
         )));
     }
     for step in &mut steps {
