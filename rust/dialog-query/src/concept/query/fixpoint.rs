@@ -2011,7 +2011,8 @@ where
         true => &untyped,
         false => &split.rule.analysis().types,
     };
-    if stages.keeping {
+    let zz = crate::ZZ_TURNS.load(std::sync::atomic::Ordering::Relaxed);
+    if stages.keeping && zz >= 10 {
         base = in_turn(split, base, types, &scope);
     }
     let mut base: Vec<(usize, Premise)> = base.into_iter().enumerate().collect();
@@ -2052,7 +2053,8 @@ where
         // those facts lie together, beside what the recursion read of the
         // entity already, where a value is looked up in another part of the
         // tree.
-        let first = kept.min_by_key(|(_, turn, it, by)| {
+        let first = kept.min_by_key(|(at, turn, it, by)| {
+            if zz < 10 { return (false, false, false, *at); }
             let goes_on = by.term().name().is_some_and(|name| latest.contains(name));
             (!filters(it, &scope), !goes_on, by.is_value(), *turn)
         });
@@ -2090,8 +2092,9 @@ where
             stages.settled.push(Stage::Lookup(plan, of, rows, asked));
         } else if !ready.is_empty() {
             let ready = ready.into_iter().map(|(_, premise)| premise).collect();
-            let plan = Planner::with_types(ready, types.clone())
-                .by_standing()
+            let planner = Planner::with_types(ready, types.clone());
+            let planner = if zz < 10 { planner } else { planner.by_standing() };
+            let plan = planner
                 .plan_about(&scope, Given::Fitting, false)
                 .map_err(|error| EvaluationError::Planning {
                     message: error.to_string(),
@@ -2277,7 +2280,7 @@ impl Ahead {
         let Some((first, others)) = ready.split_first() else {
             return;
         };
-        if self.refused {
+        if self.refused || crate::ZZ_TURNS.load(std::sync::atomic::Ordering::Relaxed) < 17 {
             return;
         }
         let holding = Holding::default();
@@ -2390,7 +2393,9 @@ where
                 Ok(()) => {
                     let mut reading = pin!(evaluate_stage(plan, vec![about], env, descent));
                     let now = poll_fn(|context| Poll::Ready(reading.as_mut().poll(context)));
-                    match now.await {
+                    let now = now.await;
+                    if std::env::var_os("ZZ_ASK").is_some() { eprintln!("ZZ   look up {of} = {entity} of {} rows: waits {} | {:?}", partials.len(), now.is_pending(), plan.steps.iter().map(|it| format!("{it:?}").chars().take(160).collect::<String>()).collect::<Vec<_>>()); }
+                    match now {
                         Poll::Ready(rows) => rows?,
                         Poll::Pending => {
                             if let Some((ahead, ready)) = &mut ahead {

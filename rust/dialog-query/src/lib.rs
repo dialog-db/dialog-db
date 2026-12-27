@@ -273,3 +273,6 @@ pub use dialog_capability::Provider;
 pub use dialog_common::ConditionalSync;
 pub use dialog_effects::archive;
 pub use dialog_macros::{Attribute, Concept, Formula};
+
+#[doc(hidden)]
+pub static ZZ_TURNS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(17);

@@ -50,6 +50,7 @@ mod itself;
 mod left_out;
 #[cfg(not(target_arch = "wasm32"))]
 mod looks_ahead;
+mod zz_turns;
 #[cfg(not(target_arch = "wasm32"))]
 mod offline;
 #[cfg(not(target_arch = "wasm32"))]
