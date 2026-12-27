@@ -30,6 +30,22 @@ impl Replica {
     pub async fn open(packed: &[u8]) -> Result<Self> {
         let root = tempfile::tempdir()?;
         unpack(packed, root.path())?;
+        Self::over(root).await
+    }
+
+    /// Another process over the same directory.
+    #[allow(dead_code)]
+    pub async fn again(self) -> Result<Self> {
+        let Self {
+            peer,
+            session,
+            _root,
+        } = self;
+        drop((peer, session));
+        Self::over(_root).await
+    }
+
+    async fn over(root: TempDir) -> Result<Self> {
         let base = Directory::At(root.path().to_string_lossy().into_owned());
         let credential = OpenCredential::open("peer")
             .at(base.clone())
