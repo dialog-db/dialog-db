@@ -1881,6 +1881,21 @@ What this changes for you:
 
 Why: how fast the disk is should not add a wait for the network.
 
+### A retraction warns of a kept rule it leaves nothing to conclude
+
+[#1948](https://github.com/dialog-db/dialog-db/pull/1948), for [#1267](https://github.com/dialog-db/dialog-db/issues/1267).
+
+A rule writes what a concept reads, `(deduce (?t :out/t* ?v) (?t :k/w* ?v))` with
+`:out/t*` text. Where a retraction leaves the concept only definitions that give
+no text, the rule concludes nothing from then on.
+
+What this changes for you:
+
+- That retraction is warned of, in the words the same rule is warned with when it
+  is written after it. Before, nothing said so. The retraction is taken as it was.
+
+Why: one program was warned of or not by the order its documents came in.
+
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
 [#1495](https://github.com/dialog-db/dialog-db/pull/1495), for [#1487](https://github.com/dialog-db/dialog-db/issues/1487).
@@ -1998,21 +2013,6 @@ What this changes for you:
 
 Why: no layer's answer depends on another's, so a stack this replica has not
 read yet was as slow as it is deep.
-
-### A retraction warns of a kept rule it leaves nothing to conclude
-
-[#1948](https://github.com/dialog-db/dialog-db/pull/1948), for [#1267](https://github.com/dialog-db/dialog-db/issues/1267).
-
-A rule writes what a concept reads, `(deduce (?t :out/t* ?v) (?t :k/w* ?v))` with
-`:out/t*` text. Where a retraction leaves the concept only definitions that give
-no text, the rule concludes nothing from then on.
-
-What this changes for you:
-
-- That retraction is warned of, in the words the same rule is warned with when it
-  is written after it. Before, nothing said so. The retraction is taken as it was.
-
-Why: one program was warned of or not by the order its documents came in.
 
 ### A quotient of a sized whole number is the quotient of the number
 
