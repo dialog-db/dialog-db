@@ -94,7 +94,7 @@ pub use exporter::Exporter;
 
 /// Format-agnostic import trait for facts.
 pub mod importer;
-pub use importer::Importer;
+pub use importer::{Importer, InputError};
 
 mod state;
 pub use state::*;

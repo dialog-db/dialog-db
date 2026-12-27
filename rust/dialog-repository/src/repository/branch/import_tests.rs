@@ -12,12 +12,15 @@
 //! - what stays out does not keep the rest out.
 
 use std::collections::BTreeMap;
-use std::io::Cursor;
+use std::io::{Cursor, Error as IoError};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use anyhow::Result;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Exporter, Fact, Selector, Statement, Update, Value,
+    Changes, DialogCorpusError, Entity, Exporter, Fact, InputError, Selector, Statement, Update,
+    Value,
 };
 use dialog_csv::{CsvExporter, CsvImporter};
 use dialog_peer::helpers::test_session_with_peer;
@@ -30,6 +33,7 @@ use dialog_query::{Cardinality, DeductiveRule, InductiveRule, Parameters, Term, 
 use futures_util::{TryStreamExt as _, stream};
 use parking_lot::Mutex;
 use serde_json::json;
+use tokio::io::{AsyncRead, ReadBuf, Result as IoResult};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -316,7 +320,8 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
         );
     }
     assert_eq!(copy.log(session, 100).await?.len(), 1, "one commit");
-    assert_eq!(copy.revision(), Some(imported.revision));
+    assert!(imported.revision.is_some());
+    assert_eq!(copy.revision(), imported.revision);
 
     // The copy goes on: the effect runs for what is written there.
     let data = Facts(vec![fact("doc/title", "doc:4", text("Four"))?]);
@@ -671,6 +676,140 @@ async fn it_names_a_row_that_is_no_fact() -> Result<()> {
     Ok(())
 }
 
+/// A value a commit refuses is refused of a file, whatever importer gives it.
+#[dialog_common::test]
+async fn it_leaves_out_a_value_that_is_none() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let nan = fact("doc/size", "doc:1", Value::Float(f64::NAN))?;
+    let written = commit(&copy, &session, Facts(vec![nan.clone()])).await;
+    let refused = written.expect_err("a commit takes no NaN");
+    assert!(
+        matches!(
+            refused.downcast_ref(),
+            Some(CommitError::Fact(DialogCorpusError::InvalidValue(_)))
+        ),
+        "{refused:?}"
+    );
+    let facts = vec![nan, fact("doc/title", "doc:1", text("One"))?];
+    let imported = import(&copy, &session, facts).await?;
+    let [LeftOut::Fact { fact, reason }] = &imported.left_out[..] else {
+        panic!("{:?}", imported.left_out);
+    };
+    assert_eq!(fact.the.as_str(), "doc/size");
+    assert!(
+        matches!(
+            &**reason,
+            CommitError::Fact(DialogCorpusError::InvalidValue(_))
+        ),
+        "{reason:?}"
+    );
+    assert_eq!(held(&copy, &session, "doc/size").await?, []);
+    assert_eq!(texts(&copy, &session, "doc/title").await?.len(), 1);
+    Ok(())
+}
+
+/// Gives the bytes it holds, and then fails.
+struct Failing(Cursor<Vec<u8>>);
+
+impl AsyncRead for Failing {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<IoResult<()>> {
+        if self.0.position() < self.0.get_ref().len() as u64 {
+            return Pin::new(&mut self.0).poll_read(cx, buf);
+        }
+        Poll::Ready(Err(IoError::other("the disk is gone")))
+    }
+}
+
+/// A file that cannot be trusted as a whole is refused by what is wrong with
+/// it, and nothing of it is written, the good rows before it included.
+async fn refuses_a_file_as_a_whole<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (_, copy) = spaces(session, peer).await?;
+    let data = Facts(vec![fact("doc/title", "doc:1", text("Mine"))?]);
+    commit(&copy, session, data).await?;
+    let before = copy.revision();
+    let good = "the,of,as,is\ndoc/title,doc:2,text,Two\n";
+    let bytes = |file: &str| Cursor::new(file.as_bytes().to_vec());
+    let files = [
+        (
+            CsvImporter::from(bytes(&format!("{good}doc/size,doc:2,natural,12345"))),
+            InputError::Unfinished,
+        ),
+        (
+            CsvImporter::from(bytes(&format!("{good}doc/title,doc:3,text,\"Thr\n"))),
+            InputError::Unfinished,
+        ),
+        (
+            CsvImporter::from(Failing(bytes(good))),
+            InputError::Reader("the disk is gone".into()),
+        ),
+        (
+            CsvImporter::from(bytes("the,of,is\ndoc/title,doc:2,Two\n")),
+            InputError::NoColumn { column: "as" },
+        ),
+    ];
+    for (file, why) in files {
+        let refused = copy.import(file).perform(session).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(CommitError::Fact(DialogCorpusError::Input(reason))) if *reason == why
+            ),
+            "{why}: {refused:?}"
+        );
+        copy.refresh(session).await?;
+        assert_eq!(copy.revision(), before, "{why}");
+        assert_eq!(
+            texts(&copy, session, "doc/title").await?,
+            [("doc:1".into(), "Mine".into())]
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_writes_nothing_of_a_file_it_cannot_trust_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    refuses_a_file_as_a_whole(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is. The volatile one covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_nothing_of_a_file_it_cannot_trust_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    refuses_a_file_as_a_whole(&session, &peer).await
+}
+
+/// An import with nothing to write makes no commit, and its answer says so:
+/// a file of no facts, which an export of an empty branch is, and one whose
+/// every row stays out.
+#[dialog_common::test]
+async fn it_makes_no_commit_of_nothing() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (space, copy) = spaces(&session, &peer).await?;
+    let empty = exported(&space, &session).await?;
+    let heading = b"the,of,as,is\n".to_vec();
+    let bad = b"the,of,as,is\ndoc/size,doc:1,float,NaN\n".to_vec();
+    for (file, left_out) in [(empty, 0), (heading, 0), (bad, 1)] {
+        let rows = CsvImporter::from(Cursor::new(file));
+        let imported = copy.import(rows).perform(&session).await?;
+        assert_eq!(imported.revision, None);
+        assert_eq!(imported.left_out.len(), left_out);
+        copy.refresh(&session).await?;
+        assert_eq!(copy.revision(), None);
+    }
+    Ok(())
+}
+
 /// Rules that a commit refuses for the others beside them go in, as a peer's
 /// do, and the branch sets them aside and says so.
 #[dialog_common::test]
@@ -699,7 +838,75 @@ async fn it_reports_an_imported_cycle_as_a_peer_s() -> Result<()> {
     Ok(())
 }
 
-/// A file of 0.5.0 goes in: its data, and each of its rules named as older.
+/// A file that 0.5.0's own exporter wrote
+/// (`transaction/fixtures/README.md`) goes in: every value as it was, and its
+/// rule named as older.
+#[dialog_common::test]
+async fn it_reads_a_file_the_exporter_of_the_release_before_wrote() -> Result<()> {
+    let file = include_bytes!("transaction/fixtures/v0.5.0-export.csv");
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let rows = CsvImporter::from(Cursor::new(file.to_vec()));
+    let imported = copy.import(rows).perform(&session).await?;
+    copy.refresh(&session).await?;
+    let bytes = |length: usize| (0..length).map(|at| (at * 7 % 251) as u8).collect();
+    let values = [
+        ("doc/title", "doc:1", text("One")),
+        (
+            "doc/title",
+            "doc:2",
+            text("Two, \"quoted\"\nand broken\r\nin three"),
+        ),
+        ("doc/title", "doc:3", text("")),
+        ("doc/size", "doc:1", Value::UnsignedInt(123_456)),
+        ("doc/size", "doc:2", Value::UnsignedInt(u128::MAX)),
+        ("doc/shift", "doc:1", Value::SignedInt(-42)),
+        ("doc/open", "doc:1", Value::Boolean(true)),
+        ("doc/weight", "doc:1", Value::Float(1.25)),
+        ("doc/weight", "doc:2", Value::Float(f64::INFINITY)),
+        ("doc/photo", "doc:1", Value::Bytes(bytes(20))),
+        ("doc/photo", "doc:2", Value::Bytes(bytes(1_000))),
+        ("doc/kept", "doc:1", Value::Record(bytes(20))),
+        (
+            "doc/author",
+            "doc:1",
+            Value::Entity("person:alice".parse()?),
+        ),
+        ("doc/field", "doc:1", Value::Symbol("doc/title".parse()?)),
+    ];
+    for (the, of, is) in values {
+        let held = held(&copy, &session, the).await?;
+        assert!(
+            held.contains(&fact(the, of, is)?),
+            "{the} of {of}: {held:?}"
+        );
+    }
+    let mut rules = 0;
+    for left in &imported.left_out {
+        match left {
+            LeftOut::Rule { reason, .. } => {
+                rules += 1;
+                assert!(
+                    matches!(
+                        &**reason,
+                        CommitError::InvalidRule {
+                            reason: RuleError::Older { .. },
+                            ..
+                        }
+                    ),
+                    "{left}"
+                );
+            }
+            LeftOut::Fact { fact, .. } => assert_eq!(fact.the.as_str(), "dialog.db/revision"),
+            other => panic!("{other}"),
+        }
+    }
+    assert_eq!(rules, 1);
+    Ok(())
+}
+
+/// A replica 0.5.0 wrote, exported by this release, goes in: its data, and
+/// each of its rules named as older.
 ///
 /// Native only, as the replica 0.5.0 wrote is. In the browser
 /// `it_leaves_out_a_rule_a_commit_refuses` covers what reports a rule.

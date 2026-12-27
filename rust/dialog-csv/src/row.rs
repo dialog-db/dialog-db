@@ -20,6 +20,9 @@ pub(crate) struct CsvRow {
     pub is: String,
 }
 
+/// The columns every row needs, as [`CsvRow`] names them.
+pub(crate) const COLUMNS: [&str; 4] = ["the", "of", "as", "is"];
+
 fn value_to_parts(value: &Value) -> (&'static str, String) {
     match value {
         Value::Bytes(bytes) => ("bytes", base58btc::encode(bytes)),
@@ -61,11 +64,13 @@ fn parts_to_value(value_type: &str, is: &str) -> Result<Value, DialogCorpusError
                 DialogCorpusError::InvalidValue(format!("{e}"))
             })?))
         }
-        "float" => {
-            Ok(Value::Float(is.parse().map_err(|e| {
-                DialogCorpusError::InvalidValue(format!("{e}"))
-            })?))
-        }
+        "float" => match is.parse::<f64>() {
+            Ok(float) if float.is_nan() => Err(DialogCorpusError::InvalidValue(
+                "NaN is not a value".to_string(),
+            )),
+            Ok(float) => Ok(Value::Float(float)),
+            Err(e) => Err(DialogCorpusError::InvalidValue(e.to_string())),
+        },
         "record" => Ok(Value::Record(base58btc::decode(is)?)),
         "attribute" => Ok(Value::Symbol(Relation::from_str(is)?)),
         "composite" => Ok(Value::Composite(dialog_corpus::Composite::from_bytes(

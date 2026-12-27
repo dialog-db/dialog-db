@@ -26,7 +26,16 @@ What this changes for you:
 
 - `Import::perform` answers `ImportedFacts`: the `revision`, which was all it
   answered, and `left_out`, each thing that did not go in and why (`LeftOut`).
-  Nothing is printed any more.
+  Nothing is printed any more. `revision` is `None` where nothing went in, and
+  no commit is made then.
+- A file that cannot be trusted as a whole is refused, and nothing of it is
+  written: `DialogCorpusError::Input`, with an `InputError` that says why. That
+  is a file whose last row has no line end or an open quote, one that could not
+  be read to its end, and one whose heading lacks a column. A last row cut short
+  went in as if it were whole. So end a file written by hand with a line end.
+- A file cut exactly between two rows reads as a shorter one, and an empty file
+  as an export of nothing. Neither can be told.
+- NaN is left out, as a commit refuses it.
 - Rules, rules about syntax, declarations of attributes, the marks of commands
   and what is said of a definition, such as its name, go in. A rule is read from its body and judged
   as a commit judges it, and what it is found by is written from the body, not
@@ -38,6 +47,9 @@ What this changes for you:
   `LeftOut::Row`, by its number.
 - A declaration of a layer that no stack can build is left out. It went in and
   was set aside.
+- A relation of one value a subject may hold two after two peers wrote it, and
+  one is answered. An export writes both and does not say which that is, so a
+  copy may answer the other one.
 - An import runs no rule, as a pull runs none. An effect it brought runs from
   the next commit on.
 

@@ -19,6 +19,12 @@
 //!
 //! What stays out is given to the caller, each with why ([`LeftOut`]), and
 //! the rest goes in, as one commit.
+//!
+//! A file that cannot be trusted as a whole is refused as a whole, with the
+//! [`InputError`](dialog_corpus::InputError) that says why, and nothing of it
+//! is written: one that ends inside a row, one that could not be read to its
+//! end, one whose heading lacks a column. A file cut exactly between two rows
+//! reads as a shorter one, and nothing in it tells.
 
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter, Result as FmtResult};
@@ -45,11 +51,14 @@ use crate::rules::error::install;
 use crate::rules::{source_attr, transient_attr};
 use crate::{Branch, CommitError, RemoteSite, Revision, RuleCache};
 
+use super::transaction::refuse_unwritable_value;
+
 /// What an import did.
 #[derive(Debug)]
 pub struct ImportedFacts {
-    /// Where the branch stands with what went in.
-    pub revision: Revision,
+    /// The commit of what went in, or none where nothing did: then nothing
+    /// is committed.
+    pub revision: Option<Revision>,
     /// What did not go in, each with why, in no order that means anything.
     pub left_out: Vec<LeftOut>,
 }
@@ -66,8 +75,9 @@ pub enum LeftOut {
         reason: DialogCorpusError,
     },
     /// A fact no commit takes from an application, with the error a commit
-    /// refuses it by: one that Dialog-DB writes itself, or one said of a rule
-    /// that its body does not say.
+    /// refuses it by: one that Dialog-DB writes itself, one said of a rule
+    /// that its body does not say, or one of a value that is none, such as
+    /// NaN.
     Fact {
         /// The fact.
         fact: Fact,
@@ -138,6 +148,9 @@ impl Sorted {
     }
 
     fn add(&mut self, fact: Fact) {
+        if let Err(reason) = refuse_unwritable_value(&fact.is) {
+            return self.leave(fact, reason);
+        }
         let the = fact.the.as_str();
         if fact.the == layer_type_attr() {
             match declaration(&fact.of, &fact.is) {
@@ -263,6 +276,9 @@ impl<'a, I> Import<'a, I> {
 
 impl<I: Importer + Unpin + ConditionalSend> Import<'_, I> {
     /// Execute the import: commit what of it goes in, and say what does not.
+    ///
+    /// Fails with [`DialogCorpusError::Input`], and writes nothing, where the
+    /// importer says that what it reads cannot be trusted as a whole.
     pub async fn perform<Env>(self, env: &Env) -> Result<ImportedFacts, CommitError>
     where
         Env: Provider<BlobImport>
@@ -291,6 +307,7 @@ impl<I: Importer + Unpin + ConditionalSend> Import<'_, I> {
         while let Some((at, row)) = rows.next().await {
             match row {
                 Ok(fact) => sorted.add(fact),
+                Err(reason @ DialogCorpusError::Input(_)) => return Err(reason.into()),
                 Err(reason) => sorted.left_out.push(LeftOut::Row {
                     row: at + 1,
                     reason,
@@ -310,9 +327,13 @@ impl<I: Importer + Unpin + ConditionalSend> Import<'_, I> {
         let Sorted {
             taken, left_out, ..
         } = sorted;
+        if taken.is_empty() {
+            let revision = None;
+            return Ok(ImportedFacts { revision, left_out });
+        }
         // The facts under `dialog.` among them are those let through above.
         let commit = self.branch.commit(stream::iter(taken)).machinery();
-        let revision = Box::pin(commit.perform(env)).await?;
+        let revision = Some(Box::pin(commit.perform(env)).await?);
         Ok(ImportedFacts { revision, left_out })
     }
 }
