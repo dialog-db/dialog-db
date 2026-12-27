@@ -805,12 +805,15 @@ pub enum Under {
     /// A spilled value's load ([`blob::Load`](BlobLoad)): a value too
     /// large for its row, read from the blob store when the row is.
     BlobLoad,
+    /// A write of a memory cell ([`Publish`]): a
+    /// branch's head, and what a commit keeps beside it.
+    CellWrite,
 }
 
 /// A [`Provider`] wrapper that does something else under one read:
 /// forwards every effect to the env it wraps, and before answering the
-/// k-th tree node read (or the k-th blob load) runs an action the test
-/// armed, against the wrapped env.
+/// k-th tree node read (or the k-th blob load, or cell write) runs an
+/// action the test armed, against the wrapped env.
 ///
 /// This is how a test puts a commit *inside* a read path: arm it with a
 /// commit through another handle of the branch, and the k-th read the
@@ -826,6 +829,7 @@ pub struct Interposing<P> {
     inner: P,
     reads: Arc<AtomicU64>,
     loads: Arc<AtomicU64>,
+    writes: Arc<AtomicU64>,
     armed: Arc<Mutex<Armed<P>>>,
     fired: Arc<AtomicBool>,
 }
@@ -846,6 +850,7 @@ impl<P: Clone> Clone for Interposing<P> {
             inner: self.inner.clone(),
             reads: Arc::clone(&self.reads),
             loads: Arc::clone(&self.loads),
+            writes: Arc::clone(&self.writes),
             armed: Arc::clone(&self.armed),
             fired: Arc::clone(&self.fired),
         }
@@ -860,6 +865,7 @@ impl<P> Interposing<P> {
             inner,
             reads: Arc::new(AtomicU64::new(0)),
             loads: Arc::new(AtomicU64::new(0)),
+            writes: Arc::new(AtomicU64::new(0)),
             armed: Arc::new(Mutex::new(None)),
             fired: Arc::new(AtomicBool::new(false)),
         }
@@ -879,6 +885,7 @@ impl<P> Interposing<P> {
     {
         self.reads.store(0, Ordering::SeqCst);
         self.loads.store(0, Ordering::SeqCst);
+        self.writes.store(0, Ordering::SeqCst);
         self.fired.store(false, Ordering::SeqCst);
         *self.armed.lock() = Some((under, at, Box::new(action)));
     }
@@ -903,12 +910,18 @@ impl<P> Interposing<P> {
         self.loads.load(Ordering::SeqCst)
     }
 
+    /// Cell writes performed so far.
+    pub fn writes(&self) -> u64 {
+        self.writes.load(Ordering::SeqCst)
+    }
+
     /// Count one read of the kind `under`, and take the armed action when
     /// this read is the one it waits for.
     fn due(&self, under: Under) -> Option<Interposition<P>> {
         let counter = match under {
             Under::NodeRead => &self.reads,
             Under::BlobLoad => &self.loads,
+            Under::CellWrite => &self.writes,
         };
         let count = counter.fetch_add(1, Ordering::SeqCst) + 1;
         let mut armed = self.armed.lock();
@@ -949,6 +962,8 @@ where
             Some(Under::NodeRead)
         } else if input_of.is::<BlobLoad>() {
             Some(Under::BlobLoad)
+        } else if input_of.is::<dialog_capability::Capability<Publish>>() {
+            Some(Under::CellWrite)
         } else {
             None
         };
