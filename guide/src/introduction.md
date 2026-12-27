@@ -55,7 +55,7 @@ The same list appears in every chapter, so the same facts, keys and hashes turn 
 9. [Sync](./sync.md): how Alice's and Bob's replicas converge.
 10. [Queries](./queries.md): how an app asks questions of all this.
 11. [Layers and Commands](./layers.md): facts that are not stored or synced, and how an app asks for a change.
-12. [Definitions](./definitions.md): claims, concepts, effects and views as text, and what Dialog stores of them.
+12. [Definitions](./definitions.md): claims, rules, effects and views as text, and what Dialog stores of them.
 
 <div class="aside">
 

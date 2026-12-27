@@ -51,14 +51,21 @@ async fn refused(rule: &str) -> Result<()> {
     Ok(())
 }
 
+/// The rule that writes the record `premises` give whole, as `:out/r*`. An
+/// `assert` of a record with a member its claim lacks is refused before, for
+/// a claim that has it.
+fn giving_r(premises: &str) -> String {
+    format!("(deduce {{:when #{{{premises}}} :assert #{{(?t :out/r* ?v)}}}})")
+}
+
 /// A record of other members than the claim's, of fewer or of more, or with
 /// a member of another type, is refused where a rule writes it whole.
 #[dialog_common::test]
 async fn it_refuses_a_whole_record_its_claim_does_not_describe() -> Result<()> {
     for source in ["in/r*", "in/more*", "in/may*", "in/kind*"] {
-        refused(&format!("(assert (?t :out/r* ?v) (?t :{source} ?v))")).await?;
+        refused(&giving_r(&format!("(?t :{source} ?v)"))).await?;
         for tie in ["(?v = ?e)", "(?e = ?v)", "(?v = ?m) (?m = ?e)"] {
-            refused(&format!("(assert (?t :out/r* ?v) (?t :{source} ?e) {tie})")).await?;
+            refused(&giving_r(&format!("(?t :{source} ?e) {tie}"))).await?;
         }
         // As a member of a record written out, it is no text either.
         refused(&format!(
@@ -229,7 +236,8 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
             vec!["(c:1 :out/r* {:a \"m\"})"],
         ),
     ] {
-        let program = format!("{definitions} (assert (?x :{out} ?v) {read})");
+        let program =
+            format!("{definitions} (deduce {{:when #{{{read}}} :assert #{{(?x :{out} ?v)}}}})");
         let said = misfit(&program).await?.whole.expect("a record is written");
         let ways: Vec<&str> = quoted(&said)
             .into_iter()
@@ -403,7 +411,7 @@ async fn it_judges_the_rest_of_a_pattern() -> Result<()> {
         "(?t :in/more* {:a ?a ... ?w}) (?v = ?w)",
         "(?t :in/more* {... ?v})",
     ] {
-        refused(&format!("(assert (?t :out/r* ?v) {rest})")).await?;
+        refused(&giving_r(rest)).await?;
     }
     assert_eq!(
         concluded(
@@ -638,7 +646,7 @@ fn it_takes_a_whole_record_exactly_where_every_one_fits() -> Result<()> {
             text += &format!(" (claim (:in/z{at}* {}) :xyz.in/z{at})", form(source));
             premises += &format!(" (?t :in/z{at}* ?v)");
         }
-        text += &format!(" (deduce (?t :out/z* ?v){premises})");
+        text += &format!(" (deduce {{:when #{{{premises}}} :assert #{{(?t :out/z* ?v)}}}})");
         let checked = check(&Analyzer::new()?, &text);
         let refusals: Vec<_> = checked.refusals().map(|told| &told.refusal).collect();
         match fits(sources, target) {

@@ -3768,12 +3768,12 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
         (
             "(claim :t/name :the xyz.t/name/more :as text)",
             "invalid relation \"xyz.t/name/more\": must contain exactly one '/'",
-            ":xyz.t/name/more",
+            "xyz.t/name/more",
         ),
         (
             "(claim :t/name :the xyz..t/name :as text)",
             "`xyz..t/name` has a domain with an empty part between its dots",
-            ":xyz..t/name",
+            "xyz..t/name",
         ),
         (
             "(claim :t/title :the xyz.t/title :as text)
@@ -3830,7 +3830,7 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
         ("(select (?x :Xyz.t/name ?n))", ":Xyz.t/name"),
         ("(assert (x:1 :xyz.t/na_me 1))", ":xyz.t/na_me"),
         (
-            "(claim :t/name :the xyz.t/name :as text) (assert (?x :xyz.t/Other ?n) (?x :t/name ?n))",
+            "(claim :t/name :the xyz.t/name :as text) (deduce {:when #{(?x :t/name ?n)} :assert #{(?x :xyz.t/Other ?n)}})",
             ":xyz.t/Other",
         ),
     ] {
@@ -4852,8 +4852,11 @@ async fn it_concludes_a_concept_into_a_claim_of_a_wider_type() -> Result<()> {
         notebook.submit(DEFINED).await?;
         let claim = format!("(claim :k/z :the xyz.k/z :as {value})");
         let mut rules = Vec::new();
-        for word in ["concept", "deduce"] {
-            let rule = format!("{claim} ({word} (?x :k/z {head}) {body})");
+        for rule in [
+            format!("(assert (?x :k/z {head}) {body})"),
+            format!("(deduce {{:when #{{{body}}} :assert #{{(?x :k/z {head})}}}})"),
+        ] {
+            let rule = format!("{claim} {rule}");
             let checked = check(&Analyzer::new()?, &format!("{DEFINED} {rule}"));
             rules.extend(checked.steps().iter().filter_map(|step| match step {
                 Step::Deduce(rule) => Some(rule.this().to_string()),

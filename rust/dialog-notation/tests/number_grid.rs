@@ -366,7 +366,7 @@ impl<E: Writer> Grid<E> {
             let Question { body, subject, .. } = question;
             let other = subject.other();
             install.push_str(&format!(
-                "(claim :j{at}/v* :the xyz.j{at}/v :as any)\n(assert (?p :j{at}/v* {other}) {body})\n\
+                "(claim :j{at}/v* :the xyz.j{at}/v :as any)\n(deduce {{:when #{{{body}}} :assert #{{(?p :j{at}/v* {other})}}}})\n\
                  (claim :c{at}/p :the demo.c{at}/p :as {{:x entity}})
                  (assert (?p :c{at}/p {{:x ?p}}) {body})\n"
             ));

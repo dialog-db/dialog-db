@@ -599,8 +599,8 @@ async fn it_says_a_refusal_of_a_word_as_a_row() -> Result<()> {
     let refused = "(deduce* (?i :grocery/done true) (?i :grocery/name ?n))";
     let phase = dialog_notation::phase::expand(&parse(refused)?[0]);
     assert!(
-        matches!(&phase, Err((path, Error::Refused(why)))
-            if path == &[Segment::Item(0)] && why.contains("in a list")),
+        matches!(&phase, Err((path, Error::Retired(form, why)))
+            if path.is_empty() && form == "`(deduce* [HEAD…] premise…)`" && why.contains("(assert (?i ")),
         "{phase:?}"
     );
     let fact = "(assert (item:1 :grocery/done false))";
@@ -617,15 +617,12 @@ async fn it_says_a_refusal_of_a_word_as_a_row() -> Result<()> {
         panic!("one refusal: {said:?}");
     };
     let field = |key: &str| record.first(&Value::String(key.into()));
-    assert_eq!(field("code"), Some(Value::String("refused".into())));
+    assert_eq!(field("code"), Some(Value::String("retired".into())));
     assert!(
-        matches!(field("message"), Some(Value::String(why)) if why.contains("in a list")),
+        matches!(field("message"), Some(Value::String(why)) if why.contains("is no longer written")),
         "{record:?}"
     );
-    assert_eq!(
-        field("path"),
-        Some(Value::Composite(Composite::tuple([Value::UnsignedInt(0)])?))
-    );
+    assert_eq!(field("path"), Some(Value::Composite(Composite::tuple([])?)));
     assert_eq!(
         items(&rows[1], "expanded"),
         expanded_by_dialogs_words(fact)?

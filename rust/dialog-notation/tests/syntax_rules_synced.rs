@@ -545,7 +545,7 @@ async fn it_writes_what_is_said_of_a_rule_about_syntax_beside_it() -> Result<()>
 /// which `{}` stands.
 const NAMING: &str = "(deduce {
   :when   #{(?f :syntax-form `(app/pair ?b ?c))}
-  :assert #{(?f :syntax-expansion* `(assert (?t ?b ?x) {} (?t ?c ?x)))}})";
+  :assert #{(?f :syntax-expansion* `(deduce {:when #{(?t ?c ?x)} :assert #{(?t ?b ?x)} {}}))}})";
 
 const PAIRED: &str =
     "(claim :app/copy* :the demo.app/copy :as text) (app/pair :app/copy* :app/greeting)";

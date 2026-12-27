@@ -603,18 +603,22 @@ fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
     Ok(())
 }
 
-/// A rule about syntax written as a `concept` is the `deduce` it stands
-/// for: one entity, one expansion, and the check of a text finds it. A
-/// concept that says nothing of syntax stays a form of the text.
+/// A rule about syntax written as an `assert` with premises is the `deduce` it stands
+/// for: one entity, one expansion, and the check of a text finds it. One
+/// that says nothing of syntax stays a form of the text.
 #[dialog_common::test]
-async fn a_rule_about_syntax_may_be_written_as_a_concept() -> Result<()> {
+async fn a_rule_about_syntax_may_be_written_as_an_assert() -> Result<()> {
     let body = "(?f :syntax-expansion* `(assert (?t :todo/overdue true)))
   (?f :syntax-form `(app/overdue ?t))";
-    let concept = format!("(concept {body})");
+    let concept = format!("(assert {body})");
     for eval in [Eval::Inverted, Eval::Engine] {
         assert_eq!(
             told(&concept, eval)?,
-            told(&format!("(deduce {body})"), eval)?
+            told(
+                "(deduce {:when   #{(?f :syntax-form `(app/overdue ?t))}
+                          :assert #{(?f :syntax-expansion* `(assert (?t :todo/overdue true)))}})",
+                eval
+            )?
         );
         let made = expanded(&concept, "(app/overdue todo:1)", eval).await??;
         let made: Vec<String> = made.forms.iter().map(ToString::to_string).collect();

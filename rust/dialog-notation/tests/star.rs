@@ -108,12 +108,9 @@ fn it_refuses_a_claims_layer_in_its_head_and_after_it() -> Result<()> {
         );
         assert!(relations.claims("todo/title").is_empty(), "{written}");
     }
-    let shown = "(claim :todo/title :the app.todo/title :as text)";
+    let shown = "(claim (:todo/title text) {:the :app.todo/title})";
     let expected = the_claim(shown, "todo/title")?;
-    let claim = the_claim(
-        "(claim :todo/title :the app.todo/title :as text)",
-        "todo/title",
-    )?;
+    let claim = the_claim("(claim (:todo/title text) :app.todo/title)", "todo/title")?;
     assert_eq!(claim, expected);
     assert_eq!(claim.refers(), expected.refers());
     assert_eq!(claim.form.to_string(), shown);
@@ -121,7 +118,7 @@ fn it_refuses_a_claims_layer_in_its_head_and_after_it() -> Result<()> {
     assert_eq!(claim.the, "app.todo/title");
     // A record the head applies its name to, and a description.
     let card = the_claim(
-        "; How a todo is shown.\n(claim :todo/card :the app.todo/card :as {:title text})",
+        "; How a todo is shown.\n(claim (:todo/card {:title text}) :app.todo/card)",
         "todo/card",
     )?;
     assert_eq!(card.the, "app.todo/card");
@@ -141,11 +138,11 @@ fn it_refuses_a_claims_layer_in_its_head_and_after_it() -> Result<()> {
 #[dialog_common::test]
 fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
     let bare = the_claim(
-        "(claim :todo/toggle :the app.todo/toggle :as {:item entity})",
+        "(claim (:todo/toggle {:item entity}) :app.todo/toggle)",
         "todo/toggle!",
     )?;
     let mapped = the_claim(
-        "(claim :todo/toggle :the app.todo/toggle :as {:item entity})",
+        "(claim (:todo/toggle {:item entity}) {:the :app.todo/toggle})",
         "todo/toggle!",
     )?;
     assert_eq!(bare, mapped);

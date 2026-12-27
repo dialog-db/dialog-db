@@ -20,7 +20,7 @@ const CLAIMS: &str = r#"
     (claim :my/rank :the xyz.my/rank :as natural)
     (claim :said/name* :the dialog.meta/name :as any)"#;
 
-const DEDUCE: &str = "(assert (?t :todo/loud ?x) (?t :todo/title ?x)";
+const DEDUCE: &str = "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/loud ?x)}}";
 
 /// What reads every name, and what reads every tag.
 const NAMES: &str = "(select (?d :said/name* ?n))";
@@ -344,7 +344,8 @@ fn it_keeps_the_names_of_definitions_from_a_document() -> Result<()> {
 #[dialog_common::test]
 fn it_keeps_the_names_of_the_rules_a_document_does_not_retract() -> Result<()> {
     let loud = format!("{DEDUCE} @name :n/loud)");
-    let seen = "(assert (?t :todo/seen ?x) (?t :todo/title ?x) @name :n/seen)";
+    let seen = "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/seen ?x)}} \
+                @name :n/seen)";
     let [rule] = rules(&loud)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("one"))?;

@@ -299,7 +299,7 @@ async fn the_rules_premises_multiply_into_are_bounded() -> Result<()> {
         let premises: String = (0..premises)
             .map(|at| format!(" (app/over ?t{at})"))
             .collect();
-        format!("(deduce (?t0 :todo/found* true){premises})")
+        format!("(assert (?t0 :todo/found* true){premises})")
     };
     let most = checked(&format!("{RULES}{}", rule(5))).await?;
     assert!(most.refusals().next().is_none(), "{:?}", most.diagnostics());

@@ -340,7 +340,7 @@ async fn outcome(
         }
         let member = set
             .iter()
-            .any(|text| text.starts_with(&format!("(concept (?x {relation} {{")));
+            .any(|text| text.starts_with(&format!("(assert (?x {relation} {{")));
         let value = if member { "{:m ?v}" } else { "?v" };
         let select = format!("(select (?t {relation} {value}))");
         answers.extend(notebook.submit(&select).await?.0);

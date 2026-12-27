@@ -102,7 +102,7 @@ impl Macro for Lines {
         )];
         items.extend(operand.items[1..].iter().cloned());
         Ok(Syntax::Application(
-            Box::new(Syntax::Reference("concept".into())),
+            Box::new(Syntax::Reference("assert".into())),
             Parameters {
                 items,
                 terms: operand.terms.clone(),
@@ -679,7 +679,7 @@ async fn a_concept_binding_its_markup_by_a_premise_draws_as_the_view_does() -> R
 #[dialog_common::test]
 async fn it_refuses_markup_bound_twice_in_a_concept_and_a_view() -> Result<()> {
     for head in [
-        "concept (?p :app/page {:html ?h})",
+        "assert (?p :app/page {:html ?h})",
         "view/html (?p :app/page ?h)",
     ] {
         let refusals = refusals_of(&format!(

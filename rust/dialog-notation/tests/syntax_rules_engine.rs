@@ -771,7 +771,7 @@ async fn a_rule_warns_about_a_form_that_stands() -> Result<()> {
 #[dialog_common::test]
 async fn a_form_comes_to_a_claim_and_a_deduction() -> Result<()> {
     let rules = r#"
-(assert (?f :syntax-deduction* `(deduce ?head ?premise)) @name :app.kept/deduce
+(assert (?f :syntax-deduction* `(assert ?head ?premise)) @name :app.kept/deduce
   (?f :syntax-form `(app/kept ?relation ?head ?premise)))
 (assert (?f :syntax-claim* `(claim (?relation any))) @name :app.kept/claim
   (?f :syntax-form `(app/kept ?relation ?head ?premise)))"#;
@@ -805,8 +805,8 @@ fn what_a_rule_may_not_mean_is_refused_by_name() -> Result<()> {
         ),
         // A pattern that applies no word.
         (
-            r#"(assert (?f :app.any/form true)
-  (?f :syntax-form `(?word ?x)))"#,
+            r#"(deduce {:when   #{(?f :syntax-form `(?word ?x))}
+         :assert #{(?f :app.any/form true)}})"#,
             "a pattern that does not apply a word",
         ),
         // A refusal concluded as a rule concluded one before.
@@ -1314,7 +1314,7 @@ async fn the_form_around_a_form_inside_is_not_asked_about_again() -> Result<()> 
 #[dialog_common::test]
 async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
     let rules = r#"
-(assert (?f :syntax-expansion* `(deduce (thing:1 :app/seen ?x))) @name :app/outer
+(assert (?f :syntax-expansion* `(deduce {:assert #{(thing:1 :app/seen ?x)}})) @name :app/outer
   (?f :syntax-form `(app/outer (app/inner ?x))))
 (assert (?f :syntax-expansion* `(thing:1 :app/inner ?x)) @name :app/inner
   (?f :syntax-form `(app/inner ?x)))"#;
@@ -1327,7 +1327,7 @@ async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
 
     let rules = format!(
         r#"{OVERDUE}
-(assert (?f :syntax-expansion* `(deduce ?head ?premise)) @name :app/when-late
+(assert (?f :syntax-expansion* `(assert ?head ?premise)) @name :app/when-late
   (?f :syntax-form `(app/when-late ?head ?premise)))"#
     );
     let form = "(app/when-late (?t :app/late true) (app/overdue ?t))";
@@ -1448,7 +1448,7 @@ async fn what_a_rule_concludes_about_a_form_inside() -> Result<()> {
         bail!("{error:?}");
     };
     for part in [
-        "(app/greet ?p) is written inside (deduce ",
+        "(app/greet ?p) is written inside (assert ",
         "a result of it",
         "`:syntax-expansion*`",
     ] {

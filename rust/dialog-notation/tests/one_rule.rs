@@ -58,8 +58,8 @@ const CLAIMS: &str = "(claim :c/b :the xyz.c/b :as text)
 /// What a rule is written as, what it concludes at `VALUE` and its
 /// premises at `%`.
 const FORMS: [(&str, &str); 5] = [
-    ("deduce", "(assert (?t :out/v* VALUE) %)"),
-    ("concept", "(assert (?t :k/any* {:v VALUE}) %)"),
+    ("assert", "(assert (?t :out/v* VALUE) %)"),
+    ("assert, a record", "(assert (?t :k/any* {:v VALUE}) %)"),
     (
         "deduce, core",
         "(deduce {:when #{%} :assert #{(?t :out/v* VALUE)}})",
@@ -177,21 +177,21 @@ const CASES: &[Case] = &[
 
 /// Every form.
 const EVERY: &[&str] = &[
-    "deduce",
-    "concept",
+    "assert",
+    "assert, a record",
     "deduce, core",
     "effect",
     "induce, core",
 ];
 
-/// Every form but `concept`, the one that lifts a number tied in its body.
-const NUMBERS: &[&str] = &["deduce", "deduce, core", "effect", "induce, core"];
+/// Every form but `assert`, the one that lifts a number tied in its body.
+const NUMBERS: &[&str] = &["deduce, core", "effect", "induce, core"];
 
 /// What is several rules, by case and form. The number rows wait for
 /// #1592, with which a number written in a read is seen through the
 /// claim's type as a stored one is: until then a number written in a read
 /// and a variable tied to it answer differently, so they are two rules.
-/// That a `concept` makes them one already is #1281.
+/// That an `assert` makes them one already is #1281.
 const APART: &[(&str, &[&str])] = &[
     ("an order turned", EVERY),
     ("an order of two reads turned", EVERY),
@@ -711,7 +711,7 @@ async fn it_repeats_the_same_rows_in_every_spelling() -> Result<()> {
         for (kind, premises) in ways {
             let head = head.replace("KIND", kind);
             for rule in [
-                format!("(deduce {head} {premises})"),
+                format!("(assert {head} {premises})"),
                 format!("(deduce {{:when #{{{premises}}} :assert #{{{head}}}}})"),
             ] {
                 let mut notebook = Notebook::open().await?;

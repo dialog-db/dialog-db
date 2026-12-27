@@ -187,7 +187,7 @@ const OPS: [Op; 4] = [
 /// `deduce` in short, or the core `induce` that asserts or retracts it.
 fn written(kind: &str, head: &str, body: &str) -> String {
     match kind {
-        "deduce" => format!("(deduce {head} {body})"),
+        "deduce" => format!("(deduce {{:when #{{{body}}} :assert #{{{head}}}}})"),
         write => format!("(induce {{:when #{{{body}}} :{write} #{{{head}}}}})"),
     }
 }
