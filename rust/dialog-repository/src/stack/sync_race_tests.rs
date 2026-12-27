@@ -20,11 +20,11 @@ use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, Interposing, Under, connect, test_repo};
+use crate::helpers::{Counting, Interposing, Order, Under, connect, test_repo};
 use crate::stack::durable::merge;
 use crate::{
     CommitError, Download, LayerDeclaration, LayerType, MAX_RERUNS, PublishError, PullError,
@@ -202,7 +202,7 @@ fn overtaking<S: PeerSpace>(
     env: &Interposing<Peer<S, Session>>,
     stack: &Stack,
     head: &Option<crate::Revision>,
-    commits: &Arc<AtomicU64>,
+    commits: &Arc<AtomicUsize>,
 ) where
     Peer<S, Session>: Clone,
 {
@@ -244,7 +244,7 @@ where
     let ours = written_by_two(env, peer).await?;
     let head = ours.primary().revision();
     let interposing = Interposing::new(env.clone());
-    let commits = Arc::new(AtomicU64::new(0));
+    let commits = Arc::new(AtomicUsize::new(0));
     overtaking(&interposing, &ours, &head, &commits);
     let synced = ours
         .sync(Download::MinimalRanges)
@@ -261,7 +261,7 @@ where
         "{synced:?}"
     );
     let commits = commits.load(Ordering::SeqCst);
-    assert!(commits > u64::from(MAX_RERUNS), "{commits}");
+    assert!(commits > MAX_RERUNS as usize, "{commits}");
 
     // The layer still has both sides, the one the pull brought among them.
     let durables = ours.durables();
@@ -320,7 +320,7 @@ enum Overtaken {
 /// peer wrote. Each wrote a row since, and the commit lands under the
 /// `at`-th block the sync reads once its pull landed. `None` where it reads
 /// fewer.
-async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64, u64)>> {
+async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(usize, usize)>> {
     let seed = Seed::new(2016);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -380,7 +380,7 @@ async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64,
     let branch = replica.branch("main").open().perform(&session).await?;
     let tracked = origin.branch("main").open().perform(&session).await?;
     branch.set_upstream(tracked).perform(&session).await?;
-    let counting = Counting::new(session).in_rounds();
+    let counting = Counting::new(session);
     branch
         .pull(Download::MinimalRanges)
         .perform(&counting)
@@ -401,8 +401,8 @@ async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64,
 
     counting.reset();
     let env = Interposing::new(counting);
-    let spent = Arc::new(AtomicU64::new(0));
-    let landed = Arc::new(AtomicU64::new(0));
+    let spent = Arc::new(AtomicUsize::new(0));
+    let landed = Arc::new(AtomicUsize::new(0));
     if overtaken != Overtaken::Never {
         after_the_pull(
             &env,
@@ -413,12 +413,14 @@ async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64,
             &landed,
         );
     }
-    ours.sync(Download::MinimalRanges).perform(&env).await?;
+    let sync = ours.sync(Download::MinimalRanges).perform(&env);
+    let (synced, rounds) = env.inner().rounds(Order::Together, sync).await;
+    synced?;
     env.disarm();
     if overtaken != Overtaken::Never && landed.load(Ordering::SeqCst) == 0 {
         return Ok(None);
     }
-    let took = env.inner().round_trips();
+    let took = rounds.len();
     let spent = spent.load(Ordering::SeqCst);
     Ok(Some((took - spent, spent)))
 }
@@ -430,8 +432,8 @@ fn after_the_pull(
     stack: &Stack,
     head: &Option<crate::Revision>,
     (at, overtaken): (u64, Overtaken),
-    spent: &Arc<AtomicU64>,
-    landed: &Arc<AtomicU64>,
+    spent: &Arc<AtomicUsize>,
+    landed: &Arc<AtomicUsize>,
 ) {
     let (again, stack, head) = (env.clone(), stack.clone(), head.clone());
     let (spent, landed) = (spent.clone(), landed.clone());
@@ -446,7 +448,7 @@ fn after_the_pull(
                 after_the_pull(&again, &stack, &head, place, &spent, &landed);
                 return;
             }
-            let before = inner.round_trips();
+            let before = inner.rounds_so_far();
             let between = dialog_query::the!("doc/note")
                 .of("doc:900".parse::<Entity>().expect("an entity"))
                 .is("between".to_string());
@@ -455,7 +457,7 @@ fn after_the_pull(
                 _ => stack.assert(between).perform(inner).await,
             };
             committed.expect("the commit lands");
-            spent.store(inner.round_trips() - before, Ordering::SeqCst);
+            spent.store(inner.rounds_so_far() - before, Ordering::SeqCst);
             landed.store(1, Ordering::SeqCst);
         })
     });

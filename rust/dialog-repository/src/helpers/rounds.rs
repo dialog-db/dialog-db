@@ -48,6 +48,8 @@ struct State {
     held: Vec<Held>,
     /// The blocks answered already. One asked for again joins that answer.
     answered: HashSet<Blake3Hash>,
+    /// How many blocks each round answered until now.
+    rounds: Vec<usize>,
 }
 
 /// A read of a block that waits for its round.
@@ -211,8 +213,11 @@ impl Gate {
         work: impl Future<Output = T>,
     ) -> (T, Vec<usize>) {
         let mut work = pin!(work);
-        let mut rounds = Vec::new();
-        self.0.lock().on = true;
+        {
+            let mut state = self.0.lock();
+            state.on = true;
+            state.rounds.clear();
+        }
         let done = 'work: loop {
             if let Some(done) = self.settle(&mut work, None).await {
                 break done;
@@ -227,7 +232,7 @@ impl Gate {
                      waits for a timer, or for an effect the counter does not see"
                 );
                 let blocks: HashSet<_> = held.iter().map(|read| read.block.clone()).collect();
-                rounds.push(blocks.len());
+                state.rounds.push(blocks.len());
                 state.answered.extend(blocks);
                 held
             };
@@ -258,7 +263,12 @@ impl Gate {
         state.on = false;
         state.held.clear();
         state.answered.clear();
-        (done, rounds)
+        (done, take(&mut state.rounds))
+    }
+
+    /// See [`Counting::rounds_so_far`](super::Counting::rounds_so_far).
+    pub(super) fn rounds_so_far(&self) -> usize {
+        self.0.lock().rounds.len()
     }
 }
 

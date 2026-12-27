@@ -588,6 +588,13 @@ impl<P> Counting<P> {
         self.gate.rounds(order, work).await
     }
 
+    /// How many rounds the [`rounds`](Self::rounds) that is under way has
+    /// answered: what is run inside of it tells its own trips by the
+    /// difference. None once it is over.
+    pub fn rounds_so_far(&self) -> usize {
+        self.gate.rounds_so_far()
+    }
+
     /// Take no hint of what to fetch ahead: what is fetched is what is
     /// read, the same on every run.
     pub fn on_demand(mut self) -> Self {
