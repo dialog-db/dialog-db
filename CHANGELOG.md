@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a claim never names its relation in full, with a star or without
+
+[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+A claim names a short relation and says the attribute it is kept under. One
+that names it in full, `(claim :app.do/part :the app.do.form/part :as any)`, was
+refused, and with a star on the name it was read.
+
+What this changes for you:
+
+- `(claim :app.do/part* …)` is refused with the claim to write,
+  `(claim :do/part :the app.do.form/part :as any)`. Give it any short name and
+  use that name, `:do/part*`, where the relation is read and written.
+- What is stored does not change: a rule keeps the attribute, not the name.
+
+Why: the star says how many values a use means, and no longer belongs to a
+claim, so it cannot make a name one a claim may have.
+
 ### The check warns of a claim written in an older way
 
 [#2109](https://github.com/dialog-db/dialog-db/pull/2109), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -30,8 +48,6 @@ What this changes for you:
 
 - `scripts/respell-claims.py` rewrites all three. The claim, its reference and
   what is stored stay the same.
-- A name whose domain has a dot keeps its star, `(claim :app.do/part* …)`: with
-  none it reads as a relation named in full, which a claim refuses.
 - A document that uses one is accepted as before, with one more diagnostic, a
   warning.
 

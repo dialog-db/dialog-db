@@ -302,3 +302,28 @@ fn it_warns_of_a_claim_written_in_an_older_way() -> Result<()> {
     }
     Ok(())
 }
+
+/// A claim names a short relation, with a star or without: one that names it
+/// in full is refused, and the claim it is told to write is accepted.
+#[dialog_common::test]
+fn it_refuses_a_claim_of_a_name_in_full_with_a_star() -> Result<()> {
+    for text in [
+        "(claim :app.do/part* :the app.do.form/part :as any)",
+        "(claim :app.do/part :the app.do.form/part :as any)",
+        "(claim (:app.do/part* any) :app.do.form/part)",
+    ] {
+        let checked = check(&Analyzer::new()?, text);
+        let refusals: Vec<_> = checked.refusals().map(|refusal| &refusal.refusal).collect();
+        assert!(
+            matches!(refusals.as_slice(), [Some(Error::Refused(_))]),
+            "{text}: {refusals:?}"
+        );
+        // It is told the one thing, and no older spelling beside it.
+        assert_eq!(checked.diagnostics().len(), 1, "{text}");
+        let now = "(claim :do/part :the app.do.form/part :as any)";
+        let (message, _) = refused(text)?;
+        assert!(message.contains(now), "{text}: {message}");
+        assert!(check(&Analyzer::new()?, now).diagnostics().is_empty());
+    }
+    Ok(())
+}
