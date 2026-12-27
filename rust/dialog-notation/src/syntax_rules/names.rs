@@ -371,6 +371,14 @@ pub(super) fn unclaimed(read: &Read, relations: &Relations) -> Option<Error> {
     })
 }
 
+/// Why the text that defines the rule `read` is refused for how a claim of a
+/// name its templates write is spelled, its own `:names` or one `relations`
+/// has. A rule already stored is not asked: it means what its claims say.
+pub(super) fn unspelled(read: &Read, relations: &Relations) -> Option<Error> {
+    let claims = of_author(&read.core, relations);
+    (read.names.iter().chain(&claims)).find_map(Claim::unspelled)
+}
+
 /// The claims `relations` has of `name` that a document wrote.
 fn own<'a>(relations: &'a Relations, name: &str) -> impl Iterator<Item = &'a Claim> {
     let claims = relations.claims(name).iter();

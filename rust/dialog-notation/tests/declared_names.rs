@@ -6,8 +6,11 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
+use dialog_corpus::{Cardinality, Changes, Update as _};
 use dialog_notation::compiler::check;
+use dialog_notation::syntax_rules::stored;
 use dialog_notation::{Analyzer, Error};
+use dialog_repository::helpers;
 
 #[path = "support/session.rs"]
 mod session;
@@ -200,22 +203,37 @@ async fn it_expands_by_a_relation_kept_under_an_attribute_no_claim_is_named_by()
     Ok(())
 }
 
-/// A rule about syntax stored with a claim of a name, and of a member, no
-/// document may declare now goes on meaning what it says: a form of it is
-/// expanded, and no name of the author's stands in the way.
+/// The rules about syntax of the next two tests, whose own claims are of a
+/// name, and of a member, no document may declare.
+const MISNAMED: [(&str, &str); 2] = [
+    (
+        "(deduce {:when   #{(?f :syntax-form `(app/greet ?who ?text))}
+                  :assert #{(?f :syntax-expansion* `(assert (?who :app/to_do ?text)))}
+                  :names  #{(claim :app/to_do :the demo.app/greeting :as text)}})",
+        ":app/to_do",
+    ),
+    (
+        "(deduce {:when   #{(?f :syntax-form `(app/card ?who ?text))}
+                  :assert #{(?f :syntax-expansion* `(assert (?who :app/card {:Bad ?text})))}
+                  :names  #{(claim :app/card :the demo.app/card :as {:Bad text})}})",
+        ":Bad",
+    ),
+];
+
+/// A peer's rule about syntax, stored with such a claim, goes on meaning what
+/// it says: a form of it is expanded, and no name of the author's stands in
+/// the way.
 #[dialog_common::test]
 async fn it_expands_by_a_stored_rule_whose_claims_are_named_otherwise() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            "(deduce {:when   #{(?f :syntax-form `(app/greet ?who ?text))}
-                      :assert #{(?f :syntax-expansion* `(assert (?who :app/to_do ?text)))}
-                      :names  #{(claim :app/to_do :the demo.app/greeting :as text)}})
-             (deduce {:when   #{(?f :syntax-form `(app/card ?who ?text))}
-                      :assert #{(?f :syntax-expansion* `(assert (?who :app/card {:Bad ?text})))}
-                      :names  #{(claim :app/card :the demo.app/card :as {:Bad text})}})",
-        )
-        .await?;
+    let mut changes = Changes::new();
+    for (rule, _) in MISNAMED {
+        let rule = stored(&dialog_notation::parse(rule)?[0], &[])?;
+        for (the, is) in rule.facts() {
+            changes.record(the, rule.entity().clone(), is, Cardinality::Many);
+        }
+    }
+    helpers::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook
         .submit("(app/greet p:1 \"hi\") (app/card p:1 \"hi\")")
         .await?;
@@ -235,5 +253,73 @@ async fn it_expands_by_a_stored_rule_whose_claims_are_named_otherwise() -> Resul
             r#"(p:1 :app/greeting "hi")"#
         ]
     );
+    Ok(())
+}
+
+/// A document may not define such a rule, whether the claim is the rule's own
+/// or stands beside it, read whole or form by form, and is told of the
+/// spelling. Nothing of it is stored.
+#[dialog_common::test]
+async fn it_refuses_a_rule_about_syntax_that_names_by_such_a_claim() -> Result<()> {
+    let beside = "(claim :app/to_do :the demo.app/to-do :as text)
+         (deduce {:when   #{(?f :syntax-form `(app/add ?w ?t))}
+                  :assert #{(?f :syntax-expansion* `(assert (?w :app/to_do ?t)))}})";
+    for (document, name) in MISNAMED.into_iter().chain([(beside, ":app/to_do")]) {
+        let notebook = Notebook::open().await?;
+        let analyzer = Analyzer::new()?;
+        let (branch, env) = (&notebook.branch, &notebook.operator);
+        let whole = dialog_notation::check(&analyzer, branch, document, env).await?;
+        let by_form = dialog_notation::check_forms(&analyzer, branch, document, env).await?;
+        for checked in [whole, by_form] {
+            let refused: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+            assert!(
+                !refused.is_empty()
+                    && refused.iter().all(
+                        |said| matches!(said, Some(Error::Unspelled(said, _)) if said == name)
+                    ),
+                "{document}: {refused:?}"
+            );
+            assert!(checked.steps().is_empty(), "{:?}", checked.steps());
+        }
+    }
+    Ok(())
+}
+
+/// A relation written in full is spelled as an attribute is, and the error
+/// names the part at fault, not the dots of its domain.
+#[dialog_common::test]
+async fn it_says_what_is_wrong_with_a_name_in_full() -> Result<()> {
+    for document in [
+        "(claim :demo.t/to_do :the demo.t/x :as text)",
+        "(claim :t/x :the demo.t/x :as text) (assert (?i :demo.t/to_do ?x) (?i :t/x ?x))",
+    ] {
+        let errors = refused(document)?;
+        assert!(
+            matches!(errors.as_slice(), [Error::InvalidRelation(why)] if why.contains("to_do")),
+            "{document}: {errors:?}"
+        );
+    }
+    let starred = refused("(claim :demo.t/to--do* :the demo.t/x :as text)")?;
+    assert!(
+        matches!(starred.as_slice(), [Error::Refused(why)] if why.contains("in full")),
+        "{starred:?}"
+    );
+    Ok(())
+}
+
+/// The members written in the head of a rule are what it declares. A record a
+/// premise builds, and one inside a member, is a value, whose keys are free.
+#[dialog_common::test]
+async fn it_leaves_the_keys_of_a_value_free() -> Result<()> {
+    for rule in [
+        "(assert (?i :demo.t/r ?r) (?i :t/x ?x) (?r = {:Bad ?x}))",
+        "(assert (?i :demo.t/r {:a {:Bad ?x}}) (?i :t/x ?x))",
+        "(assert (i:1 :t/any {:Bad \"x\"}))",
+    ] {
+        let errors = refused(&format!(
+            "(claim :t/x :the demo.t/x :as text) (claim :t/any :the demo.t/any :as any) {rule}"
+        ))?;
+        assert!(errors.is_empty(), "{rule}: {errors:?}");
+    }
     Ok(())
 }

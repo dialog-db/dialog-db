@@ -695,10 +695,31 @@ pub(crate) fn used_by(claim: &str) -> &'static str {
 
 /// The first of `members`, a record's that a document declares, that is not
 /// spelled as a declared name is.
-pub(super) fn misspelled<'a>(members: impl IntoIterator<Item = &'a String>) -> Option<Error> {
-    members
-        .into_iter()
-        .find_map(|member| Some(Error::Unspelled(format!(":{member}"), unspelled(member)?)))
+pub(super) fn misspelled<'a>(
+    members: impl IntoIterator<Item = &'a String>,
+) -> Option<(&'a String, Error)> {
+    members.into_iter().find_map(|member| {
+        let why = unspelled(member)?;
+        Some((member, Error::Unspelled(format!(":{member}"), why)))
+    })
+}
+
+/// Why a document may not declare the relation `name`: its spelling
+/// ([`unspelled`](crate::syntax::unspelled)), or an attribute's, where it is
+/// written in full, `demo.grocery/to_do`.
+pub(super) fn misnamed(name: &str) -> Option<Error> {
+    let unstarred = name.trim_end_matches('*');
+    if attribute_shape(unstarred) {
+        return None;
+    }
+    let why = unspelled(unstarred)?;
+    let in_full = unstarred
+        .split_once('/')
+        .is_some_and(|(domain, _)| domain.contains('.'));
+    let refused = in_full
+        .then(|| validate_attribute(unstarred).err())
+        .flatten();
+    Some(refused.unwrap_or_else(|| Error::Unspelled(format!(":{name}"), why)))
 }
 
 impl Claim {
@@ -810,19 +831,30 @@ impl Claim {
     /// every declared name is ([`unspelled`](crate::syntax::unspelled)).
     pub fn read(tree: &Syntax) -> Result<Claim, Refusal> {
         let (claim, name_at) = Claim::marked(tree)?;
-        let unstarred = claim.name.trim_end_matches('*');
-        // One written in full is spelled as its attribute is.
-        if !attribute_shape(unstarred)
-            && let Some(why) = unspelled(unstarred)
-        {
-            return Err((name_at, Error::Unspelled(format!(":{}", claim.name), why)));
+        if let Some(error) = misnamed(&claim.name) {
+            return Err((name_at, error));
         }
-        if let Type::Record(members) = &claim.value
-            && let Some(error) = misspelled(members.iter().map(|(member, _)| member))
-        {
-            return Err((Path::new(), error));
+        if let Some((member, error)) = claim.misspelled() {
+            let member = tree
+                .locate(&Syntax::Reference(member.clone()))
+                .or_else(|| tree.locate(&super::keyword(member)));
+            return Err((member.unwrap_or_default(), error));
         }
         Ok(claim)
+    }
+
+    /// What is wrong with how the claim's name or a member's is spelled.
+    #[cfg(feature = "repository")]
+    pub(crate) fn unspelled(&self) -> Option<Error> {
+        misnamed(&self.name).or_else(|| Some(self.misspelled()?.1))
+    }
+
+    /// The first member of the claim's record that is misspelled.
+    fn misspelled(&self) -> Option<(&String, Error)> {
+        let Type::Record(members) = &self.value else {
+            return None;
+        };
+        misspelled(members.iter().map(|(member, _)| member))
     }
 
     /// [`read`](Self::read), whatever the names are spelled as: of a claim an
@@ -833,7 +865,7 @@ impl Claim {
         if let Some((domain, name)) = claim
             .name
             .split_once('/')
-            .filter(|_| attribute_shape(&claim.name))
+            .filter(|_| attribute_shape(claim.name.trim_end_matches('*')))
         {
             let short = format!("{}/{name}", domain.rsplit('.').next().unwrap_or(domain));
             return Err((

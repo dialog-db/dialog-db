@@ -11,11 +11,14 @@ use std::sync::Arc;
 
 use crate::Error;
 use crate::diagnostic::Diagnostic;
-use crate::syntax::{Named, Syntax, WHILE, unspelled};
+use crate::syntax::{Named, Syntax, WHILE};
+#[cfg(feature = "repository")]
+use crate::syntax_rules::is_marked;
 use crate::written::{Path, Segment};
 
 use super::claim::{
-    Cardinality, Claim, Concept, Defined, Derivation, Relations, Type, attribute_shape, misspelled,
+    Cardinality, Claim, Concept, Defined, Derivation, Relations, Type, attribute_shape, misnamed,
+    misspelled,
 };
 use super::expand::{Expanded, Walk, Words, owned, placed, several};
 use super::resolve::Judged;
@@ -787,6 +790,12 @@ fn keep_derived(
     relations.derive_fresh(at, derivation);
 }
 
+/// Whether an expansion marked `name`: with no rule about syntax, none did.
+#[cfg(not(feature = "repository"))]
+fn is_marked(_: &str) -> bool {
+    false
+}
+
 /// The claim the rule `core`, of the form `tree`, derives into, as
 /// `relations` type its body: the claim it expands to, `declared`, typed
 /// by its body. A concept of a short name derives into the claim a
@@ -831,13 +840,11 @@ fn declare_concept(
     let claimed = !relations.declared(name).iter().all(|claim| claim.concept);
     // A name a claim declares was read there. One written in full is spelled
     // as its attribute is, and one an expansion marked as nobody writes it.
-    let unstarred = name.trim_end_matches('*');
     if !claimed
-        && !attribute_shape(unstarred)
-        && !crate::syntax_rules::is_marked(name)
-        && let Some(why) = unspelled(unstarred)
+        && !is_marked(name)
+        && let Some(error) = misnamed(name)
     {
-        return Err(crate::Error::Unspelled(format!(":{name}"), why));
+        return Err(error);
     }
     let infers = declared.is_some() || !claimed;
     if infers && let Some(error) = resolve::disjoint_member(&head.form, &core.when, relations) {
@@ -847,7 +854,7 @@ fn declare_concept(
     // by its head.
     if infers
         && !view
-        && let Some(error) = misspelled(members.iter().map(|(member, _)| member))
+        && let Some((_, error)) = misspelled(members.iter().map(|(member, _)| member))
     {
         return Err(error);
     }
