@@ -31,7 +31,7 @@
 //! the rule is written ([`unclaimed`]), as far as the template says that the
 //! name is a relation. Any other name with no claim of the author's means what
 //! the document that uses the macro says, and so does a name the form gives. A name a
-//! concept defines is claimed by no one: it is read by its name, in every
+//! view defines is claimed by no one: it is read by its name, in every
 //! document.
 
 use std::collections::{BTreeMap, BTreeSet};

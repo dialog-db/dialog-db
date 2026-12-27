@@ -400,6 +400,7 @@ async fn it_takes_the_example_of_the_guide() -> Result<()> {
     let mut notebook = open(&[
         "(claim (:shop/request any) :demo.shop/request)",
         "(assert (note:1 :shop/request `(shop/buy item:2 2)))",
+        "(claim (:shop/wanted entity) :demo.shop/wanted)",
         "(concept (?note :shop/wanted ?item) (?note :shop/request `(shop/buy ?item ... _)))",
     ])
     .await?;
