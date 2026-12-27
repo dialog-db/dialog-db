@@ -18,7 +18,7 @@ pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
     if let Some(the) = relation_said(form) {
         return Err(wrong(
             the,
-            "follows `:the`, and a concept or a view says `:the` nowhere: its relation is a claim \
+            "follows `:the`, and a rule written with `assert`, or a view, says `:the` nowhere: its relation is a claim \
              declared for it, or written in full in its head, `(?item :demo.grocery/item {…})`",
         ));
     }

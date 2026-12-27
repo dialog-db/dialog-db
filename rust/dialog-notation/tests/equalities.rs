@@ -22,7 +22,8 @@ const CLAIMS: &str = "(claim (:c/any* any) :xyz.c/any)
     (claim (:c/integer* integer) :xyz.c/integer)
     (claim (:c/r* {:m any}) :xyz.c/r)
     (claim (:out/v* any) :xyz.out/v)
-    (claim (:out/w* any) :xyz.out/w)";
+    (claim (:out/w* any) :xyz.out/w)
+    (claim (:k/v* {:v any}) :xyz.k/v)";
 
 /// Check `text` and tell `analyzer` it is on the branch, as a host does once
 /// it is applied: a later document is read beside what it defines.

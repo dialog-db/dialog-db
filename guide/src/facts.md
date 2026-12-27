@@ -80,13 +80,36 @@ A value is one of eight types. Each type has a number, and that number is writte
 | `07` | `record:` | opaque structured bytes |
 | `08` | `symbol:` | a relation name used as a value |
 | `09` | `number:` | `2`, `-3`, `1.5` |
-| `16` | `composite:` | `{:name "Eggs" :done false}`, a map, a list or a set of values |
+| `16` | `composite:` | `{:name "Eggs" :done false}`, a map, a tuple, a list or a set of values |
 
 The types are themselves identified by entities. `text:` is a URI like `item:1`, one that happens to have nothing after its scheme, and it names the type everywhere a type is written down: in an attribute's declaration, in a rule, and in the hash that gives an attribute its identity. So a type is something facts can be about, like anything else. In Dialog's notation a type is written as a word, `text` for `text:` and `natural8` for `natural:8` (see [Definitions](./definitions.md)).
 
 Composite values are new in 0.6, and a replica on an older release cannot read a fact that holds one.
 
 An entity value is how facts link things together. If Bob adds `the demo.grocery/store of item:2 is store:corner-shop`, the item now points at a store, and the store can have facts of its own.
+
+### Forms
+
+Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a form can be a value. A backtick before it says so, under an attribute that takes `any` value:
+
+```clj
+(claim (:shop/request any) :demo.shop/request)
+
+(assert (note:1 :shop/request `(shop/buy item:2 2)))
+```
+
+A variable in the form is the value it is bound to. Where a form is read, a variable takes the part that stands in its place, and `... _` takes the parts after it:
+
+```clj
+(claim (:shop/wanted entity) :demo.shop/wanted)
+
+(concept (?note :shop/wanted ?item)
+  (?note :shop/request `(shop/buy ?item ... _)))
+```
+
+A form is a list: `` `(1 2) `` is the list of `1` and `2`, and `[1 2]` is a tuple, another value. A name in a form, such as `shop/buy`, is a symbol.
+
+After a quote, `'(shop/buy ?item)`, a variable stands for itself. An answer shows a form this way: `(note:1 :shop/request '(shop/buy item:2 2))`.
 
 ### Numbers
 

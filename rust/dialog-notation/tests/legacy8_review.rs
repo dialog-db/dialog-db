@@ -450,14 +450,17 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
     Ok(())
 }
 
-/// Class 2, a concept. A field of a concept that infers its claim holds any
-/// value, so it holds what arithmetic makes of a sized number whole: `200`
-/// read as a `natural8` and `100` are `300` (#1785). A claim that declares
-/// the field a `natural8` holds nothing past the range.
+/// Class 2, a concept. A field claimed as `any` holds what arithmetic makes
+/// of a sized number whole: `200` read as a `natural8` and `100` are `300`
+/// (#1785). A claim that declares the field a `natural8` holds nothing past
+/// the range.
 #[dialog_common::test]
-async fn it_concludes_a_sized_operands_sum_whole_in_an_inferred_concept() -> Result<()> {
+async fn it_concludes_a_sized_operands_sum_whole_in_a_field_of_any() -> Result<()> {
     for (claim, expected) in [
-        ("", vec!["(x:1 :c/z {:v 300})", "(x:2 :c/z {:v 106})"]),
+        (
+            "(claim (:c/z {:v any}) :xyz.c/z)",
+            vec!["(x:1 :c/z {:v 300})", "(x:2 :c/z {:v 106})"],
+        ),
         (
             "(claim (:c/z {:v natural8}) :xyz.c/z)",
             vec!["(x:2 :c/z {:v 106})"],

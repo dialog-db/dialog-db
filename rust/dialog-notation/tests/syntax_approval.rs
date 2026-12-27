@@ -28,11 +28,11 @@ const WAYS: [Eval; 2] = [Eval::Inverted, Eval::Engine];
 
 /// Three rules, each with an expansion of its own for `(app/overdue …)`;
 /// the first two take `(app/due …)` too.
-const FLAG: &str = r#"(deduce (?f :syntax-expansion* `(assert (?t :todo/overdue true))) :name :app/flag
+const FLAG: &str = r#"(deduce (?f :syntax-expansion* `(assert (?t :todo/overdue true))) @name :app/flag
   (?f :syntax-form `(app/overdue ?t)))"#;
-const LATE: &str = r#"(deduce (?f :syntax-expansion* `(assert (?t :todo/late true))) :name :app/late
+const LATE: &str = r#"(deduce (?f :syntax-expansion* `(assert (?t :todo/late true))) @name :app/late
   (?f :syntax-form `(app/overdue ?t)))"#;
-const NOTE: &str = r#"(deduce (?f :syntax-expansion* `(assert (?t :todo/note "overdue"))) :name :app/note
+const NOTE: &str = r#"(deduce (?f :syntax-expansion* `(assert (?t :todo/note "overdue"))) @name :app/note
   (?f :syntax-form `(app/overdue ?t)))"#;
 
 /// The claims of what the expansions write.

@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
 use crate::data;
-use crate::syntax::Syntax;
+use crate::syntax::{Syntax, WHILE};
 use crate::written::{Path, Segment};
 
 use super::claim::Relations;
@@ -278,20 +278,18 @@ enum Premises {
 
 fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises> {
     let operand = tree.operand()?;
-    match tree.applies()? {
+    match tree.word()? {
         "select" => Some(Premises::Items(0)),
-        "concept" | "rule" | "deduce" | "induce"
+        WHILE | "rule" | "deduce" | "induce"
             if matches!(operand.items.first(), Some(Syntax::Map(_)))
                 || operand.terms.contains_key("when") =>
         {
             Some(Premises::When)
         }
-        "concept" | "rule" | "deduce" => Some(Premises::Items(1)),
+        WHILE | "rule" | "deduce" => Some(Premises::Items(1)),
         // A display macro's view, `(view/html head premise…)`, is read
         // as the concept it expands to.
         word if display(word) => Some(Premises::Items(1)),
-        // A write with premises: what it writes, then what must hold.
-        "assert" | "retract" if operand.items.len() > 1 => Some(Premises::Items(1)),
         _ => None,
     }
 }
@@ -836,7 +834,7 @@ fn lift_head(
     // derived by the concept, never folded into.
     if defined.contains(named) {
         return Err(refuse(Error::Unsupported(format!(
-            "{head} folds the select's rows into {relation_name}, a concept's relation: a \
+            "{head} folds the select's rows into {relation_name}, which a rule concludes: a \
              select's head folds into a claim of a word whose values are ordered, \
              `integer`, `natural`, `float`, `text` or `entity`"
         ))));
@@ -854,7 +852,7 @@ fn lift_head(
     // (to confirm: folding into the others).
     if claim.concept || !matches!(&claim.value, super::claim::Type::Word(word) if ordered(word)) {
         let kind = match claim.concept {
-            true => "a concept's relation".to_string(),
+            true => "which a rule concludes".to_string(),
             false => format!("a claim of {}", claim.value.form()),
         };
         return Err(refuse(Error::Unsupported(format!(
@@ -905,7 +903,7 @@ fn lift_head(
         };
         return Err(refuse(Error::Unsupported(format!(
             "{head} folds the select's rows, and {the}{premises} {fold} as well: fold {read} in \
-             a concept, and select the fold over the concept"
+             a rule, and select the fold over what it concludes"
         ))));
     }
     let mut bound = BTreeMap::new();
@@ -972,9 +970,9 @@ fn lift_head(
     });
     if by_a_concept(&out) || tied_to_a_concept {
         return Err(refuse(Error::Unsupported(format!(
-            "{head} folds ?{out}, which a concept's read binds: a select's head folds a \
-             value a read of a claim binds; select the concept's fold in the concept, or \
-             read the claims the concept reads"
+            "{head} folds ?{out}, which a read of what a rule concludes binds: a select's head \
+             folds a value a read of a claim binds; fold it in the rule, or read the claims the \
+             rule reads"
         ))));
     }
     let types = super::view::types_checked(rest, relations, super::Claim::written);
@@ -1352,7 +1350,7 @@ fn folding(
             return Err(Error::Refused(format!(
                 "{premise} folds the entries at ?{name}, and another premise reads \
                  ?{name}: what a fold reads is its own, `{{_ ({word} ?{out})}}` folds \
-                 every entry, and a key read elsewhere is read in a concept that keeps \
+                 every entry, and a key read elsewhere is read in a rule that keeps \
                  each entry, folded where it is read"
             )));
         }
@@ -1403,7 +1401,7 @@ fn folding(
         lifted.claims.push(claim);
         lifted.rules.push(rule);
         // A select reporting the fold answers it as the relation
-        // folded, `(app.board b:1 score: 2)`.
+        // folded, `(app.board {:of b:1 :score 2})`.
         if let Some((domain, name)) = relations
             .claims(named)
             .first()
@@ -1437,6 +1435,7 @@ fn folding(
 fn placed(tree: Syntax, name: &str, value: &Syntax) -> Syntax {
     match tree {
         Syntax::Variable(found) if found == name => value.clone(),
+        Syntax::Application(..) if tree.applies() == Some(crate::primitive::QUOTE) => tree,
         Syntax::Application(operator, mut operand) => {
             operand.items = operand
                 .items
@@ -1537,6 +1536,7 @@ pub(super) fn unnamed(tree: &Syntax) -> Syntax {
 fn renamed(tree: Syntax, from: &str, to: &str) -> Syntax {
     match tree {
         Syntax::Variable(name) if name == from => Syntax::Variable(to.to_string()),
+        Syntax::Application(..) if tree.applies() == Some(crate::primitive::QUOTE) => tree,
         Syntax::Application(operator, mut operand) => {
             operand.items = operand
                 .items

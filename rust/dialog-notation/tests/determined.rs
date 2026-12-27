@@ -231,8 +231,10 @@ async fn it_elects_one_card_across_two_definitions_of_an_unstarred_concept() -> 
     const CLAIMS: &str = r#"
 (claim (:doc/imported-title text) :app.doc/imported-title)
 (claim (:doc/edited-title text) :app.doc/edited-title)"#;
-    const IMPORTED: &str = "(concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))";
-    const EDITED: &str = "(concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))";
+    const IMPORTED: &str = "(claim (:doc/card {:title text}) :app.doc/card)
+                            (concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))";
+    const EDITED: &str = "(claim (:doc/card {:title text}) :app.doc/card)
+                          (concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))";
     for (first, second) in [(IMPORTED, EDITED), (EDITED, IMPORTED)] {
         let mut notebook = Notebook::open().await?;
         notebook
@@ -389,6 +391,7 @@ async fn it_stands_a_member_written_under_two_keys_at_its_least() -> Result<()> 
 fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
     let (refused, steps) = refusal(
         "(claim (:doc/local-card {:state [:draft :published] :title text}) :app.doc/local-card)
+(claim (:doc/card {:state any :title text}) :app.doc/card)
 (concept (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
   (?d :doc/local-card {:state ?state :title ?t}))",
     )?;
