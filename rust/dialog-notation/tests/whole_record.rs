@@ -10,7 +10,8 @@ use anyhow::{Context, Result};
 #[path = "support/session.rs"]
 mod session;
 
-use dialog_notation::{Analyzer, Error, Mistyped, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Mistyped, Step};
 use session::Notebook;
 
 const CLAIMS: &str = "(claim (:out/r* {:a text}) :xyz.out/r)
@@ -228,13 +229,16 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
             .into_iter()
             .skip_while(|part| !part.starts_with('{'))
             .collect();
-        let [of, as_written, claim @ ..] = ways.as_slice() else {
+        let [of, as_written, more @ ..] = ways.as_slice() else {
             panic!("{program}: {said}");
         };
+        let (claim, beside): (Vec<&str>, Vec<&str>) =
+            more.iter().partition(|part| part.starts_with("(claim"));
         let mut by_name = concluded(
             &format!(
-                "{definitions} (deduce (?x :{out} {as_written}) {})",
-                read.replace("?v", of)
+                "{definitions} (deduce (?x :{out} {as_written}) {} {})",
+                read.replace("?v", of),
+                beside.join(" ")
             ),
             out,
         )
@@ -343,10 +347,19 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
     ] {
         let whole = misfit(&program).await?.whole.expect("a record is written");
         assert!(quoted(&whole).contains(&":b (option natural)"), "{whole}");
-        said.insert(whole);
-        // The claim typed so, and the read without `option`.
+        said.insert(whole.clone());
+        // The claim typed so, the premise beside it, and the read without
+        // `option`, which the claim read lets.
         let taken = program.replace("out/both*", "out/may*");
         assert_eq!(concluded(&taken, "out/may*").await?.len(), 2, "{taken}");
+        let premise = "(natural ?b)";
+        assert!(quoted(&whole).contains(&premise), "{whole}");
+        let taken = program.replace("(?x :in/t ?a)", &format!("(?x :in/t ?a) {premise}"));
+        assert_eq!(
+            concluded(&taken, "out/both*").await?,
+            ["(c:1 :out/both* {:a \"t\" :b 1})"],
+            "{taken}"
+        );
         let taken = program
             .replace("(option ?b)", "?b")
             .replace("(option ?c)", "?c");
@@ -701,16 +714,17 @@ async fn it_judges_no_write_into_a_relation_with_no_written_claim() -> Result<()
 
 /// A rule that writes a record whole and is taken compiles to the rule it
 /// was, so one a replica holds is the one its document writes again: the
-/// identities are those of integration before the check.
+/// identities are those of integration before the check, which stored a
+/// `deduce`'s member that names no layer as one written `:in _` is now.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
     for (rule, expected) in [
         (
-            "(deduce (?t :out/r* ?v) (?t :in/same* ?v))",
+            "(deduce (?t :out/r* ?v) (?t :in/same* ?v :in _))",
             "rule:4qyHC12iJpvcXWfBPVKZK9A8MidkyQqwovdwN5bJCMAk",
         ),
         (
-            "(deduce (?t :out/may* ?v) (?t :in/more* ?v))",
+            "(deduce (?t :out/may* ?v) (?t :in/more* ?v :in _))",
             "rule:52sEQe5ER1dUxU5KDVh9KoNecJpx11Xq3ScTR2B74Nbn",
         ),
         (

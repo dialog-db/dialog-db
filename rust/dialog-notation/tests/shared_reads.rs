@@ -9,7 +9,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, apply, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 
 #[cfg(target_arch = "wasm32")]

@@ -1720,8 +1720,8 @@ async fn needing_rename_scenario<S: PeerSpace>(
 /// derives from it. A second run commits nothing.
 ///
 /// `marked`, a deduction concluding into `control:`, concludes into the
-/// channel once renamed, which a deduction may not (a deduced fact is in
-/// no layer, the maintainer's decision): it is renamed all the same, set
+/// channel once renamed, which a deduction may not (a channel's facts last
+/// one invocation): it is renamed all the same, set
 /// aside and reported under `dialog.rule/invalid` and `dialog.rule/error`
 /// (`RulesUpgraded::set_aside`), and every other rule answers as before.
 async fn control_rename_scenario<S: PeerSpace>(
@@ -1846,7 +1846,7 @@ async fn control_rename_scenario<S: PeerSpace>(
         }
 
         // `marked`, a deduction into `control:`, concludes into the
-        // channel once renamed, and a deduced fact is in no layer: it is
+        // channel once renamed, which no deduction may: it is
         // renamed and set aside, reported where a query reads it, and
         // every other rule answers as before (below).
         let marked = channel[4].this();

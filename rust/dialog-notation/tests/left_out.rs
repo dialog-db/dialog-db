@@ -18,8 +18,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::Result;
 use dialog_corpus::{Changes, Entity, Statement as _};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::check;
 use dialog_notation::store::Read;
-use dialog_notation::{Analyzer, ApplyError, LeftOut, Segment, Severity, Step, apply, check};
+use dialog_notation::{Analyzer, ApplyError, LeftOut, Segment, Severity, Step, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::descriptor::ConceptDescriptor;
@@ -185,8 +186,8 @@ async fn it_says_a_rule_left_out_as_a_warning_at_its_form() -> Result<()> {
     Ok(())
 }
 
-/// A rule a peer wrote whose head names a layer variable, which no rule
-/// may, is said with the variable as its author wrote it: the stored body
+/// A rule a peer wrote whose head names a layer its body binds to a text,
+/// which is no layer, is said with the variable as its author wrote it: the stored body
 /// names it `?~1`, and the warning, the author's `?place`, as the source
 /// map kept beside the rule has it.
 #[dialog_common::test]
@@ -203,7 +204,7 @@ async fn it_says_the_layer_of_a_rule_left_out_as_its_author_wrote_it() -> Result
             "assert": { "with": { "base": { "the": "xyz.test/base", "as": "boolean:" } } },
             "where": { "this": { "?": { "name": "this" } }, "base": { "?": { "name": "p" } } }
         }, {
-            "assert": { "with": { "at": { "the": "xyz.test/at", "as": "entity:" } } },
+            "assert": { "with": { "at": { "the": "xyz.test/at", "as": "text:" } } },
             "where": { "this": { "?": { "name": "this" } }, "at": place }
         }]
     }))?;
