@@ -450,31 +450,35 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
     Ok(())
 }
 
-/// Class 2, a concept. A concept whose field arithmetic of a sized type
-/// makes, its claim inferred, concludes nothing past the range: no
-/// `natural8` `300`.
+/// Class 2, a concept. A field claimed as `any` holds what arithmetic makes
+/// of a sized number whole: `200` read as a `natural8` and `100` are `300`
+/// (#1785). A claim that declares the field a `natural8` holds nothing past
+/// the range.
 #[dialog_common::test]
-async fn it_concludes_nothing_past_the_range_in_an_inferred_concept() -> Result<()> {
-    let mut notebook = notebook(&[
-        ("xyz.a/n8", "x:1", Value::UnsignedInt(200)),
-        ("xyz.a/n8", "x:2", Value::UnsignedInt(6)),
-    ])
-    .await?;
-    notebook
-        .submit(
-            "(claim :c/z :the xyz.c/z :as {:v any})
-                 (assert (?p :c/z {:v ?r}) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))",
-        )
+async fn it_concludes_a_sized_operands_sum_whole_in_a_field_of_any() -> Result<()> {
+    for (claim, expected) in [
+        (
+            "(claim :c/z :the xyz.c/z :as {:v any})",
+            vec!["(x:1 :c/z {:v 300})", "(x:2 :c/z {:v 106})"],
+        ),
+        (
+            "(claim :c/z :the xyz.c/z :as {:v natural8})",
+            vec!["(x:2 :c/z {:v 106})"],
+        ),
+    ] {
+        let mut notebook = notebook(&[
+            ("xyz.a/n8", "x:1", Value::UnsignedInt(200)),
+            ("xyz.a/n8", "x:2", Value::UnsignedInt(6)),
+        ])
         .await?;
-    let found = rows(&mut notebook, "(select (?p :c/z ?v))")
-        .await
-        .map_err(|error| anyhow::anyhow!(error))?;
-    assert!(
-        found
-            .iter()
-            .all(|row| !row.contains("300") && !row.contains(" 44")),
-        "{found:?}"
-    );
+        let concept = "(assert (?p :c/z {:v ?r}) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))";
+        notebook.submit(&format!("{claim} {concept}")).await?;
+        let mut found = rows(&mut notebook, "(select (?p :c/z ?v))")
+            .await
+            .map_err(|error| anyhow::anyhow!(error))?;
+        found.sort();
+        assert_eq!(found, expected, "{claim}");
+    }
     Ok(())
 }
 
