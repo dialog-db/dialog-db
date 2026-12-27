@@ -100,6 +100,15 @@ What this changes for you:
 Why: "Person across devices should be called Persona" (the maintainer,
 2026-12-27).
 
+#### Compatibility and migration
+
+- The name of the vault a peer acts for is stored, and moves from `account`
+  to `persona` (#2035). The vault's DID stays, and with it what it was
+  delegated and what is sealed to it. `Branch::migrate`, on the branch that
+  keeps a peer's state (`Peer::state`), moves it, and until then the peer has
+  no authority. A device on 0.5 that shares the
+  state branch looks for `account` and no longer finds it.
+
 ### Breaking: a retraction through a plain name takes the last value alone
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -326,12 +335,6 @@ how a claim comes to hold.
   and then can neither pull nor push. A pull of what it wrote meanwhile puts the
   replica back to not migrated: run the same migration again. Stores written by builds between
   0.5.0 and this release are not provided for.
-- The name of the vault a peer acts for is stored, and moves from `account`
-  to `persona` (#2035). The vault's DID stays, and with it what it was
-  delegated and what is sealed to it. `Branch::migrate`, on the branch that
-  keeps a peer's state (`Peer::state`), moves it, and until then the peer has
-  no authority. A device on 0.5 that shares the
-  state branch looks for `account` and no longer finds it.
 - A rule keeps its identity through the change of spelling, so nothing stored is
   rewritten and there is nothing to run. A stored macro whose template writes
   `(deduce HEAD premise…)` is refused where it is used. No release ships
