@@ -1987,6 +1987,7 @@ mod tests {
             Error::Misnamed(..) => "misnamed",
             Error::Disjoint(..) => "disjoint",
             Error::Supplants(..) => "supplants",
+            Error::ClaimlessConcept(..) => "claimless-concept",
             Error::RetractedPart(..) => "retracted-part",
             Error::ByName(..) => "by-name",
             Error::Shape(_) => "shape",
@@ -2054,15 +2055,18 @@ mod tests {
             vec![
                 "(claim (:todo/text text) :xyz.todo/text)",
                 "(claim (:out/n text) :xyz.out/n)",
-                "(concept (?t :task/item {:title ?x}) (?t :todo/text ?x))",
+                "(claim (:task/item {:title text}) :demo.task/item)
+                 (concept (?t :task/item {:title ?x}) (?t :todo/text ?x))",
                 "(deduce (?t :out/n ?x) (?t :task/item {:title ?x}))",
                 "(select (?t :task/item {:title ?x}))",
             ],
             // A concept over another concept beside what reads it.
             vec![
                 "(claim (:alt/text text) :xyz.alt/text)",
-                "(concept (?a :alt/card {:text ?x}) (?a :alt/text ?x))",
-                "(concept (?d :doc/plain {:text ?x}) (?d :alt/card {:text ?x}))",
+                "(claim (:alt/card {:text text}) :xyz.alt/card)
+                 (concept (?a :alt/card {:text ?x}) (?a :alt/text ?x))",
+                "(claim (:doc/plain {:text any}) :demo.doc/plain)
+                 (concept (?d :doc/plain {:text ?x}) (?d :alt/card {:text ?x}))",
                 "(select (?d :doc/plain {:text ?x}))",
             ],
         ];
@@ -2092,6 +2096,7 @@ mod tests {
             r#"(claim (:todo/text text) :xyz.todo/text)
                (claim (:todo/state* [:open :done]) :xyz.todo/state)
                (claim (:todo/list entity) :xyz.todo/list)
+               (claim (:todo/card* {:list entity :state [:done :open] :text text}) :xyz.todo/card)
                (concept (?t :todo/card* {:text ?x :state ?s :list ?l})
                  (?t :todo/text ?x)
                  (?t :todo/state* ?s)
@@ -2343,11 +2348,13 @@ mod tests {
 
     const LIST: &str = "(claim (:todo/text text) :xyz.todo/text)
 (claim (:todo/list entity) :xyz.todo/list)
+(claim (:todo/item {:list entity :text text}) :xyz.todo/item)
 (concept (?t :todo/item {:text ?x :list ?l})
   (?t :todo/text ?x)
   (?t :todo/list ?l))
 
 (claim (:list/items* {position entity}) :xyz.list)
+(claim (:list/entry* {:item entity :key text}) :demo.list/entry)
 (concept (?l :list/entry* {:key ?k :item ?i})
   (?l :list/items* {?k ?i}))
 ";
@@ -2414,7 +2421,7 @@ mod tests {
         );
         let checked = check(&Analyzer::new()?, &text);
         assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics);
-        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(checked.step_forms.len(), checked.steps.len());
         assert!(
             checked
@@ -2422,8 +2429,8 @@ mod tests {
                 .iter()
                 .any(|step| matches!(step, Step::Assert(_)))
         );
-        assert!(checked.step_forms.contains(&6));
-        assert!(checked.step_forms.contains(&7));
+        assert!(checked.step_forms.contains(&8));
+        assert!(checked.step_forms.contains(&9));
         Ok(())
     }
 
@@ -2452,10 +2459,10 @@ mod tests {
             panic!("one refusal: {:?}", checked.diagnostics);
         };
         assert!(matches!(refusal.refusal, Some(Error::Unknown(_))));
-        assert_eq!(refusal.path.first(), Some(&Segment::Item(6)));
-        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(refusal.path.first(), Some(&Segment::Item(8)));
+        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5, 6, 7]);
         assert!(!checked.steps.is_empty());
-        assert!(checked.step_forms.contains(&7));
+        assert!(checked.step_forms.contains(&9));
         // The steps carry the rule's description, as `check` gives it.
         assert!(
             checked
@@ -2546,13 +2553,13 @@ mod tests {
         let claims = "(claim (:b/n text) :xyz.b/n)
                       (claim (:b/m text) :xyz.b/m)
                       (claim (:b/o text) :xyz.b/o)";
-        let counts = "(concept (?t :c/n ?n) (?t :b/n ?n) (?t :b/m (count ?m)))";
+        let counts = "(concept (?t :app.c/n ?n) (?t :b/n ?n) (?t :b/m (count ?m)))";
         // Two rules, the second of which the compiler refuses.
         let refused = "(select (?t :b/n ?n) (?t :b/m (count ?m)) (unless (?t :b/o ?q)))";
-        let plain = "(concept (?t :c/o ?o) (?t :b/o ?o))";
+        let plain = "(concept (?t :app.c/o ?o) (?t :b/o ?o))";
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.
-        let shape = "(concept (?t :c/v {:l [... #{?n}]}) (?t :b/m _) (?t :b/n ?n))";
+        let shape = "(concept (?t :app.c/v {:l [... #{?n}]}) (?t :b/m _) (?t :b/n ?n))";
         let steps = |checked: &Checked, at: usize| -> Vec<String> {
             let steps = checked.steps.iter().zip(&checked.step_forms);
             let of = steps.filter(|(_, form)| **form == at);

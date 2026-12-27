@@ -195,6 +195,7 @@ async fn answers_one_body_alike_however_it_is_asked<E: Writer>(mut space: Space<
         definitions += &format!(
             "(claim (:o/shown{at}* text) :app.out/shown{at})
              (deduce (?d :o/shown{at}* ?n) {body})
+             (claim (:o/held{at}* {{:n text}}) :app.o/held{at})
              (concept (?d :o/held{at}* {{:n ?n}}) {body})\n"
         );
         for select in [
@@ -659,8 +660,8 @@ async fn reads_a_type_on_a_circle_in_each_layer<E: Writer>(mut space: Space<E>) 
         ("(?t :k/x (integer ?v) :in ?l)", vec![]),
         ("(?t :k/x (text ?v) :in ?l)", vec!["\"x\"", "\"y\""]),
         ("(?t :k/e ?v :in ?l)", vec!["\"x\"", "\"y\""]),
-        ("(?t :k/f (integer ?v) :in ?l)", vec![":memory", ":session"]),
-        ("(?t :k/f 3 :in ?l)", vec![":memory", ":session"]),
+        ("(?t :k/f (integer ?v) :in ?l)", vec!["3", "3"]),
+        ("(?t :k/f 3 :in ?l)", vec!["3", "3"]),
         ("(?t :k/f (integer ?v) :in _)", vec!["3"]),
     ];
     let selects: Vec<_> = (reads.iter())
@@ -675,11 +676,12 @@ async fn reads_a_type_on_a_circle_in_each_layer<E: Writer>(mut space: Space<E>) 
     ];
     let answers = space.answers(&selects, &facts).await?;
     for ((read, values), rows) in reads.iter().zip(answers) {
-        assert_eq!(rows.len(), values.len(), "{read}: {rows:?}");
-        for value in values {
-            let held = |row: &&String| row.contains(&format!(" {value}"));
-            assert_eq!(rows.iter().filter(held).count(), 1, "{read}: {rows:?}");
-        }
+        let (_, relation) = (read.split_once(' ')).context("a relation")?;
+        let (relation, _) = relation.split_once(' ').context("a value")?;
+        let expected: Vec<_> = (values.iter())
+            .map(|value| format!("(t:1 {relation} {value})"))
+            .collect();
+        assert_eq!(rows, expected, "{read}");
     }
     Ok(())
 }

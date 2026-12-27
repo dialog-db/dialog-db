@@ -608,15 +608,14 @@ async fn it_uses_a_stored_rule_that_names_what_it_writes_inside() -> Result<()> 
 }
 
 /// What is said of a rule about syntax is judged by every definition of the
-/// text: a relation a concept beside it derives takes no fact.
+/// text: a relation a view beside it derives takes no fact.
 #[dialog_common::test]
 async fn it_refuses_a_derived_relation_said_of_a_rule_about_syntax() -> Result<()> {
     let (reader, branch) = replica(vec![stored(&tree(HAIL)?, &[])?]).await?;
     let text = format!(
-        "{GREETING} (claim (:my/tag* text) :demo.my/tag) \
-         (concept (?r :my/tag* ?x) (?r :app/greeting ?x)) \
+        "{GREETING} (view/html (?r :my/tag [:p ?x]) (?r :app/greeting ?x)) \
          (app/greet person:1 \"hi\") {}",
-        GREET.replace("}})", "}} @my/tag* \"a\")")
+        GREET.replace("}})", "}} @my/tag {:html \"a\"})")
     );
     let checked = check(&Analyzer::new()?, &branch, &text, &reader).await?;
     let refusals: Vec<_> = checked.refusals().collect();
@@ -696,6 +695,8 @@ async fn it_keeps_the_name_of_a_form_no_rule_takes() -> Result<()> {
 const LIST: &str = "(claim (:grocery/done boolean) :demo.grocery/done)
   (claim (:grocery/note* text) :demo.grocery/note)
   (claim (:grocery/toggle {:item entity}) :demo.grocery/toggle)";
+const ONES: &str = "(claim (:app/one* boolean) :demo.app/one)
+  (claim (:app/two* boolean) :demo.app/two)";
 const TOGGLE: &str = "(concept (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
                                       (?item ?flag ?value)
                                       (?value boolean-not ?flipped)
@@ -785,7 +786,7 @@ async fn it_says_of_each_definition_what_is_said_of_the_form() -> Result<()> {
     let (reader, branch) = replica(vec![stored(&tree(BOTH)?, &[])?]).await?;
     let mut analyzer = Analyzer::new()?;
     let text = format!(
-        "{LIST} (app/both :app/one* :app/two* @name :app/pair @grocery/note* \"a\", \"b\")"
+        "{LIST} {ONES} (app/both :app/one* :app/two* @name :app/pair @grocery/note* \"a\", \"b\")"
     );
     let (checked, _) = run(&mut analyzer, &branch, &text, &reader).await?;
     assert!(
@@ -795,7 +796,7 @@ async fn it_says_of_each_definition_what_is_said_of_the_form() -> Result<()> {
     );
     let named: BTreeSet<Entity> = told_of(&checked).into_iter().map(|(of, _)| of).collect();
     let by_hand = format!(
-        "{LIST} (concept (?a :app/one* ?x) @name :app/pair (?a :grocery/done ?x))
+        "{LIST} {ONES} (concept (?a :app/one* ?x) @name :app/pair (?a :grocery/done ?x))
          (concept (?b :app/two* ?y) @name :app/pair (?b :grocery/done ?y))"
     );
     let by_hand = check(&Analyzer::new()?, &branch, &by_hand, &reader).await?;
@@ -816,9 +817,9 @@ async fn it_says_of_the_definition_alone_what_is_said_beside_a_write() -> Result
                 (?form :syntax-expansion* `(concept (?b ?one ?y) (?b :grocery/done ?y)))}})";
     let (reader, branch) = replica(vec![stored(&tree(kept)?, &[])?]).await?;
     let mut analyzer = Analyzer::new()?;
-    let text = format!("{LIST} (app/kept :app/one* @name :app/kept)");
+    let text = format!("{LIST} {ONES} (app/kept :app/one* @name :app/kept)");
     let by_hand =
-        format!("{LIST} (concept (?b :app/one* ?y) @name :app/kept (?b :grocery/done ?y))");
+        format!("{LIST} {ONES} (concept (?b :app/one* ?y) @name :app/kept (?b :grocery/done ?y))");
     let by_hand = check(&analyzer, &branch, &by_hand, &reader).await?;
     let (checked, _) = run(&mut analyzer, &branch, &text, &reader).await?;
     assert!(

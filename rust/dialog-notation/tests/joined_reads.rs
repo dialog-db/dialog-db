@@ -35,6 +35,7 @@ const CLAIMS: &str = r#"
 (claim (:a/y bytes) :xyz.a/y)
 (claim (:a/n8 natural8) :xyz.a/n8)
 (claim (:a/n64 natural64) :xyz.a/n64)
+(claim (:c/w {:v any}) :xyz.c/w)
 (claim (:a/i8 integer8) :xyz.a/i8)
 (claim (:a/f2 float) :xyz.a/f2)
 (claim (:a/n16 natural16) :xyz.a/n16)
@@ -319,8 +320,8 @@ async fn records() -> Result<Notebook> {
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     for concept in [
-        "(concept (?p :c/u {:v ?r}) (?p :a/any ?r))",
-        "(concept (?p :c/d {:v ?r}) (?p :a/f2 ?r))",
+        "(claim (:c/u {:v any}) :demo.c/u) (concept (?p :c/u {:v ?r}) (?p :a/any ?r))",
+        "(claim (:c/d {:v float}) :demo.c/d) (concept (?p :c/d {:v ?r}) (?p :a/f2 ?r))",
     ] {
         let (_, said) = notebook.submit(concept).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");

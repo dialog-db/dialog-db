@@ -487,7 +487,8 @@ async fn it_types_a_concept_field_made_by_arithmetic_as_what_it_makes() -> Resul
     .await?;
     notebook
         .submit(
-            "(concept (?p :c/s {:v ?r}) (?p :a/n ?x) ({:of ?x :with 1} math-sum ?r))
+            "(claim (:c/s {:v any}) :xyz.c/s)
+             (concept (?p :c/s {:v ?r}) (?p :a/n ?x) ({:of ?x :with 1} math-sum ?r))
              (concept (?p :c/q {:v ?r}) (?p :a/n ?x) ({:of ?x :by 2} math-quotient ?r))",
         )
         .await?;
@@ -839,7 +840,10 @@ async fn it_answers_differences_and_a_made_field_exactly() -> Result<()> {
         }
     }
     notebook
-        .submit("(concept (?p :c/s {:v ?r}) (?p :a/n ?x) ({:of ?x :with 1} math-sum ?r))")
+        .submit(
+            "(claim (:c/s {:v any}) :xyz.c/s)
+                 (concept (?p :c/s {:v ?r}) (?p :a/n ?x) ({:of ?x :with 1} math-sum ?r))",
+        )
         .await?;
     for (read, expected) in [
         ("(select (?p :c/s {:v 4}))", set(&["x:1"])),

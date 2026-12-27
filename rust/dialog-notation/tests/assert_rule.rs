@@ -20,6 +20,8 @@ const CLAIMS: &str = "
 (claim :grocery/done :the app.grocery/done :as boolean)
 (claim :grocery/open :the app.grocery/open :as text)
 (claim :grocery/tag* :the app.grocery/tag :as natural)
+(claim :grocery/card :the app.grocery/card :as {:name text})
+(claim :grocery/page :the app.grocery/page :as {:html any})
 (claim :grocery/top :the app.grocery/top :as {:tag natural})
 (claim :grocery/buy :the app.grocery/buy :as {:item entity})
 (claim :grocery/pick :the app.grocery/pick :as entity)";

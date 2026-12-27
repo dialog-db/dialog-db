@@ -31,8 +31,9 @@ use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, w
 /// starred relation is many.
 ///
 /// A short name, `:grocery/item`, derives into the claim of that name
-/// declared for it, or, where none is, into the claim it infers for itself,
-/// its record typed by its premises (`document.rs`).
+/// declared for it, and is refused where none is
+/// ([`Error::ClaimlessConcept`](crate::Error::ClaimlessConcept)). A view's
+/// infers its own, its record typed by its premises (`document.rs`).
 ///
 /// A head may name the layer it concludes in, `:in :session` or `:in
 /// ?layer`, as a `deduce`'s may (#1848). A head that is any other fact is

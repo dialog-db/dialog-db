@@ -168,6 +168,8 @@ A variable the pattern binds is replaced by what it bound. Any other variable in
 
 `?name` came from the pattern. `?t` and `?x` are the expansion's own. A variable that an expansion names only once is refused, since it joins nothing: it is either a misspelling or a place for `_`.
 
+A concept needs a claim of its name however it came about, so a document that says `(app/memo-kind :memo/kind)` declares `:memo/kind` as well.
+
 ## When two rules expand one form
 
 Every rule for an operator is in force at once, and every expansion is kept: that is what the star in `:syntax-expansion*` says. If a second rule gives `(app/greet person:ada "Hello")` another expansion, the form compiles to both.

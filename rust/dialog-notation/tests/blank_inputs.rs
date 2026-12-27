@@ -17,7 +17,8 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "(claim (:c/v natural) :xyz.c/v) (claim (:o/r* any) :xyz.o/r) \
-    (claim (:c/m natural) :xyz.c/m) (claim (:c/l any) :xyz.c/l)";
+    (claim (:c/m natural) :xyz.c/m) (claim (:c/l any) :xyz.c/l) \
+    (claim (:k/r* any) :xyz.k/r)";
 
 /// Each form that holds premises, one of them at the `%`.
 const FORMS: [&str; 5] = [

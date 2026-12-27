@@ -70,6 +70,7 @@ async fn a_document_may_define_a_macro_named_app_query() -> Result<()> {
         "{CARDS}\
          (deduce {{:when #{{(?f :syntax-form `(app/query ?head ?premise))}}\n\
                    :assert #{{(?f :syntax-expansion* `(concept ?head ?premise))}}}} @name :app/query)\n\
+         (claim :card/heading :the xyz.card/heading :as {{:title text}})\n\
          (app/query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))\n\
          (assert (card:a :card/title \"one\"))\n\
          (select (?c :card/heading {{:title ?t}}))"

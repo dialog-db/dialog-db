@@ -151,7 +151,10 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
                 format!(
                     "(claim (:o/rule{at}* any) :xyz.o/rule{at}) (deduce (?p :o/rule{at}* ?v) {body})"
                 ),
-                format!("(concept (?p :o/concept{at}* {{:v ?v}}) {body})"),
+                format!(
+                    "(claim (:o/concept{at}* {{:v any}}) :xyz.o/concept{at})
+                     (concept (?p :o/concept{at}* {{:v ?v}}) {body})"
+                ),
                 format!(
                     "(claim (:o/effect{at}* any) :xyz.o/effect{at})
                      (effect (?p :c/go ?g) @name :app/e{at} {body} (assert (?p :o/effect{at}* ?v)))"

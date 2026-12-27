@@ -44,12 +44,13 @@ pub fn text(text: impl Into<String>) -> Value {
 }
 
 /// The symbol a name is: itself where it has a domain, and of no
-/// domain otherwise.
+/// domain otherwise. A symbol of no domain is one however it is written,
+/// `todo` or `/todo`.
 pub fn symbol(name: &str) -> Result<Value, Error> {
-    let spelled = if domain(name) {
-        name.to_string()
-    } else {
-        format!("/{name}")
+    let spelled = match name.strip_prefix('/') {
+        _ if domain(name) => name.to_string(),
+        Some(bare) if !bare.is_empty() => name.to_string(),
+        _ => format!("/{name}"),
     };
     Relation::from_str(&spelled)
         .map(Value::Symbol)

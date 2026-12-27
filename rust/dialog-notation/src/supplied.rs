@@ -402,6 +402,7 @@ fn word(error: &Error) -> &str {
         Error::Misnamed(..) => "misnamed",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
+        Error::ClaimlessConcept(..) => "claimless-concept",
         Error::RetractedPart(..) => "retracted-part",
         Error::ByName(..) => "by-name",
         Error::Shape(_) => "shape",
