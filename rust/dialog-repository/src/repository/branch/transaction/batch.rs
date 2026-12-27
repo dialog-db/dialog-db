@@ -61,6 +61,7 @@ use crate::stack::durable::{
 };
 use crate::stack::layout::{Written, declared_in};
 use crate::stack::registry::{Registry, record as discovery};
+use crate::untyped::Untyped;
 use crate::{
     Branch, Cell, Checkpoint, CommitError, PublishError, QueryLayer, RemoteSite, Revision,
     SelectQuery, Snapshot, SnapshotClaims, Staged, TransactionQuery, TreeEnv, TreeReference,
@@ -1071,7 +1072,8 @@ impl TransactionPublish<&Branch> {
             base: branch.revision().map(|head| head.tree),
             env,
         };
-        let batch = Box::pin(self.commit.stage(Some(&names), env)).await?;
+        let staging: Untyped<'_, _> = Box::pin(self.commit.stage(Some(&names), env));
+        let batch = staging.await?;
         batch.publish().perform(env).await
     }
 }
@@ -1285,7 +1287,7 @@ impl TransactionCommit<&Branch> {
         };
         let root = base.as_ref().map(|head| head.tree.clone());
         let written = written_layers(stack.as_ref(), &self.changes);
-        let minted = Box::pin(mint_link(
+        let minting: Untyped<'_, _> = Box::pin(mint_link(
             View::at(Live::Branch(branch), base.as_ref()),
             |profile, issuer| branch.commit_identity(profile, issuer),
             self.changes,
@@ -1299,8 +1301,8 @@ impl TransactionCommit<&Branch> {
             self.tell,
             names,
             env,
-        ))
-        .await;
+        ));
+        let minted = minting.await;
         let (outcome, induced, shares, durables, dispatched, ticks, declared, owing, retractions) =
             match minted {
                 Ok(minted) => minted,
@@ -1459,7 +1461,7 @@ impl TransactionCommit<TransactionBatch> {
         let asleep = batch.owing.asleep();
         let written = written_layers(self.stack.as_ref(), &self.changes);
 
-        let minted = Box::pin(mint_link(
+        let minting: Untyped<'_, _> = Box::pin(mint_link(
             View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
             |_, issuer| (line.clone(), origin_of(&line, issuer)),
             self.changes,
@@ -1473,8 +1475,8 @@ impl TransactionCommit<TransactionBatch> {
             self.tell,
             None,
             env,
-        ))
-        .await;
+        ));
+        let minted = minting.await;
         let (outcome, induced, shares, durables, dispatched, ticks, declared, owing, retractions) =
             match minted {
                 Ok(minted) => minted,

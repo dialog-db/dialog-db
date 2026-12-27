@@ -13,6 +13,7 @@ use dialog_common::{Buffer, ConditionalSend, Held, Holds, Priority, Scheduler};
 use dialog_corpus::helpers::CountingBlocks;
 use dialog_corpus::tree::{Corpus, CorpusExt as _, spill_cache};
 use dialog_corpus::{ArchiveDelta, Cardinality, Fact, Instruction, Selector, Value};
+use dialog_effects::Rejection;
 use dialog_effects::archive::{self, ArchiveError, Get};
 use dialog_effects::blob::{self, BlobError, Read};
 use dialog_effects::prelude::*;
@@ -472,12 +473,19 @@ async fn it_tells_the_reader_what_went_wrong(address: SlowObjectsAddress) -> any
                     "status-404" => assert_eq!(block?, 0, "{told}"),
                     _ => {
                         let error = block.expect_err(&told).downcast::<ArchiveError>()?;
-                        let refused = matches!(error, ArchiveError::Authorization(_));
-                        assert!(
-                            refused || matches!(error, ArchiveError::Storage(_)),
-                            "{told}: {error:?}"
-                        );
-                        assert_eq!(refused, wrong.starts_with("status-40"), "{told}: {error:?}");
+                        let expected = match wrong {
+                            "status-401" | "status-403" => {
+                                matches!(error, ArchiveError::Authorization(_))
+                            }
+                            // A connection lost before or within the answer:
+                            // the remote did not answer.
+                            "short" | "closed" => matches!(
+                                error,
+                                ArchiveError::Rejected(Rejection::Unavailable { .. })
+                            ),
+                            _ => matches!(error, ArchiveError::Storage(_)),
+                        };
+                        assert!(expected, "{told}: {error:?}");
                     }
                 }
             }
@@ -486,6 +494,9 @@ async fn it_tells_the_reader_what_went_wrong(address: SlowObjectsAddress) -> any
                 let expected = match wrong {
                     "status-404" => matches!(error, BlobError::NotFound(_)),
                     "status-401" | "status-403" => matches!(error, BlobError::Authorization(_)),
+                    "short" | "closed" => {
+                        matches!(error, BlobError::Rejected(Rejection::Unavailable { .. }))
+                    }
                     _ => matches!(error, BlobError::Storage(_)),
                 };
                 assert!(expected, "{told}: {error:?}");
