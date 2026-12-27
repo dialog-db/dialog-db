@@ -932,7 +932,7 @@ pub(crate) fn unless_tied(premise: Premise, tied: &[(String, Value)]) -> Premise
             // The concept types its fields, and a term of its own may hold
             // no type.
             let fields = query.predicate.schema();
-            let mut terms = query.terms.map_terms(&written);
+            let mut terms = query.terms.map_terms(written);
             for (field, term) in query.terms.iter() {
                 let floats = fields
                     .get(field)
