@@ -82,7 +82,7 @@ pub enum WatchRemoteBranchError {
     Observe(#[from] ObserveRemoteBranchError),
 }
 
-/// What went wrong while replicating a branch. None of these end the
+/// What went wrong while replicating a branch or a stack. None of these end the
 /// replication: it goes on, and tries again on what comes next.
 #[derive(Error, Debug)]
 pub enum ReplicateError {
@@ -98,6 +98,13 @@ pub enum ReplicateError {
     /// Pulling from the upstreams failed.
     #[error(transparent)]
     Pull(#[from] PullError),
+
+    /// Merging a durable layer of the stack two replicas wrote, or recording
+    /// where its layers stand, failed. What the pull before it brought stays,
+    /// and the layer is read on its newer side alone until it is merged: the
+    /// replication tries again on what comes next, a tick included.
+    #[error(transparent)]
+    Commit(#[from] CommitError),
 
     /// Pushing to the upstreams failed.
     #[error(transparent)]

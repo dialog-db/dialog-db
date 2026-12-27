@@ -31,11 +31,11 @@ use crate::{
     RepositoryExt as _, SiteAddress, Stack, SyncError,
 };
 
-fn notes() -> Entity {
+pub(crate) fn notes() -> Entity {
     "memory:notes".parse().expect("an entity")
 }
 
-fn note(text: &str) -> impl Statement + use<> {
+pub(crate) fn note(text: &str) -> impl Statement + use<> {
     dialog_query::the!("doc/note")
         .of("doc:1".parse::<Entity>().expect("an entity"))
         .is(text.to_string())
@@ -43,7 +43,10 @@ fn note(text: &str) -> impl Statement + use<> {
 }
 
 /// The notes the layer holds, sorted.
-async fn held<S: PeerSpace>(stack: &Stack, env: &Peer<S, Session>) -> Result<Vec<String>> {
+pub(crate) async fn held<S: PeerSpace>(
+    stack: &Stack,
+    env: &Peer<S, Session>,
+) -> Result<Vec<String>> {
     let the = Term::<Relation>::from(Relation::from(
         "doc/note".parse::<dialog_corpus::Relation>()?,
     ));
@@ -62,7 +65,7 @@ async fn held<S: PeerSpace>(stack: &Stack, env: &Peer<S, Session>) -> Result<Vec
 }
 
 /// What the layer holds of the notes every replica wrote.
-fn all() -> [&'static str; 3] {
+pub(crate) fn all() -> [&'static str; 3] {
     [
         "String(\"between\")",
         "String(\"ours\")",
@@ -72,7 +75,7 @@ fn all() -> [&'static str; 3] {
 
 /// A stack whose replica and a peer each wrote a note into the layer, the
 /// peer's at the upstream and not pulled yet; and the peer's stack.
-async fn written_by_two<S: PeerSpace>(
+pub(crate) async fn written_by_two<S: PeerSpace>(
     env: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<(Stack, Stack)> {
@@ -212,7 +215,7 @@ async fn it_keeps_a_commit_that_lands_during_a_sync_on_the_filesystem() -> Resul
 /// Commit a label beside the layer under each block `env` reads once the
 /// primary of `stack` moved from `pulled`, which leaves the layer's two sides
 /// to merge.
-fn overtaking<S: PeerSpace>(
+pub(crate) fn overtaking<S: PeerSpace>(
     env: &Interposing<Peer<S, Session>>,
     stack: &Stack,
     head: &Option<crate::Revision>,
@@ -329,12 +332,29 @@ enum Overtaken {
     BesideIt,
 }
 
-/// The round trips a sync waited for, and apart from them those the commit
-/// that overtook it did, on a replica that read none of a layer of `size` rows another
-/// peer wrote. Each wrote a row since, and the commit lands under the
-/// `at`-th block the sync reads once its pull landed. `None` where it reads
-/// fewer.
-async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64, u64)>> {
+/// A replica that reads its upstream over a simulated remote, and has read
+/// none of the durable layers another peer wrote but what its own row in each
+/// took.
+pub(crate) struct Cold {
+    /// The replica's stack, one row of its own in each layer, not synced.
+    pub(crate) ours: Stack,
+    /// What it reads through, counting the round trips it waits for.
+    pub(crate) env: Counting<Peer<VolatileSpace, Session>>,
+    /// The layers.
+    pub(crate) layers: Vec<Entity>,
+}
+
+/// A row of `layer`.
+pub(crate) fn row(layer: &Entity, of: &str, is: &str) -> impl Statement + use<> {
+    dialog_query::the!("doc/note")
+        .of(of.parse::<Entity>().expect("an entity"))
+        .is(is.to_string())
+        .at(layer.clone())
+}
+
+/// `count` layers of `size` rows, to each of which this replica and the peer
+/// that wrote it added a row since the replica pulled.
+pub(crate) async fn apart(size: usize, count: usize) -> Result<Cold> {
     let seed = Seed::new(2016);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -360,23 +380,26 @@ async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64,
     let main = repository.branch("main").open().perform(&operator).await?;
     let served = remote.branch("main").open().perform(&operator).await?;
     main.set_upstream(served).perform(&operator).await?;
+    let layers: Vec<Entity> = (0..count)
+        .map(|layer| format!("memory:notes{layer}").parse())
+        .collect::<Result<_, _>>()?;
+    let mut declared = dialog_corpus::Changes::new();
+    for layer in &layers {
+        LayerDeclaration::new(layer.clone(), LayerType::Branch).assert(&mut declared);
+    }
     main.transaction()
-        .assert(LayerDeclaration::new(notes(), LayerType::Branch))
+        .assert(declared)
         .commit()
         .publish()
         .perform(&operator)
         .await?;
     main.refresh(&operator).await?;
     let theirs = main.stack().perform(&operator).await?;
-    let row = |of: String, is: &str| {
-        dialog_query::the!("doc/note")
-            .of(of.parse::<Entity>().expect("an entity"))
-            .is(is.to_string())
-            .at(notes())
-    };
     let mut rows = dialog_corpus::Changes::new();
-    for index in 0..size {
-        row(format!("doc:{index}"), &"held".repeat(50)).assert(&mut rows);
+    for layer in &layers {
+        for index in 0..size {
+            row(layer, &format!("doc:{index}"), &"held".repeat(50)).assert(&mut rows);
+        }
     }
     theirs.assert(rows).perform(&operator).await?;
     theirs
@@ -401,11 +424,18 @@ async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64,
         .await?
         .context("the replica adopts the head")?;
     let ours = branch.stack().perform(&counting).await?;
-    ours.assert(row("doc:101".into(), "ours"))
+    let each = |of: &str, is: &str| {
+        let mut rows = dialog_corpus::Changes::new();
+        for layer in &layers {
+            row(layer, of, is).assert(&mut rows);
+        }
+        rows
+    };
+    ours.assert(each("doc:101", "ours"))
         .perform(&counting)
         .await?;
     theirs
-        .assert(row(format!("doc:{}", size - 1), "theirs"))
+        .assert(each(&format!("doc:{}", size.max(1) - 1), "theirs"))
         .perform(&operator)
         .await?;
     theirs
@@ -414,7 +444,21 @@ async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64,
         .await?;
 
     counting.reset();
-    let env = Interposing::new(counting);
+    Ok(Cold {
+        ours,
+        env: counting,
+        layers,
+    })
+}
+
+/// The round trips a sync waited for, and apart from them those the commit
+/// that overtook it did, on a replica that read none of a layer of `size` rows another
+/// peer wrote. Each wrote a row since, and the commit lands under the
+/// `at`-th block the sync reads once its pull landed. `None` where it reads
+/// fewer.
+async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64, u64)>> {
+    let Cold { ours, env, layers } = apart(size, 1).await?;
+    let env = Interposing::new(env);
     let spent = Arc::new(AtomicU64::new(0));
     let landed = Arc::new(AtomicU64::new(0));
     if overtaken != Overtaken::Never {
@@ -422,7 +466,7 @@ async fn cold(size: usize, overtaken: Overtaken, at: u64) -> Result<Option<(u64,
             &env,
             &ours,
             &ours.primary().revision(),
-            (at, overtaken),
+            (at, overtaken, layers[0].clone()),
             &spent,
             &landed,
         );
@@ -443,7 +487,7 @@ fn after_the_pull(
     env: &Interposing<Counting<Peer<VolatileSpace, Session>>>,
     stack: &Stack,
     head: &Option<crate::Revision>,
-    (at, overtaken): (u64, Overtaken),
+    (at, overtaken, layer): (u64, Overtaken, Entity),
     spent: &Arc<AtomicU64>,
     landed: &Arc<AtomicU64>,
 ) {
@@ -456,7 +500,7 @@ fn after_the_pull(
                 false => at - 1,
             };
             if left > 0 {
-                let place = (left, overtaken);
+                let place = (left, overtaken, layer);
                 after_the_pull(&again, &stack, &head, place, &spent, &landed);
                 return;
             }
@@ -465,7 +509,7 @@ fn after_the_pull(
                 .of("doc:900".parse::<Entity>().expect("an entity"))
                 .is("between".to_string());
             let committed = match overtaken {
-                Overtaken::InTheLayer => stack.assert(between.at(notes())).perform(inner).await,
+                Overtaken::InTheLayer => stack.assert(between.at(layer)).perform(inner).await,
                 _ => stack.assert(between).perform(inner).await,
             };
             committed.expect("the commit lands");

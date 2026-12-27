@@ -1,0 +1,297 @@
+//! A stack replicated in the background merges the layers a pull leaves with
+//! two sides, right after the pull (dialog-db/dialog-db#1780).
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+
+use anyhow::Result;
+use dialog_capability::{Fork, Provider};
+use dialog_common::ConditionalSend;
+use dialog_corpus::{Changes, Entity, Statement as _};
+use dialog_effects::memory::Watch;
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
+use futures_util::{Stream, StreamExt as _, stream};
+
+use super::{Merged, Replicated, Step, pass};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::{Interposing, Under};
+use crate::stack::sync::Pass;
+use crate::stack::sync_race_tests::{all, apart, held, note, overtaking, row, written_by_two};
+use crate::{
+    CommitError, Download, PublishError, PullError, PushError, RemoteSite, ReplicateError, Stack,
+    SyncEnv,
+};
+
+/// What a replication with `ticks` ticks does, to its end: the upstream is a
+/// branch of the same store, so there is nothing to watch.
+async fn replicated<Env>(
+    stack: &Stack,
+    ticks: usize,
+    env: &Env,
+) -> Vec<Result<Replicated, ReplicateError>>
+where
+    Env: SyncEnv + Provider<Fork<RemoteSite, Watch>>,
+{
+    let ticks = stream::iter(vec![(); ticks]);
+    let replicate = stack.replicate(Download::MinimalRanges).every(ticks);
+    replicate.perform(env).collect().await
+}
+
+/// A tick where every upstream is watched: nothing to pull.
+const WATCHED: Step = Step {
+    pull: false,
+    push: true,
+    confirm: false,
+};
+
+/// Take [`WATCHED`] as the replication does.
+async fn tick<Env: SyncEnv>(
+    stack: &Stack,
+    merged: &mut Merged,
+    env: &Env,
+) -> Vec<Result<Replicated, ReplicateError>> {
+    let merges = merged.waits(stack);
+    pass(
+        stack,
+        env,
+        WATCHED,
+        merges,
+        merged,
+        &Download::MinimalRanges,
+    )
+    .await
+}
+
+/// A host may hold either stream on any thread.
+#[dialog_common::test]
+async fn it_can_be_spawned() -> Result<()> {
+    fn spawned(_: &(impl Stream + ConditionalSend)) {}
+    let (session, peer) = test_session_with_peer().await;
+    let (ours, _) = written_by_two(&session, &peer).await?;
+    spawned(&ours.replicate(Download::MinimalRanges).perform(&session));
+    let branch = ours.primary();
+    spawned(&branch.replicate(Download::MinimalRanges).perform(&session));
+    Ok(())
+}
+
+/// Both sides of a layer two replicas wrote are read once the replication
+/// caught up, and it says so once, with the head the merge left. The peer
+/// reads them once it syncs.
+#[dialog_common::test]
+async fn it_merges_a_layer_two_replicas_wrote() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (ours, theirs) = written_by_two(&session, &peer).await?;
+    let done = replicated(&ours, 0, &session).await;
+    let head = ours.primary().revision().expect("a head");
+    assert!(
+        matches!(
+            &done[..],
+            [Ok(Replicated::Pulled(pulled)), Ok(Replicated::Pushed(_))] if *pulled == head
+        ),
+        "{done:?}"
+    );
+    let both = [all()[1], all()[2]];
+    assert_eq!(held(&ours, &session).await?, both);
+    theirs
+        .sync(Download::MinimalRanges)
+        .perform(&session)
+        .await?;
+    assert_eq!(held(&theirs, &session).await?, both);
+    Ok(())
+}
+
+/// Pushing alone merges nothing and pulls nothing.
+#[dialog_common::test]
+async fn it_merges_nothing_where_it_only_pushes() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (ours, _) = written_by_two(&session, &peer).await?;
+    let pull = ours.primary().pull(Download::MinimalRanges);
+    pull.perform(&session).await?;
+    let done: Vec<_> = ours
+        .replicate(Download::MinimalRanges)
+        .push()
+        .every(stream::iter([()]))
+        .perform(&session)
+        .collect()
+        .await;
+    assert!(matches!(&done[..], [Ok(Replicated::Pushed(_))]), "{done:?}");
+    assert_eq!(held(&ours, &session).await?.len(), 1, "one side is read");
+    Ok(())
+}
+
+/// A commit into the layer, landing under each block the replication reads in
+/// turn, is kept: here, by a stack opened anew, and at the peer.
+async fn it_keeps_it_wherever_it_lands<S: PeerSpace>(
+    env: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()>
+where
+    Peer<S, Session>: Clone,
+{
+    let mut lost = Vec::new();
+    for at in 1.. {
+        let (ours, theirs) = written_by_two(env, peer).await?;
+        let interposing = Interposing::new(env.clone());
+        let stack = ours.clone();
+        interposing.under(Under::NodeRead, at, move |env| {
+            Box::pin(async move {
+                let between = stack.assert(note("between")).perform(env).await;
+                between.expect("the commit lands");
+            })
+        });
+        for done in replicated(&ours, 1, &interposing).await {
+            match done {
+                // It landed while the pull merged the heads, which moves
+                // nothing, so the remote refuses the push after it too: the
+                // tick takes both.
+                Ok(_)
+                | Err(ReplicateError::Pull(PullError::Publish(PublishError::VersionMismatch {
+                    ..
+                })))
+                | Err(ReplicateError::Push(PushError::NonFastForward { .. })) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if !interposing.fired() {
+            assert!(at > 1, "a replication reads a block");
+            break;
+        }
+        let here = held(&ours, env).await?;
+        let anew = ours.primary().stack().perform(env).await?;
+        let anew = held(&anew, env).await?;
+        theirs.sync(Download::MinimalRanges).perform(env).await?;
+        let theirs = theirs.primary().stack().perform(env).await?;
+        let there = held(&theirs, env).await?;
+        if here != all() || anew != all() || there != all() {
+            lost.push(format!(
+                "block {at}: here {here:?}, opened anew {anew:?}, at the peer {there:?}"
+            ));
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_commit_that_lands_during_a_replication() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    it_keeps_it_wherever_it_lands(&session, &peer).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_commit_that_lands_during_a_replication_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    it_keeps_it_wherever_it_lands(&session, &peer).await
+}
+
+/// A merge that failed, overtaken each time, is told, and what was pulled
+/// and written is pushed all the same. The next tick merges the layer with
+/// nothing to pull, and the one after it reads nothing.
+#[dialog_common::test]
+async fn it_merges_on_a_tick_what_a_step_failed_to() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (ours, _) = written_by_two(&session, &peer).await?;
+    let mut merged = Merged::default();
+    let env = Interposing::new(session.clone());
+    let commits = Arc::new(AtomicU64::new(0));
+    overtaking(&env, &ours, &ours.primary().revision(), &commits);
+    let step = Step {
+        pull: true,
+        push: true,
+        confirm: true,
+    };
+    let download = Download::MinimalRanges;
+    let done = pass(&ours, &env, step, true, &mut merged, &download).await;
+    env.disarm();
+    assert!(
+        matches!(
+            &done[..],
+            [
+                Ok(Replicated::Pulled(_)),
+                Err(ReplicateError::Commit(CommitError::Publish(
+                    PublishError::VersionMismatch { .. }
+                ))),
+                Ok(Replicated::Pushed(_)),
+                // Recording where the layers stand may be overtaken as well.
+                ..,
+            ]
+        ),
+        "{done:?}"
+    );
+    assert_eq!(held(&ours, &session).await?.len(), 1, "one side is read");
+
+    let done = tick(&ours, &mut merged, &session).await;
+    assert!(
+        matches!(
+            &done[..],
+            [Ok(Replicated::Pulled(_)), Ok(Replicated::Pushed(_))]
+        ),
+        "{done:?}"
+    );
+    assert_eq!(held(&ours, &session).await?, [all()[1], all()[2]]);
+
+    let head = ours.primary().revision();
+    let env = Interposing::new(session.clone());
+    env.under(Under::NodeRead, 1, |_| Box::pin(async {}));
+    let done = tick(&ours, &mut merged, &env).await;
+    assert!(done.is_empty() && !env.fired(), "{done:?}");
+    assert_eq!(ours.primary().revision(), head);
+    Ok(())
+}
+
+/// The round trips the merge after a pull waits for, on a replica that read
+/// none of `layers` layers of `size` rows another peer wrote; those of the
+/// next commit into every layer; and those of that commit after a pull that
+/// merged nothing.
+async fn trips(size: usize, layers: usize) -> Result<(u64, u64, u64)> {
+    let next = |layers: &[Entity]| {
+        let mut rows = Changes::new();
+        for layer in layers {
+            row(layer, "doc:102", "next").assert(&mut rows);
+        }
+        rows
+    };
+    let cold = apart(size, layers).await?;
+    let (ours, env) = (cold.ours, cold.env);
+    let mut step = Pass::begin(&ours, &env).await?;
+    step.pull(Download::MinimalRanges, true, &env).await?;
+    env.reset();
+    assert!(
+        step.merge(&env).await?.is_some(),
+        "the layers had two sides"
+    );
+    let merge = env.round_trips();
+    env.reset();
+    ours.assert(next(&cold.layers)).perform(&env).await?;
+    let after = env.round_trips();
+
+    let cold = apart(size, layers).await?;
+    let (ours, env) = (cold.ours, cold.env);
+    let pull = ours.primary().pull(Download::MinimalRanges);
+    pull.perform(&env).await?;
+    env.reset();
+    ours.assert(next(&cold.layers)).perform(&env).await?;
+    Ok((merge, after, env.round_trips()))
+}
+
+/// The merge waits for no more round trips than it takes off the next commit
+/// into the layers, which then waits for none; and for no more over several
+/// layers than over one.
+#[dialog_common::test]
+async fn it_takes_the_round_trips_of_a_merge_off_the_next_commit() -> Result<()> {
+    for size in [1, 1_500] {
+        let one = trips(size, 1).await?;
+        let (merge, after, unmerged) = one;
+        assert!(merge <= unmerged && after == 0, "{size} rows: {one:?}");
+        assert_eq!(trips(size, 3).await?, one, "{size} rows in each of 3");
+    }
+    Ok(())
+}
