@@ -337,7 +337,10 @@ async fn partly(way: &str, ahead: bool) -> Result<()> {
                 .waiting()
                 .perform(&session)
                 .await
-                .map(|it| it.len())
+                .map(|it| it
+                    .iter()
+                    .map(|it| format!("{:?}", it.layers))
+                    .collect::<Vec<_>>())
                 .map_err(|it| it.to_string())
         );
     }
@@ -355,6 +358,17 @@ async fn partly(way: &str, ahead: bool) -> Result<()> {
         }
         rename(aside(path), path)?;
     }
+    println!(
+        "ZZ {way} {ahead} waiting once back {:?}",
+        branch
+            .stack()
+            .perform(&session)
+            .await?
+            .waiting()
+            .perform(&session)
+            .await
+            .map_err(|it| it.to_string())
+    );
     into("after it is back, no sync", "doc:2002").await?;
     for of in ["doc:7", "doc:8"] {
         write(&branch, &session, text(None, "other/note", of, "a")?).await?;
