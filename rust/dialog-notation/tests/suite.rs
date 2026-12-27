@@ -138,10 +138,26 @@ mod gaps;
 mod gathered_keys;
 #[path = "guarded_cases.rs"]
 mod guarded_cases;
+#[path = "guide_adapting.rs"]
+mod guide_adapting;
+#[path = "guide_channels.rs"]
+mod guide_channels;
+#[path = "guide_commands.rs"]
+mod guide_commands;
+#[path = "guide_converging.rs"]
+mod guide_converging;
 #[path = "guide_definitions.rs"]
 mod guide_definitions;
+#[path = "guide_layers.rs"]
+mod guide_layers;
 #[path = "guide_macros.rs"]
 mod guide_macros;
+#[path = "guide_model.rs"]
+mod guide_model;
+#[path = "guide_sharing.rs"]
+mod guide_sharing;
+#[path = "guide_view.rs"]
+mod guide_view;
 #[path = "h2_review.rs"]
 mod h2_review;
 #[path = "handlers.rs"]
@@ -386,6 +402,8 @@ mod sized_members;
 mod sized_numbers;
 #[path = "star.rs"]
 mod star;
+#[path = "star_at_use.rs"]
+mod star_at_use;
 #[path = "store.rs"]
 mod store;
 #[path = "stored_pick.rs"]

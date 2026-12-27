@@ -6,12 +6,12 @@
 //!   :memory)`, in either spelling of the head, and its attribute may
 //!   follow the head bare, `:app.todo/title`, in place of `{:the …}`. A
 //!   command's too.
-//! - A relation whose name ends in `*` holds many values a subject; any
-//!   other holds one. `:cardinality` need not be said, and said against
-//!   the name it is refused. The star is the short name's: the attribute
-//!   is kept without it.
-//! - An `assert` of an unstarred relation supersedes the value before
-//!   it; of a starred one it adds; a `retract` removes one value.
+//! - A relation used by a name that ends in `*` is every value of a
+//!   subject; by any other, the last one. One claim gives both names
+//!   (`star_at_use.rs`). A `:cardinality` need not be said, and said against
+//!   the name it is refused. The attribute is kept without the star.
+//! - An `assert` through the unstarred name supersedes the value before
+//!   it; through the starred one it adds; a `retract` removes one value.
 //! - A premise may read a command with no subject, `(:todo/toggle!
 //!   {:item ?todo})`, as `(_ :todo/toggle! {:item ?todo})`.
 
@@ -234,11 +234,8 @@ fn it_refuses_an_attribute_that_ends_in_a_star() -> Result<()> {
             "{text}: {refused:?}"
         );
     }
-    // Two claims of one attribute that differ in cardinality are refused
-    // (`it_refuses_a_second_claim_of_an_attribute_with_the_other_cardinality`),
-    // so each name keeps its own attribute.
     let text = "(claim :todo/item :the app.todo/item :as entity)
-                (claim :todo/item* :the app.todo/items :as entity)";
+                (claim :todo/item* :the app.todo/item :as entity)";
     assert_eq!(
         the_claim(text, "todo/item")?.selector(),
         phase::Selector::One
@@ -701,63 +698,5 @@ fn it_refuses_a_record_elected_by_two_fields() -> Result<()> {
             "{rank} {at}: {refused:?}"
         );
     }
-    Ok(())
-}
-
-/// Two claims over one attribute that differ in how many values a
-/// subject holds, one unstarred and one starred, are refused where the
-/// second is written, `Error::Uncardinal`, naming both: a read through
-/// either would elect, or not, over the same facts, and a view would
-/// take a starred read of it for one value a subject. Nothing of the
-/// document is kept, whichever order the two are written in, in one
-/// document or in two; a claim of another attribute, and the same claim
-/// written again, are not refused.
-#[dialog_common::test]
-async fn it_refuses_a_second_claim_of_an_attribute_with_the_other_cardinality() -> Result<()> {
-    let one = "(claim :todo/tag :the app.todo/tag :as text)";
-    let many = "(claim :todo/tags* :the app.todo/tag :as text)";
-    for (first, second) in [(one, many), (many, one)] {
-        let refused = refusals(&format!("{first}\n{second}"))?;
-        assert!(
-            matches!(refused.as_slice(), [Error::Uncardinal(claim, known)]
-                if claim.contains(second.split_whitespace().nth(1).unwrap_or_default())
-                    && known.contains(first.split_whitespace().nth(1).unwrap_or_default())),
-            "{first} then {second}: {refused:?}"
-        );
-        let checked = check(&Analyzer::new()?, &format!("{first}\n{second}"));
-        assert!(checked.steps().is_empty(), "nothing is kept");
-        let mut notebook = Notebook::open().await?;
-        notebook.submit(first).await?;
-        let installed = notebook
-            .submit(&format!("{second}\n(assert (t:1 :todo/tag \"x\"))"))
-            .await;
-        assert!(
-            matches!(
-                installed
-                    .as_ref()
-                    .map_err(|error| error.downcast_ref::<Error>()),
-                Err(Some(Error::Uncardinal(..)))
-            ),
-            "{installed:?}"
-        );
-        let name = if first == one {
-            ":todo/tag"
-        } else {
-            ":todo/tags*"
-        };
-        assert!(
-            rows(&mut notebook, &format!("(select (?t {name} ?x))"))
-                .await?
-                .is_empty(),
-            "nothing written"
-        );
-    }
-    assert!(refusals(&format!("{one}\n{one}"))?.is_empty());
-    assert!(
-        refusals(&format!(
-            "{one}\n(claim :todo/note* :the app.todo/note :as text)"
-        ))?
-        .is_empty()
-    );
     Ok(())
 }

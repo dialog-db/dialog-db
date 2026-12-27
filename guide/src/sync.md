@@ -142,7 +142,7 @@ The election is a function of the stored facts alone, so every replica elects th
 
 A rule that picks with `max` or `min` chooses in its own way, by the greatest value or the least, but always from the stored facts alone, and so the same way on every replica.
 
-Only facts in a memory layer are synced. Those in a session layer or a channel never leave the device (see [Layers and Commands](./layers.md)).
+Only facts in a memory layer are synced. Those in a session layer or a channel never leave the device (see [Layers](./layers.md)).
 
 ## After the merge
 
