@@ -35,11 +35,23 @@ pub struct Retraction {
     /// Of a relation of one value, only the last is taken out.
     pub held: bool,
     /// What each retraction the transaction made of the fact did, in order,
-    /// where the commit read the cell to say: whether it took something out.
-    /// Of a relation of one value one that names another than the last does
-    /// nothing, and one after it may take the fact. `None`, and none past the
-    /// end, where it is `held` that says.
-    pub each: Vec<Option<bool>>,
+    /// where the commit read the cell to say. Of a relation of one value one
+    /// that names another than the last does nothing, and one after it may
+    /// take the fact. `None`, and none past the end, where it is `held` that
+    /// says.
+    pub each: Vec<Option<RetractionOutcome>>,
+}
+
+/// What one retraction of a fact did ([`Retraction::each`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetractionOutcome {
+    /// It took the fact out.
+    Taken,
+    /// It did nothing: the fact was not there.
+    Absent,
+    /// It did nothing: it is of a relation of one value, and the fact was
+    /// there, but another value was the last, the one a read returns.
+    NotLast,
 }
 
 /// Where a commit puts what it found of the facts its transaction
@@ -80,7 +92,7 @@ pub(super) struct Asked {
     retracted: Vec<(Entity, Fact)>,
     listed: HashSet<At>,
     found: HashMap<At, bool>,
-    each: HashMap<At, Vec<Option<bool>>>,
+    each: HashMap<At, Vec<Option<RetractionOutcome>>>,
 }
 
 impl Asked {
@@ -152,7 +164,7 @@ impl Asked {
                 // is told apart: it may be an assertion that took the fact.
                 let held = match each.is_empty() || each.contains(&None) {
                     true => self.found.get(&at).copied().unwrap_or(false),
-                    false => each.contains(&Some(true)),
+                    false => each.contains(&Some(RetractionOutcome::Taken)),
                 };
                 Retraction {
                     layer: at.0,
