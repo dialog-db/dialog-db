@@ -55,7 +55,8 @@ pub struct Memo {
     /// the same groups folds the same rows: a premise evaluated row by
     /// row, as an optional read is, folds them once and not once a row.
     folded: Mutex<HashMap<Vec<u8>, Arc<Folded>>>,
-    /// What this query read out of each cycle of rules.
+    /// What this query read out of each cycle of rules, once for each way it
+    /// was read.
     cycles: Mutex<Vec<Arc<Exit>>>,
 }
 
@@ -218,9 +219,17 @@ impl Memo {
             .cloned()
     }
 
-    /// Remember `exit` for the rest of the query.
+    /// Remember `exit` for the rest of the query, or until the same is read
+    /// by another analysis.
     pub(crate) fn remember_exit(&self, exit: Arc<Exit>) {
-        self.cycles.lock().expect("memo lock").push(exit);
+        Exit::keep(&mut self.cycles.lock().expect("memo lock"), exit);
+    }
+
+    /// How many rows are held of each reading of a cycle.
+    #[cfg(test)]
+    pub(crate) fn exits(&self) -> Vec<usize> {
+        let cycles = self.cycles.lock().expect("memo lock");
+        cycles.iter().map(|exit| exit.len()).collect()
     }
 
     /// Whether `attribute` was found to have nothing stored under it

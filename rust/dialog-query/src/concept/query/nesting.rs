@@ -342,7 +342,7 @@ impl<'a> Descent<'a> {
     pub(crate) fn settle(&self, exit: &Arc<Exit>) {
         let Some(shared) = &self.0 else { return };
         if let Some(settled) = &mut lock(shared).settled {
-            settled.push(exit.clone());
+            Exit::keep(settled, exit.clone());
         }
     }
 

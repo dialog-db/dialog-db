@@ -149,15 +149,17 @@ impl Exit {
         if let Some(exit) = descent.settled(concept, analysis, &reading) {
             return Ok(exit);
         }
+        // One carried over a change answers for what the change moved alone.
+        // Two reads need every row: one that adds the stored claims of a type
+        // below, where one may change and no row does, and one whose rows are
+        // kept, for reads that ask of every thing. No read is both carried and
+        // kept yet: only a subscribed concept is carried, and a premise that
+        // has its rows kept has none.
+        let typed = matches!(&reading, Exiting::Elected { lens: Some(_), .. });
+        let whole = rules.continuation().is_none() || typed || descent.keeps();
         let rows = match rules.continuation() {
             Some(continuation) => {
-                // One carried over a change answers for what the change moved
-                // alone. Two reads need every row: one that adds the stored
-                // claims of a type below, where one may change and no row
-                // does, and one whose rows are kept, for reads that ask of
-                // every thing.
-                let typed = matches!(&reading, Exiting::Elected { lens: Some(_), .. });
-                let continuation = match typed || descent.keeps() {
+                let continuation = match whole {
                     true => continuation.clone().whole(),
                     false => continuation.clone(),
                 };
@@ -187,9 +189,18 @@ impl Exit {
         });
         match memo {
             Some(memo) => memo.remember_exit(exit.clone()),
-            None => descent.settle(&exit),
+            // Whether rows are kept on the descent may have changed since it
+            // was asked above, and a part of them is never kept as them all.
+            None if whole => descent.settle(&exit),
+            None => {}
         }
         Ok(exit)
+    }
+
+    /// How many rows left the cycle.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
     }
 
     /// Whether this is what `reading` reads of `concept` by `analysis`.
@@ -202,6 +213,17 @@ impl Exit {
         Arc::ptr_eq(&self.analysis, analysis)
             && self.reading == *reading
             && self.concept == *concept
+    }
+
+    /// Keep `exit` among `kept`, in place of one of the same reading by an
+    /// earlier analysis. Rules that are looked up anew for each entity bring
+    /// an analysis each time, and the rows would be held once for every one.
+    pub(crate) fn keep(kept: &mut Vec<Arc<Self>>, exit: Arc<Self>) {
+        let same = |it: &&mut Arc<Self>| it.reading == exit.reading && it.concept == exit.concept;
+        match kept.iter_mut().find(same) {
+            Some(earlier) => *earlier = exit,
+            None => kept.push(exit),
+        }
     }
 
     /// The rows `input` may meet as `terms` ask, in order: those of the
@@ -247,16 +269,20 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+    use super::*;
     use crate::attribute::AttributeStatement;
+    use crate::concept::query::fixpoint::Continuation;
+    use crate::corpus::Fact;
     use crate::query::Output as _;
-    use crate::recall::evaluations;
-    use crate::rule::{DeductiveRule, DeductiveRuleDescriptor};
+    use crate::recall::{BodyMemo as _, evaluations};
+    use crate::rule::{DeduceDescriptor, DeductiveRule};
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
     use crate::types::Any;
     use crate::{Entity, Environment, Match, Planner, Premise, Proposition, Relation, Term, Value};
     use anyhow::Result;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
+    use futures_util::stream;
     use serde_json::{Value as Json, json};
 
     /// How many folders each test reads through.
@@ -282,13 +308,18 @@ mod tests {
         })
     }
 
-    /// `head` of `this` is `is`, where `when` and not `unless`.
+    /// `head` of `this` is `is`, where `when` and not `unless`: written as the
+    /// notation compiles a rule, whose body is run for each entity it is asked
+    /// about.
     fn rule(head: Json, when: Vec<Json>, unless: Option<Json>) -> Result<DeductiveRule> {
-        let mut rule = json!({ "deduce": { "with": { "is": head } }, "when": when });
+        let mut rule = json!({
+            "when": when,
+            "deduce": [{ "attribute": head, "of": var("this"), "is": var("is") }]
+        });
         if let Some(unless) = unless {
             rule["unless"] = json!([unless]);
         }
-        Ok(serde_json::from_value::<DeductiveRuleDescriptor>(rule)?.compile()?)
+        Ok(serde_json::from_value::<DeduceDescriptor>(rule)?.compile()?)
     }
 
     /// The folders above a folder, by a recursive pair of rules.
@@ -351,18 +382,24 @@ mod tests {
             registry.register(rule)?;
         }
         let source = TestEnv::new(&branch, &operator, registry);
-        let premises = query
-            .into_iter()
-            .map(|premise| {
-                Ok(Premise::Assert(serde_json::from_value::<Proposition>(
-                    premise,
-                )?))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        evaluations::take_settled();
-        let rows = Planner::from(premises)
+        let mut query = query.into_iter().map(|premise| -> Result<Premise> {
+            Ok(Premise::Assert(serde_json::from_value(premise)?))
+        });
+        // The documents and their folders are found first, so that what reads
+        // the cycle is planned to be asked for each folder.
+        let documents: Vec<Premise> = query.next().transpose()?.into_iter().collect();
+        let documents: Vec<Match> = Planner::from(documents)
             .plan(&Environment::new())?
             .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        let mut found = Environment::new();
+        found.add("d");
+        found.add("x");
+        evaluations::take_settled();
+        let rows = Planner::from(query.collect::<Result<Vec<_>>>()?)
+            .plan(&found)?
+            .evaluate(stream::iter(documents.into_iter().map(Ok)), &source)
             .try_vec()
             .await?;
         let evaluated = evaluations::take_settled();
@@ -479,6 +516,179 @@ mod tests {
             let (rows, evaluated) = asked(Some(titles), query).await?;
             assert_eq!(rows.len(), FOLDERS * (FOLDERS - 1) / 2, "{layer}");
             assert_eq!(evaluated, 1, "{layer}");
+        }
+        Ok(())
+    }
+
+    /// Where the rules are looked up anew for each entity, the cycle is
+    /// evaluated for each, and its rows are held once and not once for each.
+    #[dialog_common::test]
+    async fn it_holds_the_rows_of_a_cycle_once_where_rules_are_looked_up_anew() -> Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let folder = |at: usize| format!("folder:{at}").parse::<Entity>();
+        let mut transaction = branch.transaction();
+        for at in 1..FOLDERS {
+            transaction = transaction.assert(AttributeStatement {
+                the: "folder/parent".parse::<Relation>()?,
+                of: folder(at)?,
+                is: Value::Entity(folder(at - 1)?),
+                cardinality: None,
+            });
+        }
+        transaction.commit().publish().perform(&operator).await?;
+        let nearest = || {
+            let mut picked = entity("folder/above");
+            picked["pick"] = json!("max");
+            let body = vec![read(picked, "this", var("is"))];
+            rule(entity("folder/nearest"), body, None)
+        };
+        let mut registry = RuleRegistry::new();
+        for rule in above()?.into_iter().chain([nearest()?]) {
+            registry.register(rule)?;
+        }
+        let source = TestEnv::new(&branch, &operator, registry.clone());
+        let reader = read(entity("folder/nearest"), "x", var("is"));
+        let reader = Premise::Assert(serde_json::from_value(reader)?);
+        let mut found = Environment::new();
+        found.add("x");
+        let plan = Planner::from(vec![reader]).plan(&found)?;
+        evaluations::take_settled();
+        for at in 1..FOLDERS {
+            // What is registered again changes no rule, and what was made of
+            // the rules is made anew.
+            registry.register(nearest()?)?;
+            let mut asked = Match::new();
+            asked.bind(&Term::<Any>::var("x"), Value::Entity(folder(at)?))?;
+            let rows = plan.clone().evaluate(asked.seed(), &source);
+            assert_eq!(rows.try_vec().await?.len(), 1, "{at}");
+        }
+        assert_eq!(evaluations::take_settled(), FOLDERS - 1, "looked up anew");
+        let memo = source.memo().expect("a memo");
+        // Each folder with each above it. The one is picked of these later.
+        assert_eq!(memo.exits(), [FOLDERS * (FOLDERS - 1) / 2]);
+        Ok(())
+    }
+
+    /// Rules looked up anew for each entity bring an analysis each time. What
+    /// is kept of one reading is what the last of them read, once, and beside
+    /// it what another reading read.
+    #[dialog_common::test]
+    fn it_keeps_one_exit_of_each_reading_whatever_the_analysis() -> Result<()> {
+        let concept: ConceptDescriptor =
+            serde_json::from_value(json!({ "with": { "is": entity("folder/above") } }))?;
+        let elected = |stored| Exiting::Elected { stored, lens: None };
+        let read = |analysis: &Arc<ProgramAnalysis>, stored| {
+            Arc::new(Exit {
+                concept: concept.clone(),
+                analysis: analysis.clone(),
+                reading: elected(stored),
+                rows: Vec::new(),
+                repeats: false,
+                by_entity: OnceLock::new(),
+            })
+        };
+        let analyses: Vec<_> = (0..3)
+            .map(|_| Arc::new(ProgramAnalysis::analyze([])))
+            .collect();
+        let mut kept = vec![read(&analyses[0], true)];
+        for analysis in &analyses {
+            Exit::keep(&mut kept, read(analysis, false));
+        }
+        assert_eq!(kept.len(), 2);
+        let answers = |at: usize, stored| {
+            let mut kept = kept.iter();
+            kept.any(|exit| exit.answers(&concept, &analyses[at], &elected(stored)))
+        };
+        assert!(answers(0, true));
+        assert!(answers(2, false));
+        assert!(!answers(0, false) && !answers(1, false));
+        Ok(())
+    }
+
+    /// A cycle a subscription carries answers for what a change moved alone,
+    /// and that is never kept as if it were every row: a read whose rows are
+    /// kept takes them all.
+    #[dialog_common::test]
+    async fn it_keeps_every_row_of_a_cycle_carried_over_a_change() -> Result<()> {
+        for keeping in [false, true] {
+            let (operator, profile) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &profile).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let folder = |at: usize| format!("folder:{at}").parse::<Entity>();
+            let parent = |at: usize| -> Result<AttributeStatement> {
+                Ok(AttributeStatement {
+                    the: "folder/parent".parse::<Relation>()?,
+                    of: folder(at)?,
+                    is: Value::Entity(folder(at - 1)?),
+                    cardinality: None,
+                })
+            };
+            let mut transaction = branch.transaction();
+            for at in 1..FOLDERS {
+                transaction = transaction.assert(parent(at)?);
+            }
+            transaction.commit().publish().perform(&operator).await?;
+            let mut registry = RuleRegistry::new();
+            for rule in above()? {
+                registry.register(rule)?;
+            }
+            let query: ConceptQuery =
+                serde_json::from_value(read(entity("folder/above"), "this", var("is"))).map(
+                    |query: Proposition| match query {
+                        Proposition::Concept(query) => query,
+                        other => panic!("a read of a concept: {other:?}"),
+                    },
+                )?;
+            let query = query.canonical().clone();
+            let analysis = registry.analysis()?;
+            let held = Continuation::default();
+            let source = TestEnv::new(&branch, &operator, registry.clone());
+            let every = held
+                .rows(&query.predicate, &analysis, &source, &Descent::default())
+                .await?;
+            assert_eq!(every.len(), FOLDERS * (FOLDERS - 1) / 2);
+            held.settle();
+
+            let added = parent(FOLDERS)?;
+            let change = Fact {
+                the: "folder/parent".parse()?,
+                of: added.of.clone(),
+                is: added.is.clone(),
+            };
+            let transaction = branch.transaction().assert(added);
+            transaction.commit().publish().perform(&operator).await?;
+            let changed = held.with_changes(Arc::new(vec![change]), Arc::default());
+            let rules = registry.acquire(&query.predicate)?;
+            let rules = rules.with_continuation(changed);
+            let source = TestEnv::new(&branch, &operator, registry.clone());
+            let descent = match keeping {
+                true => Descent::default().keeping(),
+                false => Descent::default().root(),
+            };
+            let reading = Exiting::Elected {
+                stored: false,
+                lens: None,
+            };
+            let read = Exit::of(
+                &query,
+                &rules,
+                &analysis,
+                reading.clone(),
+                &source,
+                &descent,
+            );
+            let read = read.await?;
+            let kept = descent.settled(&query.predicate, &analysis, &reading);
+            match keeping {
+                true => assert_eq!(read.rows.len(), FOLDERS * (FOLDERS + 1) / 2),
+                false => assert_eq!(read.rows.len(), FOLDERS, "what moved"),
+            }
+            assert_eq!(
+                kept.map(|kept| kept.rows.len()),
+                keeping.then_some(read.rows.len())
+            );
         }
         Ok(())
     }
