@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### The check says which rules are not stored
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#2041](https://github.com/dialog-db/dialog-db/issues/2041).
+[#2079](https://github.com/dialog-db/dialog-db/pull/2079), for [#2041](https://github.com/dialog-db/dialog-db/issues/2041).
 
 A rule whose value holds a list of what it matches, or a count or a set
 beside other parts, `{:name ?name :items (count ?item)}`, is kept in the memory
