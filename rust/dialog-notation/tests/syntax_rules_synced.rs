@@ -2940,7 +2940,7 @@ async fn it_retracts_a_definition_that_a_peer_said_something_unknown_of() -> Res
                 Did::Installed(_, Some(rule)) => Some(rule.clone()),
                 _ => None,
             })
-            .last()
+            .next_back()
             .expect("the document defines one");
         let facts = said
             .iter()

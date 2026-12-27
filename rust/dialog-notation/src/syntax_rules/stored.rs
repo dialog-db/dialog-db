@@ -760,8 +760,8 @@ fn named(rule: &Definition) -> BTreeSet<(String, bool)> {
 }
 
 /// The attribute each relation `claims` declare is kept under, by its name
-/// as it is written, with its star. A claim whose relation has no stored form
-/// is an error of the rule that names it, and of no other.
+/// as it is used: a claim is of its name with a star and without. A claim whose
+/// relation has no stored form is an error of the rule that names it, and of no other.
 pub(super) type Kept = BTreeMap<String, Result<String, Error>>;
 
 pub(super) fn attributes(claims: &[Syntax]) -> Kept {
@@ -794,15 +794,18 @@ pub(super) fn attributes(claims: &[Syntax]) -> Kept {
             (Some(attribute), true) => Ok(attribute.to_string()),
             _ => Err(unsupported(claim, "a claim of a type other than `any`")),
         };
-        // A name claimed twice is claimed for one of them only as `any` is.
-        match kept.get(name) {
-            Some(Ok(known)) if attribute.as_ref() != Ok(known) => {
-                let twice = unsupported(claim, "a relation claimed twice");
-                kept.insert(name.to_string(), Err(twice));
-            }
-            Some(_) => {}
-            None => {
-                kept.insert(name.to_string(), attribute);
+        let bare = name.trim_end_matches('*');
+        for name in [bare.to_string(), format!("{bare}*")] {
+            // A name claimed twice is claimed for one of them only as `any` is.
+            match kept.get(&name) {
+                Some(Ok(known)) if attribute.as_ref() != Ok(known) => {
+                    let twice = unsupported(claim, "a relation claimed twice");
+                    kept.insert(name, Err(twice));
+                }
+                Some(_) => {}
+                None => {
+                    kept.insert(name, attribute.clone());
+                }
             }
         }
     }
