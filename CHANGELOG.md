@@ -3129,7 +3129,10 @@ What this changes for you:
 
 - `Branch::replicate` tries a failed pull again on its own, with or without
   ticks: after a tenth of a second, then after a wait that doubles each time in a
-  row up to a minute. A pull that ends well starts it over.
+  row up to a minute. A pull that ends well starts it over, and each upstream has
+  a wait of its own.
+- Such a try pushes only where it took something, so a failing pull sends the
+  branch's own commits no more often than before.
 - Each try that fails is answered as an error, so a pull that goes on failing
   gives more than one.
 - A branch whose pulls end well asks its upstreams nothing more than before.
