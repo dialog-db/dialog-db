@@ -1980,28 +1980,6 @@ What this changes for you:
 Why: a pick is of the values the relation holds, and which one was written last
 says nothing of which is the greatest.
 
-### A read that names one entry of a collection reads that entry
-
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1949](https://github.com/dialog-db/dialog-db/issues/1949).
-
-`(select (c:big :m/e* {:a ?v}))` read every entry of `c:big` and dropped all
-but one. It now reads the entry `:a` alone, as `(select (c:big :m/a* ?v))`
-does under a claim of the relation of that name.
-
-What this changes for you:
-
-- A select, an `unless` and a concept or view that writes an entry's key out
-  take on a cold replica the round trips and the requests of the relation of
-  that name, over one layer and over several, whether the entry is there or
-  not. With 20,000 entries a select took 5 round trips and 83 requests, and
-  takes 3 and 4.
-- What the reads answer is the same.
-- A key that another premise binds, `{?k ?v}` with `?k` from a fact, is read
-  as before.
-
-Why: what a read costs has to follow what it asks for, not how much its
-subject holds.
-
 ### Breaking: a `max` or `min` of a relation that holds one value a subject is refused
 
 [#1604](https://github.com/dialog-db/dialog-db/pull/1604), for [#1511](https://github.com/dialog-db/dialog-db/issues/1511) and
@@ -3676,6 +3654,28 @@ What this changes for you:
 
 Why: two rules under one entity answer differently on two replicas, and one
 rule under two entities is held twice.
+
+### A read that names one entry of a collection reads that entry
+
+[#1996](https://github.com/dialog-db/dialog-db/pull/1996), for [#1949](https://github.com/dialog-db/dialog-db/issues/1949).
+
+`(select (c:big :m/e* {:a ?v}))` read every entry of `c:big` and dropped all
+but one. It now reads the entry `:a` alone, as `(select (c:big :m/a* ?v))`
+does under a claim of the relation of that name.
+
+What this changes for you:
+
+- A select, an `unless` and a concept or view that writes an entry's key out
+  take on a cold replica the round trips and the requests of the relation of
+  that name, over one layer and over several, whether the entry is there or
+  not. With 20,000 entries a select took 5 round trips and 83 requests, and
+  takes 3 and 4.
+- What the reads answer is the same.
+- A key that another premise binds, `{?k ?v}` with `?k` from a fact, is read
+  as before.
+
+Why: what a read costs has to follow what it asks for, not how much its
+subject holds.
 
 ### Breaking: a number matches by its exact value, however a read spells or types it
 
