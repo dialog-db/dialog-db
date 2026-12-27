@@ -1514,7 +1514,12 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
         let forms = dialog_notation::parse(&text)?.len();
         let compiled: std::collections::BTreeSet<usize> =
             checked.step_forms().iter().copied().collect();
-        Ok((forms, checked.refusals().count(), compiled.len()))
+        // A form refused for several problems is one form.
+        let refused: std::collections::BTreeSet<_> = checked
+            .refusals()
+            .map(|refused| refused.path.first().cloned())
+            .collect();
+        Ok((forms, refused.len(), compiled.len()))
     };
     assert_eq!(measure(&[NOTEBOOK, NOTEBOOK_VIEWS])?, (80, 8, 44));
     assert_eq!(measure(&[CORE, NOTEBOOK, NOTEBOOK_VIEWS])?, (98, 0, 52));
@@ -3612,6 +3617,113 @@ async fn it_finds_the_rows_of_a_list_by_no_order_of_names() -> Result<()> {
         ];
         let read: Vec<&str> = read.iter().map(String::as_str).collect();
         finds_in(facts, &read, "<main><li>one</li></main>").await?;
+    }
+    Ok(())
+}
+
+/// An `unless` between two lists that stand beside each other takes away the
+/// rows it is about, whether or not the page writes the room that the second
+/// list is reached through, and however far away that room is.
+#[dialog_common::test]
+async fn it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write() -> Result<()>
+{
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/tag* "t"))
+        (assert (page:1 :s/has* a:1)) (assert (page:1 :s/has* a:2))
+        (assert (page:1 :s/one r:1)) (assert (r:1 :s/one q:1)) (assert (r:1 :s/has* q:1))
+        (assert (r:1 :s/has* b:1)) (assert (q:1 :s/has* b:1))
+        (assert (a:1 :s/by b:1)) (assert (a:2 :s/by b:9)) (assert (b:1 :s/name "b"))"#;
+    let lists = "[:div ... #{[:p ?a]}] [:div ... #{[:p ?b]}]";
+    let apart = "<div><p>a:2</p></div><div><p>b:1</p></div>";
+    for way in [
+        &["(?p :s/one ?r)", "(?r :s/has* ?b)", "(?b :s/name _)"][..],
+        &["(?p :s/one ?r)", "(?r :s/one ?q)", "(?q :s/has* ?b)"],
+        &["(?p :s/one ?r)", "(?r :s/has* ?q)", "(?q :s/has* ?b)"],
+    ] {
+        for (view, drawn) in [
+            (
+                format!("(?view = [:main {lists}])"),
+                format!("<main>{apart}</main>"),
+            ),
+            (
+                format!("(?view = [:main [:b ?r] {lists}])"),
+                format!("<main><b>r:1</b>{apart}</main>"),
+            ),
+            (
+                format!("(?p :s/tag* ?t) (?view = [:main ... #{{[:li ?t {lists}]}}])"),
+                format!("<main><li>t{apart}</li></main>"),
+            ),
+        ] {
+            let mut body = vec!["(?p :s/title _)", "(?p :s/has* ?a)"];
+            body.extend(way);
+            body.push("(unless (?a :s/by ?b))");
+            body.push(&view);
+            finds_in(facts, &body, &drawn).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A list tied by an `unless` to one beside it goes by what that one has: a
+/// condition of the other's entry, itself an `unless` too, leaves nothing to go
+/// with, whether or not the other list is written.
+#[dialog_common::test]
+async fn it_asks_an_unless_between_two_lists_of_what_the_other_has() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/has* a:1))
+        (assert (page:1 :s/has* a:2)) (assert (page:1 :s/one r:1))
+        (assert (r:1 :s/has* b:1)) (assert (r:1 :s/has* b:2)) (assert (b:1 :s/tag* "r"))
+        (assert (b:2 :s/tag* "g")) (assert (a:1 :s/by b:2)) (assert (a:2 :s/by b:1))"#;
+    let (first, second) = ("[:div ... #{[:p ?a]}]", "[:div ... #{[:p ?b]}]");
+    for says in [r#"(unless (?b :s/tag* "r"))"#, r#"(?b :s/tag* "g")"#] {
+        for (lists, drawn) in [
+            (first.to_string(), "<div><p>a:2</p></div>"),
+            (
+                format!("{first} {second}"),
+                "<div><p>a:2</p></div><div><p>b:2</p></div>",
+            ),
+        ] {
+            let body = [
+                "(?p :s/title _)",
+                "(?p :s/has* ?a)",
+                "(?p :s/one ?r)",
+                "(?r :s/has* ?b)",
+                "(unless (?a :s/by ?b))",
+                says,
+                &format!("(?view = [:main {lists}])"),
+            ];
+            finds_in(facts, &body, &format!("<main>{drawn}</main>")).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A list shows the name of the page, or of a row, beside its tags. One with
+/// no name stands with an empty list, as where the list shows the name alone.
+#[dialog_common::test]
+async fn it_leaves_to_a_list_the_name_it_shows_beside_what_tells_its_rows_apart() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/tag* "t"))
+        (assert (page:1 :s/has* r:1)) (assert (r:1 :s/tag* "t"))
+        (assert (page:1 :s/has* r:2)) (assert (r:2 :s/tag* "t")) (assert (r:2 :s/name "two"))"#;
+    for shows in ["?n", "?t ?n", "?n ?t"] {
+        let page = [
+            "(?p :s/title _)",
+            "(?p :s/tag* ?t)",
+            "(?p :s/name ?n)",
+            &format!("(?view = [:main [:ul ... #{{[:b {shows}]}}]])"),
+        ];
+        finds_in(facts, &page, "<main><ul></ul></main>").await?;
+        let row = [
+            "(?p :s/title _)",
+            "(?p :s/has* ?r)",
+            "(?r :s/tag* ?t)",
+            "(?r :s/name ?n)",
+            &format!("(?view = [:main ... #{{[:li ?r [:ul ... #{{[:b {shows}]}}]]}}])"),
+        ];
+        let two = shows
+            .replace("?n", "two")
+            .replace("?t", "t")
+            .replace(' ', "");
+        let drawn = format!("<main><li>r:1<ul></ul></li><li>r:2<ul><b>{two}</b></ul></li></main>");
+        finds_in(facts, &row, &drawn).await?;
     }
     Ok(())
 }
