@@ -11,6 +11,8 @@ pub mod fixpoint;
 pub mod growth;
 #[cfg(test)]
 mod invariants;
+/// Finding the rows a caller can meet among those gathered once.
+mod lookup;
 /// How concept reads nest to any depth on a bounded stack.
 pub mod nesting;
 /// Shared, branch-owned plan cache keyed by (rule identity, adornment).
@@ -52,9 +54,10 @@ use crate::{
     Term, try_stream,
 };
 use dialog_capability::Provider;
-use dialog_corpus::{LayerId, encode_value_owned};
+use dialog_corpus::{Holding, LayerId, Lookahead, encode_value_owned};
 use futures_util::future::try_join;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use lookup::{Elected, Holds, Lookup};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
@@ -66,6 +69,7 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::task::{Context, Poll};
 
 /// Extract a Match with parameter names from a Match with user
@@ -1237,6 +1241,7 @@ impl ConceptQuery {
                     table
                 };
                 let repeats = table.iter().any(|answer| answer.repeats);
+                let mut lookup = Lookup::default();
                 let rows = stream::iter([Ok(first)]).chain(selection);
                 for await each in rows {
                     let input = each?;
@@ -1247,7 +1252,7 @@ impl ConceptQuery {
                     // Two rows that read as one may both meet it, where a
                     // type reads by places: they are one answer.
                     let mut answered = (repeats && !written.is_empty()).then(HashSet::new);
-                    for answer in table.iter() {
+                    for answer in lookup.find(&table, operands(&app.terms, slot), &input) {
                         if let Some(merged) = fixpoint::met(answer, &input, &app.terms, &written, slot)? {
                             if let Some(answered) = &mut answered
                                 && !answered.insert((slot.map(|_| answer.layer()), fixpoint::row_key(&answer.row)))
@@ -1375,6 +1380,7 @@ impl ConceptQuery {
             let answers = reduced
                 .into_iter()
                 .fold(fixpoint::Folded::none(), also_reduced);
+            let mut lookup = Lookup::default();
 
             if widen {
                 // Folded rows and scanned rows both count as matches for
@@ -1383,7 +1389,7 @@ impl ConceptQuery {
                 for await each in rows {
                     let input = each?;
                     let mut matched = false;
-                    for merged in fixpoint::meeting(&answers, &input, &app.terms)? {
+                    for merged in fixpoint::meeting(&answers, &mut lookup, &input, &app.terms)? {
                         matched = true;
                         yield merged;
                     }
@@ -1405,7 +1411,7 @@ impl ConceptQuery {
                 let terms = app.terms.clone();
                 let joined = joining
                     .and_then(move |input| {
-                        let rows = fixpoint::meeting(&answers, &input, &terms);
+                        let rows = fixpoint::meeting(&answers, &mut lookup, &input, &terms);
                         future::ready(rows.map(|rows| stream::iter(rows.into_iter().map(Ok))))
                     })
                     .try_flatten();
@@ -1544,18 +1550,56 @@ impl ConceptQuery {
         // has run, which of them nothing matched.
         let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
         let kept = callers.clone();
-        let scoped = rows.map(move |each| {
-            let mut input = each?;
+        // Under an election, the callers that ask by nothing but the value.
+        // Each asks the same question of the plan, as the value is asked of
+        // what was elected: the plan answers it once, for the first of them,
+        // and each finds the rows of its value among those.
+        let asking: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
+        let sharing = elect.is_some().then(|| (asking.clone(), back.clone()));
+        // The second of them goes through the plan too while blocks are
+        // fetched, and what it is answered is dropped. A scan with one row
+        // in hand fetches the first block of its range before the others, as
+        // its reader may stop early. This one never does, and a second row
+        // that asks the same has them all fetched at once.
+        let echo: Arc<OnceLock<usize>> = Arc::default();
+        let echoed = echo.clone();
+        let scope = move |mut input: Match| {
             // Every result merges back into a clone of this row: share its
             // bindings rather than copy them into each.
             input.share();
-            let inner = extract_parameters(&input, &into)
-                .map_err(|e| EvaluationError::Store(e.to_string()))?;
+            let shared = sharing
+                .as_ref()
+                .filter(|(_, terms)| asks_by_value(terms, &input))
+                .map(|(asking, _)| asking);
             let caller = Arc::new(input);
             if widen {
                 kept.lock().expect("callers lock").push(caller.clone());
             }
-            Ok(inner.within(caller))
+            let mut second = false;
+            if let Some(asking) = shared {
+                let mut asking = asking.lock().expect("asking lock");
+                asking.push(caller.clone());
+                if asking.len() > 2 {
+                    return Ok(None);
+                }
+                second = asking.len() == 2;
+            }
+            if second {
+                let _ = echoed.set(Arc::as_ptr(&caller) as usize);
+            }
+            let inner = extract_parameters(&caller, &into)
+                .map_err(|e| EvaluationError::Store(e.to_string()))?;
+            Ok(Some((inner.within(caller), second)))
+        };
+        let scoped = rows.filter_map(move |each| {
+            let scoped = each.and_then(&scope).transpose();
+            async move {
+                match scoped? {
+                    Ok((_, true)) if !fetches(env).await => None,
+                    Ok((row, _)) => Some(Ok(row)),
+                    Err(error) => Some(Err(error)),
+                }
+            }
         });
         let results = plan.clone().evaluate_within(scoped, env, descent);
         if elect.is_none() && !widen {
@@ -1602,6 +1646,9 @@ impl ConceptQuery {
                     )
                 })?;
                 let caller_id = Arc::as_ptr(&caller) as usize;
+                if echo.get() == Some(&caller_id) {
+                    continue;
+                }
                 // Met by the number the rule concluded, before the field's
                 // type reads it; what the election leaves is asked, so a
                 // number met does not stand where another won its cell.
@@ -1672,8 +1719,12 @@ impl ConceptQuery {
                     carrier: (result, caller, written.map(|written| Box::new((written, met)))),
                 });
             }
+            let asking = mem::take(&mut *asking.lock().expect("asking lock"));
+            let first = asking.first().map(|caller| Arc::as_ptr(caller) as usize);
             if let Some(election) = &elect {
-                for (_, entries) in groups {
+                let exact_fields = exact.as_deref().map_or(&[][..], |n| &n.exact_fields);
+                let mut shared: Vec<Match> = Vec::new();
+                for ((caller_id, _), entries) in groups {
                     for (mut result, caller, written) in election.resolve(entries)?.0 {
                         if let Some(written) = written {
                             let (written, met) = *written;
@@ -1682,10 +1733,13 @@ impl ConceptQuery {
                             }
                             result.rebind(ConceptDescriptor::VALUE, written);
                         }
+                        if first == Some(caller_id) {
+                            shared.push(result);
+                            continue;
+                        }
                         if !agrees(&result, &caller, &back, &[ConceptDescriptor::VALUE, key_operand])? {
                             continue;
                         }
-                        let exact_fields = exact.as_deref().map_or(&[][..], |n| &n.exact_fields);
                         let merged =
                             merge_parameters(&caller, &result, &back, exact_fields)
                             .map_err(|e| EvaluationError::Store(e.to_string()))?;
@@ -1694,6 +1748,23 @@ impl ConceptQuery {
                         }
                     }
                 }
+                let mut shared = Elected::new(shared);
+                for caller in &asking {
+                    for result in finding(&mut shared, &back, caller) {
+                        if !agrees(result, caller, &back, &[ConceptDescriptor::VALUE, key_operand])? {
+                            continue;
+                        }
+                        let merged = merge_parameters(caller, result, &back, exact_fields)
+                            .map_err(|e| EvaluationError::Store(e.to_string()))?;
+                        if let Some(merged) = merged {
+                            yield merged;
+                        }
+                    }
+                }
+            }
+            // What the plan gave the first of them, it gave each.
+            if widen && first.is_some_and(|first| matched.contains(&first)) {
+                matched.extend(asking.iter().map(|caller| Arc::as_ptr(caller) as usize));
             }
             if widen {
                 let callers = mem::take(&mut *callers.lock().expect("callers lock"));
@@ -1840,19 +1911,17 @@ impl ConceptQuery {
             let held = holds || electing;
 
             // The survivors of an election no input row informed: an input
-            // binding none of the query's variables asks the same question
-            // as every other such input, so it is answered once.
-            let mut unconditional: Option<Vec<Candidate>> = None;
+            // binding none of the query's variables, or the value alone,
+            // which is asked of what was elected, asks the same question as
+            // every other such input, so it is answered once.
+            let mut unconditional: Option<Elected<Candidate>> = None;
 
             let rows = stream::once(async { Ok(first) }).chain(rows);
             for await input in rows {
                 let input = input?;
                 let written = written_out(&app.terms, &input);
-                let independent = app
-                    .terms
-                    .iter()
-                    .all(|(_, term)| term.name().is_none() || !input.contains(term));
-                if independent && let Some(survivors) = &unconditional {
+                let independent = asks_by_value(&app.terms, &input);
+                if independent && let Some(survivors) = &mut unconditional {
                     if survivors.is_empty() && widen {
                         let row = widened(&input, &app.terms)?;
                         if let Some(row) = row {
@@ -1860,8 +1929,8 @@ impl ConceptQuery {
                         }
                         continue;
                     }
-                    for candidate in survivors.clone() {
-                        if let Some(merged) = merge_candidate(&input, &app.terms, candidate, written.as_ref(), key_operand, reads.as_deref())? {
+                    for candidate in finding(survivors, &app.terms, &input) {
+                        if let Some(merged) = merge_candidate(&input, &app.terms, candidate.clone(), written.as_ref(), key_operand, reads.as_deref())? {
                             yield merged;
                         }
                     }
@@ -2164,13 +2233,22 @@ impl ConceptQuery {
                         read_as(kind, &mut survivor.value);
                     }
                 }
-                if independent {
-                    unconditional = Some(survivors.clone());
-                }
                 if survivors.is_empty() && widen {
                     let row = widened(&input, &app.terms)?;
                     if let Some(row) = row {
                         yield row;
+                    }
+                    if independent {
+                        unconditional = Some(Elected::new(survivors));
+                    }
+                    continue;
+                }
+                if independent {
+                    let survivors = unconditional.insert(Elected::new(survivors));
+                    for candidate in finding(survivors, &app.terms, &input) {
+                        if let Some(merged) = merge_candidate(&input, &app.terms, candidate.clone(), written.as_ref(), key_operand, reads.as_deref())? {
+                            yield merged;
+                        }
                     }
                     continue;
                 }
@@ -2307,6 +2385,7 @@ impl ConceptQuery {
                 picked.extend(pick_rows(rows, &ranking, declared(&self.predicate).as_ref()));
             }
             let widen = self.widens();
+            let mut lookup = Lookup::default();
             let rows = stream::iter([Ok(first)]).chain(selection);
             for await input in rows {
                 let input = input?;
@@ -2314,7 +2393,7 @@ impl ConceptQuery {
                 // A number written out is met by the number picked, any
                 // other by what that reads as.
                 let written = fixpoint::written_in(&input, &self.terms);
-                for answer in &picked {
+                for answer in lookup.find(&picked, operands(&self.terms, slot), &input) {
                     if let Some(merged) = fixpoint::met(answer, &input, &self.terms, &written, slot)? {
                         matched = true;
                         yield merged;
@@ -3607,6 +3686,54 @@ fn elect(
         survivors.extend(election.resolve(entries)?.0);
     }
     Ok(survivors)
+}
+
+/// What a caller of a read over `terms` can find a finished row by: every
+/// operand but `slot`, which binds the layer a row is in and is no part of it.
+fn operands<'t>(
+    terms: &'t Parameters,
+    slot: Option<&str>,
+) -> impl Iterator<Item = (&'t str, &'t Term<Any>)> {
+    let operands = terms.iter().map(|(operand, term)| (operand.as_str(), term));
+    operands.filter(move |(operand, _)| slot != Some(*operand))
+}
+
+/// Whether `env` takes a hint of what to fetch: not where all is at hand.
+async fn fetches<Env: Provider<Lookahead>>(env: &Env) -> bool {
+    let outlook = Provider::<Lookahead>::execute(env, Holding::default());
+    outlook.await.likelihood.is_some()
+}
+
+/// Whether `input` asks a read over `terms` by its value alone, or by nothing:
+/// every other variable of it is unbound, and the value is no number written
+/// out, which is met before an election ([`written_out`]). Every such input
+/// asks the same question of an election, and its value of what is elected.
+fn asks_by_value(terms: &Parameters, input: &Match) -> bool {
+    terms.iter().all(|(param, term)| {
+        let Some(name) = term.name() else {
+            return true;
+        };
+        match param == ConceptDescriptor::VALUE {
+            true => !input.written(name),
+            false => !input.contains(term),
+        }
+    })
+}
+
+/// The rows of `rows`, those every such input shares, that `input` can meet.
+fn finding<'e, T: Holds>(
+    rows: &'e mut Elected<T>,
+    terms: &Parameters,
+    input: &Match,
+) -> impl Iterator<Item = &'e T> {
+    let value = ConceptDescriptor::VALUE;
+    rows.asked(value, terms.get(value), input)
+}
+
+impl Holds for Candidate {
+    fn held(&self, operand: &str) -> Option<&Value> {
+        (operand == ConceptDescriptor::VALUE).then_some(&self.value)
+    }
 }
 
 /// What an election groups candidates by: the entity, and for a keyed
