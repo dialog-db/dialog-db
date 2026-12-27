@@ -39,11 +39,18 @@ branch
 
 ```rs
 let file = tokio::fs::File::open("facts.csv").await?;
-branch
+let imported = branch
     .import(CsvImporter::from(file))
     .perform(&operator)
     .await?;
+for left in &imported.left_out {
+    println!("left out: {left}");
+}
 ```
+
+What `export` wrote goes back in, but for what the space kept of itself: its
+revisions, delegations and assets. Those, a row that is no fact and a rule that
+does not read are in `left_out`, each with why.
 
 ### Standalone usage without a repository
 

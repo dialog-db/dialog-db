@@ -1,0 +1,747 @@
+//! What `Branch::export` wrote goes back in with `Branch::import`, and a file
+//! says nothing on a branch that a commit or a peer could not:
+//!
+//! - a space of data, rules, a command, a declared attribute and long values
+//!   answers in its copy as it did, through CSV;
+//! - the copy's history is its own, and a delegation or an asset in a file is
+//!   none in the copy;
+//! - a rule that a commit would refuse stays out with the error it is refused
+//!   by, whatever is stored beside it, and one written by 0.5 is reported as
+//!   older;
+//! - what a rule is found by is written from its body, not from the file;
+//! - what stays out does not keep the rest out.
+
+use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::sync::Arc;
+
+use anyhow::Result;
+use dialog_corpus::{
+    Changes, DialogCorpusError, Entity, Exporter, Fact, Selector, Statement, Update, Value,
+};
+use dialog_csv::{CsvExporter, CsvImporter};
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::attribute::{AttributeDescriptor, DeclarationError};
+use dialog_query::concept::query::ConceptQuery;
+use dialog_query::query::Output as _;
+use dialog_query::rule::body::FORMAT;
+use dialog_query::{Cardinality, DeductiveRule, InductiveRule, Parameters, Term, Type};
+use futures_util::{TryStreamExt as _, stream};
+use parking_lot::Mutex;
+use serde_json::json;
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::test_repo;
+use crate::{Branch, CommitError, ImportedFacts, LeftOut, RuleError, Transient};
+
+use super::rule_layer_tests::rule_facts;
+use super::syntax_rule_tests::expands;
+#[cfg(not(target_arch = "wasm32"))]
+use super::upgrade_firing_tests;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// Keeps what is exported.
+#[derive(Clone, Default)]
+struct Collect(Arc<Mutex<Vec<Fact>>>);
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl Exporter for Collect {
+    async fn write(&mut self, fact: &Fact) -> Result<(), DialogCorpusError> {
+        self.0.lock().push(fact.clone());
+        Ok(())
+    }
+
+    async fn close(&mut self) -> Result<(), DialogCorpusError> {
+        Ok(())
+    }
+}
+
+/// A premise reading a text under `the` into the variable `is`.
+fn read(the: &str, is: &str) -> serde_json::Value {
+    json!({
+        "assert": { "with": { "text": { "the": the, "as": "text:" } } },
+        "where": { "this": { "?": { "name": "this" } }, "text": { "?": { "name": is } } }
+    })
+}
+
+/// A deduction of a text under `to` from the one under `from`.
+fn deducing(to: &str, from: &str) -> Result<DeductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "deduce": { "with": { "text": { "the": to, "as": "text:" } } },
+        "when": [read(from, "text")]
+    }))?)
+}
+
+/// An effect writing the text under `from` under `to`.
+fn inducing(to: &str, from: &str) -> Result<InductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "text": { "the": to, "as": "text:" } } },
+        "when": [read(from, "text")]
+    }))?)
+}
+
+fn fact(the: &str, of: &str, is: Value) -> Result<Fact> {
+    Ok(Fact {
+        the: the.parse()?,
+        of: of.parse()?,
+        is,
+    })
+}
+
+fn text(text: &str) -> Value {
+    Value::String(text.into())
+}
+
+/// What installing `rule` stores.
+fn stored(rule: impl Statement) -> Vec<Fact> {
+    let mut changes = Changes::new();
+    rule.assert(&mut changes);
+    let instructions = changes.into_instructions().into_iter();
+    instructions.map(|one| one.fact().clone()).collect()
+}
+
+async fn commit<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    statement: impl Statement,
+) -> Result<()> {
+    let transaction = branch.transaction().assert(statement);
+    transaction.commit().publish().perform(session).await?;
+    branch.refresh(session).await?;
+    Ok(())
+}
+
+/// Facts an application writes.
+struct Facts(Vec<Fact>);
+
+impl Statement for Facts {
+    fn assert(self, update: &mut impl Update) {
+        for Fact { the, of, is } in self.0 {
+            update.associate(the, of, is, Cardinality::Many);
+        }
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        for Fact { the, of, is } in self.0 {
+            update.dissociate(the, of, is);
+        }
+    }
+}
+
+/// The name of the definition stored under an entity, as installing it writes.
+struct Named(Entity);
+
+impl Statement for Named {
+    fn assert(self, update: &mut impl Update) {
+        let (the, is) = (
+            "dialog.meta/name",
+            Value::Entity("db:named".parse().unwrap()),
+        );
+        update.record(the.parse().unwrap(), self.0, is, Cardinality::Many);
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        let (the, is) = (
+            "dialog.meta/name",
+            Value::Entity("db:named".parse().unwrap()),
+        );
+        update.unrecord(the.parse().unwrap(), self.0, is);
+    }
+}
+
+/// `branch` as the CSV file an export of it is.
+async fn exported<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<Vec<u8>> {
+    let facts = Collect::default();
+    branch.export(facts.clone()).perform(session).await?;
+    let facts = facts.0.lock().clone();
+    let mut file = Vec::new();
+    {
+        let mut exporter = CsvExporter::from(&mut file);
+        for fact in &facts {
+            exporter.write(fact).await?;
+        }
+        exporter.close().await?;
+    }
+    Ok(file)
+}
+
+async fn import<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    facts: Vec<Fact>,
+) -> Result<ImportedFacts> {
+    let rows = stream::iter(facts.into_iter().map(Ok::<_, DialogCorpusError>));
+    let imported = branch.import(rows).perform(session).await?;
+    branch.refresh(session).await?;
+    Ok(imported)
+}
+
+/// The texts read under `the`, of whom.
+async fn texts<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    the: &str,
+) -> Result<Vec<(String, String)>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(json!({ "with": {
+                "text": { "the": the, "as": "text:" }
+            }}))?,
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut texts: Vec<_> = rows
+        .iter()
+        .filter_map(|row| match row.source().value_of("text")? {
+            Value::String(text) => Some((row.entity().to_string(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    texts.sort();
+    Ok(texts)
+}
+
+/// What `branch` stores under `the`.
+async fn held<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    the: &str,
+) -> Result<Vec<Fact>> {
+    let held = branch.claims().select(Selector::new().the(the.parse()?));
+    Ok(held
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?)
+}
+
+/// A session, a space to export and an empty one to import into.
+async fn spaces<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<(Branch, Branch)> {
+    let mut branches = Vec::new();
+    for _ in 0..2 {
+        let repo = test_repo(session, peer).await;
+        branches.push(repo.branch("main").open().perform(session).await?);
+    }
+    let copy = branches.pop().expect("two");
+    Ok((branches.pop().expect("two"), copy))
+}
+
+async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let (space, copy) = spaces(session, peer).await?;
+    let deduced = deducing("doc/label", "doc/title")?;
+    let effect = inducing("doc/copied", "doc/title")?;
+    let command: Entity = "concept:ping".parse()?;
+    let photo = Value::Bytes((0..1_000).map(|at| (at % 251) as u8).collect());
+    let titled = AttributeDescriptor::new(
+        "doc/title".parse()?,
+        "what it is called",
+        Cardinality::One,
+        Some(Type::String),
+    );
+    commit(&space, session, deduced.clone()).await?;
+    commit(&space, session, effect.clone()).await?;
+    commit(&space, session, Transient(command.clone())).await?;
+    commit(&space, session, Named(effect.this())).await?;
+    commit(&space, session, expands("app/twice", "app/made")?).await?;
+    let declaring = space.transaction().declare(&titled)?;
+    declaring.commit().publish().perform(session).await?;
+    space.refresh(session).await?;
+    let data = Facts(vec![
+        fact("doc/title", "doc:1", text("One"))?,
+        fact("doc/title", "doc:2", text("Two, \"quoted\"\nand broken"))?,
+        fact("doc/photo", "doc:1", photo.clone())?,
+    ]);
+    commit(&space, session, data).await?;
+    // A person's word over the effect's stands in the copy too: importing the
+    // effect does not run it.
+    commit(
+        &space,
+        session,
+        Facts(vec![fact("doc/copied", "doc:3", text("by hand"))?]),
+    )
+    .await?;
+
+    let file = exported(&space, session).await?;
+    let rows = CsvImporter::from(Cursor::new(file));
+    let imported = copy.import(rows).perform(session).await?;
+    copy.refresh(session).await?;
+
+    for the in ["doc/title", "doc/label", "doc/copied"] {
+        let texts_of_space = texts(&space, session, the).await?;
+        assert!(!texts_of_space.is_empty(), "{the}");
+        assert_eq!(texts(&copy, session, the).await?, texts_of_space, "{the}");
+    }
+    assert_eq!(held(&copy, session, "doc/photo").await?[0].is, photo);
+    for the in [
+        "dialog.rule/source",
+        "dialog.rule/derives",
+        "dialog.rule/reads",
+        "dialog.rule/conclusion",
+        "dialog.rule/on",
+        "dialog.rule/induces",
+        "dialog.rule/operator",
+        "dialog.concept/transient",
+        "dialog.meta/name",
+        "dialog.attribute/identifier",
+        "dialog.attribute/type",
+        "dialog.attribute/cardinality",
+        "dialog.attribute/description",
+    ] {
+        let of_space = held(&space, session, the).await?;
+        assert!(!of_space.is_empty(), "{the}");
+        assert_eq!(held(&copy, session, the).await?, of_space, "{the}");
+    }
+
+    // All that stayed out is the history of the space, and it is said.
+    assert!(!imported.left_out.is_empty());
+    for left in &imported.left_out {
+        assert!(
+            matches!(left, LeftOut::Fact { fact, .. } if fact.the.as_str() == "dialog.db/revision"),
+            "{left}"
+        );
+    }
+    assert_eq!(copy.log(session, 100).await?.len(), 1, "one commit");
+    assert_eq!(copy.revision(), Some(imported.revision));
+
+    // The copy goes on: the effect runs for what is written there.
+    let data = Facts(vec![fact("doc/title", "doc:4", text("Four"))?]);
+    commit(&copy, session, data).await?;
+    let copied = texts(&copy, session, "doc/copied").await?;
+    assert!(copied.contains(&("doc:4".into(), "Four".into())));
+    assert!(copied.contains(&("doc:3".into(), "by hand".into())));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_answers_in_the_copy_what_the_space_answered_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    Box::pin(round_trip(&session, &peer)).await
+}
+
+/// Native only: the filesystem provider is. The volatile one covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_in_the_copy_what_the_space_answered_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    Box::pin(round_trip(&session, &peer)).await
+}
+
+/// A file cannot write what Dialog-DB keeps of a space: each stays out with
+/// the error an application's write of it is refused by, and is not stored.
+#[dialog_common::test]
+async fn it_leaves_out_what_only_dialog_writes() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let kept = [
+        "dialog.db/revision",
+        "dialog.ucan/audience",
+        "dialog.ucan/subject",
+        "dialog.ucan/issuer",
+        "dialog.ucan/command",
+        "dialog.asset/size",
+        "dialog.layer/revision",
+        "dialog.branch/tree",
+        "dialog.branch/revision",
+        "dialog.rule/invalid",
+        "dialog.rule/set-aside",
+        "dialog.source/names",
+        "dialog.provider/command",
+        "dialog.command/invoked",
+        "dialog.later/unknown",
+        // Read as text, it marks no command.
+        "dialog.concept/transient",
+        // What a rule is found by, where there is no rule.
+        "dialog.rule/derives",
+    ];
+    let mut facts = vec![fact("doc/title", "doc:1", text("One"))?];
+    for the in kept {
+        facts.push(fact(the, "doc:9", text("forged"))?);
+    }
+    let imported = import(&copy, &session, facts).await?;
+
+    let mut left: Vec<String> = Vec::new();
+    for out in &imported.left_out {
+        let LeftOut::Fact { fact, reason } = out else {
+            panic!("{out}");
+        };
+        assert!(
+            matches!(
+                &**reason,
+                CommitError::Fact(DialogCorpusError::ReservedRelation(_))
+            ),
+            "{out}"
+        );
+        left.push(fact.the.to_string());
+    }
+    left.sort();
+    let mut kept: Vec<String> = kept.map(String::from).to_vec();
+    kept.sort();
+    assert_eq!(left, kept);
+    let of_nine = Selector::new().of("doc:9".parse::<Entity>()?);
+    let of_nine: Vec<Fact> = copy
+        .claims()
+        .select(of_nine)
+        .to_owned()
+        .perform(&session)
+        .await?
+        .try_collect()
+        .await?;
+    assert_eq!(of_nine, Vec::new());
+    assert_eq!(
+        texts(&copy, &session, "doc/title").await?,
+        [("doc:1".into(), "One".into())]
+    );
+    assert_eq!(copy.log(&session, 100).await?.len(), 1);
+    Ok(())
+}
+
+/// A rule that a commit refuses is refused of a file, with the same error:
+/// nothing stored under its entity goes in, and the rest of the file does.
+#[dialog_common::test]
+async fn it_leaves_out_a_rule_a_commit_refuses() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let good = deducing("doc/label", "doc/title")?;
+    let other = deducing("doc/other", "doc/title")?;
+    let entity = other.this();
+    let mut newer = BTreeMap::new();
+    newer.insert("format", FORMAT + 1);
+    let newer = serde_ipld_dagcbor::to_vec(&newer)?;
+    let under = |body: Vec<u8>| -> Vec<Fact> {
+        let mut facts = stored(other.clone());
+        for fact in &mut facts {
+            if fact.the.as_str() == "dialog.rule/source" {
+                fact.is = Value::Bytes(body.clone());
+            }
+        }
+        facts
+    };
+    type Expected = fn(&CommitError) -> bool;
+    let cases: Vec<(&str, Entity, Vec<Fact>, Expected)> = vec![
+        (
+            "another rule's body",
+            entity.clone(),
+            under(good.encode()),
+            |reason| {
+                matches!(
+                    reason,
+                    CommitError::InvalidRule {
+                        reason: RuleError::Forged,
+                        ..
+                    }
+                )
+            },
+        ),
+        (
+            "no body",
+            entity.clone(),
+            under(b"no rule".to_vec()),
+            |reason| {
+                matches!(
+                    reason,
+                    CommitError::InvalidRule {
+                        reason: RuleError::Undecodable { .. },
+                        ..
+                    }
+                )
+            },
+        ),
+        (
+            "a later release's body",
+            entity.clone(),
+            under(newer),
+            |reason| {
+                matches!(
+                    reason,
+                    CommitError::InvalidRule {
+                        reason: RuleError::Newer { .. },
+                        ..
+                    }
+                )
+            },
+        ),
+        {
+            let reserved = deducing("dialog.rule/invalid", "doc/title")?;
+            (
+                "a deduction of what Dialog-DB answers",
+                reserved.this(),
+                stored(reserved),
+                |reason| {
+                    matches!(
+                        reason,
+                        CommitError::InvalidRule {
+                            reason: RuleError::Reserved { .. },
+                            ..
+                        }
+                    )
+                },
+            )
+        },
+        {
+            let granting = inducing("dialog.ucan/audience", "doc/title")?;
+            (
+                "an effect writing a delegation",
+                granting.this(),
+                stored(granting),
+                |reason| {
+                    matches!(
+                        reason,
+                        CommitError::Fact(DialogCorpusError::ReservedRelation(_))
+                    )
+                },
+            )
+        },
+    ];
+    for (case, entity, mut facts, expected) in cases {
+        let (_, copy) = spaces(&session, &peer).await?;
+        facts.push(Fact {
+            the: "dialog.meta/name".parse()?,
+            of: entity.clone(),
+            is: Value::Entity("db:named".parse()?),
+        });
+        facts.extend(stored(good.clone()));
+        facts.push(fact("doc/title", "doc:1", text("One"))?);
+        let imported = import(&copy, &session, facts).await?;
+        let [LeftOut::Rule { rule, reason }] = &imported.left_out[..] else {
+            panic!("{case}: {:?}", imported.left_out);
+        };
+        assert_eq!(*rule, entity, "{case}");
+        assert!(expected(reason), "{case}: {reason}");
+        assert_eq!(rule_facts(&copy, &session, &entity).await?, [], "{case}");
+        assert_eq!(
+            held(&copy, &session, "dialog.meta/name").await?,
+            [],
+            "{case}"
+        );
+        assert_eq!(
+            texts(&copy, &session, "doc/label").await?,
+            [("doc:1".into(), "One".into())],
+            "{case}"
+        );
+    }
+    Ok(())
+}
+
+/// What a rule is found by comes of its body: what the file says beside it is
+/// left out where the body does not say it, and written where the file does
+/// not.
+#[dialog_common::test]
+async fn it_writes_what_a_rule_is_found_by_from_its_body() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let rule = deducing("doc/label", "doc/title")?;
+    let mut facts = stored(rule.clone());
+    let all = facts.len();
+    facts.retain(|fact| fact.the.as_str() == "dialog.rule/source");
+    let strays = [
+        fact(
+            "dialog.rule/derives",
+            &rule.this().to_string(),
+            Value::Entity("on:doc/title".parse()?),
+        )?,
+        fact(
+            "dialog.rule/source",
+            &rule.this().to_string(),
+            Value::Bytes(b"no rule".to_vec()),
+        )?,
+    ];
+    facts.extend(strays.clone());
+    facts.push(fact("doc/title", "doc:1", text("One"))?);
+    let imported = import(&copy, &session, facts).await?;
+
+    assert_eq!(imported.left_out.len(), 2, "{:?}", imported.left_out);
+    for stray in &strays {
+        assert!(
+            imported.left_out.iter().any(|left| matches!(
+                left,
+                LeftOut::Fact { fact, .. } if fact == stray
+            )),
+            "{:?}",
+            imported.left_out
+        );
+    }
+    assert_eq!(rule_facts(&copy, &session, &rule.this()).await?.len(), all);
+    assert_eq!(
+        texts(&copy, &session, "doc/label").await?,
+        [("doc:1".into(), "One".into())]
+    );
+    Ok(())
+}
+
+/// An attribute's declaration that reads as none stays out, and one that does
+/// goes in.
+#[dialog_common::test]
+async fn it_leaves_out_a_declaration_that_is_none() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let facts = vec![
+        fact(
+            "dialog.attribute/identifier",
+            "the:forged",
+            text("doc/title"),
+        )?,
+        fact("dialog.attribute/type", "the:forged", text("text:"))?,
+        fact("dialog.attribute/cardinality", "the:forged", text("one"))?,
+        fact(
+            "dialog.attribute/revoked",
+            "the:other",
+            text("dialog.rule/source"),
+        )?,
+        fact(
+            "dialog.layer/type",
+            "session:x",
+            Value::Entity("branch:".parse()?),
+        )?,
+        fact("doc/title", "doc:1", text("One"))?,
+    ];
+    let imported = import(&copy, &session, facts).await?;
+    let [
+        LeftOut::Attribute {
+            reason: DeclarationError::Reserved(_),
+            ..
+        },
+        LeftOut::Fact {
+            fact: layer,
+            reason,
+        },
+        LeftOut::Attribute { attribute, .. },
+    ] = &imported.left_out[..]
+    else {
+        panic!("{:?}", imported.left_out);
+    };
+    assert_eq!(layer.the.as_str(), "dialog.layer/type");
+    assert!(
+        matches!(&**reason, CommitError::InvalidPlacement { .. }),
+        "{reason}"
+    );
+    assert_eq!(*attribute, "the:forged".parse::<Entity>()?);
+    for the in [
+        "dialog.attribute/identifier",
+        "dialog.attribute/type",
+        "dialog.attribute/cardinality",
+        "dialog.attribute/revoked",
+        "dialog.layer/type",
+    ] {
+        assert_eq!(held(&copy, &session, the).await?, [], "{the}");
+    }
+    assert_eq!(texts(&copy, &session, "doc/title").await?.len(), 1);
+    Ok(())
+}
+
+/// A row that is no fact is named by its number, and keeps no other row out.
+#[dialog_common::test]
+async fn it_names_a_row_that_is_no_fact() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let file = "the,of,as,is\n\
+        doc/title,doc:1,text,One\n\
+        doc/photo,doc:1,bytes,0OIl\n\
+        doc/title,doc:2,text,Two\n";
+    let rows = CsvImporter::from(Cursor::new(file.as_bytes().to_vec()));
+    let imported = copy.import(rows).perform(&session).await?;
+    copy.refresh(&session).await?;
+    assert!(
+        matches!(
+            &imported.left_out[..],
+            [LeftOut::Row {
+                row: 2,
+                reason: DialogCorpusError::InvalidValue(_)
+            }]
+        ),
+        "{:?}",
+        imported.left_out
+    );
+    assert_eq!(texts(&copy, &session, "doc/title").await?.len(), 2);
+    assert_eq!(held(&copy, &session, "doc/photo").await?, []);
+    Ok(())
+}
+
+/// Rules that a commit refuses for the others beside them go in, as a peer's
+/// do, and the branch sets them aside and says so.
+#[dialog_common::test]
+async fn it_reports_an_imported_cycle_as_a_peer_s() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let unlike = |to: &str, from: &str| -> Result<DeductiveRule> {
+        Ok(serde_json::from_value(json!({
+            "deduce": { "with": { "text": { "the": to, "as": "text:" } } },
+            "when": [read("doc/title", "text")],
+            "unless": [read(from, "text")]
+        }))?)
+    };
+    let mut facts = stored(unlike("doc/one", "doc/two")?);
+    facts.extend(stored(unlike("doc/two", "doc/one")?));
+    facts.extend(stored(deducing("doc/label", "doc/title")?));
+    facts.push(fact("doc/title", "doc:1", text("One"))?);
+    let imported = import(&copy, &session, facts).await?;
+    assert!(imported.left_out.is_empty(), "{:?}", imported.left_out);
+    assert_eq!(texts(&copy, &session, "doc/label").await?.len(), 1);
+    assert!(
+        !texts(&copy, &session, "dialog.rule/error")
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+/// A file of 0.5.0 goes in: its data, and each of its rules named as older.
+///
+/// Native only, as the replica 0.5.0 wrote is. In the browser
+/// `it_leaves_out_a_rule_a_commit_refuses` covers what reports a rule.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_takes_the_data_of_a_file_the_release_before_wrote() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (space, session) = upgrade_firing_tests::written_by_the_release_before(root.path()).await?;
+    let file = exported(&space, &session).await?;
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let rows = CsvImporter::from(Cursor::new(file));
+    let imported = copy.import(rows).perform(&session).await?;
+    copy.refresh(&session).await?;
+    assert_eq!(
+        texts(&copy, &session, "out/label").await?,
+        [
+            ("user:ann".into(), "Edited".into()),
+            ("user:bob".into(), "Bob".into())
+        ]
+    );
+    let mut rules = 0;
+    for left in &imported.left_out {
+        match left {
+            LeftOut::Rule { rule, reason } => {
+                rules += 1;
+                assert!(
+                    matches!(
+                        &**reason,
+                        CommitError::InvalidRule {
+                            reason: RuleError::Older { .. },
+                            ..
+                        }
+                    ),
+                    "{left}"
+                );
+                assert_eq!(rule_facts(&copy, &session, rule).await?, []);
+            }
+            LeftOut::Fact { fact, .. } => assert_eq!(fact.the.as_str(), "dialog.db/revision"),
+            other => panic!("{other}"),
+        }
+    }
+    assert_eq!(rules, 5);
+    Ok(())
+}

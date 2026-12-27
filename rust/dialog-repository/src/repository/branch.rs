@@ -186,6 +186,8 @@ mod format_tests;
 #[cfg(test)]
 mod head_type_tests;
 #[cfg(test)]
+mod import_tests;
+#[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
 mod kept_plan_tests;
@@ -1025,7 +1027,11 @@ impl Branch {
 
     /// Import facts into this branch from the given importer.
     ///
-    /// Each fact read from the importer is committed as an assertion.
+    /// What [`export`](Self::export) wrote goes back in, rules and other
+    /// definitions among it. The file is not trusted: what a commit would not
+    /// take from an application, or not install as a rule, stays out, the rest
+    /// goes in as one commit, and [`ImportedFacts::left_out`] says what stayed
+    /// out and why.
     pub fn import<I: Importer>(&self, importer: I) -> Import<'_, I> {
         Import::new(self, importer)
     }

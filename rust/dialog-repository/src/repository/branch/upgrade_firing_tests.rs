@@ -1377,7 +1377,7 @@ async fn it_fires_no_rule_an_application_installs_again_on_a_filesystem_branch()
 /// Native only: it is a directory of the native filesystem provider. In the
 /// browser a peer is kept in IndexedDB and OPFS, which no fixture is of.
 #[cfg(not(target_arch = "wasm32"))]
-async fn written_by_the_release_before(
+pub(super) async fn written_by_the_release_before(
     root: &Path,
 ) -> Result<(Branch, Peer<NativeSpace, Session>)> {
     use crate::RepositoryExt as _;
