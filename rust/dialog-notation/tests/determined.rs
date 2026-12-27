@@ -481,3 +481,69 @@ async fn it_determines_the_member_of_one_entry_of_an_unstarred_collection() -> R
     assert!(rows[0].contains("\"Two\""), "the member now: {rows:?}");
     Ok(())
 }
+
+/// A collection of one value a key, one of many, and what they are read
+/// along.
+const COPIED: &str = r#"
+(claim (:k/s {text integer}) :app.k.s)
+(claim (:k/m* {text integer}) :app.k.m)
+(claim (:k/up entity) :app.k/up)
+(claim (:k/ups* entity) :app.k/ups)
+(claim (:k/n* integer) :app.k/n)"#;
+
+/// The key of the entry a head concludes is given with its subject: a rule
+/// that copies every entry of a collection of one value a key gives each
+/// entry one value, and is taken as the rule of one entry is. Each entry is
+/// copied at its own key, and follows its source.
+#[dialog_common::test]
+async fn it_takes_a_rule_that_copies_every_entry_of_an_unstarred_collection() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            r#"{COPIED}
+(deduce (?p :k/s {{?k ?t}}) (?p :k/up ?u) (?u :k/s {{?k ?t}}))
+(assert (n:1 :k/s {{"a" 1}}))
+(assert (n:1 :k/s {{"b" 2}}))
+(assert (n:2 :k/up n:1))
+(assert (n:3 :k/up n:2))"#
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let read = "(select (n:3 :k/s {?k ?t}))";
+    let (mut rows, _) = notebook.submit(read).await?;
+    rows.sort();
+    assert_eq!(rows.len(), 2, "one value a key: {rows:?}");
+    assert!(rows[0].contains("\"a\" 1"), "{rows:?}");
+    assert!(rows[1].contains("\"b\" 2"), "{rows:?}");
+    notebook.submit(r#"(assert (n:1 :k/s {"a" 3}))"#).await?;
+    let (mut rows, _) = notebook.submit(read).await?;
+    rows.sort();
+    assert_eq!(rows.len(), 2, "one value a key: {rows:?}");
+    assert!(rows[0].contains("\"a\" 3"), "the value now: {rows:?}");
+    Ok(())
+}
+
+/// An entry whose key does not determine its value is refused, and the
+/// message speaks of the entry: a source of many values a key, a key the
+/// head does not write, a subject with several sources, a value of its own.
+#[dialog_common::test]
+fn it_refuses_an_entry_its_key_does_not_determine() -> Result<()> {
+    for rule in [
+        "(deduce (?p :k/s {?k ?t}) (?p :k/m* {?k ?t}))",
+        "(deduce (?p :k/s {?k ?t}) (?p :k/s {?k _}) (?p :k/up ?u) (?u :k/s {?j ?t}))",
+        "(deduce (?p :k/s {\"a\" ?t}) (?p :k/up ?u) (?u :k/s {?k ?t}))",
+        "(deduce (?p :k/s {?k ?t}) (?p :k/ups* ?u) (?u :k/s {?k ?t}))",
+        "(deduce (?p :k/s {?k ?t}) (?p :k/up ?u) (?u :k/s {?k _}) (?u :k/n* ?t))",
+    ] {
+        let (refused, steps) = refusal(&format!("{COPIED}\n{rule}"))?;
+        assert!(
+            matches!(
+                &refused,
+                Some(Error::Shape(ShapeError::UndeterminedEntry(hole))) if hole == "t"
+            ),
+            "{rule}: {refused:?}"
+        );
+        assert_eq!(steps, 0, "nothing is kept of {rule}");
+    }
+    Ok(())
+}

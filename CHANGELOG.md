@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule may conclude every entry of a collection of one value a key
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1959](https://github.com/dialog-db/dialog-db/issues/1959).
+
+A rule that concludes a relation of one value is refused where its premises
+can give one subject several. Of an entry of a keyed collection the check asked
+for one value a subject, and not one a key, so it refused a rule that copies
+every entry of one.
+
+What this changes for you:
+
+- `(deduce (?p :k/s {?k ?t}) (?p :k/up ?u) (?u :k/s {?k ?t}))` is taken, as the
+  same rule at the key `"a"` was.
+- An entry whose subject and key do not determine its value is refused as
+  before. The message speaks of the entry, and the error is
+  `ShapeError::UndeterminedEntry`.
+- A view's root may show an entry whose key the root's subject determines.
+
+Why: a collection with no `*` holds one value for each key.
+
 ### Breaking: a rule concludes in the layer its head says
 
 [#1918](https://github.com/dialog-db/dialog-db/pull/1918), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).

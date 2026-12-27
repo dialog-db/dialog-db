@@ -29,6 +29,7 @@ use crate::compile::Written;
 use crate::compile::{ENGINE_FORMULAS, Step};
 use crate::primitive::{self, Keyed};
 use crate::syntax::{self, Parameters, Syntax};
+use crate::view::shape::{self, ShapeError};
 
 use super::core::Kind;
 use super::primitive::{Definition, Fact, Premise, Selector, The};
@@ -172,8 +173,9 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
 /// Refuse a deduction of a relation holding one value a subject whose
 /// one definition would give a subject several candidates: a head field
 /// its premises do not determine from the subject and its layer is
-/// [`ShapeError::Undetermined`](crate::view::shape::ShapeError), as it is
-/// for a view, which is such a rule. Its candidates would be several
+/// [`ShapeError::Undetermined`], as it is for a view, which is such a rule;
+/// an entry of a keyed collection has its key beside them, and is
+/// [`ShapeError::UndeterminedEntry`]. Its candidates would be several
 /// winners of one definition, where the author meant one: an election or
 /// an aggregate in the head says which. An `induce`'s head is not asked
 /// this: it writes, once a match, and two writes of one cell in one
@@ -198,15 +200,22 @@ fn singular(
         if fact.selector != Selector::One {
             continue;
         }
-        let hole = crate::view::shape::undetermined(
-            &fact.of,
-            &fact.layer,
-            &fact.is,
-            &premises,
-            &|relation| functional.contains(relation),
-        );
-        if let Some(hole) = hole {
-            return Err(crate::view::shape::ShapeError::Undetermined(hole).into());
+        // An entry of a keyed collection is one value a key.
+        let mut given = vec![&fact.of, &fact.layer];
+        let entry = match &fact.the {
+            The::Entry { key, .. } => {
+                given.push(key);
+                true
+            }
+            _ => false,
+        };
+        let hole = shape::undetermined(&given, &fact.is, &premises, &|relation| {
+            functional.contains(relation)
+        });
+        match hole {
+            Some(hole) if entry => return Err(ShapeError::UndeterminedEntry(hole).into()),
+            Some(hole) => return Err(ShapeError::Undetermined(hole).into()),
+            None => {}
         }
     }
     Ok(())

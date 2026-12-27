@@ -1236,7 +1236,9 @@ fn as_one_rule(analyzer: &Analyzer, made: &[Syntax], parted: &[Either]) -> Vec<D
     let several = |said: &Diagnostic| {
         matches!(
             said.refusal,
-            Some(Error::Shape(ShapeError::Undetermined(_)))
+            Some(Error::Shape(
+                ShapeError::Undetermined(_) | ShapeError::UndeterminedEntry(_)
+            ))
         )
     };
     asked

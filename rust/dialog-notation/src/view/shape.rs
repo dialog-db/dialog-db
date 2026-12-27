@@ -166,6 +166,19 @@ pub enum ShapeError {
          across every layer"
     )]
     Undetermined(String),
+    /// An entry of a keyed collection holding one value a key whose value,
+    /// the variable, the premises do not determine from its subject and its
+    /// key together.
+    #[error(
+        "the collection holds one value a key, and ?{0} can take several for one entry of one \
+         subject: elect the greatest or the least, `(max ?{0})` or `(min ?{0})` in its place; \
+         read ?{0} of a relation that holds one value a subject, or of an entry at the key the \
+         head writes; or gather them into one value, how many there are, `(count ?{0})`, or \
+         their set, `(distinct ?{0})`. Where ?{0} is read `:in` a layer nothing else binds, \
+         it is read in every layer, one value a layer: bind the layer by another premise to \
+         read that layer's, or read it `:in _` for one value elected across every layer"
+    )]
+    UndeterminedEntry(String),
     /// A spread in a view's markup whose row is no element, the spread
     /// as written: text a row reads, `[:p ... #{?title}]`, or a constant.
     /// A page places each row at an element, so a row that is none would
@@ -356,6 +369,7 @@ impl ShapeError {
             | ShapeError::Unlowered(_)
             | ShapeError::Template(_)
             | ShapeError::Undetermined(_)
+            | ShapeError::UndeterminedEntry(_)
             | ShapeError::Unrooted(_)
             | ShapeError::Stored { .. }
             | ShapeError::Redefined { .. }
@@ -2091,31 +2105,47 @@ fn wrapper(term: &Syntax) -> Option<(&str, &Syntax, &Parameters)> {
     Some((label, held, inner))
 }
 
+/// Which keys tell one entry of a collection from the others.
+#[derive(Clone, Copy, PartialEq)]
+enum Keys {
+    /// A constant. What a repeat of a view is told apart by: the key of an
+    /// entry its rows are introduced by belongs to a part above the repeat,
+    /// and still ranges over every entry.
+    Constant,
+    /// A constant, and a variable that is fixed: what a head is asked,
+    /// whose one fact has one key.
+    Fixed,
+}
+
 /// Whether a read of `relation` whose term is `term` holds one value of
 /// its subject, as the engine elects it when it reads: `(:one …)` and an
 /// elected `(:max …)` or `(:min …)`, and `(:many …)` of a relation
 /// `functional` says the engine elects one value a subject of. A read
 /// `:in` a layer a variable names holds one value a layer, so one of its
 /// subject only once that layer is `fixed`. An entry of a keyed
-/// collection or positional relation holds many.
+/// collection holds one a key where its claim does, so one of its subject
+/// once `keys` tell which entry it is, and a positional relation holds
+/// many.
 fn one(
     term: &Syntax,
     relation: &str,
     fixed: &BTreeSet<String>,
+    keys: Keys,
     functional: &dyn Fn(&str) -> bool,
 ) -> bool {
     let mut term = term;
     while let Some((label, held, inner)) = wrapper(term) {
         match label {
-            // One entry, its key a constant and named: the entry is the
-            // attribute `<domain>/<key>`, read as its claim says, so a
-            // claim with no star holds one member a key.
+            // One entry, its key named and told by `keys`: the entry is the
+            // attribute `<domain>/<key>`, read as its claim says, so a claim
+            // with no star holds one member a key.
             "entry"
                 if inner.terms.get("by").and_then(Syntax::as_label) == Some("name")
-                    && inner
-                        .terms
-                        .get("key")
-                        .is_some_and(|key| matches!(key, Syntax::Constant(_))) =>
+                    && inner.terms.get("key").is_some_and(|key| match key {
+                        Syntax::Constant(_) => true,
+                        Syntax::Variable(name) => keys == Keys::Fixed && fixed.contains(name),
+                        _ => false,
+                    }) =>
             {
                 term = held;
             }
@@ -2155,6 +2185,7 @@ fn one(
 fn fixes(
     premise: &Syntax,
     fixed: &BTreeSet<String>,
+    keys: Keys,
     functional: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
     let all_fixed = |tree: &Syntax| names(tree).iter().all(|name| fixed.contains(name));
@@ -2180,7 +2211,7 @@ fn fixes(
             Syntax::Blank => false,
             _ => true,
         };
-        return match subject_fixed && one(term, &relation, fixed, functional) {
+        return match subject_fixed && one(term, &relation, fixed, keys, functional) {
             true => names(term),
             false => Vec::new(),
         };
@@ -2250,13 +2281,14 @@ fn fixes(
 fn determined(
     fixed: &BTreeSet<String>,
     premises: &[Syntax],
+    keys: Keys,
     functional: &dyn Fn(&str) -> bool,
 ) -> BTreeSet<String> {
     let mut fixed = fixed.clone();
     loop {
         let before = fixed.len();
         for premise in premises {
-            for name in fixes(premise, &fixed, functional) {
+            for name in fixes(premise, &fixed, keys, functional) {
                 fixed.insert(name);
             }
         }
@@ -2267,14 +2299,15 @@ fn determined(
 }
 
 /// The first variable of `value`, the head value of a rule of a relation
-/// holding one value a subject `subject` in each layer, that `premises` do
-/// not determine from the subject and the `layer` the head concludes in: one
-/// definition would give one subject several candidates for it there. A head that elects, `(max ?rank)` or
-/// `(min ?rank)`, picks one whole candidate itself, and has none; an
-/// aggregate gathers what it holds into one value.
+/// holding one value a subject in each layer, that `premises` do not
+/// determine from what is `given` of a fact the head concludes: its subject,
+/// its layer and, of an entry of a keyed collection, its key. One definition
+/// would give one subject, or one entry of it, several candidates there. A
+/// head that elects, `(max ?rank)` or `(min ?rank)`, picks one whole
+/// candidate itself, and has none; an aggregate gathers what it holds into
+/// one value.
 pub(crate) fn undetermined(
-    subject: &Syntax,
-    layer: &Syntax,
+    given: &[&Syntax],
     value: &Syntax,
     premises: &[Syntax],
     functional: &dyn Fn(&str) -> bool,
@@ -2282,9 +2315,8 @@ pub(crate) fn undetermined(
     if elects(value) {
         return None;
     }
-    let given = [subject, layer];
-    let fixed: BTreeSet<String> = given.into_iter().flat_map(names).collect();
-    let fixed = determined(&fixed, premises, functional);
+    let fixed: BTreeSet<String> = given.iter().flat_map(|tree| names(tree)).collect();
+    let fixed = determined(&fixed, premises, Keys::Fixed, functional);
     let mut shown = Vec::new();
     bare(value, &mut shown);
     shown.into_iter().find(|name| !fixed.contains(name))
@@ -2365,7 +2397,7 @@ fn attributed(
         }
         let mut known = fixed.clone();
         known.insert(subject.clone());
-        fixes(premise, &known, functional)
+        fixes(premise, &known, Keys::Constant, functional)
             .iter()
             .any(|name| name == key)
     })
@@ -2549,7 +2581,7 @@ fn assign(
             );
             line = parts[part].parent;
         }
-        let fixed = determined(&fixed, &parts[at].premises, functional);
+        let fixed = determined(&fixed, &parts[at].premises, Keys::Constant, functional);
         let own = |name: &String| of.get(name).is_some_and(|owners| owners.contains(&at));
         let mut ranged: Vec<String> = Vec::new();
         for premise in &parts[at].premises {
@@ -2632,7 +2664,7 @@ fn assign(
                 break;
             };
             known.insert(name.clone());
-            known = determined(&known, &parts[at].premises, functional);
+            known = determined(&known, &parts[at].premises, Keys::Constant, functional);
             identity.push(name);
         }
         parts[at].identity = identity;
