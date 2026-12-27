@@ -539,7 +539,9 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
         ("xyz.a/i", "x:2", Value::SignedInt(4)),
     ])
     .await?;
-    notebook.submit("(claim :a/k* :the out.a/k :as entity)").await?;
+    notebook
+        .submit("(claim :a/k* :the out.a/k :as entity)")
+        .await?;
     let mut wrong = Vec::new();
     for (at, body) in [
         "(?q :a/n ?y) (?q :a/f (option ?y))",
