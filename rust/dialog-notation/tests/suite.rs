@@ -252,6 +252,8 @@ mod number_meet;
 mod numbers;
 #[path = "older_reports.rs"]
 mod older_reports;
+#[path = "one_answer.rs"]
+mod one_answer;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]
