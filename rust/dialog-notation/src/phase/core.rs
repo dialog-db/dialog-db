@@ -343,7 +343,7 @@ impl Core {
                 )),
             )
         };
-        // `(deduce (item/fresh ?i …) …)` is no core form: a document may
+        // `(assert (item/fresh ?i …) …)` is no core form: a document may
         // define a word of that name by rules about syntax.
         let Some(operand) = tree.operand() else {
             return Ok(None);
@@ -495,6 +495,7 @@ fn is_command(tree: &Syntax) -> bool {
 ///   back nothing, and what retracts when a fact comes to hold is an
 ///   effect. An `assert` with premises is a rule, which concludes its head
 ///   while they hold ([`WHILE`](crate::syntax::WHILE));
+/// - a `deduce` with its head first, and a `deduce*`, [`Error::Retired`];
 /// - a fact on its own that is no command, [`Error::Bare`].
 ///
 /// Asked of a form a rule about syntax writes as much as of one written,
@@ -521,6 +522,7 @@ pub(crate) fn unwritten(form: &Syntax) -> Option<Error> {
                 format!("write each fact in its own `({one} …)`"),
             ))
         }
+        "deduce" | "deduce*" => super::expand::word::deduce::headed(form),
         _ => None,
     }
 }
