@@ -335,12 +335,16 @@ where
     // A command read by a part of its record is one of them as well, and one
     // read where there is one is not.
     for (rename, triggers) in [
-        ("{:item ?todo}", &["app.todo/rename", "app.todo/toggle"][..]),
-        ("{:title ?title}", &["app.todo/rename", "app.todo/toggle"]),
-        ("(option ?r)", &["app.todo/toggle"]),
+        (
+            "_ {:item ?todo}",
+            &["app.todo/rename", "app.todo/toggle"][..],
+        ),
+        ("_ {:title ?title}", &["app.todo/rename", "app.todo/toggle"]),
+        ("?todo (option ?r)", &["app.todo/toggle"]),
     ] {
+        let (subject, read) = rename.split_once(' ').unwrap_or_default();
         let text = format!(
-            "(effect {} (_ :todo/rename! {rename}) (assert (?todo :todo/seen true)))",
+            "(effect {} ({subject} :todo/rename! {read}) (assert (?todo :todo/seen true)))",
             BOTH[0]
         );
         let rule = one_induced(&text)?;
