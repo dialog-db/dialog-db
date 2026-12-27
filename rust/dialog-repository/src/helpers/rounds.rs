@@ -164,11 +164,14 @@ impl Gate {
     /// Poll `work` until it is done, or waits for nothing but what is held.
     /// One that asks to be polled again, as a join of many reads does after
     /// some of them, goes on, however long each poll takes. It is polled no
-    /// further once `round`, where there is one, is all here.
+    /// further once `round`, where there is one, is all here. `waiting` says
+    /// that reads of the round before are still to be answered, which it may
+    /// wait for as for one that is held.
     async fn settle<W: Future + Unpin>(
         &self,
         work: &mut W,
         round: Option<&[Held]>,
+        waiting: bool,
     ) -> Option<W::Output> {
         let mut still = 0;
         let mut enough = STILL;
@@ -197,7 +200,8 @@ impl Gate {
                 _ => STILL_RUNNING,
             };
             let goes_on = asked.swap(false, Ordering::SeqCst) || state.moves != last;
-            match !goes_on && (state.running == 0 || !state.held.is_empty()) {
+            let waits = waiting || !state.held.is_empty();
+            match !goes_on && (state.running == 0 || waits) {
                 true => still += 1,
                 false => still = 0,
             }
@@ -219,7 +223,7 @@ impl Gate {
             state.rounds.clear();
         }
         let done = 'work: loop {
-            if let Some(done) = self.settle(&mut work, None).await {
+            if let Some(done) = self.settle(&mut work, None, false).await {
                 break done;
             }
             let mut held = {
@@ -248,13 +252,14 @@ impl Gate {
                         let _ = make.send(());
                     }
                 }
-                if let Some(done) = self.settle(&mut work, Some(&round)).await {
+                let waiting = !held.is_empty();
+                if let Some(done) = self.settle(&mut work, Some(&round), waiting).await {
                     break 'work done;
                 }
                 for read in round {
                     let _ = read.give.send(());
                 }
-                if alone && let Some(done) = self.settle(&mut work, None).await {
+                if alone && let Some(done) = self.settle(&mut work, None, waiting).await {
                     break 'work done;
                 }
             }
@@ -386,6 +391,26 @@ mod tests {
         };
         let ((), rounds) = gate.rounds(Order::Together, work).await;
         assert_eq!(rounds, [1]);
+    }
+
+    /// The same where the reads of a round are answered one at a time: those
+    /// still to be answered are what the program waits for.
+    #[dialog_common::test]
+    async fn it_answers_one_at_a_time_beside_a_read_its_reader_left() {
+        for order in Order::ALL {
+            let gate = Gate::default();
+            let fetch = async |block: &[u8]| {
+                let read = gate.begin(Some(Blake3Hash::hash(block))).await;
+                read.answered().await;
+            };
+            let work = async {
+                let left = gate.begin(None).await;
+                join3(fetch(b"one"), fetch(b"two"), fetch(b"three")).await;
+                drop(left);
+            };
+            let ((), rounds) = gate.rounds(order, work).await;
+            assert_eq!(rounds, [3], "{order:?}");
+        }
     }
 
     /// What a program asks for may go by which of two answers it has first.
