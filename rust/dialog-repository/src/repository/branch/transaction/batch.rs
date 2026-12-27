@@ -19,7 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{Reads, induce, read_triggers};
+use super::induce::{Reads, induce, read_for_arriving, read_for_installed};
 use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
@@ -46,14 +46,14 @@ use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::branch::upstream::Bases;
-use crate::repository::fetch::alongside;
+use crate::repository::fetch::{alongside, beside_asked};
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
-use crate::rules::source_attr;
 use crate::rules::syntax::refuse_joint;
+use crate::rules::{on_attr, source_attr};
 use crate::stack::durable::{
     Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, point, read_failure,
@@ -2091,7 +2091,12 @@ where
         if let Some(typed) = typed {
             // Where the look waits for a remote, what the commit reads
             // next is fetched in the same round trips.
-            let triggers = || Box::pin(read_triggers(view.clone(), env));
+            let on = on_attr();
+            let effect = changes
+                .log()
+                .iter()
+                .any(|(the, _, change)| *the == on && !matches!(change, Change::Retract(_)));
+            let triggers = || Box::pin(read_for_installed(view.clone(), effect, env));
             own_rules = Some(alongside(typed, triggers).await?);
         }
     }
@@ -2468,7 +2473,8 @@ where
     };
     let mut told = Vec::new();
     let writes = owing.woke || !owing.alone.installed.is_empty();
-    let outcome = Mint {
+    let held = view.clone();
+    let mint = Mint {
         view,
         changes: changes.into_stream(),
         entries: Vec::new(),
@@ -2491,8 +2497,10 @@ where
                 .collect(),
         }),
     }
-    .perform(env, line)
-    .await?;
+    .perform(env, line);
+    // Where the write waits for a remote, what tells the earlier form of a rule
+    // a later pull brings is asked for in the same round trips.
+    let outcome = Box::pin(beside_asked(mint, read_for_arriving(held, env), env)).await?;
     if let Some(mut asked) = asked {
         for (fact, held) in told {
             asked.found(&memory, fact, held);

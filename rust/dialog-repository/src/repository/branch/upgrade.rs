@@ -14,11 +14,11 @@
 //! module where the body would have moved ([`moved_to`]); it reads the
 //! earlier formats in no other case, and keeps nothing of them.
 //!
-//! Run it when a store an earlier release wrote is first opened on this one,
-//! before the application installs its rules. A rule installed before it is
-//! new under its identity here, and fires over all that holds, also over what
-//! its earlier body had met: a value it had written, and a person had then
-//! changed, goes back to the rule's own.
+//! Run it when a store an earlier release wrote is first opened on this one.
+//! The application may install its rules before it or after: one whose earlier
+//! body the replica held is met as a moved rule is, and does not fire again
+//! over what that body had met. Until the upgrade has run, the rules the
+//! application does not install again are inert.
 //!
 //! The migration reads every rule body the branch holds, and each one stored under an entity that is not
 //! its identity is retracted from that entity and asserted again, which
@@ -330,9 +330,9 @@ impl Branch {
     /// `control:`, as a layer, renamed `channel:`. See the
     /// [module documentation](self) for what it moves.
     ///
-    /// Call it before the application installs its own rules on a store an
-    /// earlier release wrote: a rule installed first counts as new, and fires
-    /// again over what it had met.
+    /// Call it on a store an earlier release wrote, before the application
+    /// installs its own rules or after. Neither fires a rule again over what
+    /// it had met.
     pub fn upgrade_rules(&self) -> UpgradeRules<'_> {
         UpgradeRules { branch: self }
     }
@@ -478,6 +478,14 @@ impl Decoded {
 pub(crate) fn moved_to(body: &[u8]) -> Option<Entity> {
     match Decoded::read(body) {
         Read::Rule(rule) => Some(rule.renamed().unwrap_or(rule).identity()),
+        Read::Unmapped(_) | Read::Undecodable => None,
+    }
+}
+
+/// The rule `body` holds, or `None` where it holds none this release reads.
+pub(crate) fn read_body(body: &[u8]) -> Option<Decoded> {
+    match Decoded::read(body) {
+        Read::Rule(rule) => Some(rule),
         Read::Unmapped(_) | Read::Undecodable => None,
     }
 }

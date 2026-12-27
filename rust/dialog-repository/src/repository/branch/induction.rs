@@ -41,7 +41,7 @@ use std::sync::Arc;
 
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::mem::take;
 
 use dialog_corpus::Entity;
@@ -608,15 +608,7 @@ struct Known {
     /// The tree of the last head the cell is known not to name. What names a
     /// head is written before it, so that stays so.
     unnamed: Option<TreeReference>,
-    /// The rules the bodies of an earlier release in one tree move to, each
-    /// with the entities that hold them there. The tree does not change, so it
-    /// is read once.
-    moves: Option<(TreeReference, Moves)>,
 }
-
-/// The rules that bodies of an earlier release move to, each with the entities
-/// that hold them.
-type Moves = Arc<BTreeMap<Entity, BTreeSet<Entity>>>;
 
 impl Clear {
     /// Whether nothing is known to be owed at the mark of tree `mark`.
@@ -635,17 +627,6 @@ impl Clear {
 
     fn pass(&self, head: TreeReference) {
         self.0.write().unnamed = Some(head);
-    }
-
-    /// What the bodies of `tree` move to, where it was read.
-    pub(crate) fn moves(&self, tree: &TreeReference) -> Option<Moves> {
-        let known = self.0.read();
-        let (at, moves) = known.moves.as_ref()?;
-        (at == tree).then(|| moves.clone())
-    }
-
-    pub(crate) fn set_moves(&self, tree: TreeReference, moves: Moves) {
-        self.0.write().moves = Some((tree, moves));
     }
 }
 

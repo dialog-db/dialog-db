@@ -32,16 +32,17 @@ use std::future::poll_fn;
 use std::mem;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use std::task::{Context, Poll};
 
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector};
-use futures_util::future::join;
+use futures_util::future::{Either, join, select};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
 
-use dialog_common::Blake3Hash as NodeHash;
+use dialog_common::{Blake3Hash as NodeHash, Holds};
 use dialog_corpus::tree::selector_range;
 use dialog_search_tree::{DialogSearchTreeError, Traversable as _};
 
@@ -68,6 +69,36 @@ pub(crate) async fn alongside<T, Ahead: Future<Output = ()>>(
     match poll_fn(|context| Poll::Ready(main.as_mut().poll(context))).await {
         Poll::Ready(answer) => answer,
         Poll::Pending => join(main, ahead()).await.0,
+    }
+}
+
+/// What `main` answers, and where a read of it is asked of a remote, `ahead`
+/// run beside it from then on, and finished too: what is read next anyway,
+/// or may be. A replica that holds what `main` reads does not make `ahead`.
+pub(crate) async fn beside_asked<T, Env>(
+    main: impl Future<Output = T>,
+    ahead: impl Future<Output = ()>,
+    env: &Env,
+) -> T
+where
+    Env: Holds + ?Sized,
+{
+    let asked = Routes::of(env).asked();
+    let begun = AtomicBool::new(false);
+    let ahead = pin!(async {
+        asked.await;
+        begun.store(true, Ordering::Relaxed);
+        ahead.await;
+    });
+    // Polled first, so the poll in which `main` asks starts the other.
+    match select(pin!(main), ahead).await {
+        Either::Left((answer, ahead)) => {
+            if begun.load(Ordering::Relaxed) {
+                ahead.await;
+            }
+            answer
+        }
+        Either::Right(((), main)) => main.await,
     }
 }
 
