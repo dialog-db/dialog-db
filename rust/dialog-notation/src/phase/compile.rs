@@ -959,6 +959,11 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 };
                 for (key, part) in entries {
                     match member(key) {
+                        // Dialog-DB drops the rows whose source has no value,
+                        // which a premise that asks for one says.
+                        Some("fallback") if *part == Syntax::Blank => {
+                            return Err(Error::BlankInput(tree.to_string(), "`:fallback`".into()));
+                        }
                         Some(cell @ ("source" | "fallback")) => {
                             terms.insert(cell.to_string(), part.clone());
                         }
