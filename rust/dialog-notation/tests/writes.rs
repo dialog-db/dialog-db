@@ -2058,6 +2058,7 @@ async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Resu
                     ),
                 ] {
                     let mut analyzer = claimed()?;
+                    analyzer.applied(&check(&analyzer, MANY));
                     assert!(taken(&mut analyzer, numbers));
                     let retract = retraction(&mut analyzer, &read(gone));
                     assert!(taken(&mut analyzer, &read(left)));
