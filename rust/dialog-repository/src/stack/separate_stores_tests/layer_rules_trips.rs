@@ -332,6 +332,24 @@ async fn it_compares_the_trips_of_each_arrival() -> Result<()> {
                             polled?;
                             waited.push(rounds.len());
                         }
+                        if arrives == RuleInOne {
+                            // What a new query waits for to find that rule,
+                            // where the poll without the watch did not look.
+                            let env = Counting::new(c.operator.clone());
+                            let read = async {
+                                let asked = c.stack.query();
+                                let read = asked.select(derived()?).perform(&env);
+                                let read: Vec<dialog_query::Claim> =
+                                    futures_util::TryStreamExt::try_collect(read).await?;
+                                Ok::<_, anyhow::Error>(read.len())
+                            };
+                            let (read, rounds) = env.rounds(Order::Together, read).await;
+                            read?;
+                            println!(
+                                "EACH fresh layers={count} synced={synced} round={round}: poll without {} then a query {:?}; poll with {}",
+                                waited[1], rounds, waited[0]
+                            );
+                        }
                         let counts = if round == 0 { &mut cold } else { &mut warm };
                         *counts.entry((waited[1], waited[0])).or_default() += 1;
                     }
@@ -407,5 +425,23 @@ async fn it_compares_the_trips_of_a_commit() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// What a poll after a sync waits for with 40 layers, with and without the
+/// watch, over a number of runs.
+#[dialog_common::test]
+async fn it_compares_the_trips_with_forty_layers_synced() -> Result<()> {
+    use crate::repository::branch::WATCH_ON;
+    use std::sync::atomic::Ordering::SeqCst;
+    for on in [true, false] {
+        let mut seen = std::collections::BTreeMap::new();
+        for _ in 0..10 {
+            WATCH_ON.store(on, SeqCst);
+            *seen.entry(waits(40, None).await?).or_insert(0) += 1;
+        }
+        println!("EACH forty watch={on}: {seen:?}");
+    }
+    WATCH_ON.store(true, SeqCst);
     Ok(())
 }
