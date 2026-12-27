@@ -107,7 +107,7 @@ pub(crate) mod session;
 use dialog_effects::archive::prelude::ArchiveScope;
 pub use session::*;
 
-mod subscription;
+pub(crate) mod subscription;
 pub use subscription::*;
 
 mod set_upstream;

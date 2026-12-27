@@ -127,6 +127,10 @@ use crate::{
 mod kept;
 use kept::Kept;
 
+/// Whether a poll compares the rules of the layers that moved.
+pub(crate) static WATCH_ON: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
 /// How many touched entities a maintained poll re-derives at once.
 /// Measured on the catch-up soak's hundred-entity poll (#646): a
 /// window of 16 comes within 2% of the best modeled time on mobile,
@@ -1537,7 +1541,7 @@ where
         // An evaluation that recorded nothing looked for no rule either.
         if self.stack.is_none()
             || self.demand.manifest().is_none()
-            || std::env::var("WATCH_OFF").is_ok()
+            || !WATCH_ON.load(Ordering::SeqCst)
         {
             return Ok((self.touched(env, current).await?, None));
         }

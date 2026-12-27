@@ -200,9 +200,9 @@ async fn it_prints_the_trips_of_a_poll() -> Result<()> {
                                     "where": { "this": var("this"), "v": var("v") }
                                 }]
                             }))?;
-                        let mut rules = Changes::new();
-                        rule.assert(&mut rules);
-                        write(&a, &layers[..1], rules).await?;
+                        let placed = rule.at(layers[0].clone());
+                        let transaction = a.stack.transaction().assert(placed);
+                        transaction.commit().publish().perform(&a.operator).await?;
                     }
                 }
                 a.sync(Download::MinimalRanges).await?;
@@ -221,6 +221,141 @@ async fn it_prints_the_trips_of_a_poll() -> Result<()> {
                     rounds.len(),
                     subscription.recomputes() - before,
                     subscription.results().len()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Prints the trips of one poll after five facts of `space`:n arrived in the
+/// primary alone, which holds the pointers of many layers. The poll reads
+/// where every layer stands, so a fact in a block beside a pointer has it
+/// wait for that block.
+#[dialog_common::test]
+async fn it_prints_the_trips_after_a_write_into_the_primary() -> Result<()> {
+    let off = std::env::var("WATCH_OFF").is_ok();
+    for count in [10usize, 40, 100] {
+        for filled in [false, true] {
+            for (the, space) in [
+                ("aa/x", "aa"),
+                ("doc/filler", "do"),
+                ("doc/filler", "memory"),
+                ("zz/x", "zz"),
+            ] {
+                let seed = Seed::new(1_709_000 + count as u64);
+                let _entropy = seed.entropy();
+                let (a, b) = pair(apart(&seed, volatile_peers(&seed, 2).await).await?);
+                let layers: Vec<Entity> = (0..count).map(layer).collect();
+                let mut declared = Changes::new();
+                for layer in &layers {
+                    LayerDeclaration::new(layer.clone(), LayerType::Branch).assert(&mut declared);
+                }
+                a.commit(declared).await?;
+                if filled {
+                    a.commit(filler()?).await?;
+                }
+                a.stack.repoint(&a.operator).await?;
+                write(&a, &layers, more()?).await?;
+                write(&a, &[notes()], more()?).await?;
+                a.sync(Download::MinimalRanges).await?;
+                b.pull().await?;
+                let mut subscription = b.stack.subscription(derived()?);
+                subscription.poll(&b.operator).await?;
+                let mut facts = Changes::new();
+                for id in 0..5 {
+                    let of = format!("{space}:p{id}").parse()?;
+                    let is = Value::String("p".into());
+                    facts.associate(the.parse()?, of, is, Cardinality::One);
+                }
+                a.commit(facts).await?;
+                a.sync(Download::MinimalRanges).await?;
+                let pull = b.stack.primary().pull(Download::MinimalRanges);
+                pull.perform(&b.operator).await?;
+                let env = Counting::new(b.operator.clone());
+                let (polled, rounds) = env.rounds(Order::Together, subscription.poll(&env)).await;
+                polled?;
+                println!(
+                    "TRIPS off={off} layers={count} filled={filled} {the} of {space}: {rounds:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Two replicas pull the same head and poll the same query, one with the
+/// watch on the layers' rules and one without: how many trips each waits,
+/// over many writes into the primary alone.
+#[dialog_common::test]
+async fn it_compares_the_trips_after_a_write_into_the_primary() -> Result<()> {
+    use crate::repository::branch::subscription::WATCH_ON;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::Ordering::SeqCst;
+    for count in [1usize, 10, 40, 100] {
+        for filled in [false, true] {
+            for (the, space) in [
+                ("doc/filler", "do"),
+                ("doc/filler", "memory"),
+                ("dialog-x/x", "memory"),
+                ("zz/x", "zz"),
+            ] {
+                let mut cold: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+                let mut warm: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+                for run in 0..4u64 {
+                    let seed = Seed::new(1_710_000 + count as u64 * 100 + run);
+                    let _entropy = seed.entropy();
+                    let mut all = apart(&seed, volatile_peers(&seed, 3).await).await?;
+                    let (c, b, a) = (all.remove(2), all.remove(1), all.remove(0));
+                    let layers: Vec<Entity> = (0..count).map(layer).collect();
+                    let mut declared = Changes::new();
+                    for layer in &layers {
+                        LayerDeclaration::new(layer.clone(), LayerType::Branch)
+                            .assert(&mut declared);
+                    }
+                    a.commit(declared).await?;
+                    if filled {
+                        a.commit(filler()?).await?;
+                    }
+                    a.stack.repoint(&a.operator).await?;
+                    write(&a, &layers, more()?).await?;
+                    write(&a, &[notes()], more()?).await?;
+                    a.sync(Download::MinimalRanges).await?;
+                    b.pull().await?;
+                    c.pull().await?;
+                    let mut with = b.stack.subscription(derived()?);
+                    let mut without = c.stack.subscription(derived()?);
+                    WATCH_ON.store(true, SeqCst);
+                    with.poll(&b.operator).await?;
+                    WATCH_ON.store(false, SeqCst);
+                    without.poll(&c.operator).await?;
+                    for round in 0..12 {
+                        let mut facts = Changes::new();
+                        for id in 0..3 {
+                            let of = format!("{space}:p{run}-{round}-{id}").parse()?;
+                            let is = Value::String("p".into());
+                            facts.associate(the.parse()?, of, is, Cardinality::One);
+                        }
+                        a.commit(facts).await?;
+                        a.sync(Download::MinimalRanges).await?;
+                        let mut waited = Vec::new();
+                        for (on, at, live) in [(true, &b, &mut with), (false, &c, &mut without)] {
+                            let pull = at.stack.primary().pull(Download::MinimalRanges);
+                            pull.perform(&at.operator).await?;
+                            WATCH_ON.store(on, SeqCst);
+                            let env = Counting::new(at.operator.clone());
+                            let (polled, rounds) =
+                                env.rounds(Order::Together, live.poll(&env)).await;
+                            polled?;
+                            waited.push(rounds.len());
+                        }
+                        let counts = if round == 0 { &mut cold } else { &mut warm };
+                        *counts.entry((waited[1], waited[0])).or_default() += 1;
+                    }
+                }
+                WATCH_ON.store(true, SeqCst);
+                println!(
+                    "PAIRS layers={count} filled={filled} {the} of {space} (without, with): cold {cold:?} warm {warm:?}"
                 );
             }
         }
