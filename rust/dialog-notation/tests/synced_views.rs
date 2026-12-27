@@ -739,7 +739,11 @@ async fn it_leaves_nothing_said_of_a_view_defined_again() -> Result<()> {
         "dialog.meta/shape",
         "dialog.meta/name",
     ] {
-        assert_eq!(said_of(&branch, &env, the).await?, [rule.clone()], "{the}");
+        assert_eq!(
+            said_of(&branch, &env, the).await?,
+            std::slice::from_ref(&rule),
+            "{the}"
+        );
     }
     Ok(())
 }
