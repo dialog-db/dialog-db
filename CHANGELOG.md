@@ -317,7 +317,9 @@ What this changes for you:
   other. A map in a pattern after a backtick holds the keys it says and no
   more, unless it says `...`.
 - An answer says a list as `'(1 2)`, which reads back as it. It said `…`. A
-  list no text says, an empty one or one that holds bytes, is still `…`.
+  list no text says, such as an empty one or one that holds bytes, is still
+  `…`. A view shows a list, a tuple, a map or a set as an answer says it.
+- `/todo` in a form is the symbol `todo`, as it is outside one.
 - `Syntax::value` gives this value, and so do the trees of `syntax-read`,
   `syntax-expand` and `:syntax-origin*`. `Syntax::try_from` takes one back.
   A form of one word is a value of one part, and `Syntax::encode` refuses it.
@@ -331,7 +333,9 @@ compiler worked with, which no text said and no answer could show.
 
 - A form an earlier build kept under a claim of `any` stays the map it is, and
   is answered as that map. Nothing rewrites it. Write the form again to keep it
-  as a list.
+  as a list. Under a claim of many values that adds the list beside the map, so
+  retract the map first. Retract it as the map the answer says: `'(…)` names
+  the list.
 - A stored rule with a quoted form in it holds the map too, and matches only
   what was kept as one. Retract it and write it again.
 - An earlier build reads a list as the value it is, and shows it as `…`.

@@ -296,13 +296,30 @@ fn shaped(
     if fact.selector != Selector::One && repeated(&value).is_none() {
         return Ok(None);
     }
+    // A form after a backtick is built and taken apart by the engine: a
+    // variable stands in its place, and a premise says it is the form.
+    let mut forms = Vec::new();
+    let value = crate::view::shape::apart(&value, &mut forms)?;
     let mut keys = Keys::default();
     let mut premises = Vec::new();
     for premise in &definition.when {
         premises.push(match premise {
-            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
+            Premise::Fact(fact) => {
+                let mut fact = keys.apart(fact);
+                if matches!(&fact.the, The::Attribute(read) if shapes.contains_key(read)) {
+                    fact.is = crate::view::shape::apart(&fact.is, &mut forms)?;
+                }
+                engine_read(&fact)?
+            }
             other => engine_premise(other)?,
         });
+    }
+    for (name, form) in forms {
+        premises.push(engine_premise(&Premise::Constraint {
+            left: Syntax::Variable(name),
+            name: "=".into(),
+            right: form,
+        })?);
     }
     for premise in &definition.unless {
         let read = match premise {

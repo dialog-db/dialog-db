@@ -2282,6 +2282,25 @@ pub(crate) fn says_more(node: &Syntax) -> bool {
                 .any(|(_, part)| says_more(part)))
 }
 
+/// What each variable of `form`, a form after a backtick, takes of `value`;
+/// `None` where the value is not of the form.
+pub(crate) fn parts_of(form: &Syntax, value: &Value) -> Option<Vec<(String, Value)>> {
+    let pattern = shape(form, true, &mut |name| match name {
+        Some(name) => Variable::<Any>::var(name),
+        None => Variable::blank(),
+    })
+    .ok()?;
+    let mut taken = dialog_query::Match::new();
+    pattern.unify(value, &mut taken).ok()?.then_some(())?;
+    Some(
+        pattern
+            .variables()
+            .into_iter()
+            .filter_map(|name| Some((name.to_string(), taken.value_of(name)?.clone())))
+            .collect(),
+    )
+}
+
 /// How the pattern [`shape_as`] makes is meant.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Meant {
@@ -2467,12 +2486,12 @@ fn shape_as(
                         }
                         _ => {
                             // `(option ?x)` under a key marks an entry that
-                            // may be missing; the list is `'(option ?x)`.
+                            // may be missing. `(option 1)`, which nothing is
+                            // filled in, is the list it is anywhere.
                             let value =
-                                match (crate::phase::option(value), crate::phase::under_key(value))
-                                {
-                                    (Some(_), _) => walk(value, name, open)?,
-                                    (None, (_, value)) => data(value, name, open)?,
+                                match crate::phase::option(value).is_some() && says_more(value) {
+                                    true => walk(value, name, open)?,
+                                    false => data(value, name, open)?,
                                 };
                             held.push((crate::syntax::key(at)?, value));
                         }
@@ -2506,8 +2525,8 @@ fn shape_as(
             }
             Syntax::Said(..) => {
                 return Err(Error::Unsupported(format!(
-                    "{node} after a backtick, with a variable in it: a form that says \
-                     something of itself with `@` is a value after a quote alone"
+                    "{node} after a backtick, with a variable in it: what a form says of \
+                     itself with `@` is not filled in"
                 )));
             }
             Syntax::Constant(_) | Syntax::Reference(_) => node.value()?.into(),
