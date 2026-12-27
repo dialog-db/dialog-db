@@ -4314,7 +4314,8 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
 /// hold: `(unless (?p :a/i ?x)) (?x = 3.5)`. The `unless` never matches and
 /// leaves nothing out, which its author does not mean: it is refused as
 /// `(unless (?p :a/i 3.5))` is, whatever else reads the variable (the
-/// maintainer, 2026-12-22, on #1171). What a peer wrote so runs.
+/// maintainer, 2026-12-22, on #1171). Two of them over one constant are two
+/// problems, both said. What a peer wrote so runs.
 pub(crate) fn tied_to_what_no_unless_holds(
     premises: &[Syntax],
     relations: &Relations,
@@ -4360,14 +4361,20 @@ pub(crate) fn tied_to_what_no_unless_holds(
             let claim = relations.fitting(name, subject, &value, false).ok()?;
             let mut names = Vec::new();
             value.variables(&mut names);
-            let tied = names.into_iter().find(|name| class(name) == held)?;
+            names.retain(|name| class(name) == held);
+            if names.is_empty() {
+                return None;
+            }
             // The claim, and each type written on the variable, `(natural
-            // ?k)`, is asked of the constant alone.
+            // ?k)`, is asked of the constant alone, which stands for every
+            // variable tied to it: `{:a ?k :b ?j}` holds two.
             let mut types = Vec::new();
             let bare = untyped(&value, &mut types);
             types.retain(|(name, _)| class(name) == held);
             types.sort_by_cached_key(|(_, kind)| kind.form().to_string());
-            let bare = super::compile::substitute(&bare, &tied, constant);
+            let bare = names.iter().fold(bare, |bare, name| {
+                super::compile::substitute(&bare, name, constant)
+            });
             let misfit = claim.value.misfit(&bare).or_else(|| {
                 let mut types = types.iter();
                 types.find_map(|(_, kind)| kind.misfit(constant))
@@ -4377,7 +4384,10 @@ pub(crate) fn tied_to_what_no_unless_holds(
                  read would leave nothing out"
             ))
         });
-        if let Some(why) = misread.min() {
+        // Each is said, as a form its closure writes the constant into says
+        // each, in the order of their words.
+        let misread: std::collections::BTreeSet<String> = misread.collect();
+        for why in misread {
             refused.push((premise.clone(), Error::Refused(why)));
         }
     }
