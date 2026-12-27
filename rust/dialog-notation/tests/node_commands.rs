@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use dialog_common::Blake3Hash;
 use dialog_corpus::{Cardinality, Entity, Relation, Selector, Value};
 use dialog_notation::compiler::check;
-use dialog_notation::{Analyzer, Error};
+use dialog_notation::{Analyzer, Error, answer, stage};
 use dialog_query::attribute::AttributeStatement;
 use dialog_remote_fs::simulation;
 use dialog_repository::{Branch, Stack, holdings, session_layer};
@@ -250,6 +250,64 @@ async fn it_fetches_the_node_opened_and_asks_after_those_it_names() -> Result<()
         assert_eq!(later, known, "{order:?}");
         assert_eq!(simulation::get_ledger().requests(), 1, "{order:?}");
         assert_eq!(branch.revision(), before, "nothing is committed");
+    }
+    Ok(())
+}
+
+/// A page reads a node an open one names only where this replica is known to
+/// hold it, whatever order the rule's premises are written in: the others
+/// are not fetched by being named.
+#[dialog_common::test]
+async fn it_reads_a_node_named_only_where_it_is_held() -> Result<()> {
+    let premises = [
+        "(_ :look/into* ?p :in :session)",
+        "(?p tree-span {:node ?n})",
+        "(?n :node/held true :in :session)",
+        "(?n tree-node {:size ?size})",
+    ];
+    let origin = Origin::counting().await?;
+    let root = elsewhere(&origin).await?;
+    let mut author = Notebook::on(origin.writer.clone(), origin.branch.clone())?;
+    let claims = "(claim :node/size :the xyz.node/size :as natural)";
+    let probing = probing(&OPENED.map(String::from));
+    author
+        .submit(&format!(
+            "{CLAIMS} {claims} {RULES} {probing}
+             (induce {{:when #{{(_ :look/into! ?n)}}
+                       :assert #{{(look:1 :look/into* ?n :in :session)}}}})"
+        ))
+        .await?;
+    for order in orders(&premises) {
+        let rule = format!("(assert (?n :node/size ?size) {})", order.join(" "));
+        let (reader, branch) = origin.replica().await?;
+        let mut analyzer = Analyzer::new()?;
+        analyzer.applied(&check(&analyzer, &format!("{CLAIMS} {claims}")));
+        let page = check(&analyzer, &format!("{rule} (select (?n :node/size ?size))"));
+        assert_eq!(page.refusals().next(), None, "{rule}");
+        let stack = branch.stack().perform(&reader).await?;
+        holdings::provide(&stack, reader.clone())?;
+        let (staged, _) = stage(stack.transaction(), &analyzer, &page, &reader).await?;
+        staged.commit().publish().perform(&reader).await?;
+        let sizes = async || -> Result<usize> {
+            let mut rows = 0;
+            for form in answer(&stack, &page, &reader).await.forms {
+                rows += form.answered?.len();
+            }
+            Ok(rows)
+        };
+        open(&stack, 1, &root, &reader).await?;
+        let known = held(&stack)?;
+        let child = known
+            .iter()
+            .find_map(|(node, local)| (!local).then_some(node))
+            .context("a child")?;
+        simulation::reset_tally();
+        assert_eq!(sizes().await?, 0, "{rule}");
+        assert_eq!(simulation::get_ledger().requests(), 0, "{rule}");
+        open(&stack, 2, child, &reader).await?;
+        simulation::reset_tally();
+        assert_eq!(sizes().await?, 1, "{rule}");
+        assert_eq!(simulation::get_ledger().requests(), 0, "{rule}");
     }
     Ok(())
 }
