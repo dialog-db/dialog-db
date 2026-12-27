@@ -10,6 +10,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result};
+use dialog_common::ConditionalSend;
 use dialog_common::helpers::entropy;
 use dialog_corpus::{
     Changes, Entity, Relation as CorpusRelation, Statement as _, Value, ValueDataType as Type,
@@ -38,6 +39,7 @@ use serde_json::{Value as Json, json};
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Counting, arrive, connect, test_repo};
 use crate::rules::source_attr;
+use crate::untyped::Untyped;
 use crate::{Download, RepositoryExt as _, SiteAddress};
 
 /// What each thing holds in `demo.t/value`, oldest first: one value to an
@@ -265,6 +267,12 @@ fn within(claims: &[Claim]) -> BTreeSet<String> {
     claimed(claims.iter().filter(|claim| from_five(claim)))
 }
 
+/// `future` with its type erased: a test that asks this often is more than
+/// the compiler lays out in one.
+fn untyped<'a, T>(future: impl Future<Output = T> + ConditionalSend + 'a) -> Untyped<'a, T> {
+    Box::pin(future)
+}
+
 /// An attribute query asked by itself answers what it answers without the
 /// bound its value's type states, less the claims outside the bound: of one
 /// value to an entity or every one, of an entity known or free, of each type,
@@ -340,26 +348,26 @@ async fn it_holds_the_bound_of_an_attribute_query_asked_by_itself() -> Result<()
                     let open = branch.transaction().assert(writes(round)?);
                     let read = open.query();
                     let every = read.select(query(&kind)?);
-                    let every = every.perform(&session).try_vec().await?;
+                    let every = untyped(every.perform(&session).try_vec()).await?;
                     let read = open.query();
                     let answered = read.select(query(&bounded)?);
-                    let answered = answered.perform(&session).try_vec().await?;
+                    let answered = untyped(answered.perform(&session).try_vec()).await?;
                     held_back += every.len() - within(&every).len();
                     assert_eq!(
                         claimed(&answered),
                         within(&every),
                         "{case}, round {round}, not committed"
                     );
-                    open.commit().publish().perform(&session).await?;
+                    untyped(open.commit().publish().perform(&session)).await?;
 
                     let read = branch.query();
                     let every = read.select(query(&kind)?);
-                    let every = every.perform(&session).try_vec().await?;
+                    let every = untyped(every.perform(&session).try_vec()).await?;
                     let read = branch.query();
                     let answered = read.select(query(&bounded)?);
-                    let answered = answered.perform(&session).try_vec().await?;
+                    let answered = untyped(answered.perform(&session).try_vec()).await?;
                     assert_eq!(claimed(&answered), within(&every), "{case}, round {round}");
-                    if let Some(change) = subscription.poll(&session).await? {
+                    if let Some(change) = untyped(subscription.poll(&session)).await? {
                         for gone in claimed(&change.retracted) {
                             live.remove(&gone);
                         }
@@ -401,13 +409,8 @@ async fn it_holds_a_bound_of_the_floor_of_a_number_with_a_fraction() -> Result<(
         }
         .assert(&mut facts);
     }
-    branch
-        .transaction()
-        .assert(facts)
-        .commit()
-        .publish()
-        .perform(&session)
-        .await?;
+    let commit = branch.transaction().assert(facts).commit().publish();
+    untyped(commit.perform(&session)).await?;
     let number = |claim: &Claim| match claim.is() {
         Value::UnsignedInt(number) => *number as f64,
         Value::SignedInt(number) => *number as f64,
@@ -444,10 +447,10 @@ async fn it_holds_a_bound_of_the_floor_of_a_number_with_a_fraction() -> Result<(
                     };
                     let read = branch.query();
                     let every = read.select(query(&kind));
-                    let every = every.perform(&session).try_vec().await?;
+                    let every = untyped(every.perform(&session).try_vec()).await?;
                     let read = branch.query();
                     let answered = read.select(query(&bounded));
-                    let answered = answered.perform(&session).try_vec().await?;
+                    let answered = untyped(answered.perform(&session).try_vec()).await?;
                     let kept = every.iter().filter(|claim| match sign {
                         "<" => number(claim) < limit,
                         "<=" => number(claim) <= limit,
