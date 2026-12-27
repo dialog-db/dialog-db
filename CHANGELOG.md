@@ -2712,6 +2712,11 @@ What this changes for you:
   with an `unless` on what it determines. List or count what the condition is
   about, or leave the condition out, to keep the page. A list of one of many,
   a tag or a message, does not show what has it.
+- **Results differ: one more way to what a list goes through empties the list
+  and not the page.** Over `(?p :p/one ?c) (?p :p/has* ?c) (?c :c/has* ?m)`, a
+  page that has no `?c` stands with an empty list of the messages, whether it
+  writes `?c` or not. A condition of `?c` alone, `(?c :c/open _)`, leaves the
+  page out where it does not hold, and changes nothing where it does.
 - Drawing a set that shows a text many entries lead to takes time in the
   number of entries, no longer in its square.
 - Accepted, and refused before: a keyed spread that shows only a text of its

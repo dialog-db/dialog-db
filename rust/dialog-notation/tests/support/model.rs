@@ -126,6 +126,32 @@ struct Shows {
     key: bool,
 }
 
+/// What is asked of a thing that the page or a row determines and does not
+/// show: that it has a name, or that it has none. The page or the row is
+/// there where that holds, and the condition takes nothing else away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Asks {
+    Named,
+    Unnamed,
+}
+
+impl Asks {
+    fn random(rng: &mut Rng) -> Option<Asks> {
+        [None, None, Some(Asks::Named), Some(Asks::Unnamed)][rng.below(4)]
+    }
+
+    fn write(self, of: &str) -> String {
+        match self {
+            Asks::Named => format!("({of} :s/name _)"),
+            Asks::Unnamed => format!("(unless ({of} :s/name _))"),
+        }
+    }
+
+    fn holds(self, facts: &Facts, of: &str) -> bool {
+        facts.name.contains_key(of) == (self == Asks::Named)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Spread {
     id: usize,
@@ -149,6 +175,8 @@ struct Spread {
     /// Whether two premises lead from what it shows to a thing no row shows,
     /// and a list of what that has, where there is one.
     twice: Option<Option<Box<Spread>>>,
+    /// What a set of keys asks of the entries.
+    asks: Option<Asks>,
 }
 
 /// A random view, and what it draws.
@@ -157,6 +185,7 @@ pub struct View {
     title: bool,
     entity: bool,
     name: bool,
+    asks: Option<Asks>,
     spreads: Vec<Spread>,
 }
 
@@ -236,6 +265,10 @@ impl Spread {
             of_page,
             second,
             twice,
+            asks: match link {
+                Link::Keys => Asks::random(rng),
+                _ => None,
+            },
         }
     }
 
@@ -256,6 +289,7 @@ impl Spread {
             tied: false,
             second: None,
             twice: None,
+            asks: None,
         }
     }
 
@@ -296,6 +330,7 @@ impl Spread {
             premises.push(format!("({from} :s/by ?y{by})"));
             premises.push(format!("({found} :s/by ?y{by})"));
         }
+        premises.extend(self.asks.map(|asks| asks.write(&found)));
         for premise in premises {
             if !body.contains(&premise) {
                 body.push(premise);
@@ -425,6 +460,7 @@ impl Spread {
             && (!self.shows.name || facts.name.contains_key(shown))
             && (self.second.is_none() || !self.seconds(facts, from, shown).is_empty())
             && (self.twice != Some(None) || self.twices(facts, shown).is_some())
+            && self.asks.is_none_or(|asks| asks.holds(facts, found))
     }
 
     /// Whether all its premises hold of `found`, those of the spreads inside
@@ -586,6 +622,7 @@ impl View {
             title: shows & 1 > 0,
             entity: shows & 2 > 0,
             name: shows & 4 > 0,
+            asks: Asks::random(rng),
             spreads,
         }
     }
@@ -599,12 +636,14 @@ impl View {
     fn body(&self) -> Vec<String> {
         let title = if self.title { "?h" } else { "_" };
         let mut body = vec![format!("(?p :s/title {title})")];
-        if self.entity || self.name || self.spreads.iter().any(|spread| !spread.of_page) {
+        let shown = self.entity || self.name || self.asks.is_some();
+        if shown || self.spreads.iter().any(|spread| !spread.of_page) {
             body.push("(?p :s/one ?c)".into());
         }
         if self.name {
             body.push("(?c :s/name ?n)".into());
         }
+        body.extend(self.asks.map(|asks| asks.write("?c")));
         let mut view = "[:main".to_string();
         if self.entity {
             view += " {:of ?c}";
@@ -625,6 +664,9 @@ impl View {
 
     fn draw(&self, facts: &Facts) -> String {
         let one = &facts.one["page:1"];
+        if self.asks.is_some_and(|asks| !asks.holds(facts, one)) {
+            return String::new();
+        }
         let mut drawn = "<main".to_string();
         if self.entity {
             drawn += &format!(" of=\"{one}\"");
