@@ -101,7 +101,10 @@ async fn a_quotient_of_any_by_a_whole_float_answers_as_before() -> Result<()> {
         .submit("(assert (e:1 :src/any 3)) (assert (e:2 :src/any 2.5))")
         .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/f ?v))").await?;
-    assert_eq!(rows, ["(xyz.dst e:1 f: 1.5)", "(xyz.dst e:2 f: 1.25)"]);
+    assert_eq!(
+        rows,
+        ["(xyz.dst {:of e:1 :f 1.5})", "(xyz.dst {:of e:2 :f 1.25})"]
+    );
     Ok(())
 }
 

@@ -24,6 +24,7 @@ const CLAIMS: &str = "(claim (:k/r integer) :mx.k/r)
     (claim (:k/s* integer) :mx.k/s)
     (claim (:o/m* integer) :mx.o/m)
     (claim (:o/page {:html any}) :mx.o/page)
+    (claim (:k/one {:v integer}) :mx.k/one)
     (concept (?x :k/one {:v ?v}) (?x :k/s* (max ?v)))";
 
 /// Every form that holds a premise, with `premise` in it, which binds
@@ -32,8 +33,14 @@ fn forms(premise: &str) -> Vec<String> {
     vec![
         format!("(select {premise})"),
         format!("(deduce (?x :o/m* ?v) {premise})"),
-        format!("(concept (?x :o/held {{:v ?v}}) {premise})"),
-        format!("(concept (?x :o/held {{:v (max ?v)}}) {premise})"),
+        format!(
+            "(claim (:o/held {{:v integer}}) :mx.o/held)
+                 (concept (?x :o/held {{:v ?v}}) {premise})"
+        ),
+        format!(
+            "(claim (:o/held {{:v any}}) :mx.o/held)
+                 (concept (?x :o/held {{:v (max ?v)}}) {premise})"
+        ),
         format!("(effect (?x :k/s* _) @name :app.k/pick {premise} (assert (?x :o/m* ?v)))"),
         format!("(view/html (?x :o/page [:p ?v]) {premise})"),
         format!("(deduce (?x :o/m* ?v) (?x :k/s* ?v) (unless {premise}))"),
@@ -169,7 +176,10 @@ async fn it_elects_over_layers_in_a_head() -> Result<()> {
     for notebook in [&mut ours, &mut theirs] {
         notebook.submit(CLAIMS).await?;
         notebook
-            .submit("(concept (?x :k/top {:v (max ?v)}) (?x :k/r ?v :in ?layer))")
+            .submit(
+                "(claim (:k/top {:v any}) :mx.k/top)
+                     (concept (?x :k/top {:v (max ?v)}) (?x :k/r ?v :in ?layer))",
+            )
             .await?;
     }
     ours.submit("(assert (p:1 :k/r 5))").await?;
@@ -204,7 +214,8 @@ async fn it_reads_the_layer_a_pick_named_once_the_pick_is_taken_away() -> Result
 /// concept stands between the two.
 #[dialog_common::test]
 fn it_reads_a_pick_over_layers_under_a_rules_unless_through_a_deduce() -> Result<()> {
-    let pick = "(concept (?x :k/top {:v (max ?v)}) (?x :k/r ?v :in ?layer))";
+    let pick = "(claim (:k/top {:v any}) :mx.k/top)
+                (concept (?x :k/top {:v (max ?v)}) (?x :k/r ?v :in ?layer))";
     let (errors, _) = checked(&format!(
         "{pick} (deduce (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/top {{:v ?v}})))"
     ))?;
