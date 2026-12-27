@@ -3312,10 +3312,25 @@ impl<'a> QueryEnv<'a> {
     /// relation itself included: a read leaving out a rule that concludes
     /// something it asks for says so, whatever else the rule concludes.
     fn found_rule(&self, rule_entity: Entity, bodies: Vec<Vec<u8>>, held: bool) -> Option<Found> {
-        match own_body(bodies, |body| self.stored_judged(&rule_entity, body, held))? {
+        match self.own(&rule_entity, bodies, held)? {
             Ok(Hydrated::Deductive(rule)) => Some(Ok(rule)),
             Ok(Hydrated::Inductive(_)) => None,
             Err(error) => Some(Err((rule_entity, error))),
+        }
+    }
+
+    /// What `entity`, holding `bodies`, is ([`own_body`]), each judged as
+    /// [`stored_judged`](Self::stored_judged) does, through the rule cache
+    /// this read keeps rules in ([`RuleCache::own`](crate::RuleCache::own)).
+    fn own(
+        &self,
+        entity: &Entity,
+        bodies: Vec<Vec<u8>>,
+        held: bool,
+    ) -> Option<Result<Hydrated, RuleError>> {
+        match self.kept_rules() {
+            Some(cache) => cache.own(entity, bodies, held),
+            None => own_body(bodies, |body| self.stored_judged(entity, body, held)),
         }
     }
 
@@ -6857,7 +6872,7 @@ impl<'a> QueryEnv<'a> {
                 there.push(other);
             }
             let several = there.len() > 1;
-            let judged = own_body(there, |body| self.stored_judged(&rule, body, held));
+            let judged = self.own(&rule, there, held);
             found.extend(judged.map(|judged| Body {
                 rule,
                 judged,

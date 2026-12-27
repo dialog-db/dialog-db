@@ -119,8 +119,8 @@ use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
-    TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
-    sources_of, transient_attr,
+    TriggerFootprint, derives_attr, on_attr, reads_attr, source_attr, source_bodies, sources_of,
+    transient_attr,
 };
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
@@ -1969,7 +1969,7 @@ impl<'a> Dispatch<'a> {
     /// ([`RuleCache::stored`](crate::RuleCache::stored)). This check is
     /// what makes the `dialog.rule/*` reserved-namespace carve-out safe.
     /// They hide no rule either: the body that hashes to the entity is
-    /// looked for beside them ([`own_body`]), and in the next place where
+    /// looked for beside them ([`own_body`](crate::rules::own_body)), and in the next place where
     /// none here does. Each is judged once and remembered either way.
     ///
     /// Where a committed index names the rule, only the lines `named` are
@@ -1986,9 +1986,7 @@ impl<'a> Dispatch<'a> {
         env: &Env,
     ) -> Result<Option<Hydrated>, CommitError> {
         let cache = self.view.rule_cache();
-        let own = |bodies: Vec<Vec<u8>>| {
-            own_body(bodies, |body| cache.stored(entity, body)).and_then(Result::ok)
-        };
+        let own = |bodies: Vec<Vec<u8>>| cache.own(entity, bodies, true).and_then(Result::ok);
         for held in [&overlay.sources, &self.held.sources] {
             if let Some(rule) = held.get(entity).cloned().and_then(own) {
                 return Ok(Some(rule));

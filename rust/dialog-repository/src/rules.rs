@@ -228,26 +228,40 @@ pub(crate) fn source_bodies(source_claims: Vec<Fact>) -> Vec<Vec<u8>> {
 /// body nearest to being the entity's
 /// ([`RuleError::nearness`](error::RuleError::nearness)), the smallest of
 /// two as near. `None` where there is no body.
+///
+/// Judges each of them: a read asks [`RuleCache::own`], which remembers.
 pub(crate) fn own_body(
     mut bodies: Vec<Vec<u8>>,
-    mut judged: impl FnMut(&[u8]) -> Result<error::Hydrated, error::RuleError>,
-) -> Option<Result<error::Hydrated, error::RuleError>> {
+    judged: impl FnMut(&[u8]) -> Judged,
+) -> Option<Judged> {
     bodies.sort();
-    let mut refused: Option<error::RuleError> = None;
-    for body in &bodies {
+    deciding(&bodies, judged).map(|(_, judged)| judged)
+}
+
+/// What a body is: a rule, or why it is none.
+pub(crate) type Judged = Result<error::Hydrated, error::RuleError>;
+
+/// Which of `bodies`, sorted, says what the entity holding them is, and
+/// what it says ([`own_body`]).
+fn deciding(
+    bodies: &[Vec<u8>],
+    mut judged: impl FnMut(&[u8]) -> Judged,
+) -> Option<(usize, Judged)> {
+    let mut refused: Option<(usize, error::RuleError)> = None;
+    for (at, body) in bodies.iter().enumerate() {
         match judged(body) {
-            Ok(rule) => return Some(Ok(rule)),
+            Ok(rule) => return Some((at, Ok(rule))),
             Err(error) => {
                 if refused
                     .as_ref()
-                    .is_none_or(|held| error.nearness() > held.nearness())
+                    .is_none_or(|(_, held)| error.nearness() > held.nearness())
                 {
-                    refused = Some(error);
+                    refused = Some((at, error));
                 }
             }
         }
     }
-    refused.map(Err)
+    refused.map(|(at, error)| (at, Err(error)))
 }
 
 /// The built-in rules concluding `concept`, if it is one of the
@@ -890,6 +904,13 @@ pub(crate) struct RuleContent {
     /// not compile is judged once, as one that did. Built on the first
     /// such body: they are rare, and a cache reserves its room up front.
     failures: OnceLock<Cache<BodyKey, error::RuleError>>,
+    /// Which of the bodies under one entity says what the entity is
+    /// ([`own_body`]), keyed by the entity and all of those bodies. A pure
+    /// function of its key, so never stale, and what a peer stores beside
+    /// a rule is judged once for as long as the bodies there are the
+    /// same, however many they are. Takes its room at the first entity
+    /// with more than one body, which are rare.
+    deciding: Cache<BodyKey, usize>,
     /// A selecting concept's rule and covering rule, keyed by the
     /// concept, the attributes it reads as derived and the one source
     /// rule deriving them (if one). Pure functions of their key, so
@@ -908,13 +929,15 @@ impl RuleContent {
     /// Rule content remembering up to `capacity` entries of each kind
     /// (and, once one is met, at most [`FAILURES`] bodies that are no
     /// rule):
-    /// heads, deductive bodies, inductive bodies and selecting rules.
+    /// heads, deductive bodies, inductive bodies, entities of several
+    /// bodies and selecting rules.
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             heads: Cache::with_capacity(capacity),
             bodies: Cache::with_capacity(capacity),
             inductive: Cache::with_capacity(capacity),
             failures: OnceLock::new(),
+            deciding: Cache::deferred(capacity),
             selecting: Cache::with_capacity(capacity),
         }
     }
@@ -925,6 +948,7 @@ impl RuleContent {
             + self.bodies.len()
             + self.inductive.len()
             + self.failures.get().map_or(0, Cache::len)
+            + self.deciding.len()
             + self.selecting.len()
     }
 
@@ -1152,6 +1176,15 @@ struct BodyKey(Entity, Blake3Hash);
 impl BodyKey {
     fn of(rule: &Entity, bytes: &[u8]) -> Self {
         Self(rule.clone(), Blake3Hash::hash(bytes))
+    }
+
+    /// The key of all of `bodies` under `rule`, judged as `held` says.
+    fn of_all(rule: &Entity, bodies: &[Vec<u8>], held: bool) -> Self {
+        let mut hashes = vec![u8::from(held)];
+        for body in bodies {
+            hashes.extend_from_slice(Blake3Hash::hash(body).as_bytes());
+        }
+        Self::of(rule, &hashes)
     }
 }
 
@@ -1924,6 +1957,35 @@ impl RuleCache {
         // namespace and allocates nothing unless one is laid
         // ([`error::laid`]), which costs less than a cache reserves.
         error::stored(self.judged(rule, bytes))
+    }
+
+    /// What `rule`, holding `bodies`, is ([`own_body`]). Each is judged by
+    /// [`stored`](Self::stored) where `held` says that they are stored on a
+    /// branch, and by [`judged`](Self::judged) otherwise. Of several, which
+    /// one says it is remembered, so that the others are judged once.
+    pub(crate) fn own(
+        &self,
+        rule: &Entity,
+        mut bodies: Vec<Vec<u8>>,
+        held: bool,
+    ) -> Option<Judged> {
+        let judge = |body: &[u8]| match held {
+            true => self.stored(rule, body),
+            false => self.judged(rule, body),
+        };
+        if let [body] = bodies.as_slice() {
+            return Some(judge(body));
+        }
+        bodies.sort_unstable();
+        bodies.dedup();
+        let key = BodyKey::of_all(rule, &bodies, held);
+        let known = self.content.deciding.get_cached(&key);
+        if let Some(body) = known.and_then(|at| bodies.get(at)) {
+            return Some(judge(body));
+        }
+        let (at, judged) = deciding(&bodies, judge)?;
+        self.content.deciding.insert(key, at);
+        Some(judged)
     }
 
     /// Whether `rule` stored as `bytes` was judged no rule before, and
