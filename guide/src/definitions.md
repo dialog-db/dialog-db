@@ -151,7 +151,7 @@ No order decides between rules about syntax. Every one that fits a form is in fo
   (?form :syntax-form `(app/greet ?who ?text)))
 ```
 
-After a sync, `(app/greet person:ada "Hello")` means both assertions. Neither author may have expected that, so a warning at the form names the two rules. Whoever knows that both are meant says so once, with a fact the warning spells out, and the warning is gone on every device (see [Metaprogramming](./metaprogramming.md#when-two-rules-expand-one-form)). Definitions that were compiled before stay as they are.
+After a sync, `(app/greet person:ada "Hello")` means both assertions. Neither author may have expected that, so a warning at the form names the two rules. Whoever knows that both are meant says so once, with a fact the warning spells out, and the warning is gone on every device (see [Metaprogramming](./metaprogramming.md#when-both-are-meant)). Definitions that were compiled before stay as they are.
 
 ## Resolving
 

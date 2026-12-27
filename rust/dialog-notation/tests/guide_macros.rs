@@ -1,168 +1,458 @@
 //! The examples of the guide's chapter on macros
-//! (`guide/src/metaprogramming.md`), each written here as it is there, and
-//! what the chapter says of it.
+//! (`guide/src/metaprogramming.md`), each written here as it is there, in
+//! the chapter's order, and what the chapter says of it.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Severity};
+use anyhow::{Context as _, Result};
+use dialog_notation::{Analyzer, Error, Severity, Step};
 
 #[path = "support/driven.rs"]
 mod driven;
 
-const GREET: &str = r#"
-(claim (:app/greeting text) :demo.app/greeting)
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
 
-(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
-  (?form :syntax-form `(app/greet ?who ?text)))
+/// Bob's list, from the chapter on definitions, and his second flag.
+const LIST: &str = r#"
+(claim :grocery/name :the demo.grocery/name :as text)
+(claim :grocery/done :the demo.grocery/done :as boolean)
+(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(claim :grocery/weekly :the demo.grocery/weekly :as boolean)
+(claim :grocery/toggle-weekly :the demo.grocery/toggle-weekly :as {:item entity})
 "#;
 
-const GREET_AS: &str = r#"
-(concept (?form :syntax-expansion* `(assert (?who ?relation ?text)))
-  (?form :syntax-form `(app/greet-as ?relation ?who ?text)))
+/// The effect Bob has, and the copy he makes of it.
+const COPIED: &str = r#"
+(effect (_ :grocery/toggle! {:item ?item})
+  (?item :grocery/done ?done)
+  (?done boolean-not ?flipped)
+  (assert (?item :grocery/done ?flipped)))
+
+(effect (_ :grocery/toggle-weekly! {:item ?item})
+  (?item :grocery/weekly ?weekly)
+  (?weekly boolean-not ?flipped)
+  (assert (?item :grocery/weekly ?flipped)))
 "#;
 
-const PERSON: &str = r#"
-(claim (:app/name text) :demo.app/name)
-(claim (:app/nick (option text)) :demo.app/nick)
+/// The line the chapter follows.
+const LINE: &str = "(app/toggle :grocery/toggle-weekly! :grocery/weekly)";
 
-(concept (?form :syntax-expansion* `(assert (?who :app/name ?name :app/nick (option ?nick))))
-  (?form :syntax-form `(app/person ?who {:name ?name :nick (option ?nick)})))
+/// A form kept in a note, and a rule that makes another form of it.
+const NOTES: &str = r#"
+(claim :note/form :the demo.note/form :as any)
+
+(assert (note:1 :note/form `(app/toggle :grocery/toggle-weekly! :grocery/weekly)))
+
+(claim :note/meaning :the demo.note/meaning :as any)
+
+(assert (?note :note/meaning `(flip ?flag on ?command))
+  (?note :note/form `(app/toggle ?command ?flag)))
 "#;
 
-const FRIEND: &str = r#"
-(concept (?form :syntax-expansion* `(app/person ?who {:name ?name :nick (option ?nick)}))
-  (?form :syntax-form `(app/friend ?who {:name ?name :nick (option ?nick)})))
+/// Bob's rule about syntax, and the name the chapter shows it stored under.
+const TOGGLE: &str = r#"
+(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
+                                     (?item ?flag ?value)
+                                     (?value boolean-not ?flipped)
+                                     (assert (?item ?flag ?flipped))))
+  (?form :syntax-form `(app/toggle ?command ?flag)))
+"#;
+const TOGGLE_IS: &str = "deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj";
+
+const TOGGLED: &str = r#"
+(app/toggle :grocery/toggle! :grocery/done)
+(app/toggle :grocery/toggle-weekly! :grocery/weekly)
 "#;
 
-const NUMBER: &str = r#"
-(concept (?form :syntax-error* {:at ?text :reason "a greeting is text, not a number"})
-  (?form :syntax-form `(app/greet ?who ?text))
-  (integer ?text))
+/// Alice's flag, written with Bob's word.
+const URGENT: &str = r#"
+(claim :grocery/urgent :the demo.grocery/urgent :as boolean)
+(claim :grocery/toggle-urgent :the demo.grocery/toggle-urgent :as {:item entity})
+
+(app/toggle :grocery/toggle-urgent! :grocery/urgent)
 "#;
 
-const TAGGED: &str = r#"
-(claim (:todo/tag keyword) :demo.todo/tag)
-
-(concept (?form :syntax-expansion* `(assert (?t :todo/tag ?k)))
-  (?form :syntax-form `(app/tagged ?t ?k))
-  (unless (?form :syntax-form `(app/tagged ?any :urgent))))
+/// The error of a use with the wrong number of parts, and of a flag that is
+/// a text.
+const PARTS: &str = r#"
+(assert (?form :syntax-error* {:at ?form :reason "app/toggle takes a command and a flag"})
+  (?form :syntax-form `(app/toggle ... _))
+  (unless (?form :syntax-form `(app/toggle _ _))))
+"#;
+const NAMED: &str = r#"
+(assert (?form :syntax-error* {:at ?flag :reason "a flag is a relation's name, such as :grocery/weekly"})
+  (?form :syntax-form `(app/toggle _ ?flag))
+  (text ?flag))
 "#;
 
-const MEMO: &str = r#"
-(claim (:memo/text text) :demo.memo/text)
+/// Alice's mended rule, and its name.
+const MENDED: &str = r#"
+(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
+                                     (?item ?flag (option ?value))
+                                     ({:source ?value :fallback false} coalesce ?now)
+                                     (?now boolean-not ?flipped)
+                                     (assert (?item ?flag ?flipped))))
+  (?form :syntax-form `(app/toggle ?command ?flag)))
+"#;
+const MENDED_IS: &str = "deduce:1:6hyeJNkyaHBGaAgASBxRx2Y2BW3LDJZSYqAkTgnQZfUe";
 
-(concept (?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
-  (?form :syntax-form `(app/memo-kind ?name)))
+/// Bob's second rule for the word: who flipped the flag.
+const BY: &str = r#"
+(claim :grocery/user :the demo.grocery/user :as entity)
+(claim :grocery/by :the demo.grocery/by :as entity)
+
+(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
+                                     (_ :grocery/user ?who :in :session)
+                                     (assert (?item :grocery/by ?who))))
+  (?form :syntax-form `(app/toggle ?command ?flag)))
+"#;
+
+const BY_IS: &str = "deduce:1:4pGNTWXKr2gyLRCsez2GPSCsaRDi8y5jkDkhDXrqx84A";
+
+/// The rules of the chapter's section on patterns.
+const FLAG: &str = r#"
+(assert (?form :syntax-expansion* `(app/toggle ?command ?flag))
+  (?form :syntax-form `(app/flag {:command ?command :flag ?flag})))
 "#;
 
 /// What `form` comes to by the rules of `written`, as text.
 async fn made(written: &[&str], form: &str) -> Result<Vec<String>> {
-    let rules: Vec<&str> = written.to_vec();
-    let expanded = driven::expanded(&rules, form).await??;
+    let expanded = driven::expanded(written, form).await??;
     Ok(expanded.forms.iter().map(ToString::to_string).collect())
 }
 
-/// The refusals of `text`, and how many warnings stand beside them.
-async fn said(text: &str) -> Result<(Vec<Error>, usize)> {
+/// The refusals of `text`, and the messages of its warnings.
+async fn said(text: &str) -> Result<(Vec<Error>, Vec<String>)> {
     let checked = driven::check(&Analyzer::new()?, text).await?;
     let warnings = (checked.diagnostics().iter())
         .filter(|said| said.severity() == Severity::Warning)
-        .count();
+        .map(|said| said.message.clone());
     let refused = checked.refusals().filter_map(|said| said.refusal.clone());
-    Ok((refused.collect(), warnings))
+    Ok((refused.collect(), warnings.collect()))
 }
 
-/// Each text of the chapter with a use of what it defines is taken with
-/// nothing said.
-#[dialog_common::test]
-async fn it_takes_every_example() -> Result<()> {
-    for text in [
-        format!("{GREET} (app/greet person:ada \"Hello\")"),
-        format!("{GREET} {GREET_AS} (app/greet-as :app/greeting person:ada \"Hello\")"),
-        format!("{PERSON} (app/person person:bob {{:name \"Bob\"}})"),
-        format!("{PERSON} {FRIEND} (app/friend person:bob {{:name \"Bob\" :nick \"B\"}})"),
-        format!("{GREET} {NUMBER} (app/greet person:ada \"Hello\")"),
-        format!("{TAGGED} (app/tagged todo:1 :later)"),
-        format!("{MEMO} (app/memo-kind :memo/kind)"),
-    ] {
-        assert_eq!(said(&text).await?, (Vec::new(), 0), "{text}");
+/// The entities of the effects `text` defines, and of its rules about syntax.
+async fn defined(text: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let checked = driven::check(&Analyzer::new()?, text).await?;
+    assert_eq!(checked.refusals().count(), 0, "{text}");
+    let (mut effects, mut rules) = (Vec::new(), Vec::new());
+    for step in checked.steps() {
+        match step {
+            Step::Induce(rule) => effects.push(rule.this().to_string()),
+            Step::Syntax(rule) => rules.push(rule.entity().to_string()),
+            _ => {}
+        }
     }
-    Ok(())
+    effects.sort();
+    Ok((effects, rules))
 }
 
-/// What the chapter shows as Out, and what it says of a part left out.
+/// The rows a document answers, sorted, and how many warnings it has.
+async fn run(notebook: &mut Notebook, text: &str) -> Result<(Vec<String>, usize)> {
+    let (mut rows, said) = notebook.submit(text).await?;
+    rows.sort();
+    Ok((rows, said.len()))
+}
+
+/// One idea, written twice: before any rule, nothing says what the line is.
 #[dialog_common::test]
-async fn it_expands_as_the_chapter_shows() -> Result<()> {
-    assert_eq!(
-        made(&[GREET], r#"(app/greet person:ada "Hello")"#).await?,
-        [r#"(assert (person:ada :app/greeting "Hello"))"#]
-    );
-    let bob = r#"(assert #{(person:bob :app/name "Bob")})"#;
-    assert_eq!(
-        made(&[PERSON], r#"(app/person person:bob {:name "Bob"})"#).await?,
-        [bob]
-    );
-    assert_eq!(
-        made(
-            &[PERSON, FRIEND],
-            r#"(app/friend person:bob {:name "Bob"})"#
-        )
-        .await?,
-        [bob]
+async fn it_refuses_the_line_before_a_rule_says_what_it_is() -> Result<()> {
+    let (refused, _) = said(&format!("{LIST} {LINE}")).await?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Unknown(form)] if form == LINE),
+        "{refused:?}"
     );
     Ok(())
 }
 
-/// What the chapter says is refused: a use with a part no pattern accounts
-/// for, a greeting that is a number, a use that leaves out a key it needs, and
-/// a name in what a rule writes that its author claims nowhere.
+/// A form is a value: it is kept as the value of a fact, a pattern with
+/// blanks reads it, and an ordinary rule makes another form of its parts.
 #[dialog_common::test]
-async fn it_refuses_what_the_chapter_says_is_refused() -> Result<()> {
-    let loud = format!("{GREET} (app/greet person:ada \"Hello\" :loud)");
-    let (refused, _) = said(&loud).await?;
+async fn it_keeps_a_form_and_makes_another_of_its_parts() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    run(&mut notebook, NOTES).await?;
+    let kept = "(note:1 :note/form '(app/toggle :grocery/toggle-weekly! :grocery/weekly))";
+    let read = "(select (?note :note/form `(app/toggle ?command ?flag)))";
+    assert_eq!(run(&mut notebook, read).await?.0, [kept]);
+    // A pattern accounts for every part.
+    let short = "(select (?note :note/form `(app/toggle ?command)))";
+    assert_eq!(run(&mut notebook, short).await?.0, Vec::<String>::new());
+    assert_eq!(
+        run(&mut notebook, "(select (?note :note/meaning ?meaning))")
+            .await?
+            .0,
+        ["(note:1 :note/meaning '(flip :grocery/weekly on :grocery/toggle-weekly!))"]
+    );
+    Ok(())
+}
+
+/// One line, step by step: the line comes to the effect, whose own
+/// variables carry a tag of the use.
+#[dialog_common::test]
+async fn it_expands_the_line_to_the_effect() -> Result<()> {
+    let shown = driven::one(
+        r#"
+(effect (_ :grocery/toggle-weekly! {:item ?item})
+  (?item :grocery/weekly ?value)
+  (?value boolean-not ?flipped)
+  (assert (?item :grocery/weekly ?flipped)))"#,
+    )
+    .to_string();
+    let made = made(&[TOGGLE], LINE).await?;
+    let [made] = made.as_slice() else {
+        panic!("one expansion: {made:?}");
+    };
+    let (before, _) = made.split_once("})").context("a trigger")?;
+    let (_, tag) = before.split_once("?item-").context("a tagged variable")?;
+    // The tag the chapter shows the start of.
+    assert!(tag.starts_with("c87a"), "{tag}");
+    assert_eq!(made.replace(&format!("-{tag}"), ""), shown);
+    Ok(())
+}
+
+/// The two lines define the two effects Bob copied by hand, and no others,
+/// and his rule is stored under the name the chapter shows.
+#[dialog_common::test]
+async fn it_defines_the_effects_written_by_hand() -> Result<()> {
+    let (by_hand, _) = defined(&format!("{LIST} {COPIED}")).await?;
+    assert_eq!(by_hand.len(), 2);
+    let (effects, rules) = defined(&format!("{LIST} {TOGGLE} {TOGGLED}")).await?;
+    assert_eq!(effects, by_hand);
+    assert_eq!(rules, [TOGGLE_IS]);
+    Ok(())
+}
+
+/// `into` pulls `from`: what `from` committed arrives as a peer's data.
+async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
+    into.branch
+        .set_upstream(&from.branch)
+        .perform(&into.operator)
+        .await?;
+    into.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&into.operator)
+        .await?;
+    Ok(())
+}
+
+/// On Alice's laptop: after a pull, a text with no rule in it uses Bob's
+/// word with names of its own.
+#[dialog_common::test]
+async fn it_expands_a_line_by_a_rule_that_was_pulled() -> Result<()> {
+    let (mut bob, mut alice) = Notebook::open_two().await?;
+    run(&mut bob, &format!("{LIST} {TOGGLE} {TOGGLED}")).await?;
+    // Without the rule nothing says what her line is.
+    assert!(run(&mut alice, URGENT).await.is_err());
+    pull(&mut alice, &bob).await?;
+    assert_eq!(run(&mut alice, URGENT).await?.1, 0);
+    run(&mut alice, "(assert (item:2 :grocery/urgent false))").await?;
+    run(&mut alice, "(:grocery/toggle-urgent! {:item item:2})").await?;
+    assert_eq!(
+        run(&mut alice, "(select (?item :grocery/urgent ?urgent))")
+            .await?
+            .0,
+        ["(item:2 :grocery/urgent true)"]
+    );
+    Ok(())
+}
+
+/// A use that does not fit: with no rule for it, a use with a part missing
+/// is only unknown. With Bob's rules it is refused in his words, at the form
+/// or at the part, and a use that fits is not.
+#[dialog_common::test]
+async fn it_refuses_a_use_that_does_not_fit_in_the_authors_words() -> Result<()> {
+    let short = "(app/toggle :grocery/toggle-urgent!)";
+    let (refused, _) = said(&format!("{LIST} {TOGGLE} {short}")).await?;
     assert!(
         matches!(refused.as_slice(), [Error::Unknown(..)]),
         "{refused:?}"
     );
 
-    let number = format!("{GREET} {NUMBER} (app/greet person:ada 4)");
-    let (refused, _) = said(&number).await?;
+    let rules = format!("{LIST} {TOGGLE} {PARTS} {NAMED}");
+    let (refused, _) = said(&format!("{rules} {short}")).await?;
+    let told = format!("{short}: app/toggle takes a command and a flag");
     assert!(
-        matches!(refused.as_slice(), [Error::Refused(why)] if why.contains("not a number")),
+        matches!(refused.as_slice(), [Error::Refused(why)] if *why == told),
         "{refused:?}"
     );
 
-    let nameless = format!("{PERSON} (app/person person:bob {{:nick \"B\"}})");
-    let (refused, _) = said(&nameless).await?;
+    let long = "(app/toggle :grocery/toggle-weekly! :grocery/weekly :loud)";
+    let (refused, _) = said(&format!("{rules} {long}")).await?;
     assert!(
-        matches!(refused.as_slice(), [Error::Lacking(..)]),
+        matches!(refused.as_slice(), [Error::Refused(why)] if why.ends_with("a command and a flag")),
         "{refused:?}"
     );
 
-    let unclaimed = GREET.replace("(claim (:app/greeting text) :demo.app/greeting)", "");
-    let (refused, _) = said(&unclaimed).await?;
+    let text = r#"(app/toggle :grocery/toggle-weekly! "weekly")"#;
+    let (refused, _) = said(&format!("{rules} {text}")).await?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unclaimed(name)] if name == ":app/greeting"),
+        matches!(refused.as_slice(), [Error::Refused(why)]
+            if why.contains(r#""weekly": a flag is a relation's name"#)),
         "{refused:?}"
+    );
+
+    assert_eq!(
+        said(&format!("{rules} {TOGGLED}")).await?,
+        (Vec::new(), Vec::new())
     );
     Ok(())
 }
 
-/// Two rules that expand one form differently are both kept, with a warning.
+/// The weekly flag of each item, after `taps` of the weekly checkbox.
+async fn weekly(notebook: &mut Notebook, taps: &[&str]) -> Result<Vec<String>> {
+    for item in taps {
+        let tap = format!("(:grocery/toggle-weekly! {{:item {item}}})");
+        run(notebook, &tap).await?;
+    }
+    let select = format!("{LIST} (select (?item :grocery/weekly ?weekly))");
+    Ok(run(notebook, &select).await?.0)
+}
+
+/// The tap that does nothing, and its mending. An item with no weekly flag
+/// is left alone by Bob's rule. Alice's rule beside his is warned of at each
+/// line, by both names. With his retracted, the lines expand by hers alone,
+/// the tap marks the eggs, and Bob's replica has the same after a pull.
 #[dialog_common::test]
-async fn it_warns_of_two_rules_for_one_form() -> Result<()> {
-    let second = GREET_AS
-        .replace("app/greet-as ?relation", "app/greet")
-        .replace("?who ?relation ?text", "?who :app/greeting \"Hi\"")
-        .replace("(app/greet ?who ?text)", "(app/greet ?who _)");
-    let text = format!("{GREET} {second} (app/greet person:ada \"Hello\")");
-    let (refused, warnings) = said(&text).await?;
+async fn it_mends_the_rule_by_a_new_one_and_a_retraction() -> Result<()> {
+    let (mut alice, mut bob) = Notebook::open_two().await?;
+    run(&mut alice, &format!("{LIST} {TOGGLE} {TOGGLED}")).await?;
+    run(
+        &mut alice,
+        r#"(assert (item:2 :grocery/name "Eggs" :grocery/done false))"#,
+    )
+    .await?;
+    assert_eq!(weekly(&mut alice, &["item:2"]).await?, Vec::<String>::new());
+
+    let (_, said) = alice.submit(&format!("{LIST} {MENDED} {TOGGLED}")).await?;
+    assert_eq!(said.len(), 2, "{said:?}");
+    let short = |name: &str| format!("`syntax-expansion*#{}`", &name[9..15]);
+    for warned in &said {
+        assert!(
+            warned.message.contains(&format!(
+                "the rules {} and {} conclude different forms of it, and every one of them is compiled",
+                short(MENDED_IS),
+                short(TOGGLE_IS)
+            )),
+            "{}",
+            warned.message
+        );
+    }
+
+    run(&mut alice, &format!("(retract {TOGGLE_IS})")).await?;
+    assert_eq!(run(&mut alice, &format!("{LIST} {TOGGLED}")).await?.1, 0);
+    let marked = ["(item:2 :grocery/weekly true)"];
+    assert_eq!(weekly(&mut alice, &["item:2"]).await?, marked);
+
+    pull(&mut bob, &alice).await?;
+    assert_eq!(run(&mut bob, &format!("{LIST} {TOGGLED}")).await?.1, 0);
     assert_eq!(
-        (refused.as_slice(), warnings),
-        ([].as_slice(), 1),
-        "{second}"
+        weekly(&mut bob, &["item:2"]).await?,
+        ["(item:2 :grocery/weekly false)"]
+    );
+    Ok(())
+}
+
+/// When both are meant: a second rule for the word is warned of, the fact
+/// the warning spells out approves the two, and each toggle then also says
+/// who flipped the flag, by the name its author claims.
+#[dialog_common::test]
+async fn it_approves_two_rules_that_are_both_meant() -> Result<()> {
+    let mut bob = Notebook::open().await?;
+    run(&mut bob, &format!("{LIST} {MENDED} {TOGGLED}")).await?;
+    let (_, said) = bob.submit(&format!("{BY} {TOGGLED}")).await?;
+    assert_eq!(said.len(), 2, "{said:?}");
+    let (_, approval) = (said[0].message)
+        .split_once("`(assert (deduce:")
+        .context("the fact to write")?;
+    let (approval, _) = approval.split_once('`').context("its end")?;
+    let approval = format!("(assert (deduce:{approval}");
+    assert_eq!(
+        approval,
+        format!("(assert ({BY_IS} :syntax-approved-with* {MENDED_IS}))")
+    );
+    run(&mut bob, &approval).await?;
+    assert_eq!(run(&mut bob, &format!("{LIST} {TOGGLED}")).await?.1, 0);
+
+    // A text that claims neither name of the second rule uses the word.
+    run(
+        &mut bob,
+        "(claim :grocery/user :the demo.grocery/user :as entity)
+         (assert (device:1 :grocery/user person:bob :in :session))",
+    )
+    .await?;
+    run(
+        &mut bob,
+        r#"(assert (item:2 :grocery/name "Eggs" :grocery/done false))"#,
+    )
+    .await?;
+    run(&mut bob, "(:grocery/toggle! {:item item:2})").await?;
+    let by =
+        "(claim :grocery/by :the demo.grocery/by :as entity) (select (?item :grocery/by ?who))";
+    assert_eq!(
+        run(&mut bob, by).await?.0,
+        ["(item:2 :grocery/by person:bob)"]
+    );
+    let done = format!("{LIST} (select (?item :grocery/done ?done))");
+    assert_eq!(
+        run(&mut bob, &done).await?.0,
+        ["(item:2 :grocery/done true)"]
+    );
+    Ok(())
+}
+
+/// Whose word it is: a rule for a word of Dialog's own, one with no
+/// namespace, is refused where it is written.
+#[dialog_common::test]
+async fn it_refuses_a_rule_for_a_word_of_dialogs() -> Result<()> {
+    for word in ["effect", "toggle", "dialog/toggle"] {
+        let rule = TOGGLE.replace("app/toggle", word);
+        let (refused, _) = said(&format!("{LIST} {rule}")).await?;
+        assert!(
+            matches!(refused.as_slice(), [Error::Refused(why)] if why.contains("Dialog-DB's own")),
+            "{word}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Patterns: a struct pattern names the keys a use has to have, a use that
+/// leaves one out is refused by the key's name, and a variable that only
+/// the conclusion names, once, is refused where the rule is written.
+#[dialog_common::test]
+async fn it_reads_a_struct_by_its_keys() -> Result<()> {
+    let whole = "(app/flag {:command :grocery/toggle-weekly! :flag :grocery/weekly})";
+    // The same effect as the line gives, but for the tag of the use.
+    let untagged = |made: Vec<String>| -> Result<String> {
+        let [made] = made.as_slice() else {
+            anyhow::bail!("one expansion: {made:?}");
+        };
+        let (_, tag) = made.split_once("?item-").context("a tagged variable")?;
+        let (tag, _) = tag.split_once('}').context("the end of the trigger")?;
+        Ok(made.replace(&format!("-{tag}"), ""))
+    };
+    assert_eq!(
+        untagged(made(&[TOGGLE, FLAG], whole).await?)?,
+        untagged(made(&[TOGGLE], LINE).await?)?
+    );
+
+    let lacking = "(app/flag {:command :grocery/toggle-weekly!})";
+    let refused = driven::expanded(&[TOGGLE, FLAG], lacking).await?;
+    assert!(
+        matches!(&refused, Err(Error::Lacking(_, key)) if key == "`:flag`"),
+        "{refused:?}"
+    );
+
+    let once = TOGGLE.replace(
+        "(assert (?item ?flag ?flipped))",
+        "(assert (?item ?flag ?flipt))",
+    );
+    let (refused, _) = said(&format!("{LIST} {once}")).await?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Refused(why)] if why.contains(" once, and no part of its pattern is ")),
+        "{refused:?}"
     );
     Ok(())
 }
