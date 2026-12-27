@@ -285,6 +285,7 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
                     }
                     text += &format!(
                         "(deduce (?t :out/rule{at}* true) {read})
+                         (claim (:k/v{at} {{:t entity}}) :xyz.k/v{at})
                          (concept (?t :k/v{at} {{:t ?t}}) {read})
                          (effect (?t :c/go ?g) @name :app/e{at} {read}
                            (assert (?t :out/effect{at}* true)))"

@@ -41,7 +41,7 @@ const CLAIMS: &str = r#"
 /// Claims of concepts that hold many values, of `any`: their names have a
 /// `*`, so none is written in full.
 const MANY: &str = "(claim (:k/w* any) :xyz.k/w) (claim (:k/r* {:a any}) :xyz.k/r)
-    (claim (:k/z* any) :xyz.k/z)";
+    (claim (:k/z* any) :xyz.k/z) (claim (:k/apart* any) :xyz.k/apart)";
 
 const TITLES: &str = "(select (?t :a/title ?x))";
 const INTEGERS: &str = "(select (?t :out/integer* ?v))";
@@ -1981,6 +1981,7 @@ async fn it_warns_at_the_retraction_that_leaves_a_kept_rule_nothing() -> Result<
         "(effect (?t :c/t _) @name :app.c/x (?t :k/w* ?v) (assert (?t :out/text* ?v)))",
     ] {
         let mut analyzer = claimed()?;
+        analyzer.applied(&check(&analyzer, MANY));
         let gone = retraction(&mut analyzer, text);
         let other = retraction(&mut analyzer, float);
         assert!(taken(&mut analyzer, natural));
@@ -2098,6 +2099,7 @@ async fn it_names_the_retraction_that_took_the_fitting_definition() -> Result<()
     let read = |claim: &str| format!("(concept (?x :k/w* ?v) (?x {claim} ?v))");
     let write = "(deduce (?t :out/text* ?v) (?t :k/w* ?v))";
     let mut analyzer = claimed()?;
+    analyzer.applied(&check(&analyzer, MANY));
     let text = retraction(&mut analyzer, &read(":c/t"));
     let float = retraction(&mut analyzer, &read(":c/f"));
     assert!(taken(&mut analyzer, &read(":c/n")));
