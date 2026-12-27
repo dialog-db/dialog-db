@@ -70,6 +70,9 @@ use crate::{Branch, CommitError, Select};
 /// rule stored as bytes is under `rule:`.
 const DEFINITION: &str = "deduce:";
 
+/// What the entity of every ordinary rule begins with, an effect among them.
+const RULE: &str = "rule:";
+
 /// How many blocks the bodies of definitions may lie in for a first lookup to
 /// ask for them all. Beyond it a lookup reads only the blocks of the rules it
 /// finds: a rule that is not used is not to be replicated, but by a few blocks
@@ -109,6 +112,28 @@ impl Branch {
     /// none read yet.
     pub fn syntax_rules(&self) -> SyntaxRules {
         SyntaxRules::of(Some(Source::from(self.clone())))
+    }
+
+    /// What `looking` answers, which finds rules of the branch that are then
+    /// to be read. Where it waits for a remote, the blocks that hold what the
+    /// branch says of each ordinary rule, its body and its name among them,
+    /// are read beside it if they are few: what it finds is then read with no
+    /// wait of its own. Where they are more, no such block is read.
+    ///
+    /// A block that cannot be read is left to the read that needs it.
+    pub async fn beside_rules<T, Env>(&self, looking: impl Future<Output = T>, env: &Env) -> T
+    where
+        Env: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        alongside(looking, || async {
+            let at = Source::from(self.clone());
+            let rules = Selector::new().of_starting_with(RULE);
+            let rules = Select::from_view(at.as_view(), rules);
+            let _ = rules.read_few(BODY_BLOCKS, env).await;
+        })
+        .await
     }
 }
 

@@ -869,13 +869,18 @@ fn hints(parsed: &[Parsed], settled: &Settled) -> BTreeSet<String> {
 /// on it: asked beside the rules about syntax, which too are found by an index
 /// first. So what a word makes of a form is mostly answered for once it is
 /// known, and is asked for then where it is not. None of an attribute with more
-/// such rules than [`GUESSED`].
+/// such rules than [`GUESSED`]. Where the rules of the branch are few, all it
+/// says of them is fetched beside, and what is asked for then waits for
+/// nothing.
 async fn hinted<E: Reader>(
     branch: &Branch,
     attributes: BTreeSet<String>,
     env: &E,
 ) -> Result<Vec<Stated>, EvaluationError> {
-    let found = try_join_all(attributes.into_iter().map(|attribute| async move {
+    if attributes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found = try_join_all(attributes.iter().map(|attribute| async move {
         let concluded = format!("on:{attribute}").parse().ok().map(Value::Entity);
         let trigger = attribute.parse().ok().map(Value::Symbol);
         let under = [(derives_attr(), concluded), (trigger_attr(), trigger)];
@@ -893,7 +898,7 @@ async fn hinted<E: Reader>(
         let rules: BTreeSet<Entity> = rows.map(|claim| claim.of.clone()).collect();
         Ok::<_, EvaluationError>(rules)
     }));
-    let found = found.await?.into_iter();
+    let found = branch.beside_rules(found, env).await?.into_iter();
     let rules = found.filter(|rules| rules.len() <= GUESSED).flatten();
     stated(branch, rules.collect(), env).await
 }

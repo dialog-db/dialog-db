@@ -3193,8 +3193,12 @@ What this changes for you:
   waits no longer where the branch holds one. Of a name with more it asks which
   rules the form may have come to, and in one more round for those rules. A
   round is one trip for each level of the tree not fetched yet, and one where
-  the branch's stack is open. A form whose word concludes a name the form does
-  not write takes a round more, as only the word's rule says which name that is.
+  the branch's stack is open. What a word makes of a form takes no round more
+  where the branch has few rules: the blocks that hold them, four at most, are
+  fetched beside the word's (`Branch::beside_rules`, new). Where it has more, a
+  form whose word concludes a name the form does not write takes a round more,
+  as only the word's rule says which name that is, and so does a word that makes
+  a rule where the branch has few definitions of words.
 - What a peer claims takes no form of yours out of force, however many claims
   of one name it writes: a form is read by the claims that rules on the branch
   stand on, and a claim no rule stands on is not tried. This does not hold of

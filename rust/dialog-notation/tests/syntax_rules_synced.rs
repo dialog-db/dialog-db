@@ -1394,12 +1394,12 @@ async fn it_looks_up_the_words_of_all_documents_together() -> Result<()> {
 /// the other documents: they take as many round trips together as the one of
 /// the two that takes more, in trees of few levels and of more.
 ///
-/// The concept a word makes takes at most a trip more. Where the form writes
-/// the name it concludes, the rules under that name are found beside the word's
-/// own, and whether one of them is held is a read after: the word's own rule
-/// waits for none where the definitions are few, as those are fetched with
-/// their index. Where the form does not write the name, only the word's rule
-/// says which it is, so nothing of it can be asked before.
+/// So does the concept a word makes where the branch has few rules: all it
+/// says of them is fetched beside the lookups, a few blocks more, and what the
+/// word makes is then found there. Where they are more, it takes at most a trip
+/// more. Whether the branch holds what the word makes is then read after an
+/// index names the rule, or, where the form does not write the name it
+/// concludes, after the word's own rule says which it is.
 #[dialog_common::test]
 async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result<()> {
     let names = format!(
@@ -1439,6 +1439,7 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
         for order in Order::ALL {
             for ahead in [false, true] {
                 let mut took = Vec::new();
+                let mut blocks = Vec::new();
                 for texts in [
                     vec![names, concept],
                     vec![names, word],
@@ -1458,11 +1459,28 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
                         assert!(document.refusals().next().is_none(), "{document:?}");
                     }
                     took.push(rounds.len());
+                    blocks.push(rounds.iter().sum::<usize>());
                 }
                 let most = took[0].max(took[1]);
+                let made = if many == 30 { most } else { most + 1 };
                 assert!(
-                    took[2] <= most && took[3].max(took[4]) <= most + 1,
+                    took[2] <= most && took[3].max(took[4]) <= made,
                     "{many} rules, {order:?}, ahead {ahead}: {took:?}"
+                );
+                // Four blocks of the rules at most, and the way to them.
+                let (reader, branch) = origin.replica().await?;
+                let env = Counting::new(reader).on_demand();
+                let mut analyzer = Analyzer::new()?;
+                let declared = check(&analyzer, &branch, names, &env).await?;
+                analyzer.applied(&declared);
+                let alone = check(&analyzer, &branch, makes, &env);
+                let (checked, alone) = env.rounds(order, alone).await;
+                checked?;
+                let alone: usize = alone.iter().sum();
+                let levels = helpers::levels(&origin.branch, &origin.writer).await?;
+                assert!(
+                    ahead || blocks[3] <= alone + 4 + levels,
+                    "{many} rules, {order:?}: {blocks:?} blocks, {alone} alone"
                 );
             }
         }
