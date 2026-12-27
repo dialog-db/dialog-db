@@ -511,7 +511,6 @@ fn checked_without(
     let described_trees = described_trees.into_iter().zip(&analysis.origin);
     for ((tree, origin), foreseen) in described_trees.zip(foreseen) {
         let compiled = compiled_under(&tree, &mut trial, &prior, &functional, foreseen);
-        let shown = tree.to_string();
         if let Ok(steps) = &compiled
             && let rules = installed(steps)
             && !rules.is_empty()
@@ -540,7 +539,7 @@ fn checked_without(
                 failed.insert(*origin);
                 checked
                     .diagnostics
-                    .push(compile_refusal(error, &shown, &trees, *origin));
+                    .extend(compile_refusals(error, &tree, &trees, *origin));
             }
         }
     }
@@ -607,6 +606,7 @@ fn checked_without(
         unlike(&mut checked, &trees, &trial);
         older(&mut checked, &trees);
         constant(&mut checked, &trees);
+        momentary(&mut checked, &trees);
         silenced(&mut checked, &trees, &trial);
         checked.analyzed = analyzed;
         said(&mut steps, &forms, &trees);
@@ -798,7 +798,7 @@ fn older(checked: &mut Checked, trees: &[Syntax]) {
 }
 
 /// The warning on `tree`, the form at `at`, where it writes a rule with the
-/// older word, `(concept HEAD premise…)`, itself or in the template of a
+/// older word, `concept`, itself or in the template of a
 /// macro it defines: it is read as `(assert HEAD premise…)`, the same rule.
 pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
     let form = find(tree, |part| part.applies() == Some(CONCEPT))?;
@@ -818,6 +818,58 @@ pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
         vec![Segment::Item(at)],
         message.to_string(),
     ))
+}
+
+/// A warning on each rule that needs a command, `(assert (?item
+/// :grocery/done true) (_ :grocery/buy! {:item ?item}))`. A command is gone
+/// after its turn, and what the rule concludes with it, so one who means to
+/// store what follows from a command wants an effect.
+///
+/// A command under `unless` is not one the rule needs.
+fn momentary(checked: &mut Checked, trees: &[Syntax]) {
+    for (at, tree) in trees.iter().enumerate() {
+        let Some([head, premises @ ..]) = tree
+            .operand()
+            .filter(|_| tree.word() == Some(WHILE))
+            .map(|operand| operand.items.as_slice())
+        else {
+            continue;
+        };
+        let Some(command) = premises.iter().find(|premise| receives(premise)) else {
+            continue;
+        };
+        let others = if premises.len() > 1 {
+            " premise…"
+        } else {
+            ""
+        };
+        let message = format!(
+            "{head} holds only while the command {command} is there, which is for one turn, and \
+             nothing is stored. To store it when the command comes, write an effect: `(effect \
+             {command}{others} (assert {head}))`"
+        );
+        let mut diagnostic =
+            Diagnostic::warned(Some(tree.clone()), vec![Segment::Item(at)], message);
+        diagnostic.span = diagnostic.place(&checked.written);
+        checked.diagnostics.push(diagnostic);
+    }
+}
+
+/// Whether `premise` is a fact read from the channel, or a named one: its
+/// relation is written with a `!`, or its layer is one.
+fn receives(premise: &Syntax) -> bool {
+    let Syntax::Application(operator, operand) = premise else {
+        return false;
+    };
+    let command = |part: &Syntax| {
+        part.as_label()
+            .is_some_and(|name| name.trim_end_matches('*').ends_with('!'))
+    };
+    command(operator)
+        || operand.items.first().is_some_and(command)
+        || operand.items.windows(2).any(|pair| {
+            pair[0].as_label() == Some("in") && crate::phase::resolve::is_channel(&pair[1])
+        })
 }
 
 /// A warning on each `assert` of facts alone that hold no variable, `(assert
@@ -1209,12 +1261,43 @@ fn compiled_under(
     Ok(steps)
 }
 
-/// What the compiler refuses of the rule `shown`, which came of the tree
+/// What the compiler refuses of the rule `tree`, which came of the tree
 /// at `origin`, said of that tree: nothing yet says which part of it.
 /// Where the refusal quotes the rule it compiled, the author's form is
 /// quoted. [`check`] and [`check_forms`] both say it so.
-fn compile_refusal(error: Error, shown: &str, trees: &[Syntax], origin: usize) -> Diagnostic {
+///
+/// A premise with a `_` where it needs a value is refused whatever stands
+/// beside it, so each one written is said, at its place. One a rule about
+/// syntax made is written nowhere, and is said of the form.
+fn compile_refusals(
+    error: Error,
+    tree: &Syntax,
+    trees: &[Syntax],
+    origin: usize,
+) -> Vec<Diagnostic> {
     let written = trees.get(origin).cloned();
+    let blank = written.iter().flat_map(crate::phase::blank::premises);
+    let mut said: Vec<Diagnostic> = blank
+        .map(|(at, premise, error)| {
+            let at = std::iter::once(Segment::Item(origin)).chain(at).collect();
+            Diagnostic::refused(Some(premise), at, error)
+        })
+        .collect();
+    if said.is_empty() {
+        let made = crate::phase::blank::premises(tree).into_iter();
+        let mut made: Vec<Error> = made.map(|(_, _, error)| error).collect();
+        made.sort_by_cached_key(Error::to_string);
+        made.dedup();
+        said.extend(
+            made.into_iter().map(|error| {
+                Diagnostic::refused(written.clone(), vec![Segment::Item(origin)], error)
+            }),
+        );
+    }
+    if !said.is_empty() {
+        return said;
+    }
+    let shown = &tree.to_string();
     let error = match &written {
         Some(written) => {
             let written = written.to_string();
@@ -1222,7 +1305,11 @@ fn compile_refusal(error: Error, shown: &str, trees: &[Syntax], origin: usize) -
         }
         None => error,
     };
-    Diagnostic::refused(written, vec![Segment::Item(origin)], error)
+    vec![Diagnostic::refused(
+        written,
+        vec![Segment::Item(origin)],
+        error,
+    )]
 }
 
 /// Parse, analyze and compile `text` form by form, by the definitions in
@@ -1368,8 +1455,7 @@ fn read_forms(
             }
             Err(error) => {
                 refused.insert(*origin);
-                let shown = tree.to_string();
-                late.push(compile_refusal(error, &shown, &trees, *origin));
+                late.extend(compile_refusals(error, &tree, &trees, *origin));
             }
         }
     }
@@ -1470,6 +1556,7 @@ fn read_forms(
     unlike(&mut checked, &trees, analyzer);
     older(&mut checked, &trees);
     constant(&mut checked, &trees);
+    momentary(&mut checked, &trees);
     silenced(&mut checked, &trees, analyzer);
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {
@@ -1992,6 +2079,7 @@ mod tests {
             Error::Unsubstituted(..) => "unsubstituted",
             Error::Unmarked(..) => "unmarked",
             Error::Circular(..) => "circular",
+            Error::BlankInput(..) => "blank-input",
             Error::Untriggered(_) => "untriggered",
             Error::EntryTrigger(_) => "entry-trigger",
             Error::Unread(_) => "unread",

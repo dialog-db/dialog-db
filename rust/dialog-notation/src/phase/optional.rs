@@ -26,22 +26,27 @@
 //! Since the premise gives every subject a row, it says nothing of which
 //! subjects there are: another premise has to.
 
+use std::collections::BTreeSet;
+
 use super::claim::{Relations, Type};
 use super::core::{Core, Kind};
 use super::{fact_parts, listing, member, option, written_type};
 use crate::Error;
 use crate::syntax::{Syntax, unwritten};
 
-/// The refusal of the first of `premises`, all that must hold together,
-/// that reads what may be missing as if it never were, with its place among
-/// them.
-pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Option<(usize, Error)> {
-    let mut each = premises.iter().enumerate();
-    each.find_map(|(at, premise)| Some((at, unmarked(premise, relations)?)))
+/// The refusal of each of `premises`, all that must hold together, that
+/// reads what may be missing as if it never were, with its place among them.
+pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Vec<(usize, Error)> {
+    let each = premises.iter().enumerate();
+    each.flat_map(|(at, premise)| {
+        let refused = unmarked(premise, relations).into_iter();
+        refused.map(move |error| (at, error))
+    })
+    .collect()
 }
 
-/// The refusal of the first of `premises` that reads what may be missing of
-/// a subject nothing says, with its place among them. `bound` are other
+/// The refusal of each of `premises` that reads what may be missing of a
+/// subject nothing says, with its place among them. `bound` are other
 /// parts of what is asked that give a variable a value. It is asked of
 /// premises that are refused for nothing else, which says more of them.
 ///
@@ -50,7 +55,11 @@ pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Option<(usi
 /// is said: two that name only each other's say nothing. A subject is asked
 /// for, as by any premise that reads `?q` plainly, so a row with no `?q` is
 /// left out.
-pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Option<(usize, Error)> {
+///
+/// One whose subject is what another refused one reads follows from that
+/// one, and is not refused, unless that one follows from it too: of two that
+/// name only each other's, each is, whatever else is refused.
+pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Vec<(usize, Error)> {
     let mut said: Vec<String> = Vec::new();
     bound.iter().for_each(|node| node.variables(&mut said));
     let mut left = Vec::new();
@@ -79,51 +88,81 @@ pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Option<(usize,
             break;
         }
     }
-    let (at, subject, _) = left.first()?;
-    let error = Error::OnlyOptional(premises[*at].to_string(), subject.to_string());
-    Some((*at, error))
+    // Those whose value names the subject of `one`, those that say theirs,
+    // and so on: what `one` follows from.
+    let sources = |one: usize| {
+        let mut from = BTreeSet::new();
+        let mut open = vec![one];
+        while let Some(at) = open.pop() {
+            let Syntax::Variable(name) = left[at].1 else {
+                continue;
+            };
+            for (other, (_, _, value)) in left.iter().enumerate() {
+                let mut read = Vec::new();
+                value.variables(&mut read);
+                if read.contains(name) && from.insert(other) {
+                    open.push(other);
+                }
+            }
+        }
+        from
+    };
+    let from: Vec<BTreeSet<usize>> = (0..left.len()).map(sources).collect();
+    left.iter()
+        .enumerate()
+        .filter(|(at, _)| from[*at].iter().all(|source| from[*source].contains(at)))
+        .map(|(_, read)| read)
+        .map(|(at, subject, _)| {
+            let error = Error::OnlyOptional(premises[*at].to_string(), subject.to_string());
+            (*at, error)
+        })
+        .collect()
 }
 
 /// The refusal of `premise` where it reads into a plain variable a relation
-/// claimed `(option …)`, or a member of a record claimed so.
-fn unmarked(premise: &Syntax, relations: &Relations) -> Option<Error> {
-    let (subject, relation, value) = fact_parts(premise)?;
-    let label = relation.as_label()?;
+/// claimed `(option …)`, and of each member of a record claimed so.
+fn unmarked(premise: &Syntax, relations: &Relations) -> Vec<Error> {
+    let Some((subject, relation, value)) = fact_parts(premise) else {
+        return Vec::new();
+    };
+    let Some(label) = relation.as_label() else {
+        return Vec::new();
+    };
     let subject = subject.unwrap_or(&Syntax::Blank);
-    let claim = relations.fitting(label, subject, &value, false).ok()?;
+    let Ok(claim) = relations.fitting(label, subject, &value, false) else {
+        return Vec::new();
+    };
     // What is sent on the channel is a command, which is there or is not
     // read at all; a member of its record may be missing all the same.
     if claim.optional() && !claim.in_channel() && plain(&value).is_some() {
-        return refused(premise, label, &value, claim.value());
+        let refused = refused(premise, label, &value, claim.value());
+        return refused.into_iter().collect();
     }
     // What a concept no claim is written for may leave out is found from its
     // definitions, and one that arrives later may leave out more: nobody
     // said it, and a reader accepted before is accepted after.
     if claim.concept {
-        return None;
+        return Vec::new();
     }
-    unmarked_member(premise, &value, claim.value())
+    unmarked_members(premise, &value, claim.value())
 }
 
-/// The refusal of `premise` for the first member of the record `written`
-/// that it reads into a plain variable, where `kind` says that the member
-/// may be missing. A member is never a record itself, nor is an entry of a
+/// The refusal of `premise` for each member of the record `written` that it
+/// reads into a plain variable, where `kind` says that the member may be
+/// missing. A member is never a record itself, nor is an entry of a
 /// keyed collection, so there is one level to look at.
-fn unmarked_member(premise: &Syntax, written: &Syntax, kind: &Type) -> Option<Error> {
-    let Syntax::Map(entries) = option(written).unwrap_or(written) else {
-        return None;
+fn unmarked_members(premise: &Syntax, written: &Syntax, kind: &Type) -> Vec<Error> {
+    let (Syntax::Map(entries), Type::Record(members)) = (option(written).unwrap_or(written), kind)
+    else {
+        return Vec::new();
     };
-    let Type::Record(members) = kind else {
-        return None;
-    };
-    entries.iter().find_map(|(key, value)| {
+    let refused = entries.iter().filter_map(|(key, value)| {
         let key = member(key)?;
         let (_, field) = members.iter().find(|(name, _)| name == key)?;
-        if field.optional && plain(value).is_some() {
-            return refused(premise, key, value, &field.kind);
-        }
-        None
-    })
+        let missing = field.optional && plain(value).is_some();
+        missing.then(|| refused(premise, key, value, &field.kind))?
+    });
+    refused.collect()
 }
 
 /// The name of the variable that `value` is, typed or not. One the notation
@@ -152,16 +191,17 @@ fn refused(premise: &Syntax, key: &str, value: &Syntax, kind: &Type) -> Option<E
     })))
 }
 
-/// The refusal of the first fact `core` writes that gives `(option …)` to
-/// what its claim says always has a value, with its place among those
-/// asserted. A relation of many values may have none, whatever its claim
-/// types them. A rule that derives says it of its own conclusion, and is
+/// The refusal of each fact `core` writes that gives `(option …)` to what
+/// its claim says always has a value, with its place among those asserted.
+/// A relation of many values may have none, whatever its claim types them. A
+/// rule that derives says it of its own conclusion, and is
 /// none of this.
-pub(crate) fn unfit(core: &Core, relations: &Relations) -> Option<(usize, Error)> {
+pub(crate) fn unfit(core: &Core, relations: &Relations) -> Vec<(usize, Error)> {
     if core.kind == Kind::Deduce {
-        return None;
+        return Vec::new();
     }
-    core.assert.iter().enumerate().find_map(|(at, written)| {
+    let written = core.assert.iter().enumerate();
+    let refused = written.filter_map(|(at, written)| {
         let (subject, relation, value) = fact_parts(&written.form)?;
         let label = relation.as_label()?;
         let subject = subject.unwrap_or(&Syntax::Blank);
@@ -171,7 +211,8 @@ pub(crate) fn unfit(core: &Core, relations: &Relations) -> Option<(usize, Error)
             return (!fits).then(|| (at, always_there(label, held, claim.value())));
         }
         Some((at, unfit_member(&value, claim.value())?))
-    })
+    });
+    refused.collect()
 }
 
 /// The refusal of `core` where all it writes may be missing: it would write

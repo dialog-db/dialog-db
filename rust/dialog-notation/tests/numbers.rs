@@ -128,9 +128,10 @@ fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
     ] {
         let refused = refusals(&sending(send, binds));
         assert!(
-            matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
+            matches!(refused.as_slice(), [Error::Mistyped(mistyped), others @ ..]
                 if mistyped.variable == "?n" && mistyped.declared == declared
-                    && mistyped.bound == bound),
+                    && mistyped.bound == bound
+                    && !others.iter().any(|other| matches!(other, Error::Mistyped(_)))),
             "{send} {binds}: {refused:?}"
         );
     }
@@ -426,9 +427,10 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
     ] {
         let refused = refusals(&sending(send, binds));
         assert!(
-            matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
+            matches!(refused.as_slice(), [Error::Mistyped(mistyped), others @ ..]
                 if mistyped.variable == "?n" && mistyped.declared == declared
-                    && mistyped.bound == bound),
+                    && mistyped.bound == bound
+                    && !others.iter().any(|other| matches!(other, Error::Mistyped(_)))),
             "{send} {binds}: {refused:?}"
         );
     }

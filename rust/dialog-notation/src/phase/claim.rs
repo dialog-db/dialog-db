@@ -1646,14 +1646,15 @@ fn named_parts(tree: &Syntax) -> Result<Option<(Syntax, Places)>, Refusal> {
 }
 
 /// What a name applied to the type `value` is applied to, as the reader
-/// reads it: of a record with a member called `of`, that member is the part
-/// with no name, `(:app/drop {:of entity})` being `(:app/drop entity)`. A
-/// fact is read so too, `(:app/drop! {:of ?x})`, so a claim has to be, in
-/// either spelling, for the two to agree.
+/// reads it: of a record with a member called `of` beside others, that member
+/// is the part with no name. A fact is read so too, `(:app/drop! {:of ?x :at
+/// ?y})`, so a claim has to be, in either spelling, for the two to agree. A
+/// record whose only member is `:of` stays that record, as it does there
+/// ([`Form::of`](crate::form::Form::of)).
 fn applied(value: Syntax) -> crate::syntax::Parameters {
     let is_of = |(key, _): &(Syntax, Syntax)| member(key) == Some("of");
     match value {
-        Syntax::Map(members) if members.iter().any(is_of) => {
+        Syntax::Map(members) if members.len() > 1 && members.iter().any(is_of) => {
             let (of, named): (Vec<_>, Vec<_>) = members.into_iter().partition(is_of);
             crate::syntax::Parameters {
                 items: of.into_iter().map(|(_, kind)| kind).collect(),

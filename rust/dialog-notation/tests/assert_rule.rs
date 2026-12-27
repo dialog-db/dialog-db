@@ -21,7 +21,8 @@ const CLAIMS: &str = "
 (claim :grocery/open :the app.grocery/open :as text)
 (claim :grocery/tag* :the app.grocery/tag :as natural)
 (claim :grocery/top :the app.grocery/top :as {:tag natural})
-(claim :grocery/buy :the app.grocery/buy :as {:item entity})";
+(claim :grocery/buy :the app.grocery/buy :as {:item entity})
+(claim :grocery/pick :the app.grocery/pick :as entity)";
 
 const OPEN: &str = "(assert (?item :grocery/open ?name)
   (?item :grocery/name ?name)
@@ -212,6 +213,33 @@ fn it_warns_of_a_rule_that_reads_as_two_writes() -> Result<()> {
     ] {
         assert_eq!(warnings(text)?, Vec::<String>::new(), "{text}");
     }
+    Ok(())
+}
+
+/// A command is there for one turn, so a rule that needs one holds no longer.
+/// It is warned of, with the effect that stores the fact, and that effect is
+/// accepted. A rule that needs there to be no command is not warned of.
+#[dialog_common::test]
+fn it_warns_of_a_rule_that_needs_a_command() -> Result<()> {
+    for command in [
+        "(_ :grocery/buy! {:item ?item})",
+        "(:grocery/buy! {:item ?item})",
+        "(_ :grocery/buy {:item ?item} :in :channel)",
+        "(_ :grocery/buy {:item ?item} :in channel:outbox)",
+    ] {
+        let text = format!("(assert (?item :grocery/done true) {command})");
+        let said = warnings(&text)?;
+        let effect = format!("(effect {command} (assert (?item :grocery/done true)))");
+        assert!(
+            matches!(said.as_slice(), [one] if one.contains(&effect)),
+            "{text}: {said:?}"
+        );
+        assert_eq!(warnings(&effect)?, Vec::<String>::new(), "{effect}");
+    }
+    let text = "(assert (?item :grocery/done false)
+  (?item :grocery/name _)
+  (unless (_ :grocery/pick! ?item)))";
+    assert_eq!(warnings(text)?, Vec::<String>::new(), "{text}");
     Ok(())
 }
 
