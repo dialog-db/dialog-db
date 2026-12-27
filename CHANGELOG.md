@@ -48,6 +48,13 @@ Why: a program that expects the order of the listing got a wrong answer and no
 error. A ranking by the listing may be written later, and what is refused now
 leaves its meaning open.
 
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A stored rule that elects among a listing's cases
+  runs as it did, by their names, and an older release reads it. Its text is
+  refused when it is submitted again: write it with numbers, and retract the
+  stored one.
+
 ### Breaking: a retraction through a plain name takes the last value alone
 
 [#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
