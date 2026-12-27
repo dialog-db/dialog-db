@@ -1,7 +1,9 @@
 //! What judging a recursion fetches on a replica that holds only a part.
 
 use super::*;
+use crate::helpers::Order;
 use dialog_corpus::{Cardinality, Statement as _};
+use dialog_peer::helpers::Seed;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{ConceptQuery, DeductiveRule, Parameters, Term};
@@ -9,6 +11,14 @@ use serde_json::{Value as Json, json};
 
 /// Things that count, and people that do not.
 const THINGS: usize = 400;
+
+/// The round trips of a first read of the counts, judging included.
+const JUDGING_TRIPS: usize = 3;
+
+/// What every key and identifier of these branches derives from. Where a tree
+/// is cut follows them, and with it how many trips a read of it takes: over
+/// fixed keys the trees are the same in every run.
+const SEED: u64 = 1921;
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -48,11 +58,20 @@ fn asking(the: &str) -> Result<ConceptQuery> {
 
 /// What a replica that holds nothing but the head fetches to answer `the`,
 /// then again, and then `n/count` after a commit that it does not read:
-/// blocks, and those one after another.
+/// blocks, and the round trips they take.
 async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usize); 3]> {
-    let (operator, profile) = test_session_with_peer().await;
+    let seed = Seed::new(SEED);
+    let _entropy = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
     let name = format!("endless-{endless}-{}", the.replace('/', "-"));
-    let (alice_repo, alice) = setup_repo_with_s3_remote(&operator, &profile, s3, &name).await?;
+    // A key for each, since they share a bucket.
+    let alice_repo = profile
+        .space(seed.name(&name))
+        .create()
+        .with_credential(seed.signer(&name).await?)
+        .perform(&operator)
+        .await?;
+    let alice = track_s3_remote(&operator, &profile, s3, &alice_repo).await?;
     let mut held = Changes::new();
     counts(json!([read("n/start", "n")]))?.assert(&mut held);
     let mut when = vec![
@@ -91,8 +110,9 @@ async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usiz
 
     let env = Counting::new(operator.clone());
     let bob_repo = profile
-        .space(unique_name(&format!("{name}-b")))
-        .open()
+        .space(seed.name(&name))
+        .create()
+        .with_credential(seed.signer(&format!("{name} replica")).await?)
         .perform(&env)
         .await?;
     let origin = connect("origin", s3_site_address(s3), alice_repo.did(), &env).await?;
@@ -118,14 +138,11 @@ async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usiz
             commit.commit().publish().perform(&env).await?;
         }
         env.reset();
-        let rows = bob
-            .query()
-            .select(asking(the)?)
-            .perform(&env)
-            .try_vec()
-            .await?;
-        assert!(rows.len() >= THINGS);
-        *found = (env.count("Hydrate"), env.longest_serial_fetch_run());
+        let query = asking(the)?;
+        let read = async { bob.query().select(query).perform(&env).try_vec().await };
+        let (rows, rounds) = env.rounds(Order::Together, read).await;
+        assert!(rows?.len() >= THINGS);
+        *found = (env.count("Hydrate"), rounds.len());
     }
     let judged = bob.rule_cache().times_judged();
     if the != "n/count" {
@@ -158,6 +175,9 @@ async fn it_fetches_for_judging_what_the_recursion_reads(s3: S3Address) -> Resul
         assert_eq!(found[2], (0, 0), "after a commit of something else");
     }
     assert_eq!(aside[0].1, beside_ending[0].1, "rounds of a read aside");
-    assert_eq!(judged[0].1, ending[0].1, "rounds of judging");
+    // The rule that ends reads `n/more` as well, once it holds the counts,
+    // which is the one trip it takes more.
+    assert_eq!(judged[0].1, JUDGING_TRIPS, "rounds of judging");
+    assert_eq!(ending[0].1, JUDGING_TRIPS + 1, "rounds of a rule that ends");
     Ok(())
 }
