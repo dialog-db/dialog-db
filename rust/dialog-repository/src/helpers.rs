@@ -504,6 +504,7 @@ impl Rounds {
     /// End the round: what was asked for in it has arrived.
     fn answer(&mut self) {
         self.answered += 1;
+        eprintln!("DBG     round {} of {}", self.answered, self.open.len());
         self.open.clear();
         self.arrived.extend(self.wanted.drain(..));
     }
@@ -985,6 +986,23 @@ impl<P> Counting<P> {
         let read = requested
             .downcast_ref::<Capability<Get>>()
             .map(|request| Get::of(request).digest.clone());
+        if name.contains("hydrate::Hydrate") && std::env::var("DBG_TRACE").is_ok() {
+            let at = self.rounds.lock().answered;
+            if at >= 4 {
+                let trace = std::backtrace::Backtrace::force_capture().to_string();
+                let trace: Vec<&str> = trace
+                    .lines()
+                    .filter(|l| {
+                        l.contains("dialog_")
+                            && !l.contains("helpers")
+                            && !l.contains("Provider")
+                            && !l.contains("dialog_common")
+                    })
+                    .take(26)
+                    .collect();
+                eprintln!("DBG TRACE {at}\n{}", trace.join("\n"));
+            }
+        }
         let round = requested
             .downcast_ref::<crate::HydrationRequest>()
             .and_then(|request| InRound::fetching(&self.rounds, &request.digest));
@@ -1410,6 +1428,7 @@ where
                     .map(|fault| (*fault, read.local))
             });
         if let Some((fault, local)) = hit {
+            use dialog_effects::Rejection;
             use dialog_storage::DialogStorageError;
             let storage = |error| Err(DialogSearchTreeError::Storage(error));
             let unverified = || {
@@ -1421,8 +1440,8 @@ where
                 (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
                 (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
                 (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
-                (Fault::Away, false) => storage(DialogStorageError::Storage(
-                    "the remote did not answer".into(),
+                (Fault::Away, false) => storage(DialogStorageError::Rejected(
+                    Rejection::unavailable("the remote did not answer"),
                 )),
             };
             let answer: Box<dyn Any> = Box::new(answer);

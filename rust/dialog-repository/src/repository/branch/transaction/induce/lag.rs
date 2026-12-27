@@ -211,10 +211,7 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
         .beside(branch.induction_cell(), Some(head), env)
         .await?;
     if !migrating && awaits_migration(owed, mark.as_ref().map(|(mark, _)| mark), head) {
-        return Err(CommitError::NeedsMigration(
-            "the release before this one wrote it, and stored rules in a form that is inert here"
-                .to_string(),
-        ));
+        return Err(unmigrated());
     }
     let Some((watermark, owes)) = mark else {
         // Never induced: adopt the head, fire-forward only.
@@ -337,6 +334,14 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
         arrivals.turns.push(turn);
     }
     Ok(arrivals)
+}
+
+/// The refusal of a commit on a branch that [`awaits_migration`].
+pub(crate) fn unmigrated() -> CommitError {
+    CommitError::NeedsMigration(
+        "the release before this one wrote it, and stored rules in a form that is inert here"
+            .to_string(),
+    )
 }
 
 /// Whether the rules an earlier release stored have yet to be migrated on a

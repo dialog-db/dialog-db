@@ -55,7 +55,7 @@ impl Replica {
     }
 }
 
-fn unpack(packed: &[u8], root: &Path) -> Result<()> {
+pub fn unpack(packed: &[u8], root: &Path) -> Result<()> {
     let mut unpacked = Vec::new();
     io::copy(&mut StreamingDecoder::new(packed)?, &mut unpacked)?;
     let files: BTreeMap<String, String> = serde_json::from_slice(&unpacked)?;

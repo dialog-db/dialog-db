@@ -71,13 +71,15 @@
 //! the rule is inert until the upgrade reinstalls it, in format 6, under
 //! its identity, and withdraws its rule facts from the earlier entity.
 //!
-//! What is said of a rule under `dialog.meta/`, its names, moves with it:
-//! it is asserted of the rule's entity now and retracted from the earlier
-//! one. An effect whose body still holds its name, which no release wrote,
-//! is a rule without it, and the `dialog.rule/name` it was stored with
-//! moves as a `dialog.meta/name`; one that no name can be made of is left
-//! out and reported ([`RulesUpgraded::misnamed`]). A fact of any other relation about the
-//! rule stays on the entity it was written on.
+//! What is said of a rule moves with it: its names, its comment, its source
+//! map, and what an application or a peer wrote of it. It is asserted of the
+//! rule's entity now and retracted from the earlier one, and where that one
+//! held several rules each takes it. An effect whose body still holds its
+//! name, which no release wrote, is a rule without it, and the
+//! `dialog.rule/name` it was stored with moves as a `dialog.meta/name`; one
+//! that no name can be made of is left out and reported
+//! ([`RulesUpgraded::misnamed`]). Where a rule stays under the entity, what is
+//! said of it stays too.
 //!
 //! A rule may keep its entity and be stored in another body than an
 //! earlier release wrote for it. The upgrade never deletes a body that
@@ -178,11 +180,13 @@ use crate::rules::error::{Hydrated, RuleError, judge, stored as stored_body, unk
 use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
-use crate::rules::transient_attr;
+use crate::rules::{RULE_FACTS, transient_attr};
 use crate::{CommitError, Revision, TransactionBatch, Transient};
 use dialog_corpus::Instruction;
-use dialog_corpus::tree::{META, META_NAME, is_rule_storage};
-use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Statement as _, Value};
+use dialog_corpus::tree::{META_NAME, is_engine_written, is_reserved, is_rule_storage};
+use dialog_corpus::{
+    Cardinality, Changes, Entity, Fact, Relation as CorpusRelation, Selector, Statement as _, Value,
+};
 use dialog_query::ConceptDescriptor;
 use dialog_query::attribute::The;
 use dialog_query::migration::{
@@ -194,8 +198,10 @@ use dialog_query::rule::statement::RuleFact;
 use dialog_query::rule::statement::{name_attr, source_attr};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
 use futures_util::TryStreamExt as _;
+use futures_util::future::{try_join, try_join_all};
 use futures_util::stream;
 use serde_json::Value as Json;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::CHANNEL;
 use crate::placement::memory_layer;
@@ -760,6 +766,37 @@ pub(super) async fn convert<Env: MigrateEnv>(
         .map(|(stored, _)| stored.of.clone())
         .chain(left)
         .collect();
+    // What is said of each entity that no rule stays under, and the concepts
+    // marked transient: read together, so that a replica that holds a part of
+    // the branch waits for none of the rules by itself.
+    let mut moving: Vec<Entity> = decoded
+        .iter()
+        .filter(|(stored, rule)| rule.identity() != stored.of && !kept.contains(&stored.of))
+        .map(|(stored, _)| stored.of.clone())
+        .collect();
+    moving.sort();
+    moving.dedup();
+    let facts = try_join_all(moving.into_iter().map(async |of| {
+        let of_rule = Selector::new().of(of.clone());
+        let facts = branch.claims().select(of_rule).perform(env).await?;
+        let facts: Vec<Fact> = facts
+            .and_then(async |fact| fact.to_owned())
+            .try_collect()
+            .await?;
+        Ok::<_, CommitError>((of, facts))
+    }));
+    let marks = async {
+        let marks = Selector::new().the(transient_attr());
+        let marks = branch.claims().select(marks).perform(env).await?;
+        let marks: BTreeSet<Entity> = marks
+            .and_then(async |fact| Ok(fact.to_owned()?.of))
+            .try_collect()
+            .await?;
+        Ok::<_, CommitError>(marks)
+    };
+    eprintln!("DBG facts");
+    let (facts, marks) = try_join(facts, marks).await?;
+    let mut facts: BTreeMap<Entity, Vec<Fact>> = facts.into_iter().collect();
     // Every rule to install, asserted only once every withdrawal is
     // in: an entity the upgrade empties may be the identity of a
     // rule it moves there, and rules that conclude alike share index
@@ -832,15 +869,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
                 .iter()
                 .any(|(from, _)| *from == stored.of)
         {
-            let facts: Vec<_> = branch
-                .claims()
-                .select(Selector::new().of(stored.of.clone()))
-                .perform(env)
-                .await?
-                .try_collect::<Vec<_>>()
-                .await?;
-            for fact in facts {
-                let fact = fact.to_owned()?;
+            for fact in facts.remove(&stored.of).unwrap_or_default() {
                 // A name an effect was stored with while it was part
                 // of its body is said of the rule as any name is.
                 // It was a symbol there, and is the entity a keyword is.
@@ -852,12 +881,16 @@ pub(super) async fn convert<Env: MigrateEnv>(
                         None => upgraded.misnamed.push((stored.of.clone(), fact.is.clone())),
                     }
                 }
-                if fact.the.as_str().starts_with(META) {
+                let the = fact.the.as_str();
+                if !the.starts_with(RULE_FACTS) {
+                    // A comment, a name, a source map, or what an application
+                    // or a peer says of the rule.
                     said.push((stored.of.clone(), fact.the.clone(), fact.is.clone()));
-                    transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
-                    continue;
-                }
-                if !fact.the.as_str().starts_with("dialog.rule/") {
+                    if is_reserved(the) && !is_engine_written(the) {
+                        withdrawn.push(Instruction::Retract(fact));
+                    } else {
+                        transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
+                    }
                     continue;
                 }
                 // A fact under `dialog.rule/` that is no rule's
@@ -896,8 +929,15 @@ pub(super) async fn convert<Env: MigrateEnv>(
     }
     // Written once every withdrawal is in, as the rules are.
     for (from, the, is) in said {
+        let reserved = is_reserved(the.as_str()) && !is_engine_written(the.as_str());
         for (_, to) in upgraded.reinstalled.iter().filter(|(of, _)| *of == from) {
-            transaction = transaction.assert(statement(the.clone(), to.clone(), is.clone()));
+            let (the, of, is) = (the.clone(), to.clone(), is.clone());
+            if reserved {
+                let fact = Fact { the, of, is };
+                withdrawn.push(Instruction::Assert(fact, Cardinality::Many));
+            } else {
+                transaction = transaction.assert(statement(the, of, is));
+            }
         }
     }
     // A transient marker under a concluded concept's earlier
@@ -918,14 +958,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
             if earlier == current || upgraded.remarked.iter().any(|(of, _)| *of == earlier) {
                 continue;
             }
-            let marked = branch
-                .claims()
-                .select(Selector::new().the(transient_attr()).of(earlier.clone()))
-                .perform(env)
-                .await?
-                .try_collect::<Vec<_>>()
-                .await?;
-            if marked.is_empty() {
+            if !marks.contains(&earlier) {
                 continue;
             }
             transaction = transaction
@@ -934,6 +967,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
             upgraded.remarked.push((earlier, current.clone()));
         }
     }
+    eprintln!("DBG commit");
     let mut batch = Box::pin(transaction.commit().perform(env)).await?;
     if !withdrawn.is_empty() {
         let view = batch.staged_view();

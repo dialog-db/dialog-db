@@ -2343,8 +2343,11 @@ impl PreparedPull<'_> {
             })
             .await?;
             // The head says which release wrote it, so a pull from this one
-            // reads and writes nothing for this.
-            let older = stored_before(&merges);
+            // reads and writes nothing for this. A merge holds what the head
+            // here held as well, which a head adopted instead descends from.
+            let merged = new_revision != merges;
+            let older =
+                stored_before(&merges) || merged && stood.as_ref().is_some_and(stored_before);
             if older {
                 owed.await_migration(branch.induction_cell(), env).await?;
             }

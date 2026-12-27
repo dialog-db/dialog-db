@@ -36,6 +36,8 @@ use std::slice::from_ref;
 mod replica;
 use replica::{Replica, SPACE};
 
+mod joined;
+
 const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");
 const LAYERED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-layered.json.zst");
 const COUNTED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-counted.json.zst");
@@ -70,6 +72,20 @@ impl Store {
         Ok(facts.into_iter().map(|fact| fact.is).collect())
     }
 
+    /// What a read of the reference as one value gives.
+    async fn read_one(&self, branch: &Branch, the: &str, of: &str) -> Result<Vec<Value>> {
+        let out = json!({ "the": the, "as": "entity:", "cardinality": "one" });
+        let predicate = serde_json::from_value(json!({ "with": { "out": out } }))?;
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::<Any>::constant(of.parse::<Entity>()?));
+        terms.insert("out".into(), Term::var("out"));
+        let rows = branch.select(ConceptQuery { predicate, terms });
+        let rows = rows.perform(&self.session).try_vec().await?;
+        rows.iter()
+            .map(|row| Ok(Value::Entity(row.get::<Entity>("out")?)))
+            .collect()
+    }
+
     /// Asserts what `branch` holds of each cell.
     async fn holds(
         &self,
@@ -82,6 +98,21 @@ impl Store {
             let held = self.values(branch, the, of).await?;
             assert_eq!(held, is, "{the} of {of}, {when}");
         }
+        Ok(())
+    }
+
+    /// Lands `facts` as a peer's data arrives.
+    async fn land(
+        &self,
+        branch: &Branch,
+        facts: &[(&str, &str, Value, Cardinality)],
+    ) -> Result<()> {
+        let mut changes = Changes::new();
+        for (the, of, is, held) in facts {
+            changes.associate(the.parse()?, of.parse()?, is.clone(), *held);
+        }
+        arrive(branch, &self.session, changes).await?;
+        branch.refresh(&self.session).await?;
         Ok(())
     }
 
@@ -199,6 +230,10 @@ impl Store {
         let rows = branch.select(ConceptQuery { predicate, terms });
         Ok(rows.perform(&self.session).try_vec().await?.len())
     }
+}
+
+fn entity(is: &str) -> Value {
+    Value::Entity(is.parse().expect("an entity"))
 }
 
 fn text(is: &str) -> Value {
@@ -879,4 +914,169 @@ async fn it_answers_a_derived_relation_as_a_rule_installed_here_does() -> Result
     );
     assert_eq!(store.aliases(&main).await?, rows);
     store.holds(&main, &KEPT, "installed again").await
+}
+
+/// A replica on whose head 0.5.0 never ran a rule merges a migrated head. The
+/// rules 0.5.0 stored wait in it still, so it is refused a commit until it
+/// migrates, and then every rule fires.
+#[dialog_common::test]
+async fn it_migrates_what_a_migrated_head_was_merged_into() -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    let main = store.branch("main").await?;
+    let late = store.branch("late").await?;
+    let new = store.branch("new").await?;
+    let head = late.revision().expect("a head");
+    new.reset(head).perform(&store.session).await?;
+    new.refresh(&store.session).await?;
+    assert!(new.needs_migration(&store.session).await?);
+    store.migrate(&main).await?;
+    store.pull(&new, &main).await?;
+    assert_ne!(new.revision(), main.revision(), "it merged");
+    assert!(new.needs_migration(&store.session).await?);
+    let missed = store.missed(&new, seen("one")?).await?;
+    assert!(
+        matches!(missed.as_slice(), [RuleError::Older { .. }]),
+        "{missed:?}"
+    );
+    let mut changes = Changes::new();
+    let (the, of) = ("app.user/name".parse()?, "user:cat".parse()?);
+    changes.associate(the, of, text("Cat"), Cardinality::One);
+    let refused = new.transaction().assert(changes).commit().publish();
+    let refused = refused.perform(&store.session).await;
+    assert!(
+        matches!(refused, Err(CommitError::NeedsMigration(_))),
+        "{refused:?}"
+    );
+
+    store.migrate(&new).await?;
+    assert!(!new.needs_migration(&store.session).await?);
+    assert!(store.missed(&new, seen("one")?).await?.is_empty());
+    store
+        .writes(&new, "app.user/name", "user:cat", "Cat")
+        .await?;
+    let cat = [("app.out/noted", "user:cat", ["Cat"].as_slice())];
+    store.holds(&new, &cat, "once migrated").await
+}
+
+/// A cell of many values held one 0.5.0 ran its rules over, and one came since.
+/// The migration carries the first to its new name, and a rule fires for the
+/// second alone, as it does where nothing in the cell is carried.
+#[dialog_common::test]
+async fn it_fires_for_what_came_beside_a_name_it_carries() -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    let main = store.branch("main").await?;
+    let was = store.values(&main, "view/over", "id:view").await?;
+    let came = entity("late:one");
+    let late = ("view/over", "id:view", came.clone(), Cardinality::Many);
+    store.land(&main, &[late]).await?;
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "out": {
+            "the": "app.saw/over", "as": "entity:", "cardinality": "many"
+        } } },
+        "when": [{
+            "assert": { "the": { "symbol:": "view/over" }, "cardinality": "many" },
+            "where": { "of": var("this"), "is": var("out") }
+        }]
+    }))?;
+    let rule = rule.labeled(Label {
+        trigger: Some("view/over".into()),
+    })?;
+    let begun = main.migration().perform(&store.session).await?;
+    let batch = begun.expect("the branch has a head").batch;
+    let installed = batch.transaction().assert(rule).commit();
+    let batch = installed.perform(&store.session).await?;
+    batch.migrate().perform(&store.session).await?;
+    main.refresh(&store.session).await?;
+    let held = store.values(&main, "view/over", "id:view").await?;
+    assert!(held.contains(&came), "{held:?}");
+    assert!(!held.contains(&was[0]), "it is carried: {held:?}");
+    let saw = store.values(&main, "app.saw/over", "id:view").await?;
+    assert_eq!(saw, [came]);
+    Ok(())
+}
+
+/// A page's parameter is an application's to write, though its name begins with
+/// `dialog.`: one that names a concept is carried as a view's reference is.
+#[dialog_common::test]
+async fn it_carries_the_name_a_page_parameter_holds() -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    let main = store.branch("main").await?;
+    let was = store.values(&main, "view/over", "id:view").await?;
+    let parameter = "dialog.site.param/over";
+    let held = (parameter, "id:view", was[0].clone(), Cardinality::One);
+    store.land(&main, &[held]).await?;
+    store.migrate(&main).await?;
+    let carried = store.values(&main, "view/over", "id:view").await?;
+    assert_ne!(carried, was);
+    assert_eq!(store.values(&main, parameter, "id:view").await?, carried);
+    Ok(())
+}
+
+/// A device that pulls before it migrates brings back no rule another device
+/// withdrew, and its migration writes over no edit that came with the pull: a
+/// reference that an edit stands over is left as it is.
+#[dialog_common::test]
+async fn it_keeps_what_came_with_the_pull_before_it() -> Result<()> {
+    // The device that joined another later: with writes of its own, or none.
+    for more in [0, 4] {
+        let store = Store::open(DEVICES).await?;
+        let (main, other) = (store.branch("main").await?, store.branch("other").await?);
+        for at in 0..more {
+            let note = format!("id:m{at}");
+            let one = Cardinality::One;
+            store
+                .land(&other, &[("plain/note", &note, text("m"), one)])
+                .await?;
+        }
+        store.replace(&main, library()?).await?;
+        let mut edit = Changes::new();
+        let (the, of) = ("view/over".parse()?, "id:view".parse()?);
+        edit.associate(the, of, entity("mine:after"), Cardinality::One);
+        let edit = main.transaction().assert(edit).commit().publish();
+        edit.perform(&store.session).await?;
+        main.refresh(&store.session).await?;
+        let rules = store.stored(&main).await?;
+
+        store.pull(&other, &main).await?;
+        store.migrate(&other).await?;
+        store.pull(&main, &other).await?;
+        for branch in [&main, &other] {
+            assert_eq!(
+                store.stored(branch).await?,
+                rules,
+                "{more}: no rule is back"
+            );
+            let read = store.read_one(branch, "view/over", "id:view").await?;
+            assert_eq!(read, [entity("mine:after")], "{more}: the edit stands");
+        }
+    }
+    Ok(())
+}
+
+/// An edit another device made on 0.5.0, beside the reference a migration
+/// carries, stands on both once they pull before they migrate.
+#[dialog_common::test]
+async fn it_carries_no_reference_over_an_edit_that_came() -> Result<()> {
+    for edits in [1, 3] {
+        let store = Store::open(DEVICES).await?;
+        let (main, other) = (store.branch("main").await?, store.branch("other").await?);
+        store.pull(&other, &main).await?;
+        for at in 0..edits {
+            let mine = entity(&format!("mine:{at}"));
+            let one = Cardinality::One;
+            store
+                .land(&other, &[("view/over", "id:view", mine, one)])
+                .await?;
+        }
+        let mine = [entity(&format!("mine:{}", edits - 1))];
+        store.migrate(&other).await?;
+        store.pull(&main, &other).await?;
+        store.migrate(&main).await?;
+        store.pull(&other, &main).await?;
+        for branch in [&main, &other] {
+            let read = store.read_one(branch, "view/over", "id:view").await?;
+            assert_eq!(read, mine, "{edits} edits");
+        }
+    }
+    Ok(())
 }

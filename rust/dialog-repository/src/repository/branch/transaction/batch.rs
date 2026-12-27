@@ -19,7 +19,9 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{Firing, Reads, RuleEnv, arrivals, awaits_migration, induce, read_triggers};
+use super::induce::{
+    Firing, Reads, RuleEnv, arrivals, awaits_migration, induce, read_triggers, unmigrated,
+};
 use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
@@ -1448,6 +1450,14 @@ impl TransactionCommit<&Branch> {
             match minted {
                 Ok(minted) => minted,
                 Err(error) => {
+                    // What a commit reads before its rules may be out of reach
+                    // on a replica that holds a part of the branch. That the
+                    // branch is to be migrated is known here, and said first.
+                    if let Some(head) = &base
+                        && branch.rules_await_migration(head, env).await?
+                    {
+                        return Err(unmigrated());
+                    }
                     let refused = Refused {
                         stack: stack.as_ref(),
                         base: root.as_ref(),
@@ -2309,6 +2319,7 @@ where
         }
     }
     // A retraction is, from here on, of the facts it takes.
+    eprintln!("DBG   name_retracted");
     let through = Box::pin(succession::name_retracted(
         &composite,
         &shared_metadata(from_ref(&view), &operator),
@@ -2410,6 +2421,7 @@ where
         transients.merge(recorded.stimulus().into_layer(session_layer()));
         transients.merge(stack.received.clone());
     }
+    eprintln!("DBG   settle");
     let mut changes = Box::pin(succession::settle(
         composite.clone(),
         shared_metadata(from_ref(&view), &operator),
@@ -2438,6 +2450,7 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
+    eprintln!("DBG   induce");
     let (induced, rounds, ran, mut aside, asserted, owing) = induce(
         &view,
         Reads {
@@ -2640,6 +2653,7 @@ where
     };
     let mut told = Vec::new();
     let writes = owing.woke || !owing.alone.installed.is_empty();
+    eprintln!("DBG   mint");
     let outcome = Mint {
         view,
         changes: changes.into_stream(),

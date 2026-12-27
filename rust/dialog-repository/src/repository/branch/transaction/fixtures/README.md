@@ -558,6 +558,21 @@ One branch for each device of a space. Each step is a commit or a pull.
 4. `apart` tags `user:bob` `gold`, and `main` pulls it. No rule of `main` ran
    over it.
 
+## `v0.5.0-shared-20.json.zst` and `v0.5.0-shared-1000.json.zst`
+
+Not a replica, but the directory a space is shared in, as `v0.5.0` pushed to it
+through its filesystem remote. The key of the space is the Ed25519 key of 32
+bytes `7`. One device wrote it:
+
+1. It holds `app.in/r0` `zero`, `app.in/r1` `one` and `plain/note` `first`, of
+   `id:one`.
+2. It installs a library of 20 rules, or of 1000, in one commit. The rule `n`
+   takes `app.in/r<n>` to `app.out/r<n>`: an even one derives it, an odd one
+   asserts it.
+3. It writes `app.out/r1` `Edited`, and pushes.
+
+`../../migrate_once_tests/joined.rs` joins it and migrates it.
+
 # Fixtures of rules over a sized float
 
 `v0.5.0-sized-floats.json` is what 0.5.0 stores for rules that read or

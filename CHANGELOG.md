@@ -342,8 +342,20 @@ how a claim comes to hold.
   that holds only a part of the branch fetches the rules it lacks, so it has to
   be online once before it can save. Migrating rewrites the rules in the branch
   and nothing else; 0.5.0 reads no rule this release writes. Two devices that
-  migrate apart and then sync agree, and a person's edit stands on both. A
-  device on 0.5.0 can go on pushing until a migrated branch has been pushed once,
+  migrate apart and then sync agree on what they hold.
+- Pull before you migrate, where the branch has a remote. After the pull a
+  migration brings back no rule another device withdrew, and writes over no
+  edit that came with it. Two devices that migrate apart may do both: a rule
+  withdrawn on one comes back with the other, which is mended by withdrawing it
+  again, and of a reference one migrated and the other edited, a read may give
+  the migrated one, which is mended by editing it again. While the remote does
+  not answer, wait with the migration; reads go on.
+- What is said of a rule goes with it to its new entity: its name, its comment,
+  its source map, what your application wrote of it, and the facts that have the
+  rule as their value. A fact whose value was the entity of two rules is left as
+  it is, since it says neither. So is a reference whose cell holds a later
+  value, unless the attribute is declared to hold many.
+- A device on 0.5.0 can go on pushing until a migrated branch has been pushed once,
   and then can neither pull nor push. A pull of what it wrote meanwhile puts the
   replica back to not migrated: run the same migration again. Stores written by builds between
   0.5.0 and this release are not provided for.
@@ -2358,6 +2370,8 @@ went back to the rule's own value. Now an application replaces its rules in a
 migration, in which no rule fires for what was there before.
 
 ```rust
+// First, where the branch has a remote: another device may have migrated.
+branch.pull(Download::MinimalRanges).perform(&env).await?;
 if branch.needs_migration(&env).await?
     && let Some(migration) = branch.migration().perform(&env).await?
 {
@@ -2375,9 +2389,12 @@ What this changes for you:
   `PushError::NeedsMigration`. Reads and pulls go on. Its rules answer nothing
   and fire for nothing meanwhile. `Branch::replicate` goes on pulling, says so
   once, and pushes after the migration.
-- After a pull ask `needs_migration` again. It answers from what the replica
-  holds, with no round trip. A read of what such a rule concludes reports it,
-  `Entry::RuleSkipped` with `RuleError::Older`.
+- Ask `needs_migration` when you open a branch and after every pull, and never
+  remember that a branch is migrated: a pull can bring what a device on 0.5.0
+  wrote since. It fetches one block at most, the top of the branch's tree,
+  which every read of the branch needs. A read of what a rule concludes that
+  waits for the migration reports it, `Entry::RuleSkipped` with
+  `RuleError::Older`.
 - `Subscriber::report` (new) says what a live query of a stack leaves out, such
   rules among it. A poll after which it says something else is delivered, with
   an empty `Delta` where no row moved, so a notice can go once the rules no
