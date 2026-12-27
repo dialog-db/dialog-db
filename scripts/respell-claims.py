@@ -8,6 +8,15 @@ become
 
     (claim :todo/title :the app.todo/title :as text)
 
+and so does a claim that names its parts in an older way, with a star on its
+name or a keyword after `:the`:
+
+    (claim :todo/title* :the :app.todo/title :as text)
+
+The star is said where the relation is used, and one claim gives both names.
+The compiler's own source keeps its stars: it looks its claims up by the name
+they are declared under.
+
 Usage: scripts/respell-claims.py [--check] [PATH ...]
 
 With no PATH, every tracked `.clj`, `.md` and `.rs` file outside the dated
@@ -31,8 +40,12 @@ import sys
 
 OPEN, CLOSE = "([{", ")]}"
 START = re.compile(r"\(claim(?=\s+\()")
+# A claim that names its parts, with a star on its name or a keyword after
+# `:the`. A Rust format string may fill either.
+NAMED = re.compile(r"(\(claim\s+[:{][^\s()]*?)(\*?)(\s+:the\s+)(:?)(?=[^\s():])")
 RECORDS = ("notes/", "research/", "CHANGELOG.md", "design/")
 KEEP = "older-claim-spelling"
+COMPILER = "dialog-notation/src/"
 WIDTH = 80
 
 
@@ -172,7 +185,7 @@ def respelled(text, start, rust):
     )
 
 
-def respell(text, rust):
+def respell(text, rust, named=True):
     """`text` with its claims respelled, how many, and those left."""
     out = []
     left = []
@@ -192,7 +205,20 @@ def respell(text, rust):
         at = end
         count += 1
     out.append(text[at:])
-    return "".join(out), count, left
+
+    text = "".join(out)
+    if not named:
+        return text, count, left
+
+    def plain(match):
+        nonlocal count
+        name, star, the, colon = match.groups()
+        # A name whose domain has a dot is read as one in full without a star.
+        kept = star if "." in name.split("/")[0] else ""
+        count += star != kept or bool(colon)
+        return name + kept + the
+
+    return NAMED.sub(plain, text), count, left
 
 
 def files(paths):
@@ -230,7 +256,9 @@ def main():
         text = path.read_text()
         if KEEP in text:
             continue
-        new, count, left = respell(text, path.suffix == ".rs")
+        new, count, left = respell(
+            text, path.suffix == ".rs", COMPILER not in str(path)
+        )
         for line, why, claim in left:
             print(f"left {path}:{line}: {why}: {claim}", file=sys.stderr)
         if not count:

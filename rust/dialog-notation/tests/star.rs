@@ -281,7 +281,7 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
     let (_, said) = notebook
         .submit(
             "(claim :todo/title :the app.todo/title :as text)
-             (claim :todo/tag* :the app.todo/tag :as text)
+             (claim :todo/tag :the app.todo/tag :as text)
              (claim :todo/retitle :the app.todo/retitle :as {:todo entity :title text})
              (claim :todo/label :the app.todo/label :as {:todo entity :tag text})
              (induce {:when   #{(_ :todo/retitle! {:todo ?todo :title ?title})}
@@ -422,8 +422,8 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
 /// `(max ?r)` (`design/notation-integration.md`, A3), each reading its
 /// own claim of ranked titles.
 const CARDS: &str = r#"
-    (claim :doc/local* :the app.doc/local :as {:rank integer :title text})
-    (claim :doc/shared* :the app.doc/shared :as {:rank integer :title text})
+    (claim :doc/local :the app.doc/local :as {:rank integer :title text})
+    (claim :doc/shared :the app.doc/shared :as {:rank integer :title text})
     (claim :doc/card :the demo.doc/card :as {:rank any :title any})
     (assert (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))
@@ -513,8 +513,8 @@ async fn it_reveals_the_next_candidate_and_withdraws_with_none() -> Result<()> {
 
 /// The claims [`CARDS`] reads.
 const CARD_CLAIMS: &str = r#"
-    (claim :doc/local* :the app.doc/local :as {:rank integer :title text})
-    (claim :doc/shared* :the app.doc/shared :as {:rank integer :title text})"#;
+    (claim :doc/local :the app.doc/local :as {:rank integer :title text})
+    (claim :doc/shared :the app.doc/shared :as {:rank integer :title text})"#;
 
 /// The definition of the card that reads the local claim.
 const LOCAL_CARD: &str = r#"
@@ -637,7 +637,7 @@ async fn it_filters_on_the_elected_record_after_the_election() -> Result<()> {
 /// `attribute`.
 async fn rules_reading(notebook: &mut Notebook, attribute: &str) -> Result<Vec<String>> {
     let rows = notebook
-        .submit("(claim :rule/reads* :the dialog.rule/reads :as any) (select (?r :rule/reads* ?v))")
+        .submit("(claim :rule/reads :the dialog.rule/reads :as any) (select (?r :rule/reads* ?v))")
         .await?
         .0;
     let mut rules: Vec<String> = rows
@@ -688,7 +688,7 @@ fn it_refuses_a_record_elected_by_two_fields() -> Result<()> {
         ("min", "max"),
     ] {
         let refused = refusals(&format!(
-            r#"(claim :doc/local* :the app.doc/local :as {{:rank integer :at integer :title text}})
+            r#"(claim :doc/local :the app.doc/local :as {{:rank integer :at integer :title text}})
                (assert (?d :doc/card {{:rank ({rank} ?r) :at ({at} ?a) :title ?t}})
                  (?d :doc/local* {{:rank ?r :at ?a :title ?t}}))"#,
         ))?;

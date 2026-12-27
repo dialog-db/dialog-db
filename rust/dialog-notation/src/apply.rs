@@ -54,8 +54,8 @@ use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::error::EvaluationError;
 use dialog_query::{Cardinality, ConceptConclusion};
 use dialog_repository::{
-    Branch, CommitError, Retraction, Retractions, Revision, SESSION, StackTransaction, Transaction,
-    Transient,
+    Branch, CommitError, Retraction, RetractionOutcome, Retractions, Revision, SESSION,
+    StackTransaction, Transaction, Transient,
 };
 
 use crate::live::gather;
@@ -242,18 +242,24 @@ impl DocumentReport {
                     }
                     Did::Retracted(facts) => {
                         let this = facts.this;
-                        let (stored, absent): (Vec<_>, Vec<_>) =
-                            facts.with.into_iter().partition(|fact| {
-                                let layer = layer(fact);
-                                let cell = (layer.clone(), fact.the.clone(), this.clone());
-                                let at = (cell, fact.is.clone());
-                                let told = found.get(&at);
-                                let made = made.entry(at).or_default();
-                                let said = told.and_then(|told| *told.each.get(*made)?);
-                                *made += 1;
-                                let left = written.retract(&layer, &this, fact, said);
-                                left.or_else(|| told.map(|told| told.held)).unwrap_or(true)
-                            });
+                        let (mut stored, mut absent, mut passed) = (vec![], vec![], vec![]);
+                        for fact in facts.with {
+                            let layer = layer(&fact);
+                            let cell = (layer.clone(), fact.the.clone(), this.clone());
+                            let at = (cell, fact.is.clone());
+                            let told = found.get(&at);
+                            let made = made.entry(at).or_default();
+                            let said = told.and_then(|told| *told.each.get(*made)?);
+                            *made += 1;
+                            let took = said.map(|said| said == RetractionOutcome::Taken);
+                            let left = written.retract(&layer, &this, &fact, took);
+                            let took = left.or_else(|| told.map(|told| told.held));
+                            match (took.unwrap_or(true), said) {
+                                (true, _) => stored.push(fact),
+                                (false, Some(RetractionOutcome::NotLast)) => passed.push(fact),
+                                (false, _) => absent.push(fact),
+                            }
+                        }
                         let facts = |with| ConceptStatement {
                             this: this.clone(),
                             with,
@@ -263,6 +269,9 @@ impl DocumentReport {
                         }
                         if !absent.is_empty() {
                             did.push(Did::NotStored(facts(absent)));
+                        }
+                        if !passed.is_empty() {
+                            did.push(Did::NotLast(facts(passed)));
                         }
                     }
                     other => did.push(other),
@@ -382,13 +391,18 @@ pub enum Did {
     Retracted(ConceptStatement),
     /// Facts retracted that were not stored in the layer the retraction
     /// names, nor, where that is a session layer, read in the primary or a
-    /// durable layer, each with it, and of a relation of one value the facts
-    /// that were not its last: nothing was taken for them, which is no
+    /// durable layer, each with it: nothing was taken for them, which is no
     /// error. A fact a rule derives is one, and still reads: retract what it
     /// is derived from, or the rule. A session layer keeps the retraction of
     /// one no rule derives, and today goes on hiding the fact when it is
     /// written beneath later.
     NotStored(ConceptStatement),
+    /// Facts a plain retraction names that are stored where it retracts
+    /// them, and are not the last of their relation: another value is, the
+    /// one a plain read returns. Nothing was taken for them, which is no
+    /// error. A retraction with `*` on the relation, `(retract (?p :post/tag*
+    /// "draft"))`, takes a value whether it is the last or not.
+    NotLast(ConceptStatement),
     /// A command issued.
     Issued(ConceptStatement),
     /// What was installed, and the entity it is stored under. Always
@@ -397,8 +411,8 @@ pub enum Did {
     /// on it does not change.
     Installed(Installation, Option<Entity>),
     /// A write's premises read. Each match follows as the
-    /// [`Asserted`](Did::Asserted), [`Retracted`](Did::Retracted) or
-    /// [`NotStored`](Did::NotStored) it made, so nothing follows when nothing matched.
+    /// [`Asserted`](Did::Asserted), [`Retracted`](Did::Retracted),
+    /// [`NotStored`](Did::NotStored) or [`NotLast`](Did::NotLast) it made, so nothing follows when nothing matched.
     Read,
     /// What the write's read left out: the write was applied with the
     /// rows the read gave, which may be fewer than the store holds.

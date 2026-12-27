@@ -12,11 +12,11 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-    (claim :x/vi* :the xyz.x/v :as integer)
-    (claim :x/vf* :the xyz.x/v :as float)
-    (claim :x/f* :the xyz.x/f :as float)
-    (claim :y/w* :the xyz.y/w :as integer)
-    (claim :z/copy* :the xyz.z/copy :as integer)
+    (claim :x/vi :the xyz.x/v :as integer)
+    (claim :x/vf :the xyz.x/v :as float)
+    (claim :x/f :the xyz.x/f :as float)
+    (claim :y/w :the xyz.y/w :as integer)
+    (claim :z/copy :the xyz.z/copy :as integer)
     (claim :z/none :the xyz.z/none :as text)
     (claim :z/total :the xyz.z/total :as integer)";
 

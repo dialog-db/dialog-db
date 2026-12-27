@@ -32,6 +32,7 @@
 //! the commit will leave.
 
 use super::induce::held::HeldClaims;
+use super::retractions::RetractionOutcome;
 use crate::placement::{is_channel, is_session};
 use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
@@ -430,9 +431,9 @@ pub(crate) struct Named {
     /// The layer they are made in.
     pub(crate) layer: Entity,
     pub(crate) fact: Fact,
-    /// Whether each, in order, takes something out, `None` for one that is
-    /// found as any retraction is.
-    pub(crate) each: Vec<Option<bool>>,
+    /// What each, in order, does, `None` for one that is found as any
+    /// retraction is.
+    pub(crate) each: Vec<Option<RetractionOutcome>>,
 }
 
 /// Put in place of each retraction in `written`, the writes bound for the
@@ -498,19 +499,23 @@ pub(crate) async fn name_retracted(
                 continue;
             }
             let itself = gone == [Change::Retract(value.clone())];
-            let took = if !itself {
-                Some(gone.iter().any(|gone| before.contains(gone.value())))
-            } else if *layer == primary {
-                Some(before.contains(value))
-            } else if before.contains(value) {
+            let took = match itself {
+                true => before.contains(value),
+                false => gone.iter().any(|gone| before.contains(gone.value())),
+            };
+            let outcome = if took {
                 // A session layer that holds none was read beneath, where
                 // another one's facts are not its to take.
-                None
+                (!itself || *layer == primary).then_some(RetractionOutcome::Taken)
+            } else if change.passes_over(&before) {
+                Some(RetractionOutcome::NotLast)
+            } else if !itself || *layer == primary || seen.contains(value) {
+                Some(RetractionOutcome::Absent)
             } else {
-                seen.contains(value).then_some(false)
+                None
             };
             match facts.iter_mut().find(|named| named.fact.is == *value) {
-                Some(named) => named.each.push(took),
+                Some(named) => named.each.push(outcome),
                 None => facts.push(Named {
                     layer: layer.clone(),
                     fact: Fact {
@@ -518,7 +523,7 @@ pub(crate) async fn name_retracted(
                         of: of.clone(),
                         is: value.clone(),
                     },
-                    each: vec![took],
+                    each: vec![outcome],
                 }),
             }
         }

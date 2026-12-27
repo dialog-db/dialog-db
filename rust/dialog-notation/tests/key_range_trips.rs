@@ -146,7 +146,7 @@ fn rule(at: usize, reversed: bool) -> String {
     // limits are of were built with. A claim in another domain puts what is
     // stored of it in another leaf, one block more to read.
     format!(
-        "(claim :q/{name}{turned}* :the concept.q/{name}{turned} :as {{:k text :x text}})
+        "(claim :q/{name}{turned} :the concept.q/{name}{turned} :as {{:k text :x text}})
          (assert (?m :q/{name}{turned}* {{:k ?k :x ?x}}) {})\n",
         premises.join(" ")
     )

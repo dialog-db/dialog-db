@@ -22,7 +22,8 @@ const CLAIMS: &str = r#"(claim :todo/title :the xyz.todo/title :as text)
 const RULE: &str = "(assert (?t :todo/loud ?x) (?t :todo/title ?x))";
 
 /// `text` applied, and what its forms did with facts ([`facts`]): `+` for one
-/// asserted, `-` for one taken, `0` for one not stored.
+/// asserted, `-` for one taken, `0` for one not stored, `~` for one stored
+/// that is not the last.
 async fn did<E: Writer>(
     analyzer: &mut Analyzer,
     branch: &Branch,
@@ -44,6 +45,7 @@ fn facts(report: &DocumentReport) -> String {
             Did::Asserted(facts) => vec!['+'; facts.with.len()],
             Did::Retracted(facts) => vec!['-'; facts.with.len()],
             Did::NotStored(facts) => vec!['0'; facts.with.len()],
+            Did::NotLast(facts) => vec!['~'; facts.with.len()],
             _ => Vec::new(),
         })
         .collect()
@@ -124,8 +126,8 @@ async fn says_what_was_stored<E: Writer>(branch: &Branch, env: &E) -> Result<()>
 
 /// Of a relation of several values a retraction through the plain name takes
 /// the last alone, and each form is told what it did itself: one that names
-/// an earlier value finds nothing, and one after it that takes the value is
-/// said to.
+/// an earlier value takes nothing and is said to name one that is not the
+/// last, and one after it that takes the value is said to.
 async fn says_which_took_the_value<E: Writer>(branch: &Branch, env: &E) -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let claim = "(claim :todo/tag :the xyz.todo/tag :as text)";
@@ -134,12 +136,12 @@ async fn says_which_took_the_value<E: Writer>(branch: &Branch, env: &E) -> Resul
     let (a, b) = (retract(":todo/tag", "a"), retract(":todo/tag", "b"));
     let (any_a, any_b) = (retract(":todo/tag*", "a"), retract(":todo/tag*", "b"));
     for (text, expected) in [
-        (format!("{a} {any_a}"), "0-"),
-        (format!("{a} {any_a} {a}"), "0-0"),
+        (format!("{a} {any_a}"), "~-"),
+        (format!("{a} {any_a} {a}"), "~-0"),
         (format!("{b} {a}"), "--"),
-        (format!("{a} {b} {a}"), "0--"),
+        (format!("{a} {b} {a}"), "~--"),
         (format!("{any_b} {a} {b}"), "--0"),
-        (format!("{a} {a}"), "00"),
+        (format!("{a} {a}"), "~~"),
     ] {
         for tag in ["a", "b"] {
             let anew = format!(
@@ -159,7 +161,7 @@ async fn says_which_took_the_value<E: Writer>(branch: &Branch, env: &E) -> Resul
     };
     for (one, two) in [("a", "b"), ("b", "a")] {
         for (retracted, expected) in [
-            ([first, last, first], "++0--"),
+            ([first, last, first], "++~--"),
             ([last, first, last], "++--0"),
         ] {
             let mut text = format!(
@@ -188,6 +190,15 @@ async fn says_which_took_the_value<E: Writer>(branch: &Branch, env: &E) -> Resul
     let four = "(retract (todo:9 :todo/score 4))";
     let text = format!("{four} {four} {four}");
     assert_eq!(did(&mut analyzer, branch, env, &text).await?, "--0");
+    // One that reads as 4 is stored before a 7: it is told by what it reads as.
+    for number in ["4.3", "7"] {
+        let assert = format!("(assert (todo:9 :todo/stored* {number}))");
+        did(&mut analyzer, branch, env, &assert).await?;
+    }
+    let text = format!("{four} (retract (todo:9 :todo/score 5))");
+    let before = branch.revision();
+    assert_eq!(did(&mut analyzer, branch, env, &text).await?, "~0");
+    assert_eq!(branch.revision(), before, "nothing is written");
     Ok(())
 }
 
@@ -260,6 +271,12 @@ async fn it_looks_in_the_layer_the_retract_names() -> Result<()> {
         ),
         (r#"(retract (todo:1 :todo/loud "B" :in session:a))"#, "0"),
         (r#"(retract (todo:1 :todo/loud "B" :in session:b))"#, "-"),
+        // Of two a session layer holds, the last is the later one.
+        (r#"(assert (todo:5 :todo/loud* "S" :in session:a))"#, "+"),
+        (r#"(assert (todo:5 :todo/loud* "T" :in session:a))"#, "+"),
+        (r#"(retract (todo:5 :todo/loud "S" :in session:a))"#, "~"),
+        (r#"(retract (todo:5 :todo/loud "T" :in session:a))"#, "-"),
+        (r#"(retract (todo:5 :todo/loud "S" :in session:a))"#, "-"),
     ] {
         let checked = check(&analyzer, text);
         let refused: Vec<_> = checked.refusals().map(|refused| &refused.message).collect();

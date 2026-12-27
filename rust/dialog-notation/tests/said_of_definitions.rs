@@ -16,9 +16,9 @@ const CLAIMS: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
     (claim :todo/loud :the xyz.todo.loud/title :as text)
     (claim :todo/seen :the xyz.todo.seen/title :as text)
-    (claim :my/tag* :the xyz.my/tag :as entity)
+    (claim :my/tag :the xyz.my/tag :as entity)
     (claim :my/rank :the xyz.my/rank :as natural)
-    (claim :said/name* :the dialog.meta/name :as any)"#;
+    (claim :said/name :the dialog.meta/name :as any)"#;
 
 const DEDUCE: &str = "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/loud ?x)}}";
 

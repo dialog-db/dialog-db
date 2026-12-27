@@ -21,10 +21,10 @@ const RULES: &str = r#"
 (claim :todo/dropped :the demo.todo/dropped :as boolean)
 (claim :todo/urgent :the demo.todo/urgent :as boolean)
 (claim :todo/late :the demo.todo/late :as boolean)
-(claim :todo/tag* :the demo.todo/tag :as text)
-(claim :todo/found* :the demo.todo/found :as any)
+(claim :todo/tag :the demo.todo/tag :as text)
+(claim :todo/found :the demo.todo/found :as any)
 (claim :todo/poke :the demo.todo/poke :as {:item entity})
-(claim :todo/poked* :the demo.todo/poked :as text)
+(claim :todo/poked :the demo.todo/poked :as text)
 (claim :todo/ended :the demo.todo/ended :as {:title text})
 (claim :todo/total :the demo.todo/total :as {:n any})
 (claim :todo/card :the demo.todo/card :as {:v any})
@@ -383,9 +383,9 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
     let values = r#"
 (claim :todo/size :the demo.todo/size :as integer)
 (claim :todo/rank :the demo.todo/rank :as integer)
-(claim :todo/said* :the demo.todo/said :as integer)
+(claim :todo/said :the demo.todo/said :as integer)
 (claim :todo/value :the demo.todo/value :as integer)
-(claim :todo/values* :the demo.todo/values :as integer)
+(claim :todo/values :the demo.todo/values :as integer)
 (assert (?f :syntax-expansion* `(?t :todo/size ?v)) @name :app/size
   (?f :syntax-form `(app/value ?t ?v)))
 (assert (?f :syntax-expansion* `(?t :todo/rank ?v)) @name :app/rank

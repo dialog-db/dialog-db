@@ -814,11 +814,12 @@ fn parted(trees: &[Syntax]) -> Parted {
         }
         about.extend(more);
     }
+    // By the name with no star: a claim is of both its names.
     let of = |part: fn(&lower::Said) -> &Vec<String>| -> BTreeSet<&str> {
         about
             .iter()
             .flat_map(|at| said[*at].iter().flat_map(part))
-            .map(String::as_str)
+            .map(|relation| relation.trim_end_matches('*'))
             .collect()
     };
     let concluded = of(|said| &said.concludes);
@@ -834,7 +835,8 @@ fn parted(trees: &[Syntax]) -> Parted {
     for (at, tree) in trees.iter().enumerate() {
         let claims = (tree.applies() == Some("claim"))
             .then(|| claimed(tree))
-            .flatten();
+            .flatten()
+            .map(|relation| relation.trim_end_matches('*'));
         match claims {
             _ if about.contains(&at) => {
                 theirs.push(tree.clone());

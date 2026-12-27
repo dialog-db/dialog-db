@@ -216,8 +216,8 @@ async fn it_reads_facts_written_under_the_other_spelling() -> Result<()> {
                 (assert (item:1 :g/tag* \"organic\"))";
     notebook.submit(text).await?;
     let text = "(claim :g/name :the demo.g/name :as text)\n\
-                (claim :g/tag* :the demo.g/tag :as text)\n\
-                (claim :g/label* :the demo.g/label :as {:name text :tag text})\n\
+                (claim :g/tag :the demo.g/tag :as text)\n\
+                (claim :g/label :the demo.g/label :as {:name text :tag text})\n\
                 (assert (?i :g/label* {:name ?n :tag ?t})\n  \
                   (?i :g/name ?n :g/tag* ?t))";
     let (_, said) = notebook.submit(text).await?;
@@ -262,5 +262,43 @@ async fn it_reads_a_claim_a_macro_writes() -> Result<()> {
     let (rows, said) = notebook.submit(text).await?;
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(rows.len(), 1, "{rows:?}");
+    Ok(())
+}
+
+/// Each older way to write a claim is read, and the check warns of it with
+/// the claim to write. A claim that names its parts is told nothing.
+#[dialog_common::test]
+fn it_warns_of_a_claim_written_in_an_older_way() -> Result<()> {
+    let warned = |text: &str| -> Result<Vec<String>> {
+        let checked = check(&Analyzer::new()?, text);
+        assert_eq!(checked.refusals().count(), 0, "{text}");
+        let warned = checked.diagnostics().iter();
+        Ok(warned.map(|warned| warned.message.clone()).collect())
+    };
+    let now = "(claim :todo/tag :the app.todo/tag :as text)";
+    for text in [
+        "(claim (:todo/tag text) :app.todo/tag)",
+        "(claim (:todo/tag text) {:the :app.todo/tag :cardinality :one})",
+        "(claim (:todo/tag* text) :app.todo/tag)",
+        "(claim (:todo/tag* text) {:the :app.todo/tag :cardinality :many})",
+        "(claim :todo/tag* :the app.todo/tag :as text)",
+        "(claim :todo/tag :the :app.todo/tag :as text)",
+        "(claim :todo/tag :as text :the :app.todo/tag)",
+    ] {
+        let said = warned(text)?;
+        assert_eq!(said.len(), 1, "{text}: {said:?}");
+        assert!(
+            said[0].contains(&format!("write `{now}`")),
+            "{text}: {said:?}"
+        );
+    }
+    for text in [
+        now,
+        "(claim :todo/tag :as text :the app.todo/tag)",
+        "(claim :todo/tag :as text :description \"One.\" :the app.todo/tag)",
+        "; One.\n(claim :todo/note :the app.todo/note :as {:tags* text})",
+    ] {
+        assert_eq!(warned(text)?, Vec::<String>::new(), "{text}");
+    }
     Ok(())
 }

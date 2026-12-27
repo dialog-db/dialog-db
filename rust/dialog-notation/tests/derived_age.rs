@@ -78,7 +78,7 @@ const MILK: &str = "(select (item:milk :grocery/label ?l))";
 
 /// The greatest bid is the best one.
 const BIDS: &str = "
-(claim :grocery/bid* :the demo.grocery/bid :as natural)
+(claim :grocery/bid :the demo.grocery/bid :as natural)
 (claim :grocery/best :the demo.grocery/best :as natural)
 (assert (item:milk :grocery/bid* 5))
 (assert (item:milk :grocery/bid* 9))

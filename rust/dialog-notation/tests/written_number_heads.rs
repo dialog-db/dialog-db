@@ -13,12 +13,12 @@ mod session;
 use session::Notebook;
 
 /// What the rules read, and the relations they conclude.
-const CLAIMS: &str = "(claim :n/z* :the app.n/z :as integer)
-    (claim :n/v* :the app.n/v :as integer)
-    (claim :h/i* :the demo.h/i :as integer)
-    (claim :h/f* :the demo.h/f :as float)
-    (claim :h/a* :the demo.h/a :as any)
-    (claim :h/r* :the demo.h/r :as {:n integer})";
+const CLAIMS: &str = "(claim :n/z :the app.n/z :as integer)
+    (claim :n/v :the app.n/v :as integer)
+    (claim :h/i :the demo.h/i :as integer)
+    (claim :h/f :the demo.h/f :as float)
+    (claim :h/a :the demo.h/a :as any)
+    (claim :h/r :the demo.h/r :as {:n integer})";
 
 /// A fact each of the two rules reads.
 const FACTS: &str = "(assert (n:3 :n/z* 7)) (assert (n:3 :n/v* 4))";

@@ -25,12 +25,12 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const CLAIMS: &str = r#"
     (claim :a/title :the xyz.a/title :as text)
     (claim :a/make :the xyz.a/make :as {:n text})
-    (claim :c/v* :the xyz.c/v :as integer)
+    (claim :c/v :the xyz.c/v :as integer)
     (claim :c/n :the xyz.c/n :as natural)
     (claim :c/t :the xyz.c/t :as text)
     (claim :c/f :the xyz.c/f :as float)
-    (claim :out/integer* :the xyz.out/integer :as integer)
-    (claim :out/text* :the xyz.out/text :as text)
+    (claim :out/integer :the xyz.out/integer :as integer)
+    (claim :out/text :the xyz.out/text :as text)
     (claim :out/yes :the xyz.out/yes :as boolean)
     (assert (c:1 :c/v* 3))
     (assert (c:1 :c/v* 5))
@@ -40,8 +40,8 @@ const CLAIMS: &str = r#"
 
 /// Claims of concepts that hold many values, of `any`: their names have a
 /// `*`, so none is written in full.
-const MANY: &str = "(claim :k/w* :the xyz.k/w :as any) (claim :k/r* :the xyz.k/r :as {:a any})
-    (claim :k/z* :the xyz.k/z :as any)";
+const MANY: &str = "(claim :k/w :the xyz.k/w :as any) (claim :k/r :the xyz.k/r :as {:a any})
+    (claim :k/z :the xyz.k/z :as any)";
 
 const TITLES: &str = "(select (?t :a/title ?x))";
 const INTEGERS: &str = "(select (?t :out/integer* ?v))";
@@ -641,7 +641,7 @@ async fn writes_beside_a_peers_definition<E: Writer>(mut notebook: Notebook<E>) 
 
     from_a_peer(
         &notebook,
-        "(claim :k/w* :the xyz.k/w :as any) (assert (?x :k/w* ?v) (?x :c/t ?v))",
+        "(claim :k/w :the xyz.k/w :as any) (assert (?x :k/w* ?v) (?x :c/t ?v))",
     )
     .await?;
 
@@ -702,7 +702,7 @@ const LISTINGS: &str = r#"
     (claim :c/again :the xyz.c/again :as [:todo :done])
     (claim :c/done :the xyz.c/done :as [:done])
     (claim :c/wide :the xyz.c/wide :as [:done :huge])
-    (claim :out/s* :the xyz.out/s :as [:done :todo])
+    (claim :out/s :the xyz.out/s :as [:done :todo])
     (assert (c:1 :c/s :done))
     (assert (c:1 :c/again :todo))
     (assert (c:1 :c/done :done))
@@ -768,7 +768,7 @@ async fn it_reads_a_listed_case_through_a_concept() -> Result<()> {
         // listing is written in.
         (
             vec![
-                "(claim :k/w* :the app.k/w :as [:done :todo])",
+                "(claim :k/w :the app.k/w :as [:done :todo])",
                 "(assert (?x :k/w* ?v) (?x :c/s ?v))",
                 "(assert (?x :k/w* ?v) (?x :c/again ?v))",
                 "(assert (?t :out/s* ?v) (?t :k/w* ?v))",
@@ -945,7 +945,7 @@ async fn it_reads_a_member_as_it_reads_the_record() -> Result<()> {
                 notebook.submit(MANY).await?;
                 notebook.submit(LISTINGS).await?;
                 notebook
-                    .submit("(claim :out/derived* :the xyz.out/derived :as any)")
+                    .submit("(claim :out/derived :the xyz.out/derived :as any)")
                     .await?;
                 let mut before = 0;
                 for definition in [base, one, two, three] {
@@ -1323,10 +1323,10 @@ const CASES: &str = "
     (claim :c/done :the xyz.c/done :as [:done])
     (claim :c/wide :the xyz.c/wide :as [:done :huge])
     (claim :c/n :the xyz.c/n :as natural)
-    (claim :out/s* :the xyz.out/s :as [:done :todo])
-    (claim :out/three* :the xyz.out/three :as [:done :huge :todo])
-    (claim :out/n* :the xyz.out/n :as natural)
-    (claim :out/t* :the xyz.out/t :as text)
+    (claim :out/s :the xyz.out/s :as [:done :todo])
+    (claim :out/three :the xyz.out/three :as [:done :huge :todo])
+    (claim :out/n :the xyz.out/n :as natural)
+    (claim :out/t :the xyz.out/t :as text)
     (claim :do/it :the xyz.do/it :as {:v text})
     (claim :c/t :the xyz.c/t :as text)
     (claim :c/any :the xyz.c/any :as any)
@@ -1620,7 +1620,7 @@ async fn it_keeps_a_type_of_a_thousand_members_whole() -> Result<()> {
              (assert (?x :app.k/a {{{members}}}) (?x :app.k/p ?v))
              (assert (?x :app.k/q ?v) (?x :app.k/a ?v))
              (assert (?x :app.k/b {{{members}}}) (?x :app.k/q ?v))
-             (claim :out/r* :the xyz.out/r :as {{:a text}})"
+             (claim :out/r :the xyz.out/r :as {{:a text}})"
         );
         let written = |head| {
             let write = format!("(assert (?t {head}) (?t :app.k/b {{:m0 ?v}}))");
@@ -1684,9 +1684,9 @@ fn of_any() -> String {
         ("q", "{:b any}"),
     ]
     .iter()
-    .map(|(name, value)| format!("(claim :k/{name}* :the xyz.k/{name} :as {value})"))
+    .map(|(name, value)| format!("(claim :k/{name} :the xyz.k/{name} :as {value})"))
     .collect();
-    let one = one_valued(&claims, "").replace(":the xyz.k/", ":the xyz.one/");
+    let one = claims.replace(" :the xyz.k/", "-one :the xyz.one/");
     format!("{claims} {one}")
 }
 
@@ -2028,8 +2028,8 @@ async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Resu
         (":c/f", ":out/float*"),
         (":c/t", ":out/text*"),
     ];
-    let numbers = "(claim :c/i :the xyz.c/i :as integer) (claim :out/natural* :the xyz.out/natural :as natural)
-        (claim :out/float* :the xyz.out/float :as float)";
+    let numbers = "(claim :c/i :the xyz.c/i :as integer) (claim :out/natural :the xyz.out/natural :as natural)
+        (claim :out/float :the xyz.out/float :as float)";
     let mut warned = 0;
     for (gone, _) in types {
         for (left, _) in types.iter().filter(|(left, _)| *left != gone) {
@@ -2189,7 +2189,7 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
     }
     // The example of the changelog.
     let example = "(claim :todo/state :the xyz.todo/state :as [:open :done])
-        (claim :todo/shown* :the xyz.todo/shown :as [:open :done])
+        (claim :todo/shown :the xyz.todo/shown :as [:open :done])
         (assert (?t :app.todo/item {:state ?s}) (?t :todo/state ?s))
         (assert (?t :todo/shown* ?s) (?t :app.todo/item {:state ?s}))";
     let claim = "(claim :todo/item :the app.todo/item :as {:state [:open :done]})";
@@ -2287,7 +2287,7 @@ async fn it_warns_of_a_number_a_narrower_type_may_change() -> Result<()> {
 #[dialog_common::test]
 async fn it_takes_a_value_computed_from_a_concepts() -> Result<()> {
     let concept =
-        "(claim :out/any* :the xyz.out/any :as any) (assert (?x :app.k/w ?v) (?x :c/t ?v))";
+        "(claim :out/any :the xyz.out/any :as any) (assert (?x :app.k/w ?v) (?x :c/t ?v))";
     let write = |target| {
         format!(
             r#"{concept} (assert (?t {target} ?v) (?t :app.k/w ?u)
@@ -2305,8 +2305,7 @@ async fn it_takes_a_value_computed_from_a_concepts() -> Result<()> {
 /// binds is `any`, tied or concluded.
 #[dialog_common::test]
 async fn it_checks_each_value_a_variable_is_tied_to() -> Result<()> {
-    let concepts =
-        "(claim :out/n* :the xyz.out/n :as natural) (claim :c/any :the xyz.c/any :as any)
+    let concepts = "(claim :out/n :the xyz.out/n :as natural) (claim :c/any :the xyz.c/any :as any)
                     (assert (?x :app.k/n ?v) (?x :c/n ?v)) (assert (?x :app.k/m ?v) (?x :c/n ?v))
                     (assert (?x :app.k/t ?v) (?x :c/t ?v))";
     for (premises, direct, through) in [

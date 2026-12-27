@@ -14,6 +14,7 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
+use crate::phase::claim::respelled;
 use crate::primitive::QUOTE;
 use crate::syntax::{CONCEPT, Parameters, WHILE};
 #[cfg(feature = "repository")]
@@ -787,8 +788,8 @@ fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
     }
 }
 
-/// A warning on each form that writes a rule with the older word
-/// ([`older_word`]).
+/// A warning on each form that writes a rule with the older word, or a claim
+/// in an older way ([`older_word`]).
 fn older(checked: &mut Checked, trees: &[Syntax]) {
     for (at, tree) in trees.iter().enumerate() {
         let Some(mut diagnostic) = older_word(tree, at) else {
@@ -800,9 +801,21 @@ fn older(checked: &mut Checked, trees: &[Syntax]) {
 }
 
 /// The warning on `tree`, the form at `at`, where it writes a rule with the
-/// older word, `concept`, itself or in the template of a macro it defines: it is read as `(assert HEAD premise…)`, the same rule.
+/// older word, `concept`, or a claim in an older way, itself or in the
+/// template of a macro it defines: it is read as `(assert HEAD premise…)`, the
+/// same rule, or as the claim that names its parts.
 pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
-    let form = find(tree, |part| part.applies() == Some(CONCEPT))?;
+    let Some(form) = find(tree, |part| part.applies() == Some(CONCEPT)) else {
+        let claim = find(tree, |part| respelled(part).is_some())?;
+        let now = respelled(claim)?;
+        return Some(Diagnostic::warned(
+            Some(tree.clone()),
+            vec![Segment::Item(at)],
+            format!(
+                "this is an older way to write a claim: write `{now}`, which is the same claim"
+            ),
+        ));
+    };
     let premised = form.operand().is_some_and(Parameters::premised);
     let message = match premised {
         true => {
@@ -2183,9 +2196,9 @@ mod tests {
         let checked = check(
             &Analyzer::new()?,
             r#"(claim :todo/text :the xyz.todo/text :as text)
-               (claim :todo/state* :the xyz.todo/state :as [:open :done])
+               (claim :todo/state :the xyz.todo/state :as [:open :done])
                (claim :todo/list :the xyz.todo/list :as entity)
-               (claim :todo/card* :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
+               (claim :todo/card :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
                (assert (?t :todo/card* {:text ?x :state ?s :list ?l})
                  (?t :todo/text ?x)
                  (?t :todo/state* ?s)
@@ -2442,8 +2455,8 @@ mod tests {
   (?t :todo/text ?x)
   (?t :todo/list ?l))
 
-(claim :list/items* :the xyz.list :as {position entity})
-(claim :list/entry* :the demo.list/entry :as {:item entity :key text})
+(claim :list/items :the xyz.list :as {position entity})
+(claim :list/entry :the demo.list/entry :as {:item entity :key text})
 (assert (?l :list/entry* {:key ?k :item ?i})
   (?l :list/items* {?k ?i}))
 ";
@@ -2750,7 +2763,7 @@ mod tests {
         let mut analyzer = Analyzer::new()?;
         let claims = check(
             &analyzer,
-            "(claim :c/v* :the xyz.c/v :as integer)
+            "(claim :c/v :the xyz.c/v :as integer)
              (claim :out/m :the xyz.out/m :as integer)",
         );
         assert!(

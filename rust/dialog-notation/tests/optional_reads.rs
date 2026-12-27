@@ -30,7 +30,7 @@ const HELD: [(&str, &str, &[&str]); 5] = [
 /// The claims of every relation read and written here.
 fn claims() -> String {
     let mut text =
-        String::from("(claim :w/a :the mt.w/a :as any) (claim :w/out* :the mt.w/out :as any)");
+        String::from("(claim :w/a :the mt.w/a :as any) (claim :w/out :the mt.w/out :as any)");
     for (name, kind, _) in HELD {
         text.push_str(&format!(" (claim :w/{name} :the mt.w/{name} :as {kind})"));
     }
@@ -220,8 +220,8 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
                     .submit(
                         r#"(claim :a/t :the xyz.a/t :as text) (claim :a/n :the xyz.a/n :as natural)
                            (claim :a/m :the xyz.a/m :as natural) (claim :a/b :the xyz.a/b :as boolean)
-                           (claim :out/r* :the xyz.out/r :as text)
-                           (claim :c/r* :the xyz.c/r :as {:t text})
+                           (claim :out/r :the xyz.out/r :as text)
+                           (claim :c/r :the xyz.c/r :as {:t text})
                            (assert (z:1 :a/t "1" :a/n 4 :a/m 4))
                            (assert (z:2 :a/t "2"))
                            (assert (z:3 :a/t "3" :a/n 4))
@@ -276,7 +276,7 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
         notebook
             .submit(
                 r#"(claim :a/t :the xyz.a/t :as text) (claim :a/n :the xyz.a/n :as natural)
-                   (claim :out/r* :the xyz.out/r :as any)
+                   (claim :out/r :the xyz.out/r :as any)
                    (assert (z:1 :a/t "1" :a/n 4)) (assert (z:2 :a/t "2"))"#,
             )
             .await?;

@@ -674,13 +674,14 @@ pub struct Claim {
 
 /// The claim to write for the relation `name` of the type `kind`. A name
 /// written in full is the attribute itself, and a claim gives it a short
-/// one: `(claim :k/w :the demo.k/w :as text)`.
+/// one: `(claim :k/w :the demo.k/w :as text)`. A star is of the use it was
+/// written at, and no claim has one.
 pub(crate) fn to_declare(name: &str, kind: &str) -> String {
+    let name = name.trim_end_matches('*');
     let (domain, own) = name.split_once('/').unwrap_or(("", name));
-    let kept = own.trim_end_matches('*');
     match domain.rsplit_once('.') {
-        Some((_, last)) => format!("(claim :{last}/{own} :the {domain}/{kept} :as {kind})"),
-        None => format!("(claim :{name} :the domain.name/{kept} :as {kind})"),
+        Some((_, last)) => format!("(claim :{last}/{own} :the {domain}/{own} :as {kind})"),
+        None => format!("(claim :{name} :the domain.name/{own} :as {kind})"),
     }
 }
 
@@ -1788,6 +1789,43 @@ pub(crate) fn spelled(form: &Syntax) -> Syntax {
         Some(super::apply("claim", items))
     };
     parts().unwrap_or_else(|| form.clone())
+}
+
+/// How the claim `tree` is written now, where it is written in an older way
+/// that is still read: its name applied to its type, a star on its name, or a
+/// keyword after `:the`. `None` for any other form. A star stays on a name
+/// that is read as a relation's in full without one, `:app.do/part*`.
+pub(crate) fn respelled(tree: &Syntax) -> Option<Syntax> {
+    let operand = tree.operand().filter(|_| tree.applies() == Some("claim"))?;
+    let (name, parts) = operand.items.split_first()?;
+    fn bare(name: &Syntax) -> Option<&str> {
+        let bare = name.as_label()?.strip_suffix('*')?;
+        (!attribute_shape(bare)).then_some(bare)
+    }
+    let keyword = |pair: &[Syntax]| {
+        pair[0].as_label() == Some("the") && pair.get(1).is_some_and(|the| the.as_label().is_some())
+    };
+    if name.as_label().is_some() && bare(name).is_none() && !parts.chunks(2).any(keyword) {
+        return None;
+    }
+    let mut read = in_head(tree).into_owned();
+    let items = &mut read.operand_mut()?.items;
+    if let Some(Syntax::Application(name, _)) = items.first_mut()
+        && let Some(plain) = bare(name).map(super::keyword)
+    {
+        **name = plain;
+    }
+    let said = items.last_mut()?;
+    match said {
+        // What its name says is said where it is used.
+        Syntax::Map(said) => said.retain(|(key, _)| member(key) != Some("cardinality")),
+        the if the.as_label().is_some() => {
+            *the = Syntax::Map(vec![(super::keyword("the"), the.clone())]);
+        }
+        _ => return None,
+    }
+    let now = spelled(&read);
+    (now != *tree).then_some(now)
 }
 
 /// A claim's head: its short name applied to its value's type as a claim

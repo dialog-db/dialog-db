@@ -29,15 +29,15 @@ const TYPES: [(&str, &str); 8] = [
 /// `one` and `other`.
 fn claims(one: &str, other: &str) -> String {
     format!(
-        "(claim :c/v* :the xyz.c/one :as {one})
-         (claim :c/v* :the xyz.c/other :as {other})
-         (claim :c/r* :the xyz.r/one :as {{:m {one}}})
-         (claim :c/r* :the xyz.r/other :as {{:m {other}}})
-         (claim :one/v* :the xyz.c/one :as {one})
-         (claim :one/r* :the xyz.r/one :as {{:m {one}}})
-         (claim :other/v* :the xyz.c/other :as {other})
-         (claim :out/v* :the xyz.out/v :as any)
-         (claim :out/w* :the xyz.out/w :as any)"
+        "(claim :c/v :the xyz.c/one :as {one})
+         (claim :c/v :the xyz.c/other :as {other})
+         (claim :c/r :the xyz.r/one :as {{:m {one}}})
+         (claim :c/r :the xyz.r/other :as {{:m {other}}})
+         (claim :one/v :the xyz.c/one :as {one})
+         (claim :one/r :the xyz.r/one :as {{:m {one}}})
+         (claim :other/v :the xyz.c/other :as {other})
+         (claim :out/v :the xyz.out/v :as any)
+         (claim :out/w :the xyz.out/w :as any)"
     )
 }
 
@@ -114,7 +114,7 @@ async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
             notebook.submit(&claims(one, other)).await?;
             notebook
                 .submit(&format!(
-                    "(claim :k/v* :the xyz.k/v :as {{:a any}})
+                    "(claim :k/v :the xyz.k/v :as {{:a any}})
                      (assert (?x :k/v* {{:a ?v}}) (?x :c/v* ({one} ?v)))
                      (assert (?t :out/v* ?v) (?t :c/v* ({one} ?v)))
                      (effect (?t :c/v* ({one} ?v)) @name :app/e (assert (?t :out/w* ?v)))"
@@ -177,8 +177,8 @@ fn said(claims: &str, text: &str) -> Result<(Option<Error>, String)> {
 /// not the entity a keyword is, and `(option (any ?v))` whole.
 #[dialog_common::test]
 fn it_says_the_type_as_written() -> Result<()> {
-    let claims = "(claim :s/v* :the xyz.s/v :as text)
-        (claim :s/r* :the xyz.s/r :as {:n text :v (option any)})";
+    let claims = "(claim :s/v :the xyz.s/v :as text)
+        (claim :s/r :the xyz.s/r :as {:n text :v (option any)})";
     let (refused, message) = said(claims, "(select (?t :s/v* (keyword ?v)))")?;
     assert!(matches!(refused, Some(Error::Refused(_))), "{refused:?}");
     assert!(message.contains("is typed keyword, and"), "{message}");
@@ -193,10 +193,10 @@ fn it_says_the_type_as_written() -> Result<()> {
     // Where no record is read the word says nothing, as `(option ?v)`
     // says there: a head takes it, and an entry of a collection is
     // refused as the bare one is.
-    let claims = "(claim :s/q* :the xyz.s/q :as {:n text :v any})
-        (claim :o/r* :the xyz.o/r :as {:n text :v (option any)})
-        (claim :s/k* :the xyz.s.k :as {text any})
-        (claim :out/v* :the xyz.out/v :as any)";
+    let claims = "(claim :s/q :the xyz.s/q :as {:n text :v any})
+        (claim :o/r :the xyz.o/r :as {:n text :v (option any)})
+        (claim :s/k :the xyz.s.k :as {text any})
+        (claim :out/v :the xyz.out/v :as any)";
     let head = |value: &str| {
         rules(
             claims,
@@ -226,12 +226,12 @@ async fn it_keeps_an_installed_rule_beside_a_later_claim() -> Result<()> {
     let read = "(select (?t :out/v* ?v))";
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit("(claim :s/v* :the xyz.s/any :as any) (claim :out/v* :the xyz.out/v :as any)")
+        .submit("(claim :s/v :the xyz.s/any :as any) (claim :out/v :the xyz.out/v :as any)")
         .await?;
     notebook.submit(rule).await?;
     notebook.submit("(assert (t:1 :s/v* \"any\"))").await?;
     notebook
-        .submit("(claim :s/v* :the xyz.s/text :as text) (claim :s/text* :the xyz.s/text :as text)")
+        .submit("(claim :s/v :the xyz.s/text :as text) (claim :s/text :the xyz.s/text :as text)")
         .await?;
     notebook.submit("(assert (t:1 :s/text* \"text\"))").await?;
     assert_eq!(notebook.submit(read).await?.0, ["(t:1 :out/v* \"any\")"]);
@@ -250,8 +250,8 @@ async fn it_keeps_an_installed_rule_beside_a_later_claim() -> Result<()> {
 #[dialog_common::test]
 fn it_types_the_value_of_a_concept_no_claim_is_written_for() -> Result<()> {
     const CONCEPTS: &str = "(claim :c/any :the xyz.c/any :as any) (claim :c/t :the xyz.c/t :as text)
-        (claim :out/any* :the xyz.out/any :as any) (claim :out/text* :the xyz.out/text :as text)
-        (claim :out/done* :the xyz.out/done :as [:done]) (claim :out/key :the xyz.out.key :as {text [:done]})
+        (claim :out/any :the xyz.out/any :as any) (claim :out/text :the xyz.out/text :as text)
+        (claim :out/done :the xyz.out/done :as [:done]) (claim :out/key :the xyz.out.key :as {text [:done]})
         (claim :k/v :the xyz.k/v :as any)
         (assert (?t :k/v ?v) (?t :c/any ?v))
         (claim :k/r :the xyz.k/r :as {:m any})
@@ -310,10 +310,10 @@ fn it_types_the_value_of_a_concept_no_claim_is_written_for() -> Result<()> {
 /// member, and answers as `?v` does.
 #[dialog_common::test]
 async fn it_takes_a_value_written_a_keyword_into_a_claim_of_keyword() -> Result<()> {
-    const BASE: &str = "(claim :c/k* :the xyz.c/k :as keyword) (claim :c/any* :the xyz.c/k :as any)
-        (claim :c/r* :the xyz.c/r :as {:m any}) (claim :c/go :the xyz.c/go :as text)
-        (claim :out/k* :the xyz.out/k :as keyword) (claim :k/z* :the xyz.k/z :as {:m keyword})
-        (claim :k/p* :the xyz.k/p :as any) (claim :k/r* :the xyz.k/r :as {:m any})
+    const BASE: &str = "(claim :c/k :the xyz.c/k :as keyword) (claim :c/any :the xyz.c/k :as any)
+        (claim :c/r :the xyz.c/r :as {:m any}) (claim :c/go :the xyz.c/go :as text)
+        (claim :out/k :the xyz.out/k :as keyword) (claim :k/z :the xyz.k/z :as {:m keyword})
+        (claim :k/p :the xyz.k/p :as any) (claim :k/r :the xyz.k/r :as {:m any})
         (assert (?x :k/p* ?v) (?x :c/k* ?v)) (assert (?x :k/r* {:m ?v}) (?x :c/k* ?v))
         (assert (c:1 :c/k* :done)) (assert (c:1 :c/r* {:m :done})) (assert (c:1 :c/go \"go\"))";
     for read in [
