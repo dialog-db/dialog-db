@@ -3702,6 +3702,54 @@ async fn it_changes_what_three_levels_write_in_all_of_them() -> Result<()> {
     Ok(())
 }
 
+/// An element that shows a value that may be missing writes what the page writes
+/// too: it is there once there is a value, on a page opened then as on one open
+/// all along.
+#[dialog_common::test]
+async fn it_writes_beside_a_value_that_may_be_missing_what_the_page_writes() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    let body = [
+        "(?p :s/title ?t)",
+        "(?p :s/name (option ?m))",
+        "(?view = [:main [:h1 ?t] [:a {:title ?t} ?m]])",
+    ]
+    .map(String::from);
+    let open = |notebook: &Notebook| {
+        model::page(notebook, &body).map_err(|refused| anyhow::anyhow!("{refused}"))
+    };
+    let mut live = open(&notebook)?;
+    live.step(&notebook).await?;
+    assert_eq!(live.html(), "");
+    for (change, drawn) in [
+        (
+            "(assert (page:1 :s/title \"Home\"))",
+            "<main><h1>Home</h1></main>",
+        ),
+        (
+            "(assert (page:1 :s/name \"more\"))",
+            "<main><h1>Home</h1><a title=\"Home\">more</a></main>",
+        ),
+        (
+            "(assert (page:1 :s/title \"Away\"))",
+            "<main><h1>Away</h1><a title=\"Away\">more</a></main>",
+        ),
+        (
+            "(retract (page:1 :s/name \"more\"))",
+            "<main><h1>Away</h1></main>",
+        ),
+    ] {
+        write(&mut notebook, change).await?;
+        live.step(&notebook).await?;
+        let mut fresh = open(&notebook)?;
+        fresh.step(&notebook).await?;
+        for page in [&live, &fresh] {
+            assert_eq!(model::canon(&page.html()), model::canon(drawn), "{change}");
+        }
+    }
+    Ok(())
+}
+
 /// An `unless` between two lists that stand beside each other takes away the
 /// rows it is about, whether or not the page writes the room that the second
 /// list is reached through, and however far away that room is.
