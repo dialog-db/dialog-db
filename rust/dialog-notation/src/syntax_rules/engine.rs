@@ -3437,7 +3437,10 @@ fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, E
 fn keywords_apart(form: &Syntax) -> Result<Value, Error> {
     let no_parts = Parameters::default();
     let Parameters { items, terms } = form.operand().unwrap_or(&no_parts);
-    let items = items.iter().map(Syntax::value).collect::<Result<Vec<_>, _>>()?;
+    let items = items
+        .iter()
+        .map(Syntax::value)
+        .collect::<Result<Vec<_>, _>>()?;
     let terms = terms
         .iter()
         .map(|(label, term)| Ok((label.clone(), term.value()?)))
@@ -3453,10 +3456,10 @@ fn mentions(form: &Syntax, part: &Syntax) -> bool {
 /// Whether `form`, what a rule concludes, gathers or picks among the rows
 /// of the premises.
 fn gathered(form: &Syntax) -> bool {
-    let folds = form.applies().is_some_and(|word| {
-        FOLDS.contains(&word)
-            || word == "distinct"
-    }) || listed(form).is_some();
+    let folds = form
+        .applies()
+        .is_some_and(|word| FOLDS.contains(&word) || word == "distinct")
+        || listed(form).is_some();
     folds || parts_of(form).any(gathered)
 }
 

@@ -97,7 +97,7 @@ async fn a_select_of_two_relations_named_alike_answers_each_its_own_value() -> R
 /// answer is printed"), a pattern said as what it matched (the comment
 /// in `Query::reported`). At 3002d7dbe a relation written with a pattern
 /// that binds no field, `{:a 1 ...}`, or with `_`, makes the whole row
-/// fall back to the older label form, `(xyz.t x:1 name: "A")`: an
+/// fall back to the older label form, `(xyz.t {:of x:1 :name "A"})`: an
 /// answer no author writes back, of a select written in the agreed
 /// spelling.
 #[dialog_common::test]

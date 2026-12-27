@@ -35,7 +35,7 @@
 //! So the rule means one thing wherever it is used, and two authors who claim
 //! one name as two relations wrote two rules. A name the author claims nowhere
 //! is what the form that uses the rule means by it. The parts of a call
-//! written with names, `(app/do name: ?n)`, are the call of a map, which is
+//! written with names, `(app/do {:name ?n})`, are the call of a map, which is
 //! how the reader gives `(app/do {:name ?n})` too.
 //!
 //! What stands between two parts, a formula, a comparison or a pick, is stored

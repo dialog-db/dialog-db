@@ -82,11 +82,11 @@ pub const ELECTORS: [&str; 3] = ["last", "max", "min"];
 pub const CARDINALITIES: [&str; 2] = ["one", "many"];
 
 /// The wrapper that lists the cases of a variant, least first:
-/// `(:among ?x cases: [:open :done])`.
+/// `(:among {:of ?x :cases [:open :done]})`.
 pub const AMONG: &str = "among";
 
 /// The wrapper that lists the cases a read's value is one of, whatever
-/// its attribute lists: `(:only ?x cases: [:open :done])`.
+/// its attribute lists: `(:only {:of ?x :cases [:open :done]})`.
 pub const ONLY: &str = "only";
 
 /// The layer a command's claims are on: `(:channel ?x)`. A claim on it
@@ -116,12 +116,12 @@ pub fn is_layer(name: &str) -> bool {
 pub const OPTIONAL: &str = "optional";
 
 /// The wrapper of a value on any other layer a stack declares, or on the
-/// layer a variable binds: `(:in ?x at: :session)`, `(:in ?x at: ?l)`.
+/// layer a variable binds: `(:in {:of ?x :at :session})`, `(:in {:of ?x :at ?l})`.
 /// A line spells it `in:`.
 pub const IN: &str = "in";
 
 /// The wrapper of a read that asks whether its facts were deduced,
-/// `(:deduced held is: true)`: `true` reads what a rule deduced, `false`
+/// `(:deduced {:of held :is true})`: `true` reads what a rule deduced, `false`
 /// what was written, a variable both, binding which each is.
 pub const DEDUCED: &str = "deduced";
 
@@ -454,7 +454,7 @@ pub(crate) struct Wrapped<'a> {
     pub key: Option<(&'a Syntax, String, Keyed)>,
     /// Whether the value is written under `(:optional …)`.
     pub optional: bool,
-    /// What the read asks of `deduced`, `(:deduced … is: true)`.
+    /// What the read asks of `deduced`, `(:deduced {:of … :is true})`.
     pub deduced: Option<&'a Syntax>,
     /// The value under every wrapper.
     pub inner: &'a Syntax,
@@ -478,7 +478,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
         deduced: None,
         inner: node,
     };
-    // `(:entry ?x key: ?p by: :position)`: every entry of a collection.
+    // `(:entry {:of ?x :key ?p :by :position})`: every entry of a collection.
     if let Syntax::Application(operator, operand) = node
         && operator.as_label() == Some("entry")
     {
@@ -490,7 +490,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
             operand.items.as_slice(),
         ) else {
             return Err(Error::Refused(format!(
-                "{node} is an entry: `(:entry value key: term by: :name)`"
+                "{node} is an entry: `(:entry {{:of value :key term :by :name}})`"
             )));
         };
         wrapped.key = Some((at, by.to_string(), keyed));
@@ -668,7 +668,7 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
     let (Some(domain), Some(operand), true) = (node.applies(), node.operand(), node.is_read())
     else {
         // A line of no domain, `memo/note` with no concept `memo/note`
-        // declared, comes here as `(memo ?t note: …)`: it is said as it
+        // declared, comes here as `(memo {:of ?t :note …})`: it is said as it
         // was written.
         if let (Some(domain), Some(operand)) = (node.applies(), node.operand())
             && syntax::named(domain) == syntax::Named::Declarable
@@ -736,7 +736,7 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
         let command = match layer == format!(":{CHANNEL}") {
             true => format!(
                 "; a command is a concept of its own, its lines in: {layer}, \
-                 `(concept ({written}-go …) (xyz.… in: {layer} …))`"
+                 `(concept ({written}-go …) (xyz.… {{:in {layer} :of …}}))`"
             ),
             false => String::new(),
         };
@@ -916,10 +916,10 @@ mod tests {
     #[test]
     fn it_reads_a_rule_into_its_head_and_premises() {
         let form = forms(
-            "(rule (assert (xyz.counter ?c count: (:last (:natural ?next))))
-               (xyz.counter.increment _ counter: (:channel ?c))
-               (xyz.counter ?c count: (:last (:natural ?n)))
-               (:math-sum of: ?n with: 1 is: ?next))",
+            "(rule (assert (xyz.counter {:of ?c :count (:last (:natural ?next))}))
+               (xyz.counter.increment {:of _ :counter (:channel ?c)})
+               (xyz.counter {:of ?c :count (:last (:natural ?n))})
+               (:math-sum {:of ?n :with 1 :is ?next}))",
         )
         .unwrap()
         .remove(0);
@@ -935,7 +935,7 @@ mod tests {
 
     #[test]
     fn it_reads_a_keyword_as_an_entity_and_a_field_of_another_domain_whole() {
-        let form = forms("(rule (report (io.person ?p state: :open io.contact/email: ?e)))")
+        let form = forms("(rule (report (io.person {:of ?p :state :open :io.contact/email ?e})))")
             .unwrap()
             .remove(0);
         let rule = Rule::parse(&form).unwrap();
@@ -957,19 +957,19 @@ mod tests {
     fn it_issues_what_an_assert_on_the_channel_says() {
         let head = |text: &str| Rule::parse(&forms(text).unwrap().remove(0)).map(|rule| rule.head);
         assert!(matches!(
-            head("(rule (assert (xyz.go ?c n: (:channel ?n))) (xyz.c ?c n: ?n))"),
+            head("(rule (assert (xyz.go {:of ?c :n (:channel ?n)})) (xyz.c {:of ?c :n ?n}))"),
             Ok(Head::Hold(read)) if read.domain == "xyz.go"
         ));
         assert!(matches!(
-            head("(rule (xyz.go ?d n: (:channel ?n)) (xyz.c ?d n: ?n))"),
+            head("(rule (xyz.go {:of ?d :n (:channel ?n)}) (xyz.c {:of ?d :n ?n}))"),
             Ok(Head::Derive(read)) if read.entity == Term::Variable("d".into())
         ));
         assert!(matches!(
-            head("(rule (assert (xyz.go ?c n: ?n)) (xyz.c ?c n: ?n))"),
+            head("(rule (assert (xyz.go {:of ?c :n ?n})) (xyz.c {:of ?c :n ?n}))"),
             Ok(Head::Assert(read)) if read.entity == Term::Variable("c".into())
         ));
         assert!(matches!(
-            head("(rule (command.go.x ?c n: ?n) (xyz.c ?c n: ?n))"),
+            head("(rule (command.go.x {:of ?c :n ?n}) (xyz.c {:of ?c :n ?n}))"),
             Ok(Head::Derive(_))
         ));
     }
@@ -981,12 +981,12 @@ mod tests {
     fn it_refuses_what_is_not_decided_of_a_command() {
         let head = |text: &str| Rule::parse(&forms(text).unwrap().remove(0)).map(|rule| rule.head);
         assert!(matches!(
-            head("(rule (retract (xyz.go ?c n: (:channel ?n))) (xyz.c ?c n: ?n))"),
+            head("(rule (retract (xyz.go {:of ?c :n (:channel ?n)})) (xyz.c {:of ?c :n ?n}))"),
             Err(Error::Unsupported(why)) if why.contains("retracts a command")
         ));
         for text in [
-            "(rule (assert (xyz.go ?c n: (:channel ?n) m: ?n)) (xyz.c ?c n: ?n))",
-            "(rule (xyz.go ?c n: (:channel ?n) m: ?n) (xyz.c ?c n: ?n))",
+            "(rule (assert (xyz.go {:of ?c :n (:channel ?n) :m ?n})) (xyz.c {:of ?c :n ?n}))",
+            "(rule (xyz.go {:of ?c :n (:channel ?n) :m ?n}) (xyz.c {:of ?c :n ?n}))",
         ] {
             assert!(
                 matches!(head(text), Err(Error::Unsupported(why)) if why.contains("beside stored ones")),
@@ -1000,8 +1000,8 @@ mod tests {
     #[test]
     fn it_reads_a_fold_where_a_term_stands() {
         let form = forms(
-            "(rule (dialog.n.c.listcountopen ?l is: (count ?t))
-               (xyz.todo ?t list: ?l))",
+            "(rule (dialog.n.c.listcountopen {:of ?l :is (count ?t)})
+               (xyz.todo {:of ?t :list ?l}))",
         )
         .unwrap()
         .remove(0);
@@ -1017,9 +1017,9 @@ mod tests {
                 by: None,
             }
         );
-        for unread in ["(count)", "(count ?t ?u)", "(count ?t by: ?l)"] {
+        for unread in ["(count)", "(count ?t ?u)", "(count {:of ?t :by ?l})"] {
             let form = forms(&format!(
-                "(rule (dialog.n.c.listcountopen ?l is: {unread}) (xyz.todo ?t list: ?l))"
+                "(rule (dialog.n.c.listcountopen {{:of ?l :is {unread}}}) (xyz.todo {{:of ?t :list ?l}}))"
             ))
             .unwrap()
             .remove(0);
@@ -1036,9 +1036,9 @@ mod tests {
     fn it_refuses_a_write_in_a_concepts_domain() {
         let head = |text: &str| Rule::parse(&forms(text).unwrap().remove(0)).map(|rule| rule.head);
         for text in [
-            "(rule (assert (dialog.n.c/list/count-open list:home is: 3)))",
-            "(rule (assert (dialog.n.c/list/count-open ?l is: ?n)) (xyz.n ?l n: ?n))",
-            "(rule (retract (dialog.n.c/list/count-open ?l is: ?n)) (xyz.n ?l n: ?n))",
+            "(rule (assert (dialog.n.c/list/count-open {:of list:home :is 3})))",
+            "(rule (assert (dialog.n.c/list/count-open {:of ?l :is ?n})) (xyz.n {:of ?l :n ?n}))",
+            "(rule (retract (dialog.n.c/list/count-open {:of ?l :is ?n})) (xyz.n {:of ?l :n ?n}))",
         ] {
             assert!(
                 matches!(head(text), Err(Error::Refused(why)) if why.contains("rules conclude and nothing writes")),
@@ -1046,12 +1046,12 @@ mod tests {
             );
         }
         assert!(matches!(
-            head("(rule (dialog.n.c.listcountopen ?l is: ?n) (xyz.n ?l n: ?n))"),
+            head("(rule (dialog.n.c.listcountopen {:of ?l :is ?n}) (xyz.n {:of ?l :n ?n}))"),
             Ok(Head::Derive(_))
         ));
         // A domain that only starts with the word is no concept's.
         assert!(matches!(
-            head("(rule (assert (concepts.x ?l is: ?n)) (xyz.n ?l n: ?n))"),
+            head("(rule (assert (concepts.x {:of ?l :is ?n})) (xyz.n {:of ?l :n ?n}))"),
             Ok(Head::Assert(_))
         ));
     }
@@ -1070,10 +1070,10 @@ mod tests {
     #[test]
     fn it_refuses_a_value_under_two_wrappers_of_one_kind() {
         for text in [
-            "(xyz.n ?e v: (:text (:integer ?x)))",
-            "(xyz.n ?e v: (:one (:many ?x)))",
-            "(xyz.n ?e v: (:last (:all ?x)))",
-            "(xyz.n ?e v: (:channel (:channel ?x)))",
+            "(xyz.n {:of ?e :v (:text (:integer ?x))})",
+            "(xyz.n {:of ?e :v (:one (:many ?x))})",
+            "(xyz.n {:of ?e :v (:last (:all ?x))})",
+            "(xyz.n {:of ?e :v (:channel (:channel ?x))})",
         ] {
             let tree = crate::parse(text).unwrap().remove(0);
             assert!(
@@ -1081,7 +1081,7 @@ mod tests {
                 "{text}"
             );
         }
-        let tree = crate::parse("(xyz.n ?e v: (:one (:text ?x)))")
+        let tree = crate::parse("(xyz.n {:of ?e :v (:one (:text ?x))})")
             .unwrap()
             .remove(0);
         assert!(read(&tree).is_ok());

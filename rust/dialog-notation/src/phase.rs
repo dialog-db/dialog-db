@@ -135,7 +135,7 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
 ///
 /// The reader gives a call written as one record of field names as the
 /// call of its fields (`form.rs`): `(:todo/create {:title "Buy milk"})`
-/// reads as `(:todo/create title: "Buy milk")`, and a member `:of` as the
+/// reads as `(:todo/create {:title "Buy milk"})`, and a member `:of` as the
 /// call's first part. Such a call is the fact of that record
 /// ([`subjectless_value`]), whatever its members are named. A call of a
 /// formula of the older spelling has the same shape, `(:boolean-not ?d
@@ -158,7 +158,7 @@ pub(crate) fn subjectless(tree: &Syntax) -> bool {
 }
 
 /// Whether `name` names a formula the notation compiles, called in the
-/// older spelling as `(:boolean-not ?d is: ?f)`: one of Dialog-DB's
+/// older spelling as `(:boolean-not {:of ?d :is ?f})`: one of Dialog-DB's
 /// ([`crate::compile::ENGINE_FORMULAS`]), or one whose code is the
 /// notation's (`syntax-read`, `syntax-expand`, `syntax-analyze`).
 pub(crate) fn formula_name(name: &str) -> bool {

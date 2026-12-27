@@ -98,7 +98,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
                   :assert #{(?list :list/view
                               {:html [:section [:h1 ?name]
                                        [:ul ... {?position [:li [:span ?status] ?title
-                                                  [:button {:on/click (todo/complete! todo: ?todo)} "Done"]]}]]})}
+                                                  [:button {:on/click (todo/complete! {:todo ?todo})} "Done"]]}]]})}
                   :name   :list/view})"#
         )
         .to_string()]

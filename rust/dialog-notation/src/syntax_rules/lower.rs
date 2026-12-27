@@ -2599,11 +2599,7 @@ impl Lowering {
         let several = names.iter().any(|name| {
             matches!(
                 self.holds.get(name),
-                Some(
-                    Reads::Part(Takes::Many | Takes::Set)
-                        | Reads::Gathered
-                        | Reads::Other
-                )
+                Some(Reads::Part(Takes::Many | Takes::Set) | Reads::Gathered | Reads::Other)
             )
         });
         if !several {

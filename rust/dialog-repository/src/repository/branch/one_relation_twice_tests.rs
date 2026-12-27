@@ -323,7 +323,7 @@ async fn matches_stored<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
                 match read(&derived, session, &concept, &terms, &names).await {
                     Ok(answered) if answered == expected => {}
                     other => wrong.push(format!(
-                        "{named} (head many: {head}): {other:?}, stored {expected:?}"
+                        "{named} (head {{:many {head}}}): {other:?}, stored {expected:?}"
                     )),
                 }
 
@@ -371,7 +371,7 @@ async fn matches_stored<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
                     }
                     if answers[0].is_err() || answers[0] != answers[1] {
                         wrong.push(format!(
-                            "{named} through y/{name} (head many: {head}): {answers:?}"
+                            "{named} through y/{name} (head {{:many {head}}}): {answers:?}"
                         ));
                     }
                 }

@@ -1241,7 +1241,7 @@ impl Query {
             ..Parameters::default()
         };
         // An entry of a collection is said under its key, as the
-        // attribute it is: `(xyz.example.notebook notebook:1 N1: block:a)`.
+        // attribute it is: `(xyz.example.notebook {:of notebook:1 :N1 block:a})`.
         for (label, key, slot) in &self.fields {
             let Some(value) = fill(slot)? else {
                 continue;
@@ -1394,7 +1394,7 @@ fn site_length() -> usize {
 /// structure as it is held, in one pass, where the tree's content
 /// reference ([`Syntax::reference`]) re-encodes each node under its
 /// parent, a cost that grows with how deep the tree is, which every read
-/// naming a layer, `(:in … at: :memory)`, deepens.
+/// naming a layer, `(:in {:of … :at :memory})`, deepens.
 ///
 /// A hash of the `Debug` form, not of the canonical encoding identities
 /// use: `Debug` is no stable format (a derive, a field name or the
@@ -1486,7 +1486,7 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
         }
     }
     // A head into the record of descriptions written as its attribute,
-    // `(syntax.meta/description ?t is: ?n)`, as a document's is.
+    // `(syntax.meta/description {:of ?t :is ?n})`, as a document's is.
     if let [head, ..] = form
         .operand()
         .map_or(&[][..], |operand| operand.items.as_slice())
@@ -3642,7 +3642,7 @@ impl Scope {
                 let with = self.term(formula.at("").ok_or_else(|| missing("`:` part"))?, None)?;
                 Ok(json!({ "assert": name, "where": { "of": of, "with": with } }))
             }
-            // `(:entity-from {:relation … :payload …} is: ?e)`: the
+            // `(:entity-from {:of {:relation … :payload …} :is ?e})`: the
             // engine's `entity-from` of the record. A record is built
             // from what the rule binds, the record it says and no more:
             // in a rule of the primitive forms the formula's cell holds
@@ -3685,7 +3685,7 @@ impl Scope {
                 };
                 Ok(json!({ "assert": "entity/from", "where": { "of": of, "is": is } }))
             }
-            // `(:coalesce source: ?found fallback: ?none is: ?rows)`: the
+            // `(:coalesce {:source ?found :fallback ?none :is ?rows})`: the
             // engine's `coalesce`, `is:` the source where it has a value
             // and the fallback where it is absent. `as:` is the type of what
             // it gives: a row it gives another is no match.
@@ -5056,16 +5056,16 @@ mod tests {
     fn it_binds_a_heads_key_and_layer_as_it_binds_its_fields() {
         for (head, read) in [
             (
-                "(xyz.nb ?n block: (:entry ?b key: ?KEY by: :position))",
-                "(xyz.src ?n block: ?b at: ?KEY)",
+                "(xyz.nb {:of ?n :block (:entry {:of ?b :key ?KEY :by :position})})",
+                "(xyz.src {:of ?n :block ?b :at ?KEY})",
             ),
             (
-                "(assert (xyz.nb ?n block: (:entry ?b key: ?KEY by: :position)))",
-                "(xyz.src ?n block: ?b at: ?KEY)",
+                "(assert (xyz.nb {:of ?n :block (:entry {:of ?b :key ?KEY :by :position})}))",
+                "(xyz.src {:of ?n :block ?b :at ?KEY})",
             ),
             (
-                "(assert (xyz.seen ?n v: (:in ?b at: ?KEY)))",
-                "(xyz.src ?n v: (:in ?b at: ?KEY))",
+                "(assert (xyz.seen {:of ?n :v (:in {:of ?b :at ?KEY})}))",
+                "(xyz.src {:of ?n :v (:in {:of ?b :at ?KEY})})",
             ),
         ] {
             let operand = if head.contains(":entry") {
@@ -5092,8 +5092,8 @@ mod tests {
         }
         // A key or a layer nothing binds is refused still, named.
         for text in [
-            "(rule (xyz.nb ?n block: (:entry ?b key: ?k by: :position)) (xyz.src ?n block: ?b))",
-            "(rule (assert (xyz.seen ?n v: (:in ?b at: ?k))) (xyz.src ?n v: ?b))",
+            "(rule (xyz.nb {:of ?n :block (:entry {:of ?b :key ?k :by :position})}) (xyz.src {:of ?n :block ?b}))",
+            "(rule (assert (xyz.seen {:of ?n :v (:in {:of ?b :at ?k})})) (xyz.src {:of ?n :v ?b}))",
         ] {
             let refused = steps(text);
             assert!(
@@ -5105,9 +5105,10 @@ mod tests {
 
     #[test]
     fn it_compiles_a_write_with_no_premise_to_a_statement() {
-        let steps =
-            steps(r#"(rule (assert (xyz.todo todo:1 text: (:last (:text "Buy milk")) n: 3)))"#)
-                .unwrap();
+        let steps = steps(
+            r#"(rule (assert (xyz.todo {:of todo:1 :text (:last (:text "Buy milk")) :n 3})))"#,
+        )
+        .unwrap();
         let [Step::Assert(statement)] = steps.as_slice() else {
             panic!("one assertion");
         };
@@ -5127,25 +5128,27 @@ mod tests {
 
     #[test]
     fn it_compiles_a_head_to_a_rule_of_its_kind() {
-        let premise = "(xyz.counter ?c count: (:last (:natural ?n)))";
+        let premise = "(xyz.counter {:of ?c :count (:last (:natural ?n))})";
         let asserted = steps(&format!(
-            "(rule (assert (xyz.counter ?c count: (:last (:natural ?next)))) {premise} (:math-sum of: ?n with: 1 is: ?next))"
+            "(rule (assert (xyz.counter {{:of ?c :count (:last (:natural ?next))}})) {premise} (:math-sum {{:of ?n :with 1 :is ?next}}))"
         ))
         .unwrap();
         assert!(matches!(asserted.as_slice(), [Step::Induce(_)]));
         let retracted = steps(&format!(
-            "(rule (retract (xyz.counter ?c stale: ?n)) {premise})"
+            "(rule (retract (xyz.counter {{:of ?c :stale ?n}})) {premise})"
         ))
         .unwrap();
         assert!(matches!(retracted.as_slice(), [Step::Induce(_)]));
-        let derived = steps(&format!("(rule (xyz.seen ?c count: ?n) {premise})")).unwrap();
+        let derived = steps(&format!("(rule (xyz.seen {{:of ?c :count ?n}}) {premise})")).unwrap();
         assert!(matches!(derived.as_slice(), [Step::Deduce(_)]));
     }
 
     #[test]
     fn it_says_what_dialog_has_no_counterpart_for() {
         assert!(matches!(
-            steps("(rule (report (xyz.a ?a n: ?n)) (xyz.a ?a n: ?n) (:like ?n : \"x\"))"),
+            steps(
+                "(rule (report (xyz.a {:of ?a :n ?n})) (xyz.a {:of ?a :n ?n}) (:like {:of ?n :with \"x\"}))"
+            ),
             Err(Error::Unsupported(_))
         ));
     }
@@ -5199,22 +5202,22 @@ mod tests {
         let domain = crate::syntax::derived_read("list", "count-open");
         assert!(matches!(
             steps(&format!(
-                "(rule ({domain} ?l is: (count ?t))
-                   (xyz.todo ?t list: ?l))"
+                "(rule ({domain} {{:of ?l :is (count ?t)}})
+                   (xyz.todo {{:of ?t :list ?l}}))"
             )),
             Err(Error::Unsupported(said)) if said.contains("list/count-open is a fold")
         ));
         // One it did not name is no derived attribute of the notation's.
         assert!(matches!(
             steps(
-                "(rule (dialog.n.c.listcountopen ?l is: (count ?t))
-                   (xyz.todo ?t list: ?l))"
+                "(rule (dialog.n.c.listcountopen {:of ?l :is (count ?t)})
+                   (xyz.todo {:of ?t :list ?l}))"
             ),
             Err(Error::Reserved(name)) if name == "dialog.n.c.listcountopen"
         ));
         for written in [
-            "(rule (assert (xyz.list ?l open: (count ?t))) (xyz.todo ?t list: ?l))",
-            "(rule (xyz.busy ?l n: ?n) (xyz.todo ?t list: ?l) (xyz.cap ?l n: (count ?t)))",
+            "(rule (assert (xyz.list {:of ?l :open (count ?t)})) (xyz.todo {:of ?t :list ?l}))",
+            "(rule (xyz.busy {:of ?l :n ?n}) (xyz.todo {:of ?t :list ?l}) (xyz.cap {:of ?l :n (count ?t)}))",
         ] {
             assert!(
                 matches!(
@@ -5232,8 +5235,8 @@ mod tests {
     #[test]
     fn it_refuses_a_retract_from_a_collection_that_leaves_out_its_key_or_value() {
         for text in [
-            "(rule (retract (xyz.n ?b entry: (:entry ?x.1 key: ?p by: :position))) (xyz.c ?b at: ?p))",
-            "(rule (retract (xyz.n ?b entry: (:entry ?x key: ?p.1 by: :position))) (xyz.c ?b on: ?x))",
+            "(rule (retract (xyz.n {:of ?b :entry (:entry {:of ?x.1 :key ?p :by :position})})) (xyz.c {:of ?b :at ?p}))",
+            "(rule (retract (xyz.n {:of ?b :entry (:entry {:of ?x :key ?p.1 :by :position})})) (xyz.c {:of ?b :on ?x}))",
         ] {
             assert!(
                 matches!(steps(text), Err(Error::Unsupported(why)) if why.contains("leaves out the key or the value")),
@@ -5241,13 +5244,13 @@ mod tests {
             );
         }
         assert!(matches!(
-            steps(r#"(rule (retract (xyz.n notebook:1 entry: (:entry block:a key: "N1" by: :position))))"#)
+            steps(r#"(rule (retract (xyz.n {:of notebook:1 :entry (:entry {:of block:a :key "N1" :by :position})})))"#)
                 .unwrap()
                 .as_slice(),
             [Step::Retract(_)]
         ));
         assert!(matches!(
-            steps("(rule (retract (xyz.n ?b entry: (:entry ?x key: ?p by: :position))) (xyz.c ?b at: ?p on: ?x))")
+            steps("(rule (retract (xyz.n {:of ?b :entry (:entry {:of ?x :key ?p :by :position})})) (xyz.c {:of ?b :at ?p :on ?x}))")
                 .unwrap()
                 .as_slice(),
             [Step::Induce(_)]
@@ -5261,13 +5264,13 @@ mod tests {
     #[test]
     fn it_retracts_every_field_of_a_concept_named_by_its_entity() {
         assert!(matches!(
-            steps("(rule (retract (xyz.block ?b source: ?s.1 notebook: ?n.1)) (xyz.remove ?c subject: ?b))")
+            steps("(rule (retract (xyz.block {:of ?b :source ?s.1 :notebook ?n.1})) (xyz.remove {:of ?c :subject ?b}))")
                 .unwrap()
                 .as_slice(),
             [Step::Induce(_), Step::Induce(_)]
         ));
         assert!(matches!(
-            steps("(rule (retract (xyz.block block:1 source: ?s.1 notebook: ?n.1)))")
+            steps("(rule (retract (xyz.block {:of block:1 :source ?s.1 :notebook ?n.1})))")
                 .unwrap()
                 .as_slice(),
             [Step::Write(_), Step::Write(_)]
@@ -5275,7 +5278,7 @@ mod tests {
         // Some fields named and not others is a write that leaves fields
         // out.
         assert!(matches!(
-            steps(r#"(rule (retract (xyz.block block:1 source: "x" notebook: ?n.1)))"#),
+            steps(r#"(rule (retract (xyz.block {:of block:1 :source "x" :notebook ?n.1})))"#),
             Err(Error::Refused(why)) if why.contains("a write says every field")
         ));
     }
@@ -5311,11 +5314,13 @@ mod tests {
     fn it_refuses_a_write_that_leaves_a_field_out() {
         // `?l.1` is how a field an expansion added and nothing binds reads.
         assert!(matches!(
-            steps("(rule (assert (xyz.todo ?t list: ?l.1 state: :done)) (xyz.go ?t on: :yes))"),
+            steps(
+                "(rule (assert (xyz.todo {:of ?t :list ?l.1 :state :done})) (xyz.go {:of ?t :on :yes}))"
+            ),
             Err(Error::Refused(_))
         ));
         assert!(matches!(
-            steps("(rule (assert (xyz.todo todo:1 list: ?l.1 state: :done)))"),
+            steps("(rule (assert (xyz.todo {:of todo:1 :list ?l.1 :state :done})))"),
             Err(Error::Refused(_))
         ));
     }
@@ -5323,11 +5328,13 @@ mod tests {
     #[test]
     fn it_refuses_a_variable_only_unless_names() {
         assert!(matches!(
-            steps("(rule (report (xyz.a ?a n: ?n)) (xyz.a ?a n: ?n) (unless (xyz.b ?a n: ?m)))"),
+            steps(
+                "(rule (report (xyz.a {:of ?a :n ?n})) (xyz.a {:of ?a :n ?n}) (unless (xyz.b {:of ?a :n ?m})))"
+            ),
             Err(Error::Refused(_))
         ));
         assert!(
-            steps("(rule (report (xyz.a ?a n: ?n)) (xyz.a ?a n: ?n) (unless (xyz.b ?a n: _)))")
+            steps("(rule (report (xyz.a {:of ?a :n ?n})) (xyz.a {:of ?a :n ?n}) (unless (xyz.b {:of ?a :n _})))")
                 .is_ok()
         );
     }
@@ -5335,7 +5342,7 @@ mod tests {
     #[test]
     fn it_refuses_a_report_of_what_no_premise_binds() {
         assert!(matches!(
-            steps("(rule (report (xyz.a ?a n: ?m)) (xyz.a ?a n: ?n))"),
+            steps("(rule (report (xyz.a {:of ?a :n ?m})) (xyz.a {:of ?a :n ?n}))"),
             Err(Error::Refused(_))
         ));
     }

@@ -79,7 +79,7 @@ fn it_names_and_encodes_every_fixture_form_as_recorded() {
             (None, None) => break,
             (recorded, found) => assert_eq!(
                 found, recorded,
-                "a form's entity or the bytes of its value moved (left: now, right: recorded)"
+                "a form's entity or the bytes of its value moved (left: left: now, right: recorded)"
             ),
         }
         count += 1;

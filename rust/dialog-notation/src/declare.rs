@@ -134,7 +134,7 @@ pub struct Line {
     /// The attribute's cardinality, `one` or `many`, as Dialog-DB reads
     /// it. A line of a concept or a command always writes
     /// `cardinality:`, so for one it is what was written. A concept
-    /// written as a read of a domain, `(xyz.todo ?t text: ?x)`, says none,
+    /// written as a read of a domain, `(xyz.todo {:of ?t :text ?x})`, says none,
     /// and is `many`, since such a read takes every claim.
     /// None only where the line does not compile.
     pub cardinality: Option<String>,
@@ -166,7 +166,7 @@ pub struct Key {
     /// What a key is, `by:`: `name` or `position`.
     pub by: String,
     /// The parameter name of the head field that holds the key, `key:` of
-    /// `(notebook/blocks ?n key: ?k block: ?b)`: the field whose variable
+    /// `(notebook/blocks {:of ?n :key ?k :block ?b})`: the field whose variable
     /// stands in the line's attribute name. `None` where the key is a
     /// constant of the line itself.
     pub parameter_name: Option<String>,

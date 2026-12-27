@@ -135,18 +135,18 @@ pub type Path = Vec<Segment>;
 /// others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
-    /// A part with no parameter name, or the first of them written `of:`.
+    /// A part, or what the struct a call is applied to holds under `:of`.
     Item {
-        /// Which of the parts with no parameter name.
+        /// Which of the parts.
         at: usize,
-        /// Where `of:` is, when it was written.
+        /// Where `:of` is, when it was written.
         of: Option<Point>,
     },
-    /// A named part.
+    /// A field of the struct a call is applied to alone.
     Term {
-        /// Its parameter name.
+        /// Its name.
         name: String,
-        /// Where the parameter name is.
+        /// Where its key is.
         at: Point,
     },
 }

@@ -217,8 +217,8 @@ fn labelled(printed: &str) -> Option<String> {
 fn it_shows_each_restored_check_failing_on_what_it_forbids() {
     // answer_shapes.rs: `!printed.contains("dialog.n.") && labelled(&printed).is_none()`.
     let agreed = |printed: &str| !printed.contains("dialog.n.") && labelled(printed).is_none();
-    assert!(!agreed(r#"(xyz.t x:1 name: "A")"#));
-    assert!(!agreed(r#"(xyz.t x:1 num: 7)"#));
+    assert!(!agreed(r#"(xyz.t {:of x:1 :name "A"})"#));
+    assert!(!agreed(r#"(xyz.t {:of x:1 :num 7})"#));
     assert!(!agreed(r#"(x:1 :t/name "A" num: 7)"#));
     assert!(!agreed(r#"(dialog.n.report x:1 :t/name "A")"#));
     assert!(agreed(r#"(x:1 :t/name "A" :t/num 7)"#));
@@ -237,7 +237,7 @@ fn it_shows_each_restored_check_failing_on_what_it_forbids() {
         r#"(id:table/book/s1!E1 :table/cell {:at "E1" :content "Note" :sheet id:table/book/sheet1})"#
     ]));
     assert!(!e1(&[
-        r#"(concept.table c:1 cell: {:at "E1" :content "Note" :sheet id:table/book/sheet1})"#
+        r#"(concept.table {:of c:1 :cell {:at "E1" :content "Note" :sheet id:table/book/sheet1}})"#
     ]));
     assert!(e1(&[
         r#"(c:1 :table/cell {:at "E1" :content "Note" :sheet id:table/book/sheet1})"#
@@ -249,7 +249,7 @@ fn it_shows_each_restored_check_failing_on_what_it_forbids() {
     let found =
         |change: &str| change.contains(r#":task/tag* "home""#) && change.starts_with("(retract");
     assert!(found(r#"(retract (t:2 :task/tag* "home"))"#));
-    assert!(!found(r#"(retract (task t:2 tag: "home"))"#));
+    assert!(!found(r#"(retract (task {:of t:2 :tag "home"}))"#));
 }
 
 /// H1 (d342eaa7c and 253e225f4). A `float` sum and its `unless` split

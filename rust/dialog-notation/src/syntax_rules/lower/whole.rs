@@ -63,7 +63,7 @@ pub const VALUE_ATTRIBUTE: &str = "syntax.form/value";
 /// The relation a form is kept under with its keyword pairs as named
 /// parts: the value of the form's word applied to the parts before the
 /// pairs, each pair a named part, `(app/do #{…} :name :x (p))` kept as
-/// `(app/do #{…} name: :x)` is. The pairs are worked out once, where the
+/// `(app/do {:of #{…} :name :x})` is. The pairs are worked out once, where the
 /// form is kept ([`keyed`]), and read by key as any record is:
 /// `(?f :syntax-form/keyed {:operand {:terms {:name ?name}}})`.
 pub const KEYED: &str = "syntax-form/keyed";

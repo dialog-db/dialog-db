@@ -2632,8 +2632,8 @@ async fn it_elects_one_of_two_writes_of_one_round_whatever_their_order() -> Resu
             )
             .await?,
             vec![
-                "(xyz.todo todo:1 state: :done)",
-                "(xyz.todo todo:1 state: :open)",
+                "(xyz.todo {:of todo:1 :state :done})",
+                "(xyz.todo {:of todo:1 :state :open})",
             ],
             "both writes are in the cell"
         );
@@ -2845,7 +2845,7 @@ async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<(
     repointed.submit(second).await?;
     assert_eq!(
         report(&mut repointed, every).await?,
-        vec!["(xyz.name name:todo referent: concept:b)"]
+        vec!["(xyz.name {:of name:todo :referent concept:b})"]
     );
 
     let mut twice = Notebook::open().await?;
@@ -2854,8 +2854,8 @@ async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<(
     assert_eq!(
         report(&mut twice, every).await?,
         vec![
-            "(xyz.name name:todo referent: concept:a)",
-            "(xyz.name name:todo referent: concept:b)",
+            "(xyz.name {:of name:todo :referent concept:a})",
+            "(xyz.name {:of name:todo :referent concept:b})",
         ]
     );
     assert_eq!(
@@ -2929,7 +2929,7 @@ async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
     let mut entities = Vec::new();
     for text in [
         "(todo ?t)",
-        "(todo state: :open ?t)",
+        "(todo {:state :open :of ?t})",
         "(done ?t)",
         "[todo ?t]",
     ] {

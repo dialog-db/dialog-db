@@ -51,7 +51,7 @@ async fn lists() -> Result<Notebook> {
              (assert (own:{list} :o/name \"own {list}\"))
              (assert (page:{list} :p/log log:{list} :p/at 100
                       :p/from \"n1100\" :p/to \"n1110\"))
-             (assert (page:all :p/logs* log:{list}))"
+             (assert (page:all {{:of :p/logs* :log{list}}}))"
         ))
         .await?;
     }

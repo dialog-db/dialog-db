@@ -680,7 +680,7 @@ pub(crate) fn position(key: &Syntax) -> Option<String> {
 }
 
 /// The fact `fact`, a read or a write, as the engine
-/// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`.
+/// reads one: `(demo.grocery {:of ?item :done (:one (:boolean ?done))})`.
 pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
     let (operator, label, key) = match &fact.the {
         The::Attribute(attribute) => {
@@ -877,7 +877,7 @@ fn reported(held: &Syntax) -> Option<Syntax> {
 }
 
 /// A formula, a constraint or a type as the engine reads one:
-/// `(?d boolean-not ?f)` is `(:boolean-not ?d is: ?f)`.
+/// `(?d boolean-not ?f)` is `(:boolean-not {:of ?d :is ?f})`.
 pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
     let tree = premise.form();
     let label = |word: &str| syntax::entity(&format!("{word}:")).map(Syntax::Constant);

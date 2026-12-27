@@ -262,7 +262,7 @@ async fn rename_to_the_same_title<S: PeerSpace>(
         assert_eq!(
             rename(session, peer, "Buy milk", "Buy milk", retract_first).await?,
             vec![text("Buy milk")],
-            "renamed to its own title, the task keeps it (retract fires first: {retract_first})"
+            "renamed to its own title, the task keeps it (retract {:of fires :first {retract_first}})"
         );
     }
     Ok(())
@@ -277,7 +277,7 @@ async fn rename_to_another_title<S: PeerSpace>(
         assert_eq!(
             rename(session, peer, "Buy milk", "Buy oat milk", retract_first).await?,
             vec![text("Buy oat milk")],
-            "renamed, the task holds the new title alone (retract fires first: {retract_first})"
+            "renamed, the task holds the new title alone (retract {:of fires :first {retract_first}})"
         );
     }
     Ok(())
@@ -440,7 +440,7 @@ async fn retag_to_another_tag<S: PeerSpace>(
         assert_eq!(
             retag(session, peer, "errand", "work", retract_first).await?,
             vec![text("home"), text("work")],
-            "retagged, the task holds the new tag and not the old (retract fires first: {retract_first})"
+            "retagged, the task holds the new tag and not the old (retract {:of fires :first {retract_first}})"
         );
     }
     Ok(())
@@ -456,7 +456,7 @@ async fn retag_to_the_same_tag<S: PeerSpace>(
         assert_eq!(
             retag(session, peer, "errand", "errand", retract_first).await?,
             vec![text("errand"), text("home")],
-            "retagged to the tag it has, the task keeps it (retract fires first: {retract_first})"
+            "retagged to the tag it has, the task keeps it (retract {:of fires :first {retract_first}})"
         );
     }
     Ok(())
@@ -570,7 +570,7 @@ async fn replace_a_record<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
                 vec![text("done")],
                 vec![Value::Entity(list())]
             ),
-            "the replaced record keeps its title and list, its state done (retract fires first: {retract_first})"
+            "the replaced record keeps its title and list, its state done (retract {:of fires :first {retract_first}})"
         );
     }
     Ok(())
@@ -1035,12 +1035,12 @@ async fn rename_in_a_layer_cases<S: PeerSpace>(
         assert_eq!(
             rename_in_a_layer(session, peer, "Buy milk", "Buy milk", retract_first).await?,
             vec![text("Buy milk")],
-            "renamed to its own title in the layer, the task keeps it (retract fires first: {retract_first})"
+            "renamed to its own title in the layer, the task keeps it (retract {:of fires :first {retract_first}})"
         );
         assert_eq!(
             rename_in_a_layer(session, peer, "Buy milk", "Buy oat milk", retract_first).await?,
             vec![text("Buy oat milk")],
-            "renamed in the layer, the task holds the new title alone (retract fires first: {retract_first})"
+            "renamed in the layer, the task holds the new title alone (retract {:of fires :first {retract_first}})"
         );
     }
     Ok(())

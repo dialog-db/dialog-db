@@ -146,7 +146,11 @@ impl Form {
         if alone && matches!(self.head(), Some(name) if name.contains('/')) {
             return None;
         }
-        if self.parts().iter().any(|part| matches!(part, Part::Bare(_))) {
+        if self
+            .parts()
+            .iter()
+            .any(|part| matches!(part, Part::Bare(_)))
+        {
             return None;
         }
         fields
@@ -1024,9 +1028,9 @@ fn form(
         // Written with no space, `...?rest`, it is the same node.
         dotted if !word && dotted.starts_with(REST) => {
             let joined = &dotted[REST.len()..];
-            let takes = tokens.get(*at).is_some_and(|next| {
-                !matches!(next.text.as_str(), ")" | "]" | "}")
-            });
+            let takes = tokens
+                .get(*at)
+                .is_some_and(|next| !matches!(next.text.as_str(), ")" | "]" | "}"));
             let (taken, inside) = match (joined.is_empty(), takes) {
                 (false, _) => (
                     atom(joined),
@@ -1175,7 +1179,7 @@ mod tests {
 
     #[test]
     fn it_reads_and_prints_a_form_the_same() {
-        let text = r#"(rule description: "adds one" (assert (xyz.counter ?c count: (+ ?n : 1))) (increment (xyz.counter ?c)) (xyz.counter ?c count: (:natural ?n)))"#;
+        let text = r#"(rule (assert (xyz.counter {:of ?c :count (+ ?n 1)})) (increment (xyz.counter ?c)) (xyz.counter {:of ?c :count (:natural ?n)}))"#;
         let forms = read(text).unwrap();
         assert_eq!(forms.len(), 1);
         assert_eq!(forms[0].to_string(), text);
@@ -1183,7 +1187,7 @@ mod tests {
 
     #[test]
     fn it_tells_a_label_from_an_entity_and_a_keyword() {
-        let forms = read("(xyz.todo todo:1 list: list:home state: :open)").unwrap();
+        let forms = read("(xyz.todo {:of todo:1 :list list:home :state :open})").unwrap();
         assert_eq!(
             forms[0].named(),
             vec![
@@ -1203,26 +1207,22 @@ mod tests {
         assert_eq!(Form::symbol("xyz.todo/text").kind(), Some(Kind::Attribute));
     }
 
-    /// One call, two ways to write it: the part with no parameter name is `of:`.
+    /// The `:of` of the struct a call is applied to alone is found wherever
+    /// it is written.
     #[test]
-    fn it_reads_the_primary_with_or_without_its_label() {
-        let bare = &read("(todo ?t state: :open)").unwrap()[0];
-        let labelled = &read("(todo state: :open of: ?t)").unwrap()[0];
-        for form in [bare, labelled] {
+    fn it_reads_the_of_of_a_struct_in_any_place() {
+        for text in [
+            "(todo {:of ?t :state :open})",
+            "(todo {:state :open :of ?t})",
+        ] {
+            let form = &read(text).unwrap()[0];
             assert_eq!(form.bare(), vec![&Form::Variable("t".into())]);
             assert_eq!(form.named(), vec![("state", &Form::Label("open".into()))]);
         }
-        // Beside a part with no parameter name, `of:` is a parameter name like any other.
-        let twice = &read("(fam.parent ?a of: ?b)").unwrap()[0];
-        assert_eq!(twice.bare(), vec![&Form::Variable("a".into())]);
-        assert_eq!(twice.named().len(), 1);
     }
 
     /// A struct is a value like 5 beside another part: its entries are
-    /// not the named parts of what it is passed to. A call's one part
-    /// written as a struct of field names is the call
-    /// (the maintainer, 2026-12-01): `(expand {:note ?n})` is
-    /// `(expand note: ?n)`.
+    /// not those of what it is passed to.
     #[test]
     fn it_reads_a_struct_as_the_part_it_is() {
         let form = &read("(expand ?x {:note ?n})").unwrap()[0];
@@ -1231,15 +1231,10 @@ mod tests {
         };
         assert_eq!(entries.len(), 1);
         assert!(form.named().is_empty());
-        assert_eq!(
-            &read("(expand {:note ?n})").unwrap()[0],
-            &read("(expand note: ?n)").unwrap()[0]
-        );
     }
 
     /// A struct's key that is a name is spelled as a label, and is the
-    /// name: `{:of ?t :list ?l}` is what `(todo ?t list: ?l)` is sugar
-    /// for. Any other key is the form it is.
+    /// name. Any other key is the form it is.
     #[test]
     fn it_reads_a_map_by_keyword_or_by_pair() {
         let text = r#"{:name "Ada" :xyz.person/age 36 "N1" true [1 2] ?x}"#;
@@ -1263,7 +1258,7 @@ mod tests {
             ("{of: ?t list: ?l}", "of"),
             ("{:of ?t list: ?l}", "list"),
             ("{pinned}", "pinned"),
-            ("(xyz.note ?n about: {author: ?who})", "author"),
+            ("(xyz.note {:of ?n :about {author: ?who}})", "author"),
         ] {
             assert!(
                 matches!(read(text), Err(Error::Read(why))
@@ -1425,8 +1420,7 @@ mod tests {
     /// back as the same text. Any other escape is refused.
     #[test]
     fn it_reads_a_text_that_spans_lines() {
-        let source =
-            "(xyz.el el:1 source: \"render() {\n  return `<p class=\\\"a\\\">${\\\\n}</p>`;\n}\")";
+        let source = "(xyz.el {:of el:1 :source \"render() {\n  return `<p class=\\\"a\\\">${\\\\n}</p>`;\n}\"})";
         let forms = read(source).unwrap();
         let text = "render() {\n  return `<p class=\"a\">${\\n}</p>`;\n}";
         assert_eq!(forms[0].at("source"), Some(&Form::Text(text.into())));

@@ -595,7 +595,7 @@ async fn a_form_with_an_expansion_and_a_result_is_both() -> Result<()> {
     assert_eq!(
         made,
         [
-            r#"(induce assert: #{(?p :greeting/text "hello")})"#,
+            r#"(induce {:assert #{(?p :greeting/text "hello")}})"#,
             r#"(app/said ?p "hi")"#
         ]
     );
@@ -3261,7 +3261,7 @@ async fn a_member_of_the_rest_of_a_call_is_one_of_its_parts() -> Result<()> {
     // says none (`design/macros/engine-gaps.md`).
     comes_to(
         &[Eval::Inverted],
-        &[(each, "(app/ask 1 b: 3)", Ok(&["(app/one 1)"]))],
+        &[(each, "(app/ask {:of 1 :b 3})", Ok(&["(app/one 1)"]))],
     )
     .await
 }

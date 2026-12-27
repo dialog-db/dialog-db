@@ -1655,15 +1655,13 @@ fn fill_scoped(
             }
             Syntax::Map(filled)
         }
-        Syntax::Application(operator, operand) => {
-            Syntax::Application(
-                Box::new(fill_scoped(operator, scope, fresh, order)?),
-                Parameters {
-                    items: fill_run(&operand.items, scope, fresh, order, Placed::InOrder)?,
-                    ..Parameters::default()
-                },
-            )
-        }
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(fill_scoped(operator, scope, fresh, order)?),
+            Parameters {
+                items: fill_run(&operand.items, scope, fresh, order, Placed::InOrder)?,
+                ..Parameters::default()
+            },
+        ),
         literal => {
             burn_or_spent(burn_copy(literal))?;
             literal.clone()
@@ -1720,12 +1718,17 @@ mod tests {
         let held = parse(&format!("`{text}"))
             .unwrap_or_else(|error| panic!("{text}: {error}"))
             .remove(0);
-        held.operand().unwrap().items[0].clone()
+        held.operand().unwrap().items[0].structured()
     }
 
     fn rewrite(tree: &str, pattern: &str, template: &str) -> Option<String> {
         let bindings = matches(&one(tree), &one(pattern), Bindings::new())?;
-        Some(fill(&one(template), &bindings, "s").unwrap().to_string())
+        Some(
+            fill(&one(template), &bindings, "s")
+                .unwrap()
+                .folded()
+                .to_string(),
+        )
     }
 
     #[test]
@@ -1762,12 +1765,12 @@ mod tests {
     fn it_ties_a_parameter_to_a_field_by_the_variable_not_the_name() {
         assert_eq!(
             rewrite(
-                "(task ?mine title: \"Buy milk\")",
-                "(task ?t title: ?x)",
-                "(xyz.todo ?t text: (:last (:text ?x)))"
+                "(task {:of ?mine :title \"Buy milk\"})",
+                "(task {:of ?t :title ?x})",
+                "(xyz.todo {:of ?t :text (:last (:text ?x))})"
             )
             .as_deref(),
-            Some("(xyz.todo ?mine text: (:last (:text \"Buy milk\")))")
+            Some("(xyz.todo {:of ?mine :text (:last (:text \"Buy milk\"))})")
         );
     }
 
@@ -1775,28 +1778,32 @@ mod tests {
     fn it_renames_a_variable_the_pattern_did_not_bind() {
         assert_eq!(
             rewrite(
-                "(todo ?t)",
-                "(todo ?t text: (option ?x))",
-                "(xyz.todo ?t text: ?x)"
+                "(app/todo {:of ?t})",
+                "(app/todo {:of ?t :text (option ?x)})",
+                "(xyz.todo {:of ?t :text ?x})"
             )
             .as_deref(),
-            Some("(xyz.todo ?t text: ?x[s])")
+            Some("(xyz.todo {:of ?t :text ?x[s]})")
         );
     }
 
     #[test]
-    fn it_takes_the_labelled_parts_a_pattern_does_not_name() {
+    fn it_takes_the_parts_a_pattern_does_not_name() {
         assert_eq!(
             rewrite(
-                "(add (todo list: list:home text: \"x\"))",
+                "(add (todo {:list list:home :text \"x\"}))",
                 "(?command (?concept ... ?fields))",
                 "(?command.domain _ ... ?fields)"
             )
             .as_deref(),
-            Some("(?command.domain[s] _ list: list:home text: \"x\")")
+            Some("(?command.domain[s] _ {:list list:home :text \"x\"})")
         );
         assert_eq!(
-            rewrite("(todo ?t colour: ?c)", "(todo ?t text: ?x)", "x"),
+            rewrite(
+                "(todo {:of ?t :colour ?c})",
+                "(todo {:of ?t :text ?x})",
+                "x"
+            ),
             None
         );
     }
@@ -1814,14 +1821,14 @@ mod tests {
                 "(rule (all ... (report ?head)) ... ?premise)",
             ),
             (
-                "(task ?mine title: \"Buy milk\")",
-                "(task ?t title: ?x)",
-                "(xyz.todo ?t text: (:last (:text ?x)))",
+                "(task {:of ?mine :title \"Buy milk\"})",
+                "(task {:of ?t :title ?x})",
+                "(xyz.todo {:of ?t :text (:last (:text ?x))})",
             ),
             (
-                "(add (todo list: list:home text: \"x\"))",
+                "(add (todo {:list list:home :text \"x\"}))",
                 "(?command (?concept ... ?fields))",
-                "(command ?command about: ?concept ... ?fields)",
+                "(command ?command ?concept ... ?fields)",
             ),
         ] {
             let (call, pattern, template) = (one(call), one(pattern), one(template));
@@ -1842,9 +1849,9 @@ mod tests {
     #[test]
     fn it_gives_back_a_part_the_call_left_out_as_the_templates_own_variable() {
         let (call, pattern, template) = (
-            one("(task ?mine)"),
-            one("(task ?t title: (option ?x))"),
-            one("(xyz.todo ?t text: (:last (:text ?x)))"),
+            one("(app/task {:of ?mine})"),
+            one("(app/task {:of ?t :title (option ?x)})"),
+            one("(xyz.todo {:of ?t :text (:last (:text ?x))})"),
         );
         let became = fill(
             &template,
@@ -1854,24 +1861,25 @@ mod tests {
         .unwrap();
         let took = matches(&became, &template, Bindings::new()).unwrap();
         assert_eq!(
-            fill(&one("(task ?t title: ?x)"), &took, "s")
+            fill(&one("(task {:of ?t :title ?x})"), &took, "s")
                 .unwrap()
+                .folded()
                 .to_string(),
-            "(task ?mine title: ?x[s])"
+            "(task {:of ?mine :title ?x[s]})"
         );
     }
 
     #[test]
-    fn it_refuses_a_label_the_template_and_the_rest_both_say() {
+    fn it_refuses_a_key_the_template_and_the_rest_both_say() {
         let bindings = matches(
-            &one("(add (todo state: :done text: \"x\"))"),
-            &one("(?command (?concept ... ?fields))"),
+            &one("(add (todo {:state :done :text \"x\"}))"),
+            &one("(?command (?concept {... ?fields}))"),
             Bindings::new(),
         )
         .unwrap();
         assert!(matches!(
             fill(
-                &one("(xyz.todo _ state: :open ... ?fields)"),
+                &one("(xyz.todo {:of _ :state :open ... ?fields})"),
                 &bindings,
                 "s"
             ),
@@ -1879,27 +1887,69 @@ mod tests {
         ));
     }
 
-    /// A named part of a pattern that is not a variable has to be
-    /// there and be what it says: `(f ?x state: :done)` does not match
-    /// `(f a)`. A variable under a parameter name may be left out.
+    /// A field of a pattern has to be there and be what it says:
+    /// `(app/f {:of ?x :state :done})` does not match `(app/f {:of a})`, nor
+    /// `(app/f a)`, which has no struct. One written `(option p)` may be left
+    /// out.
     #[test]
-    fn it_matches_a_labelled_literal_only_where_it_is_written() {
-        let pattern = one("(f ?x state: :done)");
-        assert!(matches(&one("(f a)"), &pattern, Bindings::new()).is_none());
-        assert!(matches(&one("(f a state: :open)"), &pattern, Bindings::new()).is_none());
-        assert!(matches(&one("(f a state: :done)"), &pattern, Bindings::new()).is_some());
+    fn it_matches_a_field_only_where_it_is_written() {
+        let pattern = one("(app/f {:of ?x :state :done})");
+        assert!(matches(&one("(app/f {:of a})"), &pattern, Bindings::new()).is_none());
+        assert!(
+            matches(
+                &one("(app/f {:of a :state :open})"),
+                &pattern,
+                Bindings::new()
+            )
+            .is_none()
+        );
+        assert!(
+            matches(
+                &one("(app/f {:of a :state :done})"),
+                &pattern,
+                Bindings::new()
+            )
+            .is_some()
+        );
+        for pattern in ["(app/f {:of ?x})", "(app/f {:of ?x :state (option _)})"] {
+            assert!(matches(&one("(app/f a)"), &one(pattern), Bindings::new()).is_none());
+        }
         // A part of variables has to be there as well, but one written
         // `(option p)`.
-        assert!(matches(&one("(f a)"), &one("(f ?x state: ?s)"), Bindings::new()).is_none());
-        assert!(matches(&one("(f a)"), &one("(f ?x state: _)"), Bindings::new()).is_none());
-        for pattern in ["(f ?x state: (option ?s))", "(f ?x state: (option _))"] {
-            assert!(matches(&one("(f a)"), &one(pattern), Bindings::new()).is_some());
-            assert!(matches(&one("(f a state: :open)"), &one(pattern), Bindings::new()).is_some());
+        assert!(
+            matches(
+                &one("(app/f {:of a})"),
+                &one("(app/f {:of ?x :state ?s})"),
+                Bindings::new()
+            )
+            .is_none()
+        );
+        assert!(
+            matches(
+                &one("(app/f {:of a})"),
+                &one("(app/f {:of ?x :state _})"),
+                Bindings::new()
+            )
+            .is_none()
+        );
+        for pattern in [
+            "(app/f {:of ?x :state (option ?s)})",
+            "(app/f {:of ?x :state (option _)})",
+        ] {
+            assert!(matches(&one("(app/f {:of a})"), &one(pattern), Bindings::new()).is_some());
+            assert!(
+                matches(
+                    &one("(app/f {:of a :state :open})"),
+                    &one(pattern),
+                    Bindings::new()
+                )
+                .is_some()
+            );
         }
         assert!(
             matches(
-                &one("(f a state: :open)"),
-                &one("(f ?x state: (option :done))"),
+                &one("(app/f {:of a :state :open})"),
+                &one("(app/f {:of ?x :state (option :done)})"),
                 Bindings::new()
             )
             .is_none()
@@ -2131,8 +2181,8 @@ mod tests {
         let template = "(rule (all ... ?e) ... ?w)";
         for pattern in [
             "(do {:effect #{... ?e} :when (option #{... ?w})})",
-            "(do effect: #{... ?e} when: (option #{... ?w}))",
-            "(do effect: #{... ?e} when: (option [... ?w]))",
+            "(do {:effect #{... ?e} :when (option #{... ?w})})",
+            "(do {:effect #{... ?e} :when (option [... ?w])})",
         ] {
             assert_eq!(
                 rewrite("(do {:effect #{x}})", pattern, template).as_deref(),
@@ -2142,7 +2192,7 @@ mod tests {
         }
         for pattern in [
             "(do {:effect #{... ?e} :when (option #{... ?w})})",
-            "(do effect: #{... ?e} when: (option #{... ?w}))",
+            "(do {:effect #{... ?e} :when (option #{... ?w})})",
         ] {
             assert_eq!(
                 rewrite("(do {:effect #{x} :when #{p}})", pattern, template).as_deref(),
@@ -2160,9 +2210,9 @@ mod tests {
             "(do {:effect #{... ?e} :when #{... ?w}})",
             "(do {:effect #{... ?e} :when #{... (a ?w)}})",
             "(do {:effect #{... ?e} :when #{... (a ?w) ... (b ?v)}})",
-            "(do effect: #{... ?e} when: #{... ?w})",
-            "(do effect: #{... ?e} when: [... ?w])",
-            "(do effect: #{... ?e} when: {?k ?v})",
+            "(do {:effect #{... ?e} :when #{... ?w}})",
+            "(do {:effect #{... ?e} :when [... ?w]})",
+            "(do {:effect #{... ?e} :when {?k ?v}})",
         ] {
             assert_eq!(
                 rewrite("(do {:effect #{x}})", pattern, "x"),
@@ -2197,7 +2247,7 @@ mod tests {
             None
         );
         assert_eq!(
-            rewrite("(do {:effect #{x}})", "(do effect: ?e when: #{p})", "x"),
+            rewrite("(do {:effect #{x}})", "(do {:effect ?e :when #{p}})", "x"),
             None
         );
         assert_eq!(rewrite("(m {:a 1})", "(m {:a ?a :b #{p}})", "x"), None);
@@ -2254,12 +2304,12 @@ mod tests {
                 "(out {:effect ?e :when #{} ... ?rest})"
             )
             .as_deref(),
-            Some("(out doc: \"d\" effect: #{x} name: :y when: #{})")
+            Some("(out {:doc \"d\" :effect #{x} :name :y :when #{}})")
         );
         assert_eq!(
             rewrite(
                 "(do {:effect #{x} :name :y})",
-                "(do effect: ?e ... ?rest)",
+                "(do {:effect ?e ... ?rest})",
                 "(m 1 {:z 1 ... ?rest})"
             )
             .as_deref(),
@@ -2276,7 +2326,7 @@ mod tests {
         );
         assert_eq!(
             rewrite("(m :name 1)", "(m ?k ?v)", "(n {?k ?v})").as_deref(),
-            Some("(n name: 1)")
+            Some("(n {:name 1})")
         );
         // A key the template writes and the rest brings is refused.
         let bindings = matches(
@@ -2306,7 +2356,7 @@ mod tests {
                 "(out {:when #{... ?premise} :head ?head ... {?key ?value}})"
             )
             .as_deref(),
-            Some("(out doc: \"d\" head: (?i :a 1) name: :x/y when: #{(p ?i) (q ?i)})")
+            Some("(out {:doc \"d\" :head (?i :a 1) :name :x/y :when #{(p ?i) (q ?i)}})")
         );
         // None of either, and a run given back.
         assert_eq!(
@@ -2421,7 +2471,7 @@ mod tests {
     /// either order.
     #[dialog_common::test]
     fn it_keeps_what_a_pattern_means_when_the_pattern_is_kept_as_a_value() {
-        let held = |text: &str| parse(text).unwrap().remove(0);
+        let held = |text: &str| parse(text).unwrap().remove(0).structured();
         let forms = [
             "(app/do {:effect #{(assert 1) (retract 2) (assert 3)} :when #{(a) (b)}})",
             "(app/do {:effect #{(retract 2)} :when #{(a)}})",
@@ -2438,7 +2488,9 @@ mod tests {
         ] {
             let written = held(pattern);
             let value = written.value().expect("a pattern is kept as a value");
-            let read = Syntax::try_from(&value).expect("its value reads back");
+            let read = Syntax::try_from(&value)
+                .expect("its value reads back")
+                .structured();
             // Read back it is the pattern a backtick holds, `...` and
             // its form one member of the set.
             let pattern_of = |quoted: &Syntax| quoted.operand().unwrap().items[0].clone();

@@ -46,8 +46,8 @@
 //! written, as [`Parameters::items`], so `A` and `A B`
 //! have one shape. `of:` is the parameter name of the part with no label: where
 //! no part is written without one, the part named `of:` is the
-//! first item, and `(todo ?t state: :open)` and
-//! `(todo state: :open of: ?t)` are one tree.
+//! first item, and `(todo {:of ?t :state :open})` and
+//! `(todo {:state :open :of ?t})` are one tree.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -652,7 +652,7 @@ pub(crate) fn numbered(form: &Syntax) -> u64 {
 /// A node of the syntax tree.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Syntax {
-    /// An operator applied to parameters: `(todo ?t state: :open)`.
+    /// An operator applied to parameters: `(todo {:of ?t :state :open})`.
     Application(Box<Syntax>, Parameters),
     /// `?name`.
     Variable(String),
@@ -1564,28 +1564,24 @@ impl Syntax {
     /// alone by its fields: [`structured`](Self::structured) undone.
     pub(crate) fn folded(self) -> Syntax {
         match self {
-            Syntax::Application(operator, operand) => {
-                crate::pattern::called(Syntax::Application(
-                    Box::new(operator.folded()),
-                    Parameters {
-                        items: operand.items.into_iter().map(Syntax::folded).collect(),
-                        terms: operand
-                            .terms
-                            .into_iter()
-                            .map(|(name, held)| (name, held.folded()))
-                            .collect(),
-                    },
-                ))
-            }
+            Syntax::Application(operator, operand) => crate::pattern::called(Syntax::Application(
+                Box::new(operator.folded()),
+                Parameters {
+                    items: operand.items.into_iter().map(Syntax::folded).collect(),
+                    terms: operand
+                        .terms
+                        .into_iter()
+                        .map(|(name, held)| (name, held.folded()))
+                        .collect(),
+                },
+            )),
             Syntax::Map(entries) => Syntax::Map(
                 entries
                     .into_iter()
                     .map(|(key, value)| (key.folded(), value.folded()))
                     .collect(),
             ),
-            Syntax::Tuple(items) => {
-                Syntax::Tuple(items.into_iter().map(Syntax::folded).collect())
-            }
+            Syntax::Tuple(items) => Syntax::Tuple(items.into_iter().map(Syntax::folded).collect()),
             Syntax::Said(form, said) => Syntax::Said(
                 Box::new(form.folded()),
                 said.into_iter()
@@ -2040,45 +2036,51 @@ mod tests {
         data::entity(&format!("{name}:")).unwrap()
     }
 
-    /// The maintainer's example, node for node, but for where the part
-    /// with no parameter name is kept: among the items, where several such parts
-    /// have a place, and not under `of` among the terms.
+    /// A call as the value it is kept as: its operator, and the list of its
+    /// parts, a struct one of them.
     #[test]
     fn it_makes_the_tree_of_an_application() -> Result<(), Error> {
+        let reference = |name: &str| -> Result<Value, Error> {
+            data::record([
+                ("type", keyword("reference")),
+                ("name", data::symbol(name)?),
+            ])
+        };
+        let entry = |name: &str, held: Value| data::tuple([reference(name)?, held]);
         let expected = data::record([
             ("type", keyword("application")),
-            (
-                "operator",
-                data::record([
-                    ("type", keyword("reference")),
-                    ("name", data::symbol("todo")?),
-                ])?,
-            ),
+            ("operator", reference("todo")?),
             (
                 "operand",
-                data::record([
-                    ("type", keyword("parameters")),
+                data::tuple([data::record([
+                    ("type", keyword("map")),
                     (
-                        "items",
-                        data::tuple([data::record([
-                            ("type", keyword("variable")),
-                            ("name", data::text("t")),
-                        ])?])?,
+                        "entries",
+                        data::tuple([
+                            entry(
+                                "of",
+                                data::record([
+                                    ("type", keyword("variable")),
+                                    ("name", data::text("t")),
+                                ])?,
+                            )?,
+                            entry(
+                                "state",
+                                data::record([
+                                    ("type", keyword("constant")),
+                                    ("value", keyword("open")),
+                                ])?,
+                            )?,
+                        ])?,
                     ),
-                    (
-                        "terms",
-                        data::record([(
-                            "state",
-                            data::record([
-                                ("type", keyword("constant")),
-                                ("value", keyword("open")),
-                            ])?,
-                        )])?,
-                    ),
-                ])?,
+                ])?])?,
             ),
         ])?;
-        assert_eq!(one("(todo ?t state: :open)").value()?, expected);
+        assert_eq!(one("(todo {:of ?t :state :open})").value()?, expected);
+        assert_eq!(
+            Syntax::try_from(&expected)?,
+            one("(todo {:of ?t :state :open})")
+        );
         Ok(())
     }
 
@@ -2112,11 +2114,10 @@ mod tests {
     #[test]
     fn it_names_a_form_by_what_it_says() -> Result<(), Error> {
         let reference = |text: &str| one(text).reference();
-        let form = reference("(xyz.todo ?t list: ?l text: ?x)")?;
-        assert_eq!(form, reference("(xyz.todo ?t text: ?x list: ?l)")?);
-        assert_eq!(form, reference("(xyz.todo text: ?x ?t list: ?l)")?);
-        assert_eq!(form, reference("(xyz.todo text: ?x of: ?t list: ?l)")?);
-        assert_ne!(form, reference("(xyz.todo ?t list: ?l text: ?y)")?);
+        let form = reference("(xyz.todo {:of ?t :list ?l :text ?x})")?;
+        assert_eq!(form, reference("(xyz.todo {:of ?t :text ?x :list ?l})")?);
+        assert_eq!(form, reference("(xyz.todo {:text ?x :of ?t :list ?l})")?);
+        assert_ne!(form, reference("(xyz.todo {:of ?t :list ?l :text ?y})")?);
         assert_eq!(reference("{:a 1 :b 2}")?, reference("{:b 2 :a 1}")?);
         assert_eq!(reference("(f 1.50)")?, reference("(f 1.5)")?);
         // A parenthesis applies and a bracket does not.
@@ -2125,21 +2126,15 @@ mod tests {
         Ok(())
     }
 
-    /// One call written two ways is one tree. One part with no parameter name or
-    /// several, the shape is one.
+    /// The struct a call is applied to alone is one tree in whatever order
+    /// it is written.
     #[test]
-    fn it_reads_of_as_the_part_with_no_label() -> Result<(), Error> {
-        let bare = one("(todo ?t state: :open)");
-        let labelled = one("(todo state: :open of: ?t)");
-        assert_eq!(bare, labelled);
-        assert_eq!(bare.reference()?, labelled.reference()?);
-        assert_eq!(labelled.to_string(), "(todo ?t state: :open)");
-        // Beside a part with no parameter name, `of:` is a parameter name like any other.
-        let Syntax::Application(_, operand) = one("(fam.parent ?a of: ?b)") else {
-            panic!("an application");
-        };
-        assert_eq!(operand.items, vec![Syntax::Variable("a".into())]);
-        assert_eq!(operand.terms.get("of"), Some(&Syntax::Variable("b".into())));
+    fn it_reads_a_struct_in_any_order() -> Result<(), Error> {
+        let first = one("(todo {:of ?t :state :open})");
+        let last = one("(todo {:state :open :of ?t})");
+        assert_eq!(first, last);
+        assert_eq!(first.reference()?, last.reference()?);
+        assert_eq!(last.to_string(), "(todo {:of ?t :state :open})");
 
         for text in ["(a ?x)", "(a ?x) (b ?x)"] {
             let Syntax::Application(_, operand) = one(text) else {
@@ -2153,8 +2148,7 @@ mod tests {
 
     /// A struct is a value like 5 beside another part: it is an item,
     /// and what it holds are its entries and not the terms of what it is
-    /// passed to. As a call's one part, a struct of field names is the
-    /// call (the maintainer, 2026-12-01).
+    /// passed to.
     #[test]
     fn it_passes_a_struct_as_a_part() -> Result<(), Error> {
         let Syntax::Application(_, operand) = one("(expand ?x {:note ?n})") else {
@@ -2168,10 +2162,6 @@ mod tests {
                 Syntax::Variable("n".into())
             )])
         );
-        assert_eq!(
-            one("(expand {:note ?n})").reference()?,
-            one("(expand note: ?n)").reference()?
-        );
         Ok(())
     }
 
@@ -2181,8 +2171,7 @@ mod tests {
     /// key, and what follows it the value.
     #[test]
     fn it_keeps_three_dots_and_what_follows_as_one_part() -> Result<(), Error> {
-        let Syntax::Application(operator, operand) = one("(?name ?this label: _ ... ?fields)")
-        else {
+        let Syntax::Application(operator, operand) = one("(?name ?this _ ... ?fields)") else {
             panic!("an application");
         };
         assert_eq!(*operator, Syntax::Variable("name".into()));
@@ -2190,24 +2179,18 @@ mod tests {
             operand.items,
             vec![
                 Syntax::Variable("this".into()),
+                Syntax::Blank,
                 crate::pattern::rest(Syntax::Variable("fields".into())),
             ]
         );
-        assert_eq!(operand.terms.get("label"), Some(&Syntax::Blank));
         assert_eq!(
-            one("(?name ?this label: _ ... ?fields)").to_string(),
-            "(?name ?this ... ?fields label: _)"
+            one("(?name ?this _ ... ?fields)").to_string(),
+            "(?name ?this _ ... ?fields)"
         );
         // With nothing after it, it applies to `_`, and is the last
         // part.
-        assert_eq!(
-            one("(todo ?t list: ?l ...)").to_string(),
-            "(todo ?t ... _ list: ?l)"
-        );
-        assert_eq!(
-            one("(todo ?t list: ?l ...)"),
-            one("(todo ?t ... _ list: ?l)")
-        );
+        assert_eq!(one("(todo ?t ...)").to_string(), "(todo ?t ... _)");
+        assert_eq!(one("(todo ?t ...)"), one("(todo ?t ... _)"));
         // In a struct it is a key, and what follows it the value.
         assert_eq!(
             one("{:author ?who ... ?others}"),
@@ -2260,17 +2243,16 @@ mod tests {
         );
     }
 
-    /// A parameter name twice is refused, `of:` as any other: it would otherwise
-    /// be read as two parts with no parameter name.
+    /// A field a call's struct says twice is refused, `:of` as any other.
     #[test]
-    fn it_refuses_a_label_twice() {
+    fn it_refuses_a_field_twice() {
         assert_eq!(
-            refusal("(f a: 1 a: 2)"),
-            Error::Refused("(f a: 1 a: 2) says `a:` twice".into())
+            refusal("(f {:a 1 :a 2})"),
+            Error::Refused("(f {:a 1 :a 2}) says `:a` twice".into())
         );
         assert_eq!(
-            refusal("(f of: 1 of: 2)"),
-            Error::Refused("(f of: 1 of: 2) says `of:` twice".into())
+            refusal("(f {:of 1 :of 2})"),
+            Error::Refused("(f {:of 1 :of 2}) says `:of` twice".into())
         );
     }
 
@@ -2282,18 +2264,19 @@ mod tests {
     /// A name does not move with how a tree's bytes are laid out. It
     /// is the name of the tree as data, so it moved when a record's key
     /// became text and a struct's entries pairs, and again when the tree
-    /// came to be kept as Dialog-DB's composite value: these are the
-    /// names since.
+    /// came to be kept as Dialog-DB's composite value, and once more when
+    /// a call's parts became one list with a struct in it: these are the names
+    /// since.
     #[test]
     fn it_names_a_tree_apart_from_how_it_is_kept() -> Result<(), Error> {
         for (text, name) in [
             (
-                "(todo ?t state: :open)",
-                "form:9Un5DfjUwfoT164kEXGCky9jesHX4ouitmuzYgWBgyWu",
+                "(todo {:of ?t :state :open})",
+                "form:BuNzibXTf2dS4zJvLRw8HwVhfLpHsPat3SrmbqpEXC41",
             ),
             (
-                "(rule (xyz.todo ?t done: true) (xyz.todo ?t state: :done) (unless (f 1.5 x/y +)))",
-                "form:2q6BQJToSvhaNUnDLcRB3NoXvzd7aWLZkgCXkGdVruXn",
+                "(rule (xyz.todo {:of ?t :done true}) (xyz.todo {:of ?t :state :done}) (unless (f 1.5 x/y +)))",
+                "form:55NVHUfNCdBvcJT8pMzqUowPJixYG9f4MJxLEjwbfhKf",
             ),
         ] {
             assert_eq!(one(text).entity()?.as_str(), name, "{text}");
@@ -2306,14 +2289,11 @@ mod tests {
     /// back as `2`.
     #[test]
     fn it_keeps_a_tree_as_a_composite_value() -> Result<(), Error> {
-        let tree = one(r#"(f ?x 2.0 {:a [1 "b"]} label: _ ... ?rest)"#);
+        let tree = one(r#"(f ?x 2.0 {:a [1 "b"]} _ ... ?rest)"#);
         let kept = tree.value()?;
         assert!(matches!(&kept, Value::Composite(composite) if composite.is_map()));
         let back = Syntax::try_from(&kept)?;
-        assert_eq!(
-            back.to_string(),
-            r#"(f ?x 2 {:a [1 "b"]} ... ?rest label: _)"#
-        );
+        assert_eq!(back.to_string(), r#"(f ?x 2 {:a [1 "b"]} _ ... ?rest)"#);
         assert_eq!(back.value()?, kept);
         assert_eq!(back.reference()?, tree.reference()?);
         Ok(())
@@ -2404,21 +2384,28 @@ mod tests {
     /// a text escapes, labels, names, and forms nested and empty. A
     /// whole number too large for 64 bits is refused, not read as a
     /// float.
-    /// A call written as one struct, `(todo {:of ?t :state :done})`, is the
-    /// call `(todo ?t state: :done)`: one tree, one stored value, and the
-    /// document printer writes the call. Its `:of` is the entity and every
-    /// other field name a parameter name.
+    /// A call of one struct prints as it was written, and with its `:of`
+    /// first and its other fields by name where nothing says how it was.
     #[test]
-    fn it_reads_a_call_written_as_a_struct_as_the_call() -> Result<(), Error> {
+    fn it_prints_a_call_of_a_struct() -> Result<(), Error> {
         for (structured, called) in [
-            ("(todo {:of ?t :state :done})", "(todo ?t state: :done)"),
-            ("(todo {:state :done :of ?t})", "(todo ?t state: :done)"),
+            (
+                "(todo {:of ?t :state :done})",
+                "(todo {:of ?t :state :done})",
+            ),
+            (
+                "(todo {:state :done :of ?t})",
+                "(todo {:of ?t :state :done})",
+            ),
             (
                 "(xyz.todo/title {:of todo:1 :is \"Milk\"})",
-                "(xyz.todo/title todo:1 is: \"Milk\")",
+                "(xyz.todo/title {:of todo:1 :is \"Milk\"})",
             ),
-            ("(position {:of ?b :after ?a})", "(position ?b after: ?a)"),
-            ("(f {:this ?t})", "(f this: ?t)"),
+            (
+                "(position {:of ?b :after ?a})",
+                "(position {:of ?b :after ?a})",
+            ),
+            ("(f {:this ?t})", "(f {:this ?t})"),
         ] {
             let (trees, written) = crate::parse_written(structured)?;
             assert_eq!(trees, crate::parse(called)?, "{structured}");
@@ -2434,9 +2421,9 @@ mod tests {
         Ok(())
     }
 
-    /// Only a call whose one part is a struct of field names is read as
-    /// the call: a struct beside another part, or a map whose keys are not
-    /// all field names, stays the part it is.
+    /// Only the struct of field names a call is applied to alone is held by
+    /// its fields: a struct beside another part, or a map whose keys are not
+    /// all field names, is held as the part it is.
     #[test]
     fn it_reads_a_struct_beside_other_parts_as_a_part() -> Result<(), Error> {
         for (text, items) in [
@@ -2456,8 +2443,7 @@ mod tests {
         Ok(())
     }
 
-    /// A field name a struct says twice is refused as a call that says a
-    /// parameter name twice.
+    /// A field a call's struct says twice is refused.
     #[test]
     fn it_refuses_a_struct_call_that_names_a_part_twice() {
         for text in ["(f {:a 1 :a 2})", "(f {:of ?t :of ?u})"] {
@@ -2490,7 +2476,7 @@ mod tests {
         for text in [
             "#{1 2}",
             "#{}",
-            "(assert (todo todo:1 tags: #{:errand :home}))",
+            "(assert (todo {:of todo:1 :tags #{:errand :home}}))",
             "#{#{} \"x\"}",
         ] {
             let (trees, written) = crate::parse_written(text)?;
