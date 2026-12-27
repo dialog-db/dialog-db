@@ -29,7 +29,7 @@ What this changes for you:
   `=` at any depth, as in `([1 _] = [_ 2])`, in a type test such as
   `(natural _)`, as either term of `starts-with`, as the source of a `coalesce`
   and as the `:of` of a `collection-partition`, asserted or under `unless`. It is
-  `Error::Refused` in the notation. In the Rust API it is
+  `Error::BlankInput` in the notation. In the Rust API it is
   `TypeError::BlankInput`, from the compile of a rule and from
   `PremiseQuery::new`.
 - `(?a = _)`, `(?l = [_ 1])`, and a `coalesce` whose fallback or result is a
@@ -1185,6 +1185,49 @@ Why: it is what a set pattern is made of, said as a premise for a rule that
 wants one part and what is left, and for a collection a rule has bound some
 other way than by a pattern.
 
+### A record whose only member is `:of` is stored as that record
+
+[#1916](https://github.com/dialog-db/dialog-db/pull/1916), for [#1865](https://github.com/dialog-db/dialog-db/issues/1865).
+
+`(assert (:app/sum {:of 3}))` stored `3`. A record of any other member, and
+the same record written with a subject, was kept. What a fact, a command, a
+rule's conclusion or a rule about syntax says is now what is written.
+
+What this changes for you:
+
+- Under `(claim (:app/sum {:of integer}) …)`, `(:app/sum {:of 3})` stores
+  `{:of 3}`, and `(:app/sum 3)` is refused. The claim was taken as one of an
+  `integer`, so the record was refused where a subject was written.
+- Under a claim of `integer`, `(:app/sum {:of 3})` is refused. It was taken
+  as `3`.
+- `(todo {:of 3})`, a call of anything but a relation, is `(todo 3)` as
+  before.
+- In a rule about syntax, the pattern `(?w {:of ?v})`, and `(_ {:of ?v})`,
+  takes a relation's record and a word's one part, and no longer the bare
+  value of a relation, `(:app/sum 3)`: write `(?w ?v)` for it. Inside a set
+  or after `...` such a call is refused when the rule is written.
+- `(?w ... ?rest)` no longer takes `(:app/sum {:of 3})`, as it takes no
+  other record.
+
+Why: a value that is changed on its way in is found wrong only when it is
+read.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A value stored as `3` where `{:of 3}` was
+  written stays `3`.
+- A claim whose record has the one member `:of` was stored as a claim of that
+  member's type. Submitting it again adds the claim as written beside the old
+  one, and from then on `(select (?e :app/sum ?v))` is refused as fitting both:
+  say the type, `(integer ?v)`, or the record, `{:of ?v}`.
+- The entity of a fact with no subject is derived from its value, so the
+  record's is another than the bare value's.
+- A rule about syntax written with `(:app/sum {:of ?v})` or `(?w {:of ?v})`,
+  and a quoted form that holds either, is another value now, under another
+  name. One stored before is kept as `(:app/sum ?v)` or `(?w ?v)`, which
+  takes no record of a relation, so a form that writes one is refused:
+  submit the rule again and retract the old one.
+
 ### A list pattern says what each item of a list is
 
 A list pattern (`dialog-query`, `ListPattern`) may give a pattern for each
@@ -1269,6 +1312,43 @@ read it short of a formula for each length.
   before holds either, every one reads as it did and keeps its bytes and
   its entity, nothing stored is rewritten, and an embedder has nothing to
   run.
+
+### A form is refused for every problem it has
+
+[#1828](https://github.com/dialog-db/dialog-db/pull/1828), for [#1191](https://github.com/dialog-db/dialog-db/issues/1191).
+
+A form with several problems was refused for the first one written, so the
+order of its premises chose which one you heard of. It is refused for each of
+them, by the place each is written at, in every order alike.
+
+What this changes for you:
+
+- `Checked::refusals` may give several refusals of one form. To count the forms
+  refused, count the first segment of each `path`.
+- What only follows from another problem is not said: a variable is not said to
+  be of the wrong type where the premise that reads it is refused.
+- A view says every handler that posts what it may not, and every field of one.
+  Two handlers that send one command are each refused where they are written;
+  the first was blamed for both.
+- A refusal in a form with a fold, or in a select with an equality, is said of
+  the part you wrote. It could point at another, an `=`.
+- Each variable tied to two constants, each value read as two types and each
+  sum of two number types is said, whatever the variables are named. One was
+  chosen, by the order or by the names.
+- Each read of a value that may be missing which does not say so is said, and
+  each member of a record so read, each one of a subject nothing says, and each
+  value written `(option ?x)` where there always is one. The first was.
+- A display macro may say several refusals of a form: `Macro::refusals`, which
+  by default gives the one of `Macro::check`.
+- `apply` still answers the first refusal, and `phase::resolve` the one written
+  first.
+
+Why: the order an author writes in says nothing, and mending one problem to be
+told the next is a round for each.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
 
 ### A query layer keeps the store its queries read its changes from
 
@@ -1838,6 +1918,21 @@ fine, and nobody has looked.
 
 - Nothing stored or synced changes, and nothing is rewritten.
 
+### A retraction warns of a kept rule it leaves nothing to conclude
+
+[#1948](https://github.com/dialog-db/dialog-db/pull/1948), for [#1267](https://github.com/dialog-db/dialog-db/issues/1267).
+
+A rule writes what a concept reads, `(deduce (?t :out/t* ?v) (?t :k/w* ?v))` with
+`:out/t*` text. Where a retraction leaves the concept only definitions that give
+no text, the rule concludes nothing from then on.
+
+What this changes for you:
+
+- That retraction is warned of, in the words the same rule is warned with when it
+  is written after it. Before, nothing said so. The retraction is taken as it was.
+
+Why: one program was warned of or not by the order its documents came in.
+
 ### Breaking: a concept or a view is not named by a `!` name
 
 [#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
@@ -1880,21 +1975,6 @@ What this changes for you:
 - Answers do not change.
 
 Why: how fast the disk is should not add a wait for the network.
-
-### A retraction warns of a kept rule it leaves nothing to conclude
-
-[#1948](https://github.com/dialog-db/dialog-db/pull/1948), for [#1267](https://github.com/dialog-db/dialog-db/issues/1267).
-
-A rule writes what a concept reads, `(deduce (?t :out/t* ?v) (?t :k/w* ?v))` with
-`:out/t*` text. Where a retraction leaves the concept only definitions that give
-no text, the rule concludes nothing from then on.
-
-What this changes for you:
-
-- That retraction is warned of, in the words the same rule is warned with when it
-  is written after it. Before, nothing said so. The retraction is taken as it was.
-
-Why: one program was warned of or not by the order its documents came in.
 
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
@@ -2503,6 +2583,28 @@ What this changes for you:
 
 Why: a pull with a small change on each side is the common one, and what it
 fetched followed the shape of the tree and not the change.
+
+### A premise refused for a blank is named as it was written
+
+[#1966](https://github.com/dialog-db/dialog-db/pull/1966), for [#1942](https://github.com/dialog-db/dialog-db/issues/1942).
+
+`(?a > _)` was refused in the engine's words, as `?c0<Value> > _` with no value
+for `with`, at the start of the form that holds it. The refusal now shows the
+premise as it is written, says which part of it needs a value, and is placed at
+the premise.
+
+What this changes for you:
+
+- The refusal is `Error::BlankInput`, with the premise and the part, where it
+  was `Error::Refused`. Each such premise of a form is said, not the first.
+- A blank input of a formula, `({:of _ :with 1} math-sum _)`, is said the same
+  way.
+- A `select` holding a pattern that is set equal to `_`, `({:k ?a} = _)`, answers
+  as a rule with that premise does. It was refused.
+- `Premise::blank_input` in dialog-query says which slot of a premise needs a
+  value and holds a blank.
+
+Why: a refusal has to name what its author wrote, or they cannot act on it.
 
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
@@ -5198,6 +5300,37 @@ lacks.
 Compatibility: nothing stored is rewritten, and what replicas exchange is the
 same. A replica that is in this state when it is upgraded pulls once more, as
 it had to.
+
+### A rule saved over a keyed collection sets no older rule aside in place of itself
+
+[#1882](https://github.com/dialog-db/dialog-db/pull/1882), for [#1825](https://github.com/dialog-db/dialog-db/issues/1825).
+
+Of the rules that do not stand together the last installed goes. Where they
+met in a keyed collection an older one could go instead, without a word: the
+older rules were judged with the collection taken as one relation, which only
+the new rule made it.
+
+What this changes for you:
+
+- With `best.y` derived from `best.x` unless `r/c`, and `r/c` from `best.z`,
+  saving a rule that derives any entry of `best` from `r/c` sets that rule
+  aside. The rule for `best.y` stays and answers. It was set aside before.
+- The same goes for rules that read the greatest or least value of an entry,
+  and for rules that type a relation of their cycle twice.
+- Rules of one commit have no order between them. Which of them goes follows
+  from what each reads and then from its identity, so one of them may go that
+  would stand with those of its commit that stay.
+- That any of the rules goes is as before: a collection on a cycle is still
+  judged as one relation ([#1084](https://github.com/dialog-db/dialog-db/issues/1084)).
+
+Why: an accepted commit takes no working rule out of force.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A branch that holds
+  such rules sets the last installed of them aside once this release opens it,
+  and the older one answers again. An older release goes on setting the older
+  one aside, so the two answer differently until both are upgraded.
 
 ### Breaking: a tuple and a list are two values
 
