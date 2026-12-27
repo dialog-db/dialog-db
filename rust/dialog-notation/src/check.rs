@@ -2730,6 +2730,14 @@ mod tests {
             let of = steps.filter(|(_, form)| **form == at);
             of.map(|(step, _)| match step {
                 Step::Deduce(rule) => rule.this().to_string(),
+                // What it is stored as is told by entity: a compiled rule
+                // numbers its variables anew each time.
+                Step::Shaped(shaped) => {
+                    let stored = shaped.stored.iter().map(|rule| rule.this().to_string());
+                    let stored: Vec<_> = stored.collect();
+                    let written = (&shaped.subject, &shaped.value, &shaped.premises);
+                    format!("{written:?} {:?} {stored:?}", shaped.parts)
+                }
                 step => format!("{step:?}"),
             })
             .collect()
