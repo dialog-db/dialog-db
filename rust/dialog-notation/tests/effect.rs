@@ -328,6 +328,24 @@ where
     for text in orders(":app.todo/both", &BOTH) {
         assert_eq!(one_induced(&text)?.this(), both.this(), "{text}");
     }
+    assert_eq!(
+        both.triggers().collect::<Vec<_>>(),
+        ["app.todo/rename", "app.todo/toggle"]
+    );
+    // A command read by a part of its record is one of them as well, and one
+    // read where there is one is not.
+    for (rename, triggers) in [
+        ("{:item ?todo}", &["app.todo/rename", "app.todo/toggle"][..]),
+        ("{:title ?title}", &["app.todo/rename", "app.todo/toggle"]),
+        ("(option ?r)", &["app.todo/toggle"]),
+    ] {
+        let text = format!(
+            "(effect {} (_ :todo/rename! {rename}) (assert (?todo :todo/seen true)))",
+            BOTH[0]
+        );
+        let rule = one_induced(&text)?;
+        assert_eq!(rule.triggers().collect::<Vec<_>>(), triggers, "{text}");
+    }
     let mut desk = Desk::new(operator, branch)?;
     desk.apply(CLAIMS).await?;
     let text = format!(

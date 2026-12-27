@@ -519,6 +519,7 @@ impl Definition {
             self.when.iter().any(|premise| {
                 matches!(premise, Premise::Fact(fact)
                     if super::resolve::is_channel(&fact.layer)
+                        && super::option(&fact.is).is_none()
                         && matches!(&fact.the, The::Attribute(read) if read == of))
             })
         };
