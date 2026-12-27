@@ -125,7 +125,7 @@ The new part is the `?item` where the toggle had `_`. Every fact has an entity, 
   {:done false :name "Butter" :shop "Market"})
 ```
 
-The same relation with the same value always gives the same entity. So adding butter at the market a second time adds nothing: the effect writes the same three facts about the same item. That is what a shopping list wants. Two people who both remember the butter get one line of butter.
+The same relation with the same value always gives the same entity, and every member of the record is part of the value. So adding butter at the market a second time adds nothing: the effect writes the same three facts about the same item. That is what a shopping list wants. Two people who both remember the butter get one line of butter.
 
 It is also why the effect writes `:grocery/done false`. Butter that was bought last week and is still ticked comes back as not done when someone adds it again. Without that fact the add would find the item already there and change nothing.
 

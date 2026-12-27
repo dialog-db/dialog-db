@@ -197,7 +197,7 @@ A **rule** says it once. It is written with `assert` too: a fact, followed by th
   ({:source ?ticked :fallback false} coalesce ?done))
 ```
 
-Read it as: *an item has this line while it has a name and a shop, and the shop has a name*. The value is a **record**, several named values held as one, and the claim says what each member is. The last condition is a **formula**, which computes a value from others. `coalesce` gives `?ticked` where there is one and `false` where there is none.
+Read it as: *an item has this line while it has a name and a shop, and the shop has a name*. The value is a **record**, several named values held as one, and the claim says what each member is. The fourth condition reads `done` with `(option …)`. A plain `?ticked` there would leave out every item nobody has ticked, as it left out the eggs. The last condition is a **formula**, which computes a value from others. It is written as its input, its name and a blank for its output, and an input of several parts is a record. `coalesce` gives `?ticked` where there is one and `false` where there is none. A formula Dialog does not have is refused, and the message lists the ones there are.
 
 The rule's relation is asked for like any other:
 
@@ -281,7 +281,7 @@ A derived fact can be a condition of another rule. Bob wants to know which shops
   (?item :grocery/item {:done false}))
 ```
 
-Then a count of those, shop by shop. `(count ?item)` in the fact a rule concludes gathers every `?item` that meets the conditions into one number:
+Then a count of those, shop by shop. `(count ?item)` in the fact a rule concludes gathers the `?item`s that meet the conditions into one number. The rest of that fact says what is counted together: here its entity is `?shop`, so there is one count for each shop.
 
 ```clj
 (claim :shop/left :the demo.shop/left :as natural)
@@ -368,7 +368,7 @@ So far every change was a line Bob typed. An app does not type. The next chapter
 | `{:name ?name}` | A record with at least this member |
 | `(option ?x)` | The value, or nothing where there is none |
 | `(unless condition)` | Holds when nothing matches the condition |
-| `(input formula ?output)` | A formula: a value computed from others |
+| `(?in name ?out)`, `({:a ?x :b ?y} name ?out)` | A formula: `?out` is computed from the input. Several inputs are a record |
 | `(count ?x)` | In what a rule concludes: how many `?x` there are |
 
 <div class="aside">
