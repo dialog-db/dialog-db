@@ -3670,6 +3670,8 @@ What this changes for you:
   that name, over one layer and over several, whether the entry is there or
   not. With 20,000 entries a select took 5 round trips and 83 requests, and
   takes 3 and 4.
+- A subscription to one entry no longer wakes when another entry of the
+  collection is written.
 - What the reads answer is the same.
 - A key that another premise binds, `{?k ?v}` with `?k` from a fact, is read
   as before.
