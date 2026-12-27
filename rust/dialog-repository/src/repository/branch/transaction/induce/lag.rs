@@ -34,7 +34,7 @@ use dialog_search_tree::{Change as TreeChange, Prefetch};
 use futures_util::TryStreamExt as _;
 use futures_util::future::{Either, join, join_all, select, try_join, try_join_all};
 
-use super::alike::{alike, foretell};
+use super::alike::{alike, foretell, sharing};
 use super::{
     Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, foresee, induction_ignores,
     read_triggers,
@@ -864,11 +864,11 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     let source = source_attr();
     let indexes = |fact: &Fact| fact.the == on || fact.the == index;
     // A body stands under its own entity, but for one a peer wrote.
-    fn body<'f>(fact: &'f Fact, bodies: &mut BTreeMap<&'f Entity, &'f Vec<u8>>) {
-        if let Value::Bytes(body) = &fact.is
-            && moved_to(body).as_ref() == Some(&fact.of)
+    fn body<'f>(of: &'f Entity, is: &'f Value, bodies: &mut BTreeMap<&'f Entity, &'f Vec<u8>>) {
+        if let Value::Bytes(body) = is
+            && moved_to(body).as_ref() == Some(of)
         {
-            bodies.insert(&fact.of, body);
+            bodies.insert(of, body);
         }
     }
     let mut left: Vec<&Fact> = Vec::new();
@@ -886,28 +886,41 @@ pub(super) async fn upgraded<Env: RuleEnv>(
             Instruction::Assert(fact, _) if indexes(fact) => {
                 entered.insert(&fact.of);
             }
-            Instruction::Assert(fact, _) if fact.the == source => body(fact, &mut bodies),
+            Instruction::Assert(fact, _) if fact.the == source => {
+                body(&fact.of, &fact.is, &mut bodies)
+            }
             _ => {}
         }
     }
     entered.retain(|rule| !again.contains(rule));
-    // Those this commit writes: an upgrade's, which moved them, or an
-    // application's, which may install what an earlier release held here.
-    let writes = changes.iter().any(|(_, the, change)| {
-        (*the == on || *the == index) && !matches!(change, Change::Retract(_))
-    });
-    let staged = (reads.restates || writes).then(|| changes.clone().into_instructions());
+    // Those this commit writes: an upgrade's, which moved them.
+    let staged = reads.restates.then(|| changes.clone().into_instructions());
     let staged: Vec<Instruction> = staged.into_iter().flatten().collect();
     let mut restated: BTreeSet<&Entity> = BTreeSet::new();
     for row in &staged {
         match row {
-            Instruction::Retract(fact) if fact.the == source && reads.restates => left.push(fact),
+            Instruction::Retract(fact) if fact.the == source => left.push(fact),
             Instruction::Assert(fact, _) if indexes(fact) => {
                 restated.insert(&fact.of);
             }
-            Instruction::Assert(fact, _) if fact.the == source => body(fact, &mut bodies),
+            Instruction::Assert(fact, _) if fact.the == source => {
+                body(&fact.of, &fact.is, &mut bodies)
+            }
             _ => {}
         }
+    }
+    // Those an application installs, which may be what an earlier release held
+    // here. They are told first, as few of them are.
+    let mut installed: BTreeSet<Entity> = BTreeSet::new();
+    if !reads.restates {
+        let sharing = Box::pin(sharing(view, changes, !left.is_empty(), env)).await;
+        for (of, the, change) in changes.iter() {
+            if *the == source && !matches!(change, Change::Retract(_)) && sharing.contains(of) {
+                body(of, change.value(), &mut bodies);
+            }
+        }
+        installed.extend(sharing.iter().map(|rule| (*rule).clone()));
+        entered.extend(sharing);
     }
     if entered.is_empty() && restated.is_empty() {
         return Ok(());
@@ -935,13 +948,6 @@ pub(super) async fn upgraded<Env: RuleEnv>(
         settled.extend(leaves.get(rule).into_iter().flatten().cloned());
     };
     again.iter().for_each(|rule| settle(rule));
-    // Of what an application installs, few have an old body here: those are
-    // told first.
-    let mut installed: BTreeSet<Entity> = BTreeSet::new();
-    if !reads.restates {
-        installed.extend(restated.iter().map(|rule| (*rule).clone()));
-        entered.append(&mut restated);
-    }
     let holds = async |rule: &Entity, tree: &TreeReference| {
         let held = on_entity(&archive, tree, &source, rule, store).await?;
         Ok::<_, CommitError>(!held.is_empty())
@@ -1050,7 +1056,9 @@ pub(super) async fn upgraded<Env: RuleEnv>(
             Instruction::Assert(fact, _) if fact.the == index => {
                 derives.insert(&fact.of);
             }
-            Instruction::Assert(fact, _) if fact.the == source => body(fact, &mut before),
+            Instruction::Assert(fact, _) if fact.the == source => {
+                body(&fact.of, &fact.is, &mut before)
+            }
             _ => {}
         }
     }

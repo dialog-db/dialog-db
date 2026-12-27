@@ -129,9 +129,11 @@ use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
 use std::fmt::Display;
+use std::future::Future;
 use std::iter::once;
 use std::mem::take;
 use std::ops::Range;
+use std::pin::Pin;
 use std::slice::from_ref;
 use std::sync::LazyLock;
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, triggered_matches};
@@ -1657,13 +1659,19 @@ pub(super) async fn read_for_installed<Env: RuleEnv>(view: View<'_>, effect: boo
 /// holds, which a commit before it has the time for: whether an effect of an
 /// earlier release is among them ([`alike`]). Where no rule fires at all none
 /// is, and nothing is asked.
-pub(super) async fn read_for_arriving<Env: RuleEnv>(view: View<'_>, env: &Env) {
-    let footprint = view
-        .revision()
-        .and_then(|head| view.rule_cache().footprint(head));
-    if footprint.is_some_and(|footprint| !footprint.on.is_empty()) {
+pub(super) fn for_arriving<'a, Env: RuleEnv>(
+    view: &View<'a>,
+    env: &'a Env,
+) -> Option<Pin<Box<impl Future<Output = ()> + use<'a, Env>>>> {
+    let head = view.revision()?;
+    let fires = |filed: &TriggerFootprint| !filed.on.is_empty();
+    view.rule_cache()
+        .of_footprint(head, fires)
+        .filter(|fires| *fires)?;
+    let view = view.clone();
+    Some(Box::pin(async move {
         alike::ask_earlier(&view, env).await;
-    }
+    }))
 }
 
 /// An index a rule is found by.

@@ -19,7 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{Reads, induce, read_for_arriving, read_for_installed};
+use super::induce::{Reads, for_arriving, induce, read_for_installed};
 use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
@@ -93,6 +93,7 @@ use futures_util::{StreamExt as _, TryFutureExt as _, stream};
 use std::iter::once;
 use std::iter::repeat_n;
 use std::mem::take;
+use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
@@ -2473,34 +2474,40 @@ where
     };
     let mut told = Vec::new();
     let writes = owing.woke || !owing.alone.installed.is_empty();
-    let held = view.clone();
-    let mint = Mint {
-        view,
-        changes: changes.into_stream(),
-        entries: Vec::new(),
-        machinery,
-        scope,
-        allow_empty,
-        canonicalize,
-        amend,
-        told: asked.is_some().then_some(&mut told),
-        rebuild: None,
-        entry: names.filter(|_| writes).map(|names| Before {
-            names,
-            owing: owing.clone(),
-            wrote: durables
-                .iter()
-                .filter_map(|stood| {
-                    let revision = stood.revision.as_ref()?;
-                    Some((stood.layer.clone(), revision.tree.clone()))
-                })
-                .collect(),
-        }),
-    }
-    .perform(env, line);
-    // Where the write waits for a remote, what tells the earlier form of a rule
-    // a later pull brings is asked for in the same round trips.
-    let outcome = Box::pin(beside_asked(mint, read_for_arriving(held, env), env)).await?;
+    let ahead = for_arriving(&view, env);
+    let outcome = {
+        let mint = Mint {
+            view,
+            changes: changes.into_stream(),
+            entries: Vec::new(),
+            machinery,
+            scope,
+            allow_empty,
+            canonicalize,
+            amend,
+            told: asked.is_some().then_some(&mut told),
+            rebuild: None,
+            entry: names.filter(|_| writes).map(|names| Before {
+                names,
+                owing: owing.clone(),
+                wrote: durables
+                    .iter()
+                    .filter_map(|stood| {
+                        let revision = stood.revision.as_ref()?;
+                        Some((stood.layer.clone(), revision.tree.clone()))
+                    })
+                    .collect(),
+            }),
+        }
+        .perform(env, line);
+        let mut mint = pin!(mint);
+        // Where the write waits for a remote, what tells the earlier form of a rule
+        // a later pull brings is asked for in the same round trips.
+        match ahead {
+            Some(ahead) => Box::pin(beside_asked(mint.as_mut(), ahead, env)).await?,
+            None => mint.await?,
+        }
+    };
     if let Some(mut asked) = asked {
         for (fact, held) in told {
             asked.found(&memory, fact, held);

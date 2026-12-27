@@ -26,7 +26,8 @@ use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::tree::selector_range;
 use dialog_corpus::{
-    Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, Fact, Key, Relation, Selector, Value,
+    Change, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, Fact, Key, Relation,
+    Selector, Value,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::rule::statement::{
@@ -40,8 +41,8 @@ use super::{RuleEnv, Watch};
 use crate::repository::archive::erased;
 use crate::repository::branch::upgrade::{Decoded, moved_to, read_body};
 use crate::repository::source::View;
-use crate::rules::{derives_attr, on_attr, reads_attr, source_attr};
-use crate::stack::durable::{Local, on_entity, within};
+use crate::rules::{TriggerFootprint, derives_attr, on_attr, reads_attr, source_attr};
+use crate::stack::durable::{Local, claims as indexed, on_entity, within};
 use crate::{CommitError, Index, TreeEnv, TreeReference};
 
 /// How many rules are few enough to read their bodies.
@@ -222,6 +223,69 @@ pub(super) async fn ask_earlier<Env: RuleEnv>(view: &View<'_>, env: &Env) {
     }
 }
 
+/// Of the rules `changes` installs, those that read a relation another rule at
+/// the head of `view` reads, by the rows they are filed under. No other has an
+/// earlier form there, and most an application installs read what no rule here
+/// does. `all` of them where the old body of one may leave in what a pull
+/// brought, and where what the replica holds does not tell.
+pub(super) async fn sharing<'c, Env: RuleEnv>(
+    view: &View<'_>,
+    changes: &'c Changes,
+    all: bool,
+    env: &Env,
+) -> BTreeSet<&'c Entity> {
+    let (on, reads) = (on_attr(), reads_attr());
+    let filed = changes.iter().filter_map(|(rule, the, change)| {
+        let effect = *the == on;
+        match change.value() {
+            Value::Entity(key)
+                if (effect || *the == reads) && !matches!(change, Change::Retract(_)) =>
+            {
+                Some((rule, key, effect))
+            }
+            _ => None,
+        }
+    });
+    let filed: Vec<(&Entity, &Entity, bool)> = filed.collect();
+    let Some(head) = view.revision().filter(|_| !filed.is_empty()) else {
+        return BTreeSet::new();
+    };
+    let every = || filed.iter().map(|(rule, ..)| *rule).collect();
+    if all {
+        return every();
+    }
+    let shared = |footprint: &TriggerFootprint| {
+        let shared = filed.iter().filter(|(_, key, effect)| match effect {
+            true => footprint.on.contains(*key),
+            false => footprint.reads.contains(*key),
+        });
+        shared.map(|(rule, ..)| *rule).collect()
+    };
+    let cache = view.rule_cache();
+    if let Some(shared) = cache.of_footprint(head, shared) {
+        return shared;
+    }
+    let (archive, local) = (view.archive(), Local(erased(env)));
+    let under = async |the: &Relation| {
+        let rows = indexed(&archive, &head.tree, the, None, &local).await?;
+        let keys = rows.into_iter().filter_map(|(_, is, _)| match is {
+            Value::Entity(key) => Some(key),
+            _ => None,
+        });
+        Ok::<_, DialogCorpusError>(keys.collect())
+    };
+    match try_join(under(&on), under(&reads)).await {
+        Ok((on, reads)) => {
+            let footprint = TriggerFootprint { on, reads };
+            let shared = shared(&footprint);
+            // The dispatch asks for it next.
+            cache.record_footprint(head.clone(), footprint);
+            shared
+        }
+        Err(_) => every(),
+    }
+}
+
 /// How many rules [`foretell`] looks up.
 const FORETOLD: usize = 64;
 
@@ -348,13 +412,12 @@ pub(super) async fn alike<Env: RuleEnv>(
         Some((rule, form))
     });
     let mut forms: Vec<(&Entity, Form)> = forms.collect();
-    if let Some(filed) = view.rule_cache().footprint(head) {
-        // Most rules an application installs read what no other here does.
+    view.rule_cache().of_footprint(head, |filed| {
         forms.retain(|(_, form)| match form.index {
             Watch::On => form.reads.is_subset(&filed.on),
             Watch::Reads => form.reads.is_subset(&filed.reads),
         });
-    }
+    });
     let archive = view.archive();
     let (store, archive, tree) = (erased(env), &archive, &head.tree);
     let local = Local(store);

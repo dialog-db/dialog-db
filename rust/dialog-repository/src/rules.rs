@@ -1979,6 +1979,19 @@ impl RuleCache {
         inner.footprints.push_back((head, footprint));
     }
 
+    /// What `ask` answers of the footprint at `head`, where that was scanned
+    /// or carried there. It is not cloned for it.
+    pub(crate) fn of_footprint<T>(
+        &self,
+        head: &Revision,
+        ask: impl FnOnce(&TriggerFootprint) -> T,
+    ) -> Option<T> {
+        let inner = self.inner.read();
+        let mut told = inner.footprints.iter().rev();
+        let (_, footprint) = told.find(|(told, _)| told.tree == head.tree && told == head)?;
+        Some(ask(footprint))
+    }
+
     /// Whether `tree` files an effect as an earlier release did, where that
     /// was told.
     pub(crate) fn files_earlier(&self, tree: &TreeReference) -> Option<bool> {
