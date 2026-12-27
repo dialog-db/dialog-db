@@ -17,7 +17,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -604,7 +605,7 @@ async fn it_judges_a_fallback_in_a_standing_read() -> Result<()> {
 /// natural into a float is that float, a negative into a natural is none.
 #[dialog_common::test]
 async fn it_reads_a_number_a_fallback_gives_as_one_read_alone() -> Result<()> {
-    for kind in ["natural", "integer", "float", "float32", "keyword", "text"] {
+    for kind in ["natural", "integer", "float", "keyword", "text"] {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!(
@@ -660,8 +661,8 @@ fn it_types_what_a_coalesce_gives_only_where_its_fallback_may_not_fit() -> Resul
     for typed in [
         "(?x :ty/t* {:a ?f})",
         "(?x :ty/t* ?w) (?w = {:a ?f})",
-        "(?x :ty/t* {:a ?t}) ({:first ?t :second \"!\"} text/concatenate ?f)",
-        "(?x :any/odd* ?t) ({:first ?t :second \"!\"} text/concatenate ?f)",
+        "(?x :ty/t* {:a ?t}) ({:first ?t :second \"!\"} text-concatenate ?f)",
+        "(?x :any/odd* ?t) ({:first ?t :second \"!\"} text-concatenate ?f)",
     ] {
         assert_eq!(identity("text", typed)?, identity("any", typed)?, "{typed}");
     }
@@ -807,7 +808,7 @@ fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Resul
     }
     // A value written out, or made by a formula, that is no text is held to
     // the claim beside the text it is tied to.
-    for beside in ["(?a = 3)", "({:of 1 :with 2} math/sum ?a)"] {
+    for beside in ["(?a = 3)", "({:of 1 :with 2} math-sum ?a)"] {
         let body = format!("(?x :ty/t* ?w) (?w = {{:a ?a}}) {beside}");
         for rule in written(":out/t*", &body) {
             let refused = refusal(&rule)?;

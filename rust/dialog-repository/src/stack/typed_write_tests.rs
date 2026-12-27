@@ -150,7 +150,8 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
             ],
         ),
         // Numbers are one kind, whichever claim writes them: one replaces
-        // another, a near one too.
+        // another, a near one too where the write says no type (see
+        // [`by_rule`]).
         (
             vec![Put(float(-4.5)), Put(int(-7))],
             [
@@ -224,6 +225,24 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
         }
     }
     programs
+}
+
+/// What `program` leaves where a rule makes its writes, which says the type
+/// it writes through: an integer reads the -4.5 as -5 already, so a -5
+/// written through it changes nothing (#1510). A commit's own write says
+/// none, and leaves what [`programs`] says.
+fn by_rule(program: &[Write]) -> Option<[Vec<Value>; 5]> {
+    let int = |number: i64| Value::SignedInt(number.into());
+    match program {
+        [Put(Value::Float(held)), Put(number)] if *held == -4.5 && *number == int(-5) => Some([
+            Vec::new(),
+            vec![int(-5)],
+            vec![Value::Float(-4.5)],
+            Vec::new(),
+            vec![Value::Float(-4.5)],
+        ]),
+        _ => None,
+    }
 }
 
 /// The cell read as `kind` in `layer`, or in every layer of a branch.
@@ -508,6 +527,9 @@ async fn writes_alike<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Resu
                     continue;
                 }
                 let answers = written(peers, &batches, layer, writer).await?;
+                let expected = by_rule(&program)
+                    .filter(|_| writer != Writer::Commit)
+                    .unwrap_or_else(|| expected.clone());
                 assert_eq!(answers, expected, "{program:?} in {layer} by {writer:?}");
             }
         }

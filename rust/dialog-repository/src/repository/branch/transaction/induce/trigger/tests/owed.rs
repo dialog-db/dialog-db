@@ -9,10 +9,12 @@ use anyhow::{Context as _, Result};
 use dialog_capability::{Capability, Command, Policy as _, Provider, Resume};
 use dialog_common::{ConditionalSend, ConditionalSync, Held, Holds};
 use dialog_corpus::Value;
-use dialog_effects::memory::{Cell as CellScope, Publish, Resolve};
+use dialog_corpus::tree::CorpusNode;
+use dialog_effects::memory::{Cell as CellScope, Publish, Resolve, Version};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::DeductiveRule;
 use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_search_tree::{DialogSearchTreeError, nodes};
 use futures_util::future::{Either, pending, select};
 use parking_lot::Mutex;
 use tokio::sync::oneshot;
@@ -21,7 +23,8 @@ use super::*;
 use crate::helpers::Interposed;
 use crate::layer_type_attr;
 use crate::repository::branch::induction::Owed;
-use crate::{Download, HeldCaches};
+use crate::rules::source_attr;
+use crate::{CommitError, Download, HeldCaches, PublishError, PullError};
 
 const OTHER: &str = "memory:other";
 
@@ -40,7 +43,13 @@ struct Cells<P> {
     inner: P,
     log: Arc<Mutex<Vec<String>>>,
     armed: Arc<Mutex<Armed<P>>>,
+    /// Where the next write of tree nodes is to fail: what the next write of
+    /// `owed` says once it is made, and what those nodes wait for.
+    cut: Arc<Mutex<Option<Cut>>>,
 }
+
+/// See [`Cells::cut`].
+type Cut = (Option<oneshot::Sender<()>>, Option<oneshot::Receiver<()>>);
 
 impl<P> Cells<P> {
     fn new(inner: P) -> Self {
@@ -48,6 +57,7 @@ impl<P> Cells<P> {
             inner,
             log: Arc::default(),
             armed: Arc::default(),
+            cut: Arc::default(),
         }
     }
 
@@ -56,6 +66,12 @@ impl<P> Cells<P> {
         F: for<'a> FnOnce(&'a P) -> Interposed<'a> + ConditionalSend + 'static,
     {
         *self.armed.lock() = Some((cell, Box::new(action)));
+    }
+
+    /// Fail the next write of tree nodes, once `owed` has been written.
+    fn lose_nodes_after_owed(&self) {
+        let (named, wait) = oneshot::channel();
+        *self.cut.lock() = Some((Some(named), Some(wait)));
     }
 
     /// The reads and writes of the marks since last asked.
@@ -91,6 +107,16 @@ where
         let of = &input as &dyn Any;
         let read = of.downcast_ref::<Capability<Resolve>>();
         let write = of.downcast_ref::<Capability<Publish>>();
+        if of.is::<nodes::Write<CorpusNode>>()
+            && let Some(wait) = self.cut.lock().as_mut().and_then(|cut| cut.1.take())
+        {
+            return Resume::later(async move {
+                let _ = wait.await;
+                let lost: Result<(), _> = Err(DialogSearchTreeError::Node("lost".into()));
+                let lost: Box<dyn Any> = Box::new(lost);
+                *lost.downcast::<C::Output>().expect("a write's answer")
+            });
+        }
         if let Some(read) = read {
             let cell = &CellScope::of(read).cell;
             self.log.lock().push(format!("read {cell}"));
@@ -99,6 +125,15 @@ where
             return self.inner.execute(input);
         };
         self.log.lock().push(format!("write {cell}"));
+        if cell == "owed"
+            && let Some(named) = self.cut.lock().as_mut().and_then(|cut| cut.0.take())
+        {
+            return Resume::later(async move {
+                let written = self.inner.execute(input).await;
+                let _ = named.send(());
+                written
+            });
+        }
         let mut armed = self.armed.lock();
         let Some((_, action)) = armed.take_if(|(named, _)| *named == cell) else {
             return self.inner.execute(input);
@@ -131,6 +166,8 @@ macro_rules! alone {
 }
 
 mod behind;
+mod once;
+mod saved;
 
 fn note(of: &str) -> Result<Changes> {
     write(PRIMARY, "doc/body", of, "b")
@@ -181,7 +218,7 @@ async fn fired<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Re
     Ok(rows)
 }
 
-/// Whether the branch `name` holds a cell of what is owed.
+/// Whether the cell of the branch `name` says that anything is owed.
 async fn recorded<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
@@ -189,19 +226,41 @@ async fn recorded<S: PeerSpace>(
 ) -> Result<bool> {
     let cell = repo.branch(name).cell::<Owed>("owed");
     cell.resolve().perform(operator).await?;
-    Ok(cell.content().is_some())
+    Ok(cell.content().is_some_and(|owed| owed.owes()))
+}
+
+/// The version of the cell of what is owed the branch `name` holds, which
+/// each write moves.
+async fn written<S: PeerSpace>(
+    repo: &Repository<Credential>,
+    operator: &Peer<S, Session>,
+    name: &str,
+) -> Result<Option<Version>> {
+    let cell = repo.branch(name).cell::<Owed>("owed");
+    cell.resolve().perform(operator).await?;
+    Ok(cell.edition().map(|edition| edition.version))
 }
 
 const NONE: [String; 0] = [];
 
-/// A commit that owes nothing writes no cell of it, and an environment
-/// reads it once for a branch, at the first commit: a handle opened again
-/// knows what the one before it knew.
+/// The first commit of a branch writes the cell, with where the rules of an
+/// earlier release stopped, and no later one that wakes no rule and owes
+/// nothing does. An environment reads it once for a branch, at the first commit:
+/// a handle opened again knows what the one before it knew.
 async fn nothing<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let minted = minted(&repo, &operator, done(&["doc:1"])?).await?;
-    listening(&repo, &operator, "main", &["doc:1"]).await?;
     let cells = Cells::new(operator.clone());
+    let fresh = repo.branch("fresh").open().perform(&cells).await?;
+    for wrote in [1, 0, 0] {
+        stacked!(fresh, &cells, note(&format!("doc:3{wrote}"))?);
+        let mut log = cells.marks();
+        log.retain(|entry| entry == "write owed");
+        assert_eq!(log.len(), wrote, "the first commit alone writes the cell");
+    }
+    listening(&repo, &operator, "main", &["doc:1"]).await?;
+    let stands = written(&repo, &operator, "main").await?;
+    assert!(stands.is_some());
     let again = repo.branch("main").open().perform(&cells).await?;
     cells.marks();
     stacked!(again, &cells, note("doc:6")?);
@@ -222,18 +281,22 @@ async fn nothing<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
             ["read induction", "write induction"].repeat(2)
         );
     }
+    assert_eq!(written(&repo, &operator, "main").await?, stands);
     // What a layer receives is caught up by the commit that reads it.
     point(&branch, &operator, &minted).await?;
     stacked!(branch, &cells, note("doc:8")?);
-    assert_eq!(cells.marks(), ["read induction", "write induction"]);
+    // It woke the effect, so its head is named before it stands.
+    let woke = ["read induction", "write owed", "write induction"];
+    assert_eq!(cells.marks(), woke);
     assert_eq!(fired(&branch, &operator).await?, [row("doc:1", "a")]);
     assert!(!recorded(&repo, &operator, "main").await?);
     Ok(())
 }
 
-/// What is owed is written before the watermark moves. A writer that stops
-/// between the two leaves the watermark, and the next commit catches up
-/// from it, once.
+/// What is owed is written before the head and the watermark move. A writer
+/// that stops before the head lands nothing. One that stops between the head
+/// and the watermark leaves the watermark, and the next commit goes on from
+/// what is owed at the head, once.
 async fn stopped<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let minted = minted(&repo, &operator, done(&["doc:1"])?).await?;
@@ -270,7 +333,8 @@ async fn stopped<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<
         let reader = branch.query();
         let query = reader.select(note_query()?);
         let bodies: Vec<ConceptConclusion> = query.perform(&operator).try_vec().await?;
-        assert_eq!(bodies.len(), 1, "{before}: it landed");
+        let landed = usize::from(before != "owed");
+        assert_eq!(bodies.len(), landed, "{before}: whether it landed");
         alone!(branch, &operator, note("doc:8")?);
         assert_eq!(fired(&branch, &operator).await?, NONE, "{before}");
         stacked!(branch, &operator, note("doc:9")?);
@@ -292,8 +356,9 @@ fn note_query() -> Result<ConceptQuery> {
 }
 
 /// Two writers over one store: while the first, whose commit leaves the
-/// layer owed, is between its two writes, the second commits on what it
-/// landed. What the layer received fires once.
+/// layer owed, is before its head, the second commits, and the first is
+/// refused; while it is between the head and the watermark, the second
+/// commits on what it landed. What the layer received fires once.
 async fn between<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let minted = minted(&repo, &operator, done(&["doc:1"])?).await?;
@@ -320,8 +385,20 @@ async fn between<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<
                     *outcome.lock() = Some(committed);
                 })
             });
-            alone!(first, &cells, note("doc:7")?);
+            first.refresh(&cells).await?;
+            let transaction = first.transaction().assert(note("doc:7")?);
+            let landed = transaction.commit().publish().perform(&cells).await;
             raced.lock().take().expect("the second committed")?;
+            match before {
+                "owed" => assert!(
+                    matches!(
+                        landed,
+                        Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
+                    ),
+                    "{name}: {landed:?}"
+                ),
+                _ => drop(landed?),
+            }
 
             let fires = [row("doc:1", "a")];
             let now = fired(&branch, &operator).await?;
@@ -481,10 +558,13 @@ fn copied(to: &str, from: &str, as_: Option<&str>) -> Result<DeductiveRule> {
 
 /// Three rules that may not answer together, stored in a layer: the newest is
 /// set aside. While what the layer received does not read whole, this replica
-/// writes another of them again, which makes that the newest. What the first
-/// derives fires with that commit, and not again once the layer reads: the
-/// rule stood at its new date before the rest arrived.
-async fn redated<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+/// writes the one between again, which leaves its place and opens nothing, or
+/// retracts it. A rule a commit retracts itself wakes nothing, so neither
+/// fires what the newest derives, then or once the layer reads: this replica
+/// wrote it before the rest arrived. What is written later fires where the
+/// newest answers. Where a peer then retracts the one this replica wrote
+/// again, the newest answers what stood, and that fires.
+async fn own_rules<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let closing = copied("x/v", "x/v", None)?;
     let rules = [
@@ -519,14 +599,33 @@ async fn redated<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
         rows.associate("doc/body".parse()?, of, body, Cardinality::Many);
     }
     let later = mint_apart(&repo, &operator, "rules", rows).await?;
-    let anew = || -> Result<Changes> {
+    let again = || -> Result<Changes> {
         let mut changes = Changes::new();
         closing.clone().assert(&mut changes);
         Ok(changes.into_layer(OTHER.parse()?))
     };
 
+    let gone = || -> Result<Changes> {
+        let mut changes = Changes::new();
+        closing.clone().retract(&mut changes);
+        Ok(changes.into_layer(OTHER.parse()?))
+    };
+
+    // A peer retracts the one between, after all of it.
+    let mut rows = Changes::new();
+    closing.clone().retract(&mut rows);
+    let without = mint_apart(&repo, &operator, "rules", rows).await?;
+
     let mut held = HashSet::new();
-    for name in ["plain", "main"] {
+    for (name, retracted, by_a_peer) in [
+        ("plain-again", false, false),
+        ("main-again", false, false),
+        ("plain-again-then-gone", false, true),
+        ("main-again-then-gone", false, true),
+        ("plain", true, false),
+        ("main", true, false),
+    ] {
+        let reads = name.starts_with("plain");
         let branch = repo.branch(name).open().perform(&operator).await?;
         declare(&branch, &operator).await?;
         let other = LayerDeclaration::new(OTHER.parse()?, LayerType::Branch);
@@ -538,8 +637,11 @@ async fn redated<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
 
         point_at(&branch, &operator, OTHER, &later).await?;
         let failing = Failing::new(operator.clone());
-        if name == "plain" {
+        if reads {
             stacked!(branch, &operator, note("doc:9")?);
+            // A block a cache holds is not asked for, and which leaf holds
+            // what differs from run to run: the write asks for all it needs.
+            HeldCaches::of(&operator).clear();
         } else {
             let blocks = [Blake3Hash::from(*later.tree.hash())];
             let blocks = reachable_blocks(&operator, branch.of(), blocks).await?;
@@ -548,12 +650,26 @@ async fn redated<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
             }
         }
         let through = repo.branch(name).open().perform(&failing).await?;
-        stacked!(through, &failing, anew()?);
+        let change = if retracted { gone()? } else { again()? };
+        stacked!(through, &failing, change);
         held = failing.asked();
-        assert_eq!(failing.failed() > 0, name == "main");
-        assert_eq!(fired(&branch, &operator).await?, [row("doc:1", "a")]);
-        stacked!(branch, &operator, note("doc:10")?);
+        assert_eq!(failing.failed() > 0, !reads, "{name}");
         assert_eq!(fired(&branch, &operator).await?, NONE, "{name}");
+        if by_a_peer {
+            point_at(&branch, &operator, OTHER, &without).await?;
+            stacked!(branch, &operator, note("doc:10")?);
+            let fires = [row("doc:1", "a")];
+            assert_eq!(fired(&branch, &operator).await?, fires, "{name}");
+            stacked!(branch, &operator, note("doc:11")?);
+            assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: once");
+            continue;
+        }
+        stacked!(branch, &operator, note("doc:10")?);
+        assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: later");
+        stacked!(branch, &operator, write(PRIMARY, "x/s", "doc:2", "a")?);
+        let fires = [row("doc:2", "a")];
+        let fires = &fires[usize::from(!retracted)..];
+        assert_eq!(fired(&branch, &operator).await?, fires, "{name}: written");
     }
     Ok(())
 }
@@ -609,10 +725,13 @@ async fn undeclared<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> 
     let repo = test_repo(&operator, &peer).await;
     let minted = minted(&repo, &operator, done(&["doc:1"])?).await?;
     let branch = listening(&repo, &operator, "main", &["doc:1"]).await?;
+    let first = written(&repo, &operator, "main").await?;
+    assert!(first.is_some());
     for name in [OTHER, "session:x", "doc:1"] {
         point_at(&branch, &operator, name, &minted).await?;
         alone!(branch, &operator, note("doc:5")?);
         assert!(!recorded(&repo, &operator, "main").await?, "{name}");
+        assert_eq!(written(&repo, &operator, "main").await?, first, "{name}");
     }
     Ok(())
 }
@@ -812,9 +931,9 @@ on_both_providers! {
     withdrawn:
         it_owes_a_withdrawn_layer_nothing_on_a_volatile_replica,
         it_owes_a_withdrawn_layer_nothing_on_a_filesystem_replica;
-    redated:
-        it_fires_once_what_a_rule_dated_anew_uncovers_on_a_volatile_replica,
-        it_fires_once_what_a_rule_dated_anew_uncovers_on_a_filesystem_replica;
+    own_rules:
+        it_fires_nothing_for_a_rule_it_wrote_again_or_retracted_itself_on_a_volatile_replica,
+        it_fires_nothing_for_a_rule_it_wrote_again_or_retracted_itself_on_a_filesystem_replica;
     own_writes:
         it_fires_its_own_writes_once_while_owed_on_a_volatile_replica,
         it_fires_its_own_writes_once_while_owed_on_a_filesystem_replica;
@@ -824,4 +943,179 @@ on_both_providers! {
     undeclared:
         it_owes_an_undeclared_name_nothing_on_a_volatile_replica,
         it_owes_an_undeclared_name_nothing_on_a_filesystem_replica;
+}
+
+/// An effect a durable layer holds, which no commit here has run, then comes
+/// in the primary too: it is new there, and fires over what holds.
+async fn held_in_a_layer_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let rule = effect(None, None)?;
+    let mut rows = Changes::new();
+    rule.clone().assert(&mut rows);
+    let layer = minted(&repo, operator, rows).await?;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    declare(&branch, operator).await?;
+    for (the, is) in [("doc/title", "a"), ("cmd/done", "yes")] {
+        branch
+            .transaction()
+            .integrate(write(PRIMARY, the, "doc:1", is)?)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        branch.refresh(operator).await?;
+    }
+    point(&branch, operator, &layer).await?;
+    assert_eq!(fired(&branch, operator).await?, Vec::<String>::new());
+    let mut rows = Changes::new();
+    rule.assert(&mut rows);
+    arrive(&branch, operator, rows).await?;
+    branch.refresh(operator).await?;
+    stacked!(branch, operator, note("doc:0")?);
+    assert_eq!(fired(&branch, operator).await?, [row("doc:1", "a")]);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_fires_an_effect_only_a_layer_held_on_a_volatile_replica() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    held_in_a_layer_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_an_effect_only_a_layer_held_on_a_volatile_replica` pins the
+/// same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_an_effect_only_a_layer_held_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    held_in_a_layer_scenario(&operator, &peer).await
+}
+
+/// An effect on `cmd/done` in `memory:notes` as [`effect`], which writes
+/// `log/also`.
+fn also() -> Result<InductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "also": text("log/also", None) } },
+        "when": [
+            {
+                "assert": { "with": { "done": text("cmd/done", Some(NOTES)) } },
+                "where": { "this": var("this"), "done": var("also") }
+            }
+        ]
+    }))?;
+    Ok(rule.labeled(Label {
+        trigger: Some("cmd/done".into()),
+    })?)
+}
+
+/// What [`also`] wrote, taken away as [`fired`] does.
+async fn fired_also<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+) -> Result<Vec<String>> {
+    branch.refresh(operator).await?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    let predicate = json!({ "with": { "also": text("log/also", None) } });
+    let query = ConceptQuery {
+        predicate: serde_json::from_value(predicate)?,
+        terms,
+    };
+    let rows: Vec<ConceptConclusion> = branch
+        .query()
+        .select(query)
+        .perform(operator)
+        .try_vec()
+        .await?;
+    let mut taken = Changes::new();
+    for row in &rows {
+        let also = Value::String("a".into());
+        taken.dissociate("log/also".parse()?, row.entity().clone(), also);
+    }
+    if !rows.is_empty() {
+        alone!(branch, operator, taken);
+    }
+    Ok(rows.iter().map(|row| row.entity().to_string()).collect())
+}
+
+/// What a layer receives before `Branch::upgrade_rules` moves the rule that
+/// reads it fires the moved rule, once, whatever commits were made between:
+/// none, one on the branch alone, one through a stack, or both, and whether
+/// the layer reads then or only later. What the layer held when the earlier
+/// release stopped does not. A rule that ran all along fires once for it too.
+async fn upgraded<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let betweens = [&[][..], &["alone"], &["stack"], &["alone", "stack"]];
+    for (between, away) in betweens
+        .into_iter()
+        .flat_map(|it| [(it, false), (it, true)])
+    {
+        let name = format!("main-{}-{away}", between.join("-"));
+        let repo = test_repo(&operator, &peer).await;
+        let failing = Failing::new(operator.clone());
+        let branch = repo.branch(&name).open().perform(&failing).await?;
+        let mut held = Changes::new();
+        LayerDeclaration::new(NOTES.parse()?, LayerType::Branch).assert(&mut held);
+        for of in ["doc:0", "doc:1"] {
+            let title = Value::String("a".into());
+            held.associate("doc/title".parse()?, of.parse()?, title, Cardinality::Many);
+        }
+        held.associate(
+            source_attr(),
+            "rule:11111111111111111111111111111111".parse()?,
+            Value::Bytes(effect(Some(NOTES), None)?.encode()),
+            Cardinality::One,
+        );
+        also()?.assert(&mut held);
+        arrive(&branch, &operator, held).await?;
+        let before = minted(&repo, &operator, done(&["doc:0"])?).await?;
+        point(&branch, &operator, &before).await?;
+        alone!(branch, &failing, note("doc:5")?);
+
+        let received = minted(&repo, &operator, done(&["doc:1"])?).await?;
+        point(&branch, &operator, &received).await?;
+        if away {
+            failing.fault(Blake3Hash::from(*received.tree.hash()), Fault::Away);
+        }
+        let mut ran = Vec::new();
+        for (at, how) in between.iter().enumerate() {
+            let changes = note(&format!("doc:6{at}"))?;
+            match *how {
+                "stack" => stacked!(branch, &failing, changes),
+                _ => alone!(branch, &failing, changes),
+            }
+            ran.extend(fired_also(&branch, &operator).await?);
+        }
+        let moved = branch.upgrade_rules().perform(&failing).await?;
+        assert_eq!(moved.reinstalled.len(), 1, "{name}: {moved:?}");
+        stacked!(branch, &failing, note("doc:7")?);
+        if away {
+            assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: unread");
+            alone!(branch, &failing, note("doc:71")?);
+            failing.heal();
+            stacked!(branch, &failing, note("doc:72")?);
+        }
+        assert_eq!(
+            fired(&branch, &operator).await?,
+            [row("doc:1", "a")],
+            "{name}"
+        );
+        ran.extend(fired_also(&branch, &operator).await?);
+        stacked!(branch, &failing, note("doc:8")?);
+        assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: once");
+        ran.extend(fired_also(&branch, &operator).await?);
+        assert_eq!(ran, ["doc:1"], "{name}: the rule that ran all along");
+    }
+    Ok(())
+}
+
+on_both_providers! {
+    upgraded:
+        it_fires_a_moved_rule_for_what_a_layer_received_on_a_volatile_replica,
+        it_fires_a_moved_rule_for_what_a_layer_received_on_a_filesystem_replica;
 }

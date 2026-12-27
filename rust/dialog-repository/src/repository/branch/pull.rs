@@ -23,7 +23,7 @@ use dialog_effects::memory::{Publish, Resolve};
 use dialog_search_tree::{
     Change, ConditionalSendFuture, DialogSearchTreeError, Differential, Entry, TransientTree, nodes,
 };
-use futures_util::future::{Either, join_all, ready, try_join_all};
+use futures_util::future::{Either, join_all, ready, try_join, try_join_all};
 use futures_util::{TryStreamExt as _, stream};
 
 use super::context::{full_context, head_observes, held, own_count, published_context, rival};
@@ -193,6 +193,14 @@ impl Branch {
     /// bring whole regions. A download that fails, offline included,
     /// fails the pull and leaves the head where it was: the branch never
     /// points at blocks the download was asked for and the store lacks.
+    ///
+    /// A branch with durable layers syncs with [`Stack::sync`]: a pull merges
+    /// no layer, so one that both sides moved is read on its newer side alone
+    /// until a sync, or a write into the layer, merges it, and
+    /// [`Stack::set_aside`] says which layer waits for that.
+    ///
+    /// [`Stack::sync`]: crate::Stack::sync
+    /// [`Stack::set_aside`]: crate::Stack::set_aside
     ///
     /// Chain [`Pull::from`] to pull from one branch alone instead.
     pub fn pull(&self, download: Download) -> Pull<'_> {
@@ -2103,8 +2111,15 @@ impl PreparedPull<'_> {
         // meanwhile: a newer local head's context only grows, so "nothing
         // new from this upstream" cannot be invalidated by it.
         if branch.revision().as_ref() != Some(&new_revision) {
-            branch.save_dropped::<_, PullError>(env).await?;
+            let owed = branch.owed();
+            let stood = branch.revision();
+            try_join(branch.save_dropped::<_, PullError>(env), async {
+                let settled = owed.settle(branch.induction_cell(), stood.as_ref(), env);
+                settled.await.map_err(PullError::from)
+            })
+            .await?;
             head.publish(new_revision.clone(), env).await?;
+            owed.pass(&new_revision);
             // Remembered for this writer's commits: a fast-forward adopts
             // a head another writer issued, and a merging commit through
             // another handle must still know it moved by this writer's
