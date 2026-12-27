@@ -361,7 +361,8 @@ async fn it_warns_of_an_older_claim_a_template_writes() -> Result<()> {
     let analyzer = Analyzer::new()?;
     let warned = async |text: String| -> Result<Vec<String>> {
         let checked = syntax_rules::check(&analyzer, &branch, &text, &operator).await?;
-        assert_eq!(checked.refusals().count(), 0, "{text}");
+        let refused: Vec<_> = checked.refusals().map(|said| &said.message).collect();
+        assert!(refused.is_empty(), "{text}: {refused:?}");
         let warned = checked.diagnostics().iter();
         Ok(warned.map(|warned| warned.message.clone()).collect())
     };
@@ -384,7 +385,10 @@ async fn it_warns_of_an_older_claim_a_template_writes() -> Result<()> {
     }
     for text in [
         rule("(claim ?n :the ?the :as ?t)"),
-        rule("(assert (x:1 ?n `(claim (:p/tag ?t) ?the)))"),
+        "(claim :x/v :the app.x/v :as any)
+         (assert (?f :syntax-expansion* `(assert (?x :x/v `(claim (:p/tag text) :demo.p/tag))))
+           (?f :syntax-form `(x/f ?x)))"
+            .to_string(),
         "(assert (?f :syntax-expansion* `(claim ?n :the demo.p/tag :as ?t))
            (?f :syntax-form `(x/f (claim (?n ?t) :demo.p/tag))))"
             .to_string(),

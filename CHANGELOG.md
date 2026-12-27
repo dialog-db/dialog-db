@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a claim never names its relation in full, with a star or without
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+[#2171](https://github.com/dialog-db/dialog-db/pull/2171), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
 
 A claim names a short relation and says the attribute it is kept under. One
 that names it in full, `(claim :app.do/part :the app.do.form/part :as any)`, was
