@@ -2963,27 +2963,25 @@ async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
     applies.sort();
     let mut expected = vec![
         format!(
-            "({} :form/is {{:operand {{:items [{{:name \"t\" :type :variable}}] :terms {{}} :type :parameters}} :operator {{:name /todo :type :reference}} :type :application}})",
+            "({} :form/is {{:operand [{{:name \"t\" :type :variable}}] :operator {{:name /todo :type :reference}} :type :application}})",
             entities[0]
         ),
         format!(
-            "({} :form/is {{:operand {{:items [{{:name \"t\" :type :variable}}] :terms {{:state {{:type :constant :value :open}}}} :type :parameters}} :operator {{:name /todo :type :reference}} :type :application}})",
+            "({} :form/is {{:operand [{{:entries [[{{:name /of :type :reference}} {{:name \"t\" :type :variable}}] [{{:name /state :type :reference}} {{:type :constant :value :open}}]] :type :map}}] :operator {{:name /todo :type :reference}} :type :application}})",
             entities[1]
         ),
     ];
     expected.sort();
     assert_eq!(applies, expected);
 
-    // Taken further apart: the applications, by the shape of their
-    // parameters, whatever name they apply. A struct that is read is
-    // open, so `terms: {}` is any terms at all and not "no named
-    // part": a read has no way to say a record holds nothing more.
+    // Taken further apart: the applications, whatever name they apply and
+    // whatever they apply it to.
     let bare = report(
         &mut notebook,
         "(claim (:form/is any) :syntax.form/is)
          (select (?f :form/is {:type :application
                                      :operator {:type :reference :name ?name}
-                                     :operand {:type :parameters :items ?items :terms {}}}))",
+                                     :operand ?parts}))",
     )
     .await?;
     assert_eq!(bare.len(), 3, "{bare:?}");
@@ -3026,12 +3024,11 @@ async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
     let first = report(
         &mut notebook,
         "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:operand {:items [{:type :variable :name ?variable} ... ?more]
-                                               ... ?parameters}
+         (select (?f :form/is {:operand [{:type :variable :name ?variable} ... ?more]
                                      ... ?node}))",
     )
     .await?;
-    assert_eq!(first.len(), 3, "{first:?}");
+    assert_eq!(first.len(), 2, "{first:?}");
     Ok(())
 }
 
@@ -4596,7 +4593,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             },
         ),
         (
-            "(select (?t :out/m (max ?n)) (?t :c/v* ?x) (?n = (+ 1 : ?x)))",
+            "(select (?t :out/m (max ?n)) (?t :c/v* ?x) (?n = (+ 1 ?x)))",
             |error| {
                 matches!(error, Error::Unsupported(why)
                 if why.contains("?x)) is none of these"))

@@ -31,6 +31,32 @@ fn absent(count: usize) -> String {
         .join(" ")
 }
 
+/// A struct pattern that says many keys a form may leave out is refused where
+/// its rule is read, and one that says as many as it may is matched.
+#[dialog_common::test]
+async fn it_bounds_the_keys_a_struct_pattern_may_leave_out() -> Result<()> {
+    let rule = |count: usize| {
+        let keys: Vec<String> = (0..count)
+            .map(|at| format!(":p{at} (option ?p{at})"))
+            .collect();
+        format!(
+            "(claim (:app/slow boolean) :demo.app/slow)
+             (deduce {{:when #{{(?form :syntax-form `(app/slow {{:f0 _ {}}}))}}
+              :assert #{{(?form :syntax-expansion* `(assert (app:x :app/slow true)))}}}})
+             (app/slow {{:f0 0}})",
+            keys.join(" ")
+        )
+    };
+    assert_eq!(refusals(&rule(63)).await?, []);
+    let refused = refusals(&rule(64)).await?;
+    assert!(
+        matches!(refused.first(), Some(Error::Unsupported(why)) if why.contains("64 keys")),
+        "{:?}",
+        short(&refused)
+    );
+    Ok(())
+}
+
 /// `count` entries of a map.
 fn fields(count: usize) -> String {
     (0..count)
@@ -86,7 +112,7 @@ async fn it_takes_a_large_pattern_that_fits_nothing_as_one_that_does_not_apply()
         ))
         .await?;
         assert!(
-            matches!(refused.as_slice(), [Error::Unknown(_)]),
+            matches!(refused.as_slice(), [Error::Lacking(..)]),
             "{count}: {:?}",
             short(&refused)
         );

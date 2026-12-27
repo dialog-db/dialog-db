@@ -229,17 +229,17 @@ async fn it_refuses_the_entity_claim_head() -> Result<()> {
     Ok(())
 }
 
-/// L11: prefix and labelled formulas and comparisons, an operator nested
+/// L11: prefix formulas and comparisons, bare and over a struct, an operator nested
 /// as a term, and `!=`.
 #[dialog_common::test]
-async fn it_refuses_prefix_and_labelled_formulas_and_unequal() -> Result<()> {
+async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
     for formula in [
         "(== {:of ?n :is 1})",
         "(= ?n 1)",
-        "(< ?n : 3)",
-        "(+ ?n : 1 is: ?m)",
+        "(< ?n 3)",
+        "(+ {:of ?n :is ?m :with 1})",
         "(+ ?n 1)",
-        r#"(text-concatenate ?x "!" is: ?y)"#,
+        r#"(text-concatenate ?x "!" {:is ?y})"#,
     ] {
         let case = format!("(select (?t :todo/count ?n) (?t :todo/title ?x) {formula})");
         let refusal = refused(&case, TITLES).await?;
@@ -249,7 +249,7 @@ async fn it_refuses_prefix_and_labelled_formulas_and_unequal() -> Result<()> {
         );
     }
     // An operator where a term stands is no formula, as any call is not.
-    for (operator, call) in [("+", "(+ ?n : 1)"), ("frob", "(frob ?n)")] {
+    for (operator, call) in [("+", "(+ ?n 1)"), ("frob", "(frob ?n)")] {
         let case = format!("(select (?t :todo/count ?n) (?m = {call}))");
         let refusal = refused(&case, TITLES).await?;
         assert!(
@@ -298,8 +298,8 @@ async fn it_refuses_id() -> Result<()> {
 
 /// L14: a write with premises that runs once. The older `rule` is
 /// unknown; an `assert` with premises is refused, `Error::PremisedWrite`;
-/// and `{:once true}` on an `assert` is a part nothing takes,
-/// refused as `{:foo 2}` on a `deduce` is.
+/// and `{:once true}` after the fact of an `assert` is a premise as well,
+/// where nothing takes the `{:foo 2}` of a `deduce`.
 #[dialog_common::test]
 async fn it_refuses_a_write_that_runs_once() -> Result<()> {
     let case = r#"(rule (assert (todo:1 :todo/title "x")) (?l :todo/list _) {:once true})"#;
@@ -313,23 +313,14 @@ async fn it_refuses_a_write_that_runs_once() -> Result<()> {
     let case = r#"(assert (?t :todo/title "x") {:once true} (?t :todo/list _))"#;
     let refusal = refused(case, TITLES).await?;
     assert!(matches!(&refusal, Error::PremisedWrite(_)), "{refusal:?}");
-    for (case, label) in [
-        (
-            r#"(assert (todo:1 :todo/title "x") {:once true})"#,
-            "{:once true}",
-        ),
-        (
-            "(deduce (?t :todo/count 1) {:foo 2} (?t :todo/list _))",
-            "{:foo 2}",
-        ),
-    ] {
-        let refusal = refused(case, TITLES).await?;
-        assert!(
-            matches!(&refusal, Error::Refused(why)
-                if why.starts_with(&format!("`{label}` is a field, and nothing here takes one"))),
-            "{case}: {refusal:?}"
-        );
-    }
+    // A struct after the fact is a part as any other: of an `assert` it is a
+    // premise, and of a `deduce` no fact.
+    let case = r#"(assert (todo:1 :todo/title "x") {:once true})"#;
+    let refusal = refused(case, TITLES).await?;
+    assert!(matches!(&refusal, Error::PremisedWrite(_)), "{refusal:?}");
+    let case = "(deduce (?t :todo/count 1) {:foo 2} (?t :todo/list _))";
+    let refusal = refused(case, TITLES).await?;
+    assert!(matches!(&refusal, Error::Refused(_)), "{refusal:?}");
     Ok(())
 }
 

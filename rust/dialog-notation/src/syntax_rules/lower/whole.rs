@@ -301,6 +301,11 @@ fn pairs_at(operand: &Parameters) -> Option<(usize, &str, &str)> {
 /// the rules the pattern lowers to.
 const OPTIONAL: usize = 3;
 
+/// The most keys of one struct a pattern may part from the others, which it
+/// does where the struct may leave one out. Each is premises of its own, and
+/// what checking them takes grows with their square.
+const PARTED: usize = 64;
+
 /// The engine's partition of the list `of` by the pattern `by`: the
 /// members that fit it under `matched`, the others under `rest`.
 fn partition(of: Syntax, by: Syntax, matched: Syntax, rest: Syntax) -> Syntax {
@@ -2036,6 +2041,12 @@ impl Lowering {
                              (option …),"
                         )));
                     }
+                    // `:key (option _)` beside `... _` says nothing.
+                    if matches!(phase::under_key(value), (true, Syntax::Blank))
+                        && rest == Some(&Syntax::Blank)
+                    {
+                        continue;
+                    }
                     keyed.push((key, value));
                 }
                 // A key the map may leave out, and what takes the entries
@@ -2170,6 +2181,13 @@ impl Lowering {
             return Err(unsupported(format!(
                 "{of}: a key a form may leave out, or the entries a pattern does not name, \
                  inside a pattern each part matches"
+            )));
+        }
+        if keyed.len() > PARTED {
+            return Err(unsupported(format!(
+                "a struct in a pattern with more than {PARTED} keys, one of which a form may \
+                 leave out ({} here)",
+                keyed.len()
             )));
         }
         let entries = self.fresh("entries");

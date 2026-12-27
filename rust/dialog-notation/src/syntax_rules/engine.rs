@@ -3240,9 +3240,11 @@ impl Rules {
             let left_out = tagged(lower::LEFT_OUT, "");
             return Ok(match named.contains(&left_out) {
                 false => made,
-                true => crate::pattern::optional::settled(&made, &|name| {
+                // A struct is one part while a field of it is left out.
+                true => crate::pattern::optional::settled(&made.structured(), &|name| {
                     (name == left_out).then_some(false)
-                }),
+                })
+                .folded(),
             });
         }
         let unread = |what: &str| Error::Read(format!("what a rule concluded has no {what}"));

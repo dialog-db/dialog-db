@@ -236,8 +236,11 @@ impl Named {
             if value.applies() == Some(QUASIQUOTE)
                 && let Some(template) = value.operand().and_then(|of| of.items.first())
             {
-                claims_made(template, &mut named.defined);
-                named.form(template, true);
+                // A template is held with a struct as one part of a call, and
+                // the core forms are read by field.
+                let template = template.clone().folded();
+                claims_made(&template, &mut named.defined);
+                named.form(&template, true);
             }
         }
         named
