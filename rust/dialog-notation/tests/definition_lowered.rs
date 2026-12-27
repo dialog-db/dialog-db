@@ -2,9 +2,9 @@
 //! rule to (#1663).
 
 use dialog_corpus::Relation;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step, compiler::check};
 use dialog_query::definition::{
-    Deduce, Definition, Fact, Kind, Layer, Lowered, Member, Pick, Premise, Shape, Term, The,
+    Deduce, Definition, Fact, Kind, Layer, Lowered, Member, Names, Pick, Premise, Shape, Term, The,
     TypeWord, Write, Written,
 };
 use dialog_query::{DeductiveRule, Type, Value};
@@ -58,7 +58,8 @@ fn lowered(kind: Type) -> DeductiveRule {
                 "xyz.c/r",
                 Shape::Record {
                     entries: vec![(Value::String("k".into()), member)],
-                    rest: Some(Term::Blank { kind: None }),
+                    each: None,
+                    rest: Some(Box::new(Shape::Term(Term::Blank { kind: None }))),
                 },
             ),
         ],
@@ -69,6 +70,7 @@ fn lowered(kind: Type) -> DeductiveRule {
             of: term("p", None),
             is: Written::Each(Shape::Term(term("w", None))),
         }],
+        names: Names::new(),
     });
     match definition.lower() {
         Ok(Lowered::Deduce(rule)) => *rule,

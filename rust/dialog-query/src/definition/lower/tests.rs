@@ -2,7 +2,7 @@ use super::*;
 use crate::attribute::AttributeStatement;
 use crate::corpus::CorpusRelation;
 use crate::definition::tests::{collect, replaced, value};
-use crate::definition::{BuildError, Claimed, TypeWord, Unsayable};
+use crate::definition::{BuildError, Claimed, Names, TypeWord, Unsayable};
 use crate::query::{Application as _, Output as _};
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
@@ -505,9 +505,9 @@ fn it_numbers_what_it_makes_apart_from_the_order_held() {
             };
             let turned = match &one {
                 Definition::Deduce(_) => Definition::Deduce(Deduce {
- names: Default::default(),
                     when: reversed,
                     assert: assert.clone(),
+                    names: Names::new(),
                 }),
                 Definition::Induce(rule) => Definition::Induce(Induce {
                     when: reversed,
