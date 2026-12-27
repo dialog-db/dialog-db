@@ -79,6 +79,18 @@ retraction that named another was the one use that did not.
 - An older release runs the same rule as it did, so two replicas of different
   releases that fire one effect may retract differently.
 
+### A view draws bytes as an answer writes them
+
+[#2099](https://github.com/dialog-db/dialog-db/pull/2099), for [#1428](https://github.com/dialog-db/dialog-db/issues/1428).
+
+What this changes for you:
+
+- A view that shows a value of bytes draws `[1 2]`, which is what a select
+  answers. It drew `Bytes([1, 2])`, and `Record([1, 2])` for a stored record,
+  the program's own debug text.
+
+Why: every other kind of value is drawn as it is written.
+
 ### An `induce` asks whether a node of the tree is held, and fetches it
 
 For [#2106](https://github.com/dialog-db/dialog-db/issues/2106).
@@ -104,7 +116,7 @@ fetching the others.
 
 ### A rule and a select read the search tree
 
-[#2106](https://github.com/dialog-db/dialog-db/issues/2106).
+[#2145](https://github.com/dialog-db/dialog-db/pull/2145), for [#2106](https://github.com/dialog-db/dialog-db/issues/2106).
 
 `tree-node`, `tree-span`, `tree-entry`, `tree-block` and `tree-value` read a node
 of the branch's tree, and `key-part` and `separator-part` the parts of a key or a
