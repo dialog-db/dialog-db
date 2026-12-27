@@ -14,6 +14,120 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule concludes in the layer its head says
+
+[#1918](https://github.com/dialog-db/dialog-db/pull/1918), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+
+A `deduce` or a `concept` concludes in `:memory`, or in the layer its head
+names: `:in :session`, or any other memory or session layer. A variable makes
+the rule one of every layer: `(deduce (?d :a/x ?v :in ?l) (?d :a/y ?v :in ?l))`
+concludes each fact in the layer its premise was read in. A rule may read one
+layer and conclude in another. A channel is refused, as before.
+
+This replaces "what a definition derives is in no layer" of
+[#1591](https://github.com/dialog-db/dialog-db/pull/1591), below.
+
+What this changes for you:
+
+- A read `:in ?layer` finds what is derived too, and binds the layer it is in.
+  It found stored facts only.
+- A read of a concept `:in` a layer is accepted, and finds what the concept
+  concludes there. It was refused, `Error::InNoLayer`, which a view's still is.
+- A relation of one value holds one in each layer, so a rule may conclude
+  `(?d :a/title ?t :in ?l)` from `(?d :b/title ?t :in ?l)`.
+- Two fields of one attribute in different layers are a head that runs.
+- A head bound to a text is refused when it is written, and one bound to a
+  channel or to an entity that names no layer concludes nothing while it is.
+- In Rust, `RuleError::Placed` is the refusal of a head naming what is no
+  layer. It was of a head naming any. `Unsayable::LayeredConclusion` is
+  `Unsayable::ChannelConclusion`. `dialog_notation::Error::Placed` is gone.
+- A rule that reads itself through a concept of several fields, binding the
+  layer of one, is set aside, as one that reads itself under `unless` is.
+
+Why: rules derive across layers, from a stored fact and a draft in the session,
+and what they conclude has to have a place a reader can name.
+
+#### Compatibility and migration
+
+- A rule whose head names no layer keeps its identity and its answers. Nothing
+  is rewritten, and there is nothing to run.
+- A rule whose head names a layer, which this release set aside until now and
+  0.5.0 refuses to commit, runs once it is read. Release 0.5.0 sets such a rule
+  aside, `placed`, and answers the rest as before.
+
+### A relation a concept derives is written as any other
+
+[#1894](https://github.com/dialog-db/dialog-db/pull/1894), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+
+A claim gives a relation a name, a type and a place for facts. A concept of the
+same name is a rule that concludes it. So `assert`, `retract` and an effect
+write `:grocery/item` beside `(concept (?i :grocery/item …) …)`, as they do
+beside the `(deduce {…})` it stands for.
+
+What this changes for you:
+
+- A write of a relation a concept derives is accepted where a claim declares
+  it. It was refused, `Error::Derived`.
+- A starred relation answers what is written and what is derived. One of one
+  value answers the newer, the same on every replica.
+- A retract takes back what was written. What the concept concludes stands for
+  as long as its premises do.
+- A write of a view's page, and of a concept no claim declares, is refused as
+  before.
+
+Why: a concept and the `deduce` it stands for are one stored rule, and a write
+beside one was refused where beside the other it was accepted.
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. An older release reads
+  such facts beside the concept as this one does, and refuses to write them.
+
+### Breaking: a derived value is as new as the newest fact that contributed to it
+
+[#1885](https://github.com/dialog-db/dialog-db/pull/1885), for [#1852](https://github.com/dialog-db/dialog-db/issues/1852).
+
+Where a relation of one value holds a stored value and a rule derives another,
+or two rules derive two, a read gives the newest. A derived value now is as
+new as the newest fact its rule read, whichever premise read it, and a count,
+a sum or an average as the newest fact it was computed from. It used to be as
+new as the one fact its value came from, and a computed value was older than
+anything stored.
+
+What this changes for you:
+
+- A stored total gives way to the count once an item is added after it. It
+  used to hide the count for good.
+- A stored label gives way to a derived one once any fact the rule reads is
+  written after it: with a label that is the name of the next item, choosing
+  another next item is enough. Writing the label again puts the stored one
+  back in front.
+- Of two rules that derive one relation, the value of the rule that read the
+  newer fact is given, even where the value itself comes from an older one. So
+  a write to any premise of a rule, a flag say, can change which rule's value
+  is read. Where both read the same newest fact, the value that comes from the
+  newer fact is given, as before.
+- A fact of the `:session` layer is newer than anything committed, so a value
+  derived from one is read before a stored one, even one written later, until
+  the session's fact is gone.
+- `max`, `min`, `top` and `last` choose as before. What they choose is as new
+  as the newest fact of the row it was in, which is the row's, not the group's.
+- A value derived because a fact was retracted, by `unless` or by a count of
+  what is left, is no newer for it: a retraction leaves nothing a read can see.
+  A value stored before it still hides the derived one, as before.
+- `Standing::version` is no longer a public field: build a standing with
+  `Standing::new`, and ask `Standing::is_versioned`.
+
+Why: "the newest is read" has to compare when each value last changed. A
+stored value that was right when it was written stayed in front of a derived
+one that had changed since.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A replica on an
+  older release holds the same facts, and may read another of the competing
+  values from them until it is upgraded.
+
 ### A check ends where a rule about syntax writes a view of a host's own
 
 [#2014](https://github.com/dialog-db/dialog-db/pull/2014).
@@ -6493,7 +6607,7 @@ shape that a replica already holds, or that a peer sends, is set aside and
 reported as before. It refuses no commit, not even one that writes it again. A
 new rule that closes such a cycle with it is refused.
 
-### Breaking: a premise of a definition that names no layer reads `:memory`, and what a definition derives is in no layer
+### Breaking: a premise of a definition that names no layer reads `:memory`
 
 [#1591](https://github.com/dialog-db/dialog-db/pull/1591), for [#1261](https://github.com/dialog-db/dialog-db/issues/1261).
 
@@ -6503,12 +6617,9 @@ in `!` reads `:channel`. It is so whatever reads the definition, at any depth,
 in a fold, under `unless`, for an optional premise and on a cycle of rules. It
 read every layer, or the layer the definition was read in.
 
-What a definition derives is stored in no layer. A read finds it that names no
-layer, `:in :memory` or `:in _`; any other layer, and `:in ?layer`, find stored
-facts only. A variable tied to the primary is the primary, so
-`(?l = :memory) (?t :title ?v :in ?l)` finds what is derived, while
-`(?t :at ?l) (?t :title ?v :in ?l)`, whose layer a fact gives, finds stored facts
-only where that layer is `:memory` too.
+What a definition whose head names no layer derives is in the primary. A read
+finds it that names no layer, `:in :memory`, `:in _` or `:in ?layer`, and one of
+any other layer does not.
 
 With the titles `"mem1"` of `t:1` and `"mem2"` of `t:2` in the primary, and
 `"ses1"` of `t:1` and `"ses3"` of `t:3` in the session, a concept of a title:
@@ -6525,10 +6636,8 @@ What this changes for you:
 - A definition that has to see the session, a durable layer or every layer
   says so on its premises, `:in :session` or `:in _`. Writing it on the read of
   the definition does not do it.
-- A read of a definition `:in` a layer other than the primary, or `:in ?layer`,
-  is refused at the check with `Error::InNoLayer` where the relation is
-  only ever a definition's. Where a `claim` lets it hold stored facts, the read
-  finds those.
+- A read of a view `:in` a layer other than the primary, or `:in ?layer`, is
+  refused at the check with `Error::InNoLayer`.
 - A recursive definition follows the primary's facts alone unless its premises
   name another layer. It followed every layer's.
 - A rule built in Rust whose premise names no layer reads every layer, as it

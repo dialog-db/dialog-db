@@ -1,18 +1,12 @@
-//! Review probes for port A (`wip/m1-port-a-cloud` at 3002d7dbe): a
-//! deduced fact is in no layer, past the notation's check.
+//! Review probes for port A (`wip/m1-port-a-cloud` at 3002d7dbe), past
+//! the notation's check: where a deduction's conclusion goes, and what
+//! else is set aside.
 //!
-//! The CHANGELOG entry "a deduction says nowhere its conclusion goes"
-//! says such a deduction "is refused where its author can act, and one
-//! that arrives already written is set aside and reported". The notation
-//! refuses every spelling at its check (`Error::Placed`,
-//! `Error::Concluded`), and the engine refuses and sets aside one
-//! concluding into a constant channel (`RuleError::ChannelConclusion`).
-//! A deduction concluding into another layer, `session:x` or `memory:`,
-//! or into a layer a variable binds, is accepted by a local commit,
-//! answers when laid over a query, and is neither set aside nor reported
-//! when a peer's arrives: the probes below that assert otherwise fail at
-//! 3002d7dbe. The variable-layer case concludes into `channel:outbox` at
-//! run time, through data, past every check.
+//! A deduction concludes in the layer its head says, `session:x`,
+//! `memory:` or one a variable binds, committed here or a peer's; one a
+//! variable binds to `channel:outbox` at run time, through data, past
+//! every check, concludes nothing. A constant channel is refused and set
+//! aside (`RuleError::ChannelConclusion`).
 //!
 //! The rest pass at 3002d7dbe and pin what the slice claims without a
 //! test: a rule laid over a query that concludes an attribute Dialog-DB
@@ -127,10 +121,86 @@ async fn doc_facts<S: PeerSpace>(
         .await?)
 }
 
-/// This replica's own commit of a deduction into `session:x`,
-/// `memory:` or a layer a variable binds is refused, as a deduction into
-/// a channel is (`CommitError::InvalidRule`), and nothing of it is
-/// written. Fails at 3002d7dbe: each commits.
+/// The entities `stack` answers a `mail/body` of, read in `layer`.
+async fn mailed<S: PeerSpace>(
+    stack: &crate::Stack,
+    session: &Peer<S, Session>,
+    layer: &str,
+) -> Result<Vec<Entity>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    let rows = stack
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(serde_json::json!({ "with": {
+                "text": { "the": "mail/body", "as": "text:", "in": layer }
+            }}))?,
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(rows.iter().map(|row| row.entity().clone()).collect())
+}
+
+/// Whether [`placed_deductions`]' rules answer where each says, `doc:1`
+/// being titled and naming `channel:outbox` its layer: into `session:x` and
+/// `memory:` there alone, and into the layer a variable binds nowhere, a
+/// channel being none a deduction concludes in. The channel receives
+/// nothing and no rule is reported.
+async fn answers_where_placed<S: PeerSpace>(
+    branch: &crate::Branch,
+    operator: &Peer<S, Session>,
+    said: &str,
+) -> Result<()> {
+    let stack = branch.stack().perform(operator).await?;
+    let outbox: Entity = "channel:outbox".parse()?;
+    let mut arrivals = stack.arrivals_rows(&outbox).expect("a channel");
+    let doc: Entity = "doc:1".parse()?;
+    stack
+        .assert(
+            dialog_query::the!("doc/title")
+                .of(doc.clone())
+                .is("hello".to_owned()),
+        )
+        .perform(operator)
+        .await?;
+    stack
+        .assert(
+            dialog_query::the!("doc/layer")
+                .of(doc.clone())
+                .is(outbox.clone()),
+        )
+        .perform(operator)
+        .await?;
+    for layer in ["session:x", "memory:", "channel:outbox"] {
+        let expected = if said == layer {
+            vec![doc.clone()]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            mailed(&stack, operator, layer).await?,
+            expected,
+            "{said}, read in {layer}"
+        );
+    }
+    for attribute in ["dialog.rule/invalid", "dialog.rule/error"] {
+        let reported = diagnosed(stack.primary(), operator, attribute).await?;
+        assert_eq!(reported, vec![], "{said}: {attribute}");
+    }
+    assert!(
+        arrivals.rows().is_empty(),
+        "{said}: the channel receives nothing"
+    );
+    let facts = doc_facts(stack.primary(), operator).await?;
+    assert_eq!(facts.len(), 2, "{said}: an unrelated read answers");
+    Ok(())
+}
+
+/// This replica's own commit of a deduction into `session:x`, `memory:`
+/// or a layer a variable binds lands, and the rule answers where it says.
 async fn placed_commit_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -138,47 +208,39 @@ async fn placed_commit_scenario<S: PeerSpace>(
     for (said, rule) in placed_deductions()? {
         let repo = test_repo(operator, peer).await;
         let local = repo.branch("main").open().perform(operator).await?;
-        let before = local.revision();
-        let committed = local
+        local
             .transaction()
             .assert(&rule)
             .commit()
             .publish()
             .perform(operator)
-            .await;
+            .await?;
         assert!(
-            matches!(&committed, Err(crate::CommitError::InvalidRule { .. })),
-            "{said}: a deduction into a layer is refused at the commit: {committed:?}"
+            !rule_facts(&local, operator, &rule.this()).await?.is_empty(),
+            "{said}: the rule is written"
         );
-        assert_eq!(local.revision(), before, "{said}: nothing is written");
-        assert!(
-            rule_facts(&local, operator, &rule.this()).await?.is_empty(),
-            "{said}: no fact of the rule is written"
-        );
+        let reopened = repo.branch("main").open().perform(operator).await?;
+        answers_where_placed(&reopened, operator, said).await?;
     }
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_refuses_a_commit_of_a_deduction_into_a_layer_on_a_volatile_branch() -> Result<()> {
+async fn it_commits_a_deduction_into_a_layer_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     placed_commit_scenario(&session, &peer).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_refuses_a_commit_of_a_deduction_into_a_layer_on_a_filesystem_branch() -> Result<()> {
+async fn it_commits_a_deduction_into_a_layer_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     placed_commit_scenario(&session, &peer).await
 }
 
 /// A peer's deduction into `session:x`, `memory:` or a layer a variable
-/// binds, arriving already written and pulled, is set aside and
-/// reported under `dialog.rule/invalid` and `dialog.rule/error`, and an
-/// unrelated read answers as before. With the variable bound to
-/// `channel:outbox` by data, the channel's consumer receives nothing.
-/// Fails at 3002d7dbe: nothing is reported, and each rule answers.
+/// binds, arriving already written and pulled, answers where it says.
 async fn placed_peer_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -196,52 +258,20 @@ async fn placed_peer_scenario<S: PeerSpace>(
             .perform(operator)
             .await?;
         let reopened = repo.branch("main").open().perform(operator).await?;
-        let stack = reopened.stack().perform(operator).await?;
-        let outbox: Entity = "channel:outbox".parse()?;
-        let mut arrivals = stack.arrivals_rows(&outbox).expect("a channel");
-        let doc: Entity = "doc:1".parse()?;
-        stack
-            .assert(
-                dialog_query::the!("doc/title")
-                    .of(doc.clone())
-                    .is("hello".to_owned()),
-            )
-            .perform(operator)
-            .await?;
-        stack
-            .assert(dialog_query::the!("doc/layer").of(doc).is(outbox.clone()))
-            .perform(operator)
-            .await?;
-        for attribute in ["dialog.rule/invalid", "dialog.rule/error"] {
-            let reported = diagnosed(stack.primary(), operator, attribute).await?;
-            assert!(
-                matches!(reported.as_slice(), [(entity, _)] if *entity == rule.this()),
-                "{said}: {attribute} reports the peer's rule: {reported:?}"
-            );
-        }
-        assert!(
-            arrivals.rows().is_empty(),
-            "{said}: the channel receives nothing"
-        );
-        let facts = doc_facts(stack.primary(), operator).await?;
-        assert_eq!(
-            facts.len(),
-            2,
-            "{said}: an unrelated read answers as before"
-        );
+        answers_where_placed(&reopened, operator, said).await?;
     }
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_sets_aside_a_peers_deduction_into_a_layer_on_a_volatile_branch() -> Result<()> {
+async fn it_answers_a_peers_deduction_into_a_layer_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     placed_peer_scenario(&session, &peer).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_sets_aside_a_peers_deduction_into_a_layer_on_a_filesystem_branch() -> Result<()> {
+async fn it_answers_a_peers_deduction_into_a_layer_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     placed_peer_scenario(&session, &peer).await

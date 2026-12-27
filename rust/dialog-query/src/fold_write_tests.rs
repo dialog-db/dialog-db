@@ -109,6 +109,25 @@ fn it_stores_a_fold_beside_the_value_it_folds() {
     assert_eq!(rule.reduce().len(), 2, "it runs as two folds");
 }
 
+/// A fold in the layer the body binds folds each layer by itself, and is
+/// stored and read back as any other.
+#[dialog_common::test]
+fn it_folds_each_layer_a_write_is_bound_to_by_itself() {
+    let mut size = write(SIZE, "list", "entry", Some(count()));
+    size["attribute"]["in"] = variable("layer");
+    let mut entry = read(LIST, "entry", "list");
+    entry["where"]["in"] = variable("layer");
+    let rule = deduce(vec![size], vec![entry]).expect("a fold in a layer");
+    let read = DeductiveRule::decode(&rule.encode()).expect("the body reads back");
+    assert_eq!(read.this(), rule.this());
+    for rule in [rule, read] {
+        let groups = rule.reducer().expect("a fold").groups;
+        let layer = rule.write_layer().and_then(Term::name).expect("a variable");
+        assert!(groups.iter().any(|group| group == layer), "{groups:?}");
+        assert_eq!(groups.len(), 2, "{groups:?}");
+    }
+}
+
 /// Every fold is either read back from the body it is stored in, as the
 /// same rule, or refused where the rule is compiled: no fold compiles
 /// into a body [`DeductiveRule::decode`] refuses.
