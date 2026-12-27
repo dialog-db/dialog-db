@@ -48,3 +48,11 @@ list in two places` leaves `?b` unwritten, which is a condition of `?a`, and
 `unless`, and prints where an order or a condition that all meet moves the page.
 At db12b8cf3 only an `unless` between two lists beside each other does, where one
 is reached through a determined thing that the page does not write.
+
+`beside.py SEED ROUNDS` draws two lists beside each other, on the page or in a
+row, each reached in one to three steps with conditions on the way, and tied to
+each other once or twice, by a relation or its `unless`. It compares each page
+with an answer worked out from the facts: an entry stands where some entry of
+the other list goes with it. Its last line says what the pages that differ have
+in common. At 5bfe543e0 that is an `unless` of an entry of one list beside an
+`unless` between the two.
