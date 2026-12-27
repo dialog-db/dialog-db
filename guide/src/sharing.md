@@ -64,10 +64,11 @@ A pull brings the repository's facts. The groceries are facts, so they arrive. S
 | | On Alice's laptop after the pull |
 |---|---|
 | The items and the shops | there: they are stored facts |
+| The claims, which give the relations their short names | there: a claim is stored under each name it gives |
 | The rule that derives a line of the list | there: a rule is stored as facts, in the same tree |
 | The effects that receive toggle, add, rename and clear | there, for the same reason |
 
-Her laptop was never given the rule or the effects as text. Each week's list starts over, and this week's has two things on it, both from the bakery. It asks for the lines, and gets them:
+Her laptop was never given the claims, the rule or the effects as text. Each week's list starts over, and this week's has two things on it, both from the bakery. It asks for the lines, and gets them:
 
 ```clj
 (select (?item :grocery/item ?line))
@@ -88,8 +89,7 @@ The command was invoked on her laptop, and the effect that received it is the on
 
 Bob did not ship Alice a program and then some data for it to open. What the list *does* came with what the list *holds*. When Bob adds a rule tomorrow, Alice's next pull brings it, and her list answers as his does.
 
-<!-- #1558: claims are text an app loads until they are stored and synced. -->
-A view that is one row is a rule, and arrives like one. What her laptop reads as text are the claims, which give the relations the short names a question is asked in, and the views that spread rows, which are compiled where they are drawn. Those come with the app that Alice opened to see the list.
+A view that is one row is a rule, and arrives like one. What her laptop reads as text are the views that spread rows, which are compiled where they are drawn. Those come with the app that Alice opened to see the list.
 
 ## Two people, one list
 
