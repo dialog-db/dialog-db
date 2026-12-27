@@ -5664,6 +5664,9 @@ repeats.
 - A branch stores nothing of a view, so there is nothing to run. A view is in
   the document its host evaluates, and that is where the spelling has to be
   changed before `... #{ROW}` is refused.
+- `(distinct {:a 1})` in quoted data or in a macro's template is another value
+  than it was, so such a form gets another entity when its text is read again.
+  One already stored stays as it is.
 
 ### Breaking: the rows of a view are what they show, whatever leads to them
 
