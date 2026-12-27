@@ -15,7 +15,7 @@ use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
 use crate::phase::claim::respelled;
-use crate::primitive::QUOTE;
+use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{CONCEPT, Parameters, WHILE};
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
@@ -806,8 +806,7 @@ fn older(checked: &mut Checked, trees: &[Syntax]) {
 /// same rule, or as the claim that names its parts.
 pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
     let Some(form) = find(tree, |part| part.applies() == Some(CONCEPT)) else {
-        let claim = find(tree, |part| respelled(part).is_some())?;
-        let now = respelled(claim)?;
+        let now = older_claim(tree)?;
         return Some(Diagnostic::warned(
             Some(tree.clone()),
             vec![Segment::Item(at)],
@@ -832,6 +831,45 @@ pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
         vec![Segment::Item(at)],
         message.to_string(),
     ))
+}
+
+/// How the first claim `tree` writes in an older way is written now
+/// ([`respelled`]). A form that is a value, after a quote or a backtick, is
+/// that value as it is written, and so is a pattern a rule about syntax reads
+/// a form by: only the template of such a rule makes a claim.
+fn older_claim(tree: &Syntax) -> Option<Syntax> {
+    let reads = |part: &Syntax| {
+        part.as_label().map(|name| name.trim_end_matches('*')) == Some("syntax-form")
+    };
+    let templates = find(tree, reads).is_some();
+    let mut open = vec![tree];
+    while let Some(part) = open.pop() {
+        if let Some(now) = respelled(part) {
+            return Some(now);
+        }
+        match part {
+            _ if part.applies() == Some(QUOTE) => {}
+            _ if part.applies() == Some(QUASIQUOTE) && !templates => {}
+            Syntax::Said(form, _) => open.push(form),
+            Syntax::Application(_, operand) => {
+                open.extend(operand.terms.values());
+                let items = operand.items.iter().enumerate();
+                let pattern = |at: usize| at > 0 && reads(&operand.items[at - 1]);
+                open.extend(
+                    items
+                        .rev()
+                        .filter(|(at, _)| !pattern(*at))
+                        .map(|(_, part)| part),
+                );
+            }
+            Syntax::Tuple(items) => open.extend(items.iter().rev()),
+            Syntax::Map(entries) => {
+                open.extend(entries.iter().rev().flat_map(|(key, value)| [value, key]));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A warning on each rule that needs a command, `(assert (?item

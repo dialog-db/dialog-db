@@ -1613,15 +1613,21 @@ impl Places {
 /// text)`, and where each was written. `None` for one written in the head's
 /// form already, and for what is no claim.
 fn named_parts(tree: &Syntax) -> Result<Option<(Syntax, Places)>, Refusal> {
+    named_parts_where(tree, |name| name.as_label().is_some())
+}
+
+/// [`named_parts`], of a claim whose name `named` accepts.
+fn named_parts_where(
+    tree: &Syntax,
+    named: impl Fn(&Syntax) -> bool,
+) -> Result<Option<(Syntax, Places)>, Refusal> {
     let Some(operand) = tree
         .operand()
         .filter(|operand| tree.applies() == Some("claim") && operand.terms.is_empty())
     else {
         return Ok(None);
     };
-    let Some((name, parts)) =
-        (operand.items.split_first()).filter(|(name, _)| name.as_label().is_some())
-    else {
+    let Some((name, parts)) = (operand.items.split_first()).filter(|(name, _)| named(name)) else {
         return Ok(None);
     };
     let refused = |path: Path, said: String| Err((path, Error::Refused(said)));
@@ -1793,7 +1799,8 @@ pub(crate) fn spelled(form: &Syntax) -> Syntax {
 
 /// How the claim `tree` is written now, where it is written in an older way
 /// that is still read: its name applied to its type, a star on its name, or a
-/// keyword after `:the`. `None` for any other form. A star stays on a name
+/// keyword after `:the`. In a template any part may be a variable. `None` for
+/// any other form. A star stays on a name
 /// that is read as a relation's in full without one, `:app.do/part*`.
 pub(crate) fn respelled(tree: &Syntax) -> Option<Syntax> {
     let operand = tree.operand().filter(|_| tree.applies() == Some("claim"))?;
@@ -1805,21 +1812,30 @@ pub(crate) fn respelled(tree: &Syntax) -> Option<Syntax> {
     let keyword = |pair: &[Syntax]| {
         pair[0].as_label() == Some("the") && pair.get(1).is_some_and(|the| the.as_label().is_some())
     };
-    if name.as_label().is_some() && bare(name).is_none() && !parts.chunks(2).any(keyword) {
+    let named = |name: &Syntax| name.as_label().is_some() || matches!(name, Syntax::Variable(_));
+    if named(name) && bare(name).is_none() && !parts.chunks(2).any(keyword) {
         return None;
     }
-    let mut read = in_head(tree).into_owned();
+    let mut read = match named_parts_where(tree, named).ok()? {
+        Some((read, _)) => read,
+        None => tree.clone(),
+    };
     let items = &mut read.operand_mut()?.items;
     if let Some(Syntax::Application(name, _)) = items.first_mut()
         && let Some(plain) = bare(name).map(super::keyword)
     {
         **name = plain;
     }
-    let said = items.last_mut()?;
+    // The attribute, or the map that says it, with a description on either side.
+    let mut at = 1;
+    while items.get(at)?.as_label() == Some("description") {
+        at += 2;
+    }
+    let said = &mut items[at];
     match said {
         // What its name says is said where it is used.
         Syntax::Map(said) => said.retain(|(key, _)| member(key) != Some("cardinality")),
-        the if the.as_label().is_some() => {
+        the if named(the) => {
             *the = Syntax::Map(vec![(super::keyword("the"), the.clone())]);
         }
         _ => return None,
