@@ -1126,6 +1126,38 @@ Why: a name is the reader's, and says which of its fields a value is for.
 
 - Nothing stored or synced changes.
 
+### Rules that undo one another come to rest: the one installed last is set aside, on every replica
+
+[#2129](https://github.com/dialog-db/dialog-db/pull/2129), fixes
+[#1363](https://github.com/dialog-db/dialog-db/issues/1363).
+
+Two inductive rules can undo one another: one turns "w" into "v", another "v"
+into "w". A commit ends that by setting a rule aside. Which one now depends
+only on the rules of the cycle and on when each was installed: the last one
+installed goes, and between rules of one revision the one of the greater
+identity.
+
+What this changes for you:
+
+- Replicas that hold such rules come to rest once they have synced, and read
+  the same value. Before, each could set aside the other's rule, and every sync
+  rewrote the value, for ever.
+- Only a rule of the cycle is set aside, one of each cycle. A rule that only
+  reads what a cycle writes, such as one that copies it elsewhere, runs. Before,
+  it could be set aside with them, or both rules of a cycle could.
+- A commit that installs a rule closing a cycle with a rule already there, and
+  whose rounds do not settle, is refused, `CommitError::InductionDivergence`,
+  and nothing is written: the rule would be the one set aside. Before, the other
+  rule was set aside for that commit alone.
+- A commit may run more than 16 rounds where more than eight rules derive: twice
+  as many as there are rules. A long chain of rules that ends is no longer taken
+  for one that does not.
+- `dialog.rule/set-aside` names the other rules of the cycle, and the report is
+  taken back when one of them is withdrawn.
+
+Why: the rule set aside was whichever derived in the last round, so it followed
+the value that arrived and what fired first, and two replicas chose differently.
+
 ### An `unless` that ties a missing value to a record answers
 
 [#1928](https://github.com/dialog-db/dialog-db/pull/1928), for [#1908](https://github.com/dialog-db/dialog-db/issues/1908).
