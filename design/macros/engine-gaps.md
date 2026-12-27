@@ -707,17 +707,13 @@ compiled rules.
 
 ### Found, and left
 
-- **A relation on a cycle of rules refuses a read that asks `by`, at
-  evaluation.** It refuses one asking `deduced`, a layer or a cause the
-  same way, and `by` joins the list. A rule holding such a read is
-  accepted at the check and fails when it is evaluated (in the notation: an
-  `induce` reading `:by ?r` of a relation two `deduce`s derive from each
-  other is accepted, and the commit that wakes it fails, "Commit-time
-  induction failed … is derived on a cycle of rules"). That is accepted
-  and does not run. It is the limit `read_deduced_tests::
-  it_refuses_to_ask_whether_a_fact_on_a_cycle_was_deduced` pins "as it
-  stands"; a rule about syntax cannot meet it through the driver, whose
-  query already named its layer by a variable.
+- **A relation on a cycle of rules refused a read that asked `by`, at
+  evaluation.** It refused one asking `deduced` or a cause the same way: a
+  rule holding such a read was accepted at the check and failed when it was
+  evaluated, and where the read and the cycle came from two replicas every
+  commit failed after the pull (#2026). A read from outside the cycle is
+  answered since, as one of a relation on no cycle is (`dialog-repository`
+  `asked_cycle_tests.rs`). `by` is not in the engine.
 - **A constant `deduced` on a read whose value is a pattern is not in its
   rule's identity** (on the base, not of this piece). Three rules alike but
   for `deduced` left out, `true` and `false` on a read of

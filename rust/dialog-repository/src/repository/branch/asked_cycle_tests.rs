@@ -13,8 +13,8 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
 use dialog_query::{
-    AttributeQuery, AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Premise,
-    Proposition, Relation, Term,
+    AttributeQuery, AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Proposition,
+    Relation, Term,
 };
 use serde_json::{Value as Json, json};
 
@@ -22,8 +22,6 @@ use serde_json::{Value as Json, json};
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use crate::{Branch, Download};
-
-const SELECT: [&str; 4] = ["this", "value", "deduced", "cause"];
 
 fn relation(the: &str) -> Relation {
     Relation::from(the.parse::<CorpusRelation>().expect("a relation"))
@@ -72,6 +70,18 @@ fn ring() -> Result<Vec<DeductiveRule>> {
     ])
 }
 
+/// The variables `query` binds, of those [`asks`] names.
+fn bound(query: &AttributeQuery) -> Vec<&'static str> {
+    let names = [
+        ("this", query.of().name()),
+        ("value", query.is().name()),
+        ("deduced", query.deduced().name()),
+        ("cause", query.cause().name()),
+    ];
+    let bound = names.into_iter().filter(|(_, named)| named.is_some());
+    bound.map(|(name, _)| name).collect()
+}
+
 /// A read of `the`, of `of` where given, asking `deduced` and the cause.
 fn asks(
     the: &str,
@@ -96,7 +106,7 @@ fn asks(
     .with_deduced(deduced)
 }
 
-fn spelled(rows: Vec<PremiseRow>) -> Vec<String> {
+fn spelled(rows: Vec<PremiseRow>, select: &[&str]) -> Vec<String> {
     let mut spelled: Vec<String> = rows
         .iter()
         .map(|row| {
@@ -106,7 +116,7 @@ fn spelled(rows: Vec<PremiseRow>) -> Vec<String> {
                 Some(other) => format!("{other:?}"),
                 None => "-".to_string(),
             };
-            SELECT.iter().map(of).collect::<Vec<_>>().join(" ")
+            select.iter().map(of).collect::<Vec<_>>().join(" ")
         })
         .collect();
     spelled.sort();
@@ -116,11 +126,17 @@ fn spelled(rows: Vec<PremiseRow>) -> Vec<String> {
 async fn rows<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
-    premise: impl Into<Premise>,
+    read: AttributeQuery,
 ) -> Result<Vec<String>> {
-    let query = PremiseQuery::new(vec![premise.into()], SELECT)?;
-    let selected = branch.query().select(query).perform(session);
-    Ok(spelled(selected.try_vec().await?))
+    let select = bound(&read);
+    let query = PremiseQuery::new(vec![read.into()], select.iter().copied())?;
+    let rows = branch
+        .query()
+        .select(query)
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(spelled(rows, &select))
 }
 
 async fn commit<S: PeerSpace>(
@@ -204,16 +220,11 @@ async fn alike_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         };
         assert_eq!(
             rows(&branch, session, read(true)).await?,
-            [
-                "id:a one - -",
-                "id:a two - -",
-                "id:b three - -",
-                "id:c four - -"
-            ]
+            ["id:a one", "id:a two", "id:b three", "id:c four"]
         );
         assert_eq!(
             rows(&branch, session, read(false)).await?,
-            ["id:a one - -", "id:c four - -"]
+            ["id:a one", "id:c four"]
         );
     }
     Ok(())
@@ -316,13 +327,13 @@ async fn effect_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
             commit(here, session, vec![claim("ring/apart", "new", "apart")]).await?;
             assert_eq!(
                 rows(here, session, plain("ring/apart")).await?,
-                ["id:new apart - -"],
+                ["id:new apart"],
                 "{way} {cause}"
             );
             commit(here, session, vec![claim("ring/source", "new", "new")]).await?;
             let seen = rows(here, session, plain("ring/seen")).await?;
             assert!(
-                seen.contains(&"id:new new - -".to_string()),
+                seen.contains(&"id:new new".to_string()),
                 "{way} {cause}: {seen:?}"
             );
         }
@@ -359,7 +370,11 @@ async fn it_follows_whether_a_fact_of_a_cycle_was_deduced() -> Result<()> {
             .await?;
         install(&branch, &session, &ring()?).await?;
         let read = || asks("ring/a", None, Cardinality::Many, asked.clone(), false);
-        let mut subscription = branch.subscribe(PremiseQuery::new(vec![read().into()], SELECT)?);
+        let select = bound(&read());
+        let mut subscription = branch.subscribe(PremiseQuery::new(
+            vec![read().into()],
+            select.iter().copied(),
+        )?);
         let mut held: Vec<String> = Vec::new();
         for turn in 0..6 {
             let source = claim("ring/source", "a", "one");
@@ -375,9 +390,9 @@ async fn it_follows_whether_a_fact_of_a_cycle_was_deduced() -> Result<()> {
             };
             transaction.commit().publish().perform(&session).await?;
             if let Some(change) = subscription.poll(&session).await? {
-                let gone = spelled(change.retracted);
+                let gone = spelled(change.retracted, &select);
                 held.retain(|row| !gone.contains(row));
-                held.extend(spelled(change.asserted));
+                held.extend(spelled(change.asserted, &select));
                 held.sort();
             }
             assert_eq!(
