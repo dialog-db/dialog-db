@@ -792,6 +792,16 @@ pub(crate) fn claim_of<'a>(
 /// another. From the ones known it concludes nothing, or, of a number, that
 /// number read as one of the type written.
 fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
+    let said: std::collections::BTreeSet<String> =
+        unmet_writes(core, relations).into_values().collect();
+    said.into_iter().collect()
+}
+
+/// What [`unmet`] says, by the write and the variable it is of.
+pub(crate) fn unmet_writes(
+    core: &Core,
+    relations: &Relations,
+) -> std::collections::BTreeMap<(String, String), String> {
     let premises: Vec<Syntax> = core.when.iter().map(|member| member.form.clone()).collect();
     let concepts: std::collections::BTreeSet<String> = premises
         .iter()
@@ -800,12 +810,12 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
         .map(|name| format!("`:{name}`"))
         .collect();
     let asked = written_types(core, &[], relations).asked;
+    let mut said = std::collections::BTreeMap::new();
     if concepts.is_empty() || asked.is_empty() {
-        return Vec::new();
+        return said;
     }
     let concepts = concepts.into_iter().collect::<Vec<_>>().join(" and ");
     let types = super::view::types_checked(&premises, relations, Claim::reads);
-    let mut said = std::collections::BTreeSet::new();
     for (name, writes) in asked {
         for (kind, write) in writes {
             let Some(bound) = types
@@ -824,11 +834,12 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
                 given: None,
             };
             if misfit.never() {
-                said.insert(misfit.unmet(&concepts));
+                let of = (misfit.write.clone(), misfit.variable.clone());
+                said.insert(of, misfit.unmet(&concepts));
             }
         }
     }
-    said.into_iter().collect()
+    said
 }
 
 /// Each part of `value`, written where a value of `kind` stands, that a
