@@ -48,6 +48,13 @@ const SELECTS: [&str; 7] = [
     "(select (?x :r/c ?y :in _))",
 ];
 
+/// Programs that notice, of the first 800, a table carried on that takes a row
+/// for found by a read that does not find it. The first six answer wrongly
+/// where a join does so, of the rows held or of those just come, and the rest
+/// where the rows answered with do, or the search for those that moved. One in
+/// a hundred programs does, so a run of the first few would show nothing.
+const SEEDS: [u64; 10] = [43, 166, 295, 406, 486, 540, 232, 456, 674, 690];
+
 /// Numbers that follow from a seed, the same on every platform.
 struct Draw(u64);
 
@@ -215,7 +222,7 @@ fn said(query: &Query, rows: &[ConceptConclusion]) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn it_answers_as_a_query_asked_anew_whatever_layer_each_premise_reads() -> Result<()> {
     let (mut moved, mut electing) = (0, 0);
-    for seed in 0..12 {
+    for seed in SEEDS {
         let mut draw = Draw::of(seed + 1);
         let mut space = space().await?;
         space.submit(CLAIMS).await?;
