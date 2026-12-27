@@ -2953,7 +2953,7 @@ finish reading.
 
 ### A delegation this replica cannot read costs itself and no other
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2061](https://github.com/dialog-db/dialog-db/issues/2061).
+[#2076](https://github.com/dialog-db/dialog-db/pull/2076), for [#2061](https://github.com/dialog-db/dialog-db/issues/2061).
 
 A peer, or a newer release, can store a fact on a delegation that this replica
 cannot use: text that is not UTF-8, a value no store holds, an issuer that is no
