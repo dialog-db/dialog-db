@@ -382,30 +382,34 @@ async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> R
 }
 
 /// A position holds every member written at it, as the engine keeps a
-/// sequence, so a positional relation without `*` is refused where it is
-/// declared, `Error::UnstarredPosition`, naming the starred name, and
-/// nothing is declared: a write through the unstarred name is refused
-/// after it.
+/// sequence, so a positional relation is used with `*`, whether its claim has
+/// one: a read, an assertion and a retraction without it are refused,
+/// `Error::UnstarredPosition`, naming the starred name, and nothing is
+/// written.
 #[dialog_common::test]
 async fn it_refuses_a_positional_relation_without_a_star() -> Result<()> {
     let mut notebook = listed().await?;
-    for claim in [
-        "(claim :list/slot :the app.list.slot :as {position entity})",
-        "(claim :list/slot :the app.list.slot :as {position entity})",
-        "(claim (:list/slot {position entity}) {:the :app.list.slot :cardinality :many})",
+    notebook
+        .submit("(claim :list/slot :the app.list.slot :as {position entity})")
+        .await?;
+    for used in [
+        "(assert (list:1 :list/slot {\"N\" todo:a}))",
+        "(retract (list:1 :list/slot {\"N\" todo:a}))",
+        "(select (?l :list/slot {?at ?t}))",
+        "(assert (list:1 :list/item {\"N\" todo:a}))",
     ] {
-        let error = refused(&mut notebook, claim).await;
+        let error = refused(&mut notebook, used).await;
         assert!(
-            matches!(&error, Error::UnstarredPosition(_, starred) if starred == ":list/slot*"),
-            "{claim}: {error:?}"
+            matches!(&error, Error::UnstarredPosition(name, starred) if *starred == format!("{name}*")),
+            "{used}: {error:?}"
         );
     }
-    let error = refused(&mut notebook, "(assert (list:1 :list/slot {\"N\" todo:a}))").await;
-    assert!(!matches!(&error, Error::UnstarredPosition(..)), "{error:?}");
-    let (every, _) = notebook
-        .submit("(select (?l :list/item* {?at ?t}))")
-        .await?;
-    assert!(every.is_empty(), "nothing was written: {every:?}");
+    for name in [":list/item*", ":list/slot*"] {
+        let (every, _) = notebook
+            .submit(&format!("(select (?l {name} {{?at ?t}}))"))
+            .await?;
+        assert!(every.is_empty(), "nothing was written: {every:?}");
+    }
     Ok(())
 }
 

@@ -94,6 +94,7 @@ Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a
 
 ```clj
 (claim :shop/request :the demo.shop/request :as any)
+(claim :shop/wanted :the demo.shop/wanted :as entity)
 
 (assert (note:1 :shop/request `(shop/buy item:2 2)))
 ```
@@ -101,8 +102,6 @@ Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a
 A variable in the form is the value it is bound to. Where a form is read, a variable takes the part that stands in its place, and `... _` takes the parts after it:
 
 ```clj
-(claim :shop/wanted :the demo.shop/wanted :as entity)
-
 (assert (?note :shop/wanted ?item)
   (?note :shop/request `(shop/buy ?item ... _)))
 ```
