@@ -2851,10 +2851,12 @@ What this changes for you:
 - Its other answers and what each poll reports are the same. In what
   `Subscription::results` gives, the rows of a thing that a change moved
   stand after the others.
-- Two answers that were wrong are right. A recursion over numbers stored in
+- Three answers that were wrong are right. A recursion over numbers stored in
   two types, `2` and `2.0`, could keep a row after the last fact it rested on
   was taken away. One read as a single value could keep another value than a
-  query asked anew elects.
+  query asked anew elects. A rule that binds the layer it reads a recursion in
+  could keep a row after the fact it came from was retracted
+  ([#2056](https://github.com/dialog-db/dialog-db/issues/2056)).
 - A poll that fails, or that is dropped before it ends, makes the next one
   evaluate the recursion again from the start, as a first poll does.
 - A live query of a rule that only reads a recursion is not helped: it still

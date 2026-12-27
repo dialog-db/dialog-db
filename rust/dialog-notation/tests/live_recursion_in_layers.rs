@@ -359,33 +359,78 @@ async fn it_follows_the_layer_and_the_newness_of_what_a_cycle_concludes() -> Res
 }
 
 /// A fact that goes takes with it what rests on it in the layer it was in,
-/// where a rule joins its premises by that layer.
+/// where a rule binds that layer: to join its premises by it, to conclude in
+/// it, or to conclude it (#2056).
 #[dialog_common::test]
-async fn it_takes_back_what_rested_on_a_fact_beside_the_primary() -> Result<()> {
-    let mut space = space().await?;
-    space.submit(CLAIMS).await?;
-    for text in [
-        "(deduce (?x :r/a* ?z :in :session) (?x :r/b* ?z))",
-        "(deduce (?x :r/b* ?z) (?x :e/up* ?y :in ?l) (?y :r/a* ?z :in ?l))",
-        "(assert (t:1 :e/up* t:2 :in :session))",
-        "(assert (t:0 :e/up* t:1 :in :session))",
-        "(assert (t:2 :r/a* t:3 :in :session))",
-    ] {
-        space.submit(text).await?;
+async fn it_takes_back_what_rested_on_a_fact_where_a_rule_binds_its_layer() -> Result<()> {
+    let joined = (
+        [
+            "(deduce (?x :r/a* ?z :in :session) (?x :r/b* ?z))",
+            "(deduce (?x :r/b* ?z) (?x :e/up* ?y :in ?l) (?y :r/a* ?z :in ?l))",
+        ],
+        vec![
+            "t:1 :e/up* t:2 :in :session",
+            "t:0 :e/up* t:1 :in :session",
+            "t:2 :r/a* t:3 :in :session",
+        ],
+        "(select (?x :r/b* ?y))",
+        vec!["(t:0 :r/b* t:3)", "(t:1 :r/b* t:3)"],
+        vec![],
+    );
+    let concluded = (
+        [
+            "(deduce (?x :r/a* ?y :in :session) (?x :e/up* ?y))",
+            "(deduce (?x :r/a* ?l) (?x :r/a* _ :in ?l))",
+        ],
+        vec!["t:1 :e/up* t:0"],
+        "(select (?x :r/a* ?y :in ?l))",
+        vec![
+            "(t:1 :r/a* :memory)",
+            "(t:1 :r/a* :session)",
+            "(t:1 :r/a* t:0)",
+        ],
+        vec![],
+    );
+    let within_each = (
+        [
+            "(deduce (?x :r/a* ?y :in ?l) (?x :e/up* ?y :in ?l))",
+            "(deduce (?x :r/a* ?z :in ?l) (?x :r/a* ?y :in ?l) (?y :r/a* ?z :in ?l))",
+        ],
+        vec![
+            "t:0 :e/up* t:1",
+            "t:0 :e/up* t:1 :in :session",
+            "t:1 :e/up* t:2",
+        ],
+        "(select (?x :r/a* ?y :in ?l))",
+        vec![
+            "(t:0 :r/a* t:1)",
+            "(t:0 :r/a* t:1)",
+            "(t:0 :r/a* t:2)",
+            "(t:1 :r/a* t:2)",
+        ],
+        vec!["(t:0 :r/a* t:1)", "(t:0 :r/a* t:1)"],
+    );
+    for (rules, facts, select, with, without) in [joined, concluded, within_each] {
+        let mut space = space().await?;
+        space.submit(CLAIMS).await?;
+        for rule in rules {
+            space.submit(rule).await?;
+        }
+        for fact in &facts {
+            space.submit(&format!("(assert ({fact}))")).await?;
+        }
+        let checked = check(&space.analyzer, select);
+        let Some(Step::Query(query)) = checked.steps().first() else {
+            bail!("a query: {select}");
+        };
+        let mut live = space.stack.subscription(query.select.clone());
+        live.poll(&space.env).await?;
+        assert_eq!(said(query, live.results())?, with, "{rules:?}");
+        let last = facts[facts.len() - 1];
+        space.submit(&format!("(retract ({last}))")).await?;
+        live.poll(&space.env).await?;
+        assert_eq!(said(query, live.results())?, without, "{rules:?}");
+        assert_eq!(live.recomputes(), 1, "the recursion is carried on");
     }
-    let checked = check(&space.analyzer, "(select (?x :r/b* ?y))");
-    let Some(Step::Query(query)) = checked.steps().first() else {
-        bail!("a query");
-    };
-    let mut live = space.stack.subscription(query.select.clone());
-    live.poll(&space.env).await?;
-    let both = ["(t:0 :r/b* t:3)", "(t:1 :r/b* t:3)"];
-    assert_eq!(said(query, live.results())?, both);
-    space
-        .submit("(retract (t:2 :r/a* t:3 :in :session))")
-        .await?;
-    live.poll(&space.env).await?;
-    assert_eq!(said(query, live.results())?, [""; 0]);
-    assert_eq!(live.recomputes(), 1, "the recursion is carried on");
     Ok(())
 }
