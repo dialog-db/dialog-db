@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a form with a backtick is a value, and a form is kept as a list
 
-[#VALUES](https://github.com/dialog-db/dialog-db/pull/VALUES), for [#1550](https://github.com/dialog-db/dialog-db/issues/1550) and [#1573](https://github.com/dialog-db/dialog-db/issues/1573).
+[#2018](https://github.com/dialog-db/dialog-db/pull/2018), for [#1550](https://github.com/dialog-db/dialog-db/issues/1550) and [#1573](https://github.com/dialog-db/dialog-db/issues/1573).
 `design/macros/design-quote.md` has the values and the reasons.
 
 ```clj
