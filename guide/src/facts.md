@@ -94,6 +94,7 @@ Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a
 
 ```clj
 (claim :shop/request :the demo.shop/request :as any)
+(claim :shop/wanted :the demo.shop/wanted :as entity)
 
 (assert (note:1 :shop/request `(shop/buy item:2 2)))
 ```
@@ -101,8 +102,6 @@ Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a
 A variable in the form is the value it is bound to. Where a form is read, a variable takes the part that stands in its place, and `... _` takes the parts after it:
 
 ```clj
-(claim :shop/wanted :the demo.shop/wanted :as entity)
-
 (assert (?note :shop/wanted ?item)
   (?note :shop/request `(shop/buy ?item ... _)))
 ```
@@ -156,6 +155,8 @@ The remainder `math-modulo` gives has the sign of the number that is divided:
 | `-7` | `-1` | `-1` |
 
 An integer has 128 bits and a sign, so it ends at 2^127 - 1. A result past either end is no result for that row, and neither is one of a natural above that end and an integer.
+
+The size of a type is how its numbers are read, and not how they are computed. The `300` of `200`, read as a `natural8`, and `100` is the number `300` wherever no sized field holds it: in the rows of a `select`, in a field of `any`, and in the next formula. What a formula makes is compared by its value with what another premise reads, so where `:a/n8` reads a stored `0.5` as `0`, `(?p :a/n8 ?r)` does not hold with a formula that makes `0.5`.
 
 Sized types do not mix this way yet: a `natural:8` and an `integer:` in one formula are refused when the rule is checked.
 
