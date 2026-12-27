@@ -46,9 +46,32 @@ where
     where
         Env: Provider<memory::Resolve>,
     {
+        self.perform_as(env, check, |read| read()).await
+    }
+
+    /// [`perform_checked`](Self::perform_checked), with `show` called once the
+    /// answer is accepted. What it is given moves the shared cache, and it
+    /// must call that: it decides what else changes beside it, before any
+    /// other reader looks.
+    pub(crate) async fn perform_as<Env>(
+        self,
+        env: &Env,
+        check: fn(&T) -> Result<(), ResolveError>,
+        show: impl FnOnce(&mut dyn FnMut()),
+    ) -> Result<(), ResolveError>
+    where
+        Env: Provider<memory::Resolve>,
+    {
         let request = self.cache.request();
         let edition = self.effect.perform(env).await?;
-        self.cache.apply_checked(request, edition, check).await
+        let edition = self.cache.accept(edition, check).await?;
+        let mut answer = Some((request, edition));
+        show(&mut || {
+            if let Some((request, edition)) = answer.take() {
+                request.read(edition);
+            }
+        });
+        Ok(())
     }
 
     /// Build a remote-site version of this command.

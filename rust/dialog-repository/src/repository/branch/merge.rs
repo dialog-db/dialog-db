@@ -78,7 +78,7 @@ where
 {
     let mut lost = lost;
     for _ in 0..RETRY_LIMIT {
-        super::resolve_readable(&branch.revision, env).await?;
+        super::resolve_readable(&branch.revision, branch.shown(), env).await?;
         let head = branch.revision.checkpoint();
         let Some(theirs) = branch.revision() else {
             // The head was emptied under the commit; there is nothing to

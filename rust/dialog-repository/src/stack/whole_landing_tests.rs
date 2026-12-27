@@ -5,15 +5,21 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::future::pending;
 use std::sync::Arc;
 
 use anyhow::Result;
 use dialog_corpus::{Changes, Entity, Statement as _};
 use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::{Attribute, Concept, InductiveRule, Query, the};
+use futures_util::future::{Either, select};
 use parking_lot::Mutex;
 use serde_json::json;
+use tokio::sync::Notify;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Interposing, Under, test_repo};
 use crate::{Delta, Subscription, session_layer};
 
@@ -235,9 +241,9 @@ enum Meanwhile {
 /// the layer or in neither, and so does every later one: the first write,
 /// answered last, does not land in the layer over the second
 /// (dialog-db/dialog-db#1971).
-#[dialog_common::test]
-async fn it_lands_two_writes_in_the_order_of_their_heads() -> Result<()> {
-    let (session, peer) = test_session_with_peer().await;
+async fn lands_two_writes_in_order<S: PeerSpace>(
+    (session, peer): (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
     let mut wrong = Vec::new();
     for meanwhile in [Meanwhile::Refresh, Meanwhile::Write] {
         for at in 1.. {
@@ -291,6 +297,98 @@ async fn it_lands_two_writes_in_the_order_of_their_heads() -> Result<()> {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
+}
+
+#[dialog_common::test]
+async fn it_lands_two_writes_in_the_order_of_their_heads() -> Result<()> {
+    lands_two_writes_in_order(test_session_with_peer().await).await
+}
+
+/// Native only: the web has no such provider, and
+/// `it_lands_two_writes_in_the_order_of_their_heads` covers it.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_lands_two_writes_in_the_order_of_their_heads_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    lands_two_writes_in_order(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// A write is dropped at each cell it puts, in turn, before the store takes
+/// it and after. Once the head is read again the write is in the branch and
+/// in the layer or in neither, and the next write lands over it
+/// (dialog-db/dialog-db#1972).
+async fn leaves_a_dropped_write_whole<S: PeerSpace>(
+    (session, peer): (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let (mut both, mut neither, mut wrong) = (0, 0, Vec::new());
+    for under in [Under::CellWrite, Under::CellTaken] {
+        for at in 1.. {
+            let repo = test_repo(&session, &peer).await;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            let stack = branch.stack().perform(&session).await?;
+            stack.assert(numbered(0)).perform(&session).await?;
+
+            let env = Interposing::new(session.clone());
+            let stopped = Arc::new(Notify::new());
+            let stop = stopped.clone();
+            env.under(under, at, move |_| {
+                Box::pin(async move {
+                    stop.notify_one();
+                    pending::<()>().await;
+                })
+            });
+            let write = Box::pin(stack.assert(numbered(1)).perform(&env));
+            // Every cell the write puts has had its turn.
+            if let Either::Left((written, _)) = select(write, Box::pin(stopped.notified())).await {
+                written?;
+                assert!(at > 1, "a write puts a cell");
+                break;
+            }
+
+            stack.primary().refresh(&session).await?;
+            let read = async || -> Result<Vec<(String, String)>> {
+                let mut rows = Vec::new();
+                let mut live: Subscription<Query<Page>> =
+                    stack.subscription(Query::<Page>::default());
+                apply(&mut rows, live.poll(&session).await?);
+                Ok(said(&rows))
+            };
+            let found = read().await?;
+            let whole = |at: &str| [(at.to_string(), at.to_string())];
+            if found == whole("1") {
+                both += 1;
+            } else if found == whole("0") {
+                neither += 1;
+            } else {
+                wrong.push(format!("{under:?} {at}: {found:?}"));
+            }
+            stack.assert(numbered(2)).perform(&session).await?;
+            let after = read().await?;
+            if after != whole("2") {
+                wrong.push(format!("{under:?} {at}, then the next: {after:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(
+        both > 0 && neither > 0,
+        "{both} in both, {neither} in neither"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_leaves_a_dropped_write_whole() -> Result<()> {
+    leaves_a_dropped_write_whole(test_session_with_peer().await).await
+}
+
+/// Native only: the web has no such provider, and
+/// `it_leaves_a_dropped_write_whole` covers it.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_leaves_a_dropped_write_whole_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    leaves_a_dropped_write_whole(filesystem_session_with_peer(root.path()).await?).await
 }
 
 /// One thread writes one number into a label of the branch and a note of

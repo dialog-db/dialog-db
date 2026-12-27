@@ -467,7 +467,7 @@ where
             // `VersionMismatch` any other stale write gets, so the caller
             // refreshes and retries against the fresh snapshot.
             Outcome::Unchanged(base) => {
-                super::resolve_readable(&branch.revision, env).await?;
+                super::resolve_readable(&branch.revision, branch.shown(), env).await?;
                 let actual = branch.revision.edition().map(|edition| edition.version);
                 if actual != base_version {
                     return Err(PublishError::VersionMismatch {
