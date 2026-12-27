@@ -132,15 +132,10 @@ pub(super) struct Ways<'a> {
     binds: Vec<bool>,
     /// The premises that bind each variable.
     of: BTreeMap<&'a str, Vec<usize>>,
-    functional: &'a dyn Fn(&str) -> bool,
 }
 
 impl<'a> Ways<'a> {
-    pub fn new(
-        premises: &'a [Syntax],
-        read: &'a [Vec<String>],
-        functional: &'a dyn Fn(&str) -> bool,
-    ) -> Self {
+    pub fn new(premises: &'a [Syntax], read: &'a [Vec<String>]) -> Self {
         let binds: Vec<bool> = premises
             .iter()
             .map(|premise| !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">=")))
@@ -156,7 +151,6 @@ impl<'a> Ways<'a> {
             read,
             binds,
             of,
-            functional,
         }
     }
 
@@ -253,7 +247,7 @@ impl<'a> Ways<'a> {
         known: &BTreeSet<String>,
         shut: &BTreeSet<String>,
     ) -> bool {
-        let settled = determined(known, self.premises, self.functional);
+        let settled = determined(known, self.premises);
         let (_, ends_met) = self.piece(stop, ends, shut);
         let mut met: Vec<&str> = ends_met
             .iter()
@@ -267,7 +261,7 @@ impl<'a> Ways<'a> {
         while !met.is_empty() {
             let with = |name: &str| {
                 let from = known.iter().cloned().chain([name.to_string()]).collect();
-                determined(&from, self.premises, self.functional)
+                determined(&from, self.premises)
             };
             let most = met.iter().map(|name| with(name));
             let most =
@@ -392,7 +386,7 @@ impl<'a> Ways<'a> {
             // and with all that is said of what is found on it.
             let had = self.names(&taken);
             let from: BTreeSet<String> = part.from.0.union(&part.from.1).cloned().collect();
-            let settled = determined(&from, self.premises, self.functional);
+            let settled = determined(&from, self.premises);
             let mut found: BTreeSet<String> = BTreeSet::new();
             loop {
                 let bound = premises.union(&taken).copied();
@@ -479,8 +473,7 @@ impl<'a> Ways<'a> {
 
     /// Those of `names` that neither `beside` nor the rest of them determine.
     fn free_of(&self, names: &BTreeSet<String>, beside: &BTreeSet<String>) -> BTreeSet<String> {
-        let with =
-            |more: BTreeSet<String>| determined(&(beside | &more), self.premises, self.functional);
+        let with = |more: BTreeSet<String>| determined(&(beside | &more), self.premises);
         let given = with(BTreeSet::new());
         let free = |name: &&String| {
             let one = |name: &String| BTreeSet::from([name.clone()]);
@@ -582,7 +575,7 @@ impl<'a> Ways<'a> {
         depth: &BTreeMap<String, usize>,
         inside: &BTreeMap<String, usize>,
     ) -> BTreeSet<usize> {
-        let settled = determined(known, self.premises, self.functional);
+        let settled = determined(known, self.premises);
         let ends = self.stops(free);
         let mut begins = self.stops(known);
         begins.insert(Stop::Constant);
@@ -652,8 +645,8 @@ impl<'a> Ways<'a> {
                 let others =
                     others.filter(|(_, names)| !names.iter().any(|name| theirs.contains(name)));
                 let others: Vec<Syntax> = others.map(|(premise, _)| premise.clone()).collect();
-                let has = determined(&from, &others, self.functional);
-                let settled = determined(&from, self.premises, self.functional);
+                let has = determined(&from, &others);
+                let settled = determined(&from, self.premises);
                 let finds = own[*part].on_way.difference(&settled).cloned().collect();
                 (has, finds)
             })
@@ -779,7 +772,7 @@ impl<'a> Ways<'a> {
         if parts.len() == 1 || known.is_empty() {
             return BTreeSet::new();
         }
-        let settled = determined(known, self.premises, self.functional);
+        let settled = determined(known, self.premises);
         let near = reach(0, known, self.read, &BTreeMap::new());
         let through: BTreeSet<&String> = own.iter().flat_map(|own| &own.through).collect();
         let hidden = |name: &&String| {
@@ -809,10 +802,10 @@ impl<'a> Ways<'a> {
             for part in (0..at).filter(|part| above(parts, *part, at)) {
                 known.extend(tells[part].iter().cloned());
             }
-            let one = determined(&known, self.premises, self.functional);
+            let one = determined(&known, self.premises);
             let entities = own.iter().filter(|name| is_entity(self.premises, name));
             let entities = known.iter().chain(entities).cloned().collect();
-            let settled = determined(&entities, self.premises, self.functional);
+            let settled = determined(&entities, self.premises);
             let mut shows = own.clone();
             for value in own.iter().filter(|name| !settled.contains(*name)) {
                 let mut held = self.holders(value, &mut BTreeSet::new());
@@ -966,7 +959,7 @@ impl<'a> Ways<'a> {
                 .iter()
                 .filter(|other| other != name && *other != value);
             let rest = rest.cloned().collect();
-            *name != value && !fixes(&self.premises[at], &rest, self.functional).contains(*name)
+            *name != value && !fixes(&self.premises[at], &rest).contains(*name)
         };
         names.iter().filter(holds).cloned().collect()
     }
@@ -990,7 +983,7 @@ impl<'a> Ways<'a> {
         names: &BTreeSet<String>,
         others: &BTreeSet<String>,
     ) -> BTreeSet<usize> {
-        let settled = determined(above, self.premises, self.functional);
+        let settled = determined(above, self.premises);
         let from = settled.union(own).cloned().collect();
         let (mut premises, _) = self.chain(&from, names, others);
         let mut names = names.clone();
@@ -1014,7 +1007,7 @@ impl<'a> Ways<'a> {
         loop {
             let mut next: BTreeMap<String, Vec<usize>> = BTreeMap::new();
             for (at, premise) in self.premises.iter().enumerate() {
-                for name in fixes(premise, &settled, self.functional) {
+                for name in fixes(premise, &settled) {
                     if !settled.contains(&name) {
                         next.entry(name).or_default().push(at);
                     }
