@@ -248,7 +248,7 @@ pub use apply::{
 pub use check::Checked;
 pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
-pub use diagnostic::{Diagnostic, LeftOut, Severity, UNORDERED, UNREVOCABLE};
+pub use diagnostic::{Diagnostic, LeftOut, REFIRES, Severity, UNORDERED, UNREVOCABLE};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use pattern::collected::CollectedError;

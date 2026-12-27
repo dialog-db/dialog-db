@@ -451,6 +451,60 @@ impl Definition {
             })
     }
 
+    /// The relation this rule asserts though it fires it, read through the
+    /// rules `relations` holds or as it stands: `None` where it reads a
+    /// command, which is there for one round, and where it asserts nothing
+    /// that fires it.
+    pub(crate) fn refires(&self, relations: &super::Relations) -> Option<&str> {
+        let read = self.when.iter().filter_map(|premise| match premise {
+            Premise::Fact(fact) => Some(&**fact),
+            _ => None,
+        });
+        if read
+            .clone()
+            .any(|fact| super::resolve::is_channel(&fact.layer))
+        {
+            return None;
+        }
+        // A fact in one layer is no write into another.
+        let apart = |one: &Syntax, other: &Syntax| {
+            let named = |layer: &Syntax| matches!(layer, Syntax::Constant(_));
+            named(one) && named(other) && one != other
+        };
+        let read: Vec<_> = read
+            .filter_map(|fact| match &fact.the {
+                The::Attribute(read) if self.fires_on(read) => {
+                    Some((fact, relations.rests_on(read)))
+                }
+                _ => None,
+            })
+            .collect();
+        self.assert.iter().find_map(|written| {
+            let The::Attribute(the) = &written.the else {
+                return None;
+            };
+            read.iter()
+                .any(|(fact, rests)| {
+                    rests.contains(the) && !(fact.the == written.the && apart(&fact.layer, &written.layer))
+                })
+                .then_some(the.as_str())
+        })
+    }
+
+    /// Whether a fact of the relation `attribute` fires it: its trigger
+    /// where it is written with one, `:on`, and any relation its premises
+    /// read where it is not.
+    pub(crate) fn fires_on(&self, attribute: &str) -> bool {
+        self.kind == Kind::Induce
+            && match self.key("on") {
+                Some(on) => on.as_label() == Some(attribute),
+                None => self.when.iter().any(|premise| {
+                    matches!(premise, Premise::Fact(fact)
+                        if matches!(&fact.the, The::Attribute(read) if read == attribute))
+                }),
+            }
+    }
+
     /// The value of the key `name`.
     pub fn key(&self, name: &str) -> Option<&Syntax> {
         self.keys

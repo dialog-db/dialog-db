@@ -79,9 +79,13 @@ pub struct Diagnostic {
 /// What is said of a send of a command no rule reads.
 pub const UNREAD: &str = "no rule reads this command";
 
-/// What the warning on an `induce` given a name and no `:on` says after the
-/// name (`check.rs`, `unrevocable`).
-pub const UNREVOCABLE: &str = "is written with no `:on`, so no revoke finds it by its name";
+/// What the warning on a named effect that no one relation fires says after
+/// the name (`check.rs`, `unrevocable`).
+pub const UNREVOCABLE: &str =
+    "reads no relation it could be found by, so `(retract (effect …))` does not find it";
+
+/// How the warning on an effect that asserts what fires it says so.
+pub const REFIRES: &str = "its own write fires it again";
 
 /// How the warning on a rule that asserts one value of a subject and another
 /// beside it (`:x` and `:x*` of one entity) says why neither is the last.

@@ -191,6 +191,31 @@ impl InductiveRule {
         &self.spelling().label
     }
 
+    /// Whether a fact of `relation` fires this rule: the one it is
+    /// written with, its trigger, or any it reads where it must hold,
+    /// where it is written with none.
+    pub fn fires_on(&self, relation: &dialog_corpus::Relation) -> bool {
+        match &self.label().trigger {
+            Some(trigger) => trigger
+                .parse::<dialog_corpus::Relation>()
+                .is_ok_and(|trigger| trigger == *relation),
+            None => statement::on_entity(relation)
+                .is_some_and(|on| statement::when_entities(self).contains(&on)),
+        }
+    }
+
+    /// Whether there is a relation whose facts fire this rule
+    /// ([`fires_on`](Self::fires_on)): none does one that reads collections
+    /// alone, whole, or a relation by a variable.
+    pub fn fires_on_one(&self) -> bool {
+        self.label().trigger.is_some()
+            || statement::when_entities(self).iter().any(|on| {
+                on.as_str()
+                    .split_once('/')
+                    .is_some_and(|(_, name)| !name.starts_with('_'))
+            })
+    }
+
     /// Which premises of [`analysis`](Self::analysis) read the trigger
     /// where it must hold, by index: directly, optionally, or as a field
     /// of a concept. None for a rule with no trigger, which fires on

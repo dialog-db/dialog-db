@@ -392,12 +392,15 @@ fn together(
     primitive: &mut Definition,
     relations: &Relations,
 ) -> Result<(), Vec<Refusal>> {
-    if let Some(on) = trigger(core, &primitive.when).map_err(|refusal| vec![refusal])? {
-        for (key, value) in &mut primitive.keys {
-            if key == "on" {
-                *value = on.clone();
+    match trigger(core, &primitive.when).map_err(|refusal| vec![refusal])? {
+        Some(on) => {
+            for (key, value) in &mut primitive.keys {
+                if key == "on" {
+                    *value = on.clone();
+                }
             }
         }
+        None => primitive.keys.retain(|(key, _)| key != "on"),
     }
     if let Some(name) = primitive.key("name")
         && name.as_label().is_none()
@@ -600,7 +603,9 @@ fn concluded(
 /// effect is stored with the attribute it fires on, whatever short name
 /// it was written with (OQ7). `when` is `core`'s `:when`, resolved, one
 /// premise a member. A trigger written in full, the attribute, is one a
-/// premise reads by any name. `None` where `core` names no trigger.
+/// premise reads by any name. `None` where `core` names no trigger, and
+/// where what an effect fires on, `:on _`, is every relation it reads
+/// ([`told`]).
 ///
 /// A `deduce` fires on nothing, [`Error::Untriggerable`]; a trigger that
 /// is no relation is [`Error::Unnamed`], one no premise reads,
@@ -613,6 +618,9 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
     };
     if core.kind == Kind::Deduce {
         return Err((Vec::new(), Error::Untriggerable(on.to_string())));
+    }
+    if *on == Syntax::Blank {
+        return told(core, when);
     }
     let Some(name) = on.as_label().filter(|name| name.contains('/')) else {
         return Err((Vec::new(), Error::Unnamed("on".into(), on.to_string())));
@@ -651,6 +659,56 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
             ),
         )),
     }
+}
+
+/// What an effect fires on, `:on _`, told from the premises `when` of
+/// `core` that must hold, in whatever order they are written:
+///
+/// - the command it reads, where it reads one: a command is there for one
+///   round, so nothing else it reads can fire it without the command;
+/// - the one relation it reads, where it reads no command and one relation;
+/// - `None`, every relation it reads, else. Of two commands neither is the
+///   trigger: both are there in one round, or the effect does nothing.
+///
+/// One that reads no fact is refused: nothing would fire it.
+fn told(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
+    let facts = || {
+        when.iter().filter_map(|premise| match premise {
+            Premise::Fact(fact) => Some(&**fact),
+            _ => None,
+        })
+    };
+    if facts().next().is_none() {
+        let written = core.assert.first().or(core.retract.first());
+        let written = written.map(|member| member.form.to_string());
+        return Err((
+            Vec::new(),
+            Error::Refused(format!(
+                "nothing fires this effect: it writes {} and reads no fact that must hold, so \
+                 write the command or the fact it answers, `(_ :todo/toggle! {{:todo ?todo}})`",
+                written.unwrap_or_default()
+            )),
+        ));
+    }
+    // The one relation of `facts`; `None` for several, for an entry of a
+    // collection, which no effect is stored firing on, and for a relation
+    // read by a variable.
+    let one = |facts: &mut dyn Iterator<Item = &Fact>| {
+        let mut one = None;
+        for fact in facts {
+            match (&fact.the, one) {
+                (The::Attribute(attribute), None) => one = Some(attribute),
+                (The::Attribute(attribute), Some(read)) if attribute == read => {}
+                _ => return None,
+            }
+        }
+        one.map(|attribute| keyword(attribute))
+    };
+    let command = |fact: &&Fact| is_channel(&fact.layer);
+    Ok(match facts().any(|fact| command(&fact)) {
+        true => one(&mut facts().filter(command)),
+        false => one(&mut facts()),
+    })
 }
 
 /// Whether `name`, a relation written in full, is one a premise that reads

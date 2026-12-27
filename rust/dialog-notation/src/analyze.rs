@@ -216,15 +216,14 @@ impl State {
                 // An effect a revoke between may take is no repeat: it is
                 // installed again, and a revoke that left it leaves it the
                 // one rule it is. Which names it goes by a branch says, so
-                // any revoke on its trigger counts.
+                // any revoke by a relation it fires on counts.
                 let revoked = kept.is_some()
-                    && triggered(&rule).is_some_and(|trigger| {
-                        primitives
-                            .iter()
-                            .rev()
-                            .take_while(|kept| **kept != rule)
-                            .any(|kept| revokes(kept, &trigger))
-                    });
+                    && primitives
+                        .iter()
+                        .rev()
+                        .take_while(|kept| **kept != rule)
+                        .filter_map(revokes)
+                        .any(|trigger| fires_on(&rule, trigger));
                 match kept {
                     _ if revoked => {
                         numbered.entry(number).or_default().push(primitives.len());
@@ -598,27 +597,19 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
     read.iter().for_each(|item| premise(item, found));
 }
 
-/// The trigger of the effect `rule` is, by the attribute it fires on.
-fn triggered(rule: &Syntax) -> Option<String> {
-    use crate::phase::core::Kind;
+/// Whether a fact of the relation `trigger` fires the effect `rule` is.
+fn fires_on(rule: &Syntax, trigger: &str) -> bool {
     use crate::phase::primitive::Definition;
-    if rule.applies() != Some("induce") {
-        return None;
-    }
-    let definition = Definition::read(rule).ok()?;
-    (definition.kind == Kind::Induce)
-        .then(|| definition.key("on")?.as_label().map(str::to_string))
-        .flatten()
+    rule.applies() == Some("induce")
+        && Definition::read(rule).is_ok_and(|definition| definition.fires_on(trigger))
 }
 
-/// Whether `rule` is a revoke of effects on `trigger`.
-fn revokes(rule: &Syntax, trigger: &str) -> bool {
-    rule.applies() == Some(crate::compile::REVOKED)
-        && rule
-            .operand()
-            .and_then(|operand| operand.items.first())
-            .and_then(Syntax::as_label)
-            == Some(trigger)
+/// The relation `rule` revokes effects by, where it is such a revoke.
+fn revokes(rule: &Syntax) -> Option<&str> {
+    let operand = rule
+        .operand()
+        .filter(|_| rule.applies() == Some(crate::compile::REVOKED))?;
+    operand.items.first()?.as_label()
 }
 
 /// Whether `rule`, a primitive tree, writes where it stands, so that
@@ -1308,24 +1299,19 @@ impl Analyzer {
     }
 
     /// The rules kept on a branch through this analyzer that `step`, a
-    /// revoke, takes: each an `induce` kept firing on its trigger that was
-    /// called its name ([`keep_name`](Self::keep_name)), or any on the
-    /// trigger for `@name _`. A revoke of a rule this
+    /// revoke, takes: each an `induce` kept that its relation fires, that was
+    /// called its name ([`keep_name`](Self::keep_name)), or any it
+    /// fires for `@name _`. A revoke of a rule this
     /// analyzer never saw finds it where the document is applied
     /// (`crate::apply`). Any other step retracts none.
     fn retracting(&self, step: &crate::Step) -> Vec<dialog_corpus::Entity> {
-        use crate::phase::Kind;
         use crate::phase::primitive::Definition;
         match step {
             crate::Step::Revoke { trigger, name } => self
                 .stored
                 .iter()
                 .filter(|(_, tree)| {
-                    Definition::read(tree).is_ok_and(|definition| {
-                        definition.kind == Kind::Induce
-                            && definition.key("on").and_then(Syntax::as_label)
-                                == Some(trigger.as_str())
-                    })
+                    Definition::read(tree).is_ok_and(|definition| definition.fires_on(trigger))
                 })
                 .flat_map(|(rules, _)| rules.iter())
                 .filter(|rule| {

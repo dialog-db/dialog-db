@@ -12,6 +12,7 @@ use std::iter::repeat_with;
 
 use crate::compile::Step;
 use crate::declare::{self, Declaration};
+use crate::diagnostic::REFIRES;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
 use crate::primitive::QUOTE;
@@ -615,6 +616,7 @@ fn checked_without(
         checked.steps = steps;
         checked.step_forms = forms;
         checked.analyzed_forms = analysis.origin.clone();
+        refiring(&mut checked, &trees, &trial);
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
         checked.landing = trial.landing(before, &BTreeSet::new());
@@ -853,6 +855,64 @@ fn momentary(checked: &mut Checked, trees: &[Syntax]) {
             Diagnostic::warned(Some(tree.clone()), vec![Segment::Item(at)], message);
         diagnostic.span = diagnostic.place(&checked.written);
         checked.diagnostics.push(diagnostic);
+    }
+}
+
+/// A warning on each effect that reads no command and asserts what fires it,
+/// `(effect (?item :grocery/done ?done) (?done boolean-not ?flipped) (assert
+/// (?item :grocery/done ?flipped)))`: its own write fires it again. One that
+/// comes to rest works, so it is not refused; one that does not fails the
+/// commit it runs in, or is set aside where the facts arrive later.
+///
+/// What it reads through a rule counts too. A retraction of what it reads
+/// takes away what it fired on, and is not told of.
+fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
+    use crate::phase::primitive::Definition;
+    let mut found = Vec::new();
+    for (tree, at) in checked.analyzed.iter().zip(&checked.analyzed_forms) {
+        if tree.applies() != Some("induce") {
+            continue;
+        }
+        let Some(asserted) = Definition::read(tree)
+            .ok()
+            .and_then(|definition| Some(definition.refires(analyzer.relations())?.to_string()))
+        else {
+            continue;
+        };
+        let written = trees.get(*at).and_then(|form| {
+            find(form, |part| {
+                part.applies() == Some("assert") && {
+                    let fact = part.operand().and_then(|operand| operand.items.first());
+                    let relation = fact.and_then(|fact| crate::phase::fact_parts(fact));
+                    relation.is_some_and(|(_, relation, _)| {
+                        relation.as_label().is_some_and(|name| {
+                            let claims = analyzer.relations().claims(name);
+                            name == asserted || claims.iter().any(|claim| claim.the == asserted)
+                        })
+                    })
+                }
+            })
+        });
+        let written = match written {
+            Some(form) => form.to_string(),
+            None => format!("a write of `:{asserted}`"),
+        };
+        let message = format!(
+            "this effect reads no command, and {written} is what it reads: {REFIRES}. Unless it \
+             comes to rest by itself, the commit it runs in fails. To write once, read a command \
+             beside the rest, `(_ :todo/toggle! {{:todo ?todo}})`"
+        );
+        found.push(Diagnostic::warned(
+            trees.get(*at).cloned(),
+            vec![Segment::Item(*at)],
+            message,
+        ));
+    }
+    for mut diagnostic in found {
+        diagnostic.span = diagnostic.place(&checked.written);
+        if !checked.diagnostics.contains(&diagnostic) {
+            checked.diagnostics.push(diagnostic);
+        }
     }
 }
 
@@ -1132,20 +1192,21 @@ fn unordered(
 }
 
 /// A warning on each name `steps`, whose forms `forms` are, give a rule
-/// that fires on no one attribute, an `induce` with no `:on`: a revoke finds
-/// an effect by its trigger, so none finds this one by the name.
+/// that no one relation fires, one that reads a collection whole or a
+/// relation by a variable: a revoke finds an effect by a relation it fires
+/// on, so none finds this one by the name.
 fn unrevocable(steps: &[Step], forms: &[usize], trees: &[Syntax]) -> Vec<Diagnostic> {
-    let untriggered: BTreeSet<dialog_corpus::Entity> = steps
+    let unnamed: BTreeSet<dialog_corpus::Entity> = steps
         .iter()
         .filter_map(|step| match step {
-            Step::Induce(rule) if rule.label().trigger.is_none() => Some(rule.this()),
+            Step::Induce(rule) if !rule.fires_on_one() => Some(rule.this()),
             _ => None,
         })
         .collect();
     let named = steps.iter().zip(forms).filter_map(|(step, at)| match step {
         Step::Relate(said)
             if said.the.as_str() == dialog_corpus::tree::META_NAME
-                && untriggered.contains(&said.of) =>
+                && unnamed.contains(&said.of) =>
         {
             Some((at, crate::relate::called(&said.is)?))
         }
@@ -1157,9 +1218,8 @@ fn unrevocable(steps: &[Step], forms: &[usize], trees: &[Syntax]) -> Vec<Diagnos
                 trees.get(*at).cloned(),
                 vec![Segment::Item(*at)],
                 format!(
-                    "the rule `@name :{name}` {UNREVOCABLE}: to revoke it by `(retract (effect \
-                     <trigger> @name :{name}))`, add `:on <trigger>`, the relation it fires on, \
-                     or write it as an `effect`",
+                    "the rule `@name :{name}` {UNREVOCABLE}: to take it back, retract it by its \
+                     entity, `(retract rule:…)`",
                     UNREVOCABLE = crate::diagnostic::UNREVOCABLE
                 ),
             )
@@ -1639,6 +1699,7 @@ fn read_forms(
         spell(diagnostic, &names(&analysis.analyzed));
     }
     unread(&mut checked, &trees, analyzer, &refused);
+    refiring(&mut checked, &trees, analyzer);
     let before = retracted.as_ref().unwrap_or(before);
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.

@@ -735,9 +735,10 @@ struct Taken {
 /// under it, as stored, and what was said of it.
 ///
 /// The candidates are the rules the `dialog.rule/trigger` index holds
-/// under `trigger`; what each fires on is told by its body, decoded, never
-/// by the index, which a peer may have written beside a rule whose body
-/// says otherwise. What it is called is told by the `dialog.meta/name`
+/// under `trigger`, and those `dialog.rule/on` holds as reading it, of
+/// which one stored with no trigger fires on each relation it reads; what
+/// each fires on is told by its body, decoded, never by the index, which a
+/// peer may have written beside a rule whose body says otherwise. What it is called is told by the `dialog.meta/name`
 /// facts beside it, whoever wrote them, any one of several; and by the
 /// `dialog.rule/name` an effect was stored with while its name was part of
 /// its body, until an upgrade moves it. A body that does not decode here is a rule
@@ -751,20 +752,36 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
 ) -> Result<(T, Taken), ApplyError> {
     use dialog_corpus::Value;
     use dialog_query::Term;
-    use dialog_query::rule::statement::{name_attr, source_attr, trigger_attr};
-    let symbol = trigger
+    use dialog_query::rule::statement::{
+        name_attr, on_attr, on_entity, source_attr, trigger_attr,
+    };
+    let relation = trigger
         .parse::<dialog_corpus::Relation>()
         .map_err(|error| Error::Refused(format!("{trigger} is no attribute: {error}")))?;
-    let index = dialog_query::attribute::query::all::AttributeQueryAll::new(
-        Term::from(dialog_query::Relation::from(trigger_attr())),
-        Term::var("rule"),
-        Term::Constant(Value::Symbol(symbol)),
-        Term::var("cause"),
-    );
+    let index = |the, is| {
+        dialog_query::attribute::query::all::AttributeQueryAll::new(
+            Term::from(dialog_query::Relation::from(the)),
+            Term::var("rule"),
+            Term::Constant(is),
+            Term::var("cause"),
+        )
+    };
     let mut candidates: Vec<Entity> = Vec::new();
-    for claim in transaction.read(index, &[], env).await?.rows {
+    let labeled = index(trigger_attr(), Value::Symbol(relation.clone()));
+    for claim in transaction.read(labeled, &[], env).await?.rows {
         if !candidates.contains(&claim.of) {
             candidates.push(claim.of.clone());
+        }
+    }
+    // How many the trigger index gave: of the rest, a rule that does not
+    // bear out the revoke is one that reads the relation, and none to report.
+    let labeled = candidates.len();
+    if let Some(on) = on_entity(&relation) {
+        let reading = index(on_attr(), Value::Entity(on));
+        for claim in transaction.read(reading, &[], env).await?.rows {
+            if !candidates.contains(&claim.of) {
+                candidates.push(claim.of.clone());
+            }
         }
     }
     let source = dialog_query::Relation::from(source_attr());
@@ -773,7 +790,7 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
         name_attr().to_string(),
     ];
     let mut taken = Taken::default();
-    for rule in candidates {
+    for (at, rule) in candidates.into_iter().enumerate() {
         let stored = transaction.read(rule_facts(&rule), &[], env).await?;
         let facts: Vec<_> = stored
             .rows
@@ -792,15 +809,17 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
             })
             .collect();
         let own = bodies.iter().find(|body| body.stored_as(&rule));
-        let label = own.or(bodies.first()).map(|body| body.label().clone());
-        let Some(label) = label else {
-            taken.strayed.push((rule, Stray::Undecodable));
+        let Some(body) = own.or(bodies.first()) else {
+            if at < labeled {
+                taken.strayed.push((rule, Stray::Undecodable));
+            }
             continue;
         };
-        if label.trigger.as_deref() != Some(trigger) {
-            taken
-                .strayed
-                .push((rule, Stray::Trigger(label.trigger.clone())));
+        if !body.fires_on(&relation) {
+            if at < labeled {
+                let fires = body.label().trigger.clone();
+                taken.strayed.push((rule, Stray::Trigger(fires)));
+            }
             continue;
         }
         // What a peer wrote as a name that is none keeps no effect: no
