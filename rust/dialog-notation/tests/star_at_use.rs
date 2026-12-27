@@ -411,6 +411,7 @@ fn it_judges_a_definition_of_one_value_by_the_name_it_reads_through() -> Result<
     for claims in [CLAIM, STARRED] {
         let claims = format!(
             "{claims} (claim :grocery/label :the demo.grocery/label :as text)
+             (claim :grocery/card :the demo.grocery/card :as {{:tag text}})
              (claim :grocery/ui :the demo.grocery/ui :as {{:html any}})"
         );
         for (head, tail) in [

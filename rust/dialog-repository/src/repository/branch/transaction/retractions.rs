@@ -148,9 +148,10 @@ impl Asked {
                 let each = self.each.remove(&at).unwrap_or_default();
                 // What the commit found says nothing where every retraction
                 // is told apart: it may be an assertion that took the fact.
-                let asked = each.is_empty() || each.contains(&None);
-                let held = each.contains(&Some(true))
-                    || asked && self.found.get(&at).copied().unwrap_or(false);
+                let held = match each.is_empty() || each.contains(&None) {
+                    true => self.found.get(&at).copied().unwrap_or(false),
+                    false => each.contains(&Some(true)),
+                };
                 Retraction {
                     layer: at.0,
                     fact,

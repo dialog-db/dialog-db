@@ -500,10 +500,12 @@ pub(crate) async fn name_retracted(
             let itself = gone == [Change::Retract(value.clone())];
             let took = if !itself {
                 Some(gone.iter().any(|gone| before.contains(gone.value())))
+            } else if *layer == primary {
+                Some(before.contains(value))
             } else if before.contains(value) {
                 // A session layer that holds none was read beneath, where
                 // another one's facts are not its to take.
-                (*layer == primary).then_some(true)
+                None
             } else {
                 seen.contains(value).then_some(false)
             };
