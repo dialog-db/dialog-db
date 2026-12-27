@@ -23,9 +23,9 @@
 //!   re-recorded;
 //! - a durable layer the evaluation read no fact in moved → a rule derives
 //!   what it concludes from any layer that holds it, so the layer's trees
-//!   are compared over the ranges of what decided the read, beside the
+//!   are compared over the ranges of the rules it looked for, beside the
 //!   diff above, and a rule that came or went there is a full
-//!   re-evaluation too ([`Subscription::rules_moved`]).
+//!   re-evaluation too ([`Subscription::rules_stand`]).
 //!
 //! The cover is the *demanded* range, not the touched data: a scan
 //! that came back empty still recorded its range, so absence reads
@@ -168,6 +168,12 @@ pub struct Demand {
     /// is checked against these first; one that misses them and lands in
     /// [`all`](Self::all) is a fact change.
     decided: Arc<Mutex<Arc<Ranges>>>,
+    /// Of those, the ranges of the rule-discovery scans and of the reads of
+    /// source maps: what of them a durable layer can hold. The others are of
+    /// facts that say where a layer stands and what its name means, which are
+    /// read of the primary, `session:` and the stack's own layer, and never
+    /// of a durable layer.
+    rules: Arc<Mutex<Arc<Ranges>>>,
     /// Whether a fact among those ranges is of an attribute that no note in
     /// the primary speaks of ([`is_noted_attribute`]), so that the notes
     /// alone cannot say that what decided the read stands.
@@ -384,6 +390,7 @@ impl Demand {
         }
         let range = selector_range(selector, manifest);
         record_range(&self.all, range.clone());
+        record_range(&self.rules, range.clone());
         record_range(&self.decided, range);
     }
 
@@ -407,8 +414,15 @@ impl Demand {
         self.keyed_under(manifest);
         for range in ranges {
             record_range(&self.all, range.clone());
+            record_range(&self.rules, range.clone());
             record_range(&self.decided, range.clone());
         }
+    }
+
+    /// The ranges of the facts that decided what was read and that a durable
+    /// layer can hold ([`rules`](Self::rules)).
+    fn rule_ranges(&self) -> Arc<Ranges> {
+        self.rules.lock().expect("demand lock").clone()
     }
 
     /// Record that the evaluation read the durable layer `layer`, read
@@ -1088,15 +1102,16 @@ pub(crate) struct Check {
     branch: Arc<Branch>,
     head: Option<Revision>,
     before: Vec<(Entity, Placed)>,
-    /// The ranges of what decided the read, keyed under `manifest`.
-    decided: Arc<Ranges>,
+    /// The ranges of the rule facts that decided the read, keyed under
+    /// `manifest` ([`Demand::rule_ranges`]).
+    rules: Arc<Ranges>,
     manifest: Manifest,
 }
 
 impl Check {
     /// Compare each layer whose pointer moved: its trees, before and now, over
-    /// the ranges of what decided the read, and nothing else of them. So a
-    /// write of facts into a layer the query reads no fact in is no change.
+    /// the ranges of the rule facts that decided the read, and nothing else of
+    /// them. So a write of facts into a layer the query reads no fact in is no change.
     ///
     /// A layer another release keyed otherwise than the primary counts as
     /// changed. One whose newest claim this replica cannot read, before or
@@ -1114,7 +1129,7 @@ impl Check {
         let now = placed(&durables);
         let before = &self.before;
         let manifest = &self.manifest;
-        let cover = [&*self.decided];
+        let cover = [&*self.rules];
         let subject = self.branch.subject();
         let storage = erased(env);
         let index_at = |hash: Option<Blake3Hash>| match hash {
@@ -1781,13 +1796,12 @@ where
     /// The comparison of the layers' rules from where they were last read to
     /// where `head` points them.
     fn check_to(&self, head: Option<&Revision>) -> Option<Check> {
-        let (_, decided) = self.demand.snapshot();
         Some(Check {
             stack: self.stack.clone()?,
             branch: Arc::clone(&self.branch),
             head: head.cloned(),
             before: self.placed.clone(),
-            decided,
+            rules: self.demand.rule_ranges(),
             manifest: self.demand.manifest()?,
         })
     }

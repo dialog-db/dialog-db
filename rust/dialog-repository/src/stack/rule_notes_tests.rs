@@ -48,13 +48,11 @@ fn derived() -> Result<AttributeQuery> {
     Ok(query.with_layer(Term::Constant(Value::Entity(notes()))))
 }
 
-/// `doc/r` of [`notes`] deduced from `base`.
+/// `doc/r` of [`notes`] deduced from `base` there.
 fn rule(base: &str) -> Result<DeductiveRule> {
-    let concept = |the: &str| json!({ "with": { "v": { "the": the, "as": "boolean:" } } });
-    let mut head = concept("doc/r");
-    head["with"]["v"]["in"] = json!("memory:notes");
+    let concept = |the: &str| json!({ "with": { "v": { "the": the, "as": "boolean:", "in": "memory:notes" } } });
     Ok(serde_json::from_value(json!({
-        "deduce": head,
+        "deduce": concept("doc/r"),
         "when": [{
             "assert": concept(base),
             "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "v" } } }
