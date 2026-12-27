@@ -1,6 +1,8 @@
 //! The effects a branch holds back while a durable layer does not read
 //! ([`Stack::waiting`]).
 
+use std::collections::BTreeSet;
+
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use dialog_corpus::Entity;
@@ -20,12 +22,14 @@ pub struct WaitingEffect {
     pub effect: Option<Entity>,
     /// The layer that holds it: [`MEMORY`](crate::MEMORY) for the primary.
     pub held_in: Entity,
-    /// The layers that do not read, by name: it fires at the first commit
-    /// through a stack at which they do. Empty where all of them read by now,
-    /// and the next such commit fires it. A layer that reads but for a large
-    /// value the effect asked for is named too, by the stack that asked: that
-    /// stack asks again after its next sync, and one opened anew at once.
-    /// [`Stack::set_aside`] says why each does not read.
+    /// The layers it waits for, by name: those that do not read, and the one
+    /// that lacks a block or a large value the effect asked for and no store
+    /// answered.
+    ///
+    /// Where a layer did not read, it fires at the first commit through a stack
+    /// at which every one does. Where one lacks what it asked for, that is the
+    /// first commit after a sync, or after any read, that fetched it. Empty
+    /// where nothing is known to be away, and the next commit fires it.
     pub layers: Vec<Entity>,
 }
 
@@ -69,7 +73,6 @@ impl WaitingEffects<'_> {
             return Ok(Vec::new());
         }
         let durables = self.stack.durables();
-        let durables = &durables;
         let lines = durables.lines(&durables.pinned());
         let unread = |holder: &Entity| {
             // A layer's own effects wait for each claim of it.
@@ -83,12 +86,17 @@ impl WaitingEffects<'_> {
                 layer, marks, rest, ..
             } = behind;
             let layers = unread(&layer);
-            let named = marks.into_iter().flat_map(|mark| mark.rules).map(Some);
-            let effects: Vec<_> = named.chain(rest.map(|_| None)).collect();
-            effects.into_iter().map(move |effect| {
-                let lacks = effect.as_ref().and_then(|it| durables.lacks(it));
+            let named = marks.into_iter().flat_map(|mark| {
+                let lacks = mark.lacks.map(|lack| lack.blocks).unwrap_or_default();
+                let lacks: BTreeSet<Entity> = lacks.into_iter().map(|it| it.layer).collect();
+                let rules = mark.rules.into_iter();
+                rules.map(move |rule| (Some(rule), lacks.clone()))
+            });
+            let effects: Vec<_> = named.chain(rest.map(|_| (None, BTreeSet::new()))).collect();
+            effects.into_iter().map(move |(effect, lacks)| {
                 let mut layers = layers.clone();
-                layers.extend(lacks.filter(|layer| !layers.contains(layer)));
+                let known: BTreeSet<Entity> = layers.iter().cloned().collect();
+                layers.extend(lacks.difference(&known).cloned());
                 WaitingEffect {
                     effect,
                     held_in: layer.clone(),

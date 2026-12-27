@@ -116,6 +116,7 @@ use dialog_corpus::{
     Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _, Update as _, Value,
     make_reference,
 };
+use dialog_corpus::{FetchBudget, Preload, PreloadQueue, PreloadRequest, Speculation};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import, Put};
@@ -135,6 +136,8 @@ use crate::placement::{
     Pointer, SetAsideLayer, branch_revision_attr, branch_tree_attr, layer_type_attr, tree_value,
 };
 use crate::repository::branch::context::{full_context, held};
+use crate::repository::branch::induction::Missing;
+use crate::repository::branch::session::Erased;
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
 use crate::{Integrated, aligned_in, integrate, persist, record_merge};
@@ -713,6 +716,89 @@ impl dialog_common::Holds for Local<'_> {
     }
 }
 
+/// Everything a read performs, answered from the local store alone, as
+/// [`Local`] answers a tree's reads: how a rule that waits for a block no store
+/// answered is tried without asking a remote for it.
+pub(crate) struct Here<'a>(pub(crate) &'a Erased<'a>);
+
+impl Provider<nodes::Read<CorpusNode>> for Here<'_> {
+    fn execute(
+        &self,
+        read: nodes::Read<CorpusNode>,
+    ) -> Resume<'_, <nodes::Read<CorpusNode> as Command>::Output> {
+        Provider::<nodes::Read<CorpusNode>>::execute(self.0, read.locally())
+    }
+}
+
+impl Provider<ArchiveLoad> for Here<'_> {
+    fn execute(&self, load: ArchiveLoad) -> Resume<'_, <ArchiveLoad as Command>::Output> {
+        Provider::<ArchiveLoad>::execute(self.0, load.locally())
+    }
+}
+
+impl Provider<BlobLoad> for Here<'_> {
+    fn execute(&self, load: BlobLoad) -> Resume<'_, <BlobLoad as Command>::Output> {
+        Provider::<BlobLoad>::execute(self.0, load.locally())
+    }
+}
+
+impl Provider<nodes::Preload<CorpusNode>> for Here<'_> {
+    fn execute(&self, _: nodes::Preload<CorpusNode>) -> Resume<'_, ()> {
+        Resume::now(())
+    }
+}
+
+impl Provider<Preload> for Here<'_> {
+    fn execute(&self, _: PreloadRequest) -> Resume<'_, bool> {
+        Resume::now(false)
+    }
+}
+
+impl Provider<Speculation> for Here<'_> {
+    fn execute(&self, _: ()) -> Resume<'_, Arc<PreloadQueue>> {
+        Resume::now(Arc::new(PreloadQueue::new(FetchBudget::ZERO)))
+    }
+}
+
+impl Provider<Fork<RemoteSite, Resolve>> for Here<'_> {
+    fn execute(
+        &self,
+        _: <Fork<RemoteSite, Resolve> as Command>::Input,
+    ) -> Resume<'_, <Fork<RemoteSite, Resolve> as Command>::Output> {
+        Resume::now(Ok(None))
+    }
+}
+
+/// Answer each command as the store beneath does, which asks no remote for it.
+macro_rules! as_beneath {
+    ($($command:ty),* $(,)?) => {$(
+        impl Provider<$command> for Here<'_> {
+            fn execute(
+                &self,
+                input: <$command as Command>::Input,
+            ) -> Resume<'_, <$command as Command>::Output> {
+                Provider::<$command>::execute(self.0, input)
+            }
+        }
+    )*};
+}
+
+as_beneath!(Get, Put, Resolve, BlobRead, nodes::Write<CorpusNode>);
+
+impl dialog_common::Holds for Here<'_> {
+    fn held(&self, key: &str) -> Option<dialog_common::Held> {
+        self.0.held(key)
+    }
+
+    fn hold(&self, key: String, handle: dialog_common::Held) {
+        self.0.hold(key, handle)
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
+        self.0.held_or(key, make)
+    }
+}
+
 /// The revision `pointed` names, read out of its tree: the record the
 /// revision wrote there, at its entity, gives all the head states but the
 /// tree, which the pointer gives, and the signature, which a head never
@@ -1232,11 +1318,6 @@ pub(crate) struct Durables {
     /// were asked for. Their blocks may be on their way, so they are asked
     /// for again ([`mended`](Self::mended)) before the next sync.
     early: RwLock<HashSet<TreeReference>>,
-    /// The effects that met a value too large for its row that a layer holds a
-    /// key of and no store answers, by the layer. Its tree reads, so it is read
-    /// and written as before; the effect waits until the next sync forgets it
-    /// or the stack is opened again, and asks for the value once in each.
-    lacking: RwLock<HashMap<Entity, Entity>>,
 }
 
 /// The trees one write into a layer finds not to read through, kept beside
@@ -1324,7 +1405,6 @@ impl Durables {
             held: RwLock::new(HashMap::new()),
             faults: RwLock::new(HashMap::new()),
             early: RwLock::new(HashSet::new()),
-            lacking: RwLock::default(),
         }
     }
 
@@ -1359,17 +1439,6 @@ impl Durables {
         self.faults.read().contains_key(tree)
     }
 
-    /// Hold that `effect` waits for a large value of `layer` that no store
-    /// answers.
-    pub(crate) fn lack(&self, effect: Entity, layer: Entity) {
-        self.lacking.write().insert(effect, layer);
-    }
-
-    /// The layer whose value `effect` waits for.
-    pub(crate) fn lacks(&self, effect: &Entity) -> Option<Entity> {
-        self.lacking.read().get(effect).cloned()
-    }
-
     /// Forget every tree held as one that does not read through: what a
     /// sync does as it begins, so a claim whose blocks a peer has
     /// uploaded since, or a remote serves again, is read again. Answers
@@ -1379,7 +1448,6 @@ impl Durables {
         let held = !faults.is_empty();
         faults.clear();
         self.early.write().clear();
-        self.lacking.write().clear();
         held
     }
 
@@ -1426,30 +1494,41 @@ impl Durables {
         text: &str,
         store: &dyn TreeEnv,
     ) -> bool {
-        self.finds(tree, text, store, links).await
+        self.finds(tree, text, store, links).await.is_some()
     }
 
-    /// Whether a node of `tree` this replica holds has a key of a value too
-    /// large for its row that `text`, the text of a failed read, says could not
-    /// be read. The tree itself reads. Asks the local archive alone.
-    pub(crate) async fn holds_value(
+    /// The block of `tree` that `text`, the text of a failed read, says could
+    /// not be read, as [`names`](Self::names) finds it.
+    pub(crate) async fn missing_block(
         &self,
         tree: &TreeReference,
         text: &str,
         store: &dyn TreeEnv,
-    ) -> bool {
+    ) -> Option<NodeHash> {
+        self.finds(tree, text, store, links).await
+    }
+
+    /// The value too large for its row that `text`, the text of a failed read,
+    /// says could not be read, where a node of `tree` this replica holds has a
+    /// key of it. The tree itself reads. Asks the local archive alone.
+    pub(crate) async fn missing_value(
+        &self,
+        tree: &TreeReference,
+        text: &str,
+        store: &dyn TreeEnv,
+    ) -> Option<NodeHash> {
         self.finds(tree, text, store, links_and_values).await
     }
 
-    /// Whether `named_in` answers a name `text` holds for the root of `tree`,
-    /// or for a node of it this replica holds.
+    /// The name `text` holds that is the root of `tree`, or one `named_in`
+    /// answers for a node of it this replica holds.
     async fn finds(
         &self,
         tree: &TreeReference,
         text: &str,
         store: &dyn TreeEnv,
         named_in: fn(&CorpusNode) -> Names,
-    ) -> bool {
+    ) -> Option<NodeHash> {
         let missing: Vec<&str> = text
             .split("blake3#")
             .skip(1)
@@ -1462,7 +1541,7 @@ impl Durables {
             .filter(|name| !name.is_empty())
             .collect();
         if missing.is_empty() {
-            return false;
+            return None;
         }
         let named = |hash: &NodeHash| {
             let name = hash.to_string();
@@ -1471,7 +1550,7 @@ impl Durables {
         let local = Local(store);
         let root = NodeHash::from(*tree.hash());
         if named(&root) {
-            return true;
+            return Some(root);
         }
         let mut seen = HashSet::new();
         let mut frontier = vec![root];
@@ -1485,12 +1564,24 @@ impl Durables {
                 continue;
             };
             let Names { links, values } = named_in(&node);
-            if links.iter().chain(&values).any(named) {
-                return true;
+            if let Some(found) = links.iter().chain(&values).find(|hash| named(hash)) {
+                return Some(found.clone());
             }
             frontier.extend(links);
         }
-        false
+        None
+    }
+
+    /// Whether the local store holds what `missing` names. A read that fails
+    /// finds nothing.
+    pub(crate) async fn holds(&self, missing: &Missing, store: &dyn TreeEnv) -> bool {
+        if missing.value {
+            let load = BlobLoad::new(self.archive(), missing.block.clone());
+            return matches!(load.locally().perform(store).await, Ok(Some(_)));
+        }
+        let read = nodes::Read::new(self.subject.clone(), missing.block.clone());
+        let read = Provider::<nodes::Read<CorpusNode>>::execute(store, read.locally());
+        matches!(read.await, Ok(Some(_)))
     }
 
     /// `claims` as read, with every readable claim naming a tree that

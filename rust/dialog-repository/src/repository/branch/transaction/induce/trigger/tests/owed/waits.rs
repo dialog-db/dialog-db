@@ -6,6 +6,7 @@ use dialog_corpus::DialogCorpusError;
 use super::behind::{LOG, commit_without, root};
 use super::once::{NEXT, go_on, minted_as};
 use super::*;
+use crate::helpers::Interposing;
 use crate::rules::source_attr;
 use crate::{CommitError, WaitingEffect};
 
@@ -305,8 +306,8 @@ async fn lacking<S: PeerSpace>(
     branch.refresh(&failing).await?;
     let stack = branch.stack().perform(&failing).await?;
     stack.assert(done(&["doc:9"])?).perform(&failing).await?;
-    let failed = failing.failed();
-    assert_ne!(failed, 0, "{case}: the effect asks for the value");
+    let fetched = failing.fetched();
+    assert_ne!(fetched, 0, "{case}: the effect asks for the value");
     for changes in [
         write(OTHER, "doc/title", "doc:4", "a")?,
         write(OTHER, "cmd/done", "doc:4", "a")?,
@@ -314,7 +315,12 @@ async fn lacking<S: PeerSpace>(
     ] {
         stack.assert(changes).perform(&failing).await?;
     }
-    assert_eq!(failing.failed(), failed, "{case}: it is asked for once");
+    // Nor does a stack opened anew ask, and it says which layer lacks it.
+    HeldCaches::of(operator).clear();
+    branch.refresh(&failing).await?;
+    let stack = branch.stack().perform(&failing).await?;
+    stack.assert(note("doc:62")?).perform(&failing).await?;
+    assert_eq!(failing.fetched(), fetched, "{case}: it is asked for once");
     let named = effect(None, None)?.this();
     let waits = stack.waiting().perform(&failing).await?;
     let waits: Vec<_> = waits.into_iter().map(|it| (it.effect, it.layers)).collect();
@@ -331,6 +337,57 @@ async fn lacking<S: PeerSpace>(
     let fires = ["doc:4", "doc:9"].map(|of| rows.iter().filter(|row| row.starts_with(of)).count());
     assert_eq!(fires, [1, 1], "{case}: both, once the value is there");
     assert_eq!(stack.waiting().perform(operator).await?, [], "{case}");
+    Ok(())
+}
+
+/// A save that touches nothing a waiting effect reads does no more for the
+/// many documents it waits with than for a few, and looks for the value that
+/// is missing in the local store alone.
+async fn beside_many<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let large = "z".repeat(40_000);
+    let rows = write(PRIMARY, "doc/title", "doc:9", &large)?;
+    let minted = mint_apart(&repo, &operator, "rows", rows).await?;
+    let away = [(Blake3Hash::hash(large.as_bytes()), Fault::Absent)];
+    let mut took = Vec::new();
+    for (name, waits, count) in [
+        ("none", false, 1_500),
+        ("few", true, 3),
+        ("many", true, 1_500),
+    ] {
+        let effects = vec![effect(None, None)?];
+        holding(&repo, &operator, name, effects, &minted).await?;
+        let documents: Vec<String> = (0..count).map(|at| format!("item:{at}")).collect();
+        let mut woken: Vec<&str> = documents.iter().map(String::as_str).collect();
+        woken.extend(waits.then_some("doc:9"));
+        commit_without(&repo, &operator, name, &away, done(&woken)?).await?;
+        let failing = Failing::new(operator.clone());
+        for (value, fault) in &away {
+            failing.fault(value.clone(), *fault);
+        }
+        let counting = Interposing::new(failing);
+        HeldCaches::of(&operator).clear();
+        let through = repo.branch(name).open().perform(&counting).await?;
+        let stack = through.stack().perform(&counting).await?;
+        let listed = stack.waiting().perform(&counting).await?;
+        assert_eq!(listed.len(), usize::from(waits), "{name}");
+        let mut saves = Vec::new();
+        for of in ["doc:60", "doc:61"] {
+            let before = (counting.reads(), counting.loads());
+            stack.assert(note(of)?).perform(&counting).await?;
+            saves.push((counting.reads() - before.0, counting.loads() - before.1));
+        }
+        assert_eq!(counting.inner().fetched(), 0, "{name}: no remote is asked");
+        took.push((name, saves));
+    }
+    let [(_, none), (_, few), (_, many)] = &took[..] else {
+        unreachable!("three cases");
+    };
+    // The first save of a stack reads the rules as well.
+    let (none, few, many) = (none[1], few[1], many[1]);
+    assert_eq!(few, many, "as much for many as for few");
+    assert!(many.0 <= none.0 + 2, "{many:?}, {none:?} where none waits");
+    assert_eq!((many.1, none.1), (1, 0), "the value is looked for once");
     Ok(())
 }
 
@@ -796,6 +853,9 @@ on_both_providers! {
     too_large:
         it_saves_while_a_large_value_an_effect_reads_is_away_on_a_volatile_replica,
         it_saves_while_a_large_value_an_effect_reads_is_away_on_a_filesystem_replica;
+    beside_many:
+        it_saves_beside_an_effect_that_waits_with_many_on_a_volatile_replica,
+        it_saves_beside_an_effect_that_waits_with_many_on_a_filesystem_replica;
     into_away:
         it_saves_while_a_layer_an_effect_writes_into_is_away_on_a_volatile_replica,
         it_saves_while_a_layer_an_effect_writes_into_is_away_on_a_filesystem_replica;

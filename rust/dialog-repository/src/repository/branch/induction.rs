@@ -48,6 +48,7 @@ use dialog_common::ConditionalSync;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
 
+use dialog_common::Blake3Hash;
 use dialog_corpus::Entity;
 use dialog_corpus::history::Edition;
 use dialog_effects::memory::{Publish, Resolve};
@@ -184,6 +185,34 @@ pub(crate) struct Mark {
     /// their own rows since install nothing.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) moved: BTreeSet<Entity>,
+    /// What a read of theirs asked for and no store answered, where they wait
+    /// for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lacks: Option<Box<Lack>>,
+}
+
+/// What a rule waits for that no store answered.
+///
+/// It is kept so that a commit tells from the local store alone whether the
+/// rule can run, and asks no remote for it: a sync does, beside its pull.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Lack {
+    /// What was not held when a read of the rule asked for it.
+    pub(crate) blocks: Vec<Missing>,
+    /// What the rule reads, as the rule indexes name it: a commit that touches
+    /// none of it leaves the rule waiting as it is.
+    pub(crate) reads: BTreeSet<Entity>,
+}
+
+/// A block a layer names that was not held here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Missing {
+    /// The layer whose tree names it.
+    pub(crate) layer: Entity,
+    pub(crate) block: Blake3Hash,
+    /// Whether it is a value too large for its row, or else a block of the
+    /// tree.
+    pub(crate) value: bool,
 }
 
 /// A mark some rules last ran at, and what they were owed then.
@@ -206,21 +235,24 @@ impl Behind {
 
     /// Add `rules`, which stand at `stand`.
     pub(crate) fn mark(&mut self, rules: BTreeSet<Entity>, stand: Stand) {
-        self.mark_moved(rules, stand, BTreeSet::new());
+        self.mark_moved(rules, stand, BTreeSet::new(), None);
     }
 
     /// Add `rules`, which stand at `stand` and of which an upgrade moved
-    /// `moved` since ([`Mark::moved`]).
+    /// `moved` since ([`Mark::moved`]), and which wait for what they lack
+    /// ([`Mark::lacks`]).
     pub(crate) fn mark_moved(
         &mut self,
         rules: BTreeSet<Entity>,
         stand: Stand,
         moved: BTreeSet<Entity>,
+        lacks: Option<Box<Lack>>,
     ) {
         if rules.is_empty() {
             return;
         }
-        match self.marks.iter_mut().find(|mark| mark.stand == stand) {
+        let alike = |mark: &&mut Mark| mark.stand == stand && mark.lacks == lacks;
+        match self.marks.iter_mut().find(alike) {
             Some(mark) => {
                 mark.rules.extend(rules);
                 mark.moved.extend(moved);
@@ -229,6 +261,7 @@ impl Behind {
                 rules,
                 stand,
                 moved,
+                lacks,
             }),
         }
     }
@@ -280,10 +313,16 @@ impl Behind {
     }
 
     /// Put `rule` alone at `stand`, wherever it stood.
-    fn postpone(&mut self, rule: Entity, stand: Stand, moved: BTreeSet<Entity>) {
+    fn postpone(
+        &mut self,
+        rule: Entity,
+        stand: Stand,
+        moved: BTreeSet<Entity>,
+        lacks: Option<Box<Lack>>,
+    ) {
         let rules = BTreeSet::from([rule]);
         self.forget(&rules);
-        self.mark_moved(rules, stand, moved);
+        self.mark_moved(rules, stand, moved, lacks);
     }
 
     /// Whether `rule` is named.
@@ -505,13 +544,14 @@ impl Outstanding {
 
     /// Leave `rule` of `layer`, whose firing met a layer that does not read,
     /// at `stand`, where it stood before the commit, with what an upgrade
-    /// `moved` since ([`Mark::moved`]).
+    /// `moved` since ([`Mark::moved`]) and what it `lacks` ([`Mark::lacks`]).
     pub(crate) fn postpone(
         &mut self,
         layer: &Entity,
         rule: &Entity,
         stand: &Stand,
         moved: &BTreeSet<Entity>,
+        lacks: &Option<Box<Lack>>,
     ) {
         if *layer == memory_layer() {
             // Where it stands now tells what it is owed of every layer.
@@ -537,7 +577,7 @@ impl Outstanding {
         lagging.ran.retain(|(rules, _)| !rules.is_empty());
         lagging
             .behind
-            .postpone(rule.clone(), stand.clone(), moved.clone());
+            .postpone(rule.clone(), stand.clone(), moved.clone(), lacks.clone());
         let asleep = lagging.asleep.get_or_insert_with(|| Asleep {
             layer: layer.clone(),
             rules: Some(BTreeSet::new()),
