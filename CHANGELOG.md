@@ -67,7 +67,6 @@ is was the exception.
 - An older release has neither formula. It sets a rule that needs one aside and
   answers the rest.
 
-
 ### `max` and `min` in a head pick among their own rule's rows
 
 [#2042](https://github.com/dialog-db/dialog-db/pull/2042), for [#1413](https://github.com/dialog-db/dialog-db/issues/1413).
