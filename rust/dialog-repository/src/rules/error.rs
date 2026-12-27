@@ -30,7 +30,7 @@ use dialog_query::definition::{NamedError, VERSION, names_definition};
 use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::{
-    Absence, Deepening, ProgramAnalysis, Quarantine, QuarantineReason, SelfTest, Tested,
+    Absence, Deepening, FactDetail, ProgramAnalysis, Quarantine, QuarantineReason, SelfTest, Tested,
 };
 use dialog_query::types::Type;
 use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
@@ -261,6 +261,31 @@ pub enum RuleError {
         /// that answer are enough to refuse it, and of a rule set aside.
         beside: Vec<Entity>,
     },
+    /// The rule compiles, and it or another the branch holds reads a relation
+    /// that the rules held put on a cycle, asking of its facts what the rows of
+    /// a cycle do not keep: their cause, one of them picked, or whether
+    /// they were deduced. No read of what that rule concludes could answer. Where
+    /// it is one of the cycle the last installed of the cycle is set aside, and
+    /// else that rule; the others answer without it.
+    Unkept {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The relation read.
+        relation: Entity,
+        /// What is asked of it.
+        asked: FactDetail,
+        /// The concepts of the relation's cycle, sorted.
+        cycle: Vec<Entity>,
+        /// Of a rule of the cycle, refused or set aside, the identities the rule
+        /// that asks is held under, sorted: one, unless rules held apart
+        /// have one head. None where the rule refused or set aside is the
+        /// one that asks.
+        by: Vec<Entity>,
+        /// Of a rule that asks from outside the cycle, the identities the rule
+        /// that closed the cycle is held under, sorted. None where the rule is
+        /// one of the cycle.
+        closed_by: Vec<Entity>,
+    },
     /// The rule is about syntax and of a version newer than this release
     /// reads: a newer release reads it.
     NewerDefinition {
@@ -431,6 +456,7 @@ impl RuleError {
             RuleError::ReadsItself { .. } => "reads-itself",
             RuleError::Unsettled { .. } => "unsettled",
             RuleError::TypedRecursion { .. } => "typed-recursion",
+            RuleError::Unkept { .. } => "unkept",
             RuleError::NewerDefinition { .. } => "newer",
             RuleError::Uncanonical => "uncanonical",
             RuleError::NotAboutSyntax => "not-about-syntax",
@@ -461,6 +487,7 @@ impl RuleError {
                 | RuleError::ReadsItself { .. }
                 | RuleError::Unsettled { .. }
                 | RuleError::TypedRecursion { .. }
+                | RuleError::Unkept { .. }
                 | RuleError::Needs { .. }
                 | RuleError::NeedsUnlisted { .. }
                 | RuleError::SyntaxCycle { .. }
@@ -473,6 +500,7 @@ impl RuleError {
     pub(crate) fn typed_recursion(rule: &DeductiveRule, reason: QuarantineReason) -> Self {
         let (QuarantineReason::Cycle { cycle, .. }
         | QuarantineReason::TypedRecursion { cycle, .. }
+        | QuarantineReason::Unkept { cycle, .. }
         | QuarantineReason::Unsettled { cycle }) = &reason;
         RuleError::from(&Quarantine {
             rule: rule.this(),
@@ -510,6 +538,28 @@ impl RuleError {
         Some(RuleError::TestsItself { relation, unless })
     }
 
+    /// Why `rule`, written, is refused: over it `aside` is set aside, for
+    /// asking of a relation on a cycle what no row of it keeps.
+    pub(crate) fn unkept(rule: &DeductiveRule, aside: &Quarantine) -> Self {
+        let mut refused = RuleError::from(aside);
+        if let RuleError::Unkept {
+            concept,
+            cycle,
+            by,
+            closed_by,
+            ..
+        } = &mut refused
+            && !aside.held.contains(&rule.this())
+        {
+            if by.is_empty() {
+                *by = aside.held.clone();
+            }
+            *concept = Self::concluded_on(rule, cycle);
+            closed_by.retain(|closes| *closes != rule.this());
+        }
+        refused
+    }
+
     /// The relation `rule` concludes that is on `cycle`, or the least it
     /// concludes where none is.
     fn concluded_on(rule: &DeductiveRule, cycle: &[Entity]) -> Entity {
@@ -543,7 +593,8 @@ impl RuleError {
         // (`ProgramAnalysis::set_aside_over`).
         let cycle = match &quarantine.reason {
             QuarantineReason::Cycle { cycle, .. }
-            | QuarantineReason::TypedRecursion { cycle, .. } => cycle.clone(),
+            | QuarantineReason::TypedRecursion { cycle, .. }
+            | QuarantineReason::Unkept { cycle, .. } => cycle.clone(),
             QuarantineReason::Unsettled { .. } => Vec::new(),
         };
         RuleError::ReadsItself {
@@ -594,6 +645,7 @@ impl RuleError {
             | RuleError::ReadsItself { .. }
             | RuleError::Unsettled { .. }
             | RuleError::TypedRecursion { .. }
+            | RuleError::Unkept { .. }
             | RuleError::Needs { .. }
             | RuleError::NeedsUnlisted { .. } => None,
             own => Some(own.to_string()),
@@ -604,6 +656,20 @@ impl RuleError {
 impl From<&Quarantine> for RuleError {
     fn from(quarantine: &Quarantine) -> Self {
         match &quarantine.reason {
+            QuarantineReason::Unkept {
+                relation,
+                asked,
+                cycle,
+                by,
+                closed_by,
+            } => RuleError::Unkept {
+                concept: quarantine.concept.clone(),
+                relation: relation.clone(),
+                asked: *asked,
+                cycle: cycle.clone(),
+                by: by.clone(),
+                closed_by: closed_by.clone(),
+            },
             QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
                 concept: quarantine.concept.clone(),
                 cycle: cycle.clone(),
@@ -744,6 +810,43 @@ impl Display for RuleError {
                 }
                 f.write_str(" with an absence test, so the rule is set aside")
             }
+            RuleError::Unkept {
+                relation,
+                asked,
+                cycle,
+                by,
+                closed_by,
+                ..
+            } => {
+                let who = match by.is_empty() {
+                    true => "the rule",
+                    false => "a rule stored here",
+                };
+                write!(
+                    f,
+                    "{who} asks of {relation} {asked}, and {relation} is derived on a cycle of \
+                     rules, whose rows do not keep it, so nothing that rule concludes could \
+                     answer: read {relation} without asking, or "
+                )?;
+                if !by.is_empty() {
+                    f.write_str("withdraw the rule that asks,")?;
+                    for held in by {
+                        write!(f, " (retract {held})")?;
+                    }
+                    f.write_str(", or ")?;
+                }
+                f.write_str("break the cycle, which goes through")?;
+                for concept in cycle {
+                    write!(f, " {concept}")?;
+                }
+                if !closed_by.is_empty() {
+                    f.write_str(" and was closed by a rule stored here,")?;
+                    for held in closed_by {
+                        write!(f, " (retract {held})")?;
+                    }
+                }
+                Ok(())
+            }
             RuleError::Deepens {
                 concept,
                 relation,
@@ -791,6 +894,11 @@ impl Display for RuleError {
                             Absence::Opaque => write!(
                                 f,
                                 ", a rule of which reads {target} by the name of an entry"
+                            ),
+                            Absence::Unkept => write!(
+                                f,
+                                ", a rule of which asks of {target} what the rows of a cycle do \
+                                 not keep"
                             ),
                         }?;
                     }

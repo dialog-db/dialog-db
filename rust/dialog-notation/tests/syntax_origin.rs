@@ -1479,3 +1479,34 @@ fn two_rules_that_type_one_relation_apart_are_refused_only_on_a_circle() -> Resu
     }
     Ok(())
 }
+
+/// A rule about syntax that takes the greatest value of a relation rules
+/// conclude on a circle gathers it once the circle has answered, so it is
+/// read and it answers. An ordinary rule that picks one there is refused.
+#[dialog_common::test]
+async fn a_rule_that_gathers_what_a_circle_concludes_answers() -> Result<()> {
+    let text = format!(
+        "{OVERDUE}
+(claim (:app/a* any) :demo.app/a)
+(claim (:app/b* any) :demo.app/b)
+(deduce (?f :app/a* 1) (?f :syntax-form `(app/overdue ?t)))
+(deduce (?f :app/a* 2) (?f :syntax-form `(app/overdue ?t)))
+(deduce (?f :app/b* ?x) (?f :app/a* ?x))
+(deduce (?f :app/a* ?x) (?f :app/b* ?x))
+(deduce (?f :syntax-error* \"two\") (?f :app/a* (max ?v)) (?v = 2))"
+    );
+    for eval in WAYS {
+        let (operator, _profile) = test_session_with_peer().await;
+        let expanded = Rules::read_by(&text, eval)?
+            .expand(&[tree("(app/overdue todo:1)")?], &operator)
+            .await?;
+        assert!(
+            matches!(
+                expanded.as_slice(),
+                [Err(Error::Refused(why))] if why.contains("two")
+            ),
+            "{eval:?}: {expanded:?}"
+        );
+    }
+    Ok(())
+}

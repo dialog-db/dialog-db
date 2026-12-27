@@ -4518,19 +4518,30 @@ impl QueryEnv<'_> {
     /// `layers` over the lines of this environment is refused for: one
     /// causing a relation on a cycle of rules to be typed twice
     /// ([`recursion_caused`](Self::recursion_caused)), one closing a cycle
-    /// through an absence test
+    /// through an absence test, or over which a rule asks of a cycle what its
+    /// rows do not keep
     /// ([`cycle_closed`](Self::cycle_closed)), or one new here that
     /// reads would leave out of a cycle typed twice already
     /// ([`left_out_at_once`](Self::left_out_at_once)). `waiting` are the
     /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
-    /// which writing `rules` may put in force.
+    /// which writing `rules` may put in force, and `asking` those that may
+    /// ask it of a cycle writing `rules` makes ([`asking`](Self::asking)).
     pub(crate) async fn commits_recursion(
         self,
         layers: Vec<Staged>,
         rules: Vec<DeductiveRule>,
         waiting: &[DeductiveRule],
+        asking: &[DeductiveRule],
     ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
-        let roots = self.recursion_roots(&rules, waiting).await?;
+        let mut roots = self.recursion_roots(&rules, waiting).await?;
+        for rule in asking {
+            let fields = rule.conclusion().with().iter();
+            for root in fields.map(|(_, field)| ConceptDescriptor::of_attribute(field)) {
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+        }
         if roots.is_empty() {
             return Ok(None);
         }
@@ -4563,7 +4574,12 @@ impl QueryEnv<'_> {
     /// leave nothing aside over ([`QuarantineReason::Cycle`]), if it has one:
     /// the first, taken in the order of their identities, from which on it
     /// does. Where the cycle puts a value deeper each time round
-    /// ([`ProgramAnalysis::deepening`]), the error says that.
+    /// ([`ProgramAnalysis::deepening`]), the error says that. Else, where a
+    /// rule asks of a relation on it what its rows do not keep
+    /// ([`QuarantineReason::Unkept`]), it says that: the rule that asks, or
+    /// the one that makes the cycle a rule held asks it of. One question
+    /// answers all three, so a commit with more than one of them is told of
+    /// the same one however its rules are ordered.
     ///
     /// Every read would set a rule aside over it that answered before, or one
     /// written, so nothing that answers in full is refused. The cycle may go
@@ -4600,13 +4616,10 @@ impl QueryEnv<'_> {
                         && held.held.iter().any(|rule| quarantine.held.contains(rule))
             })
         };
-        let closed = |program: Program| {
+        let closed = |program: &Program| {
             let analysis = program.clone().analysis();
-            let anew: Vec<&Quarantine> = analysis
-                .quarantined()
-                .iter()
-                .filter(|quarantine| left_in(quarantine))
-                .collect();
+            let aside = analysis.quarantined().iter();
+            let anew: Vec<Quarantine> = aside.filter(|it| left_in(it)).cloned().collect();
             if anew.is_empty() {
                 return None;
             }
@@ -4616,23 +4629,30 @@ impl QueryEnv<'_> {
             if let Some(deeper) = deeper {
                 return Some(Closed::Deepens(deeper));
             }
-            anew.into_iter()
+            let asks =
+                |aside: &&Quarantine| matches!(aside.reason, QuarantineReason::Unkept { .. });
+            let least = |one: &&Quarantine, other: &&Quarantine| one.rule.cmp(&other.rule);
+            if let Some(asks) = anew.iter().filter(asks).min_by(least) {
+                return Some(Closed::Asks(asks.clone()));
+            }
+            anew.iter()
                 .filter_map(|aside| match &aside.reason {
                     QuarantineReason::Cycle { cycle, tested } => Some((cycle, &aside.rule, tested)),
                     // The rows a read made say that one, and no rule does.
                     QuarantineReason::TypedRecursion { .. }
+                    | QuarantineReason::Unkept { .. }
                     | QuarantineReason::Unsettled { .. } => None,
                 })
                 .min_by(|one, other| (one.0, one.1).cmp(&(other.0, other.1)))
                 .map(|(cycle, _, tested)| Closed::Tests(cycle.clone(), tested.clone()))
         };
-        let Some(mut found) = closed(whole.clone()) else {
+        let Some(mut found) = closed(whole) else {
             return Ok(None);
         };
         let (mut least, mut most) = (0, written.0.len());
         while most - least > 1 {
             let taken = least + (most - least) / 2;
-            match closed(program(taken).await?) {
+            match closed(&program(taken).await?) {
                 Some(earlier) => (most, found) = (taken, earlier),
                 None => least = taken,
             }
@@ -4641,6 +4661,7 @@ impl QueryEnv<'_> {
         Ok(rule.map(|rule| {
             let reason = match found {
                 Closed::Deepens(deepening) => RuleError::deepens(rule, deepening),
+                Closed::Asks(aside) => RuleError::unkept(rule, &aside),
                 Closed::Tests(cycle, tested) => RuleError::closes(rule, cycle, tested),
             };
             (rule.this(), reason)
@@ -4913,7 +4934,10 @@ impl<'a> QueryEnv<'a> {
                 None => CorpusIndex::empty_in(source.as_view().subject()),
             };
             let (from, to) = (at(from), at(to));
-            let changes = from.differentiate_covered(&to, &cover, &self.env, &self.env);
+            // Through the one object the other differences read by, so that
+            // the tree's is compiled once.
+            let env: &dyn TreeEnv = self.env;
+            let changes = from.differentiate_covered(&to, &cover, &env, &env);
             let mut changes = Box::pin(changes);
             if !matches!(changes.try_next().await, Ok(None)) {
                 return false;
@@ -6938,8 +6962,52 @@ impl<'a> QueryEnv<'a> {
             let rules = graphs.iter().flat_map(|graph| graph.awaiting(name));
             waiting.extend(rules.map(|(rule, _)| rule));
         }
-        let mut found = Vec::with_capacity(waiting.len());
-        for rule in waiting {
+        self.rules_counting(waiting).await
+    }
+
+    /// The rules held that read one of `names`, the relations of a cycle a
+    /// commit makes, and ask of a relation what the rows of a cycle do not
+    /// keep: those of them that [count](Self::counts). `graphs` were asked
+    /// what the commit's rules lead to ([`rules_around`](Self::rules_around)),
+    /// which such a rule need not be: each line's `reads` index is asked who
+    /// reads the names, where it was not found to list none.
+    pub(crate) async fn asking(
+        &self,
+        graphs: &[Arc<RuleGraph>],
+        names: &[Arc<str>],
+    ) -> Result<Vec<DeductiveRule>, EvaluationError> {
+        let mut asked = Vec::new();
+        for (line, graph) in graphs.iter().enumerate().take(self.sources.len()) {
+            let names = names.iter().filter(|name| !graph.unread_by_any(name));
+            asked.extend(names.map(|name| (line, name.clone())));
+        }
+        let listed = self.look_up(&asked, reads_attr).await?;
+        let mut asking: BTreeSet<&Entity> = BTreeSet::new();
+        for body in listed.iter().flatten() {
+            if let Ok(Hydrated::Deductive(rule)) = &body.judged
+                && ProgramAnalysis::asks(rule)
+            {
+                asking.insert(&body.rule);
+            }
+        }
+        for name in names {
+            let rules = graphs.iter().flat_map(|graph| graph.reading(name));
+            asking.extend(
+                rules
+                    .filter(|(_, names)| names.asks())
+                    .map(|(rule, _)| rule),
+            );
+        }
+        self.rules_counting(asking).await
+    }
+
+    /// The rules stored under `entities`, those that [count](Self::counts).
+    async fn rules_counting(
+        &self,
+        entities: BTreeSet<&Entity>,
+    ) -> Result<Vec<DeductiveRule>, EvaluationError> {
+        let mut found = Vec::with_capacity(entities.len());
+        for rule in entities {
             let selector = source_selector(rule);
             let mut bodies = Vec::new();
             for source in &self.sources {
@@ -7050,13 +7118,16 @@ impl<'a> QueryEnv<'a> {
             return;
         };
         let mut waiting = Vec::new();
+        let asks = |rule: &&DeductiveRule| ProgramAnalysis::asks(rule);
+        let asking: Vec<DeductiveRule> = every.iter().filter(asks).cloned().collect();
         for rule in every {
             if !rule.needs().is_empty() && matches!(view.counts(&rule).await, Ok(true)) {
                 waiting.push(rule);
             }
         }
         let (view, _) = self.noting_unheld();
-        if let Ok(whole) = view.commits_recursion(layers, rules, &waiting).await {
+        let whole = view.commits_recursion(layers, rules, &waiting, &asking);
+        if let Ok(whole) = whole.await {
             assert_eq!(
                 *caused, whole,
                 "a commit is judged as every rule held says (cleared: {cleared})"
@@ -7281,6 +7352,9 @@ impl<'a> QueryEnv<'a> {
 enum Closed {
     /// It puts a value deeper each time round.
     Deepens(Deepening),
+    /// A rule asks of a relation on it what its rows do not keep, and this one
+    /// is set aside.
+    Asks(Quarantine),
     /// The concepts of any other, sorted, and its plainest test.
     Tests(Vec<Entity>, Option<Tested>),
 }
