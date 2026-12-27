@@ -257,7 +257,9 @@ impl<L: Line> Transaction<L> {
         self
     }
 
-    /// Report into `report` what the commit could not check. The commit of
+    /// Report into `report` what the commit could not check, and each rule
+    /// it set aside because its firings did not settle
+    /// ([`Entry::Unsettled`](crate::Entry::Unsettled)). The commit of
     /// a rule judges it with the rules it may recur through, fetching
     /// those this replica does not hold. One that cannot be fetched now
     /// refuses nothing: the commit lands, and `report` holds
