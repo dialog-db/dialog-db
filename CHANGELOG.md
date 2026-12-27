@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### A claim names its parts: `(claim :todo/title :the app.todo/title :as text)`
 
+[#1984](https://github.com/dialog-db/dialog-db/pull/1984), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
 ```clj
 (claim :todo/title :the app.todo/title :as text)
 (claim :todo/tag* :the app.todo/tag :as text)
