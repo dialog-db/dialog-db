@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule about syntax may say `:in :memory`
 
-[#LAYER](https://github.com/dialog-db/dialog-db/pull/LAYER), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+[#2029](https://github.com/dialog-db/dialog-db/pull/2029), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
 
 A form being compiled is in `:memory`, and so is what a rule about syntax
 concludes of it. A rule that said so was refused.
@@ -338,7 +338,7 @@ compiler worked with, which no text said and no answer could show.
 
 ### Breaking: `name:` names no part of a form, and a struct is one part of a call
 
-[#LABELS](https://github.com/dialog-db/dialog-db/pull/LABELS), for [#1346](https://github.com/dialog-db/dialog-db/issues/1346).
+[#2029](https://github.com/dialog-db/dialog-db/pull/2029), for [#1346](https://github.com/dialog-db/dialog-db/issues/1346).
 `design/macros/design-clauses.md` has the decision.
 
 ```clj
