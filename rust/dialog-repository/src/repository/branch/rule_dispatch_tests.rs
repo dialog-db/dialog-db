@@ -216,9 +216,9 @@ async fn answers<S: PeerSpace>(
 }
 
 async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    // What a rule deduces is in no layer: the primary and a read naming
-    // none find it, and a read of the session or of each layer bound finds
-    // stored facts alone.
+    // What a rule whose head names no layer deduces is in the primary: a
+    // read of it, one naming none and one binding the layer find it, and a
+    // read of the session finds stored facts alone.
     for (every_layer, deduced) in [(false, vec!["purchase"]), (true, vec!["bill", "purchase"])] {
         // Two rules share the guard: too few to dispatch by, so every read
         // evaluates both.
@@ -243,9 +243,10 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
         assert_eq!(dispatched, every, "leaving rules out changes no answer");
 
         for (read, rows) in &dispatched {
-            let expected = match read.starts_with("primary") || read.starts_with("none") {
-                true => deduced.clone(),
-                false => Vec::new(),
+            let expected: Vec<String> = match read.split(' ').next() {
+                Some("session") => Vec::new(),
+                Some("each") => deduced.iter().map(|row| format!("{row} memory:")).collect(),
+                _ => deduced.iter().map(|row| row.to_string()).collect(),
             };
             assert_eq!(rows, &expected, "{read}, every layer: {every_layer}");
         }

@@ -14,7 +14,7 @@ use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::types::Any;
-use dialog_query::{Parameters, Term};
+use dialog_query::{Parameters, Term, Type};
 use serde_json::{Value as Json, json};
 
 use crate::helpers::{arrive, test_repo};
@@ -80,13 +80,22 @@ fn pair() -> Json {
     } })
 }
 
-/// The pairs, with the term `this` asks for.
-fn pairs(this: Term<Any>) -> Result<ConceptQuery> {
+/// A [`pair`] whose fields are read in the primary layer alone.
+fn placed() -> Json {
+    let mut pair = pair();
+    for field in ["x", "y"] {
+        pair["with"][field]["in"] = "memory:".into();
+    }
+    pair
+}
+
+/// Every `pair`, with the term `this` asks for.
+fn pairs(pair: Json, this: Term<Any>) -> Result<ConceptQuery> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), this);
     terms.insert("x".into(), Term::var("x"));
     terms.insert("y".into(), Term::var("y"));
-    let predicate = serde_json::from_value(pair())?;
+    let predicate = serde_json::from_value(pair)?;
     Ok(ConceptQuery { predicate, terms })
 }
 
@@ -121,6 +130,14 @@ struct Program {
     rules: Vec<Json>,
     facts: Vec<(&'static str, bool)>,
     asked: Vec<ConceptQuery>,
+}
+
+impl Program {
+    /// How many runs to follow it for: the more, the fewer queries each asks
+    /// anew after every change.
+    fn runs(&self) -> u64 {
+        (24 / self.asked.len() as u64).max(4)
+    }
 }
 
 fn programs() -> Result<Vec<Program>> {
@@ -227,21 +244,48 @@ fn programs() -> Result<Vec<Program>> {
     ];
     // Each field of a pair is concluded from the other field of another pair,
     // so the one value a pair holds is elected among rows of its own cycle.
-    let crossed = |the: &str, field: &str| {
+    let crossed = |pair: Json, the: &str, field: &str| {
         let mut held = json!({ "this": var("b") });
         held[field] = var("z");
-        let other = json!({ "assert": pair(), "where": held });
+        let other = json!({ "assert": pair, "where": held });
         rule(the, None, vec![parent("a", "b"), other])
     };
     programs.push(Program {
         name: "fields of one value on the cycle",
-        rules: vec![crossed("l/x", "y"), crossed("l/y", "x")],
+        rules: vec![crossed(pair(), "l/x", "y"), crossed(pair(), "l/y", "x")],
         facts: vec![("l/x", false), ("l/y", false), ("l/parent", false)],
         asked: vec![
-            pairs(Term::var("this"))?,
-            pairs(Term::Constant(Value::Entity(thing(0))))?,
+            pairs(pair(), Term::var("this"))?,
+            pairs(pair(), Term::Constant(Value::Entity(thing(0))))?,
             every("l/x", "one")?,
         ],
+    });
+    // The same, the pair read in the primary layer, with what one more rule
+    // concludes beside it. A rule of the cycle reads that, and no field of the
+    // pair does: it is no candidate for the field, however new.
+    let mut aside = rule("l/x", None, vec![read("l/noted", "a", var("z"))]);
+    aside["deduce"][0]["attribute"]["in"] = "session:".into();
+    let noted = json!({ "the": "l/x", "cardinality": "many", "in": "session:" });
+    let anywhere = json!({
+        "assert": { "with": { "v": noted } },
+        "where": { "this": var("b"), "v": var("z") }
+    });
+    let beside = rule("l/y", None, vec![parent("a", "b"), anywhere]);
+    programs.push(Program {
+        name: "fields of one value on the cycle, and a value aside",
+        rules: vec![
+            crossed(placed(), "l/x", "y"),
+            crossed(placed(), "l/y", "x"),
+            aside,
+            beside,
+        ],
+        facts: vec![
+            ("l/x", false),
+            ("l/y", false),
+            ("l/parent", false),
+            ("l/noted", false),
+        ],
+        asked: vec![pairs(placed(), Term::var("this"))?],
     });
     for declared in [None, Some("natural:"), Some("float:")] {
         let mut asked = Vec::new();
@@ -297,7 +341,57 @@ fn programs() -> Result<Vec<Program>> {
             )?],
         });
     }
+    // Stored claims the recursion does not hold, being older than another of
+    // their cell, are candidates for a reader of their type alone (#1799).
+    let typed = |of: Type| Term::typed_var("x", of.into());
+    let one = |mut rule: Json| {
+        rule["deduce"][0]["attribute"]["cardinality"] = "one".into();
+        for premise in rule["when"].as_array_mut().into_iter().flatten() {
+            premise["assert"]["cardinality"] = "one".into();
+        }
+        rule
+    };
+    programs.push(Program {
+        name: "a value read by a type nothing declares",
+        rules: vec![one(rule(
+            "l/value",
+            None,
+            vec![parent("a", "b"), read("l/value", "b", var("z"))],
+        ))],
+        facts: vec![("l/value", true), ("l/value", true), ("l/parent", false)],
+        asked: vec![
+            asking(
+                "l/value",
+                None,
+                "one",
+                Term::var("this"),
+                typed(Type::UnsignedInt),
+            )?,
+            asking(
+                "l/value",
+                None,
+                "one",
+                Term::var("this"),
+                typed(Type::Float),
+            )?,
+            every("l/value", "one")?,
+        ],
+    });
     Ok(programs)
+}
+
+/// The value at `is` of those a fact holds: a thing, or a number, which a peer
+/// may have written a word for.
+fn value(number: bool, is: usize) -> Value {
+    match (number, is) {
+        (false, is) => Value::Entity(thing(is)),
+        (true, 0) => Value::UnsignedInt(1),
+        (true, 1) => Value::Float(1.0),
+        (true, 2) => Value::Float(1.5),
+        (true, 3) => Value::SignedInt(1),
+        (true, 4) => Value::UnsignedInt(2),
+        (true, _) => Value::String("two".into()),
+    }
 }
 
 /// A few numbers to choose by, the same in every run.
@@ -312,7 +406,7 @@ impl Dice {
     }
 }
 
-/// Facts come and go at random, a few in one change, committed and said in the
+/// Facts come and go at random, or are written again, a few in one change, committed and said in the
 /// session alone, over things few enough that ways run in circles, rows hold
 /// in several ways, and some hold by each other alone. After every change the
 /// kept answer is the one of a query asked anew, and so is what the changes
@@ -353,19 +447,9 @@ async fn follow(program: &Program, seed: u64, steps: usize, apart: bool) -> Resu
         for _ in 0..1 + dice.below(3) {
             let (the, number) = program.facts[dice.below(program.facts.len())];
             let of = dice.below(6);
-            let is = dice.below(match number {
-                true => 5,
-                false => 6,
-            });
-            let value = match (number, is) {
-                (false, is) => Value::Entity(thing(is)),
-                (true, 0) => Value::UnsignedInt(1),
-                (true, 1) => Value::Float(1.0),
-                (true, 2) => Value::Float(1.5),
-                (true, 3) => Value::SignedInt(1),
-                (true, _) => Value::UnsignedInt(2),
-            };
-            let fact = (the, of, format!("{value:?}"));
+            let is = dice.below(6);
+            let value = value(number, is);
+            let fact = (the, of, number, is);
             let (standing, other) = match alone {
                 true => (&mut said, &held),
                 false => (&mut held, &said),
@@ -411,6 +495,19 @@ async fn follow(program: &Program, seed: u64, steps: usize, apart: bool) -> Resu
                     .await?;
             }
         }
+        // A fact taken back and written again before anyone looks: newer than
+        // it was, as is all that rests on it.
+        if !held.is_empty() && dice.below(3) == 0 {
+            let (the, of, number, is) = *held.iter().nth(dice.below(held.len())).expect("one");
+            let (mut takes, mut adds) = (Changes::new(), Changes::new());
+            takes.dissociate(the.parse()?, thing(of), value(number, is));
+            let many = dialog_corpus::Cardinality::Many;
+            adds.associate(the.parse()?, thing(of), value(number, is), many);
+            for change in [takes, adds] {
+                let transaction = main.transaction().assert(change);
+                transaction.commit().publish().perform(session).await?;
+            }
+        }
         for (at, (subscription, standing)) in kept.iter_mut().enumerate() {
             let delta = subscription.poll(session).await?;
             let anew = main
@@ -443,15 +540,13 @@ async fn follow(program: &Program, seed: u64, steps: usize, apart: bool) -> Resu
 async fn it_answers_as_a_query_asked_anew_after_every_change() -> Result<()> {
     for program in programs()? {
         let mut moved = 0;
-        for seed in 1..=RUNS {
+        for seed in 1..=program.runs() {
             moved += follow(&program, seed, 24, seed % 2 == 0).await?;
         }
         assert!(moved > 0, "{}: nothing ever moved", program.name);
     }
     Ok(())
 }
-
-const RUNS: u64 = 4;
 
 /// A main branch with `parents` in it, a recursion that follows them, and
 /// every `l/above` asked for live.
@@ -586,18 +681,17 @@ async fn it_elects_a_field_again_where_its_rows_stay() -> Result<()> {
     }
     arrive(&main, session, rules).await?;
 
-    let pair = pairs(Term::Constant(Value::Entity(thing(0))))?;
+    let pair = pairs(pair(), Term::Constant(Value::Entity(thing(0))))?;
     let mut live = main.subscribe(pair.clone());
-    // Whatever is under 1 or 2 takes their `y`, which is 5, as its `x`: 1 has
-    // said so before 0 holds a 7 of its own, and 2 after. Each `y` that 0 has,
-    // the 8 it takes from their `x` and its own 9, is said after all of these,
-    // so no row of 0 stands by its `x`.
+    // Whatever is under 1 or 2 takes their `y`, which is 5, as its `x`, and
+    // stands as new as all of the pair it took it from: 1 has said so before 0
+    // holds a 7 of its own, and 2 after. Each `y` that 0 has, 8 and 9, is said
+    // after all of these, so no row of 0 stands by its `x`.
     let said = [
-        vec![("l/y", 1, 5), ("l/parent", 0, 1)],
+        vec![("l/y", 1, 5), ("l/x", 1, 8), ("l/parent", 0, 1)],
         vec![("l/x", 0, 7)],
-        vec![("l/y", 2, 5), ("l/parent", 0, 2)],
-        vec![("l/x", 1, 8), ("l/x", 2, 8)],
-        vec![("l/y", 0, 9)],
+        vec![("l/y", 2, 5), ("l/x", 2, 8), ("l/parent", 0, 2)],
+        vec![("l/y", 0, 8), ("l/y", 0, 9)],
     ];
     for facts in said {
         let mut more = Changes::new();
@@ -630,5 +724,78 @@ async fn it_elects_a_field_again_where_its_rows_stay() -> Result<()> {
     assert_eq!(holds(&anew), [Some(Value::Entity(thing(7)))]);
     assert_eq!(told(live.results()), told(&anew));
     assert_eq!(live.recomputes(), 1, "never computed anew");
+    Ok(())
+}
+
+/// What a recursion concludes is as new as the newest fact it rests on, live
+/// as when asked anew: a link written again far down makes the value that
+/// comes through it the newest of its thing, where the other was (#1848).
+#[dialog_common::test]
+async fn it_elects_by_the_newest_fact_a_change_wrote_again() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let mut laid = Changes::new();
+    let link = |of: &str, is: &str| read("l/parent", of, var(is));
+    for rule in [
+        rule("l/above", None, vec![read("l/top", "a", var("z"))]),
+        rule(
+            "l/above",
+            None,
+            vec![link("a", "b"), read("l/above", "b", var("z"))],
+        ),
+    ] {
+        serde_json::from_value::<DeduceDescriptor>(rule)?
+            .compile()?
+            .assert(&mut laid);
+    }
+    arrive(&main, session, laid).await?;
+    main.refresh(session).await?;
+    let change = |the: &str, of: usize, is: usize, held: bool| -> Result<Changes> {
+        let (mut change, is) = (Changes::new(), Value::Entity(thing(is)));
+        let many = dialog_corpus::Cardinality::Many;
+        match held {
+            true => change.associate(the.parse()?, thing(of), is, many),
+            false => change.dissociate(the.parse()?, thing(of), is),
+        }
+        Ok(change)
+    };
+    // Two ways up from the first thing, each to another top.
+    for (the, of, is) in [
+        ("l/top", 3, 8),
+        ("l/top", 4, 9),
+        ("l/parent", 1, 3),
+        ("l/parent", 2, 4),
+        ("l/parent", 0, 1),
+        ("l/parent", 0, 2),
+    ] {
+        let written = main.transaction().assert(change(the, of, is, true)?);
+        written.commit().publish().perform(session).await?;
+    }
+    let mut live = main.subscribe(every("l/above", "one")?);
+    live.poll(session).await?;
+    let first = |rows: &[ConceptConclusion]| -> Option<Value> {
+        let row = rows.iter().find(|row| *row.entity() == thing(0))?;
+        row.source().value_of("x").cloned()
+    };
+    for (written, top) in [((3, 8), 8), ((4, 9), 9), ((3, 8), 8)] {
+        for held in [false, true] {
+            let change = change("l/top", written.0, written.1, held)?;
+            let written = main.transaction().assert(change);
+            written.commit().publish().perform(session).await?;
+        }
+        let recomputes = live.recomputes();
+        live.poll(session).await?;
+        assert_eq!(live.recomputes(), recomputes, "the table is carried on");
+        let anew = main
+            .query()
+            .select(every("l/above", "one")?)
+            .perform(session)
+            .try_vec()
+            .await?;
+        assert_eq!(first(&anew), Some(Value::Entity(thing(top))));
+        assert_eq!(whole(live.results()), whole(&anew));
+    }
     Ok(())
 }

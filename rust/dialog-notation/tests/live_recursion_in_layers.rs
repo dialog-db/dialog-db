@@ -55,6 +55,28 @@ const SELECTS: [&str; 7] = [
 /// a hundred programs does, so a run of the first few would show nothing.
 const SEEDS: [u64; 10] = [43, 166, 295, 406, 486, 540, 232, 456, 674, 690];
 
+/// What a rule says of the layer it concludes in, `?l` being the one a premise
+/// of it reads in.
+const HEADS: [&str; 6] = [
+    "",
+    "",
+    " :in :session",
+    " :in memory:a",
+    " :in ?l",
+    " :in ?l",
+];
+
+/// Selects that bind the layer of a value, or name another than the primary.
+const BINDING: [&str; 7] = [
+    "(select (?x :r/a* ?y :in ?l))",
+    "(select (?x :r/b* ?y :in ?l))",
+    "(select (t:1 :r/a* ?y :in ?l))",
+    "(select (?x :r/a* ?y :in memory:a))",
+    "(select (?x :r/b* ?y :in :session))",
+    "(select (?x :r/a* ?y :in _))",
+    "(select (?x :r/a* ?y))",
+];
+
 /// Numbers that follow from a seed, the same on every platform.
 struct Draw(u64);
 
@@ -98,6 +120,50 @@ fn rule(draw: &mut Draw) -> String {
         _ => format!(r#"(?x {one} {z}{of}) (unless (?x :e/off* "off"{fact}))"#),
     };
     format!("(deduce (?x {head} ?z) {body})")
+}
+
+/// A rule of a recursion through two relations that may conclude in a layer,
+/// and may read the layer that a value is in.
+fn placed(draw: &mut Draw) -> String {
+    let relations = [":r/a*", ":r/b*"];
+    let (head, one, two) = (
+        draw.one(&relations),
+        draw.one(&relations),
+        draw.one(&relations),
+    );
+    let at = draw.one(&HEADS);
+    let (fact, mut of, mut is) = (draw.one(&FACTS), draw.one(&DERIVED), draw.one(&DERIVED));
+    let mut fact = fact;
+    // The layer of one premise, bound for the head, or for nothing.
+    if at.ends_with("?l") || draw.below(4) == 0 {
+        match draw.below(3) {
+            0 => fact = " :in ?l",
+            1 => of = " :in ?l",
+            _ => is = " :in ?l",
+        }
+        // Two premises that read in one layer, whichever it is.
+        if draw.below(2) == 0 {
+            match draw.below(2) {
+                0 => (of, is) = (" :in ?l", " :in ?l"),
+                _ => (fact, of) = (" :in ?l", " :in ?l"),
+            }
+        }
+    }
+    let body = match draw.below(6) {
+        0 | 1 => format!("(?x :e/up* ?z{fact})"),
+        2 => format!("(?x :e/up* ?y{fact}) (?y {one} ?z{of})"),
+        3 => format!("(?x {one} ?y{of}) (?y {two} ?z{is})"),
+        4 => format!("(?x {one} ?z{of})"),
+        _ => format!("(?x :e/up* ?y{fact}) (?y {one} ?z{of}) (?x {two} ?z{is})"),
+    };
+    format!("(deduce (?x {head} ?z{at}) {body})")
+}
+
+/// One of `held` taken back and written again, which stands newer, and all
+/// that rests on it.
+fn again(draw: &mut Draw, held: &[String]) -> Option<[String; 2]> {
+    let fact = held.get(draw.below(held.len().max(1)))?;
+    Some([format!("(retract ({fact}))"), format!("(assert ({fact}))")])
 }
 
 /// A write of one fact, or of one of `held` taken back, half the time.
@@ -172,15 +238,25 @@ impl<E: Writer> Space<E> {
 
     /// Polls every select after each of `steps` writes, and gives how many
     /// polls answered other than the one before.
-    async fn follows(&mut self, rules: &[String], draw: &mut Draw, steps: usize) -> Result<usize> {
-        let checked = check(&self.analyzer, &SELECTS.join(" "));
+    async fn follows(
+        &mut self,
+        rules: &[String],
+        selects: &[&str],
+        draw: &mut Draw,
+        steps: usize,
+        rewrite: bool,
+    ) -> Result<usize> {
+        let checked = check(&self.analyzer, &selects.join(" "));
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{selects:?}: {}", refused.message);
+        }
         let queries: Vec<&Query> = (checked.steps().iter())
             .filter_map(|step| match step {
                 Step::Query(query) => Some(&**query),
                 _ => None,
             })
             .collect();
-        assert_eq!(queries.len(), SELECTS.len());
+        assert_eq!(queries.len(), selects.len());
         let mut kept = Vec::new();
         for query in &queries {
             let mut live = self.stack.subscription(query.select.clone());
@@ -189,9 +265,19 @@ impl<E: Writer> Space<E> {
         }
         let (mut held, mut writes, mut moved) = (Vec::new(), Vec::new(), 0);
         for _ in 0..steps {
-            writes.push(write(draw, &mut held));
-            self.submit(&writes[writes.len() - 1]).await?;
-            for ((query, live), text) in queries.iter().zip(&mut kept).zip(SELECTS) {
+            let rewritten = match rewrite && draw.below(3) == 0 {
+                true => again(draw, &held),
+                false => None,
+            };
+            let from = writes.len();
+            match rewritten {
+                Some(twice) => writes.extend(twice),
+                None => writes.push(write(draw, &mut held)),
+            }
+            for written in &writes[from..] {
+                self.submit(written).await?;
+            }
+            for ((query, live), text) in queries.iter().zip(&mut kept).zip(selects) {
                 let before = said(query, live.results())?;
                 live.poll(&self.env).await?;
                 let mut fresh = self.stack.subscription(query.select.clone());
@@ -238,9 +324,68 @@ async fn it_answers_as_a_query_asked_anew_whatever_layer_each_premise_reads() ->
         electing += (rules.iter())
             .filter(|rule| rule.contains("(max ?z)"))
             .count();
-        moved += space.follows(&rules, &mut draw, 16).await?;
+        moved += space
+            .follows(&rules, &SELECTS, &mut draw, 16, false)
+            .await?;
     }
     assert!(moved > 100, "{moved} polls answered other than before");
     assert!(electing > 0, "no rule of one value a subject");
+    Ok(())
+}
+
+/// Random recursions that conclude in layers and read them, read once in each
+/// layer and by the newest of a thing's values, over facts that are written
+/// again as well as come and go (#1848).
+#[dialog_common::test]
+async fn it_follows_the_layer_and_the_newness_of_what_a_cycle_concludes() -> Result<()> {
+    let mut moved = 0;
+    for seed in 0..16 {
+        let mut draw = Draw::of(seed + 1);
+        let mut space = space().await?;
+        space.submit(CLAIMS).await?;
+        let mut rules = Vec::new();
+        let count = 2 + draw.below(4);
+        while rules.len() < count {
+            let rule = placed(&mut draw);
+            if space.takes(&rule) {
+                space.submit(&rule).await?;
+                rules.push(rule);
+            }
+        }
+        moved += space.follows(&rules, &BINDING, &mut draw, 12, true).await?;
+    }
+    assert!(moved > 100, "{moved} polls answered other than before");
+    Ok(())
+}
+
+/// A fact that goes takes with it what rests on it in the layer it was in,
+/// where a rule joins its premises by that layer.
+#[dialog_common::test]
+async fn it_takes_back_what_rested_on_a_fact_beside_the_primary() -> Result<()> {
+    let mut space = space().await?;
+    space.submit(CLAIMS).await?;
+    for text in [
+        "(deduce (?x :r/a* ?z :in :session) (?x :r/b* ?z))",
+        "(deduce (?x :r/b* ?z) (?x :e/up* ?y :in ?l) (?y :r/a* ?z :in ?l))",
+        "(assert (t:1 :e/up* t:2 :in :session))",
+        "(assert (t:0 :e/up* t:1 :in :session))",
+        "(assert (t:2 :r/a* t:3 :in :session))",
+    ] {
+        space.submit(text).await?;
+    }
+    let checked = check(&space.analyzer, "(select (?x :r/b* ?y))");
+    let Some(Step::Query(query)) = checked.steps().first() else {
+        bail!("a query");
+    };
+    let mut live = space.stack.subscription(query.select.clone());
+    live.poll(&space.env).await?;
+    let both = ["(t:0 :r/b* t:3)", "(t:1 :r/b* t:3)"];
+    assert_eq!(said(query, live.results())?, both);
+    space
+        .submit("(retract (t:2 :r/a* t:3 :in :session))")
+        .await?;
+    live.poll(&space.env).await?;
+    assert_eq!(said(query, live.results())?, [""; 0]);
+    assert_eq!(live.recomputes(), 1, "the recursion is carried on");
     Ok(())
 }

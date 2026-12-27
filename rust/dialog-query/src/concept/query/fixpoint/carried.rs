@@ -6,7 +6,7 @@
 //! holds, so it finds its rows by the entity an operand of them holds, and
 //! notes each row it changes with what the row was before.
 
-use super::{Answer, Held, Key, Member, Row, Rows, stands_by};
+use super::{Answer, Finding, Held, Key, Member, Row, Rows};
 use crate::{Entity, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(test)]
@@ -166,29 +166,32 @@ impl Carried {
         Some(found)
     }
 
-    /// The entities whose rows of `concept` in `total`, as they stand by the
-    /// answers `finds` takes, differ from what they were when the table was
-    /// last [settled](Self::settle).
+    /// The entities whose rows of `concept` in `total`, as `finding` finds
+    /// them, differ from what they were when the table was last
+    /// [settled](Self::settle).
     pub(super) fn moved(
         &self,
         total: &Rows,
         concept: &Entity,
-        finds: impl Fn(&Answer) -> bool,
+        finding: &Finding,
     ) -> BTreeSet<Entity> {
         let rows = total.get(concept);
         let mut moved = BTreeSet::new();
         for (key, before) in self.before.get(concept).into_iter().flatten() {
             let now = rows.and_then(|rows| rows.get(key));
-            let stood =
-                |held: Option<&Held>| stands_by(held?.iter().filter(|answer| finds(answer)));
-            let (before, now) = (stood(before.as_ref()), stood(now));
-            if alike(before.as_ref(), now.as_ref()) {
+            let each =
+                |held: Option<&Held>| held.map(|held| finding.each(held)).unwrap_or_default();
+            let (before, now) = (each(before.as_ref()), each(now));
+            let same = before.len() == now.len()
+                && before
+                    .iter()
+                    .zip(&now)
+                    .all(|((was, before), (is, now))| was == is && alike(before, now));
+            if same {
                 continue;
             }
-            let about = now.or(before);
-            if let Some(Value::Entity(this)) =
-                about.as_ref().and_then(|answer| answer.row.get("this"))
-            {
+            let about = now.values().chain(before.values()).next();
+            if let Some(Value::Entity(this)) = about.and_then(|answer| answer.row.get("this")) {
                 moved.insert(this.clone());
             }
         }
@@ -208,17 +211,9 @@ impl Carried {
 }
 
 /// Whether a read outside the recursion reads the same of `before` as of
-/// `now`, each a row as it stands among what that read finds, or none.
-fn alike(before: Option<&Answer>, now: Option<&Answer>) -> bool {
-    match (before, now) {
-        (None, None) => true,
-        (Some(before), Some(now)) => {
-            before.row == now.row
-                && before.standing == now.standing
-                && before.displaced == now.displaced
-        }
-        _ => false,
-    }
+/// `now`, each a row as it stands among what that read finds.
+fn alike(before: &Answer, now: &Answer) -> bool {
+    before.row == now.row && before.standing == now.standing && before.displaced == now.displaced
 }
 
 #[cfg(test)]
