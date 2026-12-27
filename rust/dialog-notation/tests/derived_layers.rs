@@ -755,34 +755,3 @@ async fn it_reaches_within_each_layer_on_the_filesystem() -> Result<()> {
     let (env, branch) = support::filesystem::branch(root.path()).await?;
     reaches_within_each_layer(Space::over(env, branch).await?).await
 }
-
-/// A concept that elects its record by a field, `(max ?rank)`, elects among
-/// all that match, in memory. One that names a layer besides is refused at
-/// the check; without the layer, or without the
-/// election, it is accepted.
-#[dialog_common::test]
-fn it_refuses_an_electing_concept_that_names_a_layer() -> Result<()> {
-    let concept = |rank: &str, layer: &str| {
-        format!(
-            "(claim (:a/rank integer) :xyz.a/rank)
-             (claim (:a/best {{:rank integer}}) :xyz.a/best)
-             (concept (?t :a/best {{:rank {rank}}}{layer}) (?t :a/rank ?r))"
-        )
-    };
-    let checked = check(&Analyzer::new()?, &concept("(max ?r)", " :in :session"));
-    let refusals: Vec<_> = checked.refusals().collect();
-    assert!(
-        matches!(refusals.as_slice(), [refused]
-            if matches!(&refused.refusal, Some(Error::Refused(said)) if said.contains("elects a record"))),
-        "{refusals:?}"
-    );
-    for (rank, layer) in [("(max ?r)", ""), ("?r", " :in :session")] {
-        let checked = check(&Analyzer::new()?, &concept(rank, layer));
-        assert!(
-            checked.refusals().next().is_none(),
-            "{:?}",
-            checked.diagnostics()
-        );
-    }
-    Ok(())
-}

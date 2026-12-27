@@ -423,15 +423,16 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
             "(select (?t :todo/values* ?v))",
             &["(t:1 :todo/values* 5)", "(t:1 :todo/values* 7)"],
         ),
-        (
-            "(concept (?t :todo/card {:v (max ?v)}) (?t :todo/title _) (app/value ?t ?v))",
-            "(select (?t :todo/card ?c))",
-            &["(t:1 :todo/card {:v 7})"],
-        ),
     ] {
         let (found, _) = answers(&format!("{values}{form}"), &format!("{facts}{ask}")).await?;
         assert_eq!(found, rows, "{form}");
     }
+    let picked = "(concept (?t :todo/card {:v (max ?v)}) (?t :todo/title _) (app/value ?t ?v))";
+    let error = refusal(&format!("{values}{picked}")).await?.to_string();
+    assert!(
+        error.contains("gathers in what it concludes"),
+        "the greatest is of one rule's rows, as a count is: {error}"
+    );
     Ok(())
 }
 

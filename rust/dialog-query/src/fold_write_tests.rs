@@ -173,7 +173,13 @@ fn it_reads_back_every_fold_it_compiles() {
     }
     assert_eq!(
         taken,
-        [Aggregator::Count, Aggregator::Distinct, Aggregator::List]
+        [
+            Aggregator::Count,
+            Aggregator::Min,
+            Aggregator::Max,
+            Aggregator::Distinct,
+            Aggregator::List
+        ]
     );
 }
 

@@ -7,7 +7,7 @@
 //! | step | takes | gives |
 //! |---|---|---|
 //! | `bound` | a head whose field is a variable an `=` among the premises binds to a list written out | the rule whose head holds the list ([`bound`]) |
-//! | `max-field`, `min-field` | a head with a field `(max ?rank)` or `(min ?rank)` | the rules that keep each candidate, and the one that reads the elected one ([`Election`]) |
+//! | `max-field`, `min-field` | a head with a field `(max ?rank)` or `(min ?rank)` | its `deduce`, whose head picks the whole record by that field, `(max ?record :by ?rank)` ([`Election`]) |
 //! | `assert` | any other | its `deduce`, and the claim of a relation written in full |
 
 use std::collections::BTreeMap;
