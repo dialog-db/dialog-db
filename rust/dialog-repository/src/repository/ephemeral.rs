@@ -75,7 +75,10 @@ const LOG_CAPACITY: usize = 1024;
 pub struct EphemeralRevision {
     /// Instants minted so far; zero for a store nothing has changed.
     pub sequence: u64,
-    /// `blake3(previous ‖ sequence ‖ delta)`, chained from zero.
+    /// `blake3(previous ‖ sequence ‖ delta)`, chained from zero. The delta
+    /// says of each fact whether it was stored or removed, or hidden
+    /// beneath the line or shown again, so two lines that hold different
+    /// facts do not have one hash.
     pub hash: Blake3Hash,
 }
 
@@ -696,6 +699,11 @@ struct Delta {
     /// The rows written again that stand where they stood: the facts of
     /// `asserted` by which this line alone reads as before.
     renewed: usize,
+    /// Which of `asserted` became readable as their tombstones were lifted,
+    /// and which of `retracted` stopped being so as they were hidden, by
+    /// place, in order: the others were stored, and removed.
+    shown: Vec<usize>,
+    hidden: Vec<usize>,
     /// Whether to record how the line held each fact the write moves.
     /// A session line records, since a subscription rewinds it by what
     /// its instants found ([`Ephemeral::rewound`]); a line built for
@@ -717,6 +725,8 @@ impl Delta {
             asserted: Vec::new(),
             retracted: Vec::new(),
             renewed: 0,
+            shown: Vec::new(),
+            hidden: Vec::new(),
             record: true,
             found: Vec::new(),
             touched: HashSet::new(),
@@ -811,6 +821,7 @@ impl Frozen {
         self.note(&fact, delta);
         self.shadowed.insert(key.clone(), fact.clone());
         Arc::make_mut(&mut self.tombstones).insert(key);
+        delta.hidden.push(delta.retracted.len());
         delta.retracted.push(fact);
     }
 
@@ -822,6 +833,7 @@ impl Frozen {
         self.note(&fact, delta);
         self.shadowed.remove(key);
         Arc::make_mut(&mut self.tombstones).remove(key);
+        delta.shown.push(delta.asserted.len());
         delta.asserted.push(fact);
     }
 
@@ -886,6 +898,29 @@ impl Frozen {
         changes.into_instructions()
     }
 
+    /// Read the rules anew where `delta` moved a rule's fact.
+    fn forget_rules(&mut self, delta: &Delta) {
+        let mut moved = delta.asserted.iter().chain(&delta.retracted);
+        if moved.any(|fact| is_rule_attribute(&fact.the)) {
+            self.rules = OnceLock::new();
+        }
+    }
+
+    /// Name this line as one its last `instants` were undone in. The name is
+    /// its own, and no line has it that got where this one stands by writes:
+    /// what is undone may be only when a fact was written, which no move
+    /// tells, and which a read of one value goes by.
+    fn undone(&mut self, instants: usize) {
+        self.sequence += 1;
+        let mut named = Vec::with_capacity(49);
+        named.extend(self.hash.as_bytes());
+        named.extend(self.sequence.to_be_bytes());
+        named.push(b'u');
+        named.extend((instants as u64).to_be_bytes());
+        self.hash = Blake3Hash::hash(&named);
+        self.settled = self.hash.clone();
+    }
+
     /// Mint an instant for a non-empty delta, advancing the sequence
     /// and the chained hash. Returns the instant, or `None` when
     /// nothing readers see changed.
@@ -893,21 +928,25 @@ impl Frozen {
         if delta.is_empty() {
             return None;
         }
-        if delta
-            .asserted
-            .iter()
-            .chain(&delta.retracted)
-            .any(|fact| is_rule_attribute(&fact.the))
-        {
-            self.rules = OnceLock::new();
-        }
+        self.forget_rules(&delta);
         self.sequence += 1;
         let mut chunks: Vec<Vec<u8>> =
             Vec::with_capacity(2 + delta.asserted.len() + delta.retracted.len());
         chunks.push(self.hash.as_bytes().to_vec());
         chunks.push(self.sequence.to_be_bytes().to_vec());
-        for (polarity, facts) in [(b'+', &delta.asserted), (b'-', &delta.retracted)] {
-            for fact in facts {
+        // Storing a fact and lifting its tombstone both make it readable, and
+        // the line then holds different facts, so the two are named apart.
+        let moves = [
+            (b'+', b'^', &delta.asserted, &delta.shown),
+            (b'-', b'~', &delta.retracted, &delta.hidden),
+        ];
+        for (held, beneath, facts, places) in moves {
+            let mut places = places.iter().peekable();
+            for (at, fact) in facts.iter().enumerate() {
+                let polarity = match places.next_if_eq(&&at) {
+                    Some(_) => beneath,
+                    None => held,
+                };
                 let (the, of, tail) = sort_key(fact, self.facts.manifest());
                 let mut chunk = Vec::with_capacity(1 + the.len() + of.len() + tail.len() + 2);
                 chunk.push(polarity);
@@ -1031,7 +1070,9 @@ impl Ephemeral {
     /// recorded as it lands ([`Instant::found`]), so the copy is exact
     /// whatever the moves were: a fact stored over its own tombstone
     /// gets both back, one the line was cleared of gets back whatever
-    /// of the two it had. This line is left as it was.
+    /// of the two it had. This line is left as it was. The copy's revision
+    /// is its own ([`Frozen::undone`]): it is not the one this line had
+    /// then, and no line that made other writes has it.
     pub(crate) fn rewound(&self, instants: &[Instant]) -> Self {
         let mut state = State::from(self.frozen());
         let mut delta = Delta::unrecorded(Moment::default());
@@ -1040,7 +1081,10 @@ impl Ephemeral {
                 state.now.restore(fact, *hold, &mut delta);
             }
         }
-        state.mint(delta);
+        if !instants.is_empty() {
+            state.now.forget_rules(&delta);
+            state.now.undone(instants.len());
+        }
         Self {
             state: Arc::new(RwLock::new(state)),
             guarded: false,
@@ -1954,6 +1998,70 @@ mod tests {
         assert_ne!(hidden, before);
         b.retract(claim("id:c", "person/name", "C")).unwrap();
         assert_eq!(b.revision(), hidden, "a no-op mints nothing");
+    }
+
+    /// A line that stopped hiding a fact and one that stored it both made it
+    /// readable, and hold different facts, so they have two names (#1900):
+    /// where the hiding was undone, and where it was cleared.
+    #[dialog_common::test]
+    fn it_names_a_fact_shown_again_and_one_stored_apart() {
+        let hiding = || {
+            let line = Ephemeral::new();
+            line.retract(claim("id:a", "person/name", "A")).unwrap();
+            line
+        };
+        let written = hiding();
+        written.assert(claim("id:a", "person/name", "A")).unwrap();
+        let cleared = hiding();
+        cleared.clear();
+        let hidden = hiding();
+        let undone = hidden.rewound(&hidden.since(0).expect("in the ring"));
+
+        assert_eq!(values(&written, "id:a", "person/name").len(), 1);
+        for (line, how) in [(&cleared, "cleared"), (&undone, "undone")] {
+            assert!(line.is_empty(), "{how}");
+            assert_eq!(line.revision().sequence, 2, "{how}");
+            assert_ne!(line.revision(), written.revision(), "{how}");
+        }
+
+        let again = hiding();
+        again.assert(claim("id:a", "person/name", "A")).unwrap();
+        assert_eq!(again.revision(), written.revision(), "the same writes");
+        let same = hidden.rewound(&hidden.since(0).expect("in the ring"));
+        assert_eq!(same.revision(), undone.revision(), "undone alike");
+    }
+
+    /// Undoing a write of a fact the line held already moves no fact, and
+    /// still changes which value a read of one returns: the line undone has
+    /// not the name of the line as it stands (#1900).
+    #[dialog_common::test]
+    fn it_names_a_line_apart_whose_newest_value_is_undone() {
+        let line = Ephemeral::new();
+        let newest = |line: &Ephemeral| {
+            let cell = line.state.read().now.facts.cell(
+                &"id:a".parse().expect("entity"),
+                &"person/name".parse().expect("attribute"),
+            );
+            let newest = cell.into_iter().max_by_key(|row| row.written);
+            newest.expect("a value").fact.is
+        };
+        let many = |value: &str| {
+            let mut changes = Changes::new();
+            changes.associate(
+                "person/name".parse().expect("attribute"),
+                "id:a".parse().expect("entity"),
+                Value::String(value.into()),
+                Cardinality::Many,
+            );
+            changes
+        };
+        for value in ["A", "B", "A"] {
+            line.apply(many(value)).unwrap();
+        }
+        let undone = line.rewound(&line.since(2).expect("in the ring"));
+        assert_eq!(newest(&line), Value::String("A".into()));
+        assert_eq!(newest(&undone), Value::String("B".into()));
+        assert_ne!(undone.revision(), line.revision());
     }
 
     #[dialog_common::test]
