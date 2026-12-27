@@ -220,6 +220,7 @@ async fn it_folds_a_value_two_layers_hold_once() -> Result<()> {
 (claim (:h/n natural) :demo.h/n)
 (deduce (?t :h/i* ?x) (?t :n/u* ?x :in _))
 (deduce (?t :h/n (count ?x)) (?t :h/i* ?x))
+(claim (:h/top {{:x any}}) :demo.h/top)
 (concept (?t :h/top {{:x (max ?x)}}) (?t :h/i* ?x :in _))"
     ))
     .await?;
@@ -446,12 +447,14 @@ async fn it_answers_as_the_facts_say_on_the_filesystem() -> Result<()> {
 async fn it_answers_a_deep_definition_two_layers_hold() -> Result<()> {
     const DEPTH: usize = 12;
     let mut text = String::from(
-        "(claim (:n/u* natural) :app.n/u)\n(concept (?t :d/c0* {:x ?x :y ?y}) (?t :n/u* ?x :in _) (?t :n/u* ?y :in _))\n",
+        "(claim (:n/u* natural) :app.n/u)\n(claim (:d/c0* {:x natural :y natural}) :app.d/c0)
+         (concept (?t :d/c0* {:x ?x :y ?y}) (?t :n/u* ?x :in _) (?t :n/u* ?y :in _))\n",
     );
     for at in 1..=DEPTH {
         let below = at - 1;
         text += &format!(
-            "(concept (?t :d/c{at}* {{:x ?x :y ?y}}) (?t :d/c{below}* {{:x ?x :y ?y}} :in _) (?t :d/c{below}* {{:x ?y :y ?x}} :in _))\n"
+            "(claim (:d/c{at}* {{:x any :y any}}) :app.d/c{at})
+             (concept (?t :d/c{at}* {{:x ?x :y ?y}}) (?t :d/c{below}* {{:x ?x :y ?y}} :in _) (?t :d/c{below}* {{:x ?y :y ?x}} :in _))\n"
         );
     }
     let mut replica = Replica::open(&text).await?;
@@ -541,16 +544,22 @@ async fn it_answers_a_wide_record_several_layers_hold_once() -> Result<()> {
         for members in [16, 32] {
             let said = format!("{members} members {star:?}, optional {optional}");
             let (mut text, mut fields, mut body) = (String::new(), String::new(), String::new());
+            let mut types = String::new();
             for at in 0..members {
                 text += &format!("(claim (:n/m{at}{star} natural) :app.n/m{at})\n");
                 fields += &format!(" :f{at} ?x{at}");
+                types += &match optional && at > 0 {
+                    true => format!(" :f{at} (option natural)"),
+                    false => format!(" :f{at} natural"),
+                };
                 body += &match optional && at > 0 {
                     true => format!(" (?t :n/m{at}{star} (option ?x{at}) :in _)"),
                     false => format!(" (?t :n/m{at}{star} ?x{at} :in _)"),
                 };
             }
             text += &format!(
-                "(concept (?t :k/card* {{{fields}}}){body})\n(claim (:n/seen* natural) :app.n/seen)\n\
+                "(claim (:k/card* {{{types}}}) :app.k/card)\n\
+                 (concept (?t :k/card* {{{fields}}}){body})\n(claim (:n/seen* natural) :app.n/seen)\n\
                  (effect (?t :k/card* {{:f0 ?x}}) @name :app/seen (assert (?t :n/seen* ?x)))"
             );
             let select = "(select (?t :k/card* {:f0 ?x}))";
@@ -664,7 +673,8 @@ async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
             "(?t :d/r{at}* _)",
         ),
         (
-            "(concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
+            "(claim (:c/k{at}* {:v natural}) :app.c/k{at})
+             (concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
             "(?t :c/k{at}* _)",
         ),
         // A blank entity, beside a blank and beside a constant.
@@ -672,7 +682,8 @@ async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
         ("", "(_ :n/b{at}* 1)"),
         ("(claim (:n/o{at} natural) :app.n/o{at})", "(_ :n/o{at} _)"),
         (
-            "(concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
+            "(claim (:c/k{at}* {:v natural}) :app.c/k{at})
+             (concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
             "(_ :c/k{at}* _)",
         ),
     ] {

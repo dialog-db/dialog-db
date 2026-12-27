@@ -44,52 +44,58 @@ const BASE: &str = r#"
 
 const FIRES: &str = "(assert (c:9 :c/go c:1)) (assert (c:8 :c/go c:2)) (assert (c:7 :c/go c:4))";
 
+/// The claims of the concepts that hold many values: a name with a `*` is
+/// never one written in full, so a claim declares it. Each is of `any`,
+/// which every record and value fits.
+const MANY: &str = "(claim (:app.k/b* any) :app.k/b) (claim (:app.k/r* any) :app.k/r)
+    (claim (:app.k/p* any) :app.k/p) (claim (:app.k/m* any) :app.k/m)";
+
 /// Sets of definitions, and of concepts that read them.
 const CONCEPTS: [&[&str]; 9] = [
     // A definition that reads its own concept, beside one that does not.
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/e ?y) (?y :k/b* {:m ?v}))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/e ?y) (?y :app.k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :k/b* {:m ?v}))",
-        "(concept (?x :k/b* {:m ?v}) (?x :k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :app.k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/r {:m ?v}))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/r {:m ?v}))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
-        "(concept (?x :k/b* {:m ?v}) (?x :k/r* {:m ?v}))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :app.k/r* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
     ],
     &[
-        "(concept (?x :k/b* ?v) (?x :c/e ?y) (?y :k/b* ?v))",
-        "(concept (?x :k/b* ?v) (?x :c/k ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* ?v))",
+        "(concept (?x :app.k/b* ?v) (?x :c/e ?y) (?y :app.k/b* ?v))",
+        "(concept (?x :app.k/b* ?v) (?x :c/k ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* ?v))",
     ],
     // Two definitions of two types, read by a concept.
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/i ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/n ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/i ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/t ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/t ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        "(concept (?x :k/b* ?v) (?x :c/any ?v))",
-        "(concept (?x :k/b* ?v) (?x :c/i ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* ?v))",
+        "(concept (?x :app.k/b* ?v) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* ?v) (?x :c/i ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* ?v))",
     ],
 ];
 
@@ -98,26 +104,26 @@ const CONCEPTS: [&[&str]; 9] = [
 const READERS: [&[&str]; 4] = [
     // By a rule, by an effect, and with a type or an option written.
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
-        "(deduce (?x :out/a* ?v) (?x :k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/n ?v))",
+        "(deduce (?x :out/a* ?v) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
         "(effect (_ :c/go ?y) @name :app.k/fires
-           (?y :k/b* {:m ?v})
+           (?y :app.k/b* {:m ?v})
            (assert (?y :out/f* ?v)))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m (option ?v)}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m (option ?v)}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m (natural ?v)}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/n ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m (natural ?v)}))",
     ],
 ];
 
@@ -127,42 +133,42 @@ const MEMBERS: [&[&str]; 7] = [
     // A definition that may miss the member of its own concept it reads,
     // beside one that may not.
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :k/b* {:m (option ?v)}))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :app.k/b* {:m ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :app.k/b* {:m (option ?v)}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
     ],
     // A definition that reads its member as two number types.
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(deduce (?x :out/a* 1) (?x :k/b* {:m 7}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/any ?v))",
+        "(deduce (?x :out/a* 1) (?x :app.k/b* {:m 7}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/t ?v))",
-        "(deduce (?x :out/t* ?v) (?x :k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/t ?v))",
+        "(deduce (?x :out/t* ?v) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/e ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :c/e ?v) (?x :k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/e ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :c/e ?v) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :k/b* {:m ?v}) (?x :c/n ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/e ?v) (?x :k/b* {:m ?v}))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/e ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :app.k/b* {:m ?v}) (?x :c/n ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/e ?v) (?x :app.k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/e ?v))",
     ],
     // A definition that reads its own member, which is there, and another
     // through an option.
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :k/b* {:m ?v}) (?x :c/r {:m (option ?v)}))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :app.k/b* {:m ?v}) (?x :c/r {:m (option ?v)}))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :k/b* {:m ?v}) (?x :k/r* {:m (option ?v)}))",
-        "(concept (?x :k/r* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :app.k/b* {:m ?v}) (?x :app.k/r* {:m (option ?v)}))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :c/k ?v))",
     ],
 ];
 
@@ -170,44 +176,44 @@ const MEMBERS: [&[&str]; 7] = [
 const CONSTANTS: [&[&str]; 8] = [
     // A definition whose member is a constant, in its head or by an equality.
     &[
-        r#"(concept (?x :k/b* {:m :open}) (?x :c/k _))"#,
-        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        r#"(concept (?x :app.k/b* {:m :open}) (?x :c/k _))"#,
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/n ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        r#"(concept (?x :k/b* {:m "t"}) (?x :c/k _))"#,
-        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        r#"(concept (?x :app.k/b* {:m "t"}) (?x :c/k _))"#,
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        r#"(concept (?x :k/b* {:m true}) (?x :c/k _))"#,
-        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        r#"(concept (?x :app.k/b* {:m true}) (?x :c/k _))"#,
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/n ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        r#"(concept (?x :k/b* {:m 1}) (?x :c/k _))"#,
-        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        r#"(concept (?x :app.k/b* {:m 1}) (?x :c/k _))"#,
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        r#"(concept (?x :k/b* {:m ?v}) (?x :c/k _) (?v = "t"))"#,
-        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        r#"(concept (?x :app.k/b* {:m ?v}) (?x :c/k _) (?v = "t"))"#,
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/n ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        "(concept (?x :k/b* :open) (?x :c/k _))",
-        "(concept (?x :k/b* ?v) (?x :c/n ?v))",
-        "(concept (?x :k/r* ?v) (?x :k/b* ?v))",
+        "(concept (?x :app.k/b* :open) (?x :c/k _))",
+        "(concept (?x :app.k/b* ?v) (?x :c/n ?v))",
+        "(concept (?x :app.k/r* ?v) (?x :app.k/b* ?v))",
     ],
     &[
-        r#"(concept (?x :k/b* {:m :open}) (?x :c/k _))"#,
-        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
-        "(deduce (?x :out/a* ?v) (?x :k/b* {:m ?v}))",
+        r#"(concept (?x :app.k/b* {:m :open}) (?x :c/k _))"#,
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/n ?v))",
+        "(deduce (?x :out/a* ?v) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        r#"(concept (?x :k/b* {:m 1}) (?x :c/k _))"#,
-        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(deduce (?x :out/a* ?v) (?x :k/b* {:m (natural ?v)}))",
+        r#"(concept (?x :app.k/b* {:m 1}) (?x :c/k _))"#,
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/any ?v))",
+        "(deduce (?x :out/a* ?v) (?x :app.k/b* {:m (natural ?v)}))",
     ],
 ];
 
@@ -267,18 +273,21 @@ fn arrivals(count: usize) -> Vec<Vec<Vec<usize>>> {
     arrivals
 }
 
-/// What the definitions of `set` come to where they arrive as `documents`:
+/// What the definitions of `set` come to where they arrive as `documents`,
+/// after `claims`:
 /// the identity of each, which is also the one it has when written again,
 /// and what is answered. `None` where a rule arrives in a document before
 /// any that defines what it reads, which is refused, `Error::Undeclared`.
 async fn outcome(
+    claims: &str,
     set: &[String],
     documents: &[Vec<usize>],
 ) -> Result<Option<(Vec<String>, Vec<String>)>> {
     let mut analyzer = Analyzer::new()?;
-    assert_eq!(landed(&mut analyzer, BASE).refusals().count(), 0);
+    let base = format!("{BASE} {claims}");
+    assert_eq!(landed(&mut analyzer, &base).refusals().count(), 0);
     let mut notebook = Notebook::open().await?;
-    notebook.submit(BASE).await?;
+    notebook.submit(&base).await?;
     // A number two types read.
     notebook
         .submit("(assert (c:7 :c/n 7)) (assert (c:7 :c/i 7))")
@@ -311,7 +320,18 @@ async fn outcome(
     }
     notebook.submit(FIRES).await?;
     let mut answers = Vec::new();
-    for relation in [":k/b", ":k/b*", ":k/r", ":k/r*", ":out/a*", ":out/f*"] {
+    for relation in [
+        ":app.k/b",
+        ":app.k/b*",
+        ":app.k/r",
+        ":app.k/r*",
+        ":k/b",
+        ":k/b*",
+        ":k/r",
+        ":k/r*",
+        ":out/a*",
+        ":out/f*",
+    ] {
         if !set
             .iter()
             .any(|text| text.contains(&format!("{relation} ")))
@@ -332,7 +352,7 @@ async fn outcome(
     let aside = notebook.submit(aside).await?.0;
     let mutual = set
         .iter()
-        .any(|text| text.starts_with("(concept (?x :k/b {:m ?v}) (?x :k/r "));
+        .any(|text| text.starts_with("(concept (?x :app.k/b {:m ?v}) (?x :app.k/r "));
     if mutual {
         assert!(aside.is_empty(), "{set:?}: {aside:?}");
     }
@@ -349,17 +369,62 @@ async fn one_outcome_in_every_arrival(sets: &[&[&str]]) -> Result<()> {
             let set: Vec<String> = set
                 .iter()
                 .map(|text| match one {
-                    true => text.replace(":k/b* ", ":k/b ").replace(":k/r* ", ":k/r "),
+                    true => text
+                        .replace(":app.k/b* ", ":app.k/b ")
+                        .replace(":app.k/r* ", ":app.k/r "),
                     false => text.to_string(),
                 })
                 .collect();
+            // An unstarred name is written in full, and needs no claim.
+            let claims = if one { "" } else { MANY };
             let mut outcomes = BTreeSet::new();
             for documents in arrivals(set.len()) {
-                outcomes.extend(outcome(&set, &documents).await?);
+                outcomes.extend(outcome(claims, &set, &documents).await?);
             }
             assert_eq!(outcomes.len(), 1, "{set:?}: {outcomes:#?}");
         }
     }
+    Ok(())
+}
+
+/// The same of definitions that conclude a relation a claim declares, for
+/// every set of [`CONCEPTS`] and [`READERS`] whose concepts conclude a
+/// record of the one member: the claim says what a reader reads, so a
+/// reader that arrives before any definition is accepted, and is the same
+/// rule.
+#[dialog_common::test]
+async fn it_reads_a_claimed_concept_alike_in_every_arrival() -> Result<()> {
+    const CLAIMS: &str = "(claim (:k/b* {:m any}) :app.k/b) (claim (:k/r* {:m any}) :app.k/r)";
+    let records = |set: &&&[&str]| {
+        set.iter()
+            .all(|text| !text.contains("* ?v)") || !text.contains(":app.k/b* ?v"))
+            && !set.iter().any(|text| text.contains("(option ?v)"))
+    };
+    let claimed = |text: &str, one: bool| {
+        let text = text
+            .replace("(?x :app.k/", "(?x :k/")
+            .replace("(?y :app.k/", "(?y :k/");
+        match one {
+            true => text.replace(":k/b* ", ":k/b ").replace(":k/r* ", ":k/r "),
+            false => text,
+        }
+    };
+    let mut compared = 0;
+    for set in CONCEPTS.iter().chain(&READERS).filter(records) {
+        for one in [false, true] {
+            let set: Vec<String> = set.iter().map(|text| claimed(text, one)).collect();
+            let claims = claimed(CLAIMS, one);
+            let mut outcomes = BTreeSet::new();
+            for documents in arrivals(set.len()) {
+                let outcome = outcome(&claims, &set, &documents).await?;
+                assert!(outcome.is_some(), "{set:?}: {documents:?} is refused");
+                outcomes.extend(outcome);
+            }
+            assert_eq!(outcomes.len(), 1, "{set:?}: {outcomes:#?}");
+            compared += 1;
+        }
+    }
+    assert!(compared > 10, "{compared}");
     Ok(())
 }
 
@@ -391,39 +456,39 @@ async fn it_reads_a_constant_member_alike_in_every_arrival() -> Result<()> {
 /// a record and a plain value.
 const SHAPES: [&[&str]; 7] = [
     &[
-        "(concept (?x :k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/i ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m _ :n ?v}))",
+        "(concept (?x :app.k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/i ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m _ :n ?v}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/i ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m _ :n (option ?v)}))",
+        "(concept (?x :app.k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/i ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m _ :n (option ?v)}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* ?v) (?x :c/k ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* ?v) (?x :c/k ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* ?v) (?x :c/k ?v))",
-        "(concept (?x :k/r* {:m ?v}) (?x :k/b* ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* ?v) (?x :c/k ?v))",
+        "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* ?v))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(deduce (?x :out/a* ?v) (?x :k/b* {:n ?v}))",
+        "(concept (?x :app.k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
+        "(deduce (?x :out/a* ?v) (?x :app.k/b* {:n ?v}))",
     ],
     &[
-        "(concept (?x :k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
-        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
-        "(effect (_ :c/go ?y) @name :app.k/fires (?y :k/b* {:n ?v}) (assert (?y :out/f* ?v)))",
+        "(concept (?x :app.k/b* {:m ?v :n ?v}) (?x :c/any ?v))",
+        "(concept (?x :app.k/b* {:m ?v}) (?x :c/k ?v))",
+        "(effect (_ :c/go ?y) @name :app.k/fires (?y :app.k/b* {:n ?v}) (assert (?y :out/f* ?v)))",
     ],
 ];
 
@@ -440,10 +505,10 @@ async fn it_reads_records_of_other_members_alike_in_every_arrival() -> Result<()
 /// alternatives, and nothing is said.
 #[dialog_common::test]
 fn it_warns_of_a_definition_of_other_members() -> Result<()> {
-    let wide = "(concept (?x :k/b {:m ?v :n ?v}) (?x :c/any ?v))";
-    let one = "(concept (?x :k/b {:m ?v}) (?x :c/i ?v))";
-    let plain = "(concept (?x :k/b ?v) (?x :c/i ?v))";
-    let same = "(concept (?x :k/b {:m ?v}) (?x :c/k ?v))";
+    let wide = "(concept (?x :app.k/b {:m ?v :n ?v}) (?x :c/any ?v))";
+    let one = "(concept (?x :app.k/b {:m ?v}) (?x :c/i ?v))";
+    let plain = "(concept (?x :app.k/b ?v) (?x :c/i ?v))";
+    let same = "(concept (?x :app.k/b {:m ?v}) (?x :c/k ?v))";
     type Check = fn(&Analyzer, &str) -> Checked;
     for run in [check as Check, dialog_notation::compiler::check_forms] {
         let told = |analyzer: &mut Analyzer, text: &str| -> Vec<String> {
@@ -486,14 +551,14 @@ fn it_warns_of_a_definition_of_other_members() -> Result<()> {
 async fn it_forgets_the_record_of_a_retracted_definition() -> Result<()> {
     for (first, second, refused) in [
         (
-            "(concept (?x :k/b {:m ?v :n ?v}) (?x :c/any ?v))",
-            "(concept (?x :k/b {:m ?v}) (?x :c/i ?v))",
-            "(select (?x :k/b {:n ?v}))",
+            "(concept (?x :app.k/b {:m ?v :n ?v}) (?x :c/any ?v))",
+            "(concept (?x :app.k/b {:m ?v}) (?x :c/i ?v))",
+            "(select (?x :app.k/b {:n ?v}))",
         ),
         (
-            "(concept (?x :k/b ?v) (?x :c/i ?v))",
-            "(concept (?x :k/b {:m ?v}) (?x :c/i ?v))",
-            "(select (?x :k/b {:n ?v}))",
+            "(concept (?x :app.k/b ?v) (?x :c/i ?v))",
+            "(concept (?x :app.k/b {:m ?v}) (?x :c/i ?v))",
+            "(select (?x :app.k/b {:n ?v}))",
         ),
     ] {
         for together in [false, true] {
@@ -516,8 +581,8 @@ async fn it_forgets_the_record_of_a_retracted_definition() -> Result<()> {
             assert_eq!(landed(&mut fresh, second).refusals().count(), 0);
             for read in [
                 refused,
-                "(select (?x :k/b {:m ?v}))",
-                "(select (?x :k/b ?v))",
+                "(select (?x :app.k/b {:m ?v}))",
+                "(select (?x :app.k/b ?v))",
             ] {
                 let verdict = |analyzer: &Analyzer| -> Vec<String> {
                     check(analyzer, read)
@@ -575,17 +640,18 @@ async fn it_reads_a_concept_named_in_full_by_every_definition() -> Result<()> {
 async fn it_answers_a_stored_number_as_it_is_beside_a_definition_of_integers() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(BASE).await?;
+    notebook.submit(MANY).await?;
     for definition in CONCEPTS[5] {
         let definition = definition.replace(":c/k", ":c/i");
         notebook.submit(&definition).await?;
     }
     assert_eq!(
-        notebook.submit("(select (?t :k/r* {:m ?v}))").await?.0,
+        notebook.submit("(select (?t :app.k/r* {:m ?v}))").await?.0,
         [
-            "(c:1 :k/r* {:m 1})",
-            "(c:1 :k/r* {:m 7.5})",
-            "(c:2 :k/r* {:m 7})",
-            r#"(c:4 :k/r* {:m "text"})"#,
+            "(c:1 :app.k/r* {:m 1})",
+            "(c:1 :app.k/r* {:m 7.5})",
+            "(c:2 :app.k/r* {:m 7})",
+            r#"(c:4 :app.k/r* {:m "text"})"#,
         ]
     );
     Ok(())
@@ -626,10 +692,9 @@ fn verdict(before: &Analyzer, text: &str) -> Vec<String> {
 
 /// Two premises that read one variable give the concept over them one
 /// identity or one refusal in either order: of any two types, read whole,
-/// as a member or as an optional one, with a claim of the concept written
-/// or none. Each of the two tests that call this takes the claims
+/// as a member or as an optional one. Each of the two tests that call this takes the claims
 /// `declared`, so neither outlasts a test's time in a browser.
-fn types_a_member_alike_in_either_order_of_its_premises(declared: [&str; 4]) -> Result<()> {
+fn types_a_member_alike_in_either_order_of_its_premises(declared: &[&str]) -> Result<()> {
     let mut base = Analyzer::new()?;
     let claims: String = TYPES
         .iter()
@@ -643,7 +708,7 @@ fn types_a_member_alike_in_either_order_of_its_premises(declared: [&str; 4]) -> 
             )
         })
         .collect();
-    let concepts = "(concept (?x :k/g* {:m ?v}) (?x :c/t1* ?v))";
+    let concepts = "(claim (:k/g* {:m any}) :xyz.k/g) (concept (?x :k/g* {:m ?v}) (?x :c/t1* ?v))";
     assert!(!verdict(&base, &format!("{claims}{concepts}")).contains(&"refused".to_string()));
     landed(&mut base, &format!("{claims}{concepts}"));
 
@@ -668,10 +733,8 @@ fn types_a_member_alike_in_either_order_of_its_premises(declared: [&str; 4]) -> 
     ];
     for kind in declared {
         let mut analyzer = base.clone();
-        if !kind.is_empty() {
-            let claim = format!("(claim (:k/p* {{:m {kind}}}) :xyz.k/p)");
-            assert_eq!(landed(&mut analyzer, &claim).refusals().count(), 0);
-        }
+        let claim = format!("(claim (:k/p* {{:m {kind}}}) :xyz.k/p)");
+        assert_eq!(landed(&mut analyzer, &claim).refusals().count(), 0);
         for (first, second) in reads {
             for left in 0..TYPES.len() {
                 for right in 0..TYPES.len() {
@@ -691,12 +754,12 @@ fn types_a_member_alike_in_either_order_of_its_premises(declared: [&str; 4]) -> 
 
 #[dialog_common::test]
 fn it_types_a_member_alike_in_either_order_of_its_premises() -> Result<()> {
-    types_a_member_alike_in_either_order_of_its_premises(["", "any", "(option any)", "text"])
+    types_a_member_alike_in_either_order_of_its_premises(&["any", "(option any)", "text"])
 }
 
 #[dialog_common::test]
 fn it_types_a_member_alike_under_a_narrower_claim() -> Result<()> {
-    let declared = ["natural", "keyword", "[:done :todo]", "[:done]"];
+    let declared = &["natural", "keyword", "[:done :todo]", "[:done]"];
     types_a_member_alike_in_either_order_of_its_premises(declared)
 }
 
@@ -707,9 +770,9 @@ fn it_types_a_member_alike_under_a_narrower_claim() -> Result<()> {
 async fn answers_a_peers_reader_once_its_member_is_defined<E: Writer>(
     mut notebooks: Vec<Notebook<E>>,
 ) -> Result<()> {
-    const HELD: &str = "(concept (?x :k/b {:m ?v}) (?x :c/i ?v))";
-    const WIDE: &str = "(concept (?x :k/b {:m ?v :n ?v}) (?x :c/k ?v))";
-    const READER: &str = "(deduce (?x :out/a* ?v) (?x :k/b {:n ?v}))";
+    const HELD: &str = "(concept (?x :app.k/b {:m ?v}) (?x :c/i ?v))";
+    const WIDE: &str = "(concept (?x :app.k/b {:m ?v :n ?v}) (?x :c/k ?v))";
+    const READER: &str = "(deduce (?x :out/a* ?v) (?x :app.k/b {:n ?v}))";
     const SELECT: &str = "(select (?t :out/a* ?v))";
     let rules = |analyzer: &mut Analyzer, text: &str| -> (Vec<String>, Changes) {
         let checked = landed(analyzer, text);
@@ -763,8 +826,8 @@ async fn answers_a_peers_reader_once_its_member_is_defined<E: Writer>(
         assert!(answers[0].is_empty(), "{first}: {answers:?}");
         assert_eq!(answers[1], ["(c:2 :out/a* :kk)"], "{first}, {second}");
         assert_eq!(
-            notebook.submit("(select (?t :k/b {:m ?v}))").await?.0,
-            ["(c:1 :k/b {:m 1})", "(c:2 :k/b {:m :kk :n :kk})"],
+            notebook.submit("(select (?t :app.k/b {:m ?v}))").await?.0,
+            ["(c:1 :app.k/b {:m 1})", "(c:2 :app.k/b {:m :kk :n :kk})"],
             "{first}, {second}"
         );
         let aside = "(select (?r :rule/quarantined* ?why))";
@@ -805,19 +868,21 @@ async fn it_answers_a_peers_reader_once_its_member_is_defined_on_a_filesystem_br
 /// type written in the read gives the same rule, `(text ?v)`. Both are
 /// held, both answer, and a read of anything else answers as before.
 async fn reads_beside_a_typed_rule_of_a_peer<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
-    const DEFINED: &str = "(concept (?x :k/b* {:m ?v}) (?x :c/t ?v))
-        (concept (?x :k/b* {:m ?v}) (?x :c/i ?v))";
-    const NEW: &str = "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))";
-    const OLD: &str = "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m (text ?v)}))";
+    const DEFINED: &str = "(concept (?x :app.k/b* {:m ?v}) (?x :c/t ?v))
+        (concept (?x :app.k/b* {:m ?v}) (?x :c/i ?v))";
+    const NEW: &str = "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m ?v}))";
+    const OLD: &str = "(concept (?x :app.k/r* {:m ?v}) (?x :app.k/b* {:m (text ?v)}))";
     notebook.submit(BASE).await?;
+    notebook.submit(MANY).await?;
     notebook.submit(DEFINED).await?;
     notebook.submit(NEW).await?;
-    let rows = [r#"(c:1 :k/r* {:m 1})"#, r#"(c:6 :k/r* {:m "tt"})"#];
-    let select = "(select (?t :k/r* {:m ?v}))";
+    let rows = [r#"(c:1 :app.k/r* {:m 1})"#, r#"(c:6 :app.k/r* {:m "tt"})"#];
+    let select = "(select (?t :app.k/r* {:m ?v}))";
     assert_eq!(notebook.submit(select).await?.0, rows);
 
     let mut theirs = Analyzer::new()?;
     landed(&mut theirs, BASE);
+    landed(&mut theirs, MANY);
     landed(&mut theirs, DEFINED);
     let new = identities(&check(&theirs, NEW));
     let checked = landed(&mut theirs, OLD);
@@ -862,15 +927,20 @@ async fn it_reads_beside_a_typed_rule_of_a_peer_on_a_filesystem_branch() -> Resu
 /// is read through a claim of `any`, a concept, or a member of one.
 #[dialog_common::test]
 async fn it_stores_only_values_of_the_type_through_a_coalesce() -> Result<()> {
-    for read in ["(?x :c/any ?u)", "(?x :k/p* ?u)", "(?x :k/m* {:m ?u})"] {
+    for read in [
+        "(?x :c/any ?u)",
+        "(?x :app.k/p* ?u)",
+        "(?x :app.k/m* {:m ?u})",
+    ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(BASE).await?;
+        notebook.submit(MANY).await?;
         notebook
             .submit(&format!(
                 r#"(claim (:out/w* text) :xyz.out/w)
                    (claim (:raw/w* any) :xyz.out/w)
-                   (concept (?x :k/p* ?v) (?x :c/any ?v))
-                   (concept (?x :k/m* {{:m ?v}}) (?x :c/any ?v))
+                   (concept (?x :app.k/p* ?v) (?x :c/any ?v))
+                   (concept (?x :app.k/m* {{:m ?v}}) (?x :c/any ?v))
                    (deduce (?x :out/w* ?v) {read}
                      ({{:source ?u :fallback "none"}} coalesce ?v))"#
             ))
@@ -893,9 +963,9 @@ fn it_types_a_generic_member_by_the_claim_written() -> Result<()> {
     landed(&mut analyzer, BASE);
     landed(
         &mut analyzer,
-        "(concept (?x :k/b* {:m ?v}) (?x :c/t ?v)) (claim (:k/w* {:m text}) :app.k/w)",
+        "(concept (?x :app.k/b {:m ?v}) (?x :c/t ?v)) (claim (:k/w* {:m text}) :app.k/w)",
     );
-    let concept = "(concept (?x :k/w* {:m ?v}) (?x :k/b* {:m ?v}))";
+    let concept = "(concept (?x :k/w* {:m ?v}) (?x :app.k/b {:m ?v}))";
     assert_eq!(check(&analyzer, concept).refusals().count(), 0);
     let second = landed(&mut analyzer, "(claim (:k/w* {:m natural}) :app.k/other)");
     assert_eq!(second.refusals().count(), 0);
@@ -924,14 +994,17 @@ fn it_holds_a_type_written_on_a_member_against_the_claim_written_into() -> Resul
                 ("?v", format!("({written} ?v)")),
             ] {
                 let mut verdicts = Vec::new();
-                for claim in ["", "(claim (:k/b* VALUE) :xyz.k/b)"] {
+                for (name, claim) in [
+                    (":xyz.k/b", ""),
+                    (":k/b*", "(claim (:k/b* VALUE) :xyz.k/b)"),
+                ] {
                     let claim = claim.replace("VALUE", &head.replace("?v", "any"));
                     let mut analyzer = Analyzer::new()?;
                     assert_eq!(landed(&mut analyzer, BASE).refusals().count(), 0);
                     let program = format!(
                         "(claim (:out/w* {into}) :xyz.out/w) {claim}
-                         (concept (?x :k/b* {head}) (?x :c/any ?v))
-                         (deduce (?x :out/w* ?v) (?x :k/b* {read}))"
+                         (concept (?x {name} {head}) (?x :c/any ?v))
+                         (deduce (?x :out/w* ?v) (?x {name} {read}))"
                     );
                     let checked = landed(&mut analyzer, &program);
                     let refused: Vec<_> = checked

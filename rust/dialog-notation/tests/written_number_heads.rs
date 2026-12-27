@@ -155,7 +155,9 @@ async fn it_elects_among_numbers_of_either_sign() -> Result<()> {
             FACTS,
             &rules[0],
             &rules[1],
-            "(concept (?t :h/least {:n (min ?x)}) (?t :n/z* _) (?t :h/i* ?x))
+            "(claim (:h/least {:n any}) :demo.h/least)
+             (concept (?t :h/least {:n (min ?x)}) (?t :n/z* _) (?t :h/i* ?x))
+             (claim (:h/most {:n any}) :demo.h/most)
              (concept (?t :h/most {:n (max ?x)}) (?t :n/z* _) (?t :h/i* ?x))",
         ] {
             notebook.submit(document).await?;
