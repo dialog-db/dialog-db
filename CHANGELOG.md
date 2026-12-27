@@ -4532,7 +4532,8 @@ wrote refuse a local read that has an answer.
 
 ### A list can write again what its page writes
 
-Fixes [#1954](https://github.com/dialog-db/dialog-db/issues/1954). A view
+[#2010](https://github.com/dialog-db/dialog-db/pull/2010), fixes
+[#1954](https://github.com/dialog-db/dialog-db/issues/1954). A view
 whose page and list both write `?t`, `[:main [:b ?t] [:ul ... #{[:li ?t ?n]}]]`,
 was accepted and drew nothing at all as soon as the list had a row.
 
