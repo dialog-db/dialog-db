@@ -378,6 +378,11 @@ impl Composite {
     /// Whether two composites hold the same content, whatever buffers hold
     /// them: compared part by part, never written again.
     pub(super) fn same(&self, other: &Self) -> bool {
+        // One view of one buffer is itself: a value bound to a variable and
+        // compared with what it was bound from is this.
+        if self.body == other.body && Arc::ptr_eq(&self.buffer, &other.buffer) {
+            return true;
+        }
         if self.is_root() && other.is_root() {
             return self.buffer == other.buffer;
         }
@@ -410,24 +415,32 @@ impl Composite {
     /// a map, and for one that holds fewer. Made without decoding the items,
     /// as collecting them would, each with a copy of the scalar it names.
     pub fn after(&self, count: usize) -> Option<Self> {
-        if !matches!(self.kind(), CompositeKind::Tuple | CompositeKind::List) || count > self.len()
-        {
+        self.between(count, 0)
+    }
+
+    /// A tuple or a list without its first `first` items and its last `last`,
+    /// as [`after`](Self::after) makes it.
+    pub fn between(&self, first: usize, last: usize) -> Option<Self> {
+        if !matches!(self.kind(), CompositeKind::Tuple | CompositeKind::List) {
             return None;
         }
+        let end = self.len().checked_sub(last)?;
+        let kept = end.checked_sub(first)?;
         let body = self.seq()?;
-        let from = match count {
-            _ if count == body.count => body.end,
-            _ if body.width > 0 => body.offset(&self.buffer, count)?,
-            _ => {
-                let table = Table::of(self);
-                (0..count).try_fold(body.items, |at, _| Some(table.part(&body, at)?.end))?
-            }
+        let table = Table::of(self);
+        // Where the item `count` after the one at `from`, itself `index`, is.
+        let start = |from: usize, index: usize, count: usize| match index + count {
+            at if at == body.count => Some(body.end),
+            at if body.width > 0 => body.offset(&self.buffer, at),
+            _ => (0..count).try_fold(from, |at, _| Some(table.part(&body, at)?.end)),
         };
+        let from = start(body.items, 0, first)?;
+        let to = start(from, first, kept)?;
         let own = match body.kind {
             TUPLE => Node::Tuple(Vec::new()),
             _ => Node::List(Vec::new()),
         };
-        self.joined(own, iter::once(from..body.end)).ok()
+        self.joined(own, iter::once(from..to)).ok()
     }
 
     /// `own` with the parts of this composite in `spans` after its own.

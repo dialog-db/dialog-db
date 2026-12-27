@@ -315,6 +315,16 @@ pub enum ResolverQuery {
 pub(crate) type Slot<'a> = (&'a Term<Any>, Option<Value>);
 
 impl ResolverQuery {
+    /// The formal name of every resolver.
+    pub const NAMES: [&'static str; 6] = [
+        "tree/node",
+        "tree/span",
+        "tree/entry",
+        "tree/block",
+        "tree/value",
+        ANALYZE,
+    ];
+
     /// Returns the formal notation name (e.g. `"tree/node"`).
     pub fn name(&self) -> &'static str {
         match self {

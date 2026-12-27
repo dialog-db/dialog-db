@@ -6,7 +6,7 @@
 //! holds, so it finds its rows by the entity an operand of them holds, and
 //! notes each row it changes with what the row was before.
 
-use super::{Answer, Key, Member, Places, Row, Rows, stands_by};
+use super::{Answer, Held, Key, Member, Row, Rows, stands_by};
 use crate::{Entity, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(test)]
@@ -23,8 +23,8 @@ use std::sync::{
 pub(super) struct Carried {
     columns: BTreeMap<Entity, BTreeMap<String, Column>>,
     /// Each row changed since, as it was: `None` for one not held then.
-    before: BTreeMap<Entity, BTreeMap<Key, Option<Places>>>,
-    /// How many held rows lookups have found, for the tests that pin that a
+    before: BTreeMap<Entity, BTreeMap<Key, Option<Held>>>,
+    /// How many held rows lookups and walks have read, for the tests that pin that a
     /// change reads the rows it meets and not every one.
     #[cfg(test)]
     pub(super) found: Arc<AtomicUsize>,
@@ -91,8 +91,8 @@ impl Carried {
             carried.columns.insert(concept.clone(), columns);
         }
         for (concept, rows) in total {
-            for (key, places) in rows {
-                carried.add(concept, key, &places.first.row);
+            for (key, held) in rows {
+                carried.add(concept, key, &held.first.row);
             }
         }
         carried
@@ -113,7 +113,7 @@ impl Carried {
     }
 
     /// The row under `key` is about to change, and is `held` now.
-    pub(super) fn note(&mut self, concept: &Entity, key: &Key, held: Option<&Places>) {
+    pub(super) fn note(&mut self, concept: &Entity, key: &Key, held: Option<&Held>) {
         let noted = match self.before.get_mut(concept) {
             Some(noted) => noted,
             None => self.before.entry(concept.clone()).or_default(),
@@ -143,8 +143,8 @@ impl Carried {
             .min_by_key(|(held, others)| held.map_or(0, BTreeSet::len) + others.len())
     }
 
-    /// The rows of `concept` in `total` that can hold each of `bound`, once
-    /// for each place they lie: every one that does, and perhaps some that do
+    /// The rows of `concept` in `total` that can hold each of `bound`,
+    /// whichever read finds them: every one that does, and perhaps some that do
     /// not. `None` where nothing of `bound` tells rows apart.
     pub(super) fn find<'t>(
         &self,
@@ -159,31 +159,46 @@ impl Carried {
         let keys = held.into_iter().flatten().chain(others);
         let found: Vec<&Answer> = keys
             .filter_map(|key| rows.get(key))
-            .flat_map(Places::iter)
+            .flat_map(Held::iter)
             .collect();
         #[cfg(test)]
-        self.found.fetch_add(found.len(), Ordering::Relaxed);
+        self.reads(found.len());
         Some(found)
     }
 
-    /// The entities whose rows of `concept` in `total` differ from what they
-    /// were when the table was last [settled](Self::settle).
-    pub(super) fn moved(&self, total: &Rows, concept: &Entity) -> BTreeSet<Entity> {
+    /// The entities whose rows of `concept` in `total`, as they stand by the
+    /// answers `finds` takes, differ from what they were when the table was
+    /// last [settled](Self::settle).
+    pub(super) fn moved(
+        &self,
+        total: &Rows,
+        concept: &Entity,
+        finds: impl Fn(&Answer) -> bool,
+    ) -> BTreeSet<Entity> {
         let rows = total.get(concept);
         let mut moved = BTreeSet::new();
         for (key, before) in self.before.get(concept).into_iter().flatten() {
             let now = rows.and_then(|rows| rows.get(key));
-            let about = match (before, now) {
-                (None, None) => None,
-                (Some(before), Some(now)) => (!alike(before, now)).then_some(now),
-                (before, now) => now.or(before.as_ref()),
-            };
-            if let Some(Value::Entity(this)) = about.and_then(|places| places.first.row.get("this"))
+            let stood =
+                |held: Option<&Held>| stands_by(held?.iter().filter(|answer| finds(answer)));
+            let (before, now) = (stood(before.as_ref()), stood(now));
+            if alike(before.as_ref(), now.as_ref()) {
+                continue;
+            }
+            let about = now.or(before);
+            if let Some(Value::Entity(this)) =
+                about.as_ref().and_then(|answer| answer.row.get("this"))
             {
                 moved.insert(this.clone());
             }
         }
         moved
+    }
+
+    /// Counts `rows` held rows as read.
+    #[cfg(test)]
+    pub(super) fn reads(&self, rows: usize) {
+        self.found.fetch_add(rows, Ordering::Relaxed);
     }
 
     /// Whoever holds the table took in what [`moved`](Self::moved).
@@ -193,13 +208,17 @@ impl Carried {
 }
 
 /// Whether a read outside the recursion reads the same of `before` as of
-/// `now`: the row as it stands, wherever its derivations lie.
-fn alike(before: &Places, now: &Places) -> bool {
-    let (before, now) = (stands_by(before), stands_by(now));
-    before.row == now.row
-        && before.standing == now.standing
-        && before.layers == now.layers
-        && before.displaced == now.displaced
+/// `now`, each a row as it stands among what that read finds, or none.
+fn alike(before: Option<&Answer>, now: Option<&Answer>) -> bool {
+    match (before, now) {
+        (None, None) => true,
+        (Some(before), Some(now)) => {
+            before.row == now.row
+                && before.standing == now.standing
+                && before.displaced == now.displaced
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -233,7 +252,7 @@ mod tests {
             let key: Key = Arc::from([at as u8]);
             carried.add(&concept, &key, &row);
             let rows = total.entry(concept.clone()).or_default();
-            rows.insert(key, Places::of(Answer::new(row, None), false));
+            rows.insert(key, Held::of(Answer::new(row, None)));
         }
         let found = |carried: &Carried, entity: &Entity| -> Vec<Option<Value>> {
             let bound = [("value", entity.clone())];

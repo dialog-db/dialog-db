@@ -1332,11 +1332,11 @@ async fn observed_size(branch: &Branch, item: &Entity, operator: &Operator) -> R
         .collect())
 }
 
-/// A cardinality-one write is a no-op only over the number its cell
-/// holds (#1145): over a stored `4.3`, an `i64` field observes `4`, but
-/// asserting `4` through it writes the `4`, which supersedes `4.3`;
-/// asserting the raw natural `4` after it changes no fact and records
-/// nothing. Asserting `5` supersedes the `4` with `5`.
+/// A cardinality-one write is compared with its cell through the type it is
+/// written through (#1510): over a stored `4.3`, an `i64` field observes
+/// `4`, so asserting `4` through it changes no fact and records nothing,
+/// while the raw natural `4`, written through no type, is another number and
+/// supersedes the `4.3`. Asserting `5` supersedes the `4` with `5`.
 #[dialog_common::test]
 async fn it_treats_a_write_of_the_number_its_cell_holds_as_a_no_op() -> Result<()> {
     let (operator, _repo, branch) = open().await?;
@@ -1376,10 +1376,28 @@ async fn it_treats_a_write_of_the_number_its_cell_holds_as_a_no_op() -> Result<(
     branch.refresh(&operator).await?;
     assert_eq!(
         values(&select(&branch, raw.clone(), &operator).await?),
+        vec![Value::Float(4.3)],
+        "the i64 reads 4 there already: the write changes nothing"
+    );
+    assert_eq!(observed_size(&branch, &item, &operator).await?, vec![4]);
+    assert_eq!(
+        cell_records(&branch, &item, "item/size", &operator).await?,
+        records,
+        "a no-op records nothing"
+    );
+
+    assert_all(
+        &branch,
+        [fact("item/size", &item, Value::UnsignedInt(4))?],
+        Cardinality::One,
+        &operator,
+    )
+    .await?;
+    assert_eq!(
+        values(&select(&branch, raw.clone(), &operator).await?),
         vec![Value::UnsignedInt(4)],
         "4 is not the number 4.3: the write supersedes it"
     );
-    assert_eq!(observed_size(&branch, &item, &operator).await?, vec![4]);
     let written = cell_records(&branch, &item, "item/size", &operator).await?;
     assert!(written > records, "the supersession is recorded");
     let records = written;
