@@ -17,6 +17,8 @@ const CLAIMS: &str = "
     (claim (:n/t text) :xyz.n/t)
     (claim (:n/any any) :xyz.n/any)
     (claim (:n/s [:a :b]) :xyz.n/s)
+    (claim (:n/ab {:a text :b natural}) :xyz.n/ab)
+    (claim (:n/ba {:a natural :b text}) :xyz.n/ba)
     (claim (:out/f* any) :xyz.out/f)";
 
 /// Each form that holds premises, `%` where they stand.
@@ -172,4 +174,49 @@ fn it_accepts_an_unless_that_may_match() -> Result<()> {
         assert_accepted(&[&unless, &format!("(?k = {constant})")])?;
     }
     assert_accepted(&["(unless (?k :n/nat _))", "(?k = x:1)"])
+}
+
+/// Each member of a record tied to the constant is asked, whichever member
+/// is named first and whichever of the tied variables it holds.
+#[dialog_common::test]
+fn it_refuses_a_record_with_a_member_no_tied_value_is() -> Result<()> {
+    for read in [":n/ab", ":n/ba"] {
+        for (constant, why) in [
+            ("3", "`3` is no text"),
+            ("\"u\"", "is no natural"),
+            ("3.5", "`3.5` is no "),
+        ] {
+            let tie = format!("(?k = {constant})");
+            let one = format!("(unless (?n {read} {{:a ?k :b ?k}}))");
+            assert_refused(&[&one, &tie], &[why])?;
+            let two = format!("(unless (?n {read} {{:a ?k :b ?j}}))");
+            assert_refused(&[&two, "(?j = ?k)", &tie], &[why])?;
+            let other = format!("(?j = {constant})");
+            assert_refused(&[&two, "(?j = ?k)", &other], &[why])?;
+        }
+    }
+    Ok(())
+}
+
+/// Two that leave nothing out over one constant are two problems, both
+/// said in every form, whichever is written first.
+#[dialog_common::test]
+fn it_says_each_unless_over_one_constant() -> Result<()> {
+    for (constant, natural, listed) in [
+        ("3.5", "`3.5` is no natural", "`3.5` is no "),
+        ("\"u\"", "is no natural", "`\"u\"` is no "),
+    ] {
+        let tie = format!("(?k = {constant})");
+        let one = "(unless (?n :n/nat ?k))";
+        for other in ["(unless (?n :n/s ?k))", "(unless (?n :n/s ?j)) (?j = ?k)"] {
+            assert_refused(&[one, other, &tie], &[natural, listed])?;
+        }
+        // Beside one that may match, which is no problem.
+        assert_refused(&[one, "(unless (?n :n/any ?k))", &tie], &[natural])?;
+    }
+    let text = "(unless (?n :n/t ?k))";
+    assert_refused(
+        &["(unless (?n :n/nat ?k))", text, "(?k = :c)"],
+        &["`:c` is no natural", "`:c` is no text"],
+    )
 }
