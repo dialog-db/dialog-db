@@ -384,6 +384,7 @@ async fn it_warns_of_an_older_claim_a_template_writes() -> Result<()> {
     }
     for text in [
         rule("(claim ?n :the ?the :as ?t)"),
+        rule("(assert (x:1 ?n `(claim (:p/tag ?t) ?the)))"),
         "(assert (?f :syntax-expansion* `(claim ?n :the demo.p/tag :as ?t))
            (?f :syntax-form `(x/f (claim (?n ?t) :demo.p/tag))))"
             .to_string(),

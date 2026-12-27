@@ -901,35 +901,41 @@ pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
 /// How the first claim `tree` writes in an older way is written now
 /// ([`respelled`]). A form that is a value, after a quote or a backtick, is
 /// that value as it is written, and so is a pattern a rule about syntax reads
-/// a form by: only the template of such a rule makes a claim.
+/// a form by: only the template of such a rule makes a claim, and what the
+/// template itself holds after a backtick is a value again.
 fn older_claim(tree: &Syntax) -> Option<Syntax> {
     let reads = |part: &Syntax| {
         part.as_label().map(|name| name.trim_end_matches('*')) == Some("syntax-form")
     };
     let templates = find(tree, reads).is_some();
-    let mut open = vec![tree];
-    while let Some(part) = open.pop() {
+    let mut open = vec![(tree, templates)];
+    while let Some((part, template)) = open.pop() {
         if let Some(now) = respelled(part) {
             return Some(now);
         }
         match part {
             _ if part.applies() == Some(QUOTE) => {}
-            _ if part.applies() == Some(QUASIQUOTE) && !templates => {}
-            Syntax::Said(form, _) => open.push(form),
+            _ if part.applies() == Some(QUASIQUOTE) && !template => {}
+            Syntax::Said(form, _) => open.push((form, template)),
             Syntax::Application(_, operand) => {
-                open.extend(operand.terms.values());
+                // A backtick inside the template's own writes a value.
+                let template = template && part.applies() != Some(QUASIQUOTE);
+                open.extend(operand.terms.values().map(|part| (part, template)));
                 let items = operand.items.iter().enumerate();
                 let pattern = |at: usize| at > 0 && reads(&operand.items[at - 1]);
                 open.extend(
                     items
                         .rev()
                         .filter(|(at, _)| !pattern(*at))
-                        .map(|(_, part)| part),
+                        .map(|(_, part)| (part, template)),
                 );
             }
-            Syntax::Tuple(items) => open.extend(items.iter().rev()),
+            Syntax::Tuple(items) => {
+                open.extend(items.iter().rev().map(|part| (part, template)));
+            }
             Syntax::Map(entries) => {
-                open.extend(entries.iter().rev().flat_map(|(key, value)| [value, key]));
+                let parts = entries.iter().rev().flat_map(|(key, value)| [value, key]);
+                open.extend(parts.map(|part| (part, template)));
             }
             _ => {}
         }
