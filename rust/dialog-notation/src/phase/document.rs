@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::Error;
 use crate::diagnostic::Diagnostic;
-use crate::syntax::{Named, Syntax, WHILE};
+use crate::syntax::{Named, Syntax, WHILE, unspelled};
 use crate::written::{Path, Segment};
 
 use super::claim::{Cardinality, Claim, Concept, Defined, Derivation, Relations, Type};
@@ -831,6 +831,16 @@ fn declare_concept(
     if infers && let Some(error) = resolve::disjoint_member(&head.form, &core.when, relations) {
         return Err(error);
     }
+    // With no claim to declare them, the members of its record are declared
+    // by its head.
+    if infers
+        && !view
+        && let Some((member, why)) = members
+            .iter()
+            .find_map(|(member, _)| Some((member, unspelled(member)?)))
+    {
+        return Err(crate::Error::Unspelled(format!(":{member}"), why));
+    }
     // What a concept with no claim says to the rules that read it is the
     // shape of its head: a type its body gives a variable, or a constant its
     // head concludes has, is its own, and one another definition has is none
@@ -848,7 +858,6 @@ fn declare_concept(
         _ => Type::Any,
     };
     match declared {
-        // One named in full is its own claim.
         Some(claim) => Relations::concept(&claim, shape(members))
             .map(Some)
             .map_err(|(_, error)| error),

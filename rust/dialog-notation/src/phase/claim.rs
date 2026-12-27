@@ -73,7 +73,7 @@ use dialog_corpus::Value;
 use dialog_corpus::tree::APPROVED_WITH;
 
 use crate::Error;
-use crate::syntax::Syntax;
+use crate::syntax::{Syntax, unspelled};
 use crate::written::{Path, Segment};
 
 use super::resolve::{self, Fit};
@@ -273,6 +273,9 @@ impl Type {
                              is a type, `{{text entity}}`"
                         )));
                     };
+                    if let Some(why) = unspelled(name) {
+                        return Err(Error::Unspelled(format!(":{name}"), why));
+                    }
                     let (kind, optional) = match option(kind) {
                         Some(inner) => (inner, true),
                         None => (kind, false),
@@ -796,7 +799,24 @@ impl Claim {
     /// A relation named in full in its head, `(:demo.grocery/done
     /// boolean)`, is refused: a claim names a short relation, and keeps
     /// its facts under the attribute `:the` says.
+    ///
+    /// A name is spelled as every declared name is
+    /// ([`unspelled`](crate::syntax::unspelled)).
     pub fn read(tree: &Syntax) -> Result<Claim, Refusal> {
+        let (claim, name_at) = Claim::marked(tree)?;
+        let unstarred = claim.name.trim_end_matches('*');
+        // One written in full is spelled as its attribute is.
+        if !attribute_shape(unstarred)
+            && let Some(why) = unspelled(unstarred)
+        {
+            return Err((name_at, Error::Unspelled(format!(":{}", claim.name), why)));
+        }
+        Ok(claim)
+    }
+
+    /// [`read`](Self::read), of a claim whose name may be one an expansion
+    /// marked, `:grocery/item[2]`, which no document writes.
+    pub(crate) fn marked(tree: &Syntax) -> Result<(Claim, Path), Refusal> {
         let (claim, name_at) = Claim::declared(tree)?;
         if let Some((domain, name)) = claim
             .name
@@ -820,7 +840,7 @@ impl Claim {
         if let Some(error) = claim.unstarred_many() {
             return Err((name_at, error));
         }
-        Ok(claim)
+        Ok((claim, name_at))
     }
 
     /// Read a `(claim …)`, its relation named short or in full, and the

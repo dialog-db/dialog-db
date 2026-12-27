@@ -1015,7 +1015,7 @@ impl Meanings {
                 let form = renamed(&claim.form, &mut |of| {
                     (of == claim.name).then(|| name.clone())
                 });
-                Claim::read(&form).ok()
+                Claim::marked(&form).ok().map(|(claim, _)| claim)
             })
         })
     }

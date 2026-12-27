@@ -399,6 +399,7 @@ fn word(error: &Error) -> &str {
         Error::FormLayer(..) => "form-layer",
         Error::InNoLayer(..) => "in-no-layer",
         Error::BangClaim(..) => "bang-claim",
+        Error::Unspelled(..) => "unspelled",
         Error::Misnamed(..) => "misnamed",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
