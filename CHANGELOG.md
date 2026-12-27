@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### A premise that needs a value refuses a blank
+
+[#1912](https://github.com/dialog-db/dialog-db/pull/1912), for [#1903](https://github.com/dialog-db/dialog-db/issues/1903).
+
+`(?a > _)` was accepted, and a blank has no value to compare. A rule with it
+failed every read of the relation it concludes, with
+`Unbound variable "with"`, whatever else the relation held, and a peer's rule
+did so too. An `induce` or an effect with it wrote nothing.
+
+What this changes for you:
+
+- A blank is refused on either side of `<`, `<=`, `>` and `>=`, in both sides of
+  `=` at any depth, as in `([1 _] = [_ 2])`, in a type test such as
+  `(natural _)`, as either term of `starts-with`, as the source of a `coalesce`
+  and as the `:of` of a `collection-partition`, asserted or under `unless`. It is
+  `Error::Refused` in the notation. In the Rust API it is
+  `TypeError::BlankInput`, from the compile of a rule and from
+  `PremiseQuery::new`.
+- `(?a = _)`, `(?l = [_ 1])`, and a `coalesce` whose fallback or result is a
+  blank, run as before.
+
+Why: what a check accepts has to run, and no rule another replica stored may stop
+a read.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity.
+- A stored rule with such a premise is set aside and reported under
+  `dialog.rule/invalid`. Every other rule and fact of what it concludes answers
+  again. No such rule answered anything where its premises before it matched.
+
 ### Breaking: a number is retracted through its claim's type
 
 [#1901](https://github.com/dialog-db/dialog-db/pull/1901), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
@@ -1239,6 +1270,43 @@ read it short of a formula for each length.
   its entity, nothing stored is rewritten, and an embedder has nothing to
   run.
 
+### A form is refused for every problem it has
+
+[#1828](https://github.com/dialog-db/dialog-db/pull/1828), for [#1191](https://github.com/dialog-db/dialog-db/issues/1191).
+
+A form with several problems was refused for the first one written, so the
+order of its premises chose which one you heard of. It is refused for each of
+them, by the place each is written at, in every order alike.
+
+What this changes for you:
+
+- `Checked::refusals` may give several refusals of one form. To count the forms
+  refused, count the first segment of each `path`.
+- What only follows from another problem is not said: a variable is not said to
+  be of the wrong type where the premise that reads it is refused.
+- A view says every handler that posts what it may not, and every field of one.
+  Two handlers that send one command are each refused where they are written;
+  the first was blamed for both.
+- A refusal in a form with a fold, or in a select with an equality, is said of
+  the part you wrote. It could point at another, an `=`.
+- Each variable tied to two constants, each value read as two types and each
+  sum of two number types is said, whatever the variables are named. One was
+  chosen, by the order or by the names.
+- Each read of a value that may be missing which does not say so is said, and
+  each member of a record so read, each one of a subject nothing says, and each
+  value written `(option ?x)` where there always is one. The first was.
+- A display macro may say several refusals of a form: `Macro::refusals`, which
+  by default gives the one of `Macro::check`.
+- `apply` still answers the first refusal, and `phase::resolve` the one written
+  first.
+
+Why: the order an author writes in says nothing, and mending one problem to be
+told the next is a round for each.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### A query layer keeps the store its queries read its changes from
 
 A `QueryLayer` (`dialog-repository`) with changes of its own (`with`, `join`)
@@ -1471,8 +1539,8 @@ What this changes for you:
 - `(natural ?n)` times `-1`, or plus `1.5`, is refused in every order,
   `TypeError::TypeInference`, and the reason names the number, its types and
   the type the operand is read as. With the arithmetic written first it was
-  accepted and answered nothing. For `-1`, read `?n` as an integer; a natural
-  and an integer will mix ([#1079](https://github.com/dialog-db/dialog-db/issues/1079)).
+  accepted and answered nothing. The one with `-1` is accepted again since
+  [#1079](https://github.com/dialog-db/dialog-db/issues/1079), and answers.
 - Operands read as a whole number and as a float, `(natural ?n)` plus
   `(float ?f)`, are refused in every order, as release 0.5.0 refuses them.
   They were accepted in some. Read both as floats, or make the float whole
@@ -1481,8 +1549,7 @@ What this changes for you:
 - `(?t text/length ?n) (integer ?n)` is accepted in every order. So is a
   formula whose result is read as another number type than its operands, and
   one of a natural and an integer. Each was accepted in some orders, and
-  answered rightly there. In notation, over declared relations, a mix of
-  number types is refused as before (`Error::Unsupported`).
+  answered rightly there.
 - A difference of naturals read as a natural is accepted by the engine, and
   answers the differences that are naturals. It was refused in every order.
 - Arithmetic of written numbers alone is of their type: `1 + 2` times `1.5`
@@ -1529,10 +1596,8 @@ What this changes for you:
 - A bound written out narrows the read as one that a variable holds does, from
   either side of the comparison and under `<`, `<=`, `>` and `>=`. That window
   reads 100 rows, and 450.
-- The order of the premises decides less of what such a rule reads. It still
-  does where two ways to go on cost the same by the planner's count. The
-  premises that lead to a bound of the key are read before the list, unless they
-  read the entries' own members. So are those that name the list, where the
+- The premises that lead to a bound of the key are read before the list, unless
+  they read the entries' own members. So are those that name the list, where the
   bound is written out or is of the same thing: the page a window is of names
   its list and holds its bounds. Where the two have nothing to do with each
   other, the window of every list is read, as before, and not once for each pair.
@@ -1688,6 +1753,37 @@ Why: how many rows there are is not part of the question.
 - Nothing stored or synced changes, and there is nothing to run. A rule that
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
+
+### A rule costs the same to run however it is written and whatever it is called
+
+[#1704](https://github.com/dialog-db/dialog-db/pull/1704), for [#1560](https://github.com/dialog-db/dialog-db/issues/1560), [#1190](https://github.com/dialog-db/dialog-db/issues/1190) and [#1227](https://github.com/dialog-db/dialog-db/issues/1227).
+
+Of premises that cost the same, the planner takes the one after which the rest
+of the rule costs least. Where that is the same too, it goes by what the
+premises are. It took the one listed first: the first one written or, in a rule
+read back from storage, the one whose relation's name sorts first.
+
+What this changes for you:
+
+- The order you write premises in no longer changes what a rule costs. It did
+  for a rule in six of the fixtures, one of them by nearly two to one, and for
+  one in five of random rules over a window of a keyed list.
+- A concept electing in its head, `(concept (?x :k/c {:v (max ?v)}) (?x :k/m* ?v))`,
+  is read as fast whatever it is called. At 1,500 subjects one name in two or
+  three took seconds, and the others less than a tenth of one.
+- A live query over a recursive rule follows a change for less. It planned the
+  rule's body again for each row it holds, and now once for each round of what
+  the change derives.
+- A rule that goes from one thing by two relations of many values, and on from
+  what each finds, follows the one to its end before it starts the other. Under
+  some names of the relations it read every pair of the two, in 10 s where 12 ms
+  is enough. Which of the two it starts still goes by their names, as nothing
+  says how many facts each holds.
+- Answers are the same, and so is what is stored. A query with no order of its
+  own may give its rows in another one than it did.
+
+Why: neither the order premises are listed in nor the name of what they read
+says anything of what they cost.
 
 ### A refusal of tied variables names what you wrote, in one order
 
@@ -1897,6 +1993,23 @@ Why: a send into a named channel had to be given an entity by hand, which
 the `!` form derives.
 
 Compatibility: nothing stored is rewritten and no rule has another identity.
+
+### A premise on a counted head is refused with what to write
+
+[#1947](https://github.com/dialog-db/dialog-db/pull/1947), for [#1568](https://github.com/dialog-db/dialog-db/issues/1568).
+
+A concept or a view whose head gathers, `(concept (?x :k/size {:n (count ?v)}) …)`,
+is read by a select alone and by a concept whose head is a record. A premise of
+anything else is refused, as before.
+
+What this changes for you:
+
+- The refusal says what to write in its place: a concept of what is gathered,
+  `(concept (?s :name/each* ?x) …)`, counted where it is read,
+  `(?s :name/each* (count ?n))`, or the same with `distinct`. It no longer says
+  that no concept reads it.
+
+Why: the refusal was true of most premises and helped with none.
 
 ### A cold read of a stack asks its layers together
 
@@ -2806,44 +2919,6 @@ own; until then it is refused.
   attribute it names. A document of the refused kind that an earlier
   release accepted is refused when it is checked again.
 
-### A form is refused for every problem it has
-
-[#1828](https://github.com/dialog-db/dialog-db/pull/1828), for [#1191](https://github.com/dialog-db/dialog-db/issues/1191).
-
-A form with several problems was refused for the first one written, so the
-order of its premises chose which one you heard of. It is refused for each of
-them, by the place each is written at, in every order alike.
-
-What this changes for you:
-
-- `Checked::refusals` may give several refusals of one form. To count the forms
-  refused, count the first segment of each `path`.
-- What only follows from another problem is not said: a variable is not said to
-  be of the wrong type where the premise that reads it is refused.
-- A view says every handler that posts what it may not, and every field of one.
-  Two handlers that send one command are each refused where they are written;
-  the first was blamed for both.
-- A refusal in a form with a fold, or in a select with an equality, is said of
-  the part you wrote. It could point at another, an `=`.
-- Each variable tied to two constants, each value read as two types and each
-  sum of two number types is said, whatever the variables are named. One was
-  chosen, by the order or by the names.
-- Each read of a value that may be missing which does not say so is said, and
-  each member of a record so read, each
-  one of a subject nothing says, and each value written `(option ?x)` where
-  there always is one. The first was.
-- A display macro may say several refusals of a form: `Macro::refusals`, which
-  by default gives the one of `Macro::check`.
-- `apply` still answers the first refusal, and `phase::resolve` the one written
-  first.
-
-Why: the order an author writes in says nothing, and mending one problem to be
-told the next is a round for each.
-
-#### Compatibility and migration
-
-- Nothing stored or synced changes, and there is nothing to run.
-
 ### A live view and a live select lose a row when the last fact behind it goes
 
 [#1494](https://github.com/dialog-db/dialog-db/pull/1494), fixes [#1458](https://github.com/dialog-db/dialog-db/issues/1458).
@@ -3034,6 +3109,59 @@ What this changes for you:
 
 Why: what a branch says of itself does not depend on whether its commits are
 published at once or link by link.
+
+### Breaking: a natural and an integer are computed together, as integers
+
+[#1870](https://github.com/dialog-db/dialog-db/pull/1870), for [#1079](https://github.com/dialog-db/dialog-db/issues/1079).
+
+Every natural is an integer, so a sum, a difference, a product or a remainder
+of a natural and an integer is one of integers, whatever order the premises
+are written in. The notation refused it, and the engine refused some of it and
+lost rows of the rest.
+
+What this changes for you:
+
+- `(?p :a/n ?n) (?p :a/i ?i) ({:of ?n :with ?i} math-sum ?r)`, with `:a/n` a
+  natural and `:a/i` an integer, is accepted. So is a negative number written
+  beside a natural, `?n` times `-1`, in the formula or tied to a variable of
+  it. What they make is an integer: into a field of a natural it is refused at
+  the check.
+- A natural and what a formula makes are computed as integers where that may be
+  below zero. `?m` plus `?d`, with `?d` the difference of two naturals,
+  answered only the rows whose difference is a natural.
+- A variable that is only equal to another, `?d` of `(?d = ?i)`, is computed
+  with in the type `?i` is read as. Beside a natural it was read as one, so an
+  effect lost the rows where `?i` is below zero.
+- A quotient of a natural by an integer is accepted. It divides as floats, as
+  every quotient does.
+- What is made of numbers written out is of the type of its value. A natural
+  plus `1 - 3` is an integer, and refused into a field of a natural; a
+  `natural8` plus `1 - 3` is refused, as with `-2` written. Both were accepted
+  and answered nothing.
+- The remainder has the sign of the number divided, as it had: `-7` modulo `3`
+  is `-1`.
+- A result past 128 bits, and one of a natural above 2^127 - 1 and an integer,
+  is no row.
+- A whole number and a float are refused still, and so is a sized type beside
+  another type.
+
+Why: `?balance - ?spent` had to be written with both relations declared alike,
+and a rule that lost rows said nothing of it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no identity changes. A rule of this release
+that computes a natural with a negative number written out is one an older
+release refuses: synced to one, it is set aside there, and answers nothing. A
+stored rule that adds a natural and a difference answers rows it left out.
+
+A stored rule that computes a whole number with a variable equal to a float,
+`?n` plus `?d` with `(?d = ?f)`, answered the rows where the float is whole.
+It is set aside now, as one that reads the float itself is, and answers
+nothing; `math-floor`, `math-round` or `math-truncate` of the float makes it a
+rule again. A stored rule of a `natural8` and a variable equal to another
+number answers rows it left out, and beside a float it computes with the
+fraction: `1` plus `1.5` was `2` and is `2.5`.
 
 ### Breaking: two first starts at once end with one key and one home
 
@@ -8747,6 +8875,30 @@ Why: the maintainer's call that a command must not be many with no star (the sta
 #### Compatibility and migration
 
 - A command's facts in the channel hold for one tick and are not kept, so nothing stored is rewritten. A rule an unreleased build stored that reads or writes a command through `claim/many` keeps its identity and is left as it is; this release compiles the same definition to a rule of another identity, so storing the document again adds the new rule beside the old one. v0.5.0 has no notation, so no released replica holds such a rule, and nothing need be run.
+
+### A write into a layer lands after a commit through the branch
+
+[#1906](https://github.com/dialog-db/dialog-db/pull/1906), for [#1886](https://github.com/dialog-db/dialog-db/issues/1886).
+
+A `StackTransaction` that wrote into a durable layer was refused once after
+any commit through the branch, when the same stack had written the layer
+before, though the layer had not moved. It lands at the first try now.
+
+What this changes for you:
+
+- `stack.transaction()` no longer fails with `PublishError::VersionMismatch`
+  for that reason. A layer that did move still refuses it. A claim that a pull
+  put beside the layer's own does not move it while the layer stands at its
+  own: the write lands, and the next sync merges the two.
+- A loop that tries such a write again runs it once.
+
+Why: the check compared the layer's revision as the stack wrote it with the
+same revision read back, which has no signature. It compares the version and
+the tree.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes.
 
 ### Breaking: a set is a value Dialog-DB keeps, and a `distinct` gives one wherever it is read
 
