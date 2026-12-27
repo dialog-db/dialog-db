@@ -406,10 +406,10 @@ mod tests {
         Ok(())
     }
 
-    /// The same for a read that asks for the layer each value lies in, whose
-    /// rules are evaluated within a layer.
+    /// The same for a read that names its layer, the primary one, where what
+    /// rules derive is found.
     #[dialog_common::test]
-    async fn it_evaluates_a_cycle_once_for_every_entity_asked_with_its_layer() -> Result<()> {
+    async fn it_evaluates_a_cycle_once_for_every_entity_asked_in_the_primary_layer() -> Result<()> {
         let titles = rule(
             text("folder/titles"),
             vec![
@@ -422,7 +422,7 @@ mod tests {
             read(entity("doc/folder"), "d", var("x")),
             json!({
                 "assert": { "the": { "symbol:": "folder/titles" }, "cardinality": "many" },
-                "where": { "of": var("x"), "is": var("is"), "in": var("layer") }
+                "where": { "of": var("x"), "is": var("is"), "in": { "entity:": "memory:" } }
             }),
         ];
         let (rows, evaluated) = asked(Some(titles), query).await?;
