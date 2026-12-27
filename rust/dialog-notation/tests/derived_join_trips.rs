@@ -21,8 +21,8 @@ use dialog_peer::helpers::{Seed, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{
-    Branch, Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, SiteAddress,
-    Stack, contact,
+    Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, SiteAddress, Stack,
+    contact,
 };
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -185,7 +185,6 @@ const NOTHING: Cost = Cost {
 
 /// A replica that has pulled the head of `site`, and nothing else of it.
 struct Replica {
-    branch: Branch,
     stack: Stack,
     session: Operator,
     analyzer: Analyzer,
@@ -242,7 +241,6 @@ impl Replica {
         let told = check(&analyzer, CLAIMS);
         analyzer.applied(&told);
         Ok(Self {
-            branch,
             stack,
             session,
             analyzer,
