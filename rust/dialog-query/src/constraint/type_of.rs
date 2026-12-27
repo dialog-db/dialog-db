@@ -92,7 +92,7 @@ impl TypeOf {
             return true;
         };
         let read = self.is.view(value.clone()).unwrap_or(value);
-        within(&self.is, &read, self.is.reads_floats())
+        within(&self.is, &read, || self.is.reads_floats())
     }
 
     /// Evaluate: filter rows whose value does not inhabit the kind.
@@ -104,30 +104,31 @@ impl TypeOf {
     /// - Unbound: a planner-contract violation — the schema
     ///   hard-requires the subject — surfaced as an error.
     pub fn evaluate<M: Selection>(self, selection: M) -> impl Selection {
-        let of = self.of;
-        let kind = self.is;
-        let floats = kind.reads_floats() || of.kind().is_some_and(|read| read.reads_floats());
         try_stream! {
             for await candidate in selection {
                 let base = candidate?;
-                match base.lookup(&of) {
-                    Ok(Binding::Present(value)) => {
-                        if inhabits(&kind, &value) && within(&kind, &value, floats) {
-                            yield base;
-                        }
-                    }
-                    Ok(Binding::Absent) => {
-                        if kind.is_optional() {
-                            yield base;
-                        }
-                    }
-                    Err(_) => {
-                        Err(EvaluationError::UnboundVariable {
-                            variable_name: of.name().unwrap_or("of").to_string(),
-                        })?;
-                    }
+                if self.holds(&base)? {
+                    yield base;
                 }
             }
+        }
+    }
+
+    /// Whether the value `row` binds is of the kind, and within its bounds:
+    /// what [`evaluate`](Self::evaluate) asks of each row.
+    pub(crate) fn holds(&self, row: &Match) -> Result<bool, EvaluationError> {
+        let kind = &self.is;
+        match row.lookup(&self.of) {
+            Ok(Binding::Present(value)) => {
+                let floats = || {
+                    kind.reads_floats() || self.of.kind().is_some_and(|read| read.reads_floats())
+                };
+                Ok(inhabits(kind, &value) && within(kind, &value, floats))
+            }
+            Ok(Binding::Absent) => Ok(kind.is_optional()),
+            Err(_) => Err(EvaluationError::UnboundVariable {
+                variable_name: self.of.name().unwrap_or("of").to_string(),
+            }),
         }
     }
 }
@@ -146,11 +147,12 @@ pub(crate) fn inhabits(kind: &Kind, value: &Value) -> bool {
 }
 
 /// Whether `value` lies within the bounds `kind` states, if it states any.
-/// With `floats`, the variable holding it is read as a float.
-fn within(kind: &Kind, value: &Value, floats: bool) -> bool {
+/// `floats` says whether the variable holding it is read as a float, asked
+/// only where there are bounds.
+fn within(kind: &Kind, value: &Value, floats: impl FnOnce() -> bool) -> bool {
     kind.refinement()
         .and_then(|refinement| refinement.interval.as_ref())
-        .is_none_or(|interval| interval.holds(value, floats))
+        .is_none_or(|interval| interval.holds(value, floats()))
 }
 
 impl Display for TypeOf {

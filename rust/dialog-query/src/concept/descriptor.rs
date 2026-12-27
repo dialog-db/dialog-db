@@ -31,13 +31,12 @@ use crate::memo::Memo;
 use crate::planner::Conjunction;
 use crate::rule::DeductiveRule;
 use dialog_corpus::identity::SYMBOL;
-use futures_util::future::Either;
+use futures_util::{TryStreamExt, future};
 use merkle_reference::{Reference, Type as ReferenceType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Not;
-use std::pin::Pin;
 #[cfg(test)]
 use std::sync::Weak;
 use std::sync::{Arc, RwLock};
@@ -963,19 +962,21 @@ impl Application for ConceptQuery {
     where
         Env: crate::Scope<'a>,
     {
-        let Some((terms, bounds)) = stated::asked(&self.terms) else {
-            return Either::Left(self.evaluate_application(selection, env));
+        let (query, bounds) = match stated::asked(&self.terms) {
+            Some((terms, bounds)) => {
+                let predicate = self.predicate;
+                (ConceptQuery { predicate, terms }, bounds)
+            }
+            None => (self, Vec::new()),
         };
-        let bare = ConceptQuery {
-            predicate: self.predicate,
-            terms,
-        };
-        let mut rows: Pin<Box<dyn Selection + 'a>> =
-            Box::pin(bare.evaluate_application(selection, env));
-        for bound in bounds {
-            rows = Box::pin(bound.evaluate(rows));
-        }
-        Either::Right(rows)
+        query
+            .evaluate_application(selection, env)
+            .try_filter_map(move |row| {
+                let holds = bounds.iter().try_fold(true, |held, bound| {
+                    Ok::<_, EvaluationError>(held && bound.holds(&row)?)
+                });
+                future::ready(holds.map(|held| held.then_some(row)))
+            })
     }
 
     fn restrict(&self, entity: &Entity) -> Restriction<Self> {
