@@ -351,7 +351,7 @@ fn lowered(
         }
     }
     let read_from = usize::from(projected.is_some());
-    let mut read = asking.premises(&operand.items, read_from, &Path::new())?;
+    let mut read = asking.premises(&operand.items, read_from, &Path::new(), Side::Holds)?;
     // A select reports its first part. A fact of several relations asked
     // on its own reports each relation and reads them all. A fact
     // reported beside other premises is read too, as every other fact of
@@ -570,12 +570,21 @@ struct Asking<'a> {
     keys: RefCell<super::compile::Keys>,
 }
 
+/// Which premises of a select are read.
+#[derive(Clone, Copy)]
+enum Side {
+    /// Those that must hold.
+    Holds,
+    /// Those under `unless`, which must not.
+    Unless,
+}
+
 impl Asking<'_> {
     /// `refused`, one at least, of the select whose parts are `items`, with
     /// that of each premise among them from `from` that is refused by
     /// itself. Of a part one of `refused` is about, it alone is said.
     fn beside(&self, refused: Vec<Refusal>, items: &[Syntax], from: usize) -> Refusals {
-        let mut others = match self.premises(items, from, &Path::new()) {
+        let mut others = match self.premises(items, from, &Path::new(), Side::Holds) {
             Ok(_) => Vec::new(),
             Err(refusals) => refusals.into_iter().collect(),
         };
@@ -586,18 +595,20 @@ impl Asking<'_> {
     }
 
     /// The premises among `items` from `from`, as the analyzer reads
-    /// them, or the refusal of each that is refused.
+    /// them, or the refusal of each that is refused: what must hold, or what
+    /// must not, as `side` says.
     fn premises(
         &self,
         items: &[Syntax],
         from: usize,
         base: &Path,
+        side: Side,
     ) -> Result<Vec<Syntax>, Refusals> {
         let mut read = Vec::new();
         let mut refused = Vec::new();
         for (index, item) in items.iter().enumerate().skip(from) {
             let at = super::joined(base, [Segment::Item(index)]);
-            match self.premise(item, at) {
+            match self.premise(item, at, side) {
                 Ok(premises) => read.extend(premises),
                 Err(refusals) => refused.extend(refusals),
             }
@@ -608,7 +619,7 @@ impl Asking<'_> {
 
     /// `item`, written at `at`, as the premises the analyzer reads it as:
     /// one for each relation of a fact.
-    fn premise(&self, item: &Syntax, at: Path) -> Result<Vec<Syntax>, Refusals> {
+    fn premise(&self, item: &Syntax, at: Path, side: Side) -> Result<Vec<Syntax>, Refusals> {
         if let Some((Syntax::Variable(count), "count", Syntax::Variable(counted))) =
             formula_parts(item)
         {
@@ -629,7 +640,7 @@ impl Asking<'_> {
             let mut read = Vec::new();
             let mut refused = Vec::new();
             for one in super::read::split(item, &at)? {
-                match self.fact(&one) {
+                match self.fact(&one, side) {
                     Ok(fact) => read.push(fact),
                     Err(refusal) => refused.push(refusal),
                 }
@@ -658,7 +669,7 @@ impl Asking<'_> {
                 )
                     .into());
             }
-            let inner = self.premises(&operand.items, 0, &at)?;
+            let inner = self.premises(&operand.items, 0, &at, Side::Unless)?;
             Ok(vec![apply("unless", inner)])
         } else {
             Err((at, Error::Unknown(item.to_string())).into())
@@ -787,7 +798,7 @@ impl Asking<'_> {
     }
 
     /// A fact of one relation read, as the analyzer reads it.
-    fn fact(&self, member: &Member) -> Result<Syntax, Refusal> {
+    fn fact(&self, member: &Member, side: Side) -> Result<Syntax, Refusal> {
         let fact =
             super::resolve::body(member, self.relations).map_err(|(at, error)| match error {
                 // A select's head of no subject reports nothing, whatever
@@ -805,7 +816,10 @@ impl Asking<'_> {
                 }
                 error => (at, error),
             })?;
-        let fact = self.keys.borrow_mut().apart(&fact);
-        super::compile::engine_read(&fact).map_err(|error| (member.written(&[]), error))
+        match side {
+            Side::Holds => super::compile::engine_read(&self.keys.borrow_mut().apart(&fact)),
+            Side::Unless => super::compile::engine_absent(&fact),
+        }
+        .map_err(|error| (member.written(&[]), error))
     }
 }

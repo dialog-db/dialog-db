@@ -41,6 +41,9 @@ pub(crate) struct Phased {
     pub laid: BTreeSet<usize>,
     /// What to say of each tree that does not refuse it.
     pub warned: BTreeMap<usize, Vec<String>>,
+    /// The core forms each tree came to, in its author's names and types:
+    /// what a warning of a rule kept is judged by again.
+    pub cores: BTreeMap<usize, Vec<Arc<super::Core>>>,
 }
 
 impl Phased {
@@ -101,23 +104,24 @@ fn way_as_written(written: &Syntax, read: &Syntax, inside: Path) -> Path {
         .unwrap_or_default()
 }
 
-/// Each rule `form` stands for, resolved by `resolve`, or what each is
-/// refused for.
+/// Each rule `form` stands for, resolved by `resolve`, beside the core forms
+/// they are of, or what each is refused for.
 fn resolved(
     form: &Syntax,
     words: &Words,
     resolve: impl Fn(&Core) -> Result<resolve::Resolved, Refusals>,
-) -> Result<Vec<resolve::Resolved>, Refusals> {
+) -> Result<(Vec<resolve::Resolved>, Vec<Core>), Refusals> {
+    let cores = words.expand_all(form)?;
     let mut resolved = Vec::new();
     let mut refused = Vec::new();
-    for core in &words.expand_all(form)? {
+    for core in &cores {
         match resolve(core) {
             Ok(rule) => resolved.push(rule),
             Err(refusals) => refused.extend(refusals),
         }
     }
     Refusals::gathered(refused)?;
-    Ok(resolved)
+    Ok((resolved, cores))
 }
 
 /// The name `part` writes, a keyword or a word.
@@ -1412,7 +1416,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                 match resolved(rule, words, |core| {
                     resolve::resolve_whole(core, relations, judged)
                 }) {
-                    Ok(resolved) => {
+                    Ok((resolved, _)) => {
                         laid.extend(resolved.iter().map(|resolved| resolved.primitive.form()));
                     }
                     Err(refusals) => {
@@ -1467,10 +1471,13 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         match resolved(tree, words, |core| {
             resolve::resolve_written_whole(core, relations, judged)
         }) {
-            Ok(resolved) if resolved.is_empty() => {
+            Ok((resolved, _)) if resolved.is_empty() => {
                 phased.refuse(at, tree, (Path::new(), Error::Unknown(tree.to_string())));
             }
-            Ok(resolved) => {
+            Ok((resolved, cores)) => {
+                phased
+                    .cores
+                    .insert(at, cores.into_iter().map(Arc::new).collect());
                 let warned = phased.warned.entry(at).or_default();
                 for warning in resolved.iter().flat_map(|resolved| &resolved.warnings) {
                     if !warned.contains(warning) {

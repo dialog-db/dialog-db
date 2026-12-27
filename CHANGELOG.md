@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### A check ends where a rule about syntax writes a view of a host's own
+
+[#2014](https://github.com/dialog-db/dialog-db/pull/2014).
+
+Checking a document never ended where a rule about syntax it uses writes a word
+that the host expands itself, one given to `Analyzer::with_macro` such as
+`view/lines`. The check looked for the rules of that word, of which it takes none,
+again and again. A rule another replica stored could do so too.
+
+What this changes for you:
+
+- Such a document is checked, and the host's macro expands what the rule wrote.
+- `SyntaxRules::holds` is true of an operator given to `SyntaxRules::except`.
+- `view/html`, and a host with no macro of its own, were not affected.
+
+Why: no rule a peer can write may stop a replica from working.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity.
+
 ### A premise that needs a value refuses a blank
 
 [#1912](https://github.com/dialog-db/dialog-db/pull/1912), for [#1903](https://github.com/dialog-db/dialog-db/issues/1903).
@@ -1156,6 +1177,41 @@ syntax meant every choice at once, which cost a form of forty effects two
 million tries. Parting says what each kind of member is once, costs one
 pass, and is the same on every replica.
 
+### Breaking: what must not hold may be an entry of a collection, at any key
+
+[#1925](https://github.com/dialog-db/dialog-db/pull/1925), fixes
+[#1515](https://github.com/dialog-db/dialog-db/issues/1515).
+
+`(unless (?x :m/e* {_ 3}))` leaves out each subject that holds a `3` under any
+key of the keyed collection `:m/e*`. A read of an entry under `unless` is taken
+where its key is written or `_`, and its value is one term, in every form: a
+`select`, a `concept`, a `deduce`, an `induce` and an effect.
+
+What this changes for you:
+
+- `{_ 3}`, `{_ _}` and `{_ (text _)}` under `unless` were refused with
+  "?app.list-key is in `unless` and no premise binds it: write `_`", of a key
+  that was written `_`.
+- `{:a 3}` under `unless` was taken in a `select` alone. A stored rule says it
+  now too.
+- `{?k 3}` stays refused where nothing binds `?k`, and so does a record or a list
+  as the value in a stored rule.
+- In the engine, a negated read by a key (`dialog_query`, a premise whose `the`
+  is a collection) compiles where the key is a text or blank.
+- A rule that concludes an entry and denies another of the same collection, by
+  its key, answers. One that denies the entry it concludes is set aside and
+  reported, as one of a plain relation is.
+
+Why: an author can ask that nothing is held under a key, and could not ask it of
+all of them.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule's identity moves. A rule with such an
+  entry under `unless` is stored in body format 6, as every rule is now. No 0.5
+  release pulls a branch this one has written to
+  ([#1545](https://github.com/dialog-db/dialog-db/pull/1545)), so none meets one.
+
 ### A premise parts a list or a set by a pattern
 
 `collection/partition` (`dialog-query`, `constraint::Partition`) takes a
@@ -1918,6 +1974,21 @@ fine, and nobody has looked.
 
 - Nothing stored or synced changes, and nothing is rewritten.
 
+### A retraction warns of a kept rule it leaves nothing to conclude
+
+[#1948](https://github.com/dialog-db/dialog-db/pull/1948), for [#1267](https://github.com/dialog-db/dialog-db/issues/1267).
+
+A rule writes what a concept reads, `(deduce (?t :out/t* ?v) (?t :k/w* ?v))` with
+`:out/t*` text. Where a retraction leaves the concept only definitions that give
+no text, the rule concludes nothing from then on.
+
+What this changes for you:
+
+- That retraction is warned of, in the words the same rule is warned with when it
+  is written after it. Before, nothing said so. The retraction is taken as it was.
+
+Why: one program was warned of or not by the order its documents came in.
+
 ### Breaking: a concept or a view is not named by a `!` name
 
 [#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
@@ -2522,11 +2593,6 @@ What this changes for you:
   lands while it reads is answered by the next poll.
 - Through a stack each durable layer is read where that head points it, and
   each memory layer as it stood then.
-- A write of the branch and of a memory layer together, made on another thread
-  while a poll begins, can still be met half done: the poll then answers with
-  one of the two, and the next poll puts it right. Where writes and polls run
-  on two threads this is met more often than before
-  ([#1910](https://github.com/dialog-db/dialog-db/issues/1910)).
 - A poll asks the store for what it asked before.
 
 Why: an answer made of two heads is one no reader could have been given.
@@ -2789,6 +2855,30 @@ them were one decision written five times.
 - Notation text kept by an app, a script or a page that sends facts, is
   checked again each time it is submitted: rewrite the four spellings
   above in it.
+
+### A live query finds a write in the branch and in every memory layer, or in neither
+
+[#1965](https://github.com/dialog-db/dialog-db/pull/1965), for [#1910](https://github.com/dialog-db/dialog-db/issues/1910).
+
+One write can go into a branch and into memory layers over it. The branch
+showed it first and the layers a moment later. A poll on another thread could
+come between, and answered with the branch's new value beside a layer's old one,
+or the other way round. The next poll put it right.
+
+What this changes for you:
+
+- A poll finds such a write in the branch and in every memory layer it went
+  into, or in none of them, where one writer at a time writes through a stack.
+- The same holds of a commit that writes into the branch and takes a fact out
+  of its session overlay.
+- Two that write at once can still leave it half done, as before: the one that
+  is answered last lands its memory shares last, also where its write came
+  first ([#1971](https://github.com/dialog-db/dialog-db/issues/1971)).
+- What a stack records of where its layers stand, and what a dispatch writes
+  into channels, still follow the write. A query that is not live still reads
+  the branch and the layers one after the other.
+
+Why: an answer made of half a write is one no reader could have been given.
 
 ### A head fold refused for its premises is refused alike in any premise order and naming
 

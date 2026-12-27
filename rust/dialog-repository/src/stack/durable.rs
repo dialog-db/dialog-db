@@ -569,23 +569,14 @@ pub(crate) fn corrupt(error: &CommitError) -> bool {
 /// that is not here from a storage that failed ([`judge`]).
 pub(crate) struct Local<'a>(pub(crate) &'a dyn TreeEnv);
 
-/// What the nodes of a tree are read through.
-pub(crate) trait Nodes:
-    Provider<nodes::Read<CorpusNode>> + Provider<nodes::Preload<CorpusNode>> + ConditionalSync
-{
-}
-
-impl<T> Nodes for T where
-    T: Provider<nodes::Read<CorpusNode>>
-        + Provider<nodes::Preload<CorpusNode>>
-        + ConditionalSync
-        + ?Sized
-{
-}
-
 /// A store that notes a tree node no store holds, the local archive and
 /// what the replica tracks both having answered: one that could not be
 /// asked now is not noted.
+///
+/// A whole [`TreeEnv`], though a difference reads nodes alone through it: the
+/// tree code is then compiled for that one object. A second copy, for an
+/// object of its own, costs every read of a tree the calls that a sole caller
+/// has inlined.
 pub(crate) struct Noting<'a> {
     pub(crate) store: &'a dyn TreeEnv,
     pub(crate) gone: &'a AtomicBool,
@@ -609,6 +600,47 @@ impl Provider<nodes::Read<CorpusNode>> for Noting<'_> {
 impl Provider<nodes::Preload<CorpusNode>> for Noting<'_> {
     fn execute(&self, preload: nodes::Preload<CorpusNode>) -> Resume<'_, ()> {
         Provider::<nodes::Preload<CorpusNode>>::execute(self.store, preload)
+    }
+}
+
+impl Provider<nodes::Write<CorpusNode>> for Noting<'_> {
+    fn execute(
+        &self,
+        write: <nodes::Write<CorpusNode> as Command>::Input,
+    ) -> Resume<'_, <nodes::Write<CorpusNode> as Command>::Output> {
+        Provider::<nodes::Write<CorpusNode>>::execute(self.store, write)
+    }
+}
+
+impl Provider<Get> for Noting<'_> {
+    fn execute(&self, get: <Get as Command>::Input) -> Resume<'_, <Get as Command>::Output> {
+        Provider::<Get>::execute(self.store, get)
+    }
+}
+
+impl Provider<ArchiveLoad> for Noting<'_> {
+    fn execute(&self, load: ArchiveLoad) -> Resume<'_, <ArchiveLoad as Command>::Output> {
+        Provider::<ArchiveLoad>::execute(self.store, load)
+    }
+}
+
+impl Provider<BlobLoad> for Noting<'_> {
+    fn execute(&self, load: BlobLoad) -> Resume<'_, <BlobLoad as Command>::Output> {
+        Provider::<BlobLoad>::execute(self.store, load)
+    }
+}
+
+impl dialog_common::Holds for Noting<'_> {
+    fn held(&self, key: &str) -> Option<dialog_common::Held> {
+        self.store.held(key)
+    }
+
+    fn hold(&self, key: String, handle: dialog_common::Held) {
+        self.store.hold(key, handle)
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
+        self.store.held_or(key, make)
     }
 }
 
