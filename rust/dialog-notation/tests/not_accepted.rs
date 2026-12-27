@@ -24,12 +24,12 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// What every case is written against, in the agreed spelling.
 const CLAIMS: &str = r#"
-(claim (:todo/title text) :xyz.todo/title)
-(claim (:todo/list entity) :xyz.todo/list)
-(claim (:todo/count natural) :xyz.todo/count)
-(claim (:todo/at text) :xyz.todo/at)
-(claim (:todo/rows {:html any}) :xyz.todo/rows)
-(claim (:todo/add {:title text}) :xyz.todo/add)
+(claim :todo/title :the xyz.todo/title :as text)
+(claim :todo/list :the xyz.todo/list :as entity)
+(claim :todo/count :the xyz.todo/count :as natural)
+(claim :todo/at :the xyz.todo/at :as text)
+(claim :todo/rows :the xyz.todo/rows :as {:html any})
+(claim :todo/add :the xyz.todo/add :as {:title text})
 (concept (?t :todo/item {:title ?x}) (?t :todo/title ?x))
 "#;
 
@@ -219,7 +219,7 @@ async fn it_refuses_the_entity_claim_head() -> Result<()> {
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
-                if why.starts_with(&format!("{case} is of {word}: a claim's head is its short name"))),
+                if why.starts_with(&format!("{case} is of {word}: a claim says its short name"))),
             "{case}: {refusal:?}"
         );
     }
@@ -390,7 +390,7 @@ async fn it_refuses_the_older_words_and_names() -> Result<()> {
     );
     // An attribute is a dotted domain and a name, whatever it is named.
     for attribute in ["todo", "todox"] {
-        let case = format!("(claim (:todo/x text) :{attribute})");
+        let case = format!("(claim :todo/x :the {attribute} :as text)");
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)

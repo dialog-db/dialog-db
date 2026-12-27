@@ -207,7 +207,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "set/one-member-and-rest",
-        "(claim (:t/member* any) :app.t/member)
+        "(claim :t/member* :the app.t/member :as any)
          (deduce (?f :t/member* ?m)
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))
@@ -218,7 +218,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "set/gathered-as-parts",
-        "(claim (:t/member* any) :app.t/member)
+        "(claim :t/member* :the app.t/member :as any)
          (deduce (?f :t/member* ?m)
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))
@@ -391,7 +391,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "parted/run-members-read",
-        "(claim (:t/asserted* any) :app.t/asserted)
+        "(claim :t/asserted* :the app.t/asserted :as any)
          (deduce (?f :t/asserted* ?fact)
            (?f :syntax-form `(app/part #{... ?effects}))
            (?effects collection-member ?effect)
@@ -564,7 +564,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "members/each-pair",
-        "(claim (:t/pair* any) :app.t/pair)
+        "(claim :t/pair* :the app.t/pair :as any)
          (deduce (?f :t/pair* [?a ?b])
            (?f :syntax-form `(app/pairs #{... ?members}))
            (?members collection-member ?a)
@@ -576,7 +576,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "set/gathered-among-members",
-        "(claim (:t/member* any) :app.t/member)
+        "(claim :t/member* :the app.t/member :as any)
          (deduce (?f :t/member* ?m)
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))
@@ -738,7 +738,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "map/each-key-as-a-fact",
-        "(claim (:t/key* any) :app.t/key)
+        "(claim :t/key* :the app.t/key :as any)
          (deduce (?f :t/key* [?key ?value]) (?f :syntax-form `(app/every 1 {?key ?value ... _})))
          (deduce (?f :syntax-expansion* `(app/list ... ?all))
            (?f :syntax-form `(app/every ... _)) (?f :t/key* (distinct ?all)))",
@@ -844,8 +844,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "unless/gathered-relation",
-        "(claim (:t/item* any) :app.t/item)
-         (claim (:t/count integer) :app.t/count)
+        "(claim :t/item* :the app.t/item :as any)
+         (claim :t/count :the app.t/count :as integer)
          (deduce (?f :t/item* ?x)
            (?f :syntax-form `(app/bag #{... ?members}))
            (?members collection-member ?x))
@@ -859,8 +859,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "fold/gathered-read-again",
-        "(claim (:t/item* any) :app.t/item)
-         (claim (:t/count integer) :app.t/count)
+        "(claim :t/item* :the app.t/item :as any)
+         (claim :t/count :the app.t/count :as integer)
          (deduce (?f :t/item* ?x)
            (?f :syntax-form `(app/bag #{... ?members}))
            (?members collection-member ?x))
@@ -874,7 +874,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "one/two-rules-one-value",
-        "(claim (:t/kind text) :app.t/kind)
+        "(claim :t/kind :the app.t/kind :as text)
          (deduce (?f :t/kind \"a\") (?f :syntax-form `(app/kind ?x)))
          (deduce (?f :t/kind \"b\") (?f :syntax-form `(app/kind ?x)))
          (deduce (?f :syntax-expansion* `(app/is ?k))
@@ -937,7 +937,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "told/premises-in-another-order",
-        "(claim (:t/member* any) :app.t/member)
+        "(claim :t/member* :the app.t/member :as any)
          (deduce (?f :t/member* ?m) :name :app/member
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))

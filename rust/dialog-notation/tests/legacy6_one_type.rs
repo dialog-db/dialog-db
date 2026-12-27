@@ -24,19 +24,19 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:a/f float) :xyz.a/f)
-(claim (:a/f2 float) :xyz.a/f2)
-(claim (:a/any any) :xyz.a/any)
-(claim (:a/n8 natural8) :xyz.a/n8)
-(claim (:b/f2 float) :xyz.b/f2)
-(claim (:r/n natural) :xyz.r/n)
-(claim (:r/i integer) :xyz.r/i)
-(claim (:r/f float) :xyz.r/f)
-(claim (:r/f2 float) :xyz.r/f2)
-(claim (:r/any any) :xyz.r/any)
-(claim (:dst/any any) :xyz.dst/any)"#;
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/i :the xyz.a/i :as integer)
+(claim :a/f :the xyz.a/f :as float)
+(claim :a/f2 :the xyz.a/f2 :as float)
+(claim :a/any :the xyz.a/any :as any)
+(claim :a/n8 :the xyz.a/n8 :as natural8)
+(claim :b/f2 :the xyz.b/f2 :as float)
+(claim :r/n :the xyz.r/n :as natural)
+(claim :r/i :the xyz.r/i :as integer)
+(claim :r/f :the xyz.r/f :as float)
+(claim :r/f2 :the xyz.r/f2 :as float)
+(claim :r/any :the xyz.r/any :as any)
+(claim :dst/any :the xyz.dst/any :as any)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -336,7 +336,7 @@ async fn it_compares_a_number_tied_to_a_field_as_written() -> Result<()> {
         "(?p :a/f2 ?x) (?p :a/any ?x)",
         "(?p :a/f2 ?x)",
     ] {
-        for claim in ["", "(claim (:c/k {:x float}) :xyz.c/k)"] {
+        for claim in ["", "(claim :c/k :the xyz.c/k :as {:x float})"] {
             let mut notebook = notebook(&facts).await?;
             let concept = format!("{claim} (concept (?p :c/k {{:x ?x}}) {body})");
             answered(&mut notebook, &concept).await?;
@@ -384,13 +384,13 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
         };
         let mut notebook = Notebook::open().await?;
         let claims = format!(
-            "(claim (:s/v {word}) :xyz.s/v)
-             (claim (:up/v {word}) :xyz.up/v)
-             (claim (:up/any any) :xyz.up/v)
-             (claim (:down/v {word}) :xyz.down/v)
-             (claim (:down/any any) :xyz.down/v)
-             (claim (:wrote/v {word}) :xyz.wrote/v)
-             (claim (:wrote/any any) :xyz.wrote/v)"
+            "(claim :s/v :the xyz.s/v :as {word})
+             (claim :up/v :the xyz.up/v :as {word})
+             (claim :up/any :the xyz.up/v :as any)
+             (claim :down/v :the xyz.down/v :as {word})
+             (claim :down/any :the xyz.down/v :as any)
+             (claim :wrote/v :the xyz.wrote/v :as {word})
+             (claim :wrote/any :the xyz.wrote/v :as any)"
         );
         let (_, said) = notebook.submit(&claims).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -515,9 +515,9 @@ async fn it_runs_a_sized_integer_head_an_earlier_build_stored() -> Result<()> {
     use dialog_notation::Step;
     use dialog_notation::phase;
     const SIZED: &str = r#"
-(claim (:s/i8 integer8) :xyz.s/i8)
-(claim (:t/i8 integer8) :xyz.t/i8)
-(claim (:t/any any) :xyz.t/i8)"#;
+(claim :s/i8 :the xyz.s/i8 :as integer8)
+(claim :t/i8 :the xyz.t/i8 :as integer8)
+(claim :t/any :the xyz.t/i8 :as any)"#;
     let document = "(deduce (?p :t/i8 ?r) (?p :s/i8 ?x) ({:of ?x :subtract 1} math-difference ?r))";
     let mut relations = phase::Relations::new();
     let refused = phase::declare(&phase::read(SIZED)?, &mut relations);

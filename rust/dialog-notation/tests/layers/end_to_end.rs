@@ -28,11 +28,11 @@ use dialog_repository::{Branch, CommitError, Revision, Stack};
 /// declared in the primary, where the stack opened after builds it. The
 /// two session layers need no declaration: a write into one creates it.
 const LAYERS: &str = r#"
-(claim (:note/text text) {:the :xyz.note/text :cardinality :one})
-(claim (:note/shown* text) {:the :xyz.note/shown :cardinality :many})
-(claim (:note/copy text) {:the :xyz.note/copy :cardinality :one})
-(claim (:note/picked* text) {:the :xyz.note/picked :cardinality :many})
-(claim (:note/layer entity) {:the :xyz.note/layer :cardinality :one})
+(claim :note/text :the xyz.note/text :as text)
+(claim :note/shown* :the xyz.note/shown :as text)
+(claim :note/copy :the xyz.note/copy :as text)
+(claim :note/picked* :the xyz.note/picked :as text)
+(claim :note/layer :the xyz.note/layer :as entity)
 (induce {:assert #{(:memory claim-one {:the :dialog.layer/type :of memory:kept :is branch:})}})"#;
 
 /// The branch, the stack over it, and the analyzer the documents are
@@ -543,8 +543,8 @@ on_both!(
 /// a view reads the agreed spelling, so the read names it,
 /// `:in session:a`.
 const NOTE_VIEW: &str = r#"
-(claim (:memo/text text) :xyz.memo/text)
-(claim (:memo/line {:html any}) :xyz.memo/line)
+(claim :memo/text :the xyz.memo/text :as text)
+(claim :memo/line :the xyz.memo/line :as {:html any})
 (view/html (?n :memo/line ?line)
   (?n :memo/text ?t :in session:a)
   (?line = [:p ?t]))"#;
@@ -648,8 +648,8 @@ on_both!(
 /// nothing), so it is a `view`, kept on the stack as its shape and drawn
 /// on a page that posts the button's command.
 const STAMPED: &str = r#"
-(claim (:note/stamp {:note entity}) {:the :xyz.note/stamp})
-(claim (:note/row {:html any}) {:the :xyz.note/row})
+(claim :note/stamp :the xyz.note/stamp :as {:note entity})
+(claim :note/row :the xyz.note/row :as {:html any})
 (view/html (?n :note/row ?view)
   (?n :note/text ?t :in session:a)
   (?view = [:li [:button {:onclick (:note/stamp! {:note ?n})}] ?t]))

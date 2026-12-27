@@ -17,11 +17,11 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// Boards and their lists.
 const BOARDS: &str = r#"
-(claim (:board/name text) :app.board/name)
-(claim (:list/board entity) :app.list/board)
-(claim (:list/name text) :app.list/name)
-(claim (:board/view any) :app.board/view)
-(claim (:board/busy boolean) :app.board/busy)
+(claim :board/name :the app.board/name :as text)
+(claim :list/board :the app.list/board :as entity)
+(claim :list/name :the app.list/name :as text)
+(claim :board/view :the app.board/view :as any)
+(claim :board/busy :the app.board/busy :as boolean)
 (deduce (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))
@@ -158,10 +158,11 @@ async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()
 /// subject, a member of its record or a key of its entries (#1568).
 #[dialog_common::test]
 async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
-    const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)
-        (claim (:k/held* any) :app.k/held) (claim (:k/board entity) :app.k/board)
-        (claim (:k/r* {:n natural :s text}) :app.k/r)
-        (claim (:k/e* {text natural}) :app.k.e)";
+    const HELD: &str =
+        "(claim :k/on :the app.k/on :as boolean) (claim :k/m* :the app.k/m :as natural)
+        (claim :k/held* :the app.k/held :as any) (claim :k/board :the app.k/board :as entity)
+        (claim :k/r* :the app.k/r :as {:n natural :s text})
+        (claim :k/e* :the app.k.e :as {text natural})";
     const FACTS: &str = r#"(assert (x:1 :k/on true)) (assert (x:2 :k/on false))
         (assert (x:1 :k/m* 1)) (assert (x:1 :k/m* 5)) (assert (x:2 :k/m* 1))
         (assert (t:1 :k/board x:1)) (assert (t:2 :k/board x:1)) (assert (t:3 :k/board x:2))
@@ -238,8 +239,9 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
 /// gather names none.
 #[dialog_common::test]
 fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
-    const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)
-        (claim (:k/board entity) :app.k/board)";
+    const HELD: &str =
+        "(claim :k/on :the app.k/on :as boolean) (claim :k/m* :the app.k/m :as natural)
+        (claim :k/board :the app.k/board :as entity)";
     let refusal = |head: &str, premises: &str| -> Result<String> {
         let text = format!(
             "{HELD} (concept (?x :k/size {head}) {premises}) (select (?x :k/on true) (?x :k/size ?n))"
@@ -360,12 +362,12 @@ fn it_refuses_a_shape_of_a_relation_a_kept_rule_reads_as_stored() -> Result<()> 
 
 /// Todos, for what tells a repeat's rows apart.
 const TODOS: &str = r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/tag text) :app.board/tag)
-(claim (:todo/board entity) :app.todo/board)
-(claim (:todo/title text) :app.todo/title)
-(claim (:board/titles any) :app.board/titles)
-(claim (:board/tags any) :app.board/tags)
+(claim :board/name :the app.board/name :as text)
+(claim :board/tag :the app.board/tag :as text)
+(claim :todo/board :the app.todo/board :as entity)
+(claim :todo/title :the app.todo/title :as text)
+(claim :board/titles :the app.board/titles :as any)
+(claim :board/tags :the app.board/tags :as any)
 "#;
 
 /// A repeat over an entity and a value read of it is told apart by the

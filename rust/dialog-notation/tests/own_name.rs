@@ -15,7 +15,7 @@ use session::Notebook;
 
 use anyhow::Result;
 
-const CLAIM: &str = "(claim (:k/n any) :app.k/n)\n(assert (t:1 :k/n 3))";
+const CLAIM: &str = "(claim :k/n :the app.k/n :as any)\n(assert (t:1 :k/n 3))";
 const HELD: &str = "(select (?t :k/n ?v))";
 
 /// Submit `texts` in turn, and expect the last refused for putting what is
@@ -60,8 +60,8 @@ async fn refused_concluding(texts: &[&str], concluding: &[&str], relation: &str)
 /// deduction.
 #[dialog_common::test]
 async fn it_refuses_a_concept_over_the_relation_of_its_name() -> Result<()> {
-    let other = "(claim (:k/o integer) :app.k/o)\n(assert (t:1 :k/o 4))";
-    let up = "(claim (:k/up entity) :app.k/up)\n(assert (t:2 :k/up t:1))";
+    let other = "(claim :k/o :the app.k/o :as integer)\n(assert (t:1 :k/o 4))";
+    let up = "(claim :k/up :the app.k/up :as entity)\n(assert (t:2 :k/up t:1))";
     for definition in [
         "(concept (?t :k/n {:left ?n}) (?t :k/n ?n))",
         "(deduce (?t :k/n {:left ?n}) (?t :k/n ?n))",
@@ -91,7 +91,7 @@ async fn it_refuses_one_through_another_concept() -> Result<()> {
 /// also where one of them is on a cycle that is broken already.
 #[dialog_common::test]
 async fn it_refuses_one_in_every_order_of_saving() -> Result<()> {
-    let claims = "(claim (:k/y any) :app.k/y)\n(claim (:k/z any) :app.k/z)";
+    let claims = "(claim :k/y :the app.k/y :as any)\n(claim :k/z :the app.k/z :as any)";
     let rules = [
         "(deduce (?t :k/z {:left ?v}) (?t :k/y {:left {:left ?v}}))",
         "(deduce (?t :k/y {:left ?v}) (?t :k/z {:left ?v}))",
@@ -124,7 +124,7 @@ async fn it_refuses_one_in_every_order_of_saving() -> Result<()> {
 /// Of a member it wraps again.
 #[dialog_common::test]
 async fn it_refuses_one_that_wraps_its_own_member() -> Result<()> {
-    let base = "(claim (:k/o integer) :app.k/o)\n(assert (t:1 :k/o 4))\n\
+    let base = "(claim :k/o :the app.k/o :as integer)\n(assert (t:1 :k/o 4))\n\
                 (concept (?t :k/n {:left ?n}) (?t :k/o ?n))";
     let own = "(concept (?t :k/n {:left {:left ?n}}) (?t :k/n {:left ?n}))";
     refused(&[base, own], "concept.k/n").await
@@ -137,7 +137,7 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
     for (texts, ask, answer) in [
         (
             [
-                "(claim (:k/c any) :app.k/n)\n(assert (t:1 :k/c 3))",
+                "(claim :k/c :the app.k/n :as any)\n(assert (t:1 :k/c 3))",
                 "(concept (?t :k/n {:left ?n}) (?t :k/c ?n))",
             ],
             HELD,
@@ -166,8 +166,8 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
 async fn it_saves_what_ran_before() -> Result<()> {
     let mut book = Notebook::open().await?;
     for text in [
-        "(claim (:k/a any) :app.k/a)\n(claim (:k/b any) :app.k/b)\n\
-         (claim (:k/s any) :app.k/s)\n(assert (t:1 :k/s 3))\n\
+        "(claim :k/a :the app.k/a :as any)\n(claim :k/b :the app.k/b :as any)\n\
+         (claim :k/s :the app.k/s :as any)\n(assert (t:1 :k/s 3))\n\
          (deduce (?t :k/a ?v) (?t :k/s ?v))",
         "(deduce (?t :k/b {:w ?v}) (?t :k/a ?v))",
         "(deduce (?t :k/a ?v) (?t :k/b {:w ?v}))",
@@ -180,7 +180,7 @@ async fn it_saves_what_ran_before() -> Result<()> {
     // The value is one that facts of another relation hold.
     let mut book = Notebook::open().await?;
     book.submit(CLAIM).await?;
-    book.submit("(claim (:k/i integer) :app.k/i)").await?;
+    book.submit("(claim :k/i :the app.k/i :as integer)").await?;
     book.submit("(deduce (?t :k/n {:left ?n}) (?t :k/n ?n) (?t :k/i ?n))")
         .await?;
 
@@ -188,8 +188,8 @@ async fn it_saves_what_ran_before() -> Result<()> {
     // absence is tested on another.
     let mut book = Notebook::open().await?;
     for text in [
-        "(claim (:k/s* any) :app.k/s)\n(claim (:k/i integer) :app.k/i)\n\
-         (claim (:k/q any) :app.k/q)",
+        "(claim :k/s* :the app.k/s :as any)\n(claim :k/i :the app.k/i :as integer)\n\
+         (claim :k/q :the app.k/q :as any)",
         "(deduce (?t :k/s* {:b {:c ?x}}) (?t :k/s* {:a ?x}))",
         "(deduce (?t :k/i 1) (?t :k/s* _))",
         "(deduce (?t :k/s* {:z 1}) (?t :k/q ?q) (unless (?t :k/i 1)))",
@@ -198,7 +198,7 @@ async fn it_saves_what_ran_before() -> Result<()> {
     }
 
     let mut book = Notebook::open().await?;
-    book.submit("(claim (:k/n* any) :app.k/n)\n(assert (t:1 :k/n* 3))")
+    book.submit("(claim :k/n* :the app.k/n :as any)\n(assert (t:1 :k/n* 3))")
         .await?;
     book.submit("(concept (?t :k/n* {:left ?n}) (?t :k/n* ?n))")
         .await?;
@@ -218,7 +218,7 @@ async fn it_takes_a_concept_that_reads_the_member_it_concludes() -> Result<()> {
         ("{:left any}", "{:left 3}"),
     ] {
         for together in [false, true] {
-            let claim = format!("(claim (:k/n {kind}) :app.k/n)");
+            let claim = format!("(claim :k/n :the app.k/n :as {kind})");
             let mut notebook = Notebook::open().await?;
             // The fact is written before the name is a concept's, which
             // nothing writes.
@@ -232,7 +232,7 @@ async fn it_takes_a_concept_that_reads_the_member_it_concludes() -> Result<()> {
             notebook.submit(&saved).await?;
             let (rows, _) = notebook.submit("(select (?t :k/n ?v))").await?;
             assert_eq!(rows, [format!("(t:1 :k/n {value})")], "{claim} {together}");
-            let errors = "(claim (:rule/error* text) :dialog.rule/error)";
+            let errors = "(claim :rule/error* :the dialog.rule/error :as text)";
             notebook.submit(errors).await?;
             let (errors, _) = notebook.submit("(select (?r :rule/error* ?e))").await?;
             assert!(errors.is_empty(), "{claim} {together}: {errors:?}");

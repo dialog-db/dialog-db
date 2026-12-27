@@ -11,11 +11,11 @@ use anyhow::Result;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:p/w entity) :xyz.p/w)
-    (claim (:k/a integer) :xyz.k/a) (claim (:m/b integer) :xyz.m/b)
-    (claim (:c/n any) :xyz.c/n) (claim (:c/m any) :xyz.c/m)
-    (claim (:s/p any) :xyz.s/p) (claim (:s/q any) :xyz.s/q)
-    (claim (:rule/quarantined* entity) :dialog.rule/quarantined)";
+const CLAIMS: &str = "(claim :p/w :the xyz.p/w :as entity)
+    (claim :k/a :the xyz.k/a :as integer) (claim :m/b :the xyz.m/b :as integer)
+    (claim :c/n :the xyz.c/n :as any) (claim :c/m :the xyz.c/m :as any)
+    (claim :s/p :the xyz.s/p :as any) (claim :s/q :the xyz.s/q :as any)
+    (claim :rule/quarantined* :the dialog.rule/quarantined :as entity)";
 
 /// Two that close a cycle which does not settle, as one counts up from what it
 /// reads, and one that passes `:m/b` along.

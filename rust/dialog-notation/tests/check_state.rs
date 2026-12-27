@@ -19,11 +19,11 @@ use session::Notebook;
 
 /// Boards and the claims a rule reading their view needs.
 const CLAIMS: &str = r#"
-(claim (:board/name text) :app.board/name)
-(claim (:list/board entity) :app.list/board)
-(claim (:list/name text) :app.list/name)
-(claim (:board/view any) :app.board/view)
-(claim (:board/busy boolean) :app.board/busy)"#;
+(claim :board/name :the app.board/name :as text)
+(claim :list/board :the app.list/board :as entity)
+(claim :list/name :the app.list/name :as text)
+(claim :board/view :the app.board/view :as any)
+(claim :board/busy :the app.board/busy :as boolean)"#;
 
 /// The board's view, kept as a shape.
 const VIEW: &str = r#"
@@ -97,12 +97,12 @@ fn it_keeps_a_shape_once_the_rule_reading_it_as_stored_is_retracted() -> Result<
 fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let document = r#"
-(claim (:card/name text) :app.card/name)
-(claim (:card/view {:html any}) :app.card/view)
-(claim (:list/name text) :app.list/name)
-(claim (:list/item* entity) :app.list/item)
-(claim (:card/title text) :app.card/title)
-(claim (:list/view any) :app.list/view)
+(claim :card/name :the app.card/name :as text)
+(claim :card/view :the app.card/view :as {:html any})
+(claim :list/name :the app.list/name :as text)
+(claim :list/item* :the app.list/item :as entity)
+(claim :card/title :the app.card/title :as text)
+(claim :list/view :the app.list/view :as any)
 (deduce (?l :list/view {:items [... #{{:title ?t}}]})
   (?l :list/name _)
   (?l :list/item* ?i)
@@ -210,7 +210,10 @@ fn it_tells_a_check_from_before_another_document_landed() -> Result<()> {
 fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     checked(&mut analyzer, CLAIMS)?;
-    checked(&mut analyzer, "(claim (:board/tag* text) :app.board/tag)")?;
+    checked(
+        &mut analyzer,
+        "(claim :board/tag* :the app.board/tag :as text)",
+    )?;
     let waiting = check(&analyzer, VIEW);
     for facts in [
         r#"(assert (b:1 :board/name "Home"))"#,
@@ -260,8 +263,8 @@ fn it_tells_the_copies_of_an_analyzer_apart() -> Result<()> {
 /// on the branch, and the rule brings its own.
 #[dialog_common::test]
 async fn it_answers_a_rule_folding_what_a_select_folded() -> Result<()> {
-    let claims = r#"(claim (:board/tag* text) :app.board/tag)
-        (claim (:board/tags {:n any}) :app.board/tags)
+    let claims = r#"(claim :board/tag* :the app.board/tag :as text)
+        (claim :board/tags :the app.board/tags :as {:n any})
         (assert (b:1 :board/tag* "a"))
         (assert (b:1 :board/tag* "b"))"#;
     let select = "(select (?b :board/tag* (count ?n)))";

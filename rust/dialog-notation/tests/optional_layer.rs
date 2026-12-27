@@ -21,12 +21,12 @@ use session::Notebook;
 /// derived, and `:doc/memo` as the primary's `:doc/note`: derived, it is in
 /// no layer, so no document has a memo in the layer it is shared with.
 const DOCUMENTS: &str = r#"
-(claim (:doc/title text) :app.doc/title)
-(claim (:doc/shared* entity) :app.doc/shared)
-(claim (:doc/pick entity) :app.doc/pick)
-(claim (:doc/lent* entity) :app.doc/lent)
-(claim (:doc/note text) :app.doc/note)
-(claim (:doc/memo text) :app.doc/memo)
+(claim :doc/title :the app.doc/title :as text)
+(claim :doc/shared* :the app.doc/shared :as entity)
+(claim :doc/pick :the app.doc/pick :as entity)
+(claim :doc/lent* :the app.doc/lent :as entity)
+(claim :doc/note :the app.doc/note :as text)
+(claim :doc/memo :the app.doc/memo :as text)
 (deduce (?d :doc/lent* ?l) (?d :doc/shared* ?l))
 (deduce (?d :doc/memo ?n) (?d :doc/note ?n))
 (assert (doc:1 :doc/title "one")) (assert (doc:1 :doc/shared* :session))
@@ -101,7 +101,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                 }
                 let rows = match notebook
                     .submit(&format!(
-                        "(claim (:seen/s{at}* text) :app.seen/s{at})
+                        "(claim :seen/s{at}* :the app.seen/s{at} :as text)
                          (deduce (?d :seen/s{at}* ?t) {body})
                          (select (?d :seen/s{at}* ?t))"
                     ))
@@ -149,7 +149,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
     // engine probes the reads as well as merging them.
     notebook
         .submit(
-            r#"(claim (:doc/aside text) :app.doc/aside)
+            r#"(claim :doc/aside :the app.doc/aside :as text)
                (assert (doc:4 :doc/aside "elsewhere" :in :session))"#,
         )
         .await?;

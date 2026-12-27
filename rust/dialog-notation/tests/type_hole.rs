@@ -27,16 +27,16 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:a/any any) :xyz.a/any)
-(claim (:a/f2 float) :xyz.a/f2)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/f float) :xyz.a/f)
-(claim (:a/t text) :xyz.a/t)
-(claim (:r/f2 float) :xyz.r/f2)
-(claim (:r/i integer) :xyz.r/i)
-(claim (:dst/any any) :xyz.dst/any)
-(claim (:app/page {:html any}) :xyz.app/page)"#;
+(claim :a/any :the xyz.a/any :as any)
+(claim :a/f2 :the xyz.a/f2 :as float)
+(claim :a/i :the xyz.a/i :as integer)
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/f :the xyz.a/f :as float)
+(claim :a/t :the xyz.a/t :as text)
+(claim :r/f2 :the xyz.r/f2 :as float)
+(claim :r/i :the xyz.r/i :as integer)
+(claim :dst/any :the xyz.dst/any :as any)
+(claim :app/page :the xyz.app/page :as {:html any})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -466,7 +466,9 @@ async fn it_reads_a_hole_beside_an_integer_as_the_number_stored() -> Result<()> 
             ("xyz.r/i", "y:1", Value::SignedInt(2)),
         ])
         .await?;
-        let (_, said) = notebook.submit("(claim (:h/v* any) :xyz.h/v)").await?;
+        let (_, said) = notebook
+            .submit("(claim :h/v* :the xyz.h/v :as any)")
+            .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let (_, said) = notebook
             .submit(&format!("(deduce ({head}) {body})"))

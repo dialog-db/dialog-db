@@ -24,23 +24,23 @@ use session::Notebook;
 
 /// A relation of each type word, `any` among them.
 const CLAIMS: &str = r#"
-(claim (:a/any any) :xyz.a/any)
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:a/f float) :xyz.a/f)
-(claim (:a/t text) :xyz.a/t)
-(claim (:a/b boolean) :xyz.a/b)
-(claim (:a/e entity) :xyz.a/e)
-(claim (:a/s symbol) :xyz.a/s)
-(claim (:a/y bytes) :xyz.a/y)
-(claim (:a/n8 natural8) :xyz.a/n8)
-(claim (:a/n64 natural64) :xyz.a/n64)
-(claim (:a/i8 integer8) :xyz.a/i8)
-(claim (:a/f2 float) :xyz.a/f2)
-(claim (:a/n16 natural16) :xyz.a/n16)
-(claim (:a/rec {:k natural :w text}) :xyz.a/rec)
-(claim (:a/opt {:k natural :c (option natural)}) :xyz.a/opt)
-(claim (:a/k keyword) :xyz.a/k)"#;
+(claim :a/any :the xyz.a/any :as any)
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/i :the xyz.a/i :as integer)
+(claim :a/f :the xyz.a/f :as float)
+(claim :a/t :the xyz.a/t :as text)
+(claim :a/b :the xyz.a/b :as boolean)
+(claim :a/e :the xyz.a/e :as entity)
+(claim :a/s :the xyz.a/s :as symbol)
+(claim :a/y :the xyz.a/y :as bytes)
+(claim :a/n8 :the xyz.a/n8 :as natural8)
+(claim :a/n64 :the xyz.a/n64 :as natural64)
+(claim :a/i8 :the xyz.a/i8 :as integer8)
+(claim :a/f2 :the xyz.a/f2 :as float)
+(claim :a/n16 :the xyz.a/n16 :as natural16)
+(claim :a/rec :the xyz.a/rec :as {:k natural :w text})
+(claim :a/opt :the xyz.a/opt :as {:k natural :c (option natural)})
+(claim :a/k :the xyz.a/k :as keyword)"#;
 
 /// The relations of [`CLAIMS`], each with what its type reads: a base
 /// type its own kind of value, a sized number every number, `any`

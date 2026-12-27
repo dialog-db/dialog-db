@@ -16,8 +16,8 @@ use dialog_repository::{Branch, Transaction};
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = r#"(claim (:r/o text) :xyz.r/o)
-(claim (:d/v text) :xyz.d/v)
+const CLAIMS: &str = r#"(claim :r/o :the xyz.r/o :as text)
+(claim :d/v :the xyz.d/v :as text)
 (concept (?t :r/item {:o ?o}) (?t :r/o ?o))"#;
 
 /// The steps of `text`, refused if any form of it is.

@@ -34,13 +34,13 @@ const KEYS: &str = include_str!("fixtures/core-form-keys.clj");
 /// Items, their tags, what is derived of them, and the commands that add
 /// one and retag one.
 const ITEMS: &str = r#"
-(claim (:item/name text) :xyz.item/name)
-(claim (:item/tag* text) :xyz.item/tag)
-(claim (:item/fresh text) :xyz.item/fresh)
-(claim (:item/named text) :xyz.item/named)
-(claim (:item/known text) :xyz.item/known)
-(claim (:item/add {:name text}) :xyz.item/add)
-(claim (:item/retag {:item entity :from text :to text}) :xyz.item/retag)
+(claim :item/name :the xyz.item/name :as text)
+(claim :item/tag* :the xyz.item/tag :as text)
+(claim :item/fresh :the xyz.item/fresh :as text)
+(claim :item/named :the xyz.item/named :as text)
+(claim :item/known :the xyz.item/known :as text)
+(claim :item/add :the xyz.item/add :as {:name text})
+(claim :item/retag :the xyz.item/retag :as {:item entity :from text :to text})
 "#;
 
 /// The rules of the example, written with the forms over `do`: adding
@@ -237,7 +237,7 @@ async fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Res
 ; A form over `do` writes{over}"
     );
     let rules = expanded(
-        &format!("(claim (:item/made {{:doc text :name entity}}) :xyz.item/made)\n{keeps}"),
+        &format!("(claim :item/made :the xyz.item/made :as {{:doc text :name entity}})\n{keeps}"),
         r#"(app/assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i))"#,
     )
     .await?;

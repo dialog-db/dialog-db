@@ -29,14 +29,14 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = r#"(claim (:t/name text) :xyz.t/name)
-    (claim (:u/name text) :xyz.u/name)
-    (claim (:t/rec {:name text :a integer :c (option text)}) :xyz.t/rec)
-    (claim (:t/num integer) :xyz.t/num)
-    (claim (:t/opt text) :xyz.t/opt)
-    (claim (:t/tag* text) :xyz.t/tag)
-    (claim (:t/at* {text entity}) :xyz.t.at)
-    (claim (:t/score* integer) :xyz.t/score)"#;
+const CLAIMS: &str = r#"(claim :t/name :the xyz.t/name :as text)
+    (claim :u/name :the xyz.u/name :as text)
+    (claim :t/rec :the xyz.t/rec :as {:name text :a integer :c (option text)})
+    (claim :t/num :the xyz.t/num :as integer)
+    (claim :t/opt :the xyz.t/opt :as text)
+    (claim :t/tag* :the xyz.t/tag :as text)
+    (claim :t/at* :the xyz.t.at :as {text entity})
+    (claim :t/score* :the xyz.t/score :as integer)"#;
 
 const HELD: &[&str] = &[
     r#"(assert (x:1 :t/name "A"))"#,
@@ -241,7 +241,7 @@ async fn selects_that_hit_neither_m1_nor_m2_answer_as_before() -> Result<()> {
 async fn serving_changes_only_the_unread_warning() -> Result<()> {
     let text = format!(
         "{CLAIMS}
-         (claim (:counter/reset {{:counter entity}}) :xyz.counter/reset)
+         (claim :counter/reset :the xyz.counter/reset :as {{:counter entity}})
          (:counter/reset! {{:counter counter:a}})
          (deduce (?x :u/name ?a) (?x :t/name ?a))
          (assert (x:9 :t/name \"Z\"))"

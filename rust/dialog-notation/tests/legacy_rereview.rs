@@ -16,14 +16,14 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:src/n natural) :xyz.src/n)
-(claim (:src/any any) :xyz.src/any)
-(claim (:dst/n natural) :xyz.dst/n)
-(claim (:dst/f float) :xyz.dst/f)
-(claim (:dst/f2 float) :xyz.dst/f2)
-(claim (:dst/any any) :xyz.dst/any)
-(claim (:app/title text) :xyz.app/title)
-(claim (:x/pair {:a any :b any}) :xyz.x/pair)"#;
+(claim :src/n :the xyz.src/n :as natural)
+(claim :src/any :the xyz.src/any :as any)
+(claim :dst/n :the xyz.dst/n :as natural)
+(claim :dst/f :the xyz.dst/f :as float)
+(claim :dst/f2 :the xyz.dst/f2 :as float)
+(claim :dst/any :the xyz.dst/any :as any)
+(claim :app/title :the xyz.app/title :as text)
+(claim :x/pair :the xyz.x/pair :as {:a any :b any})"#;
 
 fn refusals(document: &str) -> Vec<Error> {
     let analyzer = Analyzer::new()

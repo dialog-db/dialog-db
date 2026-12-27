@@ -109,8 +109,8 @@ impl<E: Writer> Replica<E> {
     }
 }
 
-const CLAIMS: &str = "(claim (:n/w* natural) :app.n/w) (claim (:h/one natural) :app.h/one)
-(claim (:h/r* natural) :app.h/r) (claim (:h/o* {:x natural :y (option natural)}) :app.h/o)";
+const CLAIMS: &str = "(claim :n/w* :the app.n/w :as natural) (claim :h/one :the app.h/one :as natural)
+(claim :h/r* :the app.h/r :as natural) (claim :h/o* :the app.h/o :as {:x natural :y (option natural)})";
 
 /// The two facts in either order, concluded by a `deduce` and by a concept,
 /// with the value that may be missing left out and kept.

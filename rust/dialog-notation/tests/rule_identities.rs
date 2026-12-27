@@ -86,16 +86,16 @@ use dialog_notation::{Analyzer, Step};
 /// The haiku todo list's view of a list as it was written before the
 /// split: the deduction folding the rows and the view reading them, two
 /// forms written by hand.
-const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :cardinality :one})
+const HAND_WRITTEN: &str = r#"(claim :list/rows :the app.list/rows :as any)
 (deduce {:when   #{(?list :list/item {?position ?todo})
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title])}
          :assert #{(?list :list/rows (list ?row by: ?position))}})
-(claim (:list/view {:html any}) {:the :app.list/view})
+(claim :list/view :the app.list/view :as {:html any})
 (view/html (?list :list/view ?view)
   (?list :list/rows ?rows)
   (?view = [:ul ?rows]))
-(claim (:todo/remove {:list entity :position text}) {:the :app.todo/remove})
+(claim :todo/remove :the app.todo/remove :as {:list entity :position text})
 (induce {:when    #{(_ :todo/remove! {:list ?list :position ?position})
                     (?list :list/item {?position ?todo})}
          :retract #{(?list :list/item {?position ?todo})}})"#;

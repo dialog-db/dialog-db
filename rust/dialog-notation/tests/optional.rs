@@ -33,10 +33,10 @@ use session::Notebook;
 /// `retired-at`, an optional `noted-at`, and a required label, as the
 /// concept `RECORD` reads them.
 const FIELDS: &str = r#"
-    (claim (:account/name text) :xyz.account/name)
-    (claim (:account/retired-at text) :xyz.account/retired-at)
-    (claim (:account/noted-at text) :xyz.account/noted-at)
-    (claim (:account/label text) :xyz.account/label)"#;
+    (claim :account/name :the xyz.account/name :as text)
+    (claim :account/retired-at :the xyz.account/retired-at :as text)
+    (claim :account/noted-at :the xyz.account/noted-at :as text)
+    (claim :account/label :the xyz.account/label :as text)"#;
 
 /// Two accounts of `FIELDS`. Alice retired in 2026 and is labelled 2026;
 /// bob has not retired, is written without the field, and is labelled x.
@@ -130,7 +130,7 @@ async fn it_reads_an_absent_variable_again_as_the_engine_does() -> Result<()> {
 }
 
 /// A `deduce` whose head says `?r`, which only an optional premise binds.
-const RETIRED_RULE: &str = "(claim (:account/retired text) :xyz.account/retired)
+const RETIRED_RULE: &str = "(claim :account/retired :the xyz.account/retired :as text)
      (deduce (?a :account/retired ?r)
        (?a :account/name _)
        (?a :account/retired-at (option ?r)))";
@@ -180,7 +180,7 @@ fn it_refuses_a_head_saying_what_only_an_optional_field_binds_in_the_authors_ter
 #[dialog_common::test]
 fn it_counts_what_a_view_template_says_as_read() {
     let text = format!(
-        "{FIELDS}{ACCOUNTS}\n(claim (:account/row {{:html any}}) :xyz.account/row)\n\
+        "{FIELDS}{ACCOUNTS}\n(claim :account/row :the xyz.account/row :as {{:html any}})\n\
          (view/html (?a :account/row ?row)\n  \
          (?a :account/name ?n)\n  \
          (?a :account/retired-at (option ?r))\n  \
@@ -281,12 +281,12 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
 /// Blocks with a name and an optional tag, a command that may leave the
 /// tag out and one that may not.
 const BLOCKS: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:blk/name text) :app.blk/name)
-(claim (:blk/tag text) :app.blk/tag)
-(claim (:blk/untag {:block entity :tag (option text)}) :app.blk/untag)
-(claim (:blk/strict {:block entity :tag text}) :app.blk/strict)
-(claim (:app/blocks {:html any}) :app.app/blocks)
+(claim :app/name :the app.app/name :as text)
+(claim :blk/name :the app.blk/name :as text)
+(claim :blk/tag :the app.blk/tag :as text)
+(claim :blk/untag :the app.blk/untag :as {:block entity :tag (option text)})
+(claim :blk/strict :the app.blk/strict :as {:block entity :tag text})
+(claim :app/blocks :the app.app/blocks :as {:html any})
 (assert (app:main :app/name "main"))
 (assert (blk:1 :blk/name "one"))
 (assert (blk:1 :blk/tag "red"))

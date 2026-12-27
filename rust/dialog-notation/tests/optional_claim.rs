@@ -13,14 +13,14 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "\
-(claim (:app/name text) :demo.app/name)
-(claim (:app/nick (option text)) :demo.app/nick)
-(claim (:app/mood (option [:good :bad])) :demo.app/mood)
-(claim (:app/pal (option entity)) :demo.app/pal)
-(claim (:app/title text) :demo.app/title)
-(claim (:app/shown text) :demo.app/shown)
-(claim (:app/seen boolean) :demo.app/seen)
-(claim (:app/go {:who entity}) :demo.app/go)";
+(claim :app/name :the demo.app/name :as text)
+(claim :app/nick :the demo.app/nick :as (option text))
+(claim :app/mood :the demo.app/mood :as (option [:good :bad]))
+(claim :app/pal :the demo.app/pal :as (option entity))
+(claim :app/title :the demo.app/title :as text)
+(claim :app/shown :the demo.app/shown :as text)
+(claim :app/seen :the demo.app/seen :as boolean)
+(claim :app/go :the demo.app/go :as {:who entity})";
 
 /// Ada has no nick; Bob has one.
 const FACTS: &str = r#"
@@ -106,8 +106,8 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            r#"(claim (:app/card {:name text :nick (option text)}) :demo.app/card)
-             (claim (:app/ask {:who entity :why (option text)}) :demo.app/ask)
+            r#"(claim :app/card :the demo.app/card :as {:name text :nick (option text)})
+             (claim :app/ask :the demo.app/ask :as {:who entity :why (option text)})
              (assert (person:ada :app/card {:name "Ada"}))
              (assert (person:bob :app/card {:name "Bob" :nick "B"}))
              (concept (?p :app/free {:name ?m :nick (option ?n)})
@@ -332,7 +332,7 @@ async fn a_stored_rule_that_reads_plainly_still_answers() -> Result<()> {
     assert_eq!(rows.len(), 2, "{rows:?}");
 
     other
-        .submit("(claim (:app/nick (option text)) :demo.app/nick)")
+        .submit("(claim :app/nick :the demo.app/nick :as (option text))")
         .await?;
     assert_eq!(other.submit(shown).await?.0, bob);
     let error = refusal(&mut other, rule).await?;
@@ -346,7 +346,7 @@ async fn a_stored_rule_that_reads_a_member_plainly_still_answers() -> Result<()>
     let (mut main, mut other) = Notebook::open_two().await?;
     let claim = |kind: &str| {
         format!(
-            "(claim (:app/card {{:name text :nick {kind}}}) :demo.app/card) (claim (:app/shown text) :demo.app/shown)"
+            "(claim :app/card :the demo.app/card :as {{:name text :nick {kind}}}) (claim :app/shown :the demo.app/shown :as text)"
         )
     };
     let rule = "(deduce (?p :app/shown ?n) (?p :app/card {:nick ?n}))";
@@ -384,7 +384,7 @@ async fn a_stored_rule_that_reads_a_member_plainly_still_answers() -> Result<()>
 async fn it_refuses_an_optional_record_and_collection() -> Result<()> {
     let mut notebook = notebook().await?;
     for kind in ["{:t text}", "{text text}"] {
-        let text = format!("(claim (:app/card (option {kind})) :demo.app/card)");
+        let text = format!("(claim :app/card :the demo.app/card :as (option {kind}))");
         let error = refusal(&mut notebook, &text).await?;
         assert!(
             matches!(&error, Error::Refused(said) if said.contains("say it of the members")),
@@ -392,7 +392,7 @@ async fn it_refuses_an_optional_record_and_collection() -> Result<()> {
         );
     }
     notebook
-        .submit("(claim (:app/card {:t (option text)}) :demo.app/card)")
+        .submit("(claim :app/card :the demo.app/card :as {:t (option text)})")
         .await?;
     Ok(())
 }
@@ -405,8 +405,8 @@ async fn it_refuses_an_optional_value_a_claim_says_is_always_there() -> Result<(
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            "(claim (:app/card {:name text :nick (option text)}) :demo.app/card)
-             (claim (:app/tag* text) :demo.app/tag)",
+            "(claim :app/card :the demo.app/card :as {:name text :nick (option text)})
+             (claim :app/tag* :the demo.app/tag :as text)",
         )
         .await?;
     let effect = |name: &str, fact: &str| {

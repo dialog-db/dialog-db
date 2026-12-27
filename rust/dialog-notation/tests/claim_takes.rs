@@ -30,7 +30,7 @@ const SIMPLE: [&str; 7] = [
 const PARTS: [&str; 7] = ["[1 2]", "[]", "'(1 2)", "{:k 1}", "{}", "#{1 2}", "#{}"];
 
 fn claims(star: &str, kind: &str) -> String {
-    format!("(claim (:c/go natural) :xyz.c/go) (claim (:c/v{star} {kind}) :xyz.c/v)")
+    format!("(claim :c/go :the xyz.c/go :as natural) (claim :c/v{star} :the xyz.c/v :as {kind})")
 }
 
 /// The ways to write `value` in the relation's own name.
@@ -105,7 +105,10 @@ fn it_refuses_one_in_a_member_and_under_several_claims() -> Result<()> {
                 "{write}: {found:?}"
             );
         }
-        let two = format!("{} (claim (:c/v text) :xyz.c/w)", claims("", "natural"));
+        let two = format!(
+            "{} (claim :c/v :the xyz.c/w :as text)",
+            claims("", "natural")
+        );
         for write in ways("", value) {
             let found = refusals(&format!("{two} {write}"))?;
             assert!(
@@ -127,7 +130,7 @@ fn it_refuses_one_in_a_member_and_under_several_claims() -> Result<()> {
 #[dialog_common::test]
 async fn it_takes_one_by_a_claim_of_any() -> Result<()> {
     for value in PARTS {
-        for more in ["", "(claim (:c/v natural) :xyz.c/w)"] {
+        for more in ["", "(claim :c/v :the xyz.c/w :as natural)"] {
             let mut notebook = Notebook::open().await?;
             let claims = format!("{} {more}", claims("", "any"));
             notebook

@@ -16,8 +16,8 @@ use dialog_notation::live::Live;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:c/n* integer) :xyz.c/n) (claim (:c/up entity) :xyz.c/up)
-(claim (:k/r* any) :app.k/r) (claim (:out/any* any) :app.out/any)";
+const CLAIMS: &str = "(claim :c/n* :the xyz.c/n :as integer) (claim :c/up :the xyz.c/up :as entity)
+(claim :k/r* :the app.k/r :as any) (claim :out/any* :the app.out/any :as any)";
 
 /// The concept, its second definition reading it: of the entity itself, or
 /// of its parent.

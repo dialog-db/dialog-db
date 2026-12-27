@@ -22,11 +22,12 @@ use session::Notebook;
 /// Things to answer: 15 are checked one by one, 16 and more by one read.
 const COUNTS: [usize; 4] = [15, 16, 17, 60];
 
-const CLAIMS: &str = "(claim (:g/a natural) :xyz.g/a) (claim (:g/mark text) :xyz.g/mark)
-    (claim (:g/next* entity) :xyz.g/next) (claim (:g/none text) :xyz.g/none)
-    (claim (:g/one any) :xyz.g/one) (claim (:g/two any) :xyz.g/two)
-    (claim (:d/marked* text) :xyz.d/marked) (claim (:d/plain* text) :xyz.d/plain)
-    (claim (:d/reach* entity) :xyz.d/reach)";
+const CLAIMS: &str =
+    "(claim :g/a :the xyz.g/a :as natural) (claim :g/mark :the xyz.g/mark :as text)
+    (claim :g/next* :the xyz.g/next :as entity) (claim :g/none :the xyz.g/none :as text)
+    (claim :g/one :the xyz.g/one :as any) (claim :g/two :the xyz.g/two :as any)
+    (claim :d/marked* :the xyz.d/marked :as text) (claim :d/plain* :the xyz.d/plain :as text)
+    (claim :d/reach* :the xyz.d/reach :as entity)";
 
 /// The rows `select` answers over `rules`, of `count` things `e:0` on.
 /// Each has its number under `:g/a`, in memory and in the session. In
@@ -192,9 +193,9 @@ async fn it_drops_the_same_of_every_two_number_types() -> Result<()> {
         for (named, named_is) in HELD {
             for many in ["", "*"] {
                 let rules = format!(
-                    "(claim (:u/n{many} {row}) :xyz.u/n) (claim (:u/m{many} {named}) :xyz.u/m)
-                     (claim (:u/k* any) :xyz.u/k) (claim (:u/r* any) :xyz.u/r)
-                     (claim (:u/s* any) :xyz.u/s) (deduce (?x :u/r* ?v) (?x :u/m{many} ?v))
+                    "(claim :u/n{many} :the xyz.u/n :as {row}) (claim :u/m{many} :the xyz.u/m :as {named})
+                     (claim :u/k* :the xyz.u/k :as any) (claim :u/r* :the xyz.u/r :as any)
+                     (claim :u/s* :the xyz.u/s :as any) (deduce (?x :u/r* ?v) (?x :u/m{many} ?v))
                      (deduce (?x :u/s* ?v) (?x :u/m{many} ?v) (?x :u/k* ?v))"
                 );
                 let reads = [
@@ -271,11 +272,11 @@ impl Rng {
     }
 }
 
-const RANDOM: &str = "(claim (:h/n any) :xyz.h/n) (claim (:h/w any) :xyz.h/w)
-    (claim (:h/m* any) :xyz.h/m) (claim (:h/o any) :xyz.h/o)
-    (claim (:h/p any) :xyz.h/p) (claim (:h/q any) :xyz.h/q)
-    (claim (:h/d* any) :xyz.h/d) (claim (:h/e* any) :xyz.h/e)
-    (claim (:h/log* {text any}) :xyz.h.log)
+const RANDOM: &str = "(claim :h/n :the xyz.h/n :as any) (claim :h/w :the xyz.h/w :as any)
+    (claim :h/m* :the xyz.h/m :as any) (claim :h/o :the xyz.h/o :as any)
+    (claim :h/p :the xyz.h/p :as any) (claim :h/q :the xyz.h/q :as any)
+    (claim :h/d* :the xyz.h/d :as any) (claim :h/e* :the xyz.h/e :as any)
+    (claim :h/log* :the xyz.h.log :as {text any})
     (concept (?x :h/pair {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q ?b))
     (concept (?x :h/part {:a ?a :b ?b}) (?x :h/p ?a) (?x :h/q (option ?b)))
     (deduce (?x :h/d* ?v) (?x :h/m* ?v :in _))

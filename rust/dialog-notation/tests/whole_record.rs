@@ -14,20 +14,20 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error, Mistyped, Step};
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:out/r* {:a text}) :xyz.out/r)
-    (claim (:out/may* {:a text :b (option natural)}) :xyz.out/may)
-    (claim (:in/r* {:b natural}) :xyz.in/r)
-    (claim (:in/same* {:a text}) :xyz.in/same)
-    (claim (:in/more* {:a text :b natural}) :xyz.in/more)
-    (claim (:in/may* {:a (option text)}) :xyz.in/may)
-    (claim (:in/kind* {:a natural}) :xyz.in/kind)
-    (claim (:in/any* {:a any}) :xyz.in/any)
-    (claim (:out/both* {:a text :b natural}) :xyz.out/both)
-    (claim (:out/l* {:a [:x :y]}) :xyz.out/l)
-    (claim (:in/list* {:a [:x :y]}) :xyz.in/list)
-    (claim (:in/t text) :xyz.in/t)
-    (claim (:in/n natural) :xyz.in/n)
-    (claim (:do/clean {:on entity}) :xyz.do/clean)";
+const CLAIMS: &str = "(claim :out/r* :the xyz.out/r :as {:a text})
+    (claim :out/may* :the xyz.out/may :as {:a text :b (option natural)})
+    (claim :in/r* :the xyz.in/r :as {:b natural})
+    (claim :in/same* :the xyz.in/same :as {:a text})
+    (claim :in/more* :the xyz.in/more :as {:a text :b natural})
+    (claim :in/may* :the xyz.in/may :as {:a (option text)})
+    (claim :in/kind* :the xyz.in/kind :as {:a natural})
+    (claim :in/any* :the xyz.in/any :as {:a any})
+    (claim :out/both* :the xyz.out/both :as {:a text :b natural})
+    (claim :out/l* :the xyz.out/l :as {:a [:x :y]})
+    (claim :in/list* :the xyz.in/list :as {:a [:x :y]})
+    (claim :in/t :the xyz.in/t :as text)
+    (claim :in/n :the xyz.in/n :as natural)
+    (claim :do/clean :the xyz.do/clean :as {:on entity})";
 
 /// Submit `rule` after [`CLAIMS`] and assert that it is refused as a value of
 /// another type than its claim's, and that nothing of it is kept.
@@ -77,7 +77,8 @@ async fn it_refuses_a_whole_record_its_claim_does_not_describe() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_value_that_is_no_record() -> Result<()> {
     refused("(deduce (?t :out/r* ?v) (?t :in/t ?v))").await?;
-    refused("(claim (:out/t* text) :xyz.out/t) (deduce (?t :out/t* ?v) (?t :in/same* ?v))").await
+    refused("(claim :out/t* :the xyz.out/t :as text) (deduce (?t :out/t* ?v) (?t :in/same* ?v))")
+        .await
 }
 
 /// A concept with no written claim says nothing of the record it gives, so
@@ -263,7 +264,8 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
 /// of a record. What the refusal says to write concludes what fits alone.
 #[dialog_common::test]
 async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
-    let facts = "(claim (:in/w* any) :xyz.in/w) (claim (:out/any* {:a any}) :xyz.out/any)
+    let facts =
+        "(claim :in/w* :the xyz.in/w :as any) (claim :out/any* :the xyz.out/any :as {:a any})
          (assert (c:3 :in/any* {:a 1})) (assert (c:3 :in/any* {:a \"t\"}))
          (assert (c:3 :in/w* 5)) (assert (c:3 :in/w* {:b 1})) (assert (c:3 :in/w* {:a \"w\"}))
          (assert (c:3 :in/w* {:a 7})) (assert (c:3 :in/w* {:a :zz}))
@@ -299,7 +301,7 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
         assert_eq!(concluded(&followed, "out/r*").await?, [expected], "{whole}");
     }
     // A keyword is no type word, and is written with its type as they are.
-    let into = format!("{facts} (claim (:out/k* {{:a keyword}}) :xyz.out/k)");
+    let into = format!("{facts} (claim :out/k* :the xyz.out/k :as {{:a keyword}})");
     for read in ["(?x :in/w* ?v)", "(?x :k/w* ?v)"] {
         let program = format!("{into} (deduce (?x :out/k* ?v) {read})");
         let whole = misfit(&program).await?.whole.expect("a record is written");
@@ -504,7 +506,7 @@ async fn it_takes_back_a_record_through_the_claim_it_is_retracted_from() -> Resu
         // What a rule stored before the check, and a peer, may have left.
         notebook
             .submit(
-                "(claim (:raw/r* any) :xyz.out/r)
+                "(claim :raw/r* :the xyz.out/r :as any)
                  (assert (c:1 :raw/r* {:b 1})) (assert (c:1 :out/r* {:a \"x\"}))",
             )
             .await?;

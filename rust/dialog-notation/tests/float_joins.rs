@@ -14,13 +14,13 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:a/f float) :xyz.a/f)
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:a/u any) :xyz.a/u)
-(claim (:a/t text) :xyz.a/t)
-(claim (:hit/yes boolean) :xyz.hit/yes)
-(claim (:hit/stored boolean) :xyz.hit/stored)"#;
+(claim :a/f :the xyz.a/f :as float)
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/i :the xyz.a/i :as integer)
+(claim :a/u :the xyz.a/u :as any)
+(claim :a/t :the xyz.a/t :as text)
+(claim :hit/yes :the xyz.hit/yes :as boolean)
+(claim :hit/stored :the xyz.hit/stored :as boolean)"#;
 
 /// The subjects `premises` hold of in each form, `(form, subjects)`.
 async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTreeSet<String>)>> {

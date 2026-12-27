@@ -14,8 +14,8 @@ use dialog_notation::live::Live;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:c/n* integer) :mx.c/n) (claim (:k/r* integer) :mx.k/r)
-(claim (:o/m* integer) :mx.o/m) (claim (:o/none entity) :mx.o/none)";
+const CLAIMS: &str = "(claim :c/n* :the mx.c/n :as integer) (claim :k/r* :the mx.k/r :as integer)
+(claim :o/m* :the mx.o/m :as integer) (claim :o/none :the mx.o/none :as entity)";
 
 const RULE: &str = "(deduce (?x :k/r* ?v) (?x :c/n* ?v))";
 

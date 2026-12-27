@@ -38,8 +38,8 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Error {
 /// Notebooks and their blocks: one with two, one whose two keys hold one
 /// block, and one with none.
 const NOTEBOOKS: &str = r#"
-    (claim (:nb/title text) :xyz.nb/title)
-    (claim (:nb/blocks* {position entity}) :xyz.nb)
+    (claim :nb/title :the xyz.nb/title :as text)
+    (claim :nb/blocks* :the xyz.nb :as {position entity})
     (assert (nb:1 :nb/title "Field notes"))
     (assert (nb:1 :nb/blocks* {"N1" block:a}))
     (assert (nb:1 :nb/blocks* {"N2" block:b}))

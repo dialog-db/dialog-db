@@ -13,10 +13,10 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-    (claim (:todo/title text) :app.todo/title)
-    (claim (:todo/flag text) :app.todo/flag)
-    (claim (:todo/raw any) :app.todo/raw)
-    (claim (:todo/plain any) :app.todo/plain)";
+    (claim :todo/title :the app.todo/title :as text)
+    (claim :todo/flag :the app.todo/flag :as text)
+    (claim :todo/raw :the app.todo/raw :as any)
+    (claim :todo/plain :the app.todo/plain :as any)";
 
 /// `t:1` has a flag, in its record too; `t:2` has none in either; `t:3` has
 /// one in its record alone, and `t:4` one that its record lacks.
@@ -155,7 +155,7 @@ async fn it_concludes_a_member_a_premise_requires() -> Result<()> {
     notebook.submit(TODOS).await?;
     notebook
         .submit(
-            "(claim (:todo/copy text) :app.todo/copy)
+            "(claim :todo/copy :the app.todo/copy :as text)
              (deduce (?t :todo/copy (text ?y))
                (?t :todo/flag (option ?y)) (?t :todo/raw {:y ?y}))",
         )
@@ -367,9 +367,9 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
             let mut notebook = Notebook::open().await?;
             notebook
                 .submit(
-                    r#"(claim (:todo/title text) :xyz.todo/title)
-                       (claim (:todo/flag text) :xyz.todo/flag)
-                       (claim (:todo/other text) :xyz.todo/other)
+                    r#"(claim :todo/title :the xyz.todo/title :as text)
+                       (claim :todo/flag :the xyz.todo/flag :as text)
+                       (claim :todo/other :the xyz.todo/other :as text)
                        (assert (t:1 :todo/title "has both"))
                        (assert (t:1 :todo/flag "f"))
                        (assert (t:1 :todo/other "f"))

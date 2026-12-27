@@ -14,17 +14,17 @@ use dialog_notation::{Analyzer, Error, Step};
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:c/a* [:done :todo]) :xyz.c/a)
-    (claim (:c/a* [:done :huge]) :xyz.c/b)
-    (claim (:c/any any) :xyz.c/any)
-    (claim (:c/entity* entity) :xyz.c/entity)
-    (claim (:c/keyword* keyword) :xyz.c/keyword)
-    (claim (:c/text* text) :xyz.c/text)
-    (claim (:c/one any) :xyz.c/one)
-    (claim (:c/r* {:m any :n (option any)}) :xyz.c/r)
-    (claim (:c/keyed* {text any}) :xyz.c.keyed)
-    (claim (:out/v* any) :xyz.out/v)
-    (claim (:out/done* [:done :todo]) :xyz.out/done)";
+const CLAIMS: &str = "(claim :c/a* :the xyz.c/a :as [:done :todo])
+    (claim :c/a* :the xyz.c/b :as [:done :huge])
+    (claim :c/any :the xyz.c/any :as any)
+    (claim :c/entity* :the xyz.c/entity :as entity)
+    (claim :c/keyword* :the xyz.c/keyword :as keyword)
+    (claim :c/text* :the xyz.c/text :as text)
+    (claim :c/one :the xyz.c/one :as any)
+    (claim :c/r* :the xyz.c/r :as {:m any :n (option any)})
+    (claim :c/keyed* :the xyz.c.keyed :as {text any})
+    (claim :out/v* :the xyz.out/v :as any)
+    (claim :out/done* :the xyz.out/done :as [:done :todo])";
 
 /// What `text` is refused with beside [`CLAIMS`], or the rules it is.
 fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
@@ -132,12 +132,12 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
 async fn it_answers_no_case_another_claim_stored() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for line in [
-        "(claim (:x/a* [:done :todo]) :xyz.x/a)",
-        "(claim (:out/v* any) :xyz.out/v)",
-        "(claim (:out/w* any) :xyz.out/w)",
+        "(claim :x/a* :the xyz.x/a :as [:done :todo])",
+        "(claim :out/v* :the xyz.out/v :as any)",
+        "(claim :out/w* :the xyz.out/w :as any)",
         "(deduce (?t :out/v* ?v) (?t :x/a* ?v))",
         "(deduce (?t :out/w* ?v) (?t :x/a* ([:done :todo] ?v)))",
-        "(claim (:x/b* [:done :huge]) :xyz.x/a)",
+        "(claim :x/b* :the xyz.x/a :as [:done :huge])",
         "(assert (t:1 :x/b* :huge))",
         "(assert (t:1 :x/b* :done))",
     ] {
@@ -163,7 +163,8 @@ async fn it_answers_no_case_another_claim_stored() -> Result<()> {
 /// of the other answers the other, and the other written answers nothing.
 #[dialog_common::test]
 async fn it_filters_before_the_election() -> Result<()> {
-    let claims = "(claim (:x/state keyword) :xyz.x/state) (claim (:out/v* any) :xyz.out/v)";
+    let claims =
+        "(claim :x/state :the xyz.x/state :as keyword) (claim :out/v* :the xyz.out/v :as any)";
     let (mut main, mut other) = Notebook::open_two().await?;
     other.submit(claims).await?;
     other.submit("(assert (t:1 :x/state :draft))").await?;
@@ -221,8 +222,11 @@ async fn it_types_a_variable_in_every_premise() -> Result<()> {
         ("(?t :c/any (text ?v)) (?t :out/current* ?w) (?v = ?w)", 0),
     ] {
         for rule_first in [true, false] {
-            let mut notebook =
-                open(&["(claim (:out/current* any) :xyz.out/current)", current]).await?;
+            let mut notebook = open(&[
+                "(claim :out/current* :the xyz.out/current :as any)",
+                current,
+            ])
+            .await?;
             let rule = format!("(deduce (?t :out/v* ?v) {body})");
             if rule_first {
                 notebook.submit(&rule).await?;
@@ -382,8 +386,8 @@ fn it_says_that_a_listing_in_a_write_types_no_read() -> Result<()> {
         let write = |written: &str, read: &str| {
             let rule = text.replace("WRITTEN", written).replace("READ", read);
             format!(
-                "(claim (:out/r* {{:s [:done :todo]}}) :xyz.out/r) \
-                 (claim (:v/p {{:html any}}) :xyz.v/p) {rule}"
+                "(claim :out/r* :the xyz.out/r :as {{:s [:done :todo]}}) \
+                 (claim :v/p :the xyz.v/p :as {{:html any}}) {rule}"
             )
         };
         for read in ["?v", listed] {
@@ -503,7 +507,7 @@ fn relisted(body: &mut serde_json::Value, change: &dyn Fn(&mut serde_json::Value
 
 /// The rules of `notebook`'s branch set aside as no rule, with why.
 async fn invalid(notebook: &mut Notebook) -> Result<Vec<String>> {
-    let read = "(claim (:rule/invalid* text) :dialog.rule/invalid)
+    let read = "(claim :rule/invalid* :the dialog.rule/invalid :as text)
                 (select (?r :rule/invalid* ?why))";
     Ok(notebook.submit(read).await?.0)
 }
@@ -516,7 +520,7 @@ async fn it_answers_a_peers_rule_with_no_claim_for_its_relation() -> Result<()> 
     let rule = compiled("(deduce (?t :out/v* ?v) (?t :c/any ([:done :todo] ?v)))")?;
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit("(claim (:out/v* any) :xyz.out/v) (claim (:x/any any) :xyz.c/any)")
+        .submit("(claim :out/v* :the xyz.out/v :as any) (claim :x/any :the xyz.c/any :as any)")
         .await?;
     for fact in ["t:1 :x/any :done", "t:2 :x/any :huge", "t:3 :x/any 5"] {
         notebook.submit(&format!("(assert ({fact}))")).await?;
@@ -708,13 +712,13 @@ fn it_tells_listings_of_a_blank_apart() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_the_listing_of_a_variable_nothing_else_uses() -> Result<()> {
     let mut notebook = open(&[
-        "(claim (:c/n any) :xyz.c/n)",
-        "(claim (:c/m* any) :xyz.c/m)",
-        "(claim (:c/next* entity) :xyz.c/next)",
-        "(claim (:d/one any) :xyz.d/one)",
-        "(claim (:d/m* any) :xyz.d/m)",
-        "(claim (:d/r* any) :xyz.d/r)",
-        "(claim (:out/holds* any) :xyz.out/holds)",
+        "(claim :c/n :the xyz.c/n :as any)",
+        "(claim :c/m* :the xyz.c/m :as any)",
+        "(claim :c/next* :the xyz.c/next :as entity)",
+        "(claim :d/one :the xyz.d/one :as any)",
+        "(claim :d/m* :the xyz.d/m :as any)",
+        "(claim :d/r* :the xyz.d/r :as any)",
+        "(claim :out/holds* :the xyz.out/holds :as any)",
         "(deduce (?t :d/one ?v) (?t :c/one ?v))",
         "(deduce (?t :d/m* ?v) (?t :c/m* ?v))",
         "(deduce (?t :d/r* ?v) (?t :c/m* ?v))",
@@ -800,9 +804,9 @@ async fn it_reads_the_listing_of_a_variable_nothing_else_uses() -> Result<()> {
 /// wrote a case, and whichever is elected, the listing of either finds it.
 #[dialog_common::test]
 async fn it_filters_before_the_election_within_unless() -> Result<()> {
-    let claims = "(claim (:c/n* any) :xyz.c/n) (claim (:c/one any) :xyz.c/one)
-        (claim (:c/m* any) :xyz.c/m) (claim (:d/one any) :xyz.d/one)
-        (claim (:out/v* any) :xyz.out/v) (deduce (?t :d/one :a) (?t :c/m* :a))
+    let claims = "(claim :c/n* :the xyz.c/n :as any) (claim :c/one :the xyz.c/one :as any)
+        (claim :c/m* :the xyz.c/m :as any) (claim :d/one :the xyz.d/one :as any)
+        (claim :out/v* :the xyz.out/v :as any) (deduce (?t :d/one :a) (?t :c/m* :a))
         (deduce (?t :d/one :b) (?t :c/m* :b))";
     let (mut main, mut other) = Notebook::open_two().await?;
     other.submit(claims).await?;
@@ -858,9 +862,9 @@ async fn it_reads_a_listing_within_a_cycle_of_rules() -> Result<()> {
     for (kind, holds) in [("[:a]", true), ("[:c]", false), ("text", false)] {
         for term in ["_", "?v"] {
             let mut notebook = open(&[
-                "(claim (:c/m* any) :xyz.c/m)",
-                "(claim (:c/next* entity) :xyz.c/next)",
-                "(claim (:d/r* any) :xyz.d/r)",
+                "(claim :c/m* :the xyz.c/m :as any)",
+                "(claim :c/next* :the xyz.c/next :as entity)",
+                "(claim :d/r* :the xyz.d/r :as any)",
                 "(deduce (?t :d/r* ?v) (?t :c/m* ?v))",
                 &format!("(deduce (?t :d/r* 1) (?t :c/next* ?n) (?n :d/r* ({kind} {term})))"),
                 "(assert (t:1 :c/m* :a))",
@@ -892,7 +896,7 @@ async fn it_holds_where_unless_reads_another_type_than_the_constant() -> Result<
                 &format!("(concept (?t :k/v* {{:v ?v}}) {tied})"),
                 "(assert (t:1 :c/any 1))",
                 &format!("(assert (t:1 :c/one {stored}))"),
-                "(claim (:out/e* any) :xyz.out/e)",
+                "(claim :out/e* :the xyz.out/e :as any)",
                 &format!("(effect {effect} (assert (?t :out/e* ?v)))"),
             ])
             .await?;
@@ -917,8 +921,8 @@ async fn it_holds_where_unless_reads_another_type_than_the_constant() -> Result<
 /// it anything outside. A rule and a select agree on each.
 #[dialog_common::test]
 async fn it_leaves_a_record_and_the_other_side_of_unless_to_the_elected_value() -> Result<()> {
-    let claims = "(claim (:c/n* any) :xyz.c/n) (claim (:c/one any) :xyz.c/one)
-        (claim (:c/r {:m any}) :xyz.c/r) (claim (:out/v* any) :xyz.out/v)";
+    let claims = "(claim :c/n* :the xyz.c/n :as any) (claim :c/one :the xyz.c/one :as any)
+        (claim :c/r :the xyz.c/r :as {:m any}) (claim :out/v* :the xyz.out/v :as any)";
     let (mut main, mut other) = Notebook::open_two().await?;
     for (notebook, case) in [(&mut other, "a"), (&mut main, "b")] {
         notebook.submit(claims).await?;
@@ -1033,9 +1037,9 @@ async fn it_reads_the_cases_of_a_concept_with_no_claim() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_outside_unless_as_without_the_type_within() -> Result<()> {
     let mut notebook = open(&[
-        "(claim (:c/entry {text any}) :xyz.c.entry)",
-        "(claim (:c/v any) :xyz.c/v)",
-        "(claim (:c/no any) :xyz.c/no)",
+        "(claim :c/entry :the xyz.c.entry :as {text any})",
+        "(claim :c/v :the xyz.c/v :as any)",
+        "(claim :c/no :the xyz.c/no :as any)",
         "(assert (t:1 :c/v :a))",
         "(assert (t:1 :c/v \"a\"))",
         "(assert (t:1 :c/entry {\"k\" :a}))",
@@ -1190,7 +1194,7 @@ async fn it_reads_a_listing_in_an_induce_and_in_a_view() -> Result<()> {
         (assert (t:1 :c/text* \"a\")) (assert (t:2 :c/text* \"b\")) (assert (t:3 :c/text* \"c\"))";
     let read = "(?t :c/text* _)";
     let listed = "(?t :c/any ([:done :todo] _))";
-    let view = "(claim (:v/p {:html any}) :xyz.v/p) (view/html (?t :v/p [:p \"x\"])";
+    let view = "(claim :v/p :the xyz.v/p :as {:html any}) (view/html (?t :v/p [:p \"x\"])";
     let (seen, page) = ("(select (?t :out/v* :seen))", "(select (?t :v/p _))");
     for (rule, select, answered) in [
         (
