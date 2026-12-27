@@ -7,7 +7,7 @@
 //! (?item :grocery/done ?done)
 //! ; resolves, through (claim (:grocery/done boolean)
 //! ;                     {:the :demo.grocery/done :cardinality :one}), to
-//! (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
+//! (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //! ```
 //!
 //! - The layer is the claim's, `:channel` for a command; with none, a
@@ -21,7 +21,7 @@
 //!   or a name under one of them: any other names no layer, which the
 //!   engine refuses a rule for at install, and is refused here, read or
 //!   written, [`Error::UnknownLayer`].
-//! - The relation is `claim/one` or `claim/many`, as the claim's
+//! - The relation is `claim-one` or `claim-many`, as the claim's
 //!   cardinality says.
 //! - A read types a variable or a hole by the claim, `(boolean ?done)`;
 //!   a constant carries its own type, and a write's value is what binds
@@ -41,20 +41,20 @@
 //!   refused, [`Error::Subjectless`], or [`Error::Undeclared`] where no
 //!   claim declares its relation.
 //! - The derivation of an invocation, `({:relation :todo/create
-//!   :payload {…}} entity/from ?invocation)`, names its relation by its
+//!   :payload {…}} entity-from ?invocation)`, names its relation by its
 //!   short name; it resolves to the attribute of the claim the payload
 //!   fits, and the payload is typed as the write's value is
 //!   ([`super::claim::invocation`]):
 //!
 //!   ```clj
 //!   (induce {:when   #{({:relation :todo/create :payload {:list list:home
-//!                        :title "Buy milk" :position "a"}} entity/from ?invocation)}
+//!                        :title "Buy milk" :position "a"}} entity-from ?invocation)}
 //!            :assert #{(?invocation :todo/create
 //!                        {:list list:home :title "Buy milk" :position "a"})}})
 //!   ; resolves to
 //!   (induce {:when   #{({:relation :app.todo/create :payload {:list list:home
-//!                        :title "Buy milk" :position "a"}} entity/from ?invocation)}
-//!            :assert #{(:channel claim/one
+//!                        :title "Buy milk" :position "a"}} entity-from ?invocation)}
+//!            :assert #{(:channel claim-one
 //!                        {:the :app.todo/create :of ?invocation
 //!                         :is {:list list:home :title "Buy milk" :position "a"}})}})
 //!   ```
@@ -68,7 +68,7 @@
 //!   ```clj
 //!   (?view = [:input {:onchange (?invocation :grocery/toggle {:item ?item})}])
 //!   ; resolves to
-//!   (?view = [:input {:onchange (:channel claim/one
+//!   (?view = [:input {:onchange (:channel claim-one
 //!                                 {:the :demo.grocery/toggle :of ?invocation
 //!                                  :is {:item ?item}})}])
 //!   ```
@@ -85,7 +85,7 @@ use crate::written::Segment;
 use super::claim::{Claim, Field, Relations, Type};
 use super::compile::key_name;
 use super::core::{Core, Kind, Member};
-use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
+use super::primitive::{Definition, Fact, Premise, Selector, The};
 use super::{
     Refusal, Refusals, fact_parts, formula_parts, is_fact, keyword, listing, member, option, typed,
     written_type,
@@ -172,48 +172,6 @@ pub(crate) enum Role {
     Retract,
     /// Concluded by a `deduce`.
     Conclude,
-}
-
-/// Where a read that names no layer reads (decision A', taken by agents
-/// 2026-12-20, to confirm).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Unmarked {
-    /// A read evaluated directly, a `select`'s or a premise of an
-    /// `induce`: `:in :memory`, the primary, for a stored relation and a
-    /// deduced one alike.
-    Memory,
-    /// A member of a definition's body, a concept's, a view's or a
-    /// `deduce`'s: the layer the definition is read in, a blank the
-    /// engine fills as it evaluates the definition within that layer.
-    Within,
-}
-
-impl Unmarked {
-    /// Where a body of a rule of `kind` reads what names no layer.
-    pub(crate) fn of(kind: Kind) -> Self {
-        match kind {
-            Kind::Deduce => Unmarked::Within,
-            Kind::Induce | Kind::Assert | Kind::Retract => Unmarked::Memory,
-        }
-    }
-
-    /// The layer a read naming none is given.
-    fn layer(self) -> Syntax {
-        match self {
-            Unmarked::Memory => keyword(crate::primitive::MEMORY),
-            Unmarked::Within => Syntax::Blank,
-        }
-    }
-
-    /// The layer a read written `:in _` is given, every layer: said, in
-    /// a definition, as the layer the definition is read in fills a
-    /// member that says none. A direct read is read in no other.
-    fn every(self) -> Syntax {
-        match self {
-            Unmarked::Memory => Syntax::Blank,
-            Unmarked::Within => super::primitive::every(),
-        }
-    }
 }
 
 /// Resolve `core` through the claims `relations` declares: a fact it
@@ -307,7 +265,6 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         keys: core.keys.clone(),
     };
     let demanded = demands(core, relations);
-    let unmarked = Unmarked::of(core.kind);
     // A number written out that a comparison sets against a variable read
     // as a float is spelled as that float type's nearest value, which is
     // what Dialog-DB compares it as (`super::view::compared_nearest`).
@@ -337,7 +294,7 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
                 ..member.clone()
             });
             let member = near.as_ref().unwrap_or(member);
-            let (premise, used) = narrowed_premise(member, relations, &demanded, &types, unmarked)?;
+            let (premise, used) = narrowed_premise(member, relations, &demanded, &types)?;
             let premise = match set {
                 "when" => typed_coalesce(premise, &when, &demanded, &types)
                     .map_err(|error| (member.written(&[]), error))?,
@@ -386,7 +343,7 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         ("retract", &core.retract, &mut primitive.retract),
     ] {
         for (at, member) in members.iter().enumerate() {
-            match concluded(core, set, member, role, relations, unmarked) {
+            match concluded(core, set, member, role, relations) {
                 Ok((fact, used)) => {
                     uses.extend(used.map(|used| Use {
                         produced: (set.into(), at),
@@ -554,12 +511,9 @@ fn concluded(
     member: &Member,
     role: Role,
     relations: &Relations,
-    unmarked: Unmarked,
 ) -> Result<(Fact, Option<Use>), Refusal> {
     if let Some(fact) = primitive_fact(member)? {
-        if role == Role::Write
-            && (fact.layer == Syntax::Blank || fact.layer == super::primitive::every())
-        {
+        if matches!(role, Role::Write | Role::Retract) && fact.layer == Syntax::Blank {
             return Err((
                 member.written(&[Segment::Operator]),
                 Error::Unplaced(member.form.to_string()),
@@ -583,20 +537,24 @@ fn concluded(
         return Ok((fact, None));
     }
     if !is_fact(&member.form) {
-        return Err((
-            member.written(&[]),
-            Error::Refused(format!(
+        let error = match formula_parts(&member.form) {
+            // A pick by the name it had.
+            Some((_, name, _)) if name.starts_with("claim/") => {
+                Error::unknown_formula(&member.form.to_string(), name)
+            }
+            _ => Error::Refused(format!(
                 "{} is no fact: what a rule writes is written `(subject :relation value)`",
                 member.form
             )),
-        ));
+        };
+        return Err((member.written(&[]), error));
     }
     let role = match (role, set) {
         (Role::Write, "retract") => Role::Retract,
         (role, _) => role,
     };
-    let (mut fact, used, claim) = resolved(member, relations, role, unmarked)?;
-    if role == Role::Write {
+    let (mut fact, used, claim) = resolved(member, relations, role)?;
+    if matches!(role, Role::Write | Role::Retract) {
         fact.is = through(fact.is, &claim.value);
     }
     placed(&fact, member)?;
@@ -747,7 +705,7 @@ fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refu
 /// send is, by every premise that binds it ([`super::view::bound_types`]):
 /// a fact's claim, an election or a fold, an `=` to a value, a list or a
 /// record written out, and a formula by what the engine makes of its
-/// inputs, `math/difference` of two naturals an integer. A number is
+/// inputs, `math-difference` of two naturals an integer. A number is
 /// typed by its kind and its size ([`super::claim::number_holds`]): an
 /// integer concluded into a natural, a float into an integer, a natural
 /// into a float, or an unsized value into a sized field, is refused, but
@@ -1430,7 +1388,6 @@ fn narrowed_premise(
     relations: &Relations,
     demanded: &Demands,
     types: &std::collections::BTreeMap<String, super::view::Bound>,
-    unmarked: Unmarked,
 ) -> Result<(Premise, Option<Use>), Refusal> {
     if let Some(form) = narrowed_equality(&member.form, demanded, types)
         .map_err(|error| (member.written(&[]), error))?
@@ -1439,12 +1396,12 @@ fn narrowed_premise(
             form,
             ..member.clone()
         };
-        return premise(&member, relations, unmarked);
+        return premise(&member, relations);
     }
     if demanded.asked.is_empty() || primitive_fact(member)?.is_some() || !is_fact(&member.form) {
-        return premise(member, relations, unmarked);
+        return premise(member, relations);
     }
-    let (mut fact, used, claim) = resolved(member, relations, Role::Read, unmarked)?;
+    let (mut fact, used, claim) = resolved(member, relations, Role::Read)?;
     placed(&fact, member)?;
     let kind = match &claim.value {
         Type::Keyed { value, .. } => value.as_ref(),
@@ -2589,7 +2546,7 @@ fn unlisted(
                     ),
                     Bound::Read(kind) => Some(kind.form().to_string()),
                     Bound::Constant(constant) => Some(constant.to_string()),
-                    Bound::Output(name) if name == "entity/from" => Some("entity".to_string()),
+                    Bound::Output(name) if name == "entity-from" => Some("entity".to_string()),
                     Bound::Output(name) => Some(format!("the output of `{name}`")),
                 })
                 .chain(shared.clone())
@@ -2617,7 +2574,7 @@ fn unlisted(
 /// assert when the event fires, a fact inside a value
 /// (`guide/src/definitions.md`, "Resolving and inlining", E3). It
 /// resolves through its claim as a fact a rule writes does: the write,
-/// `(:channel claim/one {:the :demo.grocery/toggle :of ?invocation
+/// `(:channel claim-one {:the :demo.grocery/toggle :of ?invocation
 /// :is {:item ?item}})`, stands where the handler was written. What
 /// derives its entity, when it was written with none, is among the
 /// premises already ([`super::subject`]). A refusal of a handler is said at the
@@ -2719,9 +2676,8 @@ fn within(
                         // written: one written with no subject,
                         // `(:relation {…})`, was given one, so its parts
                         // are not where the fact has them.
-                        let (fact, mut used) =
-                            fact(&handler, relations, Role::Write, Unmarked::Within)
-                                .map_err(|(_, error)| (member.written(&path), error))?;
+                        let (fact, mut used) = fact(&handler, relations, Role::Write)
+                            .map_err(|(_, error)| (member.written(&path), error))?;
                         used.inside = inside;
                         sent.push(used);
                         return Ok((key.clone(), fact.form()));
@@ -2747,14 +2703,13 @@ fn primitive_fact(member: &Member) -> Result<Option<Fact>, Refusal> {
 pub(crate) fn premise(
     member: &Member,
     relations: &Relations,
-    unmarked: Unmarked,
 ) -> Result<(Premise, Option<Use>), Refusal> {
     if let Some(fact) = primitive_fact(member)? {
         placed(&fact, member)?;
         return Ok((Premise::Fact(Box::new(fact)), None));
     }
     if is_fact(&member.form) {
-        let (fact, used) = fact(member, relations, Role::Read, unmarked)?;
+        let (fact, used) = fact(member, relations, Role::Read)?;
         placed(&fact, member)?;
         return Ok((Premise::Fact(Box::new(fact)), Some(used)));
     }
@@ -2786,7 +2741,7 @@ pub(crate) fn premise(
 }
 
 /// `premise` with the relation the derivation of an invocation names,
-/// `({:relation :todo/create :payload {…}} entity/from ?invocation)`,
+/// `({:relation :todo/create :payload {…}} entity-from ?invocation)`,
 /// resolved: its short name the attribute of the claim the payload fits,
 /// and the payload typed as a write of that claim holds it
 /// ([`super::claim::invocation`]), with the use of the relation. A
@@ -2805,7 +2760,7 @@ fn derivation(
     else {
         return Ok((premise, None));
     };
-    if name != "entity/from" {
+    if name != "entity-from" {
         return Ok((premise, None));
     }
     let get = |wanted: &str| {
@@ -2869,14 +2824,14 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
     };
     let tree = premise.form();
     match name.as_str() {
-        "entity/from" => match premise {
+        "entity-from" => match premise {
             Premise::Formula {
                 input: Syntax::Map(_),
                 ..
             } => Ok(()),
             Premise::Formula { input, .. } => Err(Error::Refused(format!(
-                "{tree} derives an entity from {input}: `entity/from` takes a record, \
-                 `({{:todo ?t}} entity/from ?e)`"
+                "{tree} derives an entity from {input}: `entity-from` takes a record, \
+                 `({{:todo ?t}} entity-from ?e)`"
             ))),
             _ => Ok(()),
         },
@@ -2887,19 +2842,11 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
              concept, `(concept (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, \
              grouped by the rest of its record"
         ))),
-        other => Err(Error::Unsupported(format!(
-            "{tree} applies the formula {other}: the formulas are {}, `entity/from` and {}",
-            CONSTRAINTS
-                .iter()
-                .map(|name| format!("`{name}`"))
-                .collect::<Vec<_>>()
-                .join(", "),
-            ENGINE_FORMULAS
-                .iter()
-                .map(|(name, _)| format!("`{name}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
+        asked if crate::supplied::NAMES.contains(&asked) => Err(Error::Unsupported(format!(
+            "{tree} applies the formula {asked}, which is asked in a `select` alone: its code is \
+             the notation's, and no stored rule can hold it"
         ))),
+        other => Err(Error::unknown_formula(&tree.to_string(), other)),
     }
 }
 
@@ -2911,9 +2858,14 @@ pub(crate) fn fact(
     member: &Member,
     relations: &Relations,
     role: Role,
-    unmarked: Unmarked,
 ) -> Result<(Fact, Use), Refusal> {
-    resolved(member, relations, role, unmarked).map(|(fact, used, _)| (fact, used))
+    resolved(member, relations, role).map(|(fact, used, _)| (fact, used))
+}
+
+/// Whether `layer` is the channel, or a named one, `channel:outbox`.
+fn is_channel(layer: &Syntax) -> bool {
+    layer.as_label() == Some(crate::primitive::CHANNEL)
+        || matches!(layer, Syntax::Constant(Value::Entity(at)) if at.as_str().starts_with("channel:"))
 }
 
 /// [`fact`], and the claim it resolved through.
@@ -2921,7 +2873,6 @@ fn resolved(
     member: &Member,
     relations: &Relations,
     role: Role,
-    unmarked: Unmarked,
 ) -> Result<(Fact, Use, Claim), Refusal> {
     let form = &member.form;
     let Some((subject, relation, value)) = fact_parts(form) else {
@@ -3034,18 +2985,25 @@ fn resolved(
                 )),
             ));
         }
-        match at {
-            Syntax::Blank => unmarked.every(),
-            at => at.clone(),
+        // What a concept or a view concludes is in no layer, so a read of
+        // it in one would find nothing: the layer is named on the premises
+        // that read stored facts.
+        let everywhere = *at == Syntax::Blank || at.as_label() == Some(crate::primitive::MEMORY);
+        if role == Role::Read
+            && !everywhere
+            && !is_channel(at)
+            && let Some(relation) = relations.concluded(&claim.the)
+        {
+            return Err((at_layer(), Error::InNoLayer(relation, at.to_string())));
         }
+        at.clone()
     } else {
         match (&claim.layer, role) {
             (Some(layer), _) => keyword(layer),
             (None, Role::Write | Role::Retract) => keyword(crate::primitive::MEMORY),
-            // A read naming no layer reads where `unmarked` says: the
-            // primary, read directly, or the layer its definition is
-            // read in.
-            (None, Role::Read) => unmarked.layer(),
+            // A read naming no layer reads the primary, in a definition
+            // as anywhere, whatever layer the definition is read in.
+            (None, Role::Read) => keyword(crate::primitive::MEMORY),
             (None, Role::Conclude) => Syntax::Blank,
         }
     };
@@ -3059,8 +3017,7 @@ fn resolved(
     // no layer sees the send for the round it holds, a recursive
     // concept's own premise among them (to confirm: refusing the concept
     // instead where a handler sends into its claim).
-    let channel = layer.as_label() == Some(crate::primitive::CHANNEL)
-        || matches!(&layer, Syntax::Constant(Value::Entity(at)) if at.as_str().starts_with("channel:"));
+    let channel = is_channel(&layer);
     if matches!(role, Role::Write | Role::Retract)
         && !channel
         && let Some(error) = relations.derived_write(&claim.the, form)
@@ -3207,11 +3164,11 @@ fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
 }
 
 /// `written`, the value an effect or an assert stores in a field of
-/// `kind`, said to be of the field's type where that is a number type,
+/// `kind`, or a retraction takes out of one, said to be of the field's type where that is a number type,
 /// sized or not, `(integer ?k)` or `(integer 4)`. The commit compares a
 /// number with the one its cell holds through the type it is written
-/// through, so that an integer 4 leaves a 4.3 as it is (#1510), and a
-/// stored rule keeps no claim to learn the type from.
+/// through, so that an integer 4 leaves a 4.3 as it is (#1510) and
+/// retracting it takes the 4.3 out, and a stored rule keeps no claim to learn the type from.
 fn through(written: Syntax, kind: &Type) -> Syntax {
     let kind = match kind {
         Type::Keyed { value, .. } => value,
@@ -3937,7 +3894,7 @@ pub(crate) fn tied_across_number_types(
 /// `(?p :a/n ?x) (?q :a/i ?x)` matches where the integer is the natural,
 /// by exact value (#1078).
 /// What a formula makes and a value written out are values as a read is
-/// (#1288): `({:of ?n :with 1} math/sum ?x) (?p :a/t ?x)` of a text claim
+/// (#1288): `({:of ?n :with 1} math-sum ?x) (?p :a/t ?x)` of a text claim
 /// matches nothing either. A number of any type is one here: which numbers
 /// two number types share is said of claims alone.
 pub(crate) fn read_as_disjoint_types(
@@ -4759,12 +4716,8 @@ pub(crate) fn constant_type(constant: &Value) -> Type {
 
 /// Resolve the facts of a body that is asked, a `select`'s: each
 /// relation of a fact read.
-pub(crate) fn body(
-    member: &Member,
-    relations: &Relations,
-    unmarked: Unmarked,
-) -> Result<Fact, Refusal> {
-    let (fact, _) = fact(member, relations, Role::Read, unmarked)?;
+pub(crate) fn body(member: &Member, relations: &Relations) -> Result<Fact, Refusal> {
+    let (fact, _) = fact(member, relations, Role::Read)?;
     placed(&fact, member)?;
     Ok(fact)
 }

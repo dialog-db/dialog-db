@@ -67,17 +67,17 @@ fn mistyped(refused: &[Error], declared: &str) -> bool {
     matches!(refused, [Error::Mistyped(m)] if m.variable == "?r" && m.declared == declared)
 }
 
-/// Ruling (2026-12-15): `({:of ?x :with 1.0} math/sum ?n)` with `?x`
+/// Ruling (2026-12-15): `({:of ?x :with 1.0} math-sum ?n)` with `?x`
 /// natural flowing into a natural field is accepted, and it must run:
 /// the natural field reads the sum.
 #[dialog_common::test]
 async fn it_accepts_and_runs_a_sum_with_a_whole_float_literal_into_a_natural() -> Result<()> {
-    let rule = "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with 1.0} math/sum ?r))";
+    let rule = "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with 1.0} math-sum ?r))";
     let refused = refusals(rule);
     assert!(refused.is_empty(), "{refused:?}");
     let send = sending(
         "(:app/n! {:n ?r})",
-        "(?p :src/n ?x) ({:of ?x :with 1.0} math/sum ?r)",
+        "(?p :src/n ?x) ({:of ?x :with 1.0} math-sum ?r)",
     );
     let refused = refusals(&send);
     assert!(refused.is_empty(), "send: {refused:?}");
@@ -92,7 +92,7 @@ async fn it_accepts_and_runs_a_sum_with_a_whole_float_literal_into_a_natural() -
 /// types it `float` (a literal with a point wins) and refuses it.
 #[dialog_common::test]
 async fn it_accepts_a_sum_of_literals_into_a_natural() -> Result<()> {
-    let rule = "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of 2 :with 1.0} math/sum ?r))";
+    let rule = "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of 2 :with 1.0} math-sum ?r))";
     let refused = refusals(rule);
     assert!(refused.is_empty(), "{refused:?}");
     let rows = run(rule, "(assert (e:1 :src/n 9))", "(select (?p :dst/n ?v))").await?;
@@ -308,12 +308,12 @@ fn it_takes_lists_differing_only_by_how_a_number_is_written_as_no_conflict() {
 #[dialog_common::test]
 fn it_refuses_inexact_literals_and_mixed_kinds_in_a_formula_as_mistyped() {
     for rule in [
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with 1.5} math/sum ?r))",
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with -1} math/sum ?r))",
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :times -1} math/product ?r))",
-        "(deduce (?p :dst/i ?r) (?p :src/i ?x) ({:of ?x :times 0.5} math/product ?r))",
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) (?p :src/i ?y) ({:of ?x :with ?y} math/sum ?r))",
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) (?p :src/f ?y) ({:of ?x :with ?y} math/sum ?r))",
+        "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with 1.5} math-sum ?r))",
+        "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with -1} math-sum ?r))",
+        "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :times -1} math-product ?r))",
+        "(deduce (?p :dst/i ?r) (?p :src/i ?x) ({:of ?x :times 0.5} math-product ?r))",
+        "(deduce (?p :dst/n ?r) (?p :src/n ?x) (?p :src/i ?y) ({:of ?x :with ?y} math-sum ?r))",
+        "(deduce (?p :dst/n ?r) (?p :src/n ?x) (?p :src/f ?y) ({:of ?x :with ?y} math-sum ?r))",
     ] {
         let refused = refusals(rule);
         assert!(
@@ -323,7 +323,7 @@ fn it_refuses_inexact_literals_and_mixed_kinds_in_a_formula_as_mistyped() {
     }
 }
 
-/// Regression from aee5b96bf: there `math/sum` was `Bound::Number`, which
+/// Regression from aee5b96bf: there `math-sum` was `Bound::Number`, which
 /// fit only a number or `any` field, so a sum sent into a text field was
 /// refused at the check. Now a sum with an operand read from `any` is
 /// untyped (`arithmetic` returns `None`), and the text field accepts it;
@@ -331,10 +331,10 @@ fn it_refuses_inexact_literals_and_mixed_kinds_in_a_formula_as_mistyped() {
 /// refuses. The same sum concluded into a text relation is accepted too.
 #[dialog_common::test]
 fn it_refuses_a_sum_sent_or_concluded_into_text() {
-    let binds = "(?p :src/any ?x) ({:of ?x :with 1} math/sum ?r)";
+    let binds = "(?p :src/any ?x) ({:of ?x :with 1} math-sum ?r)";
     let refused = refusals(&sending("(:app/t! {:t ?r})", binds));
     assert!(mistyped(&refused, "text"), "send: {refused:?}");
-    let rule = "(deduce (?p :dst/t ?r) (?p :src/any ?x) ({:of ?x :with 1} math/sum ?r))";
+    let rule = "(deduce (?p :dst/t ?r) (?p :src/any ?x) ({:of ?x :with 1} math-sum ?r))";
     let refused = refusals(rule);
     assert!(mistyped(&refused, "text"), "{rule}: {refused:?}");
 }

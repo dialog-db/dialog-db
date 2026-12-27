@@ -184,7 +184,7 @@ impl Running {
                         .input
                         .name()
                         .and_then(|variable| row.standing_of(variable));
-                    (value, standing, row.layers())
+                    (value, standing)
                 }
                 // An absent input is skipped by every fold.
                 Ok(Binding::Absent) => continue,
@@ -234,9 +234,8 @@ impl Running {
                     row.bind(&out, value)?
                 }
                 Accumulator::Extreme { chosen, .. } => match chosen {
-                    Some(((value, standing, layers), _)) => {
+                    Some(((value, standing), _)) => {
                         row.bind(&out, value.clone())?;
-                        row.read_from_each(layers);
                         // A chosen value stands as the fact it was bound
                         // from, as a fold of the rows cites it.
                         if let Some(standing) = standing {
@@ -312,7 +311,7 @@ impl Accumulator {
                 let Ok(bytes) = encode(&input.0) else {
                     return false;
                 };
-                let Some(((value, standing, layers), chosen_bytes)) = chosen.as_ref() else {
+                let Some(((value, standing), chosen_bytes)) = chosen.as_ref() else {
                     return match step {
                         Step::Add => {
                             *chosen = Some((input, bytes));
@@ -334,12 +333,9 @@ impl Accumulator {
                 let behind = prefers(entry, None, incumbent, candidate);
                 // What a fold of the rows keeps between the two: its
                 // choice over every row is the greatest under one total
-                // order (the value, its standing, its bytes, then the
-                // layers it was read from), so taking rows one at a time
-                // chooses the same.
-                let tied = chosen_bytes
-                    .cmp(&bytes)
-                    .then_with(|| input.2.preference(layers));
+                // order (the value, its standing, then its bytes), so
+                // taking rows one at a time chooses the same.
+                let tied = chosen_bytes.cmp(&bytes);
                 let same = !ahead && !behind && tied.is_eq();
                 let wins = ahead || (!behind && tied.is_gt());
                 match step {
@@ -373,7 +369,6 @@ mod tests {
 
     use super::*;
     use crate::reduce::ReduceEntry;
-    use dialog_corpus::{Entity, LayerId};
 
     fn row(group: &str, value: Option<Value>) -> Match {
         let mut row = Match::new();
@@ -458,7 +453,6 @@ mod tests {
             Aggregator::Min,
             Aggregator::Max,
         ];
-        let layers: [Entity; 2] = ["session:".parse()?, "memory:a".parse()?];
         let mut random = Random(0x5eed_0001);
         let mut stepped = 0;
         for aggregator in aggregators {
@@ -469,13 +463,7 @@ mod tests {
                 for step in 0..300 {
                     let add = rows.is_empty() || random.below(3) != 0;
                     let changed = if add {
-                        let mut added = row("a", values[random.below(values.len())].clone());
-                        for layer in &layers[..random.below(3)] {
-                            added.read_from(Some(LayerId::of(layer)));
-                        }
-                        if random.below(2) == 0 {
-                            added.read_from(Some(LayerId::of(&layers[1])));
-                        }
+                        let added = row("a", values[random.below(values.len())].clone());
                         rows.push(added.clone());
                         added
                     } else {
@@ -501,14 +489,6 @@ mod tests {
                     }
                     if let Some(value) = &value {
                         let expected = folded(&reduce, &rows);
-                        let whole = reduce.clone().fold_rows(&rows);
-                        if let (Some(row), Ok(whole)) = (value.finish(&reduce)?, whole) {
-                            assert_eq!(
-                                row.layers().as_slice(),
-                                whole[0].layers().as_slice(),
-                                "{aggregator}, step {step}: the layers of the row chosen"
-                            );
-                        }
                         match running(&reduce, value)? {
                             Some(binding) => assert_eq!(
                                 Ok(Some(binding)),
