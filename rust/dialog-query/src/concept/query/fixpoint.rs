@@ -59,7 +59,8 @@ use super::nesting::Descent;
 use super::rules::Installed;
 use super::turn::Turn;
 use super::{ConceptQuery, Election};
-use crate::attribute::{LayersRead, Relation, The};
+use crate::attribute::query::PROBE_LOOKAHEAD;
+use crate::attribute::{AttributeQuery, LayersRead, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
 use crate::error::EvaluationError;
@@ -82,14 +83,18 @@ use crate::{Entity, Environment, Value};
 use core::fmt;
 use core::{iter, mem};
 use dialog_capability::Provider;
+use dialog_corpus::selector::Constrained;
+use dialog_corpus::{Holding, Likelihood, Lookahead, Preload, PreloadRequest, Selector};
 use futures_util::TryStreamExt;
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
+use std::future::{Future as _, poll_fn};
 use std::ops::Deref;
 use std::pin::pin;
 use std::slice;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::task::Poll;
 
 /// One derived conclusion: operand name to value. Operands resolved
 /// to `Absent` (optional fields) are omitted.
@@ -1983,8 +1988,9 @@ where
         for stage in &mut stages.settled {
             partials = match stage {
                 Stage::Plan(plan) => evaluate_stage(plan, partials, env, descent).await?,
-                Stage::Lookup(plan, of, rows) => {
-                    look_up(plan, of, rows, partials, env, descent).await?
+                Stage::Lookup(plan, of, rows, ready) => {
+                    let ahead = Some((&mut stages.ahead, &ready[..]));
+                    look_up(plan, of, rows, partials, ahead, env, descent).await?
                 }
                 Stage::Sibling(index) => light(held.join(partials, split, *index))?,
             };
@@ -2052,6 +2058,11 @@ where
         });
         if let Some((at, _, _, by)) = first {
             let (_, premise) = ready.remove(at);
+            let beside = ready.iter().map(|(_, it)| it);
+            let asked = iter::once(&premise)
+                .chain(beside)
+                .filter_map(|it| Asks::of(it, &scope))
+                .collect::<Vec<_>>();
             base.extend(ready);
             // Planned about the entity alone, as its rows answer for every
             // other binding.
@@ -2070,12 +2081,13 @@ where
                 false => plan,
             };
             let mut rows = HashMap::new();
-            partials = look_up(&plan, &of, &mut rows, partials, env, descent).await?;
+            let ahead = Some((&mut stages.ahead, &asked[..]));
+            partials = look_up(&plan, &of, &mut rows, partials, ahead, env, descent).await?;
             if plan.binds.iter().any(|name| !scope.contains(name)) {
                 latest = plan.binds.clone();
             }
             scope.absorb(&plan.binds);
-            stages.settled.push(Stage::Lookup(plan, of, rows));
+            stages.settled.push(Stage::Lookup(plan, of, rows, asked));
         } else if !ready.is_empty() {
             let ready = ready.into_iter().map(|(_, premise)| premise).collect();
             let plan = Planner::with_types(ready, types.clone())
@@ -2149,7 +2161,12 @@ enum Stage {
     Plan(Conjunction),
     /// Lookups of what is stored of the entity a variable holds, kept with
     /// their rows by the entity.
-    Lookup(Conjunction, Term<Any>, HashMap<Entity, Vec<Match>>),
+    Lookup(
+        Conjunction,
+        Term<Any>,
+        HashMap<Entity, Vec<Match>>,
+        Vec<Asks>,
+    ),
     Sibling(usize),
 }
 
@@ -2184,12 +2201,117 @@ impl ByScope {
 #[derive(Default)]
 struct Stages {
     settled: Vec<Stage>,
+    ahead: Ahead,
     /// Whether to keep the rows of lookups by an entity: a rule of a recursion
     /// that makes values asks for those of the same few again for each made.
     /// Such a rule is joined from the whole of [`SplitRule::base`].
     keeping: bool,
     /// Whether the rule makes values, which are then bounded.
     makes: bool,
+}
+
+/// A lookup that can run, by what it reads of an entity.
+struct Asks {
+    by: Term<Any>,
+    read: AttributeQuery,
+}
+
+impl Asks {
+    /// `premise`, where it is a lookup by what `scope` binds.
+    fn of(premise: &Premise, scope: &Environment) -> Option<Asks> {
+        let by = looks_up(premise, scope)?.term().clone();
+        match premise {
+            Premise::Assert(Proposition::Attribute(read)) => Some(Asks {
+                by,
+                read: (**read).clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// What this reads of the entity `partial` holds.
+    fn selector(&self, partial: &Match) -> Option<Selector<Constrained>> {
+        let Ok(Binding::Present(entity @ Value::Entity(_))) = partial.lookup(&self.by) else {
+            return None;
+        };
+        let mut about = Match::new();
+        about.bind(&self.by, entity).ok()?;
+        self.read.resolved_selector(&about).ok()
+    }
+}
+
+/// How many reads one lookup guesses the lookups after it will make.
+const GUESSES: usize = 16;
+
+/// What the lookups of a body ask for beside the one that is waited for.
+///
+/// Each lookup waits for the one before it, and within one each entity for the
+/// one before it. On a replica that holds none of the facts that is a round
+/// trip each, though the entities are known already. So once a lookup has to
+/// wait, what it reads of its other entities is asked for too, and what the
+/// other lookups that could run read of them ([`Preload`]).
+///
+/// - Nothing waits for what is asked for here, and one that cannot be had is
+///   no error of the body: the lookup that needs it finds that out.
+/// - A lookup reads what is asked of its own entities unless it fails first.
+///   They are all it has, at most [`PROBE_LOOKAHEAD`] each time it waits.
+/// - Whether another lookup is made at all is a guess, as this one may leave
+///   no row. So at most [`GUESSES`] such reads are asked for, each of no more
+///   than the two ends of its range ([`Likelihood::Maybe`]), and none where
+///   this one waits for nothing or the env fetches nothing on a guess.
+#[derive(Default)]
+struct Ahead {
+    needed: HashSet<Selector<Constrained>>,
+    guessed: HashSet<Selector<Constrained>>,
+    /// Whether the env takes no hints, so that none is composed.
+    refused: bool,
+}
+
+impl Ahead {
+    /// Ask for what the first of `ready` reads of the entities `own` hold, and
+    /// for what the others read of those `rows` hold.
+    async fn ask<'a, Env>(&mut self, ready: &[Asks], own: &[&Match], rows: &[Match], env: &'a Env)
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some((first, others)) = ready.split_first() else {
+            return;
+        };
+        if self.refused {
+            return;
+        }
+        let holding = Holding::default();
+        let outlook = Provider::<Lookahead>::execute(env, holding).await;
+        let Some(likelihood) = outlook.likelihood else {
+            return;
+        };
+        let mut requests = Vec::new();
+        for selector in own.iter().filter_map(|row| first.selector(row)) {
+            if self.needed.insert(selector.clone()) {
+                requests.push(PreloadRequest {
+                    selector,
+                    likelihood,
+                });
+            }
+        }
+        if likelihood == Likelihood::Likely {
+            let guesses = rows
+                .iter()
+                .flat_map(|row| others.iter().filter_map(|it| it.selector(row)))
+                .filter(|it| !self.needed.contains(it) && self.guessed.insert(it.clone()))
+                .take(GUESSES);
+            requests.extend(guesses.map(|selector| PreloadRequest {
+                selector,
+                likelihood: Likelihood::Maybe,
+            }));
+        }
+        for request in requests {
+            if !Provider::<Preload>::execute(env, request).await {
+                self.refused = true;
+                return;
+            }
+        }
+    }
 }
 
 /// What a lookup reads by ([`looks_up`]): the variable that holds the entity
@@ -2239,6 +2361,7 @@ async fn look_up<'a, Env>(
     of: &Term<Any>,
     held: &mut HashMap<Entity, Vec<Match>>,
     partials: Vec<Match>,
+    mut ahead: Option<(&mut Ahead, &[Asks])>,
     env: &'a Env,
     descent: &Descent<'a>,
 ) -> Result<Vec<Match>, EvaluationError>
@@ -2247,10 +2370,16 @@ where
 {
     let mut next = Vec::new();
     let mut joined = Joined::of(Limit::kept());
-    for partial in partials {
+    // Up to where what is read of the entities was asked for ahead, and which
+    // they were.
+    let mut asked = 0;
+    let mut awaited = HashSet::new();
+    for (at, partial) in partials.iter().enumerate() {
         let weight = partial.is_bounded().then(|| partial.weight());
         let Ok(Binding::Present(Value::Entity(entity))) = partial.lookup(of) else {
-            next.extend(evaluate_counted(plan, vec![partial], &mut joined, env, descent).await?);
+            next.extend(
+                evaluate_counted(plan, vec![partial.clone()], &mut joined, env, descent).await?,
+            );
             continue;
         };
         if !held.contains_key(&entity) {
@@ -2258,7 +2387,35 @@ where
             // Where the premise reads values of another type, no fact it reads
             // names an entity.
             let rows = match about.bind(of, Value::Entity(entity.clone())) {
-                Ok(()) => evaluate_stage(plan, vec![about], env, descent).await?,
+                Ok(()) => {
+                    let mut reading = pin!(evaluate_stage(plan, vec![about], env, descent));
+                    let now = poll_fn(|context| Poll::Ready(reading.as_mut().poll(context)));
+                    match now.await {
+                        Poll::Ready(rows) => rows?,
+                        Poll::Pending => {
+                            if let Some((ahead, ready)) = &mut ahead {
+                                let rows = &partials[at..];
+                                let rows = &rows[..rows.len().min(PROBE_LOOKAHEAD)];
+                                let guesses = if asked == 0 { rows } else { &[] };
+                                asked = asked.max(at + 1);
+                                let mut own = Vec::new();
+                                while own.len() < PROBE_LOOKAHEAD && asked < partials.len() {
+                                    let row = &partials[asked];
+                                    asked += 1;
+                                    if let Ok(Binding::Present(Value::Entity(it))) = row.lookup(of)
+                                        && it != entity
+                                        && !held.contains_key(&it)
+                                        && awaited.insert(it)
+                                    {
+                                        own.push(row);
+                                    }
+                                }
+                                ahead.ask(ready, &own, guesses, env).await;
+                            }
+                            reading.await?
+                        }
+                    }
+                }
                 Err(_) => Vec::new(),
             };
             held.insert(entity.clone(), rows);
@@ -2783,6 +2940,7 @@ where
                                 .entry((node.clone(), at, delta_index))
                                 .or_insert_with(|| Stages {
                                     settled: Vec::new(),
+                                    ahead: Ahead::default(),
                                     keeping: !making.is_empty(),
                                     makes: making.contains(&split.rule.compiled_identity()),
                                 }),
@@ -2876,6 +3034,7 @@ where
                 &mut steps,
                 &mut Stages {
                     settled: Vec::new(),
+                    ahead: Ahead::default(),
                     keeping: !making.is_empty(),
                     makes,
                 },
@@ -3262,6 +3421,7 @@ where
             none,
             &mut Stages {
                 settled: Vec::new(),
+                ahead: Ahead::default(),
                 keeping: true,
                 makes: true,
             },

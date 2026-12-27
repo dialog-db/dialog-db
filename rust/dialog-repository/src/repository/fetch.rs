@@ -315,7 +315,8 @@ where
 /// process, and ranked at the hint's likelihood there, so warming never
 /// takes a site's slot from a demand read. The scope is the selector's exact key range; a subtree the
 /// range cannot touch is never fetched, and warming a conservative
-/// superset at the edges is harmless.
+/// superset at the edges is harmless. Of a range that may not be read at all
+/// ([`Likelihood::Maybe`]) only the paths to its two ends are fetched.
 async fn warm_source(
     source: Source,
     routes: &Routes,
@@ -342,7 +343,11 @@ async fn warm_source(
 
     let manifest = tree.manifest(&storage).await?;
     let range = selector_range(selector, &manifest);
-    let scope = [range.start().as_ref().to_vec()..=range.end().as_ref().to_vec()];
+    let (start, end) = (range.start().as_ref(), range.end().as_ref());
+    let scope = match likelihood {
+        Likelihood::Maybe => vec![start.to_vec()..=start.to_vec(), end.to_vec()..=end.to_vec()],
+        Likelihood::Needed | Likelihood::Likely => vec![start.to_vec()..=end.to_vec()],
+    };
 
     let visits = tree.traverse_available_within(&storage, &scope);
     futures_util::pin_mut!(visits);

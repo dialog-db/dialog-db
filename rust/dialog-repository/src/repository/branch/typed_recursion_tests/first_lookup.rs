@@ -11,11 +11,11 @@ use anyhow::Context as _;
 use dialog_corpus::Cardinality;
 use serde_json::{Value as Json, json};
 
-fn var(name: &str) -> Json {
+pub(super) fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
 }
 
-fn read(the: &str, of: &str, is: Json) -> Json {
+pub(super) fn read(the: &str, of: &str, is: Json) -> Json {
     json!({
         "assert": { "the": { "symbol:": the }, "cardinality": "many" },
         "where": { "of": var(of), "is": is }
@@ -36,7 +36,7 @@ fn counts(when: Vec<Json>) -> Result<DeductiveRule> {
 }
 
 /// One more than each count of `?a` under `most`, where `beside` holds.
-fn counting(most: u128, beside: Vec<Json>) -> Result<DeductiveRule> {
+pub(super) fn counting(most: u128, beside: Vec<Json>) -> Result<DeductiveRule> {
     let mut when = vec![
         read("n/count", "a", var("m")),
         json!({ "assert": "<", "where": { "of": var("m"), "with": { "natural:": most } } }),
@@ -50,7 +50,7 @@ fn counting(most: u128, beside: Vec<Json>) -> Result<DeductiveRule> {
 }
 
 /// The rule, what it starts from, and the counts it starts at.
-fn installed(rule: DeductiveRule) -> Result<Changes> {
+pub(super) fn installed(rule: DeductiveRule) -> Result<Changes> {
     let mut changes = Changes::new();
     counts(vec![read("n/start", "a", var("n"))])?.assert(&mut changes);
     rule.assert(&mut changes);
@@ -63,7 +63,7 @@ fn installed(rule: DeductiveRule) -> Result<Changes> {
     Ok(changes)
 }
 
-fn names(changes: &mut Changes, the: &str, of: String, is: String) -> Result<()> {
+pub(super) fn names(changes: &mut Changes, the: &str, of: String, is: String) -> Result<()> {
     let is = Value::Entity(is.parse()?);
     changes.associate(the.parse()?, of.parse()?, is, Cardinality::Many);
     Ok(())
@@ -89,7 +89,7 @@ async fn polled(rule: DeductiveRule, facts: &[(&str, String, String)]) -> Result
 }
 
 /// A read of a thing written in the rule: that `of` names it by `the`.
-fn written(the: &str, of: &str) -> Json {
+pub(super) fn written(the: &str, of: &str) -> Json {
     read(the, of, json!({ "entity:": "e:1" }))
 }
 

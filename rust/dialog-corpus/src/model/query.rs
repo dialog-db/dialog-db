@@ -114,7 +114,9 @@ pub enum Likelihood {
     /// The evaluation will read this range unless it fails first.
     Likely,
     /// The evaluation may read this range; a decision point ahead may
-    /// abandon it.
+    /// abandon it. Only the blocks its two ends lie in are fetched, with
+    /// those that lead to them: all of a short range, and a few blocks of a
+    /// long one that nobody may read.
     Maybe,
 }
 

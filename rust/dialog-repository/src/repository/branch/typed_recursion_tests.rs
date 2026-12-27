@@ -49,6 +49,8 @@ mod installs;
 mod itself;
 mod left_out;
 #[cfg(not(target_arch = "wasm32"))]
+mod looks_ahead;
+#[cfg(not(target_arch = "wasm32"))]
 mod offline;
 #[cfg(not(target_arch = "wasm32"))]
 mod reach;
