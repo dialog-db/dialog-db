@@ -3,13 +3,9 @@
 //! first does.
 
 use anyhow::{Context as _, Result, bail};
-use dialog_common::{Held, Holds as _};
 use dialog_corpus::{
     Cardinality, Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
 };
-use dialog_credentials::{Credential, SignerCredential};
-use dialog_effects::credential::prelude::*;
-use dialog_effects::storage::{Directory, Location};
 use dialog_notation::apply::Installation;
 use dialog_notation::phase::{self, Macro, Refusal};
 use dialog_notation::syntax_rules::{
@@ -20,26 +16,16 @@ use dialog_notation::{
     Syntax, apply, read,
 };
 use dialog_peer::helpers::{test_session_with_peer, unique_name};
-use dialog_peer::{Peer, Session};
 use dialog_query::definition::syntax::{SyntaxRule, SyntaxRuleError};
 use dialog_query::definition::{Definition, Member, Premise, Shape, Term};
-use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::helpers::{Counting, Failing, Order};
-use dialog_repository::{
-    Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
-    helpers,
-};
-use dialog_storage::provider::FileSystem;
-use dialog_storage::provider::storage::VolatileSpace;
-use dialog_storage::resource::Resource as _;
-use dialog_varsig::Did as Principal;
+use dialog_repository::{Branch, RepositoryExt as _, helpers};
 use futures_util::TryStreamExt as _;
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 #[path = "support/replicas.rs"]
 mod replicas;
-use replicas::{Env, Origin, connect};
+use replicas::{Env, Origin};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
