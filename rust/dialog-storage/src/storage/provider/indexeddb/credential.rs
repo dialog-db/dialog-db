@@ -316,7 +316,7 @@ mod tests {
             .perform(&provider)
             .await?;
 
-        // The account seals a vault secret knowing only the DID.
+        // The persona seals a vault secret knowing only the DID.
         let sealed = profile_did
             .parse::<Ed25519Verifier>()
             .unwrap()

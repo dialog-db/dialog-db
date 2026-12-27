@@ -250,18 +250,18 @@ fn bench_prove(c: &mut Criterion) {
         group.finish();
     }
 
-    // The intended topology: space -> account -> profile -> operator, all
+    // The intended topology: space -> persona -> profile -> operator, all
     // powerlines except the root grant. Depth cost with no accumulation.
     let mut group = c.benchmark_group("prove_chain3");
     group.sample_size(10);
     let (backends, principal, access) = rt.block_on(async {
         let space = Ed25519Signer::generate().await.unwrap();
-        let account = Ed25519Signer::generate().await.unwrap();
+        let persona = Ed25519Signer::generate().await.unwrap();
         let profile = Ed25519Signer::generate().await.unwrap();
         let operator = Ed25519Signer::generate().await.unwrap();
         let chains = vec![
-            delegate(&space, &account.did(), UcanSubject::Specific(space.did())).await,
-            delegate(&account, &profile.did(), UcanSubject::Any).await,
+            delegate(&space, &persona.did(), UcanSubject::Specific(space.did())).await,
+            delegate(&persona, &profile.did(), UcanSubject::Any).await,
             delegate(&profile, &operator.did(), UcanSubject::Any).await,
         ];
         let backends = populate("chain3", chains).await;

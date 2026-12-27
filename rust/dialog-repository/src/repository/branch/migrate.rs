@@ -48,7 +48,7 @@ use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::META_NAME;
 use dialog_corpus::tree::rekey::rekey_tree;
 use dialog_corpus::{
-    ArchiveDelta, Cardinality, DialogCorpusError, Entity, Fact, Instruction, NUMBER_BAND, Relation,
+    ArchiveDelta, Cardinality, Changes, DialogCorpusError, Entity, Fact, Instruction, NUMBER_BAND, Relation,
     Selector, Statement, Update, Value,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -64,7 +64,7 @@ use dialog_query::attribute::The;
 use dialog_query::rule::statement::name_attr;
 use dialog_search_tree::Manifest;
 use dialog_search_tree::nodes;
-use futures_util::future::{try_join, try_join_all};
+use futures_util::future::{try_join, try_join3, try_join_all};
 use futures_util::{TryStreamExt as _, stream};
 use std::collections::BTreeMap;
 use std::mem::take;
@@ -76,6 +76,7 @@ use crate::repository::branch::commit::Commit;
 use crate::repository::branch::induction::MarkError;
 use crate::repository::branch::transaction::awaits_migration;
 use crate::repository::branch::upgrade::{Decoded, Read, convert};
+use crate::repository::secrets::{LEGACY_PERSONA, PERSONA, SecretError, renamed_root};
 use crate::rules::{is_rule_attribute, source_attr};
 use crate::stack::durable::{claims, on_entity, tree_named};
 use crate::{
@@ -463,16 +464,36 @@ impl BeginMigration<'_> {
         }
         let archive = ArchiveScope::new(subject);
         let root = batch.revision().tree;
-        let (rules, layers) = try_join(
+        let (rules, layers, persona) = try_join3(
             stored_rules(&archive, &root, store),
             layer_rules(&archive, &root, store),
+            persona(branch, env),
         )
         .await?;
+        if let Some(migrating) = &mut batch.migrating {
+            migrating.persona = persona;
+        }
         Ok(Some(Migration {
             batch,
             rules,
             layers,
         }))
+    }
+}
+
+/// What moves the vault a peer acts for, on the branch that keeps its state, to
+/// the name this release knows it by. Nothing on any other branch.
+async fn persona<Env: MigrateEnv>(
+    branch: &Branch,
+    env: &Env,
+) -> Result<Vec<Instruction>, CommitError> {
+    let mut changes = Changes::new();
+    match renamed_root(branch, LEGACY_PERSONA, PERSONA, &mut changes, env).await {
+        // A vault recorded under an entity that is no DID is a peer's doing,
+        // and holds the name: nobody acts for it, and nothing is moved.
+        Ok(()) | Err(SecretError::Encoding(_)) => Ok(changes.into_instructions()),
+        Err(SecretError::Query(error)) => Err(error.into()),
+        Err(SecretError::Commit(error)) => Err(error),
     }
 }
 
@@ -590,7 +611,14 @@ impl EndMigration {
                 "this chain is no migration: begin one with `Branch::migration`".to_string(),
             ));
         }
-        let (batch, mut rules) = Box::pin(convert(batch, env)).await?;
+        let (mut batch, mut rules) = Box::pin(convert(batch, env)).await?;
+        let persona = batch.migrating.iter_mut().map(|held| take(&mut held.persona));
+        let persona: Vec<Instruction> = persona.flatten().collect();
+        if !persona.is_empty() {
+            let commit = Commit::new(batch.staged_view(), stream::iter(persona));
+            Box::pin(commit.machinery().perform(env)).await?;
+            batch.adopt();
+        }
         let batch = Box::pin(carry_names(batch, &rules, env)).await?;
         let (mut batch, needed, rows) = Box::pin(arrived(batch, &rules, env)).await?;
         if let Some(migrating) = &mut batch.migrating {

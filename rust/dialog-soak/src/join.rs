@@ -668,7 +668,7 @@ pub(crate) async fn phases(
     .await?;
 
     // A device that seeded itself before its first contact with the
-    // space. That is how a profile joins an account: its defaults are
+    // space. That is how a profile joins a persona: its defaults are
     // committed locally first, so the pull replays the seed onto the
     // remote tree (the reverse-replay arm) instead of adopting the head
     // by reference as the `pull` phase does. The seed is dense in key

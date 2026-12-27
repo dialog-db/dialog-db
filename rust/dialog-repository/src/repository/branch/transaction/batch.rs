@@ -239,6 +239,8 @@ pub(crate) struct Migrating {
     /// What a concept or an attribute was called, and is now, as the
     /// application says.
     pub(crate) renamed: Vec<(Entity, Entity)>,
+    /// What records the vault a peer acts for under the name it has now.
+    pub(crate) persona: Vec<Instruction>,
     /// What the next link runs the rules over.
     pub(crate) runs: Option<Vec<Instruction>>,
 }

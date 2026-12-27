@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! Subject (repository DID)
-//! └── Profile { profile: Did, account: Option<Did> }
+//! └── Profile { profile: Did, persona: Option<Did> }
 //!     └── Operator { operator: Did }
 //! ```
 //!
@@ -29,30 +29,30 @@ pub enum AuthorityError {
 /// Device identity — attenuates from Subject.
 ///
 /// A profile is a named user identity on a specific device, with its own
-/// ed25519 keypair. The optional `account` links to a persistent identity
+/// ed25519 keypair. The optional `persona` links to a persistent identity
 /// that survives device loss (None = local only, Some = linked/recovered).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Profile {
     /// The profile's DID (ed25519 public key).
     pub profile: Did,
-    /// Optional account DID for cross-device recovery.
-    pub account: Option<Did>,
+    /// Optional persona DID for cross-device recovery.
+    pub persona: Option<Did>,
 }
 
 impl Profile {
-    /// Create a local profile (no account).
+    /// Create a local profile (no persona).
     pub fn local(profile: Did) -> Self {
         Self {
             profile,
-            account: None,
+            persona: None,
         }
     }
 
-    /// Create a linked profile with an account.
-    pub fn linked(profile: Did, account: Did) -> Self {
+    /// Create a linked profile with a persona.
+    pub fn linked(profile: Did, persona: Did) -> Self {
         Self {
             profile,
-            account: Some(account),
+            persona: Some(persona),
         }
     }
 }
@@ -157,8 +157,8 @@ pub trait OperatorExt {
     /// The profile DID from the authority chain.
     fn profile(&self) -> &Did;
 
-    /// The optional account DID from the authority chain.
-    fn account(&self) -> &Option<Did>;
+    /// The optional persona DID from the authority chain.
+    fn persona(&self) -> &Option<Did>;
 }
 
 impl OperatorExt for Capability<Operator> {
@@ -170,7 +170,7 @@ impl OperatorExt for Capability<Operator> {
         &Profile::of(self).profile
     }
 
-    fn account(&self) -> &Option<Did> {
-        &Profile::of(self).account
+    fn persona(&self) -> &Option<Did> {
+        &Profile::of(self).persona
     }
 }

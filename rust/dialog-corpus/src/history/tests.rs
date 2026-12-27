@@ -918,7 +918,7 @@ async fn it_selects_records_whose_values_spilled() -> Result<()> {
 /// record at a time. Over a hydrating store every spilled value is its own
 /// round trip, and the history region is exactly what a freshly joined
 /// device does not hold locally, so a version scan that awaited each
-/// record's block in turn read an account's install provenance one round
+/// record's block in turn read a persona's install provenance one round
 /// trip per claim, in sequence, on every sign-in. The records still come
 /// out whole and in key order.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]

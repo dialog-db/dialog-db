@@ -113,8 +113,8 @@ impl Effect for Load {
 ///
 /// The environment resolves the name against its base directory and
 /// mounts the space. The space's key -- given, or generated -- is sealed
-/// to the account the environment acts for and not kept in the space;
-/// the space delegates its authority to that account. The creator gets
+/// to the persona the environment acts for and not kept in the space;
+/// the space delegates its authority to that persona. The creator gets
 /// the key back, in memory.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Attenuate)]
 pub struct Create {

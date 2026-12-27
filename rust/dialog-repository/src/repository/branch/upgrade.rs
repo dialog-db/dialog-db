@@ -459,7 +459,9 @@ impl Decoded {
             return None;
         };
         let head = rule.conclusion().with();
-        let layers = head.iter().map(|(_, field)| field.descriptor().constant_layer());
+        let layers = head
+            .iter()
+            .map(|(_, field)| field.descriptor().constant_layer());
         let mut layers = layers.flatten();
         layers.find(|layer| *layer != memory_layer())
     }
