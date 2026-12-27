@@ -32,6 +32,8 @@ pub(crate) struct Document {
     /// Of each of those, the form it came of and whether it is that one as
     /// written.
     origin: Vec<(usize, bool)>,
+    /// How many relations the text says of each.
+    of_text: Vec<usize>,
     /// The selects among them that are one form, by their places.
     selects: Vec<Either>,
     /// What the reader said of the text, and then what the rules did.
@@ -46,6 +48,7 @@ impl Document {
     pub(crate) fn plain(parsed: Parsed) -> Document {
         let origin = (0..parsed.trees.len()).map(|at| (at, true)).collect();
         Document {
+            of_text: vec![0; parsed.trees.len()],
             trees: parsed.trees.clone(),
             written: parsed.written.clone(),
             origin,
@@ -81,6 +84,7 @@ impl Document {
             written: parsed.written.of_made(&origin),
             diagnostics: Vec::new(),
         };
+        document.of_text = vec![0; origin.len()];
         document.origin = origin;
         Some(document)
     }
@@ -118,7 +122,7 @@ impl Document {
         let mut checked = said_of_text(
             checked,
             &self.trees,
-            (&self.made.trees, &self.origin),
+            (&self.made.trees, &self.origin, &self.of_text),
             self.said.clone(),
             &self.written,
             names.map(|(rules, known)| (rules.meanings(), &**known)),
@@ -171,6 +175,7 @@ pub(crate) async fn documents<E: Reader>(
     let known = Arc::new(relations(analyzer, &every));
     let claims = every
         .iter()
+        .map(Syntax::bare)
         .filter(|tree| tree.applies() == Some("claim"))
         .filter_map(|tree| Claim::read(tree).ok());
     let among = analyzer.beside(claims);
@@ -357,6 +362,7 @@ pub(crate) async fn documents<E: Reader>(
             &one.trees,
             &defined.others,
             (meanings, evaluated.forms),
+            analyzer.words(),
             (!meanings.is_empty()).then_some(&*known),
             &approve,
             &mut said,
@@ -371,6 +377,7 @@ pub(crate) async fn documents<E: Reader>(
             trees: one.trees,
             written: one.written,
             origin: made.origin,
+            of_text: made.of_text,
             selects: made
                 .either
                 .into_iter()
@@ -437,7 +444,8 @@ async fn defined_since<E: Reader>(
         let made = made.map(|made| made.forms).unwrap_or_default();
         let made: Vec<Syntax> = made.iter().map(named_in_order).collect();
         let today: Vec<Syntax> = today.iter().map(named_in_order).collect();
-        let says = |made: &Syntax| matches!(made.applies(), Some("assert" | "retract" | "select"));
+        let says =
+            |made: &Syntax| matches!(made.bare().word(), Some("assert" | "retract" | "select"));
         let gone = made
             .iter()
             .filter(|made| !says(made) && !today.contains(made));
@@ -517,6 +525,7 @@ fn unexpanded(parsed: Parsed, defined: &Defined, rules: &SyntaxRules, why: &str)
         },
         trees: parsed.trees,
         written: parsed.written,
+        of_text: vec![0; origin.len()],
         origin,
         selects: Vec::new(),
         said: parsed.diagnostics.into_iter().chain(said).collect(),

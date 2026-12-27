@@ -48,6 +48,8 @@
 
 ; ---- Concepts ----
 
+(claim (:todo/card {:due (option text) :status [:done :todo] :tags any :title text})
+  {:the :app.todo/card})
 ; A todo as one record, with all its tags. The due date is left out when
 ; there is none.
 (concept (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags (distinct ?tags)})
@@ -56,15 +58,21 @@
          :todo/due (option ?due))
   (?todo :todo/tag* ?tags))
 
+(claim (:todo/open {:title text})
+  {:the :app.todo/open})
 ; The todos still to do.
 (concept (?todo :todo/open {:title ?title})
   (?todo :todo/title ?title :todo/status :todo))
 
+(claim (:list/entry* {:position text :title text :todo entity})
+  {:the :app.list/entry})
 ; The todos of a list, with where each sits.
 (concept (?list :list/entry* {:position ?position :todo ?todo :title ?title})
   (?list :list/item {?position ?todo})
   (?todo :todo/title ?title))
 
+(claim (:list/remaining {:count any})
+  {:the :app.list/remaining})
 ; How many todos of a list are still to do.
 (concept (?list :list/remaining {:count (count ?todo)})
   (?list :list/item {_ _})

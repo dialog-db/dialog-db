@@ -21,9 +21,9 @@ use crate::live::Reader;
 use crate::phase::Relations;
 use crate::phase::Words;
 use crate::phase::claim::{Claim, INFERRED, Wanted};
-use crate::phase::expand::word::concept::election;
+use crate::phase::expand::word::conclude::election;
 use crate::store::Read;
-use crate::syntax::derived;
+use crate::syntax::{WHILE, derived};
 use crate::syntax_rules::{Document, StoredRules, documents};
 use crate::written::Segment;
 use crate::{Error, Meta, Parsed, Syntax, parse_document};
@@ -1218,6 +1218,9 @@ struct Readings<'a> {
     /// document was so far, the rules the branch is known to hold, and the
     /// names no form that writes one is read so for.
     guesses: Option<Guesses>,
+    /// Whether the rules forms may have come to are being guessed, and nothing
+    /// is told by which of them the branch holds.
+    guessing: bool,
     /// How often each document was checked.
     #[cfg(test)]
     times: Vec<usize>,
@@ -1309,6 +1312,7 @@ impl<'a> Readings<'a> {
             last: vec![None; texts.len()],
             claimed: vec![BTreeMap::new(); texts.len()],
             guesses: None,
+            guessing: false,
             #[cfg(test)]
             times: vec![0; texts.len()],
             #[cfg(test)]
@@ -1326,7 +1330,7 @@ impl<'a> Readings<'a> {
             .map(|at| {
                 let mut waiting = aside[at].clone();
                 for (form, tree) in self.texts[at].trees.iter().enumerate() {
-                    if tree.applies() != Some("claim") {
+                    if tree.bare().applies() != Some("claim") {
                         waiting.entry(form).or_default();
                     }
                 }
@@ -1782,9 +1786,8 @@ impl<'a> Readings<'a> {
             for (name, only) in &single {
                 all.insert(name.clone(), vec![only.clone()]);
             }
-            let head = trees
-                .get(*form)
-                .and_then(|tree| tree.operand()?.items.first());
+            let view = trees.get(*form).filter(|tree| !rule(tree));
+            let head = view.and_then(|tree| tree.bare().operand()?.items.first());
             let headed = head
                 .map(|head| written(&head.to_string()))
                 .unwrap_or_default();
@@ -1806,7 +1809,8 @@ impl<'a> Readings<'a> {
                     }
                     // A name the rules stand on no claim of was not claimed
                     // when the form was written, or is no relation in it. Of
-                    // one with a single claim nothing was asked.
+                    // one with a single claim nothing was asked, and only a
+                    // view defines a name that nothing claims.
                     let mut alone = shown.clone();
                     for name in &of_form {
                         alone.entry(name.clone()).or_default();
@@ -1956,7 +1960,10 @@ impl<'a> Readings<'a> {
         if !doubted {
             return BTreeSet::new();
         }
-        for (at, ways) in self.others(settled, amiss.clone(), &unknown, crowded) {
+        self.guessing = true;
+        let others = self.others(settled, amiss.clone(), &unknown, crowded);
+        self.guessing = false;
+        for (at, ways) in others {
             for (_, read) in &ways.read {
                 for (form, rule) in read.landing.kept() {
                     if amiss[at].contains(&form) {
@@ -2210,7 +2217,6 @@ impl<'a> Readings<'a> {
         let mut more = BTreeSet::new();
         if !untold.is_empty() {
             let base = ways.first().cloned().unwrap_or(kept);
-            let (base, untold) = self.apart(at, &known, &by, (base, untold), held);
             let (untold, left) = self.untold(at, &known, base, &untold);
             ways.extend(untold);
             more = left;
@@ -2225,88 +2231,22 @@ impl<'a> Readings<'a> {
         Ways { read: each, more }
     }
 
-    /// The names that the heads of the forms `amiss` of the document at `at`
-    /// write, which one of them may have been the first to define, and those
-    /// the document claims itself: its author may have known no other claim of
-    /// either.
+    /// The names that the heads of the views among the forms `amiss` of the
+    /// document at `at` write, which one of them may have been the first to
+    /// define, and those the document claims itself: its author may have known
+    /// no other claim of either. A rule concludes no name that nothing claims.
     fn first_here(&self, at: usize, amiss: &BTreeSet<usize>) -> BTreeSet<String> {
         let trees = &self.texts[at].trees;
         let headed = amiss.iter().filter_map(|form| trees.get(*form));
-        let claimed = trees.iter().filter(|tree| tree.applies() == Some("claim"));
+        let headed = headed.filter(|tree| !rule(tree));
+        let claimed = trees
+            .iter()
+            .filter(|tree| tree.bare().applies() == Some("claim"));
         headed
             .chain(claimed)
-            .filter_map(|form| form.operand()?.items.first())
+            .filter_map(|form| form.bare().operand()?.items.first())
             .flat_map(|head| written(&head.to_string()))
             .collect()
-    }
-
-    /// `base`, the claims to leave out so far, with those that some of the
-    /// forms `amiss` tell alone, and the other forms.
-    ///
-    /// A form of which nothing is in doubt but whether the one claim of the
-    /// name it defines was there before it, and that no other form reads,
-    /// comes to the same however the others are read. So two readings tell of
-    /// all such forms, where [`untold`](Self::untold) would multiply them:
-    /// one with those claims and one without. One that is in force in both
-    /// stays among the others.
-    fn apart(
-        &mut self,
-        at: usize,
-        known: &Analyzer,
-        by: &Which,
-        (mut base, mut amiss): (Hidden, BTreeSet<usize>),
-        held: &BTreeMap<Entity, bool>,
-    ) -> (Hidden, BTreeSet<usize>) {
-        let first = self.first_here(at, &amiss);
-        let mut claims: BTreeMap<&str, Vec<(&String, &[Claim])>> = BTreeMap::new();
-        for (name, of_name) in known.relations().in_force() {
-            claims.entry(bare(name)).or_default().push((name, of_name));
-        }
-        let reached: Vec<_> = (0..self.forms[at].len())
-            .map(|form| self.reached(at, form))
-            .collect();
-        let mut alone: BTreeMap<usize, (String, String)> = BTreeMap::new();
-        for form in &amiss {
-            let Some(names) = reached.get(*form) else {
-                continue;
-            };
-            let of_names = names
-                .iter()
-                .filter_map(|name| Some((name, claims.get(name)?)));
-            let of_names: Vec<_> = of_names.collect();
-            let single = of_names
-                .iter()
-                .all(|(_, claims)| matches!(claims[..], [(_, [_])]));
-            let mut doubted = of_names.iter().filter(|(name, _)| first.contains(**name));
-            if let (true, Some((name, of_name)), None) = (single, doubted.next(), doubted.next())
-                && reached.iter().filter(|names| names.contains(*name)).count() == 1
-                && let [(name, [claim])] = of_name[..]
-            {
-                alone.insert(*form, (name.clone(), claim.told_by()));
-            }
-        }
-        if alone.len() < 2 {
-            return (base, amiss);
-        }
-        let with = self.without(at, known, by, base.clone());
-        let mut hidden = base.clone();
-        hidden.extend(alone.values().cloned());
-        let without = self.without(at, known, by, hidden);
-        let (with, without) = (
-            self.in_force(at, &with, held),
-            self.in_force(at, &without, held),
-        );
-        for (form, claim) in alone {
-            match (with.contains(&form), without.contains(&form)) {
-                (true, true) => continue,
-                (false, true) => {
-                    base.insert(claim);
-                }
-                (_, false) => {}
-            }
-            amiss.remove(&form);
-        }
-        (base, amiss)
     }
 
     /// The claims to leave out, of those `known`, where no rule tells which
@@ -2314,6 +2254,11 @@ impl<'a> Readings<'a> {
     /// at `at` knew, beside those `base` leaves out of other names. And of
     /// those forms, the ones that may be read in more ways than these, as the
     /// combinations of the claims of several names are more than [`READINGS`].
+    ///
+    /// While rules are only guessed, what each form comes to is asked for and
+    /// not what they come to together. So the names one form alone reads are
+    /// then read otherwise beside those of the others, and not in every
+    /// combination with them.
     fn untold(
         &self,
         at: usize,
@@ -2338,6 +2283,15 @@ impl<'a> Readings<'a> {
         let mut single: Vec<Hidden> = Vec::new();
         let mut several: BTreeSet<&str> = BTreeSet::new();
         let mut all = true;
+        let reached = amiss.iter().filter(|_| self.guessing);
+        let reached: Vec<_> = reached.map(|form| self.reached(at, *form)).collect();
+        let of_one = |name: &str| -> Option<usize> {
+            let mut reading = (0..reached.len()).filter(|form| reached[*form].contains(name));
+            let form = reading.next()?;
+            reading.next().is_none().then_some(form)
+        };
+        // The ways each form reads the names no other does.
+        let mut beside: BTreeMap<usize, Vec<Hidden>> = BTreeMap::new();
         for (name, claims) in known.relations().in_force() {
             if !named.contains(bare(name)) {
                 continue;
@@ -2368,24 +2322,29 @@ impl<'a> Readings<'a> {
                     of_name.push(without(&|claim| claim == hidden));
                 }
             }
-            let mut each = Vec::new();
-            'ways: for hidden in of_name {
-                for way in &ways {
-                    let way: Hidden = way.union(&hidden).cloned().collect();
-                    if each.contains(&way) {
-                        continue;
-                    }
-                    if each.len() == READINGS {
-                        all = false;
-                        break 'ways;
-                    }
-                    each.push(way);
-                }
-            }
-            ways = each;
+            let of_form = of_one(bare(name)).map(|form| {
+                let ways = beside.entry(form);
+                ways.or_insert_with(|| vec![Hidden::new()])
+            });
+            let ways = of_form.unwrap_or(&mut ways);
+            all &= multiply(ways, &of_name);
         }
-        ways.extend(single);
+        let most = beside.values().map(Vec::len).max().unwrap_or_default();
+        let side_by_side: Vec<Hidden> = (0..most)
+            .map(|nth| {
+                let ways = beside
+                    .values()
+                    .filter_map(|ways| ways.get(nth).or(ways.first()));
+                ways.flatten().cloned().collect()
+            })
+            .collect();
+        if !side_by_side.is_empty() {
+            all &= multiply(&mut ways, &side_by_side);
+        }
         // Each claim of one name alone is always among them.
+        if !all {
+            ways.extend(single);
+        }
         let combined = |form: &&usize| {
             let names = self.forms[at].get(**form).into_iter().flatten();
             !all && names.filter(|name| several.contains(name.as_str())).count() > 1
@@ -2546,6 +2505,27 @@ impl<'a> Readings<'a> {
     }
 }
 
+/// Have `ways` be each of them with each of `more`, but no more than
+/// [`READINGS`], and say whether that is all.
+fn multiply(ways: &mut Vec<Hidden>, more: &[Hidden]) -> bool {
+    let mut each = Vec::new();
+    for hidden in more {
+        for way in &*ways {
+            let way: Hidden = way.union(hidden).cloned().collect();
+            if each.contains(&way) {
+                continue;
+            }
+            if each.len() == READINGS {
+                *ways = each;
+                return false;
+            }
+            each.push(way);
+        }
+    }
+    *ways = each;
+    true
+}
+
 /// The rules the branch `held` that the forms `taken` come to by `landing`.
 fn accounted_by(
     landing: &Landing,
@@ -2601,7 +2581,8 @@ impl<'a> Text<'a> {
 
     /// The forms that only write facts, take them back or ask.
     fn says(&self) -> BTreeSet<usize> {
-        let says = |tree: &Syntax| matches!(tree.applies(), Some("assert" | "retract" | "select"));
+        let says =
+            |tree: &Syntax| matches!(tree.bare().word(), Some("assert" | "retract" | "select"));
         let trees = self.trees.iter().enumerate();
         let says = trees.filter(|(_, tree)| says(tree));
         says.map(|(at, _)| at).collect()
@@ -2610,18 +2591,18 @@ impl<'a> Text<'a> {
     /// Whether it has no form but claims.
     fn claims(&self) -> bool {
         let mut trees = self.trees.iter();
-        trees.all(|tree| tree.applies() == Some("claim"))
+        trees.all(|tree| tree.bare().applies() == Some("claim"))
     }
 
     /// The names it claims.
     fn owned(&self) -> BTreeSet<String> {
         let name = |tree: &Syntax| {
-            let head = tree.operand()?.items.first()?;
+            let head = tree.bare().operand()?.items.first()?;
             let name = match head {
                 Syntax::Application(name, _) => name.as_label()?,
                 name => name.as_label()?,
             };
-            (tree.applies() == Some("claim")).then(|| bare(name).to_string())
+            (tree.bare().applies() == Some("claim")).then(|| bare(name).to_string())
         };
         self.trees.iter().filter_map(name).collect()
     }
@@ -2668,10 +2649,17 @@ fn written(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Whether `tree` is a rule, which concludes a name only where it is claimed.
+fn rule(tree: &Syntax) -> bool {
+    let word = tree.bare().word();
+    matches!(word, Some(WHILE | "deduce" | "induce" | "effect"))
+}
+
 /// What the form `tree` is told by, where it is a concept or an effect.
 fn head(tree: &Syntax) -> Option<Head> {
-    let fires = match tree.applies() {
-        Some("concept") => false,
+    let tree = tree.bare();
+    let fires = match tree.word() {
+        Some(WHILE) => false,
         Some("effect") => true,
         _ => return None,
     };
@@ -2819,13 +2807,14 @@ fn founded(documents: &mut [Checked], texts: &[Text<'_>]) {
 
 /// The name that `tree`, a claim or a concept, declares.
 fn declares(tree: &Syntax) -> Option<&str> {
+    let tree = tree.bare();
     let head = tree.operand()?.items.first()?;
-    match tree.applies()? {
+    match tree.word()? {
         "claim" => match head {
             Syntax::Application(name, _) => name.as_label(),
-            _ => None,
+            name => name.as_label(),
         },
-        "concept" => head.operand()?.items.first()?.as_label(),
+        WHILE => head.operand()?.items.first()?.as_label(),
         _ => None,
     }
 }

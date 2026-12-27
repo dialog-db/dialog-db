@@ -337,18 +337,26 @@ async fn it_compares_a_number_tied_to_a_field_as_written() -> Result<()> {
         "(?p :a/f2 ?x)",
     ] {
         for claim in ["", "(claim (:c/k {:x float}) :xyz.c/k)"] {
+            // Without a claim the concept is named in full.
+            let named = |text: &str| match claim.is_empty() {
+                true => text.to_string(),
+                false => text.replace(":app.c/k", ":c/k"),
+            };
             let mut notebook = notebook(&facts).await?;
-            let concept = format!("{claim} (concept (?p :c/k {{:x ?x}}) {body})");
+            let concept = named(&format!("{claim} (concept (?p :app.c/k {{:x ?x}}) {body})"));
             answered(&mut notebook, &concept).await?;
             for (read, subjects) in [
-                ("(select (?p :c/k {:x 0.5}))", &["x:1"][..]),
-                ("(select (?p :c/k {:x ?x}) (?x = 0.5))", &["x:1"]),
-                ("(select (?p :c/k {:x 0.1}))", &["x:2"]),
-                ("(select (?p :c/k {:x ?x}) (?x = 0.1))", &["x:2"]),
-                ("(select (?p :c/k {:x (float ?x)}) (?x = 0.1))", &["x:2"]),
+                ("(select (?p :app.c/k {:x 0.5}))", &["x:1"][..]),
+                ("(select (?p :app.c/k {:x ?x}) (?x = 0.5))", &["x:1"]),
+                ("(select (?p :app.c/k {:x 0.1}))", &["x:2"]),
+                ("(select (?p :app.c/k {:x ?x}) (?x = 0.1))", &["x:2"]),
+                (
+                    "(select (?p :app.c/k {:x (float ?x)}) (?x = 0.1))",
+                    &["x:2"],
+                ),
             ] {
                 assert_eq!(
-                    answered(&mut notebook, read).await?,
+                    answered(&mut notebook, &named(read)).await?,
                     set(subjects),
                     "{concept} {read}"
                 );
