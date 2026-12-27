@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule that rewrites the value it reads is kept
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2098](https://github.com/dialog-db/dialog-db/issues/2098).
+[#2121](https://github.com/dialog-db/dialog-db/pull/2121), for [#2098](https://github.com/dialog-db/dialog-db/issues/2098).
 
 ```clj
 (assert (?p :n/e "yes") (?p :n/e "open"))
