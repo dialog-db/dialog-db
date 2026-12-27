@@ -38,8 +38,8 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Error {
 /// Notebooks and their blocks: one with two, one whose two keys hold one
 /// block, and one with none.
 const NOTEBOOKS: &str = r#"
-    (claim (:nb/title text) :xyz.nb/title)
-    (claim (:nb/blocks* {position entity}) :xyz.nb)
+    (claim :nb/title :the xyz.nb/title :as text)
+    (claim :nb/blocks* :the xyz.nb :as {position entity})
     (assert (nb:1 :nb/title "Field notes"))
     (assert (nb:1 :nb/blocks* {"N1" block:a}))
     (assert (nb:1 :nb/blocks* {"N2" block:b}))
@@ -51,11 +51,11 @@ const NOTEBOOKS: &str = r#"
 
 /// The same outline as a concept answering each entry, gathered.
 const ANSWERED: &str = r#"
-    (claim (:nb/entry* {:block entity :key text}) :xyz.nb/entry)
-    (concept (?n :nb/entry* {:key ?k :block ?b})
+    (claim :nb/entry* :the xyz.nb/entry :as {:block entity :key text})
+    (assert (?n :nb/entry* {:key ?k :block ?b})
       (?n :nb/blocks* {?k ?b}))
-    (claim (:nb/outline {:blocks any :title text}) :xyz.nb/outline)
-    (concept (?n :nb/outline {:title ?t :blocks (distinct ?e)})
+    (claim :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
+    (assert (?n :nb/outline {:title ?t :blocks (distinct ?e)})
       (?n :nb/title ?t)
       (?n :nb/entry* ?e))
 "#;
@@ -88,8 +88,8 @@ async fn it_collects_entries_as_a_concept_answering_them_does() -> Result<()> {
 async fn it_collects_a_reads_variable_as_a_set() -> Result<()> {
     assert_eq!(
         outline(
-            r#"(claim (:nb/outline {:blocks any :title text}) :xyz.nb/outline)
-               (concept (?n :nb/outline {:title ?t :blocks (distinct ?b)})
+            r#"(claim :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
+               (assert (?n :nb/outline {:title ?t :blocks (distinct ?b)})
                  (?n :nb/title ?t)
                  (?n :nb/blocks* {?k ?b}))"#
         )
@@ -112,8 +112,8 @@ async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
     notebook.submit(NOTEBOOKS).await?;
     let error = refused(
         &mut notebook,
-        r#"(claim (:nb/leak {:blocks any :key text}) :xyz.nb/leak)
-           (concept (?n :nb/leak {:key ?k :blocks (distinct ?b)})
+        r#"(claim :nb/leak :the xyz.nb/leak :as {:blocks any :key text})
+           (assert (?n :nb/leak {:key ?k :blocks (distinct ?b)})
              (?n :nb/title ?t)
              (?n :nb/blocks* {?k ?b}))"#,
     )
@@ -128,8 +128,8 @@ async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
 /// The outline gathering the blocks in a premise: `(distinct ?b)` as the
 /// read's term, at every key, `{_ (distinct ?b)}`.
 const FOLDED: &str = r#"
-    (claim (:nb/outline {:blocks any :title text}) :xyz.nb/outline)
-    (concept (?n :nb/outline {:title ?t :blocks ?b})
+    (claim :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
+    (assert (?n :nb/outline {:title ?t :blocks ?b})
       (?n :nb/title ?t)
       (?n :nb/blocks* {_ (distinct ?b)}))
 "#;
@@ -184,8 +184,8 @@ async fn it_refuses_a_distinct_over_two_reads() -> Result<()> {
     notebook.submit(NOTEBOOKS).await?;
     let error = refused(
         &mut notebook,
-        r#"(claim (:nb/two {:blocks any :title text}) :xyz.nb/two)
-           (concept (?n :nb/two {:title ?t :blocks ?b})
+        r#"(claim :nb/two :the xyz.nb/two :as {:blocks any :title text})
+           (assert (?n :nb/two {:title ?t :blocks ?b})
              (?n :nb/title ?t)
              (?n :nb/blocks* {_ (distinct ?b)})
              (?n :nb/title (distinct ?b)))"#,
@@ -207,8 +207,8 @@ async fn it_points_a_keyed_read_collecting_its_value_at_the_named_read() -> Resu
     notebook.submit(NOTEBOOKS).await?;
     let error = refused(
         &mut notebook,
-        r#"(claim (:nb/old {:blocks any :title text}) :xyz.nb/old)
-           (concept (?n :nb/old {:title ?t :blocks ?b})
+        r#"(claim :nb/old :the xyz.nb/old :as {:blocks any :title text})
+           (assert (?n :nb/old {:title ?t :blocks ?b})
              (?n :nb/title ?t)
              (?n :nb/blocks* (distinct ?b)))"#,
     )

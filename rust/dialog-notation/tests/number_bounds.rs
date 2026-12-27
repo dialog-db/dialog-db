@@ -73,8 +73,8 @@ fn entities(rows: &[String]) -> BTreeSet<String> {
 
 async fn compared(word: &str, many: &str) -> Result<Vec<String>> {
     let mut document = format!(
-        "(claim (:x/typed{many} {word}) :nb.x/n) (claim (:x/all{many} any) :nb.x/n)\n\
-         (claim (:x/is boolean) :nb.x/is)\n"
+        "(claim :x/typed{many} :the nb.x/n :as {word}) (claim :x/all{many} :the nb.x/n :as any)\n\
+         (claim :x/is :the nb.x/is :as boolean)\n"
     );
     let mut asked = Vec::new();
     for (at, (bound, limit)) in BOUNDS.iter().enumerate() {
@@ -99,13 +99,13 @@ async fn compared(word: &str, many: &str) -> Result<Vec<String>> {
                 .collect();
             let name = format!("{at}x{by}");
             document += &format!(
-                "(claim (:o/r{name} boolean) :nb.o/r{name}) (claim (:o/s{name} boolean) :nb.o/s{name})\n\
-                 (claim (:o/u{name} boolean) :nb.o/u{name})\n\
-                 (deduce (?p :o/r{name} true) {is} {test})\n\
-                 (deduce (?p :o/s{name} true) {test} {is})\n\
-                 (deduce (?p :o/u{name} true) {is} (unless {test}))\n\
-                 (claim (:k/c{name} {{:x entity}}) :demo.k/c{name})
-                 (concept (?p :k/c{name} {{:x ?p}}) {is} {test})\n"
+                "(claim :o/r{name} :the nb.o/r{name} :as boolean) (claim :o/s{name} :the nb.o/s{name} :as boolean)\n\
+                 (claim :o/u{name} :the nb.o/u{name} :as boolean)\n\
+                 (assert (?p :o/r{name} true) {is} {test})\n\
+                 (assert (?p :o/s{name} true) {test} {is})\n\
+                 (assert (?p :o/u{name} true) {is} (unless {test}))\n\
+                 (claim :k/c{name} :the demo.k/c{name} :as {{:x entity}})
+                 (assert (?p :k/c{name} {{:x ?p}}) {is} {test})\n"
             );
             for (select, expected) in [
                 (format!("(select {is} {test})"), &met),

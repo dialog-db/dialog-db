@@ -109,36 +109,36 @@ impl<E: Writer> Replica<E> {
     }
 }
 
-const CLAIMS: &str = "(claim (:n/w* natural) :app.n/w) (claim (:h/one natural) :app.h/one)
-(claim (:h/r* natural) :app.h/r) (claim (:h/o* {:x natural :y (option natural)}) :app.h/o)";
+const CLAIMS: &str = "(claim :n/w* :the app.n/w :as natural) (claim :h/one :the app.h/one :as natural)
+(claim :h/r* :the app.h/r :as natural) (claim :h/o* :the app.h/o :as {:x natural :y (option natural)})";
 
 /// The two facts in either order, concluded by a `deduce` and by a concept,
 /// with the value that may be missing left out and kept.
 const RULES: [(&str, &str); 6] = [
     (
-        "(deduce (?a :h/r* ?x) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(assert (?a :h/r* ?x) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :h/r* ?x",
     ),
     (
-        "(deduce (?a :h/r* ?x) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(assert (?a :h/r* ?x) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :h/r* ?x",
     ),
     (
-        "(claim (:k/r* {:x natural}) :demo.k/r)
-         (concept (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(claim :k/r* :the demo.k/r :as {:x natural})
+         (assert (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
-        "(claim (:k/r* {:x natural}) :demo.k/r)
-         (concept (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(claim :k/r* :the demo.k/r :as {:x natural})
+         (assert (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
-        "(deduce (?a :h/o* {:x ?x :y (option ?y)}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(assert (?a :h/o* {:x ?x :y (option ?y)}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :h/o* ?r",
     ),
     (
-        "(deduce (?a :h/o* {:x ?x :y (option ?y)}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(assert (?a :h/o* {:x ?x :y (option ?y)}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :h/o* ?r",
     ),
 ];
@@ -150,7 +150,7 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
         for layer in ["", " :in memory:a", " :in session:s"] {
             let mut replica = Replica::open(&format!("{CLAIMS} {rule}")).await?;
             // A read of a concept in a layer a variable names is refused.
-            let reads: &[&str] = match rule.starts_with("(concept") {
+            let reads: &[&str] = match rule.starts_with("(assert") {
                 true => &["", " :in _"],
                 false => &["", " :in _", " :in ?in"],
             };
@@ -197,5 +197,61 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
         wrong.len(),
         wrong.join("\n")
     );
+    Ok(())
+}
+
+/// A select that reads a value that may be missing in every layer, `:in _`,
+/// beside one that is there, answers a row for each subject, written in
+/// either order and with the value bound or blank, of a relation of one
+/// value and of several. Each was accepted and failed as it ran, or was
+/// refused with a name of the engine's own (#1528).
+#[dialog_common::test]
+async fn it_answers_a_select_of_what_may_be_missing_in_every_layer() -> Result<()> {
+    const PROGRAM: &str =
+        "(claim :n/w* :the app.n/w :as natural) (claim :h/one :the app.h/one :as natural)
+(claim :h/many* :the app.h/many :as natural)
+(assert (n:1 :n/w* 1)) (assert (n:2 :n/w* 1))
+(assert (n:1 :h/one 7)) (assert (n:1 :h/many* 7))";
+    for relation in [":h/one", ":h/many*"] {
+        for value in ["?y", "_"] {
+            let optional = format!("(?t {relation} (option {value}) :in _)");
+            let plain = "(?t :n/w* ?x)";
+            // A row is shown as the first premise it answers.
+            for (select, found, missing) in [
+                (
+                    format!("(select {optional} {plain})"),
+                    format!("(n:1 {relation} 7)"),
+                    ["(n:2)".to_string(), format!("(n:2 {relation} 8)")],
+                ),
+                (
+                    format!("(select {plain} {optional})"),
+                    "(n:1 :n/w* 1)".to_string(),
+                    ["(n:2 :n/w* 1)".to_string(), "(n:2 :n/w* 1)".to_string()],
+                ),
+            ] {
+                let mut replica = Replica::open(PROGRAM).await?;
+                let mut standing = replica.keep(&select).await?;
+                let mut held = Vec::new();
+                for (write, second) in [
+                    ("", &missing[0]),
+                    (
+                        &*format!("(assert (n:2 {relation} 8 :in memory:a))"),
+                        &missing[1],
+                    ),
+                ] {
+                    if !write.is_empty() {
+                        replica.write(write).await?;
+                    }
+                    if let Some(rows) = standing.poll(&replica.operator).await? {
+                        held = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        held.sort();
+                    }
+                    let expected = [found.clone(), second.clone()];
+                    assert_eq!(replica.rows(&select).await?, expected, "{select} {write}");
+                    assert_eq!(held, expected, "live: {select} {write}");
+                }
+            }
+        }
+    }
     Ok(())
 }

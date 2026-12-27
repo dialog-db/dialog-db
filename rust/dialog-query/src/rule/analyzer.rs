@@ -850,11 +850,12 @@ pub(crate) fn analyze_head(
             }
             _ => {}
         }
-        let by = spec.by;
+        let (by, with) = (spec.by, spec.with);
         let mut entry =
             ReduceEntry::try_listed(field.clone(), spec.apply, spec.of, spec.listed, &input_type)
                 .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
         entry.by = by;
+        entry.with = with;
         let output = entry
             .output_type(&input_type)
             .expect("a checked entry has an output type by construction");
