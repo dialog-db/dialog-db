@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a page lists the hyphenated attributes its custom elements take
 
-For [#2101](https://github.com/dialog-db/dialog-db/issues/2101).
+[#2117](https://github.com/dialog-db/dialog-db/pull/2117), for [#2101](https://github.com/dialog-db/dialog-db/issues/2101).
 
 A view was refused any hyphenated attribute that is not `data-…`, `aria-…` or
 HTML's own, `copy-label` of `<wa-copy-button>` among them. The page that defines
