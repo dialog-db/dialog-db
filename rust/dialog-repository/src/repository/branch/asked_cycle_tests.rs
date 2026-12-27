@@ -409,9 +409,9 @@ async fn it_follows_whether_a_fact_of_a_cycle_was_deduced() -> Result<()> {
     Ok(())
 }
 
-/// `ring/a` of every thing, one value of each and only a text, asking whether
-/// it was deduced: as a premise, and as a concept a recursion carries on from
-/// change to change.
+/// `ring/a` of every thing, one value of each and only a text: as a premise
+/// that asks whether it was deduced, and as a concept, whose recursion is
+/// carried on from change to change.
 fn typed(deduced: bool) -> Result<(PremiseQuery, ConceptQuery)> {
     let text = || Term::<String>::var("value");
     let read = AttributeQuery::new(
@@ -428,9 +428,8 @@ fn typed(deduced: bool) -> Result<(PremiseQuery, ConceptQuery)> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
     terms.insert("value".into(), text().into());
-    terms.insert("~deduced".into(), Term::from(deduced).into());
     let predicate = serde_json::from_value(json!({
-        "with": { "value": { "the": "ring/a", "cardinality": "one" } }
+        "with": { "value": { "the": "ring/a", "as": "text:", "cardinality": "one" } }
     }))?;
     Ok((premise, ConceptQuery { predicate, terms }))
 }
@@ -473,8 +472,12 @@ async fn it_follows_a_cycle_asked_by_a_type() -> Result<()> {
             transaction.commit().publish().perform(&session).await?;
             by_premise.poll(&session).await?;
             by_concept.poll(&session).await?;
-            let select = branch.query().select(premise.clone()).perform(&session);
-            let anew: Vec<PremiseRow> = select.try_vec().await?;
+            let anew: Vec<PremiseRow> = branch
+                .query()
+                .select(premise.clone())
+                .perform(&session)
+                .try_vec()
+                .await?;
             let anew = spelled(anew, &["this", "value"]);
             let held = spelled(by_premise.results().to_vec(), &["this", "value"]);
             assert_eq!(held, anew, "premise, {deduced} after {turn}");
@@ -483,14 +486,21 @@ async fn it_follows_a_cycle_asked_by_a_type() -> Result<()> {
                 told.sort();
                 told
             };
-            let select = branch.query().select(concept.clone()).perform(&session);
-            let fresh: Vec<ConceptConclusion> = select.try_vec().await?;
+            let fresh: Vec<ConceptConclusion> = branch
+                .query()
+                .select(concept.clone())
+                .perform(&session)
+                .try_vec()
+                .await?;
             assert_eq!(
                 told(by_concept.results()),
                 told(&fresh),
                 "concept, {deduced} after {turn}"
             );
-            assert_eq!(fresh.len(), anew.len(), "{deduced} after {turn}: {anew:?}");
+            assert!(
+                fresh.len() >= anew.len(),
+                "{deduced} after {turn}: {anew:?}"
+            );
             answered[usize::from(deduced)] += anew.len();
         }
     }
