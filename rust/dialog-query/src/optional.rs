@@ -277,9 +277,10 @@ impl OptionalAttributeQuery {
     /// found: of the type `is` is read as, and of the cause and the `deduced`
     /// this read says, so that a row is held against what this read finds and
     /// not against every fact of the relation. A variable of either stays
-    /// blank: `row` binds it to no value, and may hold it absent. So is a layer
-    /// `row` holds absent, as another read that found nothing leaves it: a value
-    /// in any layer is one this read finds. Of no type,
+    /// blank: `row` binds it to no value, and may hold it absent. A layer `row`
+    /// holds absent, as another read that found nothing leaves it, is a variable
+    /// `row` does not hold: this read finds the values stored in any layer, and
+    /// none that is deduced, which is in no layer. Of no type,
     /// any such fact is one, and none has to be elected: a read elects among
     /// the facts it asks for.
     fn contradiction(&self, is: &Term<Any>, row: &Match) -> DynamicAttributeQuery {
@@ -287,7 +288,7 @@ impl OptionalAttributeQuery {
         let layer = match query.layer() {
             Term::Variable {
                 name: Some(name), ..
-            } if row.absent(name) => Term::blank(),
+            } if row.absent(name) => Term::var(LAYER),
             layer => layer.clone(),
         };
         let (value, cardinality) = match is.kind() {
@@ -312,6 +313,10 @@ impl OptionalAttributeQuery {
         }
     }
 }
+
+/// The variable for the layer of a read made to see whether a claimed absence
+/// holds. No variable an author writes has a `~` in its name.
+const LAYER: &str = "~in";
 
 /// `term` where it is a constant, else a blank.
 fn said<T: Typed + Clone>(term: &Term<T>) -> Term<T> {
