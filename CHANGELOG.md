@@ -14,6 +14,97 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a retraction through a plain name takes the last value alone
+
+[#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+`(retract (item:1 :grocery/tag "dairy"))` removed the tag wherever it stood
+among the item's tags. Through the plain name it is of the last value now, as
+a read and an assertion are, and does nothing where the last value is another.
+`(retract (item:1 :grocery/tag* "dairy"))` removes the tag wherever it stands.
+
+What this changes for you:
+
+- To remove one of several values, retract it through the starred name. With a
+  `4.3` and a `4.7` stored, `(retract (?p :p/score* 4))` under an `integer`
+  claim removes both, since both read as `4`.
+- An older value that another replica wrote apart, which no read shows, is not
+  removed by its name through `:x`. It is shown once the last one is retracted.
+- `(retract (?item :grocery/tag _))` in an effect takes the last value, as it did
+  in a document. It took every one: write `:grocery/tag*` for that.
+- The same holds in Rust: a typed attribute or concept field of cardinality one
+  takes the last value where that is the one named, and one of cardinality many
+  takes the value it names. `Update::dissociate` takes the fact it names, as
+  before.
+- Of several retractions in one document or transaction each is of what the ones
+  before it left. Values added in one transaction have no order among them: the
+  last is the one a read shows.
+- A `Retraction` a commit tells has a new field, `each`: whether each retraction
+  the transaction made of the fact took something out. A fact the transaction
+  asserted itself is listed too, where one retraction is of the last value.
+- `Change::named` takes a `HeldValues`, the values of a cell as the writes of a
+  commit go over it.
+- A commit reads the cell of a cardinality one retraction before it writes, as
+  it does for an assertion. That costs no round trip: the blocks it reads are
+  the ones the retraction writes over.
+
+Why: what `:x` names in a read and an assertion is the last value, and a
+retraction that named another was the one use that did not.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A stored rule that retracts through a relation of
+  one value now takes the last value alone, by the count it was stored with. To
+  have it take any, submit it again with a star.
+- An older release runs the same rule as it did, so two replicas of different
+  releases that fire one effect may retract differently.
+
+### Breaking: one or every value is said where a relation is used
+
+[#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+```clj
+(claim :grocery/tag :the demo.grocery/tag :as text)
+
+(?item :grocery/tag ?tag)                 ; the last value
+(?item :grocery/tag* ?tag)                ; every value, one row each
+(assert (item:1 :grocery/tag "dairy"))    ; takes the place of the last value
+(assert (item:1 :grocery/tag* "dairy"))   ; adds a value
+```
+
+A claim says no count. Its one claim gives a relation both names, and the star
+on a use says every value where no star says the last.
+
+What this changes for you:
+
+- `:x` and `:x*` are names of one relation. Claims of the two, of one type and
+  under different attributes, are refused with `Error::Supplants` in one text:
+  rename one. Claims of the two of different types are both of either name, as
+  two claims of one name are: a use that fits both says a type, or one is
+  renamed.
+- A relation that was claimed `:x*` can be read and written as `:x` too, which
+  was refused as misnamed. A forgotten star is no longer an error in itself:
+  a read gives the last value alone, and an `assert` replaces it.
+- A definition of one value that reads `:x*` is refused as before, and one that
+  reads `:x` is not, whichever way the claim is written.
+- A positional collection, `:as {position entity}`, may be claimed with no star,
+  and is still used with one: `Error::UnstarredPosition` is of the use.
+- An effect or an `induce` that asserts both `:x` and `:x*` of one entity gets a
+  warning, `UNORDERED`: a rule's writes are made at once, so `:x` may show
+  either value afterwards.
+
+Why: how many values a reader wants differs by the read, and a claim that
+decided it for all of them had to be made twice to have both.
+
+#### Compatibility and migration
+
+- Text whose claims have a star is read as it was: `(claim :x* …)` is the same
+  claim as `(claim :x …)`, and every use of `:x*` means what it meant.
+- Nothing stored is rewritten. A stored rule holds one or every value for each
+  relation it reads and writes, as before, and an older release runs what this
+  one stores.
+- An older release refuses text that uses `:x*` of a claim with no star.
+
 ### The short `deduce` is refused, and `concept` is warned of
 
 [#2045](https://github.com/dialog-db/dialog-db/pull/2045), for
@@ -639,12 +730,11 @@ What this changes for you:
 - An app that reads a relation through `integer` can store a `4` over a `4.3`
   on purpose: retract the `4` it reads and write `4`, in one commit or two.
 - Under a claim of `any`, and with no declared type, a retraction takes out the
-  number it names and no other, as before. So does undoing a batch
-  (`Changes::retract`).
+  number it names and no other. So does undoing a batch (`Changes::retract`).
 - A stored rule says the type it retracts a number through, `(integer 4)`, as
   it does of a write.
-- `Change` has a new variant, `RetractThrough(…, type)`, which a `match` needs
-  an arm for. A commit names the fact it takes out before it applies it, so
+- `Change` has a new variant, `RetractThrough(…, cardinality, type)`, which a
+  `match` needs an arm for. A commit names the fact it takes out before it applies it, so
   `Instruction` has none. `Update` has `dissociate_through` and
   `dissociate_through_in`, which are `dissociate` and `dissociate_in` where a
   type implementing it does not say otherwise, and `ConceptField` a method
@@ -2616,6 +2706,39 @@ Why: a refusal that names what is not in the document cannot be acted on.
 #### Compatibility and migration
 
 - Nothing stored or synced changes, and there is nothing to run.
+
+### A read from outside a cycle of rules is answered whether a fact was deduced
+
+([#2043](https://github.com/dialog-db/dialog-db/pull/2043),
+[#2026](https://github.com/dialog-db/dialog-db/issues/2026))
+
+An attribute read may ask whether a fact was deduced (`:deduced true`, `false`
+or a variable). Of a relation whose rules read each other in a circle it failed,
+"is derived on a cycle of rules, whose rows keep no cause", and so did one that
+names the fact's cause, which is the same constant for every fact.
+It is answered now, as it is of a relation on no circle: from the stored facts,
+and from the relation's own rules applied once to what the circle settled at.
+
+What this changes for you:
+
+- A replica no longer refuses every commit after a pull that brought together an
+  effect asking this of a relation and rules deriving the relation in a circle.
+- Such an effect or rule can be saved beside such a circle, in either order.
+  The save failed with `CommitError::Induction` where the effect had something
+  to fire on.
+- Of a relation of one value on a circle, a read that asks and one that does not
+  can pick two values, where several derivations of a value differ in how new
+  they are ([#2040](https://github.com/dialog-db/dialog-db/issues/2040)). Off a
+  circle the two agree.
+- A rule *within* the circle that asks this of the same circle still fails the
+  read: it asks before the circle is settled.
+
+Why: each half was accepted where it was written and right by itself, so the
+replica that held both could neither refuse them nor go on.
+
+Compatibility: nothing stored is rewritten and no rule has another identity. A
+replica stuck this way commits again once it runs this release. No read of
+0.5.0 can ask whether a fact was deduced.
 
 ### Breaking: a commit reads the cells it writes to together
 
@@ -9653,8 +9776,9 @@ What this changes for you:
 - Such a rule was accepted, and every read of it failed: "is derived on a
   cycle of rules, whose rows keep no layer, cause, pick ...". It answers now,
   asked once and live. So do the engine's `last` and `top`.
-- A read that binds the layer, the cause or whether a fact was deduced is
-  still refused of such a relation, with the same error less the pick.
+- A read that asked the cause or whether a fact was deduced was still refused
+  of such a relation. It is answered since
+  [#2043](https://github.com/dialog-db/dialog-db/pull/2043).
 
 Why: what the check accepts must answer.
 
@@ -19005,8 +19129,7 @@ and names the rule.
 
 ### Compatibility and migration
 
-- The least key in a set (#1561) rewrites nothing a replica stores. A stored
-  view shows the least key from the first time this release draws it.
+- The least key in a set (#1561) rewrites nothing a replica stores.
 - A form that holds `...` among the parts of a list, a set or a call, with
   or without a backtick before it, has another value, and so another
   entity, when this release reads its text. No release before this one

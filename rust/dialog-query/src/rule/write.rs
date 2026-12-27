@@ -90,7 +90,8 @@ pub struct Write {
     /// The value: a body variable, a constant, or a map or a list of
     /// patterns the body binds every variable of, which the write
     /// builds. A retraction's value may be a blank: it retracts every
-    /// value the cell holds.
+    /// value the cell holds, and of an attribute of cardinality one the
+    /// one a read returns, whatever it is.
     pub is: Pattern,
     /// The key of the entry, for a write into a keyed collection: a body
     /// variable or a text.
