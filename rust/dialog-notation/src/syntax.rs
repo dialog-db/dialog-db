@@ -39,9 +39,9 @@
 //! The parts of an application stay in the order written, as
 //! [`Parameters::items`], so `A` and `A B` have one shape. Where a call is
 //! applied to one struct alone, its fields are held by name for the forms of
-//! the notation to read ([`Parameters::terms`]), so
-//! `(todo {:of ?t :state :open})` and `(todo {:state :open :of ?t})` are one
-//! tree.
+//! the notation to read ([`Parameters::terms`]), and what its `:of` holds is
+//! the first item. So `(todo {:of ?t :state :open})` and
+//! `(todo {:state :open :of ?t})` are one tree.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -530,7 +530,7 @@ pub(crate) fn reserved(tree: &Syntax) -> Option<(&Syntax, String)> {
                 // A field name is a name like any other: one under the
                 // namespace would conclude or read what the notation keeps.
                 if let Some(label) = operand.terms.keys().find(|label| reserved_name(label)) {
-                    return Some((part, format!("{label}:")));
+                    return Some((part, format!(":{label}")));
                 }
                 open.extend(operand.terms.values().rev());
                 open.extend(operand.items.iter().rev());
