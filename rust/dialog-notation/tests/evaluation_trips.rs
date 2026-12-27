@@ -196,7 +196,10 @@ fn primitives() -> Vec<(&'static str, String)> {
                          :assert #{(:memory claim-one {:the :app.k99/v :of ?e :is (text ?x)})}})";
     vec![
         ("one relation written", write(7)),
-        ("16 relations written", (0..16).map(|at| write(at * 23)).collect()),
+        (
+            "16 relations written",
+            (0..16).map(|at| write(at * 23)).collect(),
+        ),
         ("one relation read", read(7)),
         ("one relation written and read", write(7) + &read(7)),
         ("one relation written, one name read", write(7) + &reads(99)),

@@ -925,9 +925,9 @@ fn read_untyped(write: &ClaimedWrite, premises: &[Syntax], relations: &Relations
                 // no claim can type.
                 !attribute.starts_with("dialog.")
                     && relations
-                    .kept_under(attribute)
-                    .iter()
-                    .all(|claim| !claim.concept && claim.value == Type::Any)
+                        .kept_under(attribute)
+                        .iter()
+                        .all(|claim| !claim.concept && claim.value == Type::Any)
             })
     };
     let types = super::view::types_checked(premises, relations, Claim::written);
@@ -1100,8 +1100,8 @@ fn mistyped(
                         if cases.iter().all(|case| listing.contains(case)))
             });
             if !by_case
-                && let Some(error) = unsaid(&write, name, &declared, &types, premises, relations)
-                    .filter(refuses)
+                && let Some(error) =
+                    unsaid(&write, name, &declared, &types, premises, relations).filter(refuses)
             {
                 return Some((member.written(&[]), error));
             }

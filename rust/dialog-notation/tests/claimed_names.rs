@@ -1052,7 +1052,8 @@ async fn holds_a_primitive_write<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         Ok(new.refusals().next().is_none())
     };
 
-    desk.submit_with(&mut told, &format!("{TEXT} {OTHER}")).await?;
+    desk.submit_with(&mut told, &format!("{TEXT} {OTHER}"))
+        .await?;
     let stands = desk.branch.revision();
     for (text, taken) in [
         (seven.clone(), false),
