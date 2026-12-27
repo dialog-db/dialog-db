@@ -4798,7 +4798,9 @@ What this changes for you:
   missing value asks for it again after its next sync, and one opened anew at
   its first commit.
 - New: `Stack::waiting` lists the effects that wait, each with the layer that
-  holds it and the layers it waits for, also in a stack opened again.
+  holds it and the layers it waits for, also in a stack opened again. One that
+  waits for a large value is listed there without the layer until the first
+  commit of that stack has asked for the value.
 - A read of a large value that no store holds says which:
   `spilled value missing from store: blake3#…`.
 - `UnreadLayer` now comes out by its own variant where a commit's rules met the
