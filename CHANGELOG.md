@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a plain retraction of a value that is not the last says so
+
+[#2088](https://github.com/dialog-db/dialog-db/pull/2088), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+`(retract (item:1 :grocery/tag "dairy"))` takes nothing where "dairy" is among
+the item's tags and another tag is the last. The report of the document says
+which of the two it was: the value is not there, or it is and is not the last.
+
+What this changes for you:
+
+- `Did::NotLast` is new: the facts a plain retraction names that are stored and
+  are not the last. They were in `Did::NotStored`. A match on `Did` needs an arm
+  for it. `(retract (item:1 :grocery/tag* "dairy"))` takes such a value.
+- `Retraction::each` holds a `RetractionOutcome` for each retraction, `Taken`,
+  `Absent` or `NotLast`, in place of a `bool`.
+- What a rule retracts as a commit runs is not reported, as before.
+
+Why: a retraction that does nothing because a `*` is missing looked the same as
+one of a value that was never there.
+
 ### Who a person is across their devices is called a persona
 
 [#2078](https://github.com/dialog-db/dialog-db/pull/2078), for [#2035](https://github.com/dialog-db/dialog-db/issues/2035).
@@ -134,8 +154,8 @@ What this changes for you:
 - Of several retractions in one document or transaction each is of what the ones
   before it left. Values added in one transaction have no order among them: the
   last is the one a read shows.
-- A `Retraction` a commit tells has a new field, `each`: whether each retraction
-  the transaction made of the fact took something out. A fact the transaction
+- A `Retraction` a commit tells has a new field, `each`: what each retraction
+  the transaction made of the fact did. A fact the transaction
   asserted itself is listed too, where one retraction is of the last value.
 - `Change::named` takes a `HeldValues`, the values of a cell as the writes of a
   commit go over it.
@@ -517,9 +537,18 @@ and what they conclude has to have a place a reader can name.
 
 - A rule whose head names no layer keeps its identity and its answers. Nothing
   is rewritten, and there is nothing to run.
-- A rule whose head names a layer, which this release set aside until now and
-  0.5.0 refuses to commit, runs once it is read. Release 0.5.0 sets such a rule
-  aside, `placed`, and answers the rest as before.
+- A rule whose head names a layer, which this release set aside until now, runs
+  once it is read. 0.5.0 commits such a rule too, but passes over the layer and
+  answers in every one. Once `Branch::upgrade_rules` has run, it answers only in
+  the layer its head names: a read of `:memory` no longer finds what a head in
+  `session:` or `memory:b` concludes. If it is to be found there, retract the
+  rule and write it again with no layer in its head, or read the layer it names.
+- Three heads that 0.5.0 commits conclude nothing here, and are reported. One in
+  `control:` is set aside (`channel-conclusion`). One in what is no layer, such
+  as `mail:box`, and one in a variable (`:in ?l`), which 0.5.0 did not store
+  whole, are left as they are. Retract each and write it again.
+- 0.5.0 reads no rule that this release writes, whatever its head says: rules
+  are stored in format 6, and it reads up to 3.
 
 ### A concept concludes a relation a claim declares
 
@@ -2187,6 +2216,42 @@ read.
   name. One stored before is kept as `(:app/sum ?v)` or `(?w ?v)`, which
   takes no record of a relation, so a form that writes one is refused:
   submit the rule again and retract the old one.
+
+### A rule the upgrade leaves behind says that it has to be written again
+
+[#2150](https://github.com/dialog-db/dialog-db/pull/2150), for [#2057](https://github.com/dialog-db/dialog-db/issues/2057), [#2158](https://github.com/dialog-db/dialog-db/issues/2158) and [#2168](https://github.com/dialog-db/dialog-db/issues/2168).
+
+`Branch::upgrade_rules` cannot carry every rule of an earlier release. One it
+leaves was reported under `dialog.rule/error` as a body that `upgrade_rules`
+rewrites, before the upgrade and after it. And one whose head writes a relation
+under `dialog.`, which no commit takes, stopped the upgrade of every rule on the
+branch.
+
+What this changes for you:
+
+- `dialog.rule/error` and `dialog.rule/invalid` say why the upgrade leaves the
+  rule, and to retract it and write it again. A rule the upgrade carries is
+  reported as before.
+- `Branch::upgrade_rules` no longer fails for a rule whose head no commit takes:
+  it leaves that rule as it is, lists it in `RulesUpgraded::undecodable`, and
+  moves the others.
+- A commit refuses a rule whose head writes an entry of a collection under
+  `dialog.`, `dialog.db/_` say, as it refuses one that writes a relation there. It
+  took the rule and set every firing aside. The entry `type` of `dialog.layer`,
+  named in the rule, and those of `dialog.site.param` are taken as before.
+- `RuleError::Older`, displayed by itself, names the format and points to
+  `dialog.rule/error`. A read of a relation reports it without working out what
+  the upgrade would do.
+
+Why: advice to run what was just run leaves the rule out of force for good, and
+one rule a peer wrote is not to keep a replica from moving its own.
+
+#### Compatibility and migration
+
+- Nothing stored changes shape. A branch whose upgrade failed over one rule is
+  upgraded by running `Branch::upgrade_rules` again.
+- A stored rule of this release whose head writes such an entry stands as it is,
+  and its firings are set aside as before.
 
 ### A list pattern says what each item of a list is
 

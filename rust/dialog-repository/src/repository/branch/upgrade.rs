@@ -176,7 +176,10 @@
 
 use crate::repository::branch::commit::Commit;
 use crate::repository::branch::migrate::MigrateEnv;
-use crate::rules::error::{Hydrated, RuleError, judge, stored as stored_body, unknown_layer};
+use crate::repository::branch::transaction::refuse_unwritable;
+use crate::rules::error::{
+    Hydrated, RuleError, judge, refuse_heads, stored as stored_body, unknown_layer,
+};
 use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
@@ -185,7 +188,7 @@ use crate::{CommitError, Revision, TransactionBatch, Transient};
 use dialog_corpus::Instruction;
 use dialog_corpus::tree::{META_NAME, is_engine_written, is_reserved, is_rule_storage};
 use dialog_corpus::{
-    Cardinality, Changes, Entity, Fact, Relation as CorpusRelation, Selector, Statement as _, Value,
+    Cardinality, Change, Changes, Entity, Fact, FactView, Relation as CorpusRelation, Selector, Statement as _, Value,
 };
 use dialog_query::ConceptDescriptor;
 use dialog_query::attribute::The;
@@ -202,6 +205,7 @@ use futures_util::future::{try_join, try_join_all};
 use futures_util::stream;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{Display, Formatter, Result as FmtResult};
 
 use crate::CHANNEL;
 use crate::placement::memory_layer;
@@ -502,6 +506,122 @@ impl Decoded {
     }
 }
 
+/// Why the upgrade leaves a stored body as it is.
+pub(crate) enum Left {
+    /// No rewriting reads it with its meaning ([`RulesUpgraded::unmapped`]).
+    Unmapped(Vec<Unmapped>),
+    /// It names a layer under no layer scheme
+    /// ([`RulesUpgraded::unknown_layers`]).
+    UnknownLayer(Entity),
+    /// Its head writes what no commit lets a rule write, as said here
+    /// ([`RulesUpgraded::undecodable`]).
+    Refused(String),
+    /// It holds no rule this release reads, or one a commit refuses
+    /// ([`RulesUpgraded::undecodable`]).
+    Undecodable,
+}
+
+impl Display for Left {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self {
+            Left::Unmapped(unmapped) => {
+                let unmapped: Vec<String> = unmapped.iter().map(ToString::to_string).collect();
+                f.write_str(&unmapped.join("; "))
+            }
+            Left::UnknownLayer(layer) => write!(f, "it names {layer}, which is no layer"),
+            Left::Refused(why) => f.write_str(why),
+            Left::Undecodable => f.write_str("it holds no rule this release can store"),
+        }
+    }
+}
+
+/// A rule the upgrade writes, of a body it read.
+struct Carried {
+    rule: Decoded,
+    /// Whether it named the earlier loopback, and names the channel now.
+    renamed: bool,
+    /// Whether it is no rule here, and is written to be set aside.
+    placed: bool,
+}
+
+/// What the upgrade writes for the rule `read` from the body `bytes` stored
+/// under `entity`, or why it leaves that.
+fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> {
+    // A rule naming the earlier loopback, `control:`, or a
+    // `control:<name>`, names the channel it is now.
+    let (rule, renamed) = match read.renamed() {
+        Some(rule) => (rule, true),
+        None => (read, false),
+    };
+    // A rule naming a layer under no layer scheme is refused by
+    // the commit that would install it again, and with it the
+    // whole upgrade: it is left as it is, and reported. Its
+    // entity keeps it, beside any body that moves from there.
+    if let Some(layer) = unknown_layer(&rule.hydrated()) {
+        return Err(Left::UnknownLayer(layer));
+    }
+    // A build of 0.6 wrote a tuple's pattern under the word a
+    // list's has now, so its body reads as another rule than its
+    // author wrote. It is under an entity that is not that
+    // rule's, and stays there, inert and reported.
+    if rule.identity() != *entity && says_list(bytes) {
+        return Err(Left::Undecodable);
+    }
+    let written = rule.encode();
+    // Nor is one whose head writes what no rule may, a relation under
+    // `dialog.` say, which a commit refuses as it refuses the rest. One
+    // that stands as this release writes it is not written again, and
+    // what it derives is set aside as it fires.
+    let stands = rule.identity() == *entity && written == bytes;
+    if !stands
+        && let Decoded::Inductive(inductive) = &rule
+        && let Err(refused) = refuse_heads(&rule.identity(), inductive)
+    {
+        return Err(Left::Refused(refused.to_string()));
+    }
+    // A rule whose body, as this release writes it, a commit
+    // would refuse is not installed: one body must not fail the
+    // upgrade of every other rule on the branch.
+    //
+    // One that concludes into the channel, an earlier release's
+    // deduction into `control:`, or into what is no layer, is no
+    // rule here, nor is one concluding a relation Dialog-DB keeps or only the
+    // notation lays (`Reserved`). It
+    // is moved or rewritten all the same, and written as
+    // machinery, past the commit's check, as a peer's would
+    // arrive: the branch then sets it aside and reports it,
+    // `dialog.rule/invalid`, and every other rule answers as
+    // before ([`RulesUpgraded::set_aside`]).
+    // What the upgrade writes is stored: judged as a commit judges
+    // it ([`stored`](crate::rules::error::stored)), so a body the commit installing it would
+    // refuse is set aside here, never left to fail every other
+    // rule's upgrade.
+    let placed = match stored_body(judge(&rule.identity(), &written)) {
+        Ok(_) => false,
+        Err(
+            RuleError::ChannelConclusion { .. }
+            | RuleError::Placed { .. }
+            | RuleError::Reserved { .. },
+        ) => true,
+        Err(_) => return Err(Left::Undecodable),
+    };
+    Ok(Carried {
+        rule,
+        renamed,
+        placed,
+    })
+}
+
+/// Why [`Branch::migrate`] leaves the body `bytes`, stored under
+/// `entity`, as it is, or `None` where it moves or rewrites the rule.
+pub(crate) fn left_behind(entity: &Entity, bytes: &[u8]) -> Option<Left> {
+    match Decoded::read(bytes) {
+        Read::Rule(rule) => carry(entity, rule, bytes).err(),
+        Read::Unmapped(unmapped) => Some(Left::Unmapped(unmapped)),
+        Read::Undecodable => Some(Left::Undecodable),
+    }
+}
+
 /// Rename, in place, `term`, where it names a layer as `naming` says,
 /// from `control:` or `control:<name>` (or a prefix beginning with
 /// either) to its channel. Whether it did. A bound an ordering
@@ -643,7 +763,10 @@ pub(super) async fn convert<Env: MigrateEnv>(
     // as machinery for the branch to set aside.
     let mut placed: Vec<Entity> = Vec::new();
     for view in sources {
-        let stored = view.to_owned()?;
+        // What does not read as a fact, a peer's, stops no rule.
+        let Ok(stored) = view.to_owned() else {
+            continue;
+        };
         let Value::Bytes(bytes) = &stored.is else {
             continue;
         };
@@ -674,71 +797,35 @@ pub(super) async fn convert<Env: MigrateEnv>(
         {
             upgraded.ordered_layers.push((stored.of.clone(), bounds));
         }
-        // A rule naming the earlier loopback, `control:`, or a
-        // `control:<name>`, names the channel it is now.
-        let (rule, renamed) = match read.renamed() {
-            Some(rule) => (rule, true),
-            None => (read, false),
+        let carried = match carry(&stored.of, read, bytes) {
+            Ok(carried) => carried,
+            Err(why) => {
+                match why {
+                    Left::UnknownLayer(layer) => {
+                        let known = &mut upgraded.unknown_layers;
+                        if !known.iter().any(|(of, _)| *of == stored.of) {
+                            known.push((stored.of.clone(), layer));
+                        }
+                    }
+                    Left::Unmapped(_) | Left::Refused(_) | Left::Undecodable => {
+                        if !upgraded.undecodable.contains(&stored.of) {
+                            upgraded.undecodable.push(stored.of.clone());
+                        }
+                    }
+                }
+                left.push(stored.of);
+                continue;
+            }
         };
-        // A rule naming a layer under no layer scheme is refused by
-        // the commit that would install it again, and with it the
-        // whole upgrade: it is left as it is, and reported. Its
-        // entity keeps it, beside any body that moves from there.
-        if let Some(layer) = unknown_layer(&rule.hydrated()) {
-            if !upgraded
-                .unknown_layers
-                .iter()
-                .any(|(of, _)| *of == stored.of)
-            {
-                upgraded.unknown_layers.push((stored.of.clone(), layer));
-            }
-            left.push(stored.of);
-            continue;
+        let Carried {
+            rule,
+            renamed,
+            placed: aside,
+        } = carried;
+        if aside && !placed.contains(&rule.identity()) {
+            placed.push(rule.identity());
         }
-        // A build of 0.6 wrote a tuple's pattern under the word a
-        // list's has now, so its body reads as another rule than its
-        // author wrote. It is under an entity that is not that
-        // rule's, and stays there, inert and reported.
-        if rule.identity() != stored.of && says_list(bytes) {
-            upgraded.undecodable.push(stored.of.clone());
-            left.push(stored.of);
-            continue;
-        }
-        // A rule whose body, as this release writes it, a commit
-        // would refuse is not installed: one body must not fail the
-        // upgrade of every other rule on the branch.
-        //
-        // One that concludes into the channel, an earlier release's
-        // deduction into `control:`, or into what is no layer, is no
-        // rule here, nor is one concluding a relation Dialog-DB keeps or only the
-        // notation lays (`Reserved`). It
-        // is moved or rewritten all the same, and written as
-        // machinery, past the commit's check, as a peer's would
-        // arrive: the branch then sets it aside and reports it,
-        // `dialog.rule/invalid`, and every other rule answers as
-        // before ([`RulesUpgraded::set_aside`]).
-        // What the upgrade writes is stored: judged as a commit judges
-        // it ([`stored`](crate::rules::error::stored)), so a body the commit installing it would
-        // refuse is set aside here, never left to fail every other
-        // rule's upgrade.
-        let judged = stored_body(judge(&rule.identity(), &rule.encode()));
-        if matches!(
-            judged,
-            Err(RuleError::ChannelConclusion { .. }
-                | RuleError::Placed { .. }
-                | RuleError::Reserved { .. })
-        ) {
-            if !placed.contains(&rule.identity()) {
-                placed.push(rule.identity());
-            }
-        } else if judged.is_err() {
-            if !upgraded.undecodable.contains(&stored.of) {
-                upgraded.undecodable.push(stored.of.clone());
-            }
-            left.push(stored.of);
-            continue;
-        }
-        if judged.is_ok()
+        if !aside
             && rule.identity() != stored.of
             && let Some(layer) = rule.concludes_in()
         {
@@ -779,10 +866,9 @@ pub(super) async fn convert<Env: MigrateEnv>(
     let facts = try_join_all(moving.into_iter().map(async |of| {
         let of_rule = Selector::new().of(of.clone());
         let facts = branch.claims().select(of_rule).perform(env).await?;
-        let facts: Vec<Fact> = facts
-            .and_then(async |fact| fact.to_owned())
-            .try_collect()
-            .await?;
+        let facts: Vec<FactView> = facts.try_collect().await?;
+        let facts = facts.iter().filter_map(|fact| fact.to_owned().ok());
+        let facts: Vec<Fact> = facts.collect();
         Ok::<_, CommitError>((of, facts))
     }));
     let marks = async {
@@ -884,7 +970,12 @@ pub(super) async fn convert<Env: MigrateEnv>(
                 let the = fact.the.as_str();
                 if !the.starts_with(RULE_FACTS) {
                     // A comment, a name, a source map, or what an application
-                    // or a peer says of the rule.
+                    // or a peer says of the rule. A value no commit writes,
+                    // which a peer's may be, stays: it stops no rule.
+                    let again = Change::Assert(fact.is.clone(), Cardinality::Many);
+                    if refuse_unwritable([&again].into_iter()).is_err() {
+                        continue;
+                    }
                     said.push((stored.of.clone(), fact.the.clone(), fact.is.clone()));
                     if is_reserved(the) && !is_engine_written(the) {
                         withdrawn.push(Instruction::Retract(fact));

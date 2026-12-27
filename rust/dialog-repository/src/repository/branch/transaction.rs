@@ -7,6 +7,10 @@ mod later_links_tests;
 #[cfg(test)]
 mod later_session_tests;
 #[cfg(test)]
+mod layer_head_migration;
+#[cfg(test)]
+mod left_rule_migration;
+#[cfg(test)]
 mod migration;
 #[cfg(test)]
 mod oracle;
@@ -29,7 +33,7 @@ use batch::{apply_shares, mint_link, retract_from_overlay};
 use induce::Firing;
 pub(crate) use induce::{awaits_migration, stored_before};
 pub use query::{TransactionQuery, TransactionSelectQuery};
-pub use retractions::{Retraction, Retractions};
+pub use retractions::{Retraction, RetractionOutcome, Retractions};
 pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
 pub(crate) use succession::{settle, stored_claims};
