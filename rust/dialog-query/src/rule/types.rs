@@ -2157,7 +2157,7 @@ mod tests {
         ));
         let sum = Premise::Assert(Proposition::Formula(Sum::apply(parameters)?.into()));
         let expected = format!(
-            "constraint conflict between {:?} and {:?}",
+            "constraint conflict between {} and {}",
             Primitive::NUMERIC,
             Primitive::singleton(ValueType::String)
         );

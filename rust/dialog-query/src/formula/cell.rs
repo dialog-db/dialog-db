@@ -3,8 +3,9 @@ use std::fmt::{self, Display};
 
 use crate::corpus::Type as ValueType;
 use crate::error::{FieldTypeError, TypeError};
+use crate::formula::number::Numeric;
 use crate::term::Term;
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{Cardinality, Field, Parameters, Requirement, Schema, Value};
 use serde::{Deserialize, Serialize};
@@ -170,6 +171,31 @@ impl Cell {
         }
     }
 
+    /// The number written out as `param`, as the one type of number this
+    /// cell is made in: `3` as the result of a floor is the integer `3`. The
+    /// number made is compared with it by value, so what type it was written
+    /// in says nothing. `None` where `param` is no number, or none of that
+    /// type (`2.5` is no integer), or the cell is an operand, or shares a
+    /// scheme, whose type the row says.
+    fn as_made(&self, param: &Term<Any>) -> Option<Term<Any>> {
+        let Term::Constant(value) = param else {
+            return None;
+        };
+        if self.requirement.is_required() || self.scheme.is_some() {
+            return None;
+        }
+        let made = self.content_type.as_ref()?.primitive_part();
+        let made = [
+            ValueType::UnsignedInt,
+            ValueType::SignedInt,
+            ValueType::Float,
+        ]
+        .into_iter()
+        .find(|number| made == Primitive::singleton(*number))?;
+        let number = Numeric::try_from(value.clone()).ok()?.adapt(made)?;
+        Some(Term::Constant(number.into()))
+    }
+
     /// Validates that a parameter conforms to this cell's type and requirement constraints.
     pub fn conform(&self, param: Option<&Term<Any>>) -> Result<(), FieldTypeError> {
         // We check that cell type matches term type.
@@ -283,9 +309,14 @@ impl Cells {
         self.0.keys().map(|k| k.as_str())
     }
 
-    /// Conforms the provided parameters conform to the schema of the cells.
-    pub fn conform(&self, parameters: Parameters) -> Result<Parameters, TypeError> {
+    /// Conforms the provided parameters to the schema of the cells. A number
+    /// written out as what a formula makes is taken as that number of the
+    /// type the formula makes it in ([`Cell::as_made`]).
+    pub fn conform(&self, mut parameters: Parameters) -> Result<Parameters, TypeError> {
         for (name, cell) in self.iter() {
+            if let Some(number) = parameters.get(name).and_then(|param| cell.as_made(param)) {
+                parameters.insert(name.to_string(), number);
+            }
             cell.conform(parameters.get(name))
                 .map_err(|e| e.at(name.into()))?;
         }
@@ -322,6 +353,60 @@ impl From<&Cells> for Schema {
 mod tests {
     use super::*;
     use crate::Type;
+    use crate::formula::Formula;
+    use crate::formula::math::{Floor, Sum};
+
+    /// What `math/floor` is written with as its result.
+    fn floor_made(is: Value) -> Result<Option<Term<Any>>, TypeError> {
+        let mut terms = Parameters::new();
+        terms.insert("of".to_string(), Term::var("x"));
+        terms.insert("is".to_string(), Term::Constant(is));
+        let conformed = <Floor as Formula>::cells().conform(terms)?;
+        Ok(conformed.get("is").cloned())
+    }
+
+    /// A whole number is the integer a floor makes, in whichever type it
+    /// is written; one that is no integer is refused, and so is a text.
+    #[dialog_common::test]
+    fn it_takes_a_number_written_as_the_result_in_the_type_made() -> anyhow::Result<()> {
+        for written in [
+            Value::UnsignedInt(3),
+            Value::SignedInt(3),
+            Value::Float(3.0),
+        ] {
+            assert_eq!(
+                floor_made(written)?,
+                Some(Term::Constant(Value::SignedInt(3)))
+            );
+        }
+        for refused in [
+            Value::Float(2.5),
+            Value::UnsignedInt(u128::MAX),
+            Value::String("3".into()),
+        ] {
+            assert!(
+                matches!(
+                    floor_made(refused.clone()),
+                    Err(TypeError::KindMismatch { .. })
+                ),
+                "{refused:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The numbers of a sum are of whichever type the row is, so each stays
+    /// as it was written.
+    #[dialog_common::test]
+    fn it_leaves_the_numbers_of_a_scheme_as_written() -> anyhow::Result<()> {
+        let mut terms = Parameters::new();
+        terms.insert("of".to_string(), Term::Constant(Value::UnsignedInt(3)));
+        terms.insert("with".to_string(), Term::var("x"));
+        terms.insert("is".to_string(), Term::Constant(Value::UnsignedInt(5)));
+        let conformed = <Sum as Formula>::cells().conform(terms.clone())?;
+        assert_eq!(conformed, terms);
+        Ok(())
+    }
 
     #[dialog_common::test]
     fn it_evaluates_cells() -> anyhow::Result<()> {
