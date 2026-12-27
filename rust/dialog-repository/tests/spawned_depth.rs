@@ -89,9 +89,7 @@ async fn it_spawns_a_migration_eighteen_calls_deep() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A stack writes through its branch and one future more. What v0.5.0 built
-/// of it is not measured, so it gets as many calls as a publish.
-
+/// A migration an application adds to: its three steps in one call.
 #[dialog_common::test]
 async fn it_spawns_an_applications_migration_eighteen_calls_deep() -> anyhow::Result<()> {
     async fn migrate(branch: Branch, peer: Peer<VolatileSpace>) -> bool {
@@ -115,7 +113,6 @@ async fn it_spawns_an_applications_migration_eighteen_calls_deep() -> anyhow::Re
 
 /// A stack writes through its branch and one future more. What v0.5.0 built
 /// of it is not measured, so it gets as many calls as a publish.
-
 #[dialog_common::test]
 async fn it_spawns_a_publish_through_a_stack_eighteen_calls_deep() -> anyhow::Result<()> {
     async fn publish(branch: Branch, peer: Peer<VolatileSpace>) -> bool {
