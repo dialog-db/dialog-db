@@ -60,6 +60,30 @@ matter". This replaces the choice of #1361, that the first relation alone fires
 an effect. Firing on each of several relations is left for after #2128: such a
 rule writes every match again at each change today, and a person's edit is lost.
 
+### The check warns of a claim written in an older way
+
+[#2109](https://github.com/dialog-db/dialog-db/pull/2109), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+A claim names its parts, `(claim :post/tag :the demo.post/tag :as text)`. These
+are still read as that claim, and the check now warns of each with the claim to
+write:
+
+- `(claim (:post/tag text) :demo.post/tag)`, also with a map after the head;
+- a star on the claim's name, `(claim :post/tag* :the demo.post/tag :as text)`;
+- a keyword after `:the`, `(claim :post/tag :the :demo.post/tag :as text)`.
+
+What this changes for you:
+
+- `scripts/respell-claims.py` rewrites all three. The claim, its reference and
+  what is stored stay the same.
+- A name whose domain has a dot keeps its star, `(claim :app.do/part* …)`: with
+  none it reads as a relation named in full, which a claim refuses.
+- A document that uses one is accepted as before, with one more diagnostic, a
+  warning.
+
+Why: they were read without a word, so nothing told an author that the star is
+said where the relation is used.
+
 ### Breaking: a plain retraction of a value that is not the last says so
 
 [#2088](https://github.com/dialog-db/dialog-db/pull/2088), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).

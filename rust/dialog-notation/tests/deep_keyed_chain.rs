@@ -27,7 +27,7 @@ const DEPTH: usize = 200;
 const BASE: &str = r#"
 (claim :chain/base :the xyz.chain/base :as text)
 (assert (node:a :chain/base "x"))
-(claim :k0/item* :the xyz.k0.item :as {text text})
+(claim :k0/item :the xyz.k0.item :as {text text})
 (assert (node:a :k0/item* {"x" "one"}))
 "#;
 
@@ -43,7 +43,7 @@ fn chain() -> String {
     let mut text = String::new();
     for at in 1..DEPTH {
         text.push_str(&format!(
-            "(claim :k{at}/item* :the xyz.k{at}.item :as {{text text}})\n(assert (?l :k{at}/item* {{?k ?v}})\n  (?l :k{}/item* {{?k ?v}}))\n",
+            "(claim :k{at}/item :the xyz.k{at}.item :as {{text text}})\n(assert (?l :k{at}/item* {{?k ?v}})\n  (?l :k{}/item* {{?k ?v}}))\n",
             at - 1
         ));
     }

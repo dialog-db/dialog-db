@@ -58,9 +58,9 @@ const CLAIMS: &str = r#"(claim :todo/title :the app.todo/title :as text)
 (claim :todo/seen :the app.todo/seen :as boolean)
 (claim :todo/toggle :the app.todo/toggle :as {:item entity})
 (claim :todo/rename :the app.todo/rename :as {:item entity :title text})
-(claim :rule/name* :the dialog.meta/name :as any)
-(claim :rule/trigger* :the dialog.rule/trigger :as any)
-(claim :rule/source* :the dialog.rule/source :as any)"#;
+(claim :rule/name :the dialog.meta/name :as any)
+(claim :rule/trigger :the dialog.rule/trigger :as any)
+(claim :rule/source :the dialog.rule/source :as any)"#;
 
 /// Flips a to-do's status when it is toggled.
 const FLIP: &str = r#"(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
@@ -415,7 +415,7 @@ where
             .perform(&desk.operator)
             .await?;
         desk.branch.refresh(&desk.operator).await?;
-        let dormant = "(claim :rule/dormant* :the dialog.rule/dormant :as any)
+        let dormant = "(claim :rule/dormant :the dialog.rule/dormant :as any)
             (select (?r :rule/dormant* ?t))";
         assert_eq!(
             desk.rows(dormant).await?,
@@ -469,7 +469,7 @@ async fn it_refuses_an_effect_of_several_relations_and_no_command() -> Result<()
 
     // One of them an entry, and one concluded by a rule.
     let shown = "(claim :todo/shown :the app.todo/shown :as {:title text})
-        (claim :todo/tags* :the app.todo.tags :as {text any})
+        (claim :todo/tags :the app.todo.tags :as {text any})
         (assert (?t :todo/shown {:title ?n}) (?t :todo/title ?n))";
     for parts in [
         "(?t :todo/shown {:title ?n}) (?t :todo/status true)",
@@ -781,8 +781,8 @@ fn it_refuses_an_effect_nothing_fires() -> Result<()> {
 /// fires on the entries it reads and on no other.
 #[dialog_common::test]
 async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> Result<()> {
-    const TAGS: &str = "(claim :todo/tags* :the app.todo.tags :as {text any})
-(claim :todo/home* :the app.todo/home :as any)";
+    const TAGS: &str = "(claim :todo/tags :the app.todo.tags :as {text any})
+(claim :todo/home :the app.todo/home :as any)";
     let mut analyzer = analyzer()?;
     let claims = check(&analyzer, TAGS);
     assert!(claims.refusals().next().is_none());
@@ -839,8 +839,8 @@ async fn a_trigger_naming_an_entry_no_premise_reads_is_untriggered() -> Result<(
     let mut analyzer = analyzer()?;
     let claims = check(
         &analyzer,
-        "(claim :todo/tags* :the app.todo.tags :as {text any})
-(claim :todo/home* :the app.todo/home :as any)",
+        "(claim :todo/tags :the app.todo.tags :as {text any})
+(claim :todo/home :the app.todo/home :as any)",
     );
     assert!(claims.refusals().next().is_none());
     analyzer.applied(&claims);

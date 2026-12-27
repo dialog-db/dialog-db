@@ -199,7 +199,7 @@ async fn it_stores_one_toggle_for_both_spellings() -> Result<()> {
     let mut notebook = list().await?;
     run(&mut notebook, FLIP).await?;
     run(&mut notebook, turned).await?;
-    let effects = "(claim :rule/on* :the dialog.rule/trigger :as any)
+    let effects = "(claim :rule/on :the dialog.rule/trigger :as any)
         (select (?effect :rule/on* ?relation))";
     let stored = run(&mut notebook, effects).await?;
     assert_eq!(stored.len(), 1, "{stored:?}");

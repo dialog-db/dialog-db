@@ -21,11 +21,11 @@ const CLAIMS: &str = "(claim :c/r :the xyz.c/r :as {:m (option [:done :todo]) :n
     (claim :c/any :the xyz.c/any :as any)
     (claim :c/text :the xyz.c/text :as text)
     (claim :c/n :the xyz.c/n :as natural)
-    (claim :out/v* :the xyz.out/v :as [:done :todo])
-    (claim :out/record* :the xyz.out/record :as {:state [:done :todo] :n any})
-    (claim :out/keyed* :the xyz.out.keyed :as {text [:done :todo]})
-    (claim :out/n* :the xyz.out/n :as natural)
-    (claim :out/any* :the xyz.out/any :as any)
+    (claim :out/v :the xyz.out/v :as [:done :todo])
+    (claim :out/record :the xyz.out/record :as {:state [:done :todo] :n any})
+    (claim :out/keyed :the xyz.out.keyed :as {text [:done :todo]})
+    (claim :out/n :the xyz.out/n :as natural)
+    (claim :out/any :the xyz.out/any :as any)
     (claim :k/any :the demo.k/any :as any)
     (assert (?x :k/any ?v) (?x :c/any ?v))";
 
@@ -177,7 +177,7 @@ fn it_says_a_count_is_a_natural_and_no_fallback() -> Result<()> {
         matches!(&error, Some(Error::Unlisted(unlisted)) if unlisted.bound == "natural"),
         "{error:?}"
     );
-    let claim = "(claim :out/text* :the xyz.out/text :as text)";
+    let claim = "(claim :out/text :the xyz.out/text :as text)";
     let error = refused(&format!("{claim} (assert (?t :out/text* ?v) {premises})"))?;
     assert!(
         matches!(&error, Some(Error::Mistyped(mistyped)) if mistyped.bound == "natural"),
@@ -257,13 +257,13 @@ async fn it_answers_a_listed_fallback() -> Result<()> {
 }
 
 const RECORDS: &str = "(claim :c/z :the xyz.c/z :as natural)
-    (claim :rec/a* :the xyz.rec/a :as {:a text})
-    (claim :rec/any* :the xyz.rec/any :as {:a any})
-    (claim :rec/b* :the xyz.rec/b :as {:b natural})
-    (claim :rec/more* :the xyz.rec/more :as {:a text :b (option natural)})
-    (claim :out/a* :the xyz.out/a :as {:a text})
-    (claim :out/more* :the xyz.out/more :as {:a text :b (option natural)})
-    (claim :out/s* :the xyz.out/s :as {:s [:done :todo]})";
+    (claim :rec/a :the xyz.rec/a :as {:a text})
+    (claim :rec/any :the xyz.rec/any :as {:a any})
+    (claim :rec/b :the xyz.rec/b :as {:b natural})
+    (claim :rec/more :the xyz.rec/more :as {:a text :b (option natural)})
+    (claim :out/a :the xyz.out/a :as {:a text})
+    (claim :out/more :the xyz.out/more :as {:a text :b (option natural)})
+    (claim :out/s :the xyz.out/s :as {:s [:done :todo]})";
 
 /// A member of a record written by an equality is held as one written in
 /// place is.
@@ -415,8 +415,8 @@ fn it_holds_what_a_ring_of_coalesces_is_given() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_key_that_names_no_member() -> Result<()> {
     let claims = format!(
-        "{RECORDS} (claim :rec/option* :the xyz.rec/option :as {{:a (option text)}})
-         (claim :out/option* :the xyz.out/option :as {{:a (option text)}})"
+        "{RECORDS} (claim :rec/option :the xyz.rec/option :as {{:a (option text)}})
+         (claim :out/option :the xyz.out/option :as {{:a (option text)}})"
     );
     for (name, fallback, fits) in [
         ("a", "{:a \"s\" \"k\" 1}", false),
@@ -624,7 +624,7 @@ fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
 #[dialog_common::test]
 fn it_holds_a_fallback_tied_to_a_float_in_any_order() -> Result<()> {
     let claims = "(claim :c/z :the xyz.c/z :as natural) (claim :c/int :the xyz.c/int :as integer)
-        (claim :c/float :the xyz.c/float :as float) (claim :out/f* :the xyz.out/f :as float)";
+        (claim :c/float :the xyz.c/float :as float) (claim :out/f :the xyz.out/f :as float)";
     let given = [
         "(?t :c/z _)",
         "(?t :c/float (option ?u))",
@@ -652,7 +652,7 @@ async fn it_writes_of_any_only_what_the_claim_holds() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;
         notebook
-            .submit("(claim :c/z :the xyz.c/z :as natural) (claim :out/member* :the xyz.out/member :as {:n natural})")
+            .submit("(claim :c/z :the xyz.c/z :as natural) (claim :out/member :the xyz.out/member :as {:n natural})")
             .await?;
         notebook
             .submit(&format!(

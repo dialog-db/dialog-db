@@ -20,7 +20,7 @@ const CLAIMS: &str = "
     (claim :n/ab :the xyz.n/ab :as {:a text :b natural})
     (claim :n/ba :the xyz.n/ba :as {:a natural :b text})
     (claim :it/is :the xyz.it/is :as {:f float})
-    (claim :out/f* :the xyz.out/f :as any)";
+    (claim :out/f :the xyz.out/f :as any)";
 
 /// Each form that holds premises, `%` where they stand.
 const FORMS: [&str; 7] = [

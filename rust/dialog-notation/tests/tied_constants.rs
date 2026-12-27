@@ -19,11 +19,11 @@ const CLAIMS: &str = "(claim :c/go :the xyz.c/go :as any)
     (claim :k/v :the xyz.k/v :as {:v any})
     (claim :c/v :the xyz.c/v :as any)
     (claim :c/w :the xyz.c/w :as any)
-    (claim :c/r* :the xyz.c/r :as {:m any})
-    (claim :out/rule* :the xyz.out/rule :as any)
-    (claim :out/effect* :the xyz.out/effect :as any)
-    (claim :out/head* :the xyz.out/head :as any)
-    (claim :out/induce* :the xyz.out/induce :as any)";
+    (claim :c/r :the xyz.c/r :as {:m any})
+    (claim :out/rule :the xyz.out/rule :as any)
+    (claim :out/effect :the xyz.out/effect :as any)
+    (claim :out/head :the xyz.out/head :as any)
+    (claim :out/induce :the xyz.out/induce :as any)";
 
 /// A value, and the kind its type is elected in.
 const VALUES: [(&str, &str); 8] = [
@@ -447,7 +447,7 @@ async fn it_finds_a_number_by_a_tie_as_its_claim_reads_it() -> Result<()> {
         }
         for line in [
             format!("(claim :p/score :the demo.p/score :as {kind})"),
-            "(claim :p/tied* :the demo.p/tied :as boolean)".to_string(),
+            "(claim :p/tied :the demo.p/tied :as boolean)".to_string(),
             "(claim :p/lifted :the demo.p/lifted :as {:n any})".to_string(),
             format!(
                 "(deduce {{:when #{{(?p :p/score ?n) (?n = {asked})}}
@@ -512,7 +512,7 @@ async fn it_finds_a_number_by_a_tie_as_its_claim_reads_it() -> Result<()> {
 fn it_names_a_rule_with_a_written_number_alike_under_two_types() -> Result<()> {
     let named = |kind: &str, rule: &str| -> Result<Vec<String>> {
         let text = format!(
-            "(claim :p/score :the demo.p/score :as {kind}) (claim :p/found* :the demo.p/found :as boolean)
+            "(claim :p/score :the demo.p/score :as {kind}) (claim :p/found :the demo.p/found :as boolean)
              {rule}"
         );
         let checked = check(&Analyzer::new()?, &text);
@@ -579,7 +579,7 @@ async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
 #[dialog_common::test]
 async fn it_runs_a_stored_rule_over_a_number_without_the_claim_it_was_written_by() -> Result<()> {
     const THEIRS: &str = "(claim :other/score :the demo.p/score :as any)
-        (claim :p/found* :the demo.p/found :as boolean)
+        (claim :p/found :the demo.p/found :as boolean)
         (claim :p/touch :the demo.p/touch :as {:item entity})";
     const OURS: &str = "(claim :p/score :the demo.p/score :as integer)";
     const FOUND: &str = "(select (?p :p/found* ?is))";

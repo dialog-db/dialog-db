@@ -163,7 +163,7 @@
 //! let document = r#"
 //!   (claim :list/name :the xyz.list/name :as text)
 //!   (claim :item/title :the xyz.item/title :as text)
-//!   (claim :list/item* :the xyz.list/item :as entity)
+//!   (claim :list/item :the xyz.list/item :as entity)
 //!   (claim :list/titles :the xyz.list/titles :as {:all any :n any})
 //!   (claim :list/size :the xyz.list/size :as {:items any})
 //!   (assert (list:a :list/name "chores"))

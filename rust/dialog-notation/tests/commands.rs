@@ -463,7 +463,7 @@ async fn it_refuses_a_send_to_a_relation_not_declared() -> Result<()> {
 /// payload derives, asked of the engine.
 const PING: &str = r#"
 (claim :demo/ping :the demo.test/ping :as {:n text})
-(claim :demo/heard* :the demo.test/heard :as text)
+(claim :demo/heard :the demo.test/heard :as text)
 (claim :demo/go :the demo.test/go :as text)
 (claim :demo/button :the demo.test/button :as {:html any})
 (induce {:when   #{(?task :demo/ping! {:n ?n})}
@@ -555,7 +555,7 @@ async fn it_writes_a_second_fact_of_the_invocation_it_derives() -> Result<()> {
     let (_, said) = notebook
         .submit(&format!(
             r#"{PING}
-               (claim :demo/note* :the demo.test/note :as text)
+               (claim :demo/note :the demo.test/note :as text)
                (induce {{:when   #{{(?x :demo/go ?n)
                                    ({{:relation :demo/ping! :payload {{:n ?n}}}} entity-from ?task)}}
                         :assert #{{(?task :demo/ping! {{:n ?n}}) (?task :demo/note* "sent by a rule")}}}})"#
@@ -657,7 +657,7 @@ async fn it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retr
 /// the todo, naming the invocation it was made under, as `:todo/add`
 /// derives the todo from it.
 const MADE_UNDER: &str = "
-(claim :todo/made-under* :the app.todo/made-under :as entity)
+(claim :todo/made-under :the app.todo/made-under :as entity)
 (induce {:when   #{(?task :todo/create! {:list ?list :title ?title :position ?position})
                    ({:todo ?task} entity-from ?todo)}
          :assert #{(?todo :todo/made-under* ?task)}})";
@@ -951,7 +951,7 @@ async fn it_toggles_one_grocery_item_of_two() -> Result<()> {
 /// where it is compiled: nothing rewrites it into another name.
 #[dialog_common::test]
 fn it_refuses_a_keyword_key_no_attribute_can_be_named() -> Result<()> {
-    let claims = "(claim :doc/index* :the demo.doc.index :as {keyword any})";
+    let claims = "(claim :doc/index :the demo.doc.index :as {keyword any})";
     let refused = refusals(claims, "(assert (doc:1 :doc/index* {:todo/create 1}))")?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))] if message.contains(":todo/create")),
@@ -975,7 +975,7 @@ fn it_refuses_a_keyword_key_no_attribute_can_be_named() -> Result<()> {
 /// heard.
 const POST: &str = r#"(claim :note/post :the demo.note/post
                         :as {:the text :relation text :payload text :is text :of text})
-                      (claim :note/heard* :the demo.note/heard :as text)
+                      (claim :note/heard :the demo.note/heard :as text)
                       (induce {:when   #{(_ :note/post! {:the ?the :relation ?relation :payload ?payload :is ?is
                                                       :of ?of})}
                                :assert #{(note:1 :note/heard* ?is)}})"#;
@@ -1014,7 +1014,7 @@ async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named(
 /// member by member derives, and it is delivered as that send is.
 #[dialog_common::test]
 async fn it_sends_a_payload_bound_whole() -> Result<()> {
-    let requests = r#"(claim :grocery/request* :the demo.grocery/request
+    let requests = r#"(claim :grocery/request :the demo.grocery/request
                         :as {:item entity})
                       ; A request toggles its item: its payload is sent whole.
                       (effect (?request :grocery/request* ?payload)
@@ -1064,10 +1064,10 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
     // payloads, so the concepts of their invocations are starred.
     notebook
         .submit(
-            "(claim :grocery/whole* :the demo.grocery/whole :as any) (assert (?r :grocery/whole* ?e)
+            "(claim :grocery/whole :the demo.grocery/whole :as any) (assert (?r :grocery/whole* ?e)
                (?r :grocery/request* ?p)
                ({:relation :demo.grocery/toggle :payload ?p} entity-from ?e))
-             (claim :grocery/written* :the demo.grocery/written :as any)
+             (claim :grocery/written :the demo.grocery/written :as any)
              (assert (?r :grocery/written* ?e)
                (?r :grocery/request* _)
                ({:relation :demo.grocery/toggle :payload {:item item:1}} entity-from ?e))",
@@ -1091,7 +1091,7 @@ const SCHEDULE: &str = r#"
 (claim :todo/plan :the app.todo/plan :as {:todo entity})
 (claim :todo/schedule :the app.todo/schedule
   :as {:todo entity :due (option text)})
-(claim :todo/scheduled* :the app.todo/scheduled :as entity)
+(claim :todo/scheduled :the app.todo/scheduled :as entity)
 (effect (_ :todo/plan! {:todo ?todo})
   @name :todo/schedule
   (?todo :todo/due (option ?due))
@@ -1288,7 +1288,7 @@ async fn it_writes_a_commands_relation_into_memory_by_its_bare_name() -> Result<
         .submit(
             "(claim :mail/relay :the demo.mail/relay :as {:to text})
              (claim :mail/to :the demo.mail/to :as text)
-             (claim :mail/heard* :the demo.mail/heard :as text)
+             (claim :mail/heard :the demo.mail/heard :as text)
              (induce {:when   #{(?i :mail/to ?t)}
                       :assert #{(?i :mail/relay {:to ?t} :in :memory)}})
              (induce {:when   #{(?i :mail/relay! {:to ?t})}
@@ -1320,7 +1320,7 @@ async fn it_writes_a_commands_relation_into_memory_by_its_bare_name() -> Result<
 async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     let claims = r#"(claim :note/text :the demo.note/text :as text)
                     (claim :note/card :the demo.note/card :as {:title text})
-                    (claim :note/seen* :the demo.note/seen :as text)
+                    (claim :note/seen :the demo.note/seen :as text)
                     (claim :note/derived :the demo.note/derived :as any)
                     (assert (?e :note/derived ?d)
                       (?e :note/text ?t)
@@ -1423,9 +1423,9 @@ async fn it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind()
 async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Result<()> {
     const MAIL: &str = r#"(claim :mail/send :the demo.mail/send :as {:to text})
 (claim :mail/out :the demo.mail/out :as {:to text})
-(claim :mail/seen* :the demo.mail/seen :as text)
-(claim :mail/defaulted* :the demo.mail/defaulted :as text)
-(claim :mail/kept* :the demo.mail/kept :as text)
+(claim :mail/seen :the demo.mail/seen :as text)
+(claim :mail/defaulted :the demo.mail/defaulted :as text)
+(claim :mail/kept :the demo.mail/kept :as text)
 (claim :mail/page :the demo.mail/page :as {:html any})
 (claim :mail/to :the demo.mail/to :as text)"#;
     const ROUTES: &str = r#"(induce {:when   #{(?i :mail/send! {:to ?t})}
@@ -1542,8 +1542,8 @@ async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Res
 async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
     const MAIL: &str = r#"(claim :mail/send :the demo.mail/send :as {:to text})
 (claim :mail/relay :the demo.mail/relay :as {:to text})
-(claim :mail/relayed* :the demo.mail/relayed :as text)
-(claim :mail/defaulted* :the demo.mail/defaulted :as text)
+(claim :mail/relayed :the demo.mail/relayed :as text)
+(claim :mail/defaulted :the demo.mail/defaulted :as text)
 (claim :mail/page :the demo.mail/page :as {:html any})
 (claim :mail/to :the demo.mail/to :as text)"#;
     const ROUTES: &str = r#"(induce {:when   #{(?i :mail/send! {:to ?t})}
@@ -1639,9 +1639,9 @@ async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
 const OUTBOX: &str = r#"(claim :mail/send :the demo.mail/send :as {:to text})
 (claim :mail/relay :the demo.mail/relay :as {:to text})
 (claim :mail/got :the demo.mail/got :as text)
-(claim :mail/relayed* :the demo.mail/relayed :as text)
-(claim :mail/kept* :the demo.mail/kept :as text)
-(claim :mail/log* :the demo.mail/log :as text)
+(claim :mail/relayed :the demo.mail/relayed :as text)
+(claim :mail/kept :the demo.mail/kept :as text)
+(claim :mail/log :the demo.mail/log :as text)
 (claim :mail/page :the demo.mail/page :as {:html any})
 (claim :mail/to :the demo.mail/to :as text)"#;
 

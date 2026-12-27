@@ -20,10 +20,10 @@ const CLAIMS: &str = "(claim :a/f :the xyz.a/f :as float)
     (claim :k/cell :the xyz.k/cell :as {:x any})
     (claim :k/tie :the xyz.k/tie :as {:x any})
     (claim :k/v :the xyz.k/v :as {:x any})
-    (claim :o/any* :the xyz.o/any :as any)
-    (claim :o/int* :the xyz.o/int :as integer)
-    (claim :o/one* :the xyz.o/one :as any)
-    (claim :o/fired* :the xyz.o/fired :as any)";
+    (claim :o/any :the xyz.o/any :as any)
+    (claim :o/int :the xyz.o/int :as integer)
+    (claim :o/one :the xyz.o/one :as any)
+    (claim :o/fired :the xyz.o/fired :as any)";
 
 /// What each relation holds of `t:0`, `t:1` and so on.
 const STORED: [(&str, &[&str]); 3] = [

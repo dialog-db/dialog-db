@@ -48,14 +48,14 @@ type Repository = dialog_repository::Repository<dialog_credentials::Credential>;
 
 const CLAIMS: &str = r#"(claim :c/done :the app.c/done :as text)
 (claim :c/note :the app.c/note :as text)
-(claim :o/v* :the app.o/v :as text)
+(claim :o/v :the app.o/v :as text)
 (claim :o/hold :the app.o/hold :as boolean)
-(claim :o/tag* :the app.o/tag :as text)
-(claim :o/out* :the app.o/out :as text)
+(claim :o/tag :the app.o/tag :as text)
+(claim :o/out :the app.o/out :as text)
 (claim :o/count :the app.o/count :as integer)
 (claim :c/ready :the app.c/ready :as {:done text :note text})
 (assert (?t :c/ready {:done ?d :note ?n}) (?t :c/done ?d) (?t :c/note ?n))
-(claim :o/open* :the app.o/open :as text)
+(claim :o/open :the app.o/open :as text)
 (assert (?t :o/open* ?v) (?t :o/v* ?v) (unless (?t :o/hold true)))"#;
 
 /// The effect of #1339: what is done is taken out of `:o/v`.
@@ -657,7 +657,7 @@ where
         ("(?x :o/any* ?k :in _)", "app.o/tag"),
     ];
     let derives =
-        "(claim :o/any* :the app.o/any :as text)\n(assert (?t :o/any* ?v) (?t :o/tag* ?v :in _))";
+        "(claim :o/any :the app.o/any :as text)\n(assert (?t :o/any* ?v) (?t :o/tag* ?v :in _))";
     for (head, the) in heads {
         for ours in ["none", "before", "after", "both"] {
             let case = format!("{head}, this replica writes the layer: {ours}");
@@ -852,7 +852,7 @@ where
     let claims = "(claim :o/blocked :the app.o/blocked :as text)";
     let noted = "(assert (?t :o/blocked ?v) (?t :c/note ?v))";
     let done = "(assert (?t :o/blocked ?v) (?t :c/done ?v))";
-    let free = r#"(claim :o/free* :the app.o/free :as text)
+    let free = r#"(claim :o/free :the app.o/free :as text)
                   (assert (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
         (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     for into in ["", done] {
@@ -1096,7 +1096,7 @@ where
     let claims = "(claim :o/blocked :the app.o/blocked :as text)";
     let noted = "(assert (?t :o/blocked ?v) (?t :c/note ?v))";
     let done = "(assert (?t :o/blocked ?v) (?t :c/done ?v))";
-    let free = r#"(claim :o/free* :the app.o/free :as text)
+    let free = r#"(claim :o/free :the app.o/free :as text)
                   (assert (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
         (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     let blocked = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";
@@ -1189,7 +1189,7 @@ where
     Peer<S, Session>: Writer,
 {
     let derived =
-        "(claim :o/any* :the app.o/any :as text)\n(assert (?t :o/any* ?v) (?t :c/done ?v))";
+        "(claim :o/any :the app.o/any :as text)\n(assert (?t :o/any* ?v) (?t :c/done ?v))";
     for head in ["(?x :c/done ?k :in _)", "(?x :o/any* ?k :in _)"] {
         // Either replica's side of the layer the newer. The side with more
         // commits is, by far enough: with about as many on each, the hash of
