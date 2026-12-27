@@ -1,13 +1,11 @@
 ; tree-inspector: the search-tree console, `/console/tree`, from tonk's
 ; rust/tonk-core/assets/library/tree-inspector.yaml at 1d7b904. Read after core.
 ;
-; GAP (#2106): what reads a tree is not here. The YAML's rules read an open node
-; through `tree/node`, `tree/span`, `tree/entry`, `tree/value`, `dialog/key-part`
-; and `dialog/separator-part`, which no rule of the notation reads yet, and send
-; `dialog.node.fetch` and `dialog.node.probe`, which none may send: the twelve
-; rules over `node`, `span`, `entry`, `claim`, `rank`, `version`, `buffer`,
-; `blob`, `part`, `spill` and `value`, and the four that fetch and probe. Below is
-; the rest: the exploration, the answers to a probe and a fetch, and the element.
+; It needs #2145 and the commands of #2106 after it. Compared with the YAML's rules on
+; one tree of two levels, live and asked afresh, through exploring, opening, a spilled
+; value and closing: the same rows but for `span/separator` and `entry/key`, which
+; name one component of a key. The YAML names any of them; here it is the first. The
+; element uses the prefix they share. No blob record was in that tree.
 
 ; A look at a search tree, named by its root node, kept for the session: when it
 ; was started, in milliseconds since the Unix epoch.
@@ -49,6 +47,233 @@
          :assert #{(?node :tree-inspector/held ?local :in :session)}})
 (induce {:when #{(?answer :tree-inspector/fetched! ?node) (?answer :tree-inspector/fetched-local! ?local)}
          :assert #{(?node :tree-inspector/held ?local :in :session)}})
+
+; What the page shows: the open nodes, read from the tree. Each rule reads only
+; nodes an exploration names, so nothing here can list a tree; a node this replica
+; lacks is fetched when it is opened, and none is by being named. The element reads
+; each part by its attribute, so each is a fact of its own.
+
+; What an explored node is: `kind`, `index` (a table of spans) or `segment` (a run
+; of entries); `size`, the bytes of its block; `count`, its spans or entries;
+; `scale`, an advisory log-scale size of its subtree; `novelty`, the operations it
+; buffers; `version`, the layout, which pins how the rest is read, the format the
+; tree was cut by.
+(claim :tree-node/kind :the xyz.tonk.tree-inspector.node/kind :as text)
+(claim :tree-node/size :the xyz.tonk.tree-inspector.node/size :as natural)
+(claim :tree-node/count :the xyz.tonk.tree-inspector.node/count :as natural)
+(claim :tree-node/scale :the xyz.tonk.tree-inspector.node/scale :as natural)
+(claim :tree-node/novelty :the xyz.tonk.tree-inspector.node/novelty :as natural)
+(claim :tree-node/version :the xyz.tonk.tree-inspector.node/version :as natural)
+(claim :tree-node/fanout-exponent :the xyz.tonk.tree-inspector.node/fanout-exponent :as natural)
+(claim :tree-node/max-separator :the xyz.tonk.tree-inspector.node/max-separator :as natural)
+(claim :tree-node/inline-n :the xyz.tonk.tree-inspector.node/inline-n :as natural)
+(claim :tree-node/spill-prefix :the xyz.tonk.tree-inspector.node/spill-prefix :as natural)
+(claim :tree-node/max-segment :the xyz.tonk.tree-inspector.node/max-segment :as natural)
+(claim :tree-node/frame-ceiling-factor :the xyz.tonk.tree-inspector.node/frame-ceiling-factor :as natural)
+(claim :tree-node/anchor-selector :the xyz.tonk.tree-inspector.node/anchor-selector :as natural)
+(claim :tree-node/entry-overhead :the xyz.tonk.tree-inspector.node/entry-overhead :as natural)
+(claim :tree-node/key-overhead :the xyz.tonk.tree-inspector.node/key-overhead :as natural)
+(claim :tree-node/link-overhead :the xyz.tonk.tree-inspector.node/link-overhead :as natural)
+
+; An open node.
+(deduce {:when #{(_ :tree-inspector/open-node* ?this :in :session)
+                 (?this tree-node {:kind ?kind :size ?size :count ?count :scale ?scale
+                                   :novelty ?novelty :version ?version
+                                   :fanout-exponent ?fanout-exponent
+                                   :max-separator ?max-separator :inline-n ?inline-n
+                                   :spill-prefix ?spill-prefix :max-segment ?max-segment
+                                   :frame-ceiling-factor ?frame-ceiling-factor
+                                   :anchor-selector ?anchor-selector
+                                   :entry-overhead ?entry-overhead :key-overhead ?key-overhead
+                                   :link-overhead ?link-overhead})}
+         :assert #{(?this :tree-node/kind ?kind)
+                   (?this :tree-node/size ?size)
+                   (?this :tree-node/count ?count)
+                   (?this :tree-node/scale ?scale)
+                   (?this :tree-node/novelty ?novelty)
+                   (?this :tree-node/version ?version)
+                   (?this :tree-node/fanout-exponent ?fanout-exponent)
+                   (?this :tree-node/max-separator ?max-separator)
+                   (?this :tree-node/inline-n ?inline-n)
+                   (?this :tree-node/spill-prefix ?spill-prefix)
+                   (?this :tree-node/max-segment ?max-segment)
+                   (?this :tree-node/frame-ceiling-factor ?frame-ceiling-factor)
+                   (?this :tree-node/anchor-selector ?anchor-selector)
+                   (?this :tree-node/entry-overhead ?entry-overhead)
+                   (?this :tree-node/key-overhead ?key-overhead)
+                   (?this :tree-node/link-overhead ?link-overhead)}})
+
+; A node an open one names and this replica holds, so its row shows its size and
+; count. One it lacks is not read, so nothing is fetched.
+(deduce {:when #{(_ :tree-inspector/open-node* ?parent :in :session)
+                 (?parent tree-span {:node ?this})
+                 (?this :tree-inspector/held true :in :session)
+                 (?this tree-node {:kind ?kind :size ?size :count ?count :scale ?scale
+                                   :novelty ?novelty :version ?version
+                                   :fanout-exponent ?fanout-exponent
+                                   :max-separator ?max-separator :inline-n ?inline-n
+                                   :spill-prefix ?spill-prefix :max-segment ?max-segment
+                                   :frame-ceiling-factor ?frame-ceiling-factor
+                                   :anchor-selector ?anchor-selector
+                                   :entry-overhead ?entry-overhead :key-overhead ?key-overhead
+                                   :link-overhead ?link-overhead})}
+         :assert #{(?this :tree-node/kind ?kind)
+                   (?this :tree-node/size ?size)
+                   (?this :tree-node/count ?count)
+                   (?this :tree-node/scale ?scale)
+                   (?this :tree-node/novelty ?novelty)
+                   (?this :tree-node/version ?version)
+                   (?this :tree-node/fanout-exponent ?fanout-exponent)
+                   (?this :tree-node/max-separator ?max-separator)
+                   (?this :tree-node/inline-n ?inline-n)
+                   (?this :tree-node/spill-prefix ?spill-prefix)
+                   (?this :tree-node/max-segment ?max-segment)
+                   (?this :tree-node/frame-ceiling-factor ?frame-ceiling-factor)
+                   (?this :tree-node/anchor-selector ?anchor-selector)
+                   (?this :tree-node/entry-overhead ?entry-overhead)
+                   (?this :tree-node/key-overhead ?key-overhead)
+                   (?this :tree-node/link-overhead ?link-overhead)}})
+
+; A span of an open index node: the node it is in, its position there, the node
+; rooting its subtree, a component of its lower bound (the others share its
+; prefix), the subtree's scale, the operations held against it, and the rank of
+; the seam.
+(claim :tree-span/parent :the xyz.tonk.tree-inspector.span/parent :as entity)
+(claim :tree-span/at :the xyz.tonk.tree-inspector.span/at :as natural)
+(claim :tree-span/child :the xyz.tonk.tree-inspector.span/child :as entity)
+(claim :tree-span/separator :the xyz.tonk.tree-inspector.span/separator :as entity)
+(claim :tree-span/scale :the xyz.tonk.tree-inspector.span/scale :as natural)
+(claim :tree-span/novelty :the xyz.tonk.tree-inspector.span/novelty :as natural)
+(claim :tree-span/rank :the xyz.tonk.tree-inspector.span/rank :as natural)
+(deduce {:when #{(_ :tree-inspector/open-node* ?parent :in :session)
+                 (?parent tree-span {:span ?this :at ?at :node ?child :separator ?bytes
+                                     :scale ?scale :novelty ?novelty :rank ?rank})
+                 (?bytes separator-part {:part ?separator :at 0})}
+         :assert #{(?this :tree-span/parent ?parent)
+                   (?this :tree-span/at ?at)
+                   (?this :tree-span/child ?child)
+                   (?this :tree-span/separator ?separator)
+                   (?this :tree-span/scale ?scale)
+                   (?this :tree-span/novelty ?novelty)
+                   (?this :tree-span/rank ?rank)}})
+
+; An entry of an open segment, or an operation an open index node buffers: the node
+; it is in, its position there, a component of its key (the others share its
+; prefix), and `asserted` for a stored datum or `removed` for a tombstone.
+(claim :tree-entry/segment :the xyz.tonk.tree-inspector.entry/segment :as entity)
+(claim :tree-entry/at :the xyz.tonk.tree-inspector.entry/at :as natural)
+(claim :tree-entry/key :the xyz.tonk.tree-inspector.entry/key :as entity)
+(claim :tree-entry/state :the xyz.tonk.tree-inspector.entry/state :as text)
+(deduce {:when #{(_ :tree-inspector/open-node* ?segment :in :session)
+                 (?segment tree-entry {:entry ?this :at ?at :key ?bytes :state ?state})
+                 (?bytes key-part {:part ?key :at 0})}
+         :assert #{(?this :tree-entry/segment ?segment)
+                   (?this :tree-entry/at ?at)
+                   (?this :tree-entry/key ?key)
+                   (?this :tree-entry/state ?state)}})
+
+; What an entry holds beyond its key, each part read only where it applies: a claim
+; (not on a blob record), a version (not on an unversioned write), the span a
+; buffered operation rides (not in a segment), and the blob a blob record is about.
+
+; Whether the datum marks a retraction, the prior versions in its cause, those
+; collapsed into it, and those a covering record supersedes.
+(claim :tree-claim/retraction :the xyz.tonk.tree-inspector.claim/retraction :as boolean)
+(claim :tree-claim/cause :the xyz.tonk.tree-inspector.claim/cause :as natural)
+(claim :tree-claim/collapsed :the xyz.tonk.tree-inspector.claim/collapsed :as natural)
+(claim :tree-claim/supersedes :the xyz.tonk.tree-inspector.claim/supersedes :as natural)
+(deduce {:when #{(_ :tree-inspector/open-node* ?node :in :session)
+                 (?node tree-entry {:entry ?this :retraction ?retraction :cause ?cause
+                                    :collapsed ?collapsed :supersedes ?supersedes})}
+         :assert #{(?this :tree-claim/retraction ?retraction)
+                   (?this :tree-claim/cause ?cause)
+                   (?this :tree-claim/collapsed ?collapsed)
+                   (?this :tree-claim/supersedes ?supersedes)}})
+
+; The leaf-coin rank of an entry's key in an open segment, which decides whether a
+; boundary forms after it; a buffered operation has none.
+(claim :tree-entry/rank :the xyz.tonk.tree-inspector.entry/rank :as natural)
+(deduce {:when #{(_ :tree-inspector/open-node* ?node :in :session)
+                 (?node tree-entry {:entry ?this :rank ?rank})}
+         :assert #{(?this :tree-entry/rank ?rank)}})
+
+; The version that wrote an entry: the replica, and its causal depth there.
+(claim :tree-version/origin :the xyz.tonk.tree-inspector.version/origin :as bytes)
+(claim :tree-version/edition :the xyz.tonk.tree-inspector.version/edition :as natural)
+(deduce {:when #{(_ :tree-inspector/open-node* ?node :in :session)
+                 (?node tree-entry {:entry ?this :origin ?origin :edition ?edition})}
+         :assert #{(?this :tree-version/origin ?origin)
+                   (?this :tree-version/edition ?edition)}})
+
+; The span an operation an open index node buffers rides.
+(claim :tree-buffer/span :the xyz.tonk.tree-inspector.buffer/span :as entity)
+(deduce {:when #{(_ :tree-inspector/open-node* ?node :in :session)
+                 (?node tree-entry {:entry ?this :span ?span})}
+         :assert #{(?this :tree-buffer/span ?span)}})
+
+; The blob an entry of an open segment records, and its size in bytes.
+(claim :tree-blob/blob :the xyz.tonk.tree-inspector.blob/blob :as entity)
+(claim :tree-blob/size :the xyz.tonk.tree-inspector.blob/size :as natural)
+(deduce {:when #{(_ :tree-inspector/open-node* ?node :in :session)
+                 (?node tree-entry {:entry ?this :blob ?blob :blob-size ?size})}
+         :assert #{(?this :tree-blob/blob ?blob)
+                   (?this :tree-blob/size ?size)}})
+
+; A component of a key or a separator in an open node: its position, what it is
+; (`entity`, `attribute`, `value`, `index`), and how it reads.
+(claim :tree-part/at :the xyz.tonk.tree-inspector.part/at :as natural)
+(claim :tree-part/kind :the xyz.tonk.tree-inspector.part/kind :as text)
+(claim :tree-part/text :the xyz.tonk.tree-inspector.part/text :as text)
+(deduce {:when #{(_ :tree-inspector/open-node* ?segment :in :session)
+                 (?segment tree-entry {:key ?bytes})
+                 (?bytes key-part {:part ?this :at ?at :kind ?kind :text ?text})}
+         :assert #{(?this :tree-part/at ?at)
+                   (?this :tree-part/kind ?kind)
+                   (?this :tree-part/text ?text)}})
+(deduce {:when #{(_ :tree-inspector/open-node* ?parent :in :session)
+                 (?parent tree-span {:separator ?bytes})
+                 (?bytes separator-part {:part ?this :at ?at :kind ?kind :text ?text})}
+         :assert #{(?this :tree-part/at ?at)
+                   (?this :tree-part/kind ?kind)
+                   (?this :tree-part/text ?text)}})
+
+; The spilled value of an entry of an open segment, by its `asset:` entity. Opening
+; that entity in an exploration reads the value, as opening a node reads the node.
+(claim :tree-spill/value :the xyz.tonk.tree-inspector.spill/value :as entity)
+(deduce {:when #{(_ :tree-inspector/open-node* ?node :in :session)
+                 (?node tree-entry {:entry ?this :spill ?value})}
+         :assert #{(?this :tree-spill/value ?value)}})
+
+; A spilled value opened in an exploration: its size in bytes, and its bytes.
+(claim :tree-value/size :the xyz.tonk.tree-inspector.value/size :as natural)
+(claim :tree-value/bytes :the xyz.tonk.tree-inspector.value/bytes :as bytes)
+(deduce {:when #{(_ :tree-inspector/open-node* ?this :in :session)
+                 (?this tree-value {:size ?size :bytes ?bytes})}
+         :assert #{(?this :tree-value/size ?size)
+                   (?this :tree-value/bytes ?bytes)}})
+
+; What this replica holds, asked of dialog by command. Reading a node fetches it, so
+; whether it was held cannot be read from a query. dialog answers two commands: a
+; probe says whether a node is held without fetching it, a fetch brings it local and
+; says whether that worked. A node opened is fetched; the nodes it names are probed.
+(claim :tree-inspector/probe :the dialog.node.probe/node :as entity)
+(claim :tree-inspector/fetch :the dialog.node.fetch/node :as entity)
+
+; Exploring a root fetches it.
+(induce {:when #{(_ :tree-inspector/explore! {:root ?root})}
+         :assert #{(?root :tree-inspector/fetch! ?root)}})
+
+; Opening a node a span names fetches it. A spilled value opened beside it is no
+; node, and is read as a value alone.
+(induce {:when #{(_ :tree-inspector/open! {:node ?node})
+                 (_ :tree-span/child ?node)}
+         :assert #{(?node :tree-inspector/fetch! ?node)}})
+
+; Opening a node, or exploring a root, probes each node it names.
+(induce {:when #{(_ :tree-inspector/open! {:node ?parent}) (?parent tree-span {:node ?child})}
+         :assert #{(?child :tree-inspector/probe! ?child)}})
+(induce {:when #{(_ :tree-inspector/explore! {:root ?root}) (?root tree-span {:node ?child})}
+         :assert #{(?child :tree-inspector/probe! ?child)}})
 
 ; The console. The exploration comes from the path, named by its root.
 (claim :tree-inspector/console :the xyz.tonk.tree-inspector/console :as {:repo text :branch text :entity (option entity)})
