@@ -4,7 +4,9 @@
 
 use anyhow::Result;
 use dialog_notation::compiler::check;
-use dialog_notation::{Analyzer, Error};
+use dialog_notation::syntax_rules::{self, StoredRules};
+use dialog_notation::{Analyzer, Error, Segment};
+use dialog_peer::helpers::test_session_with_peer;
 
 #[path = "support/session.rs"]
 mod session;
@@ -26,17 +28,26 @@ const FORMS: [&str; 5] = [
     "(effect (?e :c/v ?a) @name :xyz.e/f % (assert (?e :o/r* 1)))",
 ];
 
-/// Premises that need a value where a blank stands.
-const BLANK: [&str; 9] = [
-    "(?a > _)",
-    "(_ < ?a)",
-    "(_ >= 3)",
-    "(_ <= _)",
-    "(_ = _)",
-    "(natural _)",
-    "({:source _ :fallback 1} coalesce _)",
-    "({:of _ :with 1} math-sum _)",
-    "({:of _ :by [1 _]} collection-partition {:match _ :rest _})",
+/// Premises that need a value where a blank stands, and the part it is.
+const BLANK: [(&str, &str); 15] = [
+    ("(?a > _)", "its right side"),
+    ("(_ < ?a)", "its left side"),
+    ("(_ >= 3)", "its left side"),
+    ("(3 <= _)", "its right side"),
+    ("(_ <= _)", "its left side"),
+    ("(_ = _)", "one of its sides"),
+    ("(natural _)", "what it types"),
+    ("({:source _ :fallback 1} coalesce _)", "`:source`"),
+    ("({:of _ :with 1} math-sum _)", "`:of`"),
+    ("({:of 1 :with _} math-sum _)", "`:with`"),
+    ("({:of _ :with _} math-sum _)", "`:of`"),
+    ("({:of _ :by 2} math-quotient 1)", "`:of`"),
+    ("(_ math-floor _)", "its input"),
+    ("(_ boolean-not _)", "its input"),
+    (
+        "({:of _ :by [1 _]} collection-partition {:match _ :rest _})",
+        "`:of`",
+    ),
 ];
 
 /// An `=` neither side of which is ever a value: each holds a blank, at some
@@ -71,62 +82,112 @@ const OPEN: [&str; 4] = [
     "({:k (option ?m)} = _)",
 ];
 
-fn refusals(text: &str) -> Result<Vec<Error>> {
+/// What `text` is refused for, each with the text it is placed at.
+fn refusals(text: &str) -> Result<Vec<(Error, String)>> {
     let mut analyzer = Analyzer::new()?;
     let claims = check(&analyzer, CLAIMS);
     assert_eq!(claims.refusals().next(), None);
     analyzer.applied(&claims);
-    Ok(check(&analyzer, text)
-        .refusals()
-        .filter_map(|diagnostic| diagnostic.refusal.clone())
-        .collect())
+    let checked = check(&analyzer, text);
+    let refusals = checked.refusals().filter_map(|diagnostic| {
+        let span = diagnostic.span?;
+        let at = text.get(span.start.column as usize..span.end.column as usize)?;
+        Some((diagnostic.refusal.clone()?, at.to_string()))
+    });
+    Ok(refusals.collect())
+}
+
+/// Whether `found` is the refusal of `premise` alone, as it is written and
+/// where it is, for a blank that `part` of it holds. A form is shown with what
+/// a bare `...` stands for, `... _`.
+fn names(found: &[(Error, String)], premise: &str, part: &str) -> bool {
+    let shown = premise.replace("...]", "... _]").replace("...}", "... _}");
+    matches!(found, [(Error::BlankInput(said, blank), at)]
+        if *said == shown && at == premise && blank == part)
 }
 
 #[dialog_common::test]
 fn it_refuses_a_blank_where_a_value_is_needed() -> Result<()> {
+    let mut wrong = Vec::new();
     for form in FORMS {
-        for premise in BLANK {
-            for premise in [premise.to_string(), format!("(unless {premise})")] {
-                let text = form.replace('%', &premise);
+        for (premise, part) in BLANK {
+            for written in [premise.to_string(), format!("(unless {premise})")] {
+                let text = form.replace('%', &written);
                 let found = refusals(&text)?;
-                assert!(
-                    matches!(found.as_slice(), [Error::Refused(why)] if why.contains("blank")),
-                    "{text}: {found:?}"
-                );
+                if !names(&found, premise, part) {
+                    wrong.push(format!("{text}: {found:?}"));
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
 
 #[dialog_common::test]
 fn it_refuses_an_equality_with_a_blank_in_both_sides() -> Result<()> {
-    let asserted = PATTERNS.iter().map(|premise| premise.to_string());
-    let unless = PATTERNS
-        .iter()
-        .chain(&OPEN)
-        .map(|premise| format!("(unless {premise})"));
+    let asserted = PATTERNS.iter().map(|premise| (*premise, false));
+    let unless = PATTERNS.iter().chain(&OPEN).map(|premise| (*premise, true));
     let mut wrong = Vec::new();
-    for premise in asserted.chain(unless) {
+    for (premise, negated) in asserted.chain(unless) {
         for form in FORMS {
-            // `?m` is read as a value that may be missing.
-            let optional = match premise.contains("?m") {
-                true => format!("(?e :c/m (option ?m)) {premise}"),
-                false => premise.clone(),
+            let written = match negated {
+                true => format!("(unless {premise})"),
+                false => premise.to_string(),
             };
-            let text = form.replace('%', &optional);
+            // `?m` is read as a value that may be missing.
+            let written = match premise.contains("?m") {
+                true => format!("(?e :c/m (option ?m)) {written}"),
+                false => written,
+            };
+            let text = form.replace('%', &written);
             let found = refusals(&text)?;
-            // The premises of a `select` are planned first, and the plan
-            // refuses an asserted one for want of a binding.
-            let planned = form.starts_with("(select") && !premise.starts_with("(unless");
-            if !matches!(found.as_slice(), [Error::Refused(why)]
-                if why.contains("a blank has none") || (planned && why.contains("do not bind")))
-            {
+            if !names(&found, premise, "one of its sides") {
                 wrong.push(format!("{text}: {found:?}"));
             }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Each premise that is refused is said, whichever is written first, and
+/// also where another part of the form is refused as well.
+#[dialog_common::test]
+fn it_says_each_blank_whatever_order_they_are_written_in() -> Result<()> {
+    let said = |premises: &str| -> Result<Vec<String>> {
+        let found = refusals(&format!("(deduce (?e :o/r* 1) (?e :c/v ?a) {premises})"))?;
+        let mut said: Vec<String> = found.iter().map(|(error, _)| error.to_string()).collect();
+        assert_eq!(said.len(), 2, "{premises}: {found:?}");
+        said.sort();
+        Ok(said)
+    };
+    let one = said("(?a > _) (unless (natural _))")?;
+    assert_eq!(one, said("(unless (natural _)) (?a > _)")?);
+    assert_eq!(one, said("(?a < ?nothing) (unless (natural _)) (?a > _)")?);
+    Ok(())
+}
+
+/// A premise that a rule about syntax makes is written nowhere: it is shown
+/// as it was made, and the form is where it is said.
+#[dialog_common::test]
+async fn it_says_a_premise_a_syntax_rule_made_of_the_form() -> Result<()> {
+    let (session, _) = test_session_with_peer().await;
+    let mut analyzer = Analyzer::new()?;
+    let claims = check(&analyzer, CLAIMS);
+    analyzer.applied(&claims);
+    let rule = "(deduce (?f :syntax-expansion* `(?x > _)) :name :app/above \
+        (?f :syntax-form `(app/above ?x)))";
+    let used = "(deduce (?e :o/r* 1) (?e :c/v ?a) (app/above ?a))";
+    let text = format!("{rule} {used}");
+    let checked = syntax_rules::check(&analyzer, StoredRules::None, &text, &session).await?;
+    let refused: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(refused.as_slice(), [said]
+            if matches!(&said.refusal, Some(Error::BlankInput(premise, _)) if premise == "(?a > _)")
+                && said.path.first() == Some(&Segment::Item(1))),
+        "{refused:?}"
+    );
     Ok(())
 }
 
@@ -144,7 +205,7 @@ async fn it_writes_nothing_of_a_document_with_one() -> Result<()> {
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
-        matches!(&submitted, Err(Ok(Error::Refused(_)))),
+        matches!(&submitted, Err(Ok(Error::BlankInput(..)))),
         "{submitted:?}"
     );
     let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
@@ -181,6 +242,11 @@ async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
             .await?;
         let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
         assert_eq!(answered.0, ["(c:1 :o/r* 1)"], "{premise}");
+        // A select answers by the same premises as the rule.
+        let answered = notebook
+            .submit(&format!("(select (?e :c/v ?a) {premise})"))
+            .await?;
+        assert_eq!(answered.0, ["(c:1 :c/v 3)"], "{premise}");
     }
     Ok(())
 }
