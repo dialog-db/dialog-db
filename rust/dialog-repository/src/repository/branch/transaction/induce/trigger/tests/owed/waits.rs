@@ -922,6 +922,9 @@ async fn zz_sequences<S: PeerSpace + 'static>(
                 false => vec![(root(&minted), Fault::Away)],
             };
             let (mut there, mut one_there, mut two_there) = (held, false, false);
+            // Taken after each step where the layer is there, so that a
+            // fire that writes what stands already shows too.
+            let mut fires: Vec<String> = Vec::new();
             for op in script {
                 branch.refresh(&operator).await?;
                 let (apart, bare) = match op.strip_prefix('A') {
@@ -970,6 +973,10 @@ async fn zz_sequences<S: PeerSpace + 'static>(
                     );
                     continue;
                 }
+                if present {
+                    fires.extend(fired(&branch, &operator).await?);
+                    branch.refresh(&operator).await?;
+                }
                 match bare.trim_start_matches('P') {
                     "S1" => one_there = true,
                     "S2" => two_there = true,
@@ -986,6 +993,9 @@ async fn zz_sequences<S: PeerSpace + 'static>(
             let [one, two] = after(&branch, &operator).await?;
             let left = waiting(&repo, &operator, &name, &[]).await?.len();
             let mut rows = [early.clone(), one.clone(), two.clone()].concat();
+            fires.extend(rows.iter().cloned());
+            fires.sort();
+            println!("ZZ FIRES {present} {script:?} held {held}: {fires:?}");
             let count = rows.len();
             rows.sort();
             rows.dedup();
@@ -994,7 +1004,8 @@ async fn zz_sequences<S: PeerSpace + 'static>(
                 twice += 1;
                 println!("ZZ TWICE {present} {said}");
             }
-            let missing = |stands: bool, of: &str| there && stands && !rows.contains(&row(of, "a"));
+            let missing =
+                |stands: bool, of: &str| there && stands && !fires.contains(&row(of, "a"));
             if missing(one_there, "doc:1") || missing(two_there, "doc:2") {
                 lost += 1;
                 println!("ZZ LOST {said}");
