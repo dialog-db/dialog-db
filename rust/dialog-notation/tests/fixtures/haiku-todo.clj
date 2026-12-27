@@ -79,10 +79,10 @@
 ; it needs none.
 
 ; Add a todo to a list.
-(claim (:todo/create {:list entity       ; The list it goes on.
-                        :title text        ; What has to be done.
-                        :position text})   ; Where in the list.
-  {:the :app.todo/create})
+(claim :todo/create :the app.todo/create
+  :as {:list entity                         ; The list it goes on.
+       :title text                          ; What has to be done.
+       :position text})                     ; Where in the list.
 
 ; Makes a new todo and puts it on the list. The todo is derived from the
 ; invocation, so sending the same command again makes the same todo.
@@ -95,8 +95,8 @@
   (assert (?task :command/status! :done)))
 
 ; Mark a todo done.
-(claim (:todo/complete {:todo entity})   ; The todo.
-  {:the :app.todo/complete})
+(claim :todo/complete :the app.todo/complete
+  :as {:todo entity})                       ; The todo.
 
 ; No receipt is wanted, so the rule does not bind the invocation.
 (effect (_ :todo/complete! {:todo ?todo})
@@ -105,9 +105,9 @@
   (assert (?todo :todo/status :done)))
 
 ; Rename a todo.
-(claim (:todo/rename {:todo entity       ; The todo.
-                        :title text})      ; Its new title.
-  {:the :app.todo/rename})
+(claim :todo/rename :the app.todo/rename
+  :as {:todo entity                         ; The todo.
+       :title text})                        ; Its new title.
 
 (effect (?task :todo/rename! {:todo ?todo :title ?title})
   @name :todo/retitle

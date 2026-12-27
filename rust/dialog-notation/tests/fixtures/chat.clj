@@ -75,20 +75,20 @@
 ; `position`, as the todo list's create does.
 
 ; Creating a channel, with its name.
-(claim (:chat/create {:channel entity      ; The channel.
-                        :name text           ; Its name.
-                        :position text})     ; The key of its first entry.
-  {:the :xyz.chat/create})
+(claim :chat/create :the xyz.chat/create
+  :as {:channel entity                      ; The channel.
+       :name text                           ; Its name.
+       :position text})                     ; The key of its first entry.
 
 ; Posting a message to a channel, from a page.
-(claim (:chat/post {:channel entity        ; The channel.
-                      :text text             ; What it says.
-                      :page entity           ; The page it was posted from.
-                      :nonce text            ; Keeps two posts of one text apart.
-                      :author entity         ; Who posts it.
-                      :time natural          ; When.
-                      :position text})       ; The key of its entry.
-  {:the :xyz.chat/post})
+(claim :chat/post :the xyz.chat/post
+  :as {:channel entity                      ; The channel.
+       :text text                           ; What it says.
+       :page entity                         ; The page it was posted from.
+       :nonce text                          ; Keeps two posts of one text apart.
+       :author entity                       ; Who posts it.
+       :time natural                        ; When.
+       :position text})                     ; The key of its entry.
 
 ; Opening a channel on a page.
 (claim :chat/open :the xyz.chat/open :as {:page entity :channel entity})

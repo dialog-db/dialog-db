@@ -114,9 +114,8 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
     Ok(notebook.submit(select).await?.0)
 }
 
-/// A command is an ordinary claim, `(claim :grocery/toggle :the demo.grocery/toggle
-                                       :as {:item
-/// entity})`, kept in no layer, one value a
+/// A command is an ordinary claim, `(claim :grocery/toggle :the
+/// demo.grocery/toggle :as {:item entity})`, kept in no layer, one value a
 /// subject as any claim with no star; `(:grocery/toggle! …)` is it in
 /// the channel (R46). `command` is no form any more (C1): it is refused
 /// as any word nothing defines, `Error::Unknown`, and declares nothing.

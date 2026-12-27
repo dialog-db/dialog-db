@@ -153,7 +153,6 @@ fn titled(titles: &[&str]) -> Vec<String> {
 /// what each rule of a word says is seen.
 fn many(text: &str) -> String {
     text.replace(":card/title ", ":card/title* ")
-        .replace("(claim (:card/title text)", "(claim (:card/title* text)")
 }
 
 /// Clauses named apart are the rules of their word, and each has its say,

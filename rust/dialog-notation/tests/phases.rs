@@ -140,6 +140,8 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
                   :description "Something on the list."})"#
         )
     );
+    // (older-claim-spelling: the form a claim is known by, here and below,
+    // is its name applied to its type.)
     // One that writes its relation in full expands to two forms: the
     // claim of it, its members the variables its body binds, and the
     // `deduce`.
@@ -151,8 +153,8 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     let [claim, deduce] = full.forms().try_into().expect("two forms");
     assert_eq!(
         claim,
-        one("(claim :demo.grocery/entry :the demo.grocery/entry
-               :as {:name ?name})")
+        one("(claim (:demo.grocery/entry {:name ?name})
+               {:the :demo.grocery/entry :cardinality :one})")
     );
     assert_eq!(
         deduce,
@@ -1163,11 +1165,11 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
     };
     assert_eq!(
         shown(&record)?,
-        "(claim :doc/meta :the demo.doc/meta :as {:text text})"
+        "(claim (:doc/meta {:text text}) {:the :demo.doc/meta})"
     );
     assert_eq!(
         shown(&dictionary)?,
-        "(claim :doc/index :the demo.doc.index :as {text entity})"
+        "(claim (:doc/index {text entity}) {:the :demo.doc.index})"
     );
     let typed = |claim: &Syntax| -> Result<phase::Type> {
         Ok(phase::Claim::read(claim).map_err(|(_, e)| e)?.value)
