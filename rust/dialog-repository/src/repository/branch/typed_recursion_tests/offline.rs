@@ -46,6 +46,84 @@ async fn reported<S: PeerSpace>(
     Ok(report.entries())
 }
 
+/// Leave `branch` no remote to read a block from.
+async fn lose<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Result<()> {
+    let lost = Tracking {
+        resolved: Some(Resolved {
+            at: None,
+            pulls: vec![Route::Unreachable {
+                target: Entity::new()?,
+                reason: "offline".into(),
+            }],
+            pushes: vec![],
+        }),
+        synced: vec![],
+    };
+    let tracking = branch.tracking().checkpoint();
+    tracking.publish(lost, operator).await?;
+    Ok(())
+}
+
+/// A replica pulled a branch of many rules by reference, and its remote is
+/// gone. A rule that tests for what it concludes itself, of each relation of
+/// theirs.
+async fn itself_scenario<S: PeerSpace>(
+    (owner, owner_profile): (Peer<S, Session>, Peer<S>),
+    (operator, profile): (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let shared = Shared::new(&owner, &owner_profile).await?;
+    let main = &shared.main;
+    let many: Vec<DeductiveRule> = (0..400)
+        .map(|at| copy(Order::Written, &format!("many{at}/v"), None, "x/v", None))
+        .collect::<Result<_>>()?;
+    install(main, &owner, &many.iter().collect::<Vec<_>>()).await?;
+    main.push().perform(&owner).await?;
+    let branch = shared.replica(&owner, &operator, &profile).await?;
+    branch
+        .pull(Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    // What the replica did while it had a remote: a read, and a write.
+    read(&branch, &operator, "x/v", None).await?;
+    let more = copy(Order::Written, "own/z", None, "own/y", None)?;
+    install(&branch, &operator, &[&more]).await?;
+    lose(&branch, &operator).await?;
+    for at in (0..400).step_by(20) {
+        let the = format!("many{at}/v");
+        let rule = Order::Written.rule(serde_json::json!({
+            "deduce": { "with": { "v": field(&the, None) } },
+            "when": [{
+                "assert": { "with": { "value": field("own/v", None), "note": field("own/note", None) } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "v" } },
+                    "note": { "?": { "name": "note" } }
+                }
+            }],
+            "unless": [{
+                "assert": { "with": { "value": field(&the, None), "note": field("own/note", None) } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "v" } },
+                    "note": { "?": { "name": "note" } }
+                }
+            }]
+        }))?;
+        let found = format!("{:?}", reported(&branch, &operator, &[&rule]).await);
+        println!("ZZ {at} {}", &found[..found.len().min(300)]);
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reports_a_rule_testing_itself_that_it_cannot_check_offline() -> Result<()> {
+    itself_scenario(
+        test_session_with_peer().await,
+        test_session_with_peer().await,
+    )
+    .await
+}
+
 /// A replica pulled a branch by reference and read the rules of a cycle:
 /// it holds those, and not the body of a rule apart from them. Its remote
 /// gone, every rule it commits lands, one reading the rule it does not
@@ -83,22 +161,7 @@ async fn offline_scenario<S: PeerSpace>(
         .await?;
 
     let reached = branch.tracking().content();
-    let lost = Tracking {
-        resolved: Some(Resolved {
-            at: None,
-            pulls: vec![Route::Unreachable {
-                target: Entity::new()?,
-                reason: "offline".into(),
-            }],
-            pushes: vec![],
-        }),
-        synced: vec![],
-    };
-    branch
-        .tracking()
-        .checkpoint()
-        .publish(lost, &operator)
-        .await?;
+    lose(&branch, &operator).await?;
     let failed = read(&branch, &operator, "lib/b", None).await;
     assert!(failed.is_err(), "a read of a rule not held: {failed:?}");
 

@@ -798,8 +798,25 @@ impl Display for RuleError {
                 }
                 f.write_str(
                     ": what the cycle concludes would depend on what it does not, so no read \
-                     answers it in full",
-                )
+                     answers it in full. ",
+                )?;
+                match tested {
+                    Some(Tested {
+                        absence: Absence::Decided,
+                        target,
+                        ..
+                    }) => write!(
+                        f,
+                        "Claim {} to hold several values, with `*` after its name wherever it is \
+                         read or concluded. Or, where the cycle only hands the value on and each \
+                         step goes over relations of one value, read it into a variable and \
+                         conclude that variable",
+                        named(target)
+                    ),
+                    Some(_) | None => {
+                        f.write_str("Test there for a relation that no rule of the cycle concludes")
+                    }
+                }
             }
             RuleError::TestsItself { relation, unless } => {
                 write!(

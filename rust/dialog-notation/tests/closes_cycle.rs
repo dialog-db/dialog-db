@@ -142,3 +142,104 @@ async fn it_says_where_the_rule_is_that_closes_the_loop() -> Result<()> {
     assert_eq!(book.branch.revision(), before, "nothing is written");
     Ok(())
 }
+
+/// Four nodes, each beneath the one before it.
+const TREE: &str = "(claim (:t/up entity) :app.t/up)\n\
+                    (claim (:t/top boolean) :app.t/top)\n\
+                    (assert (t:1 :t/top true))\n\
+                    (assert (t:2 :t/up t:1))\n\
+                    (assert (t:3 :t/up t:2))\n\
+                    (assert (t:4 :t/up t:3))";
+
+/// The error a book holding `TREE` and `claim` refuses `rules` with.
+async fn told(claim: &str, rules: &str) -> Result<String> {
+    let mut book = Notebook::open().await?;
+    book.submit(TREE).await?;
+    book.submit(claim).await?;
+    let refused = book.submitted(rules).await.expect_err("it closes a loop");
+    Ok(format!("{refused:#}"))
+}
+
+/// How many nodes answer `asked` in a book holding `TREE`, `claim` and
+/// `rules`, each saved, with nothing reported.
+async fn answering(claim: &str, rules: &str, asked: &str) -> Result<usize> {
+    let mut book = Notebook::open().await?;
+    book.submit(TREE).await?;
+    book.submit(claim).await?;
+    book.submit(rules).await?;
+    let (rows, said) = book.submit(asked).await?;
+    assert!(said.is_empty(), "{rules}: {said:?}");
+    Ok(rows.len())
+}
+
+/// The first cure the error names, for a value computed on the way: claimed
+/// to hold several values, the depth of every node answers, and is its own.
+#[dialog_common::test]
+async fn it_answers_a_depth_once_claimed_to_hold_several_as_the_error_says() -> Result<()> {
+    let claim = |depth: &str| format!("(claim ({depth} natural) :app.t/depth)");
+    let rules = |depth: &str| {
+        format!(
+            "(deduce (?t {depth} 0) (?t :t/top true))\n\
+             (deduce (?t {depth} ?d) (?t :t/up ?u) (?u {depth} ?p) \
+             ({{:of ?p :with 1}} math-sum ?d))"
+        )
+    };
+    let refused = told(&claim(":t/depth"), &rules(":t/depth")).await?;
+    let cure = "Claim app.t/depth to hold several values, with `*` after its name";
+    assert!(refused.contains(cure), "{refused}");
+
+    let (claim, rules) = (claim(":t/depth*"), rules(":t/depth*"));
+    let all = answering(&claim, &rules, "(select (?t :t/depth* ?d))").await?;
+    assert_eq!(all, 4);
+    for depth in 0..4 {
+        let asked = format!(
+            "(select (t:{} :t/depth* {depth}) (t:1 :t/top ?v))",
+            depth + 1
+        );
+        assert_eq!(answering(&claim, &rules, &asked).await?, 1, "{asked}");
+    }
+    Ok(())
+}
+
+/// The second, for a value only handed on: read into a variable and
+/// concluded, the flag of the top reaches every node beneath it. The first
+/// cure does as well.
+#[dialog_common::test]
+async fn it_answers_a_flag_handed_on_as_the_error_says() -> Result<()> {
+    let claim = "(claim (:t/hidden boolean) :app.t/hidden)";
+    let base = "(deduce (?t :t/hidden true) (?t :t/top true))";
+    let deciding =
+        format!("{base}\n(deduce (?t :t/hidden true) (?t :t/up ?u) (?u :t/hidden true))");
+    let refused = told(claim, &deciding).await?;
+    let cure = "read it into a variable and conclude that variable";
+    assert!(refused.contains(cure), "{refused}");
+
+    let handing = format!("{base}\n(deduce (?t :t/hidden ?v) (?t :t/up ?u) (?u :t/hidden ?v))");
+    let asked = "(select (?t :t/hidden true))";
+    assert_eq!(answering(claim, &handing, asked).await?, 4);
+
+    let several = |text: &str| text.replace(":t/hidden", ":t/hidden*");
+    let (claim, rules) = (several(claim), several(&deciding));
+    assert_eq!(answering(&claim, &rules, &several(asked)).await?, 4);
+    Ok(())
+}
+
+/// For an `unless` it says to test for what the loop does not conclude: the
+/// flag that is stored in place of the one concluded.
+#[dialog_common::test]
+async fn it_answers_an_unless_over_what_the_loop_does_not_conclude_as_the_error_says() -> Result<()>
+{
+    let claims = "(claim (:t/p boolean) :app.t/p)\n(claim (:t/q boolean) :app.t/q)";
+    let rules = |tested: &str| {
+        format!(
+            "(deduce (?t :t/p true) (?t :t/up _) (unless (?t {tested} true)))\n\
+             (deduce (?t :t/q true) (?t :t/p ?v))"
+        )
+    };
+    let refused = told(claims, &rules(":t/q")).await?;
+    let cure = "Test there for a relation that no rule of the cycle concludes";
+    assert!(refused.contains(cure), "{refused}");
+    let asked = "(select (?t :t/q true))";
+    assert_eq!(answering(claims, &rules(":t/top"), asked).await?, 3);
+    Ok(())
+}
