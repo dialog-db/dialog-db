@@ -6,6 +6,8 @@
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::cmp::Ordering::{self, Equal, Greater, Less};
+
 use dialog_search_tree::helpers::test_subject;
 use dialog_search_tree::{Manifest, PersistentTree, Relevance as _};
 use futures_util::{TryStreamExt as _, stream};
@@ -364,6 +366,138 @@ async fn it_answers_as_a_read_that_passes_over_nothing() -> anyhow::Result<()> {
                 "seed {seed}, {the}, form {form} of {low:?} and {high:?}: {} of {} rows",
                 rows.len(),
                 all.len()
+            );
+        }
+    }
+    assert!(found > 100_000, "the ranges hold rows: {found}");
+    Ok(())
+}
+
+/// Over random trees, some of texts, bytes and numbers together, a range read
+/// under an attribute answers what the whole attribute holds of it, compared
+/// here: a fault in a range, and not in what it passes over alone, shows too.
+#[dialog_common::test]
+async fn it_answers_as_the_whole_attribute_compared_here() -> anyhow::Result<()> {
+    fn order(a: &Value, b: &Value) -> Option<Ordering> {
+        let number = |v: &Value| match v {
+            Value::UnsignedInt(n) => Some(*n as f64),
+            Value::SignedInt(n) => Some(*n as f64),
+            Value::Float(n) => Some(*n),
+            _ => None,
+        };
+        match (a, b) {
+            (Value::String(a), Value::String(b)) => Some(a.as_bytes().cmp(b.as_bytes())),
+            (Value::Bytes(a), Value::Bytes(b)) => Some(a.cmp(b)),
+            _ => number(a)?.partial_cmp(&number(b)?),
+        }
+    }
+    let attributes = ["a/a", "m/l", "m/m", "m/ma", "m/n", "z/z"];
+    let mut found = 0;
+    for seed in 101..=116u64 {
+        let mut random = Random(seed * 104_729);
+        let mixed = seed % 4 == 0;
+        let of_kind = |random: &mut Random, kind: usize| -> Value {
+            let mut text = |letters: &[char]| -> String {
+                (0..random.below(5))
+                    .map(|_| letters[random.below(letters.len())])
+                    .collect()
+            };
+            match kind {
+                0 => Value::String(text(&['a', 'b', 'é'])),
+                1 => Value::String(text(&['\0', '\u{1}', 'b'])),
+                2 => Value::Bytes(
+                    text(&['\0', '\u{1}', 'b'])
+                        .bytes()
+                        .map(|b| if b == b'b' { 255 } else { b })
+                        .collect(),
+                ),
+                _ => match random.below(3) {
+                    0 => Value::UnsignedInt(random.below(300) as u128 / 40),
+                    1 => Value::SignedInt(-(random.below(300) as i128 / 40)),
+                    _ => Value::Float(random.below(600) as f64 / 40.0 - 7.5),
+                },
+            }
+        };
+        let pick = |random: &mut Random| match mixed {
+            true => random.below(4),
+            false => seed as usize % 4,
+        };
+        let mut held = Vec::new();
+        for number in 0..6_000 {
+            let the = attributes[match random.below(40) {
+                0 => 2,
+                1 => 4,
+                n => [0, 1, 3, 5][n % 4],
+            }];
+            let kind = pick(&mut random);
+            held.push(fact(the, number, of_kind(&mut random, kind))?);
+        }
+        let (first, late) = held.split_at(5_700);
+        let batches = vec![
+            first.iter().cloned().map(assert).collect(),
+            late.iter().cloned().map(assert).collect(),
+            first
+                .iter()
+                .step_by(31)
+                .cloned()
+                .map(Instruction::Retract)
+                .collect(),
+        ];
+        let (tree, store) = tree(NUMBER_BAND, batches).await?;
+        for _ in 0..60 {
+            let the = attributes[random.below(6)];
+            let kind = pick(&mut random);
+            let (low, high, form) = (
+                of_kind(&mut random, kind),
+                of_kind(&mut random, kind),
+                random.below(5),
+            );
+            let base = Selector::new().the(the.parse()?);
+            let asked = match form {
+                0 => base.is_at_least(low.clone()).is_less_than(high.clone()),
+                1 => base.is_greater_than(low.clone()).is_at_most(high.clone()),
+                2 => base.is_at_least(low.clone()),
+                3 => base.is_at_most(high.clone()),
+                _ => base.is_greater_than(low.clone()).is_less_than(high.clone()),
+            };
+            let asked = if kind == 3 {
+                asked.across_numbers()
+            } else {
+                asked
+            };
+            let (rows, _) = scanned(&tree, &store, asked).await?;
+            let cold = Corpus::at(test_subject(), tree.root().clone());
+            let whole: Vec<Fact> = cold
+                .scan_owned(
+                    store.clone(),
+                    spill_cache(),
+                    Selector::new().the(the.parse()?),
+                )
+                .try_collect()
+                .await?;
+            let mut expected: Vec<String> = whole
+                .iter()
+                .filter(|fact| {
+                    let (l, h) = (order(&fact.is, &low), order(&fact.is, &high));
+                    match form {
+                        0 => matches!(l, Some(Greater | Equal)) && h == Some(Less),
+                        1 => l == Some(Greater) && matches!(h, Some(Less | Equal)),
+                        2 => matches!(l, Some(Greater | Equal)),
+                        3 => matches!(h, Some(Less | Equal)),
+                        _ => l == Some(Greater) && h == Some(Less),
+                    }
+                })
+                .map(|fact| format!("{fact:?}"))
+                .collect();
+            let mut rows: Vec<String> = rows.iter().map(|fact| format!("{fact:?}")).collect();
+            rows.sort();
+            expected.sort();
+            found += expected.len();
+            assert!(
+                rows == expected,
+                "seed {seed}, {the}, form {form} of {low:?} and {high:?}: {} of {} rows",
+                rows.len(),
+                expected.len()
             );
         }
     }
