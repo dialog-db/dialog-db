@@ -651,6 +651,7 @@ pub(crate) fn named(form: &Syntax) -> Option<&Syntax> {
 
 /// `form` without what [`named`] finds in it: what a rule about syntax gave
 /// a rule it made, which says nothing of that rule and was never kept.
+#[cfg(feature = "repository")]
 pub(crate) fn unnamed(form: &Syntax) -> Syntax {
     let mut form = form.clone();
     if several(&form).is_some() {
