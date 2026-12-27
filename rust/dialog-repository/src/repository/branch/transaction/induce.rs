@@ -3936,7 +3936,7 @@ async fn name_retracted(
     };
     let name = async |(_, of, the, _, _, _, layer): &WrittenCell, change: Change| {
         let from = layer.clone().unwrap_or_else(memory_layer);
-        let held = super::succession::held_in(view, &from, the, of).await?;
+        let (held, _) = super::succession::held_in(view, &from, the, of).await?;
         Ok::<_, CommitError>(change.named(&mut HeldValues::from(held)))
     };
     // Read together: no cell waits for another. A round that retracts
