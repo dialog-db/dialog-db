@@ -588,6 +588,75 @@ fn it_draws_once_as_text_the_tree_the_page_draws() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// A keyword the template writes is the text the same keyword of a row
+/// is in the page, without its colon, in an attribute and as text: first
+/// drawn, and after the row's keyword changed.
+#[wasm_bindgen_test]
+fn it_draws_a_constant_as_the_same_value_of_a_row() -> Result<(), JsValue> {
+    const KINDS: &str = r#"
+        (claim :thing/kind :the xyz.thing/kind :as keyword)
+        (claim :thing/item :the xyz.thing/item :as {:html any})
+        (view/html (?t :thing/item ?item)
+          (?t :thing/kind ?kind)
+          (?item = [:p {:data-a :xyz.tonk/x :data-b ?kind} [:u :xyz.tonk/x] [:i ?kind]]))"#;
+    let places = places_of(KINDS, "(select (?t :thing/item {:html ?item}))")?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let thing = places.get(&chain, 0).ok_or("the thing")?.clone();
+    let kind = |name: &str| -> Result<Holes, JsValue> {
+        let held = Value::Entity(format!("{name}:").parse().map_err(failed)?);
+        Ok(thing
+            .holes
+            .iter()
+            .map(|hole| (hole.field.clone(), Some(held.clone())))
+            .collect())
+    };
+    let (_, root) = mount_root()?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![LevelRow {
+                key: key("one"),
+                holes: kind("xyz.tonk/x")?,
+                children: vec![],
+            }],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    assert_eq!(
+        root.inner_html(),
+        r#"<p data-a="xyz.tonk/x" data-b="xyz.tonk/x"><u>xyz.tonk/x</u><i>xyz.tonk/x</i></p>"#
+    );
+    let edits = mount
+        .apply(vec![Broadcast::Batch(LevelBatch {
+            chain,
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![LevelChange::Changed {
+                parents: vec![],
+                key: key("one"),
+                holes: kind("open")?,
+            }],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    assert_eq!(
+        root.inner_html(),
+        r#"<p data-a="xyz.tonk/x" data-b="open"><u>xyz.tonk/x</u><i>open</i></p>"#
+    );
+    root.remove();
+    Ok(())
+}
+
 /// A box the view ticks, unticks and ticks again follows it, its
 /// `checked` attribute there or not and what the page shows with it:
 /// on a box no one touched, whose attribute drives it, and on one someone

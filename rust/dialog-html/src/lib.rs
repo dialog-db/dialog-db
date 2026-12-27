@@ -263,6 +263,16 @@ fn shown(holes: &Holes, field: &str) -> String {
         .unwrap_or_default()
 }
 
+/// A constant of a template as text: the text a row's value of the same
+/// kind draws, so a keyword is drawn without its colon wherever the
+/// template takes it from.
+fn constant(term: &Syntax) -> String {
+    match term {
+        Syntax::Constant(value) => shown_as(value),
+        other => other.to_string(),
+    }
+}
+
 /// Whether an attribute reads a boolean as its text, `true` or `false`,
 /// rather than by being there: ARIA's states and a page's data.
 pub(crate) fn textual(name: &str) -> bool {
@@ -331,7 +341,8 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
             .iter()
             .map(|piece| match piece {
                 Piece::Text(text) => text.clone(),
-                Piece::Value(value) => value.to_string(),
+                Piece::Value(value) if url => component(&constant(value)),
+                Piece::Value(value) => constant(value),
                 Piece::Variable(field) if url => component(&shown(holes, field)),
                 Piece::Variable(field) => shown(holes, field),
             })
@@ -346,7 +357,7 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
             .map(|(name, attribute)| {
                 let value = match attribute {
                     Attribute::Text(text) => Some(text.clone()),
-                    Attribute::Value(value) => Some(value.to_string()),
+                    Attribute::Value(value) => Some(constant(value)),
                     Attribute::Variable(field) => match holes.get(field).cloned().flatten() {
                         None => None,
                         // `aria-pressed="false"` is a toggle that is off:
@@ -583,7 +594,7 @@ impl<H: HtmlHost> HtmlMount<H> {
                     text
                 }
                 Node::Value(value) => {
-                    let text = self.host.create(HtmlNode::Text(value.to_string()))?;
+                    let text = self.host.create(HtmlNode::Text(constant(value)))?;
                     row.texts.insert((at.clone(), index), text.clone());
                     text
                 }
