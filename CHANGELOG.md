@@ -40,9 +40,8 @@ that along.
 #### Compatibility and migration
 
 - Nothing stored is rewritten, and no rule changes its identity.
-- A name that was dropped before is stored when its document is applied again. An
-  effect applied again under a name replaces an effect of that name on the same
-  trigger, as one written by hand does.
+- A name that was dropped before is stored when its document is applied again,
+  beside the rule it already gave.
 - An older release reads the new facts as it reads those of any other definition.
 
 ### Breaking: a rule is named with `@name`, and `:name` in one is refused
@@ -158,9 +157,9 @@ the app reads in place cannot be told from one that failed.
 - Nothing stored is rewritten, and no fact is stored in a new form.
 - A rule that retracts a number through a claim of a number type is stored with
   that type, so it is another rule than the one an earlier release stored for
-  the same document. An effect submitted again under its name replaces the
-  earlier one. An `induce` with no name submitted again stands beside it:
-  retract the earlier one.
+  the same document. An effect or an `induce` submitted again stands beside the
+  earlier one, under the same name too, and both fire: retract the earlier one
+  first.
 - A rule stored before that retracts a number written out says the type the
   number was spelled in, `natural` for a `4`, and is now retracted through
   that. An older release retracts the number the rule names, as it did.
