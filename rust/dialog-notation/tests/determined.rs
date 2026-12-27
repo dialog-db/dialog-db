@@ -54,10 +54,10 @@ fn refusal(text: &str) -> Result<(Option<Error>, usize)> {
 
 /// A board's scores, many a board.
 const SCORES: &str = r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/score* integer) :app.board/score)
-(claim (:board/view any) :app.board/view)
-(claim (:board/page {:html any}) :app.board/page)"#;
+(claim :board/name :the app.board/name :as text)
+(claim :board/score* :the app.board/score :as integer)
+(claim :board/view :the app.board/view :as any)
+(claim :board/page :the app.board/page :as {:html any})"#;
 
 /// A formula given its inputs as a record determines its output only
 /// once every input is determined. A sum of one of a board's many scores
@@ -67,7 +67,7 @@ const SCORES: &str = r#"
 fn it_refuses_a_root_showing_a_formula_over_an_undetermined_input() -> Result<()> {
     let (refused, steps) = refusal(&format!(
         "{SCORES}
-(deduce (?b :board/page {{:html [:p ?s]}})
+(assert (?b :board/page {{:html [:p ?s]}})
   (?b :board/name _)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
@@ -87,7 +87,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
     let shaped = shaped(
         &format!(
             "{SCORES}
-(deduce (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
+(assert (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
@@ -104,7 +104,7 @@ fn it_tells_rows_apart_by_the_input_of_a_formula_they_show() -> Result<()> {
 async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
     let notebook_text = format!(
         "{SCORES}
-(deduce (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
+(assert (?b :board/view {{:name ?n :sums [... #{{{{:sum ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
@@ -129,8 +129,8 @@ async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
 
 /// Titles kept in layers, one a todo in each layer.
 const LAYERED: &str = r#"
-(claim (:todo/title text) :app.todo/title)
-(claim (:todo/view {:html any}) :app.todo/view)"#;
+(claim :todo/title :the app.todo/title :as text)
+(claim :todo/view :the app.todo/view :as {:html any})"#;
 
 /// A cardinality-one read `:in` a layer a variable nothing else binds
 /// reads one value a layer, many a subject (R45): a root that shows it in
@@ -139,7 +139,7 @@ const LAYERED: &str = r#"
 #[dialog_common::test]
 fn it_holds_a_read_in_a_layer_nothing_binds_to_many() -> Result<()> {
     let (refused, steps) = refusal(&format!(
-        "{LAYERED}\n(deduce (?t :todo/view {{:html [:p ?title]}})
+        "{LAYERED}\n(assert (?t :todo/view {{:html [:p ?title]}})
   (?t :todo/title ?title :in ?layer))"
     ))?;
     assert!(
@@ -149,10 +149,10 @@ fn it_holds_a_read_in_a_layer_nothing_binds_to_many() -> Result<()> {
     assert_eq!(steps, 0, "nothing is kept");
     let (refused, _) = refusal(&format!(
         "{LAYERED}
-(claim (:list/todo* entity) :app.list/todo)
-(claim (:list/view any) :app.list/view)
-(claim (:list/name text) :app.list/name)
-(deduce (?l :list/view {{:titles [... #{{{{:title ?title}}}}]}})
+(claim :list/todo* :the app.list/todo :as entity)
+(claim :list/view :the app.list/view :as any)
+(claim :list/name :the app.list/name :as text)
+(assert (?l :list/view {{:titles [... #{{{{:title ?title}}}}]}})
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?title :in ?layer))"
@@ -167,9 +167,9 @@ fn it_holds_a_read_in_a_layer_nothing_binds_to_many() -> Result<()> {
 fn it_refuses_a_root_showing_a_read_of_a_blank_subject() -> Result<()> {
     let (refused, steps) = refusal(&format!(
         "{LAYERED}
-(claim (:list/name text) :app.list/name)
-(claim (:list/view {{:html any}}) :app.list/view)
-(deduce (?l :list/view {{:html [:p ?n ?title]}})
+(claim :list/name :the app.list/name :as text)
+(claim :list/view :the app.list/view :as {{:html any}})
+(assert (?l :list/view {{:html [:p ?n ?title]}})
   (?l :list/name ?n)
   (_ :todo/title ?title))"
     ))?;
@@ -186,11 +186,11 @@ fn it_refuses_a_root_showing_a_read_of_a_blank_subject() -> Result<()> {
 #[dialog_common::test]
 fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
     let shaped = shaped(
-        "(claim (:todo/title text) :app.todo/title)
-(claim (:list/todo* entity) :app.list/todo)
-(claim (:list/name text) :app.list/name)
-(claim (:list/view any) :app.list/view)
-(deduce (?l :list/view {:titles [... #{{:title ?b}}]})
+        "(claim :todo/title :the app.todo/title :as text)
+(claim :list/todo* :the app.list/todo :as entity)
+(claim :list/name :the app.list/name :as text)
+(claim :list/view :the app.list/view :as any)
+(assert (?l :list/view {:titles [... #{{:title ?b}}]})
   (?l :list/name _)
   (?l :list/todo* ?t)
   (?t :todo/title ?a)
@@ -207,10 +207,10 @@ fn it_determines_one_side_of_an_equality_from_the_other() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_root_showing_a_starred_record() -> Result<()> {
     let (refused, steps) = refusal(
-        "(claim (:chat/channels* {:name text}) :app.chat/channels)
-(claim (:chat/view {:html any}) :app.chat/view)
-(claim (:chat/title text) :app.chat/title)
-(deduce (?c :chat/view {:html [:p ?t ?n]})
+        "(claim :chat/channels* :the app.chat/channels :as {:name text})
+(claim :chat/view :the app.chat/view :as {:html any})
+(claim :chat/title :the app.chat/title :as text)
+(assert (?c :chat/view {:html [:p ?t ?n]})
   (?c :chat/title ?t)
   (?c :chat/channels* {:name ?n}))",
     )?;
@@ -230,10 +230,12 @@ fn it_refuses_a_root_showing_a_starred_record() -> Result<()> {
 #[dialog_common::test]
 async fn it_elects_one_card_across_two_definitions_of_an_unstarred_concept() -> Result<()> {
     const CLAIMS: &str = r#"
-(claim (:doc/imported-title text) :app.doc/imported-title)
-(claim (:doc/edited-title text) :app.doc/edited-title)"#;
-    const IMPORTED: &str = "(concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))";
-    const EDITED: &str = "(concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))";
+(claim :doc/imported-title :the app.doc/imported-title :as text)
+(claim :doc/edited-title :the app.doc/edited-title :as text)"#;
+    const IMPORTED: &str = "(claim :doc/card :the app.doc/card :as {:title text})
+                            (assert (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))";
+    const EDITED: &str = "(claim :doc/card :the app.doc/card :as {:title text})
+                          (assert (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))";
     for (first, second) in [(IMPORTED, EDITED), (EDITED, IMPORTED)] {
         let mut notebook = Notebook::open().await?;
         notebook
@@ -264,11 +266,11 @@ async fn it_elects_one_card_across_two_definitions_of_an_unstarred_concept() -> 
 
 /// Lists of todos, each at a key of the list's keyed collection.
 const LISTED: &str = r#"
-(claim (:list/name text) :app.list/name)
-(claim (:list/item {text entity}) :app.list.item)
-(claim (:todo/title text) :app.todo/title)
-(claim (:list/view any) :app.list/view)
-(deduce (?l :list/view {:name ?n :items [... {?k {:title ?title}}]})
+(claim :list/name :the app.list/name :as text)
+(claim :list/item :the app.list.item :as {text entity})
+(claim :todo/title :the app.todo/title :as text)
+(claim :list/view :the app.list/view :as any)
+(assert (?l :list/view {:name ?n :items [... {?k {:title ?title}}]})
   (?l :list/name ?n)
   (?l :list/item {?k ?t})
   (?t :todo/title ?title))"#;
@@ -503,8 +505,9 @@ async fn it_stands_a_member_written_under_two_keys_at_its_least() -> Result<()> 
 #[dialog_common::test]
 fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
     let (refused, steps) = refusal(
-        "(claim (:doc/local-card {:state [:draft :published] :title text}) :app.doc/local-card)
-(concept (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
+        "(claim :doc/local-card :the app.doc/local-card :as {:state [:draft :published] :title text})
+(claim :doc/card :the app.doc/card :as {:state any :title text})
+(assert (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
   (?d :doc/local-card {:state ?state :title ?t}))",
     )?;
     assert!(
@@ -523,7 +526,7 @@ fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
 fn it_refuses_a_concept_head_one_definition_gives_several_candidates() -> Result<()> {
     let (refused, steps) = refusal(&format!(
         "{SCORES}
-(concept (?b :app.board/total {{:sum ?s}})
+(assert (?b :app.board/total {{:sum ?s}})
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
     ))?;
@@ -542,9 +545,9 @@ fn it_refuses_a_concept_head_one_definition_gives_several_candidates() -> Result
 /// A site's parameters, a keyed collection with no star: one member a
 /// key.
 const PARAMS: &str = r#"
-(claim (:site/param {keyword any}) :app.site.param)
-(claim (:item/title text) :app.item/title)
-(claim (:site/page {:html any}) :app.site/page)"#;
+(claim :site/param :the app.site.param :as {keyword any})
+(claim :item/title :the app.item/title :as text)
+(claim :site/page :the app.site/page :as {:html any})"#;
 
 /// One entry of a keyed collection with no star, its key a constant,
 /// `(?s :site/param {:list ?l})`, is the attribute of that key, which

@@ -109,34 +109,36 @@ impl<E: Writer> Replica<E> {
     }
 }
 
-const CLAIMS: &str = "(claim (:n/w* natural) :app.n/w) (claim (:h/one natural) :app.h/one)
-(claim (:h/r* natural) :app.h/r) (claim (:h/o* {:x natural :y (option natural)}) :app.h/o)";
+const CLAIMS: &str = "(claim :n/w* :the app.n/w :as natural) (claim :h/one :the app.h/one :as natural)
+(claim :h/r* :the app.h/r :as natural) (claim :h/o* :the app.h/o :as {:x natural :y (option natural)})";
 
 /// The two facts in either order, concluded by a `deduce` and by a concept,
 /// with the value that may be missing left out and kept.
 const RULES: [(&str, &str); 6] = [
     (
-        "(deduce (?a :h/r* ?x) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(assert (?a :h/r* ?x) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :h/r* ?x",
     ),
     (
-        "(deduce (?a :h/r* ?x) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(assert (?a :h/r* ?x) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :h/r* ?x",
     ),
     (
-        "(concept (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(claim :k/r* :the demo.k/r :as {:x natural})
+         (assert (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
-        "(concept (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(claim :k/r* :the demo.k/r :as {:x natural})
+         (assert (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
-        "(deduce (?a :h/o* {:x ?x :y (option ?y)}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(assert (?a :h/o* {:x ?x :y (option ?y)}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :h/o* ?r",
     ),
     (
-        "(deduce (?a :h/o* {:x ?x :y (option ?y)}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(assert (?a :h/o* {:x ?x :y (option ?y)}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :h/o* ?r",
     ),
 ];
@@ -148,7 +150,7 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
         for layer in ["", " :in memory:a", " :in session:s"] {
             let mut replica = Replica::open(&format!("{CLAIMS} {rule}")).await?;
             // A read of a concept in a layer a variable names is refused.
-            let reads: &[&str] = match rule.starts_with("(concept") {
+            let reads: &[&str] = match rule.starts_with("(assert") {
                 true => &["", " :in _"],
                 false => &["", " :in _", " :in ?in"],
             };
