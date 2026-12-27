@@ -3103,17 +3103,14 @@ where
                 None => body.try_collect().await?,
             };
             for matched in results {
-                let Some(row) = project(&member.descriptor, &member.operands, &matched) else {
-                    continue;
-                };
                 let Some(found) = split.found(&matched) else {
                     continue;
                 };
-                let fields = fields_of(&member.descriptor, &row, &matched);
-                let mut answer = Answer::new(row, standing_of(&member.descriptor, &matched));
-                answer.found = found;
-                answer.fields = fields;
-                table.give(&ProgramAnalysis::node(&member.descriptor), answer);
+                let answer = seed_answer(&member.descriptor, &member.operands, &matched);
+                if let Some(mut answer) = answer {
+                    answer.found = found;
+                    table.give(&ProgramAnalysis::node(&member.descriptor), answer);
+                }
             }
         }
     }
@@ -3413,6 +3410,78 @@ where
     let mut table = InMemoryAnswerTable::default();
     let rows = evaluate_table_within(root, analysis, env, &mut table, descent).await?;
     elect_fields(root, analysis, &table, rows)
+}
+
+/// `rows`, those a component holds of `root`, an attribute concept, with the
+/// stored claims a read of it through `kind` elects. `stored` is the concept's
+/// own rule.
+///
+/// The component reads its stored claims once for every reader, through the
+/// type `root` declares: of a cell of one value it holds the newest of any
+/// type, though a reader of a type elects among the claims of that type. What
+/// is added is a candidate for the reader alone, and concludes nothing on the
+/// cycle, whose rules read the newest. Where the read binds the layer of a
+/// value, each is a candidate in the layer it is stored in.
+pub(crate) async fn with_stored_of<'a, Env>(
+    rows: Vec<Answer>,
+    root: &ConceptDescriptor,
+    stored: &DeductiveRule,
+    kind: &Kind,
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<Vec<Answer>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let plan = stored
+        .plan(&Environment::new())
+        .reading_stored()
+        .narrowed(&[(
+            ConceptDescriptor::VALUE.to_string(),
+            kind.without_interval(),
+        )]);
+    let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+    let found: Vec<Match> = match stored.reducer() {
+        Some(reducer) => reducer.fold_held(body, declared(root)).await?,
+        None => body.try_collect().await?,
+    };
+    let node = ProgramAnalysis::node(root);
+    let mut table = InMemoryAnswerTable::default();
+    let operands = operand_names(root);
+    let slot = layer_slot(root);
+    let found = found.iter().filter_map(|matched| {
+        let layer = match slot.map(|slot| matched.value_of(slot)) {
+            None => LayerId::primary(),
+            Some(Some(Value::Entity(layer))) => LayerId::of(layer),
+            Some(_) => return None,
+        };
+        Some(seed_answer(root, &operands, matched)?.in_layer(layer))
+    });
+    // A row of the component and a stored one of the same value are one, in
+    // each layer where the read binds it, however the component found it.
+    let rows = rows.into_iter().map(|answer| {
+        let layer = slot.map_or(LayerId::primary(), |_| answer.layer());
+        answer.in_layer(layer)
+    });
+    for answer in rows.chain(found) {
+        table.insert(&node, answer);
+    }
+    table.advance();
+    Ok(table.total(&node))
+}
+
+/// The answer `matched`, a row of the body of a rule that reads no member of
+/// its component, is of `descriptor`.
+fn seed_answer(
+    descriptor: &ConceptDescriptor,
+    operands: &[Arc<str>],
+    matched: &Match,
+) -> Option<Answer> {
+    let row = project(descriptor, operands, matched)?;
+    let fields = fields_of(descriptor, &row, matched);
+    let mut answer = Answer::new(row, standing_of(descriptor, matched));
+    answer.fields = fields;
+    Some(answer)
 }
 
 /// Of `rows`, those `table` holds of `root`, the ones holding in each field
