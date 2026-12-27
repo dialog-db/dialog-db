@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A constant that several claims of one name hold is refused with advice that works
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
+[#2081](https://github.com/dialog-db/dialog-db/pull/2081), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
 
 Where `:k/a` is claimed as `natural` for one attribute and as `integer` for
 another, `(assert (c:1 :k/a 1))` fits both and is refused. The refusal said to
