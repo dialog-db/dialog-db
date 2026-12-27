@@ -92,7 +92,7 @@ async fn trouble<S: PeerSpace>(
     let version = head.version();
     let tree = Index::at(branch.subject(), NodeHash::from(*head.tree.hash()));
     let manifest = tree.manifest(&store).await?;
-    let record = TreeHistory::new(tree.clone(), store.clone())
+    let record = TreeHistory::new(tree.clone(), store)
         .revision_record(&version)
         .await?;
     let mut record = record.context("the head's record")?;
