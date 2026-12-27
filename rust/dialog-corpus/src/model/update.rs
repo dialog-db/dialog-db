@@ -400,6 +400,21 @@ impl Standing {
         standing
     }
 
+    /// Whether the value was drawn from another claim than the newest that
+    /// contributed to it. Where none was, the newest of several standings is
+    /// all of them [raised](Self::raise) together.
+    #[inline]
+    pub fn is_drawn_apart(&self) -> bool {
+        self.drawn.is_some()
+    }
+
+    /// The standing of a value computed beside this claim, drawn from none
+    /// of its own: as new as it, and no more.
+    pub fn computed(mut self) -> Self {
+        self.drawn = None;
+        self
+    }
+
     /// Whether the claim this value was drawn from is newer than the one
     /// `other` was.
     #[inline]

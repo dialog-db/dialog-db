@@ -88,7 +88,7 @@
 
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fmt::Display;
 use std::pin::pin;
@@ -593,7 +593,9 @@ impl Input {
         row.bind(&Term::<Any>::var(out), self.value.clone())?;
         let standing = match (&self.standing, &self.newer) {
             (Some(own), Some(newer)) => Some(own.beside(newer)),
-            (own, newer) => newer.as_ref().or(own.as_ref()).cloned(),
+            // Computed in its row, and so drawn from no fact of its own.
+            (None, Some(newer)) => Some(newer.clone().computed()),
+            (own, None) => own.clone(),
         };
         if let Some(standing) = standing {
             row.cite_variable_standing(&Arc::from(out), standing);
@@ -737,8 +739,9 @@ impl Table {
             }
             for ((entry, read), column) in entries.iter().zip(&read).zip(group.columns) {
                 let out: Term<Any> = Term::var(entry.field.as_str());
-                // A chosen value stands as the row it was chosen from; a
-                // computed one as the newest of those it was computed from.
+                // A chosen value stands as the rows that hold it do
+                // together; a computed one as the newest of those it was
+                // computed from.
                 if entry.is_selective() && entry.by.is_none() {
                     match choose(entry, read.as_ref(), column.inputs)? {
                         Some(chosen) => chosen.bind(&entry.field, &mut row)?,
@@ -754,6 +757,7 @@ impl Table {
                     Some(value) => {
                         row.bind(&out, value)?;
                         if let Some(standing) = column.newest.or(column.absent) {
+                            let standing = standing.computed();
                             row.cite_variable_standing(&Arc::from(entry.field.as_str()), standing);
                         }
                     }
@@ -879,15 +883,16 @@ fn fault(entry: &ReduceEntry, reason: impl Into<String>) -> EvaluationError {
 /// cardinality-one read elects a cell's claims by
 /// ([`Cardinality::newer`]): `last` is that order alone, and the others
 /// take the newest among the values they hold equal. Among equal
-/// values the one standing greatest is returned, so the choice carries
-/// the newest fact that holds it.
+/// values the one standing greatest is returned, standing as every input
+/// that holds the value does together ([`Standing::raise`]): each is a
+/// derivation of it, as two rules concluding it are.
 ///
 /// Inputs held as stored are chosen among by what `read` reads them as,
 /// and by what they hold where that is one number.
 fn choose(
     entry: &ReduceEntry,
     read: Option<&Type>,
-    inputs: Vec<Input>,
+    mut inputs: Vec<Input>,
 ) -> Result<Option<Input>, EvaluationError> {
     if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max) && entry.listed.is_empty() {
         for pair in inputs.windows(2) {
@@ -907,8 +912,9 @@ fn choose(
             }
         }
     }
-    let mut best: Option<Input> = None;
-    for candidate in inputs {
+    join_inputs(&mut inputs);
+    let mut best: Option<&Input> = None;
+    for candidate in &inputs {
         best = Some(match best {
             None => candidate,
             Some(incumbent) => {
@@ -937,7 +943,47 @@ fn choose(
             }
         });
     }
-    Ok(best)
+    let Some(best) = best else {
+        return Ok(None);
+    };
+    let mut chosen = best.clone();
+    for input in &inputs {
+        if input.newer > chosen.newer && input.value.same_number(&chosen.value) {
+            chosen.newer = input.newer.clone();
+        }
+    }
+    chosen.newer = chosen
+        .newer
+        .filter(|newer| Some(newer) > chosen.standing.as_ref());
+    Ok(Some(chosen))
+}
+
+/// Stand each of `inputs` as all those of its value do together, so that a
+/// value is ranked by the facts behind it, whichever rows hold them. Where
+/// each stands as the one claim it was drawn from, the greatest says what all
+/// of them do, and is the one chosen.
+fn join_inputs(inputs: &mut [Input]) {
+    let apart = |input: &Input| {
+        let standing = input.standing.as_ref();
+        standing.is_some_and(Standing::is_drawn_apart)
+    };
+    if inputs.len() < 2 || !inputs.iter().any(apart) {
+        return;
+    }
+    let mut together: HashMap<Vec<u8>, Standing> = HashMap::new();
+    for input in inputs.iter() {
+        if let Some(standing) = &input.standing {
+            together
+                .entry(input.value.identity_key())
+                .and_modify(|held| held.raise(standing))
+                .or_insert_with(|| standing.clone());
+        }
+    }
+    for input in inputs {
+        if let Some(standing) = together.get(&input.value.identity_key()) {
+            input.standing = Some(standing.clone());
+        }
+    }
 }
 
 /// Whether a selective fold takes `candidate` over `incumbent`: as the
