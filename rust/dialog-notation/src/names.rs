@@ -24,8 +24,9 @@
 //! relation too, and is asked for beside the names, whatever it is called
 //! there: a write in that form is held to it as one in the relation's own name
 //! is. It gives the document no name. A document with no primitive form asks
-//! for none, and what a rule about syntax writes in that form is held to what
-//! the document asked for and the analyzer was told.
+//! for none. What a rule about syntax writes in that form is known once it is
+//! expanded, and is not looked up: it is held to what the document asked for
+//! and the analyzer was told, and where that is nothing, a warning names it.
 //!
 //! The rules about syntax its operators lead to are read beside the names too.
 //! What such a rule writes means what its author claims, which the rule says,
@@ -172,6 +173,39 @@ where
         }
         // Which form of the text it came of is not known.
         wanted.extend(more.into_keys().map(|name| (name, None)));
+    }
+    // What such a rule writes of a relation in the primitive form is held to
+    // the claims this document or the analyzer knows: to look the relation up
+    // now would be one round trip more. One that none is known of is said.
+    let known = supplied.as_ref().unwrap_or(analyzer).relations();
+    let own: BTreeSet<&str> = checked
+        .declarations()
+        .iter()
+        .filter_map(|declaration| match declaration {
+            Declaration::Claim(claim) => Some(claim.claim.the.as_str()),
+            _ => None,
+        })
+        .collect();
+    let unasked: Vec<String> = written(&checked.made)
+        .into_iter()
+        .filter(|names| {
+            !names.iter().any(|name| {
+                relations.contains_key(name)
+                    || own.contains(name.as_str())
+                    || !known.kept_under(name).is_empty()
+            })
+        })
+        .filter_map(|names| names.into_iter().next())
+        .collect();
+    for relation in unasked {
+        let message = format!(
+            "a rule about syntax writes `:{relation}` here in the primitive form, and no claim of \
+             it is known, so the value is not checked: a claim the database holds of it is looked \
+             up where the document claims `:{relation}` or names it in that form itself"
+        );
+        checked
+            .diagnostics
+            .push(Diagnostic::warned(None, Vec::new(), message));
     }
     for aside in held.set_aside.iter().take(WARNED) {
         let at = wanted.get(&aside.name).or(relations.get(&aside.name));
@@ -659,29 +693,8 @@ fn named(trees: &[Syntax]) -> BTreeMap<String, Option<usize>> {
     for (at, tree) in trees.iter().enumerate() {
         let mut open = vec![tree];
         while let Some(part) = open.pop() {
-            if let Ok(Some(fact)) = Fact::read(part) {
-                let (relation, domain) = match fact.the {
-                    The::Attribute(attribute) => {
-                        let domain = attribute.split_once('/').map(|(domain, _)| domain.into());
-                        (Some(attribute), domain)
-                    }
-                    The::Entry { domain, key, .. } => {
-                        let relation = match key {
-                            Syntax::Constant(Value::String(name)) => {
-                                Some(format!("{domain}/{name}"))
-                            }
-                            _ => None,
-                        };
-                        (relation, Some(domain))
-                    }
-                    The::Variable(_) => (None, None),
-                };
-                // What Dialog keeps for itself no claim types.
-                for name in relation.into_iter().chain(domain) {
-                    if !name.starts_with("dialog.") {
-                        found.entry(name).or_insert(Some(at));
-                    }
-                }
+            for name in relations_of(part) {
+                found.entry(name).or_insert(Some(at));
             }
             match part {
                 Syntax::Application(operator, operand) => {
@@ -701,6 +714,76 @@ fn named(trees: &[Syntax]) -> BTreeMap<String, Option<usize>> {
             }
         }
     }
+    found
+}
+
+/// The relation `fact` names where it is a fact in the primitive form, and the
+/// domain of the collection it may be an entry of: what a claim of it is
+/// stored under. None of what Dialog keeps for itself, which no claim types.
+fn relations_of(fact: &Syntax) -> Vec<String> {
+    let Ok(Some(fact)) = Fact::read(fact) else {
+        return Vec::new();
+    };
+    let (relation, domain) = match fact.the {
+        The::Attribute(attribute) => {
+            let domain = attribute.split_once('/').map(|(domain, _)| domain.into());
+            (Some(attribute), domain)
+        }
+        The::Entry { domain, key, .. } => {
+            let relation = match key {
+                Syntax::Constant(Value::String(name)) => Some(format!("{domain}/{name}")),
+                _ => None,
+            };
+            (relation, Some(domain))
+        }
+        The::Variable(_) => (None, None),
+    };
+    relation
+        .into_iter()
+        .chain(domain)
+        .filter(|name| !name.starts_with("dialog."))
+        .collect()
+}
+
+/// What each fact that `trees` assert in the primitive form names, as
+/// [`relations_of`] says it, each once: in an `assert`, and among what a
+/// definition asserts.
+fn written(trees: &[Syntax]) -> BTreeSet<Vec<String>> {
+    let mut found = BTreeSet::new();
+    let mut open: Vec<&Syntax> = trees.iter().collect();
+    while let Some(part) = open.pop() {
+        match part {
+            Syntax::Application(operator, operand) => {
+                if part.applies() == Some("assert") {
+                    // Its first part is what it asserts, and what follows is
+                    // what that holds of.
+                    found.extend(operand.items.first().map(relations_of));
+                }
+                open.push(operator);
+                open.extend(&operand.items);
+                open.extend(operand.terms.values());
+            }
+            Syntax::Map(entries) => {
+                for (key, value) in entries {
+                    if crate::phase::member(key) == Some("assert") {
+                        let facts = match value {
+                            Syntax::Application(_, operand) if relations_of(value).is_empty() => {
+                                operand.items.as_slice()
+                            }
+                            Syntax::Tuple(facts) => facts,
+                            fact => std::slice::from_ref(fact),
+                        };
+                        found.extend(facts.iter().map(relations_of));
+                    }
+                    open.push(value);
+                }
+            }
+            Syntax::Tuple(items) => open.extend(items),
+            Syntax::Said(form, _) => open.push(form),
+            _ => {}
+        }
+    }
+    found.remove(&Vec::new());
     found
 }
 

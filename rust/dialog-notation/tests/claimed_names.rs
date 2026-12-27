@@ -1332,6 +1332,45 @@ async fn it_resolves_a_name_that_only_an_expansion_says() -> Result<()> {
     Ok(())
 }
 
+/// What a rule about syntax writes in the primitive form is held to the claims
+/// the document knows of its relation. Where it knows none the relation is
+/// said by name, whatever the database holds: it is not looked up, which would
+/// wait once more.
+#[dialog_common::test]
+async fn it_says_which_relation_an_expansion_writes_unchecked() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    let desk = Desk {
+        branch: &branch,
+        operator: &operator,
+    };
+    let claim = "(claim :c/t :the xyz.c/t :as text)";
+    let put = "(assert (:memory claim-one {:the :xyz.c/t :of ?t :is ?x}))";
+    desk.submit(&word("app/put", "?t ?x", put)).await?;
+    desk.submit(claim).await?;
+    let unchecked = |checked: &Checked| {
+        let said = checked.diagnostics().iter();
+        said.filter(|said| {
+            said.message
+                .contains("`:xyz.c/t` here in the primitive form")
+        })
+        .count()
+    };
+    let used = desk.check("(app/put c:1 7)").await?;
+    no_refusal(&used);
+    assert_eq!(unchecked(&used), 1, "{:?}", used.diagnostics());
+    let named = "(select (:memory claim-one {:the :xyz.c/t :of c:2 :is ?x}))";
+    for known in [claim, named] {
+        let refused = desk.refused(&format!("{known} (app/put c:1 7)")).await?;
+        assert!(matches!(&refused, Error::Refused(_)), "{refused:?}");
+        let used = desk
+            .check(&format!("{known} (app/put c:1 \"seven\")"))
+            .await?;
+        no_refusal(&used);
+        assert_eq!(unchecked(&used), 0);
+    }
+    Ok(())
+}
+
 /// What is said of a rule about syntax, `@my/tag`, is said under a name the
 /// database holds a claim of, as an `assert` of the same fact is.
 #[dialog_common::test]

@@ -6508,7 +6508,8 @@ What this changes for you:
   `Checked::taken` does not list it. What is stored under a relation and claims
   another is set aside, `Aside::Elsewhere`. What a rule about syntax writes in
   the primitive form is held to what the document asked for and the session
-  was told, and asks for nothing itself. A document with no primitive form
+  was told, and asks for nothing itself: a warning names each relation written
+  so that no claim is known of. A document with no primitive form
   asks for nothing more.
 
 Why: what the check accepts has to be answered by the reads of its relation.
