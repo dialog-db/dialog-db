@@ -34,7 +34,7 @@ fn asks_supplied(items: &[Syntax]) -> bool {
 
 /// Lowers an infix supplied formula `({:text ?s} syntax-read {:at ?n :tree ?t})`
 /// in a `select` into the internal keyword-headed application the supplied
-/// evaluator reads (`(:syntax.read text: ?s at: ?n tree: ?t)`).
+/// evaluator reads (`(:syntax.read {:text ?s :at ?n :tree ?t})`).
 fn supplied_formula(
     tree: &Syntax,
     input: &Syntax,
@@ -186,7 +186,7 @@ fn lowered(
         return Err((
             Path::new(),
             Error::Refused(format!(
-                "{tree} has named parts: a select takes a fact and its premises"
+                "{tree} is applied to a struct: a select takes a fact and its premises"
             )),
         )
             .into());
@@ -623,14 +623,14 @@ impl Asking<'_> {
         if let Some((Syntax::Variable(count), "count", Syntax::Variable(counted))) =
             formula_parts(item)
         {
-            // A count is a read's term, or a field of a concept
+            // A count is a read's term, or a field of a rule's head
             // grouped by the rest of its record.
             return Err((
                 at,
                 Error::Unsupported(format!(
                     "(?{count} count ?{counted}) in a select: a count is a read's term, \
                      `(?l :list/item* (count ?{count}))`, binding ?{count} to how many \
-                     items ?l has, or a field of a concept, `(concept (?l :list/size {{:n \
+                     items ?l has, or a field of a rule's head, `(assert (?l :list/size {{:n \
                      (count ?t)}}) (?l :list/item* ?t))`"
                 )),
             )

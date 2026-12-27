@@ -16,10 +16,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// The claims and a command whose rule raises a level.
 const CLAIMS: &str = r#"
-    (claim (:k/lvl text) :xyz.k/lvl)
-    (claim (:n/v integer) :xyz.n/v)
-    (claim (:m/tag* text) {:the :xyz.m/tag :cardinality :many})
-    (claim (:k/bump {:subject entity}) :xyz.k/bump)
+    (claim :k/lvl :the xyz.k/lvl :as text)
+    (claim :n/v :the xyz.n/v :as integer)
+    (claim :m/tag* :the xyz.m/tag :as text)
+    (claim :k/bump :the xyz.k/bump :as {:subject entity})
     (induce {:when   #{(_ :k/bump! {:subject ?t})}
              :assert #{(?t :k/lvl "high")}})"#;
 
@@ -204,9 +204,9 @@ async fn it_reports_the_select_a_select_repeats() -> Result<()> {
             let mut document = Document::open().await?;
             let claims = check_forms(
                 &document.analyzer,
-                "(claim (:q/v* integer) :xyz.q/v)
-                 (claim (:o/m integer) :xyz.o/m)
-                 (claim (:o/again integer) :xyz.o/m)",
+                "(claim :q/v* :the xyz.q/v :as integer)
+                 (claim :o/m :the xyz.o/m :as integer)
+                 (claim :o/again :the xyz.o/m :as integer)",
             );
             document.analyzer.applied(&claims);
             let checked = check_forms(&document.analyzer, &forms.join(" "));
@@ -243,7 +243,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
     let document = Document::open().await?;
     let checked = check_forms(
         &document.analyzer,
-        r#"(claim (:q/v* integer) :xyz.q/v)
+        r#"(claim :q/v* :the xyz.q/v :as integer)
            (assert (x:1 :n/v 1))
            (select (?t :m/tag* ?g))
            (induce {:when   #{(?t :n/v 2)}
@@ -464,7 +464,7 @@ async fn it_answers_many_forms_each_its_own_in_the_order_written() -> Result<()>
     const FAILING: usize = 40;
     let mut document = Document::open().await?;
     let mut text = String::from(
-        "(claim (:x/line {:html any}) :xyz.x/line)
+        "(claim :x/line :the xyz.x/line :as {:html any})
          (view/html (?t :x/line ?line) (?t :m/tag* _) (?t :m/tag* (count ?n)) (?line = [:li ?n]))",
     );
     for at in 0..ASKED {

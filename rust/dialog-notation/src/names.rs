@@ -625,11 +625,9 @@ fn claimed_by<'a>(trees: impl IntoIterator<Item = &'a Syntax>) -> BTreeSet<Strin
             Syntax::Said(form, _) => form,
             form => form,
         };
-        let head = (form.applies() == Some("claim")).then(|| form.operand()?.items.first())??;
-        match head {
-            Syntax::Application(name, _) => Some(bare(name.as_label()?).to_string()),
-            _ => None,
-        }
+        let claims = form.applies() == Some("claim");
+        let name = claims.then(|| crate::phase::claim::claimed(form))??;
+        Some(bare(name).to_string())
     });
     claims.collect()
 }

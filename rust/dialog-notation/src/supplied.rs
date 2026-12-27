@@ -5,9 +5,9 @@
 //! [`supply`].
 //!
 //! ```clj
-//! (select (cell/form ?c at: ?n line: ?l character: ?h)
-//!   (cell ?c source: ?s)
-//!   (syntax-read text: ?s at: ?n start-line: ?l start-character: ?h))
+//! (select (cell/form {:of ?c :at ?n :line ?l :character ?h})
+//!   (cell {:of ?c :source ?s})
+//!   (syntax-read {:text ?s :at ?n :start-line ?l :start-character ?h}))
 //! ```
 //!
 //! A place is said as an editor speaking LSP says it: a line and a
@@ -32,10 +32,10 @@
 //! given, as `syntax-analyze`'s is.
 //!
 //! ```clj
-//! (select (cell/expanded ?c at: ?n is: ?e said: ?r)
-//!   (cell ?c source: ?s)
-//!   (syntax-read text: ?s at: ?n tree: ?t)
-//!   (syntax-expand tree: ?t expanded: ?e said: ?r))
+//! (select (cell/expanded {:of ?c :at ?n :is ?e :said ?r})
+//!   (cell {:of ?c :source ?s})
+//!   (syntax-read {:text ?s :at ?n :tree ?t})
+//!   (syntax-expand {:tree ?t :expanded ?e :said ?r}))
 //! ```
 //!
 //! A document asks `syntax-read` and `syntax-expand` in a `select`, or a `query` a select
@@ -323,14 +323,14 @@ fn row(at: usize, severity: Severity, code: &str, message: String, path: &[Segme
     ]
 }
 
-/// A path as data: a list, each segment a natural for a part with no
-/// parameter name, its parameter name and `:` for a named part, `operator`, `key N` or
-/// `value N`. A parameter name always ends in `:`, so none is read as another.
+/// A path as data: a list, each segment a natural for a part
+/// by its place, `:` and the name for a field, `operator`, `key N` or
+/// `value N`. A field always begins with `:`, so none is read as another.
 fn way(path: &[Segment]) -> Value {
     let segments = path.iter().map(|segment| match segment {
         Segment::Item(at) => natural(*at),
         Segment::Operator => Value::String("operator".into()),
-        Segment::Term(label) => Value::String(format!("{label}:")),
+        Segment::Term(label) => Value::String(format!(":{label}")),
         Segment::Key(at) => Value::String(format!("key {at}")),
         Segment::Value(at) => Value::String(format!("value {at}")),
         Segment::Said(at, of) => Value::String(format!("said {at} {of}")),
@@ -402,12 +402,14 @@ fn word(error: &Error) -> &str {
         Error::UnstarredPosition(..) => "unstarred-position",
         Error::ElectsOne(..) => "elects-one",
         Error::ClaimLayer(..) => "claim-layer",
+        Error::FormLayer(..) => "form-layer",
         Error::InNoLayer(..) => "in-no-layer",
         Error::BangClaim(..) => "bang-claim",
         Error::Contested(..) => "contested",
         Error::Misnamed(..) => "misnamed",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
+        Error::ClaimlessConcept(..) => "claimless-concept",
         Error::RetractedPart(..) => "retracted-part",
         Error::ByName(..) => "by-name",
         Error::Shape(_) => "shape",
@@ -548,14 +550,14 @@ mod tests {
     fn it_analyzes_the_forms_together_each_said_at_its_place() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let forms: Vec<Value> = parse(
-            "(claim (:t/name text) :xyz.t/name)
+            "(claim :t/name :the xyz.t/name :as text)
              (select (?x :t/name ?n))",
         )?
         .iter()
         .map(Syntax::value)
         .collect::<Result<_, _>>()?;
         assert!(said(&analyzer, &forms).is_empty());
-        let mut with = vec![Value::UnsignedInt(7)];
+        let mut with = vec![Value::Bytes(vec![7])];
         with.extend(forms);
         with.push(parse("(nothing-here ?x)")?[0].value()?);
         let rows = said(&analyzer, &with);
@@ -584,8 +586,8 @@ mod tests {
             Ok(said(
                 &analyzer,
                 &[
-                    value("(claim (:t/name text) :xyz.t/name)")?,
-                    value("(claim (:t/loud text) :xyz.t/loud)")?,
+                    value("(claim :t/name :the xyz.t/name :as text)")?,
+                    value("(claim :t/loud :the xyz.t/loud :as text)")?,
                     value(text)?,
                 ],
             )
@@ -593,7 +595,7 @@ mod tests {
             .map(|row| (cell(row, "code").clone(), cell(row, "path").clone()))
             .collect())
         };
-        let rule = "(deduce (?t :t/loud ?x) (?t :t/name ?x)";
+        let rule = "(assert (?t :t/loud ?x) (?t :t/name ?x)";
         let path = |of: &str| {
             data::tuple(vec![Value::String(of.into())]).expect("a path of one segment encodes")
         };
@@ -606,7 +608,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            rows("(deduce (?t :t/loud ?x) (?t :t/name ?x @name :a/b))")?.as_slice(),
+            rows("(assert (?t :t/loud ?x) (?t :t/name ?x @name :a/b))")?.as_slice(),
             [(Value::String(code), _)] if code == "misplaced-said"
         ));
 

@@ -47,8 +47,8 @@ const SAY: &str = "(deduce {:when #{(?f :syntax-form `(app/say ?t ?x))}
                             :assert #{(?f :syntax-expansion* `(assert (?t :k7/v ?x)))}})";
 
 /// A document that uses four names.
-const RULE_AND_EFFECT: &str = "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
-     (claim (:k400/loud text) :app.k400/loud)
+const RULE_AND_EFFECT: &str = "(assert (?t :k400/loud ?x) (?t :k7/v ?x))
+     (claim :k400/loud :the app.k400/loud :as text)
      (effect (?t :k99/v ?x) (?t :k200/v ?y) (assert (?t :k300/v ?x)))
      (assert (id:99-3 :k99/v \"new\")) (select (id:7-3 :k400/loud ?x))";
 
@@ -87,7 +87,7 @@ struct Cost {
 }
 
 fn claim(at: usize) -> String {
-    format!("(claim (:k{at}/v text) :app.k{at}/v)\n")
+    format!("(claim :k{at}/v :the app.k{at}/v :as text)\n")
 }
 
 fn uses(at: usize) -> String {
@@ -128,10 +128,10 @@ fn claiming() -> Vec<(&'static str, String, String)> {
         (
             "2 claims, 1 rule",
             claim(7)
-                + "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
-                   (claim (:k400/loud text) :app.k400/loud)",
-            "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
-             (claim (:k400/loud text) :app.k400/loud)"
+                + "(assert (?t :k400/loud ?x) (?t :k7/v ?x))
+                   (claim :k400/loud :the app.k400/loud :as text)",
+            "(assert (?t :k400/loud ?x) (?t :k7/v ?x))
+             (claim :k400/loud :the app.k400/loud :as text)"
                 .to_string(),
         ),
         (
@@ -170,8 +170,8 @@ fn documents() -> Vec<(&'static str, String)> {
         // The rule is stored where what it says puts it.
         (
             "a rule that reads a name",
-            "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
-             (claim (:k400/loud text) :app.k400/loud)"
+            "(assert (?t :k400/loud ?x) (?t :k7/v ?x))
+             (claim :k400/loud :the app.k400/loud :as text)"
                 .to_string(),
         ),
         ("rule and effect", RULE_AND_EFFECT.to_string()),
@@ -247,9 +247,7 @@ async fn device(before: Before, text: &str, layers: usize, ahead: bool) -> Resul
     let claims: String = (0..HELD).map(claim).collect();
     let mut held = claims.clone();
     held.push_str("(assert (id:0 :k0/v \"first\"))");
-    held.extend(
-        RULES.map(|at| format!("(concept (?t :k{at}/card* {{:v ?x}}) (?t :k{at}/v ?x))\n")),
-    );
+    held.extend(RULES.map(|at| format!("(assert (?t :k{at}/card* {{:v ?x}}) (?t :k{at}/v ?x))\n")));
     held.push_str(SAY);
     let mut author = Analyzer::new()?;
     let checked = check(&author, &upstream, &held, &operator).await?;
@@ -533,8 +531,8 @@ async fn it_asks_for_a_claim_beside_what_the_evaluation_reads() -> Result<()> {
 const SAYS: &str = "@description \"What it is.\"";
 
 /// A rule, and the claim of what it derives.
-const RULE: &str = "(claim (:k400/loud text) :app.k400/loud)
-                    (deduce (?t :k400/loud ?x) (?t :k500/v ?x))";
+const RULE: &str = "(claim :k400/loud :the app.k400/loud :as text)
+                    (assert (?t :k400/loud ?x) (?t :k500/v ?x))";
 
 /// The documents that write claims, each with the round trips it waits for,
 /// and those it waited for before claims were stored (commit `5a2ca088f`,
@@ -544,8 +542,8 @@ const RULE: &str = "(claim (:k400/loud text) :app.k400/loud)
 /// document was evaluated in, and one that evaluated it itself.
 type Waits = [[u128; 4]; 2];
 fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
-    let new = |said: &str| format!("(claim (:k500/v text) :app.k500/v {said})\n");
-    let was = |said: &str| format!("(claim (:k99/v text) :app.k99/v {said})\n");
+    let new = |said: &str| format!("(claim :k500/v :the app.k500/v :as text {said})\n");
+    let was = |said: &str| format!("(claim :k99/v :the app.k99/v :as text {said})\n");
     vec![
         (
             "a new claim",
@@ -556,7 +554,7 @@ fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
         (
             "16 new claims",
             (500..516)
-                .map(|at| format!("(claim (:k{at}/v text) :app.k{at}/v)\n"))
+                .map(|at| format!("(claim :k{at}/v :the app.k{at}/v :as text)\n"))
                 .collect(),
             [[3, 2, 2, 0], [6, 2, 5, 0]],
             [[1, 0, 1, 0], [4, 0, 4, 0]],
@@ -670,7 +668,7 @@ async fn it_stores_a_claim_beside_what_the_commit_reads() -> Result<()> {
 }
 
 /// A claim of a name the space does not hold.
-const FRESH: &str = "(claim (:k500/v text) :app.k500/v)";
+const FRESH: &str = "(claim :k500/v :the app.k500/v :as text)";
 
 /// Have no request to the remote answered, or every one.
 fn offline(on: bool) {
@@ -755,7 +753,7 @@ async fn it_applies_plain_claims_offline_and_saves_them_with_the_next_write() ->
             .iter()
             .all(|form| form.answered.is_ok())
     );
-    let second = "(claim (:k501/v text) :app.k501/v)";
+    let second = "(claim :k501/v :the app.k501/v :as text)";
     let checked = check_on(&analyzer, branch, second, session).await?;
     let applied = apply(&mut analyzer, branch, &checked, session).await?;
     assert!(applied.saved.is_err());
@@ -904,7 +902,7 @@ async fn it_applies_nothing_offline_that_writes_more_than_claims() -> Result<()>
     let head = branch.revision();
     for more in [
         "(assert (new:7 :k7/v \"new\"))",
-        "(deduce (?t :k500/v ?x) (?t :k7/v ?x))",
+        "(assert (?t :k500/v ?x) (?t :k7/v ?x))",
     ] {
         let text = format!("{FRESH} {more}");
         let checked = check_on(&analyzer, branch, &text, session).await?;
@@ -983,7 +981,8 @@ async fn it_applies_no_claim_where_a_remote_answered_and_the_commit_failed() -> 
 async fn it_reads_the_last_description_given_offline() -> Result<()> {
     let _alone = simulation::counting().await;
     let fact = "(assert (new:7 :k7/v \"new\"))";
-    let says = |said: &str| format!("(claim (:k500/v text) :app.k500/v @description \"{said}\")");
+    let says =
+        |said: &str| format!("(claim :k500/v :the app.k500/v :as text @description \"{said}\")");
     let and = |said: &str| format!("{} {fact}", says(said));
     // What is given offline, and online after it.
     let cases: [(&[&str], Vec<String>, &str); 6] = [
@@ -1002,7 +1001,7 @@ async fn it_reads_the_last_description_given_offline() -> Result<()> {
             } = &device;
             for (at, said) in given.iter().enumerate() {
                 let text = format!(
-                    "{} (claim (:k500/v text) :app.k500/v @name :k50{at}/w)",
+                    "{} (claim :k500/v :the app.k500/v :as text @name :k50{at}/w)",
                     says(said)
                 );
                 let checked = check_on(&analyzer, branch, &text, session).await?;
@@ -1029,7 +1028,7 @@ async fn it_reads_the_last_description_given_offline() -> Result<()> {
                 })
                 .context("a description")?;
             let read = format!(
-                "(claim (:meta/description text) :dialog.meta/description)
+                "(claim :meta/description :the dialog.meta/description :as text)
                  (select ({this} :meta/description ?said))"
             );
             let checked = check_on(&Analyzer::new()?, branch, &read, session).await?;
@@ -1050,7 +1049,7 @@ async fn it_reads_the_last_description_given_offline() -> Result<()> {
         }
     }
     let (device, analyzer) = cut_off(1).await?;
-    let tagged = "(claim (:k500/v text) :app.k500/v @k7/v \"a\")";
+    let tagged = "(claim :k500/v :the app.k500/v :as text @k7/v \"a\")";
     let checked = check_on(&analyzer, &device.branch, tagged, &device.session).await?;
     assert_eq!(checked.refusals().next(), None);
     assert!(!checked.only_claims());

@@ -188,7 +188,7 @@ impl BlobSink for S3BlobSink {
             });
         }
 
-        let response = permit.upload(buffer).await.map_err(S3Error::from)?;
+        let response = permit.upload(buffer).await?;
         if response.status().is_success() {
             Ok(hash)
         } else if matches!(
