@@ -631,8 +631,6 @@ async fn it_reads_a_symbol_of_no_domain_as_one() -> Result<()> {
 /// what else is read stays as it was. It is retracted as that map.
 #[dialog_common::test]
 async fn it_keeps_the_map_an_earlier_build_wrote() -> Result<()> {
-    const MAP: &str = "{:operand [{:name \"who\" :type :variable}] \
-         :operator {:name greet :type :reference} :type :application}";
     let (mut here, mut peer) = Notebook::open_two().await?;
     here.submit(CLAIMS).await?;
     peer.submit(CLAIMS).await?;
@@ -659,8 +657,13 @@ async fn it_keeps_the_map_an_earlier_build_wrote() -> Result<()> {
     }
     let rows = answers(&mut here, "(select (?x :t/word _))").await?;
     assert_eq!(rows, ["(x:1 :t/word 1)"]);
-    peer.submit(&format!("(retract (x:2 :t/form {MAP}))"))
-        .await?;
+    // The fact as it is answered names what is retracted.
+    let kept = answers(
+        &mut peer,
+        "(select (?x :t/form {:type :application ... _}))",
+    )
+    .await?;
+    peer.submit(&format!("(retract {})", kept[0])).await?;
     let rows = answers(&mut peer, "(select (?x :t/form _))").await?;
     assert_eq!(rows, ["(x:1 :t/form '(greet 1))"]);
     Ok(())
