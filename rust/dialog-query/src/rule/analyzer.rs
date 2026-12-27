@@ -850,14 +850,12 @@ pub(crate) fn analyze_head(
             }
             _ => {}
         }
-        let by = spec.by;
-        let mut entry =
-            ReduceEntry::try_listed(field.clone(), spec.apply, spec.of, spec.listed, &input_type)
-                .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
-        entry.by = by;
+        let mut entry = ReduceEntry::new(field.clone(), spec.apply, spec.of);
+        entry.listed = spec.listed;
+        entry.by = spec.by;
         let output = entry
             .output_type(&input_type)
-            .expect("a checked entry has an output type by construction");
+            .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
         // The output's present shapes must inhabit the head field's
         // declared type. The raw output (optionality included) is
         // what enters the TypeEnv, so the required-head check below

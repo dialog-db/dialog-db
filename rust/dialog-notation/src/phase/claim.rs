@@ -373,6 +373,10 @@ impl Type {
         if let Some(inner) = option(value) {
             return self.misfit(inner);
         }
+        // The value a `(max ?x :by ?rank)` picks is one of those ?x holds.
+        if let Some(of) = crate::primitive::picked(value) {
+            return self.misfit(of);
+        }
         if let Some((cases, _)) = listing(value) {
             let unheld = |case: &&str| match self {
                 Type::Any | Type::Keyword => false,

@@ -406,12 +406,27 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
 /// What the fold `node` lists and the position it orders it by, where it is
 /// `(list ?t :by ?position)`.
 pub(crate) fn listed(node: &Syntax) -> Option<(&Syntax, &Syntax)> {
-    let operand = node.operand().filter(|_| node.applies() == Some(LIST))?;
+    let operand = node
+        .operand()
+        .filter(|_| matches!(node.applies(), Some(LIST | "max" | "min")))?;
     match operand.items.as_slice() {
         [of, by, position] if operand.terms.is_empty() && by.as_label() == Some("by") => {
             Some((of, position))
         }
         _ => None,
+    }
+}
+
+/// What the fold `node` picks one of, where it is `(max ?t)`, `(max ?t :by
+/// ?rank)`, or a `min` of either: the fold's value is one of the values of
+/// ?t.
+pub(crate) fn picked(node: &Syntax) -> Option<&Syntax> {
+    let operand = node
+        .operand()
+        .filter(|_| matches!(node.applies(), Some("max" | "min")))?;
+    match operand.items.as_slice() {
+        [of] if operand.terms.is_empty() => Some(of),
+        _ => listed(node).map(|(of, _)| of),
     }
 }
 

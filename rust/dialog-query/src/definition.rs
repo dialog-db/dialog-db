@@ -306,6 +306,16 @@ pub enum Fold {
         /// The position.
         by: Term,
     },
+    /// `(max ?0)`, `(min ?0)`, or `(max ?0 by ?1)`: the one of them that
+    /// ranks greatest, or least, by itself or by what stands after `by`.
+    Pick {
+        /// Whether the greatest stands, or the least.
+        greatest: bool,
+        /// Of what.
+        of: Term,
+        /// What each is ranked by, where not by itself.
+        by: Option<Term>,
+    },
 }
 
 impl Fold {
@@ -314,6 +324,7 @@ impl Fold {
         match self {
             Fold::Count(of) | Fold::Distinct(of) => vec![of],
             Fold::List { of, by } => vec![of, by],
+            Fold::Pick { of, by, .. } => std::iter::once(of).chain(by).collect(),
         }
     }
 }

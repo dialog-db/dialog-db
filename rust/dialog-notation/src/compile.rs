@@ -1974,10 +1974,11 @@ pub(crate) fn rule_of(
             if apply != "count"
                 && apply != crate::primitive::LIST
                 && apply != crate::primitive::DISTINCT
+                && !matches!(apply.as_str(), "max" | "min")
             {
                 return Err(Error::Unsupported(format!(
-                    "{} folds by {apply}: a deduction folds by `count`, by `distinct`, or by \
-                     `list` ordered by a position",
+                    "{} folds by {apply}: a deduction folds by `count`, `distinct`, `max` \
+                     or `min`, or by `list` ordered by a position",
                     field.attribute
                 )));
             }
@@ -2051,9 +2052,21 @@ pub(crate) fn rule_of(
                     variable(&place)
                 }
                 // A folded value is the variable folded, and the fold
-                // beside it: what it applies, and the position a list
-                // orders by.
-                Term::Fold { of: folded, .. } => scope.term(folded, field.kind.as_deref())?,
+                // beside it: what it applies, and what it orders or ranks
+                // by. A record a `max` or a `min` picks is built in the body,
+                // and the fold is of the variable it is bound to.
+                Term::Fold { of: folded, .. } => match &**folded {
+                    Term::Struct(record) if has_variable(record) => {
+                        let pattern = concluded(record, &mut |name| match name {
+                            Some(name) => Variable::var(scope.name(name)),
+                            None => Variable::blank(),
+                        })?;
+                        let place = scope.fresh();
+                        scope.built.push((place.clone(), pattern));
+                        variable(&place)
+                    }
+                    folded => scope.term(folded, field.kind.as_deref())?,
+                },
                 other => scope.term(other, field.kind.as_deref())?,
             };
             let mut write = json!({ "attribute": attribute, "of": of.clone(), "is": is });

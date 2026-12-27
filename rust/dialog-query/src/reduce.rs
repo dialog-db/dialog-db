@@ -514,7 +514,9 @@ impl ReduceEntry {
     /// gives what `top` does; any other entry its own fold's.
     fn typed(&self) -> Aggregator {
         match self.aggregator {
-            Aggregator::Min | Aggregator::Max if !self.listed.is_empty() => Aggregator::Top,
+            Aggregator::Min | Aggregator::Max if !self.listed.is_empty() || self.by.is_some() => {
+                Aggregator::Top
+            }
             aggregator => aggregator,
         }
     }
@@ -562,6 +564,9 @@ pub struct Reduce {
 #[derive(Debug, Clone)]
 struct Input {
     value: Value,
+    /// What the value is ranked by, where the fold ranks by something
+    /// else than the value ([`ReduceEntry::by`]).
+    rank: Option<Value>,
     /// The standing of the fact the value was bound from, when one was:
     /// what the fold ranks it by.
     standing: Option<Standing>,
@@ -582,9 +587,30 @@ impl Input {
             .filter(|newest| Some(*newest) > standing.as_ref());
         Self {
             value,
+            rank: None,
             newer: newer.cloned(),
             standing,
         }
+    }
+
+    /// This input, ranked by `rank`, among inputs that stand as new as
+    /// their rows: of two of one rank the newer row's is chosen.
+    fn ranked(self, rank: Value) -> Self {
+        let standing = match (self.standing, self.newer) {
+            (Some(own), Some(newer)) => Some(own.beside(&newer)),
+            (own, newer) => newer.or(own),
+        };
+        Self {
+            value: self.value,
+            rank: Some(rank),
+            standing,
+            newer: None,
+        }
+    }
+
+    /// What the input is ranked by: its rank, or the value itself.
+    fn ranks(&self) -> &Value {
+        self.rank.as_ref().unwrap_or(&self.value)
     }
 
     /// Bind the value to `out` in `row`, a fold's, which stands as new as
@@ -696,6 +722,11 @@ impl Table {
                 if let (Binding::Present(value), Binding::Present(position)) =
                     (row.lookup(&entry.input)?, row.lookup(by)?)
                 {
+                    if entry.is_selective() {
+                        let input = Input::of(entry, value, row).ranked(position);
+                        column.inputs.push(input);
+                        continue;
+                    }
                     column.positions.push(position);
                     column.values.push(value);
                     raise_to(&mut column.newest, row);
@@ -739,7 +770,7 @@ impl Table {
                 let out: Term<Any> = Term::var(entry.field.as_str());
                 // A chosen value stands as the row it was chosen from; a
                 // computed one as the newest of those it was computed from.
-                if entry.is_selective() && entry.by.is_none() {
+                if entry.is_selective() {
                     match choose(entry, read.as_ref(), column.inputs)? {
                         Some(chosen) => chosen.bind(&entry.field, &mut row)?,
                         None => row.bind_absent(&out)?,
@@ -892,8 +923,8 @@ fn choose(
     if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max) && entry.listed.is_empty() {
         for pair in inputs.windows(2) {
             if order(
-                &as_read(read, &pair[0].value),
-                &as_read(read, &pair[1].value),
+                &as_read(read, pair[0].ranks()),
+                &as_read(read, pair[1].ranks()),
             )
             .is_none()
             {
@@ -901,7 +932,8 @@ fn choose(
                     entry,
                     format!(
                         "cannot order {:?} against {:?}",
-                        pair[0].value, pair[1].value
+                        pair[0].ranks(),
+                        pair[1].ranks()
                     ),
                 ));
             }
@@ -913,8 +945,8 @@ fn choose(
             None => candidate,
             Some(incumbent) => {
                 let (ours, theirs) = (
-                    (&candidate.value, candidate.standing.as_ref()),
-                    (&incumbent.value, incumbent.standing.as_ref()),
+                    (candidate.ranks(), candidate.standing.as_ref()),
+                    (incumbent.ranks(), incumbent.standing.as_ref()),
                 );
                 let ahead = prefers(entry, read, ours, theirs);
                 let behind = prefers(entry, read, theirs, ours);

@@ -686,7 +686,7 @@ fn infer(
             if let (Some(claim), Some(head)) = (inferred.get(kept), core.assert.first()) {
                 let concept = (claim.name.clone(), claim.the.clone());
                 let definition = Defined {
-                    head: head.form.clone(),
+                    head: super::concluded(&head.form),
                     when: core.when.iter().map(|member| member.form.clone()).collect(),
                     value: claim.value.clone(),
                 };
@@ -799,6 +799,7 @@ fn declare_concept(
     let Some(head) = core.assert.first() else {
         return Ok(None);
     };
+    let concluded = super::concluded(&head.form);
     // A `!` name is the channel's, and a deduction is in no channel: taken,
     // the concept would stand where the claim's sends are written.
     if super::fact_parts(&head.form)
@@ -810,10 +811,10 @@ fn declare_concept(
     if super::claim::dialogs(name) {
         return Err(crate::Error::DialogName(format!(":{name}")));
     }
-    let members = resolve::concept_members(&head.form, &when, &core.when, relations);
+    let members = resolve::concept_members(&concluded, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
     let infers = declared.is_some() || relations.declared(name).iter().all(|claim| claim.concept);
-    if infers && let Some(error) = resolve::disjoint_member(&head.form, &core.when, relations) {
+    if infers && let Some(error) = resolve::disjoint_member(&concluded, &core.when, relations) {
         return Err(error);
     }
     match declared {
@@ -826,7 +827,7 @@ fn declare_concept(
             // head: a type its body gives a variable, or a constant its head
             // concludes has, is its own, and one another definition has is
             // none of a reader's.
-            let value = match super::fact_parts(&head.form) {
+            let value = match super::fact_parts(&concluded) {
                 Some((_, _, Syntax::Map(_))) => Type::Record(
                     members
                         .into_iter()
@@ -850,7 +851,7 @@ fn declare_concept(
             Ok(Some(claim))
         }
         None => {
-            let value = resolve::concept_value(&head.form, &when, &core.when, relations);
+            let value = resolve::concept_value(&concluded, &when, &core.when, relations);
             if relations.has_concept(name, &value) {
                 return Ok(None);
             }

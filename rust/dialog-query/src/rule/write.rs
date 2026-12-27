@@ -122,7 +122,9 @@ pub struct Write {
 pub struct Fold {
     /// The fold.
     pub apply: Aggregator,
-    /// The position each value is listed at, for a `list`.
+    /// The position each value is listed at, for a `list`, or what each
+    /// value is ranked by, for a `max` or a `min` that ranks by something
+    /// else than the value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Term<Any>>,
 }
@@ -315,7 +317,16 @@ impl Write {
                 (Aggregator::Distinct, Some(_)) => {
                     return refuse("a set of distinct values orders by no position");
                 }
-                _ => return refuse("a write folds by `count`, `distinct` or `list`"),
+                (
+                    Aggregator::Max | Aggregator::Min,
+                    None | Some(Term::Variable { name: Some(_), .. }),
+                ) => {}
+                (Aggregator::Max | Aggregator::Min, Some(_)) => {
+                    return refuse("a `max` or a `min` ranks by a variable the body binds");
+                }
+                _ => {
+                    return refuse("a write folds by `count`, `distinct`, `list`, `max` or `min`");
+                }
             }
             if !matches!(
                 &self.is,
