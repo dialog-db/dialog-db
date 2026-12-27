@@ -82,52 +82,52 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // it one, one expansion of two forms, and one rule written twice.
     (
         "origin/two-expansions",
-        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/overdue
+        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
            (?f :syntax-form `(app/overdue ?t)))
-         (deduce (?f :syntax-expansion* `(?t :todo/late true)) :name :app/late
+         (deduce (?f :syntax-expansion* `(?t :todo/late true)) @name :app/late
            (?f :syntax-form `(app/overdue ?t)))",
         &["(app/overdue todo:1)"],
     ),
     (
         "origin/one-expansion-of-two-rules",
-        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/overdue
+        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
            (?f :syntax-form `(app/overdue ?t)))
-         (deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/narrowed
+         (deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/narrowed
            (?f :syntax-form `(app/overdue ?t))
            (unless (?f :syntax-form `(app/overdue :never))))",
         &["(app/overdue todo:1)", "(app/overdue :never)"],
     ),
     (
         "origin/one-expansion-of-two-forms",
-        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/overdue
+        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
            (?f :syntax-form `(app/overdue ?t)))
-         (deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/behind
+         (deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/behind
            (?f :syntax-form `(app/behind ?t)))",
         &["(app/overdue todo:1)", "(app/behind todo:1)"],
     ),
     (
         "origin/one-rule-written-twice",
-        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/overdue
+        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) @name :app/overdue
            (?f :syntax-form `(app/overdue ?t)))
-         (deduce (?form :syntax-expansion* `(?todo :todo/overdue true)) :name :app/behind
+         (deduce (?form :syntax-expansion* `(?todo :todo/overdue true)) @name :app/behind
            (?form :syntax-form `(app/overdue ?todo)))",
         &["(app/overdue todo:1)"],
     ),
     (
         "origin/every-kind",
-        "(deduce (?f :syntax-claim* `(claim (?name text) ?the)) :name :app/claim
+        "(deduce (?f :syntax-claim* `(claim (?name text) ?the)) @name :app/claim
            (?f :syntax-form `(app/text ?name ?the)))
          (deduce (?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}}))
-           :name :app/induce
+           @name :app/induce
            (?f :syntax-form `(app/when ?when ?then)))
          (deduce (?f :syntax-deduction* `(deduce {:when #{?when} :assert #{?then}}))
-           :name :app/deduce
+           @name :app/deduce
            (?f :syntax-form `(app/when ?when ?then)))
-         (deduce (?f :syntax-error* \"app/no is refused\") :name :app/no
+         (deduce (?f :syntax-error* \"app/no is refused\") @name :app/no
            (?f :syntax-form `(app/no ?x)))
-         (deduce (?f :syntax-warning* \"app/old is old\") :name :app/old
+         (deduce (?f :syntax-warning* \"app/old is old\") @name :app/old
            (?f :syntax-form `(app/old ?x)))
-         (deduce (?f :syntax-expansion* `(app/text ?x :demo.item/name)) :name :app/old-expand
+         (deduce (?f :syntax-expansion* `(app/text ?x :demo.item/name)) @name :app/old-expand
            (?f :syntax-form `(app/old ?x)))",
         &[
             "(app/text :item/name :demo.item/name)",
@@ -895,9 +895,9 @@ const OWN: &[(&str, &str, &[&str])] = &[
     // entity, the same both ways.
     (
         "told/one-rule-two-names",
-        "(deduce (?f :syntax-expansion* `(app/list ?x)) :name :app/one
+        "(deduce (?f :syntax-expansion* `(app/list ?x)) @name :app/one
            (?f :syntax-form `(app/wrap ?x)))
-         (deduce (?form :syntax-expansion* `(app/list ?part)) :name :app/other
+         (deduce (?form :syntax-expansion* `(app/list ?part)) @name :app/other
            (?form :syntax-form `(app/wrap ?part)))",
         &["(app/wrap 1)"],
     ),
@@ -911,9 +911,9 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "told/two-rules-one-name",
-        "(deduce (?f :syntax-expansion* `(app/list ?x)) :name :app/one
+        "(deduce (?f :syntax-expansion* `(app/list ?x)) @name :app/one
            (?f :syntax-form `(app/wrap ?x)))
-         (deduce (?f :syntax-expansion* `(app/pair ?x ?x)) :name :app/one
+         (deduce (?f :syntax-expansion* `(app/pair ?x ?x)) @name :app/one
            (?f :syntax-form `(app/wrap ?x)))",
         &["(app/wrap 1)"],
     ),
@@ -929,19 +929,19 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "told/a-rule-twice-and-another",
         "(deduce (?f :syntax-expansion* `(app/list ?x))
            (?f :syntax-form `(app/wrap ?x)))
-         (deduce (?f :syntax-expansion* `(app/pair ?x ?x)) :name :app/pair
+         (deduce (?f :syntax-expansion* `(app/pair ?x ?x)) @name :app/pair
            (?f :syntax-form `(app/wrap ?x)))
-         (deduce (?form :syntax-expansion* `(app/list ?part)) :name :app/list
+         (deduce (?form :syntax-expansion* `(app/list ?part)) @name :app/list
            (?form :syntax-form `(app/wrap ?part)))",
         &["(app/wrap 1)"],
     ),
     (
         "told/premises-in-another-order",
         "(claim (:t/member* any) :app.t/member)
-         (deduce (?f :t/member* ?m) :name :app/member
+         (deduce (?f :t/member* ?m) @name :app/member
            (?f :syntax-form `(app/set #{... ?members}))
            (?members collection-member ?m))
-         (deduce (?f :syntax-expansion* `(app/members #{... ?all})) :name :app/gather
+         (deduce (?f :syntax-expansion* `(app/members #{... ?all})) @name :app/gather
            (?f :syntax-form `(app/set ?any))
            (?f :t/member* (distinct ?all)))
          (deduce (?form :syntax-expansion* `(app/members #{... ?every}))
@@ -956,7 +956,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "told/an-expansion-and-a-result",
         "(deduce (?f :syntax-expansion* `(app/list ?x))
            (?f :syntax-form `(app/wrap ?x)))
-         (deduce (?f :syntax-induction* `(induce {:assert #{(?x :t/seen true)}})) :name :app/seen
+         (deduce (?f :syntax-induction* `(induce {:assert #{(?x :t/seen true)}})) @name :app/seen
            (?f :syntax-form `(app/wrap ?x)))",
         &["(app/wrap t:1)"],
     ),

@@ -14,6 +14,39 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule is named with `@name`, and `:name` in one is refused
+
+For [#1481](https://github.com/dialog-db/dialog-db/issues/1481) and the first part of [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
+
+What a rule is called is no part of what the rule is, so it is said of the form:
+`(deduce {:when #{…} :assert #{…}} @name :app.todo/overdue)`. A `:name` among the
+parts of a `deduce` was still taken, with a warning in a rule and with none in a
+rule about syntax.
+
+What this changes for you:
+
+- `(deduce {… :name :app/x})` and `(deduce HEAD :name :app/x …)` are
+  `Error::NameWithin`, in a rule and in a rule about syntax. The message shows the
+  form with `@name`. `induce` and `effect` refused `:name` before.
+- A rule about syntax takes `@name`, and any other `@key value` a claim is
+  declared for. Each is stored as a fact beside the rule, as for any other rule.
+  All of them were refused there before.
+- The warning about a `:name` in a rule is gone.
+- An `@name` on a form that stands in the same document as a rule about syntax is
+  stored. It is no part of what that rule reads.
+
+Why: the same rule under two names is one rule, and one way to write the name says
+so.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity. A name was never
+  part of it.
+- A document that writes `:name` in a `deduce` has to move the name after the map,
+  as `@name`.
+- An older release reads the name of a rule about syntax as a fact like any other,
+  and does nothing with it.
+
 ### A premise that needs a value refuses a blank
 
 [#1912](https://github.com/dialog-db/dialog-db/pull/1912), for [#1903](https://github.com/dialog-db/dialog-db/issues/1903).

@@ -148,7 +148,7 @@ pub(super) fn owned(tree: &Syntax) -> Option<String> {
         OWNED.iter().any(|namespace| name.starts_with(namespace))
     };
     // Each part, with whether a text there names a relation.
-    let claim = tree.applies() == Some("claim");
+    let claim = tree.bare().applies() == Some("claim");
     let mut open = vec![(tree, claim)];
     while let Some((node, names)) = open.pop() {
         match node {
@@ -193,6 +193,15 @@ pub(super) fn owned(tree: &Syntax) -> Option<String> {
                 }
             }
             Syntax::Tuple(items) => open.extend(items.iter().map(|item| (item, claim))),
+            Syntax::Said(form, said) => {
+                open.push((form, false));
+                for said in said {
+                    if is(&said.key) {
+                        return Some(format!("@{}", said.key));
+                    }
+                    open.extend(said.values.iter().map(|value| (value, false)));
+                }
+            }
             _ => {}
         }
     }
@@ -1064,12 +1073,27 @@ pub(super) const CONCEPT: &str = "concept";
 /// Whether `form` is written as a rule about syntax may be: as a
 /// `deduce`, or as the `concept` that is one.
 pub(super) fn written_as_rule(form: &Syntax) -> bool {
-    matches!(form.applies(), Some(word) if word == Kind::Deduce.word() || word == CONCEPT)
+    matches!(form.bare().applies(), Some(word) if word == Kind::Deduce.word() || word == CONCEPT)
 }
 
-/// The rule about syntax `form` is, read.
+/// The keyword `@name` says of `form`, where it says one.
+fn name_said(form: &Syntax) -> Option<String> {
+    let Syntax::Said(_, said) = form else {
+        return None;
+    };
+    let name = said.iter().find(|said| said.key == "name")?;
+    name.values.first()?.as_label().map(str::to_string)
+}
+
+/// The rule about syntax `form` is, read. What is said of it is no part of
+/// it, and its `@name` is what it is called.
 pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error> {
+    let name = name_said(form);
+    let form = form.bare();
     let written = form;
+    if let Some(name) = phase::expand::named(form) {
+        return Err(Error::NameWithin(name.to_string()));
+    }
     if let Some(fact) = names(written, STARLESS) {
         return Err(starless(fact));
     }
@@ -1183,14 +1207,9 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
         .iter()
         .chain(&core.assert)
         .any(|member| folded(&member.form).is_some());
-    let name = core.key("name").map(|name| match (name.as_label(), name) {
-        (Some(label), _) => label.to_string(),
-        (None, Syntax::Constant(Value::String(text))) => text.clone(),
-        (None, other) => other.to_string(),
-    });
-    // The name a `concept` is given is the relation it defines,
-    // which every rule that concludes the relation would share.
-    let name = name.filter(|_| written.applies() != Some(CONCEPT));
+    // A `concept` comes with the relation it defines as its name, which every
+    // rule that concludes the relation would share.
+    core.keys.retain(|(key, _)| key != "name");
     let names = names::said(&core)?.unwrap_or_default();
     Ok(Read {
         core,
@@ -1221,6 +1240,7 @@ pub(super) struct Said {
 /// notation's own rules cannot bring to its core form says of none, and a
 /// `deduce` that is such a one is about syntax where it holds a backtick.
 pub(super) fn said(form: &Syntax, prelude: &phase::Words) -> Said {
+    let form = form.bare();
     let mut said = Said::default();
     let core = match Core::read(form) {
         Ok(Some(core)) => Some(core),

@@ -619,6 +619,31 @@ fn printed(form: Syntax) -> Result<Syntax, Error> {
     }
 }
 
+/// The name `form`, a `deduce`, or one of the forms it stands for, says among
+/// its parts, `:name :app/overdue`: in the map of a core form, or after the
+/// head of a short one. What a rule is called is said of it, `@name`
+/// ([`Error::NameWithin`]).
+pub(crate) fn named(form: &Syntax) -> Option<&Syntax> {
+    if let Some(each) = several(form) {
+        return each.iter().find_map(named);
+    }
+    if !matches!(form.applies(), Some("deduce" | "deduce*")) {
+        return None;
+    }
+    let operand = form.operand()?;
+    let is_name = |key: &Syntax| super::member(key) == Some("name");
+    match operand.items.as_slice() {
+        [Syntax::Map(entries)] => entries
+            .iter()
+            .find_map(|(key, value)| is_name(key).then_some(value)),
+        [] => operand.terms.get("name"),
+        [_, attributes @ ..] => attributes
+            .chunks_exact(2)
+            .take_while(|pair| pair[0].as_label().is_some())
+            .find_map(|pair| is_name(&pair[0]).then_some(&pair[1])),
+    }
+}
+
 /// The core form among the forms `form` stands for, and the claim beside
 /// it.
 fn parts(form: &Syntax) -> (Option<Syntax>, Option<Syntax>) {
@@ -1545,6 +1570,15 @@ impl Words {
             by_macro,
             placed: Vec::new(),
         };
+        // The key is Dialog's own on the way: a `concept` becomes a `deduce`
+        // that says its relation by it, so only the form as given is asked.
+        if !self.lowered
+            && let Some(name) = named(form)
+        {
+            let at = form.locate(name).unwrap_or_default();
+            let error = Error::NameWithin(name.to_string());
+            return refused(steps, (at, error), false);
+        }
         loop {
             let step = match self.once(&at, form, &bound).map_err(|refused| *refused) {
                 Ok(Some(step)) => step,

@@ -1701,8 +1701,7 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Result<()> {
     let kind = "(deduce {:when #{(?form :syntax-form `(app/memo-kind ?name))}
-                 :assert #{(?form :syntax-expansion* `(concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}
-                 :name :app/memo-kind})";
+                 :assert #{(?form :syntax-expansion* `(concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}} @name :app/memo-kind)";
     let rule = "(deduce (?t :out/v ?x) (?t :memo/note {:text ?x}))";
     let declare = "(app/memo-kind :memo/note)";
     let open = || async {
@@ -1814,8 +1813,7 @@ async fn it_refuses_a_relation_the_notation_names() -> Result<()> {
 async fn it_reads_a_concept_a_macro_declares_above_a_concept() -> Result<()> {
     let kind = "(claim (:memo/text text) :xyz.memo/text)
         (deduce {:when #{(?form :syntax-form `(app/memo-kind ?name))}
-                 :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))}
-                 :name :memo-kind})";
+                 :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))}} @name :memo-kind)";
     let card = "(concept (?t :memo/card {:text ?x}) (?t :memo/note ?x))";
     let declare = "(app/memo-kind :memo/note)";
     for order in [[kind, declare, card], [kind, card, declare]] {
@@ -4794,8 +4792,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // defines one, have no claim yet either.
         (
             "(deduce {:when #{(?form :syntax-form `(app/my-kind ?name))}
-                      :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}
-                      :name :app/my-kind})
+                      :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}} @name :app/my-kind)
              (app/my-kind :k/q)
              (select (?t :out/m (max ?v)) (?t :k/q ?v))",
             "folds ?v, which a concept's read binds",
@@ -4808,8 +4805,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         ),
         (
             "(deduce {:when #{(?form :syntax-form `(app/my-kind ?name))}
-                      :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}
-                      :name :app/my-kind})
+                      :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}} @name :app/my-kind)
              (app/my-kind :k/q)
              (select (?t :k/q (max ?v)) (?t :c/v* ?v))",
             "a concept's relation",
@@ -4908,8 +4904,7 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
     let beside = |kind: &str, other: &str| {
         format!(
             "(deduce {{:when #{{(?form :syntax-form `(app/mc ?n ?f ?a))}}
-                       :assert #{{(?form :syntax-expansion* `(claim (?n {kind}) ?f)) (?form :syntax-expansion* `{other})}}
-                       :name :app/mc}})
+                       :assert #{{(?form :syntax-expansion* `(claim (?n {kind}) ?f)) (?form :syntax-expansion* `{other})}}}} @name :app/mc)
              (app/mc :k/c :xyz.k/c :k/a)"
         )
     };
@@ -5483,8 +5478,7 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
                   :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
-                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
-                  :name :app/mc})";
+                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
     const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
     const SELECT: &str = "(select (?t :k/a {:x ?x}))";
@@ -5526,8 +5520,7 @@ async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() 
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
                   :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
-                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
-                  :name :app/mc})";
+                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
     const CONCEPT: &str = "(concept (?t :k/a {:y ?x}) (?t :c/k ?x))";
     const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
     for (order, document) in [
@@ -6010,8 +6003,7 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
                   :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
-                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
-                  :name :app/mc})";
+                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
     const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const SELECT: &str = "(select (?t :k/a {:x ?x}))";
     const WRITTEN: &str = "(claim (:k/n natural) :xyz.k/n) (assert (c:1 :k/n 5))";

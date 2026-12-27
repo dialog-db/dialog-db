@@ -4353,7 +4353,7 @@ mod tests {
     async fn a_compile_tells_its_rules_apart_only_where_that_is_read() -> anyhow::Result<()> {
         let text = "(deduce (?f :syntax-expansion* `(assert (?t :app/x 1)))
                (?f :syntax-form `(app/one ?t)))
-             (deduce (?f :syntax-expansion* `(assert (?t :app/y 1))) :name :app/other
+             (deduce (?f :syntax-expansion* `(assert (?t :app/y 1))) @name :app/other
                (?f :syntax-form `(app/one ?t))
                (unless (?f :syntax-expansion* _)))";
         for eval in [Eval::Inverted, Eval::Engine] {

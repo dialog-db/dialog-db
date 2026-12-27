@@ -275,6 +275,7 @@ async fn check_whole<E: Reader>(
     let Own {
         others,
         rules: own,
+        facts,
         refused: said,
         written_any,
     } = Own::of(analyzer, &parsed.trees, &BTreeSet::new());
@@ -306,7 +307,7 @@ async fn check_whole<E: Reader>(
     );
     checked.origin = Origins::of(by.0, by.1);
     if checked.refusals().next().is_none() {
-        store(&mut checked, own);
+        store(&mut checked, own, facts);
     }
     placed(&mut checked, written);
     Ok(checked)
@@ -335,10 +336,11 @@ pub async fn check_forms<'a, E: Reader>(
     // because of it.
     let mut gone: BTreeSet<usize> = BTreeSet::new();
     let mut said: Vec<Diagnostic> = Vec::new();
-    let (others, mut own, written_any) = loop {
+    let (others, mut own, mut facts, written_any) = loop {
         let own = Own::of(analyzer, &parsed.trees, &gone);
         if own.refused.is_empty() {
-            break (own.others, own.rules, own.written_any || !gone.is_empty());
+            let written_any = own.written_any || !gone.is_empty();
+            break (own.others, own.rules, own.facts, written_any);
         }
         for (at, refusal) in own.refused {
             gone.insert(at);
@@ -357,6 +359,7 @@ pub async fn check_forms<'a, E: Reader>(
     }
     let refused: BTreeSet<usize> = said.iter().filter_map(refused_at).collect();
     own.retain(|(at, _)| !refused.contains(at));
+    facts.retain(|(at, _)| !refused.contains(at));
     let mut before = std::mem::take(&mut parsed.diagnostics);
     let Parsed { trees, written, .. } = parsed;
     let (forms, by) = (expanded.forms, expanded.by);
@@ -370,7 +373,7 @@ pub async fn check_forms<'a, E: Reader>(
         By::Form,
     );
     checked.origin = Origins::of(by.0, by.1);
-    store(&mut checked, own);
+    store(&mut checked, own, facts);
     // What the reader said, and then each refusal in the order of the forms.
     checked
         .diagnostics
@@ -392,9 +395,9 @@ fn refused_at(said: &Diagnostic) -> Option<usize> {
     }
 }
 
-/// Have `checked` store `own`, the rules about syntax the text defines, each
-/// with its place.
-fn store(checked: &mut Checked, own: Vec<(usize, SyntaxRule)>) {
+/// Have `checked` store `own`, the rules about syntax the text defines, and
+/// `facts`, what is said of them, each with its place.
+fn store(checked: &mut Checked, own: Vec<(usize, SyntaxRule)>, facts: Vec<(usize, Step)>) {
     let mut stored = BTreeMap::new();
     for (at, rule) in own {
         // One rule written twice is stored once, where it is first written.
@@ -407,6 +410,41 @@ fn store(checked: &mut Checked, own: Vec<(usize, SyntaxRule)>) {
             }
         }
     }
+    for (at, fact) in facts {
+        checked.steps.push(fact);
+        checked.step_forms.push(at);
+    }
+}
+
+/// The facts said of `rules`, the rules about syntax of the text `trees`,
+/// `@key value` among a rule's parts, each about the entity its rule is stored
+/// under; and a refusal of each that cannot be written, with its place.
+/// `claims` are those of the text, which may be of a key.
+fn said_of(
+    analyzer: &Analyzer,
+    trees: &[Syntax],
+    claims: &[Syntax],
+    rules: &[(usize, SyntaxRule)],
+) -> (Vec<(usize, Step)>, Vec<(usize, Diagnostic)>) {
+    let mut relations = BTreeMap::new();
+    let mut defined = BTreeMap::new();
+    for (at, rule) in rules {
+        if let Syntax::Said(_, said) = &trees[*at] {
+            relations.insert(*at, said.clone());
+            defined.insert(*at, BTreeSet::from([rule.entity().clone()]));
+        }
+    }
+    if relations.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut judge = analyzer.clone();
+    judge.analyze_forms(claims);
+    let (facts, refused) = crate::relate::relate(&relations, &defined, &BTreeSet::new(), &judge);
+    let refused = refused
+        .into_iter()
+        .filter_map(|said| Some((refused_at(&said)?, said)))
+        .collect();
+    (facts, refused)
 }
 
 /// The rules about syntax a text defines, read as their author wrote them
@@ -417,6 +455,8 @@ struct Own {
     others: Vec<usize>,
     /// Each rule, with its place.
     rules: Vec<(usize, SyntaxRule)>,
+    /// What is said of the rules, each fact with the place of its rule.
+    facts: Vec<(usize, Step)>,
     /// The forms refused, with their places. Where there is one, the rules
     /// are not all of them.
     refused: Vec<(usize, Diagnostic)>,
@@ -445,6 +485,7 @@ impl Own {
         let mut own = Own {
             others,
             rules: Vec::new(),
+            facts: Vec::new(),
             refused: Vec::new(),
             written_any: !about.is_empty(),
         };
@@ -452,7 +493,12 @@ impl Own {
             return own;
         }
         let refusal = |at: usize, error: Error| {
-            let path = vec![Segment::Item(at)];
+            let mut path = vec![Segment::Item(at)];
+            if matches!(error, Error::NameWithin(_)) {
+                let name =
+                    phase::expand::named(trees[at].bare()).and_then(|name| trees[at].locate(name));
+                path.extend(name.unwrap_or_default());
+            }
             (
                 at,
                 Diagnostic::refused(Some(trees[at].clone()), path, error),
@@ -469,7 +515,7 @@ impl Own {
         // What a template names that no document may, no use of its rule
         // could write.
         for at in &about {
-            if let Some((_, name)) = phase::document::reserved(&trees[*at])
+            if let Some((_, name)) = phase::document::reserved(trees[*at].bare())
                 && lower::owned(&trees[*at]).is_none()
             {
                 own.refused.push(refusal(*at, Error::Reserved(name)));
@@ -514,6 +560,9 @@ impl Own {
                 Err(error) => own.refused.push(refusal(at, error)),
             }
         }
+        let (facts, refused) = said_of(analyzer, trees, &claims, &own.rules);
+        own.facts = facts;
+        own.refused.extend(refused);
         own
     }
 }
@@ -893,7 +942,10 @@ fn compiled(
                         warning,
                     ));
                 }
-                let as_written = expanded.forms.as_slice() == std::slice::from_ref(&trees[*at]);
+                // What is said of a form is no part of what the rules are
+                // given, and stays with one that none of them took.
+                let bare = trees[*at].bare();
+                let as_written = expanded.forms.as_slice() == std::slice::from_ref(bare);
                 let from = made.len();
                 either.extend(expanded.either.into_iter().map(|one| Either {
                     places: one.places.iter().map(|at| from + at).collect(),
@@ -901,8 +953,9 @@ fn compiled(
                     ..one
                 }));
                 for form in expanded.forms {
+                    let form = if as_written { &trees[*at] } else { &form };
                     origin.push((*at, as_written));
-                    made.push(place_names(&form));
+                    made.push(place_names(form));
                 }
             }
             Err(error) => said.push(Diagnostic::refused(

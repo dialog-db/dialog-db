@@ -1469,8 +1469,7 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
         .submit(
             r#"(claim (:card/title text) :xyz.card/title)
                (deduce {:when #{(?f :syntax-form `(app/view ?head ?premise))}
-                        :assert #{(?f :syntax-expansion* `(concept ?head ?premise))}
-                        :name :app/view})
+                        :assert #{(?f :syntax-expansion* `(concept ?head ?premise))}} @name :app/view)
                (app/view (?c :card/heading {:title ?t}) (?c :card/title ?t))
                (assert (card:a :card/title "one"))
                (select (?c :card/heading {:title ?t}))"#,

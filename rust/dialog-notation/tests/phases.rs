@@ -517,7 +517,7 @@ async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Resu
 async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> Result<()> {
     let rule = |conclusions: &str| {
         format!(
-            "(deduce {{:when #{{(?f :syntax-form `(app/twice ?a))}} :assert #{{{conclusions}}} :name :twice}})"
+            "(deduce {{:when #{{(?f :syntax-form `(app/twice ?a))}} :assert #{{{conclusions}}}}} @name :twice)"
         )
     };
     let use_ = "(app/twice (item:1 :grocery/done true))";
@@ -630,8 +630,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
          :assert #{(?f :syntax-expansion* `(effect (_ ?command {:item ?item})
                              (?item ?flag ?was)
                              (?was boolean-not ?flipped)
-                             (assert (?item ?flag ?flipped))))}
-         :name   :grocery/toggle})"#;
+                             (assert (?item ?flag ?flipped))))}} @name :grocery/toggle)"#;
     const USE: &str = "(app/toggle :grocery/done :grocery/toggle!)";
     // Through the analyzer, with the claims alone: the rule is kept, and
     // its use is a rule like any.
@@ -1734,7 +1733,7 @@ async fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> 
             .collect();
         format!(
             "(claim (:g/done boolean) :xyz.g/done) (claim (:g/seen integer) :xyz.g/seen)
-             (deduce {{:when #{{(?f :syntax-form `(app/many))}} :assert #{{{}}} :name :many}})
+             (deduce {{:when #{{(?f :syntax-form `(app/many))}} :assert #{{{}}}}} @name :many)
              (app/many)",
             conclusions.join(" ")
         )
@@ -1769,8 +1768,7 @@ async fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> 
 async fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
     let rule = "(claim (:todo/title text) :xyz.todo/title)
         (deduce {:when   #{(?f :syntax-form `(app/nothing ?x))}
-                 :assert #{(?f :syntax-expansion* `(frobnicate ?x))}
-                 :name   :app/nothing})";
+                 :assert #{(?f :syntax-expansion* `(frobnicate ?x))}} @name :app/nothing)";
     let refusals = async |text: &str| -> Result<(Vec<Error>, usize)> {
         let checked = driven::check(&Analyzer::new()?, &format!("{rule}\n{text}")).await?;
         Ok((

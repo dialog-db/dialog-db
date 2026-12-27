@@ -45,8 +45,7 @@ fn slow_rule() -> String {
     format!(
         "(claim (:app/slow boolean) :demo.app/slow)
          (deduce {{:when   #{{(?form :syntax-form `(app/slow {{{} :never (no ?g) ... _}}))}}
-         :assert #{{(?form :syntax-expansion* `(assert (app:x :app/slow true)))}}
-         :name   :app/slow}})",
+         :assert #{{(?form :syntax-expansion* `(assert (app:x :app/slow true)))}}}} @name :app/slow)",
         absent(ABSENT)
     )
 }
@@ -105,7 +104,7 @@ async fn it_refuses_a_template_whose_fill_costs_past_its_work() -> Result<()> {
         let numbers = numbers.join(" ");
         format!(
             "(deduce {{:when #{{(?form :syntax-form `(app/q ?big ... ?x))}} \
-             :assert #{{(?form :syntax-expansion* `{template})}} :name :app/q}})\n\
+             :assert #{{(?form :syntax-expansion* `{template})}}}} @name :app/q)\n\
              (app/q [{numbers}] {numbers})"
         )
     };

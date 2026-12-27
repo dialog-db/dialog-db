@@ -25,13 +25,13 @@ const RULES: &str = r#"
 (claim (:todo/found* any) :demo.todo/found)
 (claim (:todo/poke {:item entity}) :demo.todo/poke)
 (claim (:todo/poked* text) :demo.todo/poked)
-(deduce (?f :syntax-expansion* `(?t :todo/done true)) :name :app/done
+(deduce (?f :syntax-expansion* `(?t :todo/done true)) @name :app/done
   (?f :syntax-form `(app/over ?t)))
-(deduce (?f :syntax-expansion* `(?t :todo/dropped true)) :name :app/dropped
+(deduce (?f :syntax-expansion* `(?t :todo/dropped true)) @name :app/dropped
   (?f :syntax-form `(app/over ?t)))
-(deduce (?f :syntax-expansion* `(?t :todo/urgent true)) :name :app/urgent
+(deduce (?f :syntax-expansion* `(?t :todo/urgent true)) @name :app/urgent
   (?f :syntax-form `(app/hot ?t)))
-(deduce (?f :syntax-expansion* `(?t :todo/late true)) :name :app/late
+(deduce (?f :syntax-expansion* `(?t :todo/late true)) @name :app/late
   (?f :syntax-form `(app/hot ?t)))
 "#;
 
@@ -162,9 +162,9 @@ async fn an_approved_pair_means_either_with_no_warning() -> Result<()> {
 /// means either, inside what another came to.
 #[dialog_common::test]
 async fn an_expansion_goes_on_in_each_rule() -> Result<()> {
-    let more = "(deduce (?f :syntax-expansion* `(app/over ?t)) :name :app/busy
+    let more = "(deduce (?f :syntax-expansion* `(app/over ?t)) @name :app/busy
        (?f :syntax-form `(app/busy ?t)))
-     (deduce (?f :syntax-expansion* `(app/hot ?t)) :name :app/busy-hot
+     (deduce (?f :syntax-expansion* `(app/hot ?t)) @name :app/busy-hot
        (?f :syntax-form `(app/busy ?t)))
      (deduce (?t :todo/found* true) (?t :todo/title \"two\") (app/busy ?t))
      (deduce (?t :todo/found* false) (?t :todo/title _) (unless (app/busy ?t)))";
@@ -382,13 +382,13 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
 (claim (:todo/said* integer) :demo.todo/said)
 (claim (:todo/value integer) :demo.todo/value)
 (claim (:todo/values* integer) :demo.todo/values)
-(deduce (?f :syntax-expansion* `(?t :todo/size ?v)) :name :app/size
+(deduce (?f :syntax-expansion* `(?t :todo/size ?v)) @name :app/size
   (?f :syntax-form `(app/value ?t ?v)))
-(deduce (?f :syntax-expansion* `(?t :todo/rank ?v)) :name :app/rank
+(deduce (?f :syntax-expansion* `(?t :todo/rank ?v)) @name :app/rank
   (?f :syntax-form `(app/value ?t ?v)))
-(deduce (?f :syntax-expansion* `(?v = 1)) :name :app/one
+(deduce (?f :syntax-expansion* `(?v = 1)) @name :app/one
   (?f :syntax-form `(app/constant ?v)))
-(deduce (?f :syntax-expansion* `(?v = 2)) :name :app/two
+(deduce (?f :syntax-expansion* `(?v = 2)) @name :app/two
   (?f :syntax-form `(app/constant ?v)))
 "#;
     let written = "(deduce (?t :todo/value ?v) (?t :todo/said* ?v))";

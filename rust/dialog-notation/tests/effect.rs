@@ -405,8 +405,7 @@ fn a_deductions_name_is_still_taken() -> Result<()> {
     analyzer.applied(&check(&analyzer, CLAIMS));
     let checked = check(
         &analyzer,
-        "(deduce {:when #{(?todo :todo/status ?s)} :assert #{(?todo :todo/seen ?s)}
-                  :name :app.todo/seen})",
+        "(deduce {:when #{(?todo :todo/status ?s)} :assert #{(?todo :todo/seen ?s)}} @name :app.todo/seen)",
     );
     assert!(
         checked.refusals().next().is_none(),
