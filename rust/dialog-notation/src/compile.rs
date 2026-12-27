@@ -1626,7 +1626,11 @@ pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
 pub(crate) const REVOKED: &str = dialog_query::notation::REVOKED;
 
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
-    compiled_with(form, &crate::phase::compile::Shapes::new())
+    compiled_with(
+        form,
+        &crate::phase::compile::Shapes::new(),
+        &std::collections::BTreeSet::new(),
+    )
 }
 
 /// [`compiled`], a primitive rule that places the value of a rule of
@@ -1634,11 +1638,12 @@ pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
 pub(crate) fn compiled_with(
     form: &Syntax,
     shapes: &crate::phase::compile::Shapes,
+    functional: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Step>, Error> {
     // What is said of what a step reads is said by the names the form
     // was written with, as [`compile`] gives them.
     let names = crate::syntax::derived_names(form);
-    let mut steps = compiled_under(form, shapes)?;
+    let mut steps = compiled_under(form, shapes, functional)?;
     for step in &mut steps {
         step.name_reads(&names);
     }
@@ -1650,12 +1655,13 @@ pub(crate) fn compiled_with(
 fn compiled_under(
     form: &Syntax,
     shapes: &crate::phase::compile::Shapes,
+    functional: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Step>, Error> {
     // A primitive core form, a rule or a write made once, the form the
     // way down gives and one a document may write, is compiled by the
     // phase that compiles the primitive forms.
     if form.applies().and_then(crate::phase::Kind::of).is_some() {
-        return crate::phase::compile::compiled_with(form, shapes);
+        return crate::phase::compile::compiled_with(form, shapes, functional);
     }
     if form.applies() == Some(UNRULED) {
         return match form.operand().map(|operand| operand.items.as_slice()) {
