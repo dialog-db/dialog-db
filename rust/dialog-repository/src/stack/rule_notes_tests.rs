@@ -20,7 +20,7 @@ use serde_json::json;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::placement::branch_rules_attr;
+use crate::placement::{branch_rules_attr, memory_layer};
 use crate::stack::durable::claims;
 use crate::{Branch, Download, LayerDeclaration, LayerType, Stack, erased};
 
@@ -147,9 +147,14 @@ async fn replicas<S: PeerSpace>((env, peer): &Site<S>) -> Result<Vec<Replica>> {
                 let declared = branch.transaction().assert(declaration);
                 declared.commit().publish().perform(env).await?;
             }
-            branch.refresh(env).await?;
         }
+        // One that holds nothing could not be pulled.
+        let own = fact("doc/of", &format!("doc:{name}"), memory_layer())?;
+        let own = branch.transaction().assert(own);
+        own.commit().publish().perform(env).await?;
+        branch.refresh(env).await?;
         mail.pull_from(&branch).perform(env).await?;
+        mail.pull(Download::QueriedRanges).perform(env).await?;
         lines.push((branch, mail));
     }
     for (index, (branch, _)) in lines.iter().enumerate() {

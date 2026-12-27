@@ -130,12 +130,13 @@ async fn it_reads_of_the_rules_beside_where_the_layers_stand() -> Result<()> {
 }
 
 /// A sync of the stack reads where its layers stand, so nothing is left to
-/// wait for.
+/// wait for but what the primary's own walk lacks: with 40 layers their rows
+/// fill more than one block of it.
 #[dialog_common::test]
-async fn it_waits_for_nothing_after_a_sync() -> Result<()> {
-    for count in [1, 2, 40] {
+async fn it_waits_for_no_layer_after_a_sync() -> Result<()> {
+    for (count, expected) in [(1, vec![]), (2, vec![]), (40, vec![1])] {
         let rounds = waits(count, None).await?;
-        assert!(rounds.is_empty(), "{count} layers: {rounds:?}");
+        assert_eq!(rounds, expected, "{count} layers");
     }
     Ok(())
 }
