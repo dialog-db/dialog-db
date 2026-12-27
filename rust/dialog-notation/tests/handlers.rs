@@ -18,13 +18,13 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:app/button {:html any}) :app.app/button)
-(claim (:item/title text) :app.item/title)
-(claim (:item/done boolean) :app.item/done)
-(claim (:item/button any) :app.item/button)
-(claim (:item/widget {:html any}) :app.item/widget)
-(claim (:item/check {:item entity :done boolean}) :app.item/check)"#;
+(claim :app/name :the app.app/name :as text)
+(claim :app/button :the app.app/button :as {:html any})
+(claim :item/title :the app.item/title :as text)
+(claim :item/done :the app.item/done :as boolean)
+(claim :item/button :the app.item/button :as any)
+(claim :item/widget :the app.item/widget :as {:html any})
+(claim :item/check :the app.item/check :as {:item entity :done boolean})"#;
 
 /// A handler as each spelling writes it, `KEY` the key and `SEND` the
 /// send of `item:1` checked.
@@ -34,9 +34,9 @@ const SEND: &str = "(:item/check! {:item app:main :done true})";
 /// VALUE` in it: a value an `=` binds, a head written with markup, a
 /// concept's head.
 const ELSEWHERE: [&str; 3] = [
-    "(deduce (?i :item/button ?b) (?i :item/title ?t) (?b = [:button {KEY VALUE} ?t]))",
-    r#"(deduce (app:main :app/button {:html [:button {KEY VALUE} "x"]}) (app:main :app/name _))"#,
-    "(concept (?i :item/widget {:html [:button {KEY VALUE} ?t]}) (?i :item/title ?t))",
+    "(assert (?i :item/button ?b) (?i :item/title ?t) (?b = [:button {KEY VALUE} ?t]))",
+    r#"(assert (app:main :app/button {:html [:button {KEY VALUE} "x"]}) (app:main :app/name _))"#,
+    "(assert (?i :item/widget {:html [:button {KEY VALUE} ?t]}) (?i :item/title ?t))",
 ];
 
 /// Each place a view holds its markup: bound by `=`, or written in the
@@ -204,7 +204,7 @@ fn it_reads_no_attribute_that_is_not_an_event_as_a_handler() -> Result<()> {
     let markup = r#"[:details {:open true :hidden true} [:form {:novalidate true} [:option {:selected true :content "x"} ?n]]]"#;
     for place in [
         "(view/html (app:main :app/button ?h) (app:main :app/name ?n) (?h = MARKUP))",
-        "(deduce (?i :item/button ?b) (?i :item/title ?n) (?b = MARKUP))",
+        "(assert (?i :item/button ?b) (?i :item/title ?n) (?b = MARKUP))",
     ] {
         let document = format!("{CLAIMS}\n{}", place.replace("MARKUP", markup));
         let refusals = refused(&document)?;

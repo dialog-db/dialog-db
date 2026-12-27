@@ -38,7 +38,7 @@ fn relation(at: usize, of: usize) -> usize {
 
 fn claims() -> String {
     (0..HELD).fold(String::new(), |mut claims, at| {
-        let _ = writeln!(claims, "(claim (:k{at}/v* text) :app.k{at}/v)");
+        let _ = writeln!(claims, "(claim :k{at}/v* :the app.k{at}/v :as text)");
         claims
     })
 }
@@ -63,14 +63,14 @@ impl Kind {
                     Kind::Plain => writeln!(text, "(select (?t :k{at}/v* ?x))"),
                     Kind::View => writeln!(
                         text,
-                        "(claim (:v{at}/line {{:html any}}) :app.v{at}/line)
+                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* ?x)
                            (?line = [:li ... #{{[:b ?x]}} ... #{{[:i ?x]}}]))
                          (select (?t :v{at}/line {{:html ?line}}))"
                     ),
                     Kind::Page => writeln!(
                         text,
-                        "(claim (:v{at}/line {{:html any}}) :app.v{at}/line)
+                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (app:main :v{at}/line ?line)
                            (?a :k{at}/v* ?x) (?b :k{other}/v* ?y)
                            (?line = [:li ... #{{[:b {{:id ?a}} ?x]}} ... #{{[:i {{:id ?b}} ?y]}}]))
@@ -79,7 +79,7 @@ impl Kind {
                     ),
                     Kind::Folding => writeln!(
                         text,
-                        "(claim (:v{at}/line {{:html any}}) :app.v{at}/line)
+                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* (count ?n))
                            (?line = [:li ?n]))
                          (select (?t :v{at}/line {{:html ?line}}))"
@@ -332,7 +332,7 @@ async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result
             let _ = write!(shown, " ... #{{[:b {{:id ?t{at}}} ?x{at}]}}");
         }
         format!(
-            "(claim (:page/line {{:html any}}) :app.page/line)
+            "(claim :page/line :the app.page/line :as {{:html any}})
              (view/html (app:main :page/line ?line){premises} (?line = [:li{shown}]))
              (select (?t :page/line {{:html ?line}}))"
         )
