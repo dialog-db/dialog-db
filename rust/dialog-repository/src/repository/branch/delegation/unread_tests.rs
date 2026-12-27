@@ -555,9 +555,10 @@ async fn it_proves_no_more_and_no_less_than_without_what_it_skips() -> Result<()
     Ok(())
 }
 
-/// The trips of a proof on a replica that holds nothing of the branch yet,
-/// where nothing is wrong, for one link and for two: as many as before the
-/// walk skipped anything.
+/// A proof on a replica that holds nothing of the branch yet, where nothing
+/// is wrong, takes the trips of the reads it is made of and none more: for
+/// each link the grants of its audience, and then what the grant says. Both
+/// read one tree, as the height of a tree is not the same in every run.
 async fn assert_trips<S, Make, Made>(peers: Make) -> Result<()>
 where
     S: PeerSpace,
@@ -586,49 +587,66 @@ where
     upstream.set_upstream(served).perform(&operator).await?;
     let space = Ed25519Signer::generate().await?;
     let device = Ed25519Signer::generate().await?;
-    let session_key = Ed25519Signer::generate().await?;
-    for made in [
-        grant(&space, &device, Subject::Specific(space.did()), None).await?,
-        grant(&device, &session_key, Subject::Any, None).await?,
-    ] {
-        retain(&upstream, &operator, &made).await?;
-    }
+    let key = Ed25519Signer::generate().await?;
+    let root = grant(&space, &device, Subject::Specific(space.did()), None).await?;
+    let root = (device.did(), retain(&upstream, &operator, &root).await?);
+    let leaf = grant(&device, &key, Subject::Any, None).await?;
+    let leaf = (key.did(), retain(&upstream, &operator, &leaf).await?);
     upstream.push().perform(&operator).await?.context("push")?;
 
-    for (holder, links) in [(&device, 1), (&session_key, 2)] {
-        let (session, peer) = peers().await?;
-        let access = repository
-            .access()
-            .claim(&repository)
-            .delegate(peer.did())
-            .perform(&operator)
-            .await?;
-        peer.access().save(access).perform(&session).await?;
-        let replica = peer
-            .space(unique_name("replica"))
-            .open()
-            .perform(&session)
-            .await?;
-        let origin = connect("origin", address.clone(), repository.did(), &session).await?;
-        let branch = replica.branch("main").open().perform(&session).await?;
-        let tracked = origin.branch("main").open().perform(&session).await?;
-        branch.set_upstream(tracked).perform(&session).await?;
-        let pull = branch.pull(Download::MinimalRanges).perform(&session);
-        pull.await?.context("the replica adopts the head")?;
+    for links in [vec![root.clone()], vec![leaf, root]] {
+        let mut trips = Vec::new();
+        for walks in [false, true] {
+            let (session, peer) = peers().await?;
+            let access = repository
+                .access()
+                .claim(&repository)
+                .delegate(peer.did())
+                .perform(&operator)
+                .await?;
+            peer.access().save(access).perform(&session).await?;
+            let replica = peer
+                .space(unique_name("replica"))
+                .open()
+                .perform(&session)
+                .await?;
+            let origin = connect("origin", address.clone(), repository.did(), &session).await?;
+            let branch = replica.branch("main").open().perform(&session).await?;
+            let tracked = origin.branch("main").open().perform(&session).await?;
+            branch.set_upstream(tracked).perform(&session).await?;
+            let pull = branch.pull(Download::MinimalRanges).perform(&session);
+            pull.await?.context("the replica adopts the head")?;
 
-        let env = Counting::new(session);
-        let walk = branch
-            .delegations()
-            .prove(holder.did(), storage(&space.did()));
-        let (proof, rounds) = env.rounds(Order::Together, walk.perform(&env)).await;
-        assert_eq!(proof?.proofs().len(), links);
-        // The tree, which is one node here, and then the envelope of each link.
-        assert_eq!(rounds.len(), 1 + links, "{links} links: {rounds:?}");
+            let env = Counting::new(session);
+            let read = async {
+                if walks {
+                    let holder = links[0].0.clone();
+                    let walk = branch.delegations().prove(holder, storage(&space.did()));
+                    return Ok(walk.perform(&env).await?.proofs().len());
+                }
+                for (audience, entity) in &links {
+                    let held = Selector::new()
+                        .the(DELEGATION_AUDIENCE.parse()?)
+                        .is(Value::String(audience.to_string()));
+                    for selector in [held, Selector::new().of(entity.clone())] {
+                        let facts = branch.claims().select(selector).to_owned();
+                        let facts: Vec<Fact> = facts.perform(&env).await?.try_collect().await?;
+                        ensure!(!facts.is_empty(), "the grant is there");
+                    }
+                }
+                Ok(links.len())
+            };
+            let (read, rounds) = env.rounds(Order::Together, read).await;
+            assert_eq!(read?, links.len());
+            trips.push(rounds.len());
+        }
+        assert!(trips[0] > 0, "the replica held nothing");
+        assert_eq!(trips[1], trips[0], "{} links", links.len());
     }
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_proves_in_as_many_trips_as_before() -> Result<()> {
+async fn it_proves_in_the_trips_its_reads_take() -> Result<()> {
     assert_trips(|| async { Ok(test_session_with_peer().await) }).await
 }
