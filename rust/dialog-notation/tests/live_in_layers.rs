@@ -15,8 +15,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, bail};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Query, Step, answer, check, stage};
+use dialog_notation::{Analyzer, Query, Step, answer, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::ConceptConclusion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
@@ -68,7 +69,7 @@ fn programs() -> Vec<(String, &'static str)> {
         (format!("{shown} {through}"), SELECT),
         (
             format!(
-                "(deduce (w:2 :o/top ?t) (w:1 :w/lo ?a) ({{:of ?a :with 3}} math/sum ?t)) {}",
+                "(deduce (w:2 :o/top ?t) (w:1 :w/lo ?a) ({{:of ?a :with 3}} math-sum ?t)) {}",
                 row("(w:2 :o/top ?t) (?i :i/key ?k) (?t <= ?k) (?i :i/body ?b)")
             ),
             SELECT,

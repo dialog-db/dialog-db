@@ -53,7 +53,7 @@ const BASE: &str = "(claim (:c/n* integer) :xyz.c/n) (claim (:c/up entity) :xyz.
 const CLOSER: &str = "(concept (?x :k/r* ?v) (?x :c/up ?y) (?y :k/r* ?v))";
 /// Asks for what was deduced.
 const READER: &str = "(deduce (?x :out/in* ?v)
-  (_ claim/many {:the :app.k/r :of ?x :is ?v :deduced true}))";
+  (_ claim-many {:the :app.k/r :of ?x :is ?v :deduced true}))";
 /// Names the layer: the relation is read as a bare read reads it.
 const CONSTANT: &str = "(deduce (?x :out/in* ?v) (?x :k/r* ?v :in :memory))";
 /// Picks one value of the relation, from outside its cycle.
@@ -140,7 +140,7 @@ async fn it_refuses_asking_whether_a_value_taken_from_a_parent_was_deduced() -> 
         (deduce (?p :k/a ?t) (?p :p/lo ?t))";
     let step = "(deduce (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t))";
     let reader = "(deduce (?p :k/in* ?t)
-        (_ claim/many {:the :app.k/a :of ?p :is ?t :deduced true}))";
+        (_ claim-many {:the :app.k/a :of ?p :is ?t :deduced true}))";
     let values = "(select (?p :k/a ?v))";
     for (first, last, rows) in [
         (step, reader, &["(p:1 :k/a 3)", "(p:2 :k/a 3)"][..]),
@@ -209,14 +209,14 @@ const HOPS: [&str; 2] = ["(n:1 :o/reach* n:2)", "(n:2 :o/reach* n:3)"];
 const PATHS: [&str; 3] = [HOPS[0], "(n:1 :o/reach* n:3)", HOPS[1]];
 
 /// The members that ask of a relation, `reach` or `via`, what the rows of
-/// a cycle do not keep: one value by an order, or whether it was deduced. A cause is not spelled in the notation. `claim/one` never failed
+/// a cycle do not keep: one value by an order, or whether it was deduced. A cause is not spelled in the notation. `claim-one` never failed
 /// a read: it is set aside as an absence test is, and its refusal is one with
 /// theirs (#1563).
 fn asking(relation: &str) -> Vec<String> {
     vec![
         format!("(?x :d/link* ?y) (?y :o/{relation}* (max ?v))"),
         format!(
-            "(?x :d/link* ?y) (_ claim/many {{:the :app.o/{relation} :of ?y :is ?v :deduced true}})"
+            "(?x :d/link* ?y) (_ claim-many {{:the :app.o/{relation} :of ?y :is ?v :deduced true}})"
         ),
     ]
 }
@@ -266,9 +266,9 @@ async fn it_accepts_a_member_of_a_cycle_that_asks_for_nothing() -> Result<()> {
         ("(?y :o/reach* ?v :in ?l)", &HOPS),
         ("(?y :o/reach* ?v :in :session)", &HOPS),
         ("(?y :o/reach* (max ?v) :in :session)", &HOPS),
-        ("(_ claim/many {:the :app.o/reach :of ?y :is ?v})", &PATHS),
+        ("(_ claim-many {:the :app.o/reach :of ?y :is ?v})", &PATHS),
         (
-            "(_ claim/many {:the :app.o/reach :of ?y :is ?v :deduced false})",
+            "(_ claim-many {:the :app.o/reach :of ?y :is ?v :deduced false})",
             &HOPS,
         ),
     ] {
@@ -295,7 +295,7 @@ async fn it_never_fails_a_read_for_whether_a_fact_was_deduced() -> Result<()> {
     let saved = notebook
         .submitted(
             "(deduce (?x :o/reach* ?d) (?x :d/link* ?y)
-               (_ claim/many {:the :app.o/reach :of ?y :is ?v :deduced ?d}))",
+               (_ claim-many {:the :app.o/reach :of ?y :is ?v :deduced ?d}))",
         )
         .await;
     let read = notebook.submit(REACH).await;

@@ -18,8 +18,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result, ensure};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Query, Step, Syntax, answer, check, stage};
+use dialog_notation::{Analyzer, Query, Step, Syntax, answer, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::{Branch, Stack};
 
@@ -250,7 +251,7 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
     // Each body, and what it adds to `1-2 2-3 3-7`, which a read naming no
     // layer answers without it.
     let link = "(?x :d/link* ?y)";
-    let claim = ":session claim/many {:the :app.o/reach@ :of ?y :is ?v :deduced";
+    let claim = ":session claim-many {:the :app.o/reach@ :of ?y :is ?v :deduced";
     let members = [
         (
             "(?x :d/link* ?y :in ?l) (?y :o/reach@* ?v :in ?l)".to_string(),
@@ -327,7 +328,7 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
 /// The same facts, with the circle closed by a member that names no layer,
 /// read from outside it by a select and by a rule.
 async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
-    let claim = ":session claim/many {:the :app.o/reach :of ?x";
+    let claim = ":session claim-many {:the :app.o/reach :of ?x";
     let reads = [
         ("(?x :o/reach* ?v :in ?l)".to_string(), "3-7 3-8"),
         (

@@ -12,7 +12,9 @@
 //! that stand for one value: the two sides of an equality are one, and with
 //! two maps or lists that are one, their parts at each key or index. A map
 //! and its rest hold one part at each key the pattern leaves to the rest, and
-//! a list and its run one at each index past the items it names.
+//! a list and its run one at each index past the items it names. An item
+//! after a run, and what a run of a set takes, have no index to share, and are
+//! read where the whole is given.
 //!
 //! What a premise finds or computes, and what is written out, is given; and
 //! with a map or a list that is given, its parts are. A record built of given
@@ -78,6 +80,11 @@ enum At {
     Key(usize),
     /// At an index of a list.
     Index(usize),
+    /// Somewhere in a list or a set, by a number no other part has: after
+    /// the run of a list, whose length a rule does not say, or taken by a
+    /// run of a set, whose members have no index. It is held where the
+    /// whole is given, and stands in no other pattern's place.
+    Somewhere(usize),
 }
 
 /// A part of the value a class stands for.
@@ -98,6 +105,10 @@ struct Spread {
     named: HashSet<At>,
     /// How many items a list names, after which its run begins.
     skipped: usize,
+    /// Whether the run is all that stands after those items. Where more
+    /// items stand after the run, one of the list past the first may be
+    /// among them, and is not followed into the run.
+    last: bool,
 }
 
 /// What is left to look at, where something was learnt.
@@ -129,6 +140,8 @@ struct Places {
     keys: HashMap<Vec<u8>, usize>,
     /// How many items the rule's list patterns name in all.
     items: usize,
+    /// How many parts stand [`At::Somewhere`].
+    somewhere: usize,
     /// Each variable that is a member of a map with no type, with the map
     /// and where it stands there.
     named: Vec<(usize, At, String)>,
@@ -219,8 +232,17 @@ impl Places {
         place
     }
 
+    /// A place in a whole that no other part stands in.
+    fn somewhere(&mut self) -> At {
+        self.somewhere += 1;
+        At::Somewhere(self.somewhere)
+    }
+
     /// The place of `pattern`, with those of its parts.
     fn pattern(&mut self, pattern: &Pattern) -> usize {
+        let (mut skipped, mut last) = (0, true);
+        // The terms that hold what a run or a rest takes, whole or in part.
+        let mut taken: Vec<&Term<Any>> = Vec::new();
         let (parts, remainder): (Vec<(At, &Pattern)>, _) = match pattern {
             Pattern::Term(term) => return self.term(term),
             Pattern::Map(map) => {
@@ -233,12 +255,40 @@ impl Places {
                 (parts, map.rest())
             }
             Pattern::List(list) => {
-                self.items += list.items().len();
-                let parts = list.items().iter().enumerate();
-                (
-                    parts.map(|(at, part)| (At::Index(at), part)).collect(),
-                    list.run(),
-                )
+                skipped = list.items().len();
+                last = list.after().is_empty();
+                self.items += skipped;
+                let mut parts: Vec<_> = list
+                    .items()
+                    .iter()
+                    .enumerate()
+                    .map(|(at, part)| (At::Index(at), part))
+                    .collect();
+                for part in list.after() {
+                    parts.push((self.somewhere(), part));
+                }
+                match list.each() {
+                    Some(each) => {
+                        taken = each.terms();
+                        (parts, None)
+                    }
+                    None => (parts, list.run()),
+                }
+            }
+            Pattern::Set(set) => {
+                // A member written out is a constant, and one of a set that
+                // is built is made of what other premises give: neither is
+                // read of the set, only what its runs take is.
+                for part in set.ones() {
+                    self.pattern(part);
+                }
+                match set.is_built() {
+                    true => set.runs().for_each(|run| {
+                        self.pattern(run);
+                    }),
+                    false => taken = set.runs().flat_map(Pattern::terms).collect(),
+                }
+                (Vec::new(), None)
             }
         };
         let whole = self.fresh();
@@ -252,13 +302,19 @@ impl Places {
             let place = self.pattern(part);
             self.parts[whole].insert(*at, Part { place, held: false });
         }
+        for term in taken {
+            let place = self.term(term);
+            let at = self.somewhere();
+            self.parts[whole].insert(at, Part { place, held: false });
+        }
         if let Some(remainder) = remainder {
             let remainder = self.term(remainder);
             self.spreads.push(Spread {
                 whole,
                 remainder,
                 named: parts.iter().map(|(at, _)| *at).collect(),
-                skipped: parts.len(),
+                skipped,
+                last,
             });
         }
         whole
@@ -400,16 +456,18 @@ impl Places {
             remainder,
             ref named,
             skipped,
+            last,
         } = self.spreads[spread];
         let (within, around) = match at {
             At::Key(_) if named.contains(&at) => (None, None),
             At::Key(_) => (Some(at), Some(at)),
             At::Index(index) => (
-                index.checked_sub(skipped).map(At::Index),
+                index.checked_sub(skipped).filter(|_| last).map(At::Index),
                 Some(index + skipped)
                     .filter(|index| *index < self.items)
                     .map(At::Index),
             ),
+            At::Somewhere(_) => (None, None),
         };
         if let Some(within) = within
             && self.class(whole) == class
@@ -446,7 +504,7 @@ mod tests {
 
     use super::*;
     use crate::constraint::equality::Equality;
-    use crate::pattern::{ListPattern, MapPattern};
+    use crate::pattern::{ListPattern, MapPattern, SetPart, SetPattern};
     use crate::{AttributeQuery, Value, the};
 
     fn var(name: &str) -> Term<Any> {
@@ -626,6 +684,55 @@ mod tests {
             read(vec![
                 equal(var("q"), run(vec![var("u").into()], "q")),
                 equal(var("q"), wide),
+            ]),
+            [""; 0]
+        );
+    }
+
+    /// A record that is the last item of a list after a run is read where the
+    /// list is given, and built where it is not. An item past the run of one
+    /// list says nothing of what the run of another holds there, as either may
+    /// stand after the run. A record in the set of what its parts are is built,
+    /// though the set is given, and one a run of a set gives is read.
+    #[dialog_common::test]
+    fn it_reads_a_member_of_a_record_with_no_index() {
+        let built = Pattern::Set(SetPattern::of([SetPart::one(member("y"))]));
+        assert_eq!(read(vec![gives("q"), equal(var("q"), built)]), [""; 0]);
+        let parted = Pattern::Set(
+            SetPattern::new([SetPart::run(var("taken"))]).expect("a set of its members"),
+        );
+        assert_eq!(
+            read(vec![
+                gives("q"),
+                equal(var("q"), parted),
+                equal(var("taken"), member("y")),
+            ]),
+            ["y"]
+        );
+
+        let ends = |run: &str, last: Pattern| {
+            Pattern::List(
+                ListPattern::new([var("first").into()])
+                    .with_run(var(run))
+                    .with_after([last]),
+            )
+        };
+        assert_eq!(
+            read(vec![
+                gives("q"),
+                equal(var("q"), ends("between", member("y")))
+            ]),
+            ["y"]
+        );
+        assert_eq!(
+            read(vec![equal(var("q"), ends("between", member("y")))]),
+            [""; 0]
+        );
+        assert_eq!(
+            read(vec![
+                gives("between"),
+                equal(var("q"), ends("between", var("last").into())),
+                equal(var("q"), Pattern::list([var("a").into(), member("y")])),
             ]),
             [""; 0]
         );

@@ -8,11 +8,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result, bail};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::{check, check_forms, check_trees};
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{
-    Analyzer, ApplyError, Checked, Error, Step, answer, apply, check, check_forms, check_trees,
-    parse, stage,
-};
+use dialog_notation::{Analyzer, ApplyError, Checked, Error, Step, answer, apply, parse, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::{Branch, CommitError};
 

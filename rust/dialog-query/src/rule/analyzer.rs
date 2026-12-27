@@ -34,6 +34,7 @@ use crate::corpus::Type as ValueType;
 use crate::error::{AnalysisError, TypeError};
 use crate::formula::FormulaQuery;
 use crate::formula::decimal::{bound, declaration};
+use crate::pattern::Pattern;
 use crate::planner::categorize;
 use crate::premise::Negation;
 use crate::proposition::Proposition;
@@ -51,6 +52,7 @@ use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::{Entity, Environment, Premise};
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice::from_ref;
 use std::sync::Arc;
 
 /// Variable-usage information for a single premise.
@@ -482,6 +484,67 @@ fn head_mismatch(
     None
 }
 
+/// The number types the premises that must hold read `variable` as, each on
+/// its own: the variable itself, or one that an equality among them ties to
+/// it, directly or along a chain. A premise that leaves it open says none.
+fn read_as(premises: &[Premise], variable: &str) -> Vec<Kind> {
+    let positive = || {
+        premises.iter().filter_map(|premise| match premise {
+            Premise::Assert(proposition) => Some((premise, proposition)),
+            Premise::Unless(_) => None,
+        })
+    };
+    let ties: Vec<(&str, &str)> = positive()
+        .filter_map(|(_, proposition)| match proposition {
+            Proposition::Constraint(Constraint::Equality(equality)) => {
+                match (&equality.this, &equality.is) {
+                    (Pattern::Term(this), Pattern::Term(is)) => Some((this.name()?, is.name()?)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    let mut tied = BTreeSet::from([variable]);
+    loop {
+        let known = tied.len();
+        for (this, is) in &ties {
+            if tied.contains(this) || tied.contains(is) {
+                tied.extend([*this, *is]);
+            }
+        }
+        if tied.len() == known {
+            break;
+        }
+    }
+    let numbers = Primitive::NUMBERS;
+    positive()
+        .filter_map(|(premise, _)| TypeEnv::infer(from_ref(premise)).ok())
+        .flat_map(|types| {
+            tied.iter()
+                .filter_map(|name| types.get(name).cloned())
+                .collect::<Vec<_>>()
+        })
+        .flat_map(|kind| {
+            // A sized type lists every number type and reads each as the
+            // one it is stored as.
+            let sized: Vec<Kind> = match &kind {
+                Kind::Refined(_, refinement) => refinement
+                    .views
+                    .iter()
+                    .map(|view| Kind::from(view.storage()))
+                    .collect(),
+                Kind::Primitive(_) => Vec::new(),
+            };
+            if sized.is_empty() { vec![kind] } else { sized }
+        })
+        .filter(|kind| {
+            let present = kind.clone().required().primitive_part();
+            present.intersect(numbers) == Some(present) && present != numbers
+        })
+        .collect()
+}
+
 /// A shape of `present`, the types the body binds a head field's
 /// variable to, when the field's declared types, `target`, read none of
 /// them: the rule could conclude nothing the field holds. Numbers are
@@ -528,7 +591,14 @@ pub fn analyze_with(
     kind: RuleKind,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<AnalyzedRule, AnalysisError> {
-    analyze_head(conclusion, premises, kind, reduce, None)
+    let analysis = analyze_head(conclusion, premises, kind, reduce, None)?;
+    let negated = (kind == RuleKind::Deductive)
+        .then(|| self_negation(&analysis.conclusion, &analysis.premises, None))
+        .flatten();
+    match negated {
+        Some(error) => Err(error),
+        None => Ok(analysis),
+    }
 }
 
 /// One variable a head reads, with what the head declares of it: the
@@ -582,6 +652,56 @@ fn head_operands(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec
             })
             .collect(),
     }
+}
+
+/// The concept `conclusion` and `writes` conclude that one of `premises`
+/// tests the absence of, if one does.
+///
+/// A *deductive* rule that negates its own conclusion is a negative
+/// self-loop: it would derive a row exactly when it doesn't, and no
+/// stratification can order it. This is the local, always detectable case;
+/// negation over *other* derived concepts is a negative IDB edge, surfaced
+/// per rule by [`AnalyzedRule::negated_concepts`] for the global
+/// stratification pass to consume.
+///
+/// Asked of a rule its author wrote, who is refused. Not of one the engine
+/// writes for itself while it reads: a head split from a rule of several
+/// relations may negate the one it concludes where the rule as written
+/// negates part of its conclusion, and the program analysis is what sets
+/// that rule aside. An error here would fail the read instead.
+///
+/// An *inductive* rule is exempt: its `unless` reads the pre-transition
+/// state while its head asserts into the next one, so "assert P unless P
+/// exists" is the standard idempotence guard (Dedalus `P@next :- body, not
+/// P@now`), stratified by the time step rather than paradoxical. Inductive
+/// rules never join deductive resolution, so the head is base data to the
+/// same-instant program and no global negative edge arises either.
+pub(crate) fn self_negation(
+    conclusion: &ConceptDescriptor,
+    premises: &[Premise],
+    writes: Option<&Writes>,
+) -> Option<AnalysisError> {
+    // A head of writes concludes each write's relation, and its concept is
+    // the one its writes form: negating either is negating what the rule
+    // concludes.
+    let mut concluded: Vec<Entity> = vec![conclusion.this()];
+    if let Some(writes) = writes {
+        concluded.extend(
+            writes
+                .iter()
+                .map(|(_, write)| ConceptDescriptor::of_attribute(&write.field()).this()),
+        );
+    }
+    premises.iter().find_map(|premise| match premise {
+        Premise::Unless(Negation(Proposition::Concept(query)))
+            if concluded.contains(&query.predicate.this()) =>
+        {
+            Some(AnalysisError::SelfNegation {
+                concept: query.predicate.this().to_string(),
+            })
+        }
+        _ => None,
+    })
 }
 
 /// [`analyze_with`] for a rule whose head is a set of writes, when
@@ -788,6 +908,16 @@ pub(crate) fn analyze_head(
             continue;
         };
         if let Some((offending, reason)) = head_mismatch(field, &operand.the, &declared, inferred) {
+            // Several premises may read the one value as several number
+            // types, and it is of each of them: read as a natural and as a
+            // float, it is a natural, whichever of the two the body's type
+            // of it says.
+            if read_as(&premises, field)
+                .iter()
+                .any(|read| head_mismatch(field, &operand.the, &declared, read).is_none())
+            {
+                continue;
+            }
             let bound_by = types
                 .narrowings()
                 .iter()
@@ -920,44 +1050,6 @@ pub(crate) fn analyze_head(
     for premise in &premises {
         if let Premise::Unless(Negation(Proposition::OptionalAttribute(_))) = premise {
             return Err(AnalysisError::NegatedOptional);
-        }
-    }
-
-    // A *deductive* rule that negates its own conclusion is a
-    // negative self-loop: it would derive a row exactly when it
-    // doesn't, and no stratification can order it. This is the
-    // local, always detectable case; negation over *other* derived
-    // concepts is a negative IDB edge, surfaced per rule by
-    // [`AnalyzedRule::negated_concepts`] for the global
-    // stratification pass to consume.
-    //
-    // An *inductive* rule is exempt: its `unless` reads the
-    // pre-transition state while its head asserts into the next one,
-    // so "assert P unless P exists" is the standard idempotence
-    // guard (Dedalus `P@next :- body, not P@now`), stratified by the
-    // time step rather than paradoxical. Inductive rules never join
-    // deductive resolution, so the head is base data to the same-
-    // instant program and no global negative edge arises either.
-    if kind == RuleKind::Deductive {
-        // A head of writes concludes each write's relation, and its
-        // concept is the one its writes form: negating either is
-        // negating what the rule concludes.
-        let mut concluded: Vec<Entity> = vec![conclusion.this()];
-        if let Some(writes) = writes {
-            concluded.extend(
-                writes
-                    .iter()
-                    .map(|(_, write)| ConceptDescriptor::of_attribute(&write.field()).this()),
-            );
-        }
-        for premise in &premises {
-            if let Premise::Unless(Negation(Proposition::Concept(query))) = premise
-                && concluded.contains(&query.predicate.this())
-            {
-                return Err(AnalysisError::SelfNegation {
-                    concept: query.predicate.this().to_string(),
-                });
-            }
         }
     }
 

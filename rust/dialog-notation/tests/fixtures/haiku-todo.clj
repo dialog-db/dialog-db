@@ -92,7 +92,7 @@
 (effect (?task :todo/create! {:list ?list :title ?title :position ?position})
   @name :todo/add
 
-  ({:todo ?task} entity/from ?todo)
+  ({:todo ?task} entity-from ?todo)
   (assert (?todo :todo/title ?title :todo/status :todo))
   (assert (?list :list/item {?position ?todo}))
   (assert (?task :command/status! :done)))
