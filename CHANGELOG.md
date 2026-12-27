@@ -2828,6 +2828,34 @@ Why: one body means one thing wherever it is written.
   before, so the two may derive differently from the same facts until both are
   upgraded.
 
+### A rule writes a number as the written type reads it, whichever commit it came in
+
+[#1967](https://github.com/dialog-db/dialog-db/pull/1967), for
+[#1836](https://github.com/dialog-db/dialog-db/issues/1836).
+
+An inductive rule that reads a number from a field of no type and writes it
+into a field whose type reads it as another number, `7.5` into an `integer:`,
+wrote `7` where the number's row came in the commit with the rest or before
+it, and nothing where it came last. The row that set the rule off was held as
+it was stored, and the rule then looked in the store for a number that every
+read there gives as `7`. It is now read through the type the rule gives it, as
+a row read from the store is.
+
+What this changes for you:
+
+- Such a rule writes the number whichever commit its rows came in: `7` for
+  `7.5` into an `integer:`, and `-8` for `-7.5`, since an integer reads a
+  number with a fraction as its floor. Nothing is written twice.
+- Two fields of no type that meet in such a number do so whichever commit each
+  came in: `7.5` and `7.25` are both the `7` of the `integer:` they are written
+  into.
+- `-0.0` and `0.0` written into a `float:` are sent as one command, holding
+  `0.0`. Where both came in the commit that set the rule off they were two.
+- Nothing stored changes. What an older release did not write stays unwritten
+  until a row sets the rule off again.
+
+Why: the order in which rows are committed must not change what a rule does.
+
 ### Breaking: typing a rule ends for every rule, and bounds of two number types meet by value
 
 [#1826](https://github.com/dialog-db/dialog-db/pull/1826), for [#1813](https://github.com/dialog-db/dialog-db/issues/1813).
@@ -4498,6 +4526,41 @@ Why: a key is who its holder is, and nobody chose to share it.
 - What the files hold is unchanged, and an earlier release opens them as the
   same user. A key it left readable by everyone is narrowed the first time its
   owner opens it with this one; there is nothing to run.
+
+### Breaking: `upgrade_rules` moves every rule, one that does not settle among them
+
+[#1898](https://github.com/dialog-db/dialog-db/pull/1898), for [#1734](https://github.com/dialog-db/dialog-db/issues/1734).
+
+A stored rule that feeds itself, or two that feed each other, made
+`Branch::upgrade_rules` fail with "Inductive rules did not settle within 16
+rounds". None of the branch's rules moved, so none answered or fired. The
+upgrade's commit was judged as one whose author installs the rules it moves.
+
+What this changes for you:
+
+- The upgrade moves every rule. Each that still derives in the last of the 16
+  rounds is set aside, as in any commit: nothing it derived in the upgrade
+  lands, and `session:` says why under `dialog.rule/set-aside` of the rule.
+- `RulesUpgraded::unsettled` names each rule set aside so, by its identity
+  now. A rule named need not be at fault: one that only reads what a loop
+  writes is named too, and so is the 16th link of a chain that would settle.
+  It can be a rule the upgrade did not move.
+- Withdrawing the rule at fault does not bring back what the others missed: a
+  second upgrade finds nothing to do, and they fire for new facts only.
+- `RulesUpgraded` is `#[non_exhaustive]`: read its fields, and match it with
+  `..`. A list added to it later breaks no caller.
+- A commit handed a report (`Transaction::reporting`) names there each rule it
+  set aside so, `Entry::Unsettled`.
+- A commit whose author installs a rule that does not settle is still refused
+  with `CommitError::InductionDivergence`, and writes nothing.
+
+Why: a branch may hold a rule a peer wrote, and one rule must not keep every
+other from moving.
+
+#### Compatibility and migration
+
+- Nothing is stored in another form. A store whose upgrade failed so is
+  upgraded by running `Branch::upgrade_rules` again.
 
 ### Breaking: a read of a record by its members `:in ?layer` answers each layer's value
 
