@@ -542,7 +542,9 @@ impl ReduceEntry {
     /// gives what `top` does; any other entry its own fold's.
     fn typed(&self) -> Aggregator {
         match self.aggregator {
-            Aggregator::Min | Aggregator::Max if !self.listed.is_empty() => Aggregator::Top,
+            Aggregator::Min | Aggregator::Max if !self.listed.is_empty() || self.by.is_some() => {
+                Aggregator::Top
+            }
             aggregator => aggregator,
         }
     }
@@ -597,6 +599,9 @@ pub struct Reduce {
 #[derive(Debug, Clone)]
 struct Input {
     value: Value,
+    /// What the value is ranked by, where the fold ranks by something
+    /// else than the value ([`ReduceEntry::by`]).
+    rank: Option<Value>,
     /// The standing of the fact the value was bound from, when one was:
     /// what the fold ranks it by.
     standing: Option<Standing>,
@@ -617,9 +622,32 @@ impl Input {
             .filter(|newest| Some(*newest) > standing.as_ref());
         Self {
             value,
+            rank: None,
             newer: newer.cloned(),
             standing,
         }
+    }
+
+    /// This input, ranked by `rank`, among inputs that stand as new as
+    /// their rows: of two of one rank the newer row's is chosen.
+    fn ranked(self, rank: Value) -> Self {
+        let standing = match (self.standing, self.newer) {
+            (Some(own), Some(newer)) => Some(own.beside(&newer)),
+            // Computed in its row, and so drawn from no fact of its own.
+            (None, Some(newer)) => Some(newer.computed()),
+            (own, None) => own,
+        };
+        Self {
+            value: self.value,
+            rank: Some(rank),
+            standing,
+            newer: None,
+        }
+    }
+
+    /// What the input is ranked by: its rank, or the value itself.
+    fn ranks(&self) -> &Value {
+        self.rank.as_ref().unwrap_or(&self.value)
     }
 
     /// Bind the value to `out` in `row`, a fold's, which stands as new as
@@ -745,6 +773,11 @@ impl Table {
                 if let (Binding::Present(value), Binding::Present(position)) =
                     (row.lookup(&entry.input)?, row.lookup(by)?)
                 {
+                    if entry.is_selective() {
+                        let input = Input::of(entry, value, row).ranked(position);
+                        column.inputs.push(input);
+                        continue;
+                    }
                     column.positions.push(position);
                     column.values.push(value);
                     raise_to(&mut column.newest, row);
@@ -794,7 +827,7 @@ impl Table {
                 // A chosen value stands as the rows that hold it do
                 // together; a computed one as the newest of those it was
                 // computed from.
-                if entry.is_selective() && entry.by.is_none() {
+                if entry.is_selective() {
                     match choose(entry, read.as_ref(), column.inputs)? {
                         Some(chosen) => chosen.bind(&entry.field, &mut row)?,
                         None => row.bind_absent(&out)?,
@@ -986,11 +1019,15 @@ fn choose(
     read: Option<&Type>,
     mut inputs: Vec<Input>,
 ) -> Result<Option<Input>, EvaluationError> {
-    if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max) && entry.listed.is_empty() {
+    // A fold that says what it ranks by ranks any two values.
+    if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max)
+        && entry.listed.is_empty()
+        && entry.by.is_none()
+    {
         for pair in inputs.windows(2) {
             if order(
-                &as_read(read, &pair[0].value),
-                &as_read(read, &pair[1].value),
+                &as_read(read, pair[0].ranks()),
+                &as_read(read, pair[1].ranks()),
             )
             .is_none()
             {
@@ -998,7 +1035,8 @@ fn choose(
                     entry,
                     format!(
                         "cannot order {:?} against {:?}",
-                        pair[0].value, pair[1].value
+                        pair[0].ranks(),
+                        pair[1].ranks()
                     ),
                 ));
             }
@@ -1011,8 +1049,8 @@ fn choose(
             None => candidate,
             Some(incumbent) => {
                 let (ours, theirs) = (
-                    (&candidate.value, candidate.standing.as_ref()),
-                    (&incumbent.value, incumbent.standing.as_ref()),
+                    (candidate.ranks(), candidate.standing.as_ref()),
+                    (incumbent.ranks(), incumbent.standing.as_ref()),
                 );
                 let ahead = prefers(entry, read, ours, theirs);
                 let behind = prefers(entry, read, theirs, ours);
@@ -1051,7 +1089,9 @@ fn choose(
 }
 
 /// Stand each of `inputs` as all those of its value do together, so that a
-/// value is ranked by the facts behind it, whichever rows hold them. Where
+/// value is ranked by the facts behind it, whichever rows hold them. Of those
+/// ranked by something else, only the ones of its rank count: a row that is
+/// not chosen says nothing for the value where it is. Where
 /// each stands as the one claim it was drawn from, the greatest says what all
 /// of them do, and is the one chosen.
 fn join_inputs(inputs: &mut [Input]) {
@@ -1062,17 +1102,21 @@ fn join_inputs(inputs: &mut [Input]) {
     if inputs.len() < 2 || !inputs.iter().any(apart) {
         return;
     }
-    let mut together: HashMap<Vec<u8>, Standing> = HashMap::new();
+    let key = |input: &Input| {
+        let rank = input.rank.as_ref().map(Value::identity_key);
+        (input.value.identity_key(), rank)
+    };
+    let mut together: HashMap<_, Standing> = HashMap::new();
     for input in inputs.iter() {
         if let Some(standing) = &input.standing {
             together
-                .entry(input.value.identity_key())
+                .entry(key(input))
                 .and_modify(|held| held.raise(standing))
                 .or_insert_with(|| standing.clone());
         }
     }
     for input in inputs {
-        if let Some(standing) = together.get(&input.value.identity_key()) {
+        if let Some(standing) = together.get(&key(input)) {
             input.standing = Some(standing.clone());
         }
     }
@@ -1556,6 +1600,49 @@ mod tests {
                     .unwrap();
                 assert_eq!(present(&folded[0], "n"), Value::UnsignedInt(value));
                 assert_eq!(folded[0].standing_of("n"), Some(stands), "{apply:?}");
+            }
+        }
+    }
+
+    /// So is a value picked by a rank, among the rows of its rank: the newest
+    /// row of `7` is of a lower one and does not count.
+    #[dialog_common::test]
+    async fn it_ranks_a_value_picked_by_a_rank_by_the_rows_of_that_rank() {
+        use dialog_corpus::history::Edition;
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let read = |x: u128, rank: u128, standing: Standing| {
+            let mut row = row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", Some(Value::UnsignedInt(x))),
+                ("rank", Some(Value::UnsignedInt(rank))),
+            ]);
+            row.cite_variable_standing(&Arc::from("x"), standing);
+            row
+        };
+        let both = [
+            read(7, 2, at(1).beside(&at(9))),
+            read(8, 2, at(4).beside(&at(9))),
+            read(7, 2, at(5)),
+        ];
+        let lower = [
+            read(7, 1, at(9)),
+            read(8, 2, at(4).beside(&at(5))),
+            read(7, 2, at(1).beside(&at(5))),
+        ];
+        for (rows, value, stands) in [
+            (both, 7, at(5).beside(&at(9))),
+            (lower, 8, at(4).beside(&at(5))),
+        ] {
+            for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+                let mut entry = ReduceEntry::new("n", Aggregator::Max, Term::var("x"));
+                entry.by = Some(Term::var("rank"));
+                let rows = order.map(|at| rows[at].clone()).to_vec();
+                let folded = Reduce::new(vec!["dept".to_string()], vec![entry])
+                    .fold(selection(rows))
+                    .await
+                    .unwrap();
+                assert_eq!(present(&folded[0], "n"), Value::UnsignedInt(value));
+                assert_eq!(folded[0].standing_of("n"), Some(stands.clone()));
             }
         }
     }
