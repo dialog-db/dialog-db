@@ -660,3 +660,198 @@ async fn it_sees_what_two_reads_meet_in_through_the_type_concluded() -> Result<(
     assert_eq!((asked, refused), (1140, 135));
     Ok(())
 }
+
+/// One variable concluded into two relations, each of a number type of its
+/// own, is what each of the two would hold of it by itself, whichever is
+/// written first and in whatever order the premises are (#1975): the rule is
+/// taken where both rules of one conclusion are, and answers as they do.
+#[dialog_common::test]
+async fn it_concludes_into_two_types_as_into_each_by_itself() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let numbers = [
+        Value::UnsignedInt(3),
+        Value::Float(3.0),
+        Value::Float(3.5),
+        Value::UnsignedInt(300),
+        Value::SignedInt(-3),
+        Value::Float(-3.5),
+        Value::Decimal("2.5".parse()?),
+        Value::String("3".into()),
+    ];
+    let mut transaction = branch.transaction();
+    for (at, is) in numbers.iter().enumerate() {
+        for the in ["m/c", "m/d"] {
+            transaction = transaction.assert(AttributeStatement {
+                the: Relation::from(the.parse::<CorpusRelation>()?),
+                of: format!("id:{at}").parse()?,
+                is: is.clone(),
+                cardinality: Some(Cardinality::One),
+            });
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+
+    let attribute = |the: &str, read: &str| {
+        let mut attribute = json!({"the": the, "cardinality": "many"});
+        if read != "any" {
+            attribute["as"] = json!(read);
+        }
+        attribute
+    };
+    // What the rule of `heads` answers for each of them, or why it is refused.
+    type Answers = Result<Vec<Vec<String>>, String>;
+    let ask = async |heads: &[(&str, &str)], when: &[Json]| -> Result<Answers> {
+        let deduce: Vec<Json> = heads
+            .iter()
+            .map(|(the, read)| {
+                json!({
+                    "attribute": attribute(the, read),
+                    "of": variable("this", "entity"),
+                    "is": variable("o", "any"),
+                })
+            })
+            .collect();
+        let rule = json!({"deduce": deduce, "when": when});
+        let rule = match serde_json::from_value::<DeductiveRule>(rule) {
+            Ok(rule) => rule,
+            Err(refused) => return Ok(Err(refused.to_string())),
+        };
+        let mut answers = Vec::new();
+        for (the, read) in heads {
+            let mut rules = RuleRegistry::new();
+            if let Err(error) = rules.register(rule.clone()) {
+                answers.push(vec![format!("not registered: {error}")]);
+                continue;
+            }
+            let source = TestEnv::new(&branch, &operator, rules);
+            let mut terms = Parameters::new();
+            for name in ["this", "o"] {
+                terms.insert(name.into(), Term::var(name));
+            }
+            let query = ConceptQuery {
+                terms,
+                predicate: serde_json::from_value(json!({"with": {"o": attribute(the, read)}}))?,
+            };
+            let rows = query.evaluate(Match::new().seed(), &source);
+            let rows: Vec<Match> = match rows.try_collect().await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    answers.push(vec![format!("fails: {error}")]);
+                    continue;
+                }
+            };
+            let mut rows = rows
+                .iter()
+                .map(|row| {
+                    Ok(format!(
+                        "{:?} {:?}",
+                        row.value_of("this").context("no subject")?,
+                        row.value_of("o").context("no number")?
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            rows.sort();
+            answers.push(rows);
+        }
+        Ok(Ok(answers))
+    };
+
+    let constant = |name: &str, is: Json| json!({"assert": "==", "where": {"this": variable(name, "any"), "is": is}});
+    let subject = || direct("m/c", "t", "text | natural");
+    let mut bodies = Vec::new();
+    for is in [json!(2.0), json!(3), json!(2.5), json!(-1), json!(300)] {
+        bodies.push(vec![subject(), constant("o", is.clone())]);
+        bodies.push(vec![subject(), equal("o", "z"), constant("z", is)]);
+    }
+    for one in ["any", "natural:", "integer:", "float:", "natural:8"] {
+        bodies.push(vec![direct("m/c", "o", one)]);
+        bodies.push(vec![field("m/c", "o", one)]);
+        bodies.push(vec![direct("m/c", "z", one), equal("o", "z")]);
+        for other in ["any", "integer:", "float:"] {
+            bodies.push(vec![direct("m/c", "o", one), direct("m/d", "o", other)]);
+        }
+        for (formula, operand) in [("math/sum", "with"), ("math/quotient", "by")] {
+            bodies.push(vec![
+                direct("m/c", "z", one),
+                json!({"assert": formula, "where": {
+                    "of": variable("z", "any"),
+                    operand: 2,
+                    "is": variable("o", "any"),
+                }}),
+            ]);
+        }
+    }
+    let heads = [
+        "any",
+        "natural:",
+        "integer:",
+        "float:",
+        "decimal:",
+        "natural:8",
+        "integer:8",
+    ];
+    let mut wrong = Vec::new();
+    let mut tally: BTreeMap<&str, usize> = BTreeMap::new();
+    let (mut taken, mut refused) = (0, 0);
+    for when in &bodies {
+        let mut alone = BTreeMap::new();
+        for head in heads {
+            alone.insert(head, ask(&[("m/out", head)], when).await?);
+        }
+        let mut orders = vec![when.clone(), when.iter().rev().cloned().collect()];
+        if when.len() == 3 {
+            orders.push(vec![when[1].clone(), when[2].clone(), when[0].clone()]);
+            orders.push(vec![when[1].clone(), when[0].clone(), when[2].clone()]);
+        }
+        for one in heads {
+            for other in heads {
+                if one == other {
+                    continue;
+                }
+                let expected = match (&alone[one], &alone[other]) {
+                    (Ok(one), Ok(other)) => Some(vec![one[0].clone(), other[0].clone()]),
+                    _ => None,
+                };
+                for order in &orders {
+                    let answered = ask(&[("m/out", one), ("m/two", other)], order).await?;
+                    match &answered {
+                        Ok(_) => taken += 1,
+                        Err(_) => refused += 1,
+                    }
+                    let kind = match (&answered, &expected) {
+                        (Err(_), Some(_)) => "refused, taken by themselves",
+                        (Ok(_), None) => "taken, one refused by itself",
+                        (Ok(given), Some(_)) if format!("{given:?}").contains("not registered") => {
+                            "taken, then not registered"
+                        }
+                        (Ok(given), Some(expected)) if given != expected => "answers differ",
+                        _ => "as by themselves",
+                    };
+                    *tally.entry(kind).or_insert(0) += 1;
+                    if answered.as_ref().ok() != expected.as_ref() {
+                        wrong.push(format!(
+                            "{one} and {other} of {}: {answered:?}, by themselves {:?} {:?}",
+                            json!(order),
+                            alone[one],
+                            alone[other]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("TALLY {taken} taken, {refused} refused: {tally:?}");
+    assert!(
+        taken > 1000 && refused > 100,
+        "{taken} taken, {refused} refused"
+    );
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(400)]
+    );
+    Ok(())
+}
