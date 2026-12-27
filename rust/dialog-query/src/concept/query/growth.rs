@@ -577,10 +577,11 @@ pub(super) struct Counting {
 }
 
 /// Which answers the premises of a recursion find: the layers they read each
-/// concept in whose stored facts are read in several ways. A read that leaves
-/// the recursion may find stored rows that none of them does. The recursion
-/// neither made those nor joins them, so they do not count: were they to, a
-/// rule would be left out or not by how the recursion is asked.
+/// concept in whose stored facts are read in several ways, or which some rule
+/// concludes in another layer than the primary. A read that leaves the
+/// recursion may find rows that none of them does. The recursion does not join
+/// those, so they do not count: were they to, a rule would be left out or not
+/// by how the recursion is asked.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Finds(pub(super) BTreeMap<Entity, HashSet<LayersRead>>);
 
@@ -593,9 +594,9 @@ impl Finds {
         concept: &Entity,
         answers: impl IntoIterator<Item = &'a Answer>,
     ) -> Option<bool> {
-        let found = |answer: &&Answer| match &answer.read {
-            None => true,
-            Some(read) => (self.0.get(concept)).is_some_and(|reads| reads.contains(read)),
+        let reads = self.0.get(concept);
+        let found = |answer: &&Answer| {
+            reads.is_none_or(|reads| reads.iter().any(|layers| answer.is_found(layers)))
         };
         let given = answers.into_iter().filter(found).map(|answer| answer.given);
         given.reduce(|one, other| one || other)
