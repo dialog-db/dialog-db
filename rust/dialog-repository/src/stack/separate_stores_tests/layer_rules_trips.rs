@@ -438,3 +438,57 @@ async fn it_compares_the_trips_with_forty_layers_synced() -> Result<()> {
     WATCH_ON.store(true, SeqCst);
     Ok(())
 }
+
+/// The first poll after a sync with 40 layers, by two replicas that hold the
+/// same, one with the look at the layers' rules: 30 pairs.
+#[dialog_common::test]
+async fn it_compares_the_trips_in_pairs() -> Result<()> {
+    use crate::repository::branch::WATCH_ON;
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut seen = std::collections::BTreeMap::new();
+    for run in 0..30u64 {
+        let seed = Seed::new(1_739_500 + run);
+        let _entropy = seed.entropy();
+        let mut all = apart(&seed, volatile_peers(&seed, 3).await).await?;
+        let (c, b, a) = (all.remove(2), all.remove(1), all.remove(0));
+        let layers: Vec<Entity> = (0..40).map(layer).collect();
+        let mut declared = Changes::new();
+        for layer in &layers {
+            LayerDeclaration::new(layer.clone(), LayerType::Branch).assert(&mut declared);
+        }
+        a.commit(declared).await?;
+        a.stack.repoint(&a.operator).await?;
+        write(&a, &layers, more()?).await?;
+        write(&a, &[notes()], filler()?).await?;
+        a.sync(Download::MinimalRanges).await?;
+        let mut live = Vec::new();
+        for (on, at) in [(true, &b), (false, &c)] {
+            at.pull().await?;
+            let mut subscription = at.stack.subscription(derived()?);
+            WATCH_ON.store(on, SeqCst);
+            subscription.poll(&at.operator).await?;
+            live.push(subscription);
+        }
+        let mut facts = Changes::new();
+        let of = format!("do:p{run}").parse()?;
+        let is = Value::String("y".into());
+        facts.associate("doc/filler".parse()?, of, is, Cardinality::One);
+        write(&a, &layers, facts).await?;
+        a.sync(Download::MinimalRanges).await?;
+        let mut waited = Vec::new();
+        for (index, (on, at)) in [(true, &b), (false, &c)].into_iter().enumerate() {
+            at.sync(Download::MinimalRanges).await?;
+            WATCH_ON.store(on, SeqCst);
+            let env = Counting::new(at.operator.clone());
+            let (polled, rounds) = env.rounds(Order::Together, live[index].poll(&env)).await;
+            polled?;
+            waited.push(rounds);
+        }
+        *seen
+            .entry(format!("with {:?} without {:?}", waited[0], waited[1]))
+            .or_insert(0) += 1;
+    }
+    WATCH_ON.store(true, SeqCst);
+    println!("EACH pairs {seen:?}");
+    Ok(())
+}
