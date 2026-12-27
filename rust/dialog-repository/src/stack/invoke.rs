@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::{Changes, Fact, Statement};
+use dialog_effects::memory::Current;
 use parking_lot::Mutex;
 
 use super::effect::{Effect, is_tick};
@@ -87,8 +88,18 @@ pub struct Invocation {
     body: Option<Body>,
     /// The pointer facts of durable layers the dispatch writes into the
     /// primary as machinery (see [`Stack::repointing`]): what a sync's
-    /// merge names. Empty for any dispatch an embedder makes.
-    pointers: Changes,
+    /// merge names. `None` for any dispatch an embedder makes.
+    pointers: Option<Pointers>,
+}
+
+/// The pointer facts a sync's merge of durable layers names, and the head
+/// of the primary whose claims it merged. They retire those claims, and may
+/// retire every claim of a layer, so on another head they would take the
+/// layer back past what was written into it since.
+#[derive(Clone)]
+struct Pointers {
+    changes: Changes,
+    at: Option<Revision>,
 }
 
 /// One run of a [`Stack::transact`] body: what it reads the stack
@@ -208,7 +219,7 @@ impl Stack {
             changes: Changes::new(),
             sent: Changes::new(),
             body: None,
-            pointers: Changes::new(),
+            pointers: None,
         }
     }
 
@@ -216,9 +227,16 @@ impl Stack {
     /// layers, into the primary as machinery: what a sync's merge of a
     /// layer two replicas moved names, past the commit's refusal of a
     /// `dialog.` relation an application or a rule writes.
-    pub(crate) fn pointing(&self, pointers: Changes) -> Invocation {
+    ///
+    /// `at` is the head whose claims were merged. The dispatch lands on that
+    /// head or fails with [`PublishError::VersionMismatch`] and is not run
+    /// again: the layers have to be merged again at the new head.
+    pub(crate) fn pointing(&self, pointers: Changes, at: Option<Revision>) -> Invocation {
         Invocation {
-            pointers,
+            pointers: Some(Pointers {
+                changes: pointers,
+                at,
+            }),
             ..self.invocation()
         }
     }
@@ -345,7 +363,7 @@ impl Invocation {
             &changes,
             &transients,
             &received,
-            &pointers,
+            pointers.as_ref(),
             env,
         ))
         .await;
@@ -461,14 +479,15 @@ impl Debug for InvocationReport {
 /// primary at, the ticks the winning attempt ran and the commands it
 /// landed. The publish that wins lands the dispatch's commands in the
 /// stack's `channel:`, as every publish of a transaction through the
-/// stack does.
+/// stack does. A dispatch of `pointers` runs on the head they were made
+/// at alone, and is not run again.
 async fn publish<Env: StackEnv>(
     stack: &Stack,
     body: Option<&Body>,
     changes: &Changes,
     transients: &Changes,
     received: &Changes,
-    pointers: &Changes,
+    pointers: Option<&Pointers>,
     env: &Env,
 ) -> Result<InvocationReport, CommitError> {
     let mut reruns = 0;
@@ -481,7 +500,17 @@ async fn publish<Env: StackEnv>(
         // reads that head or a later one, and either way the publish
         // compares against the pinned one, so a write computed from a
         // read never lands on a head the read did not see.
-        let transaction = stack.repointing(received.clone(), pointers.clone());
+        let named = pointers.map(|pointers| pointers.changes.clone());
+        let transaction = stack.repointing(received.clone(), named.unwrap_or_default());
+        if let Some(pointers) = pointers
+            && transaction.view().to_source().revision() != pointers.at.as_ref()
+        {
+            return Err(PublishError::VersionMismatch {
+                expected: None,
+                current: Current::Unknown,
+            }
+            .into());
+        }
         let mut changes = changes.clone();
         let mut transients = transients.clone();
         if let Some(body) = body {
@@ -504,7 +533,7 @@ async fn publish<Env: StackEnv>(
         match outcome {
             Ok(report) => return Ok(report),
             Err(CommitError::Publish(lost @ PublishError::VersionMismatch { .. })) => {
-                if reruns == MAX_RERUNS {
+                if reruns == MAX_RERUNS || pointers.is_some() {
                     return Err(lost.into());
                 }
                 reruns += 1;

@@ -1019,6 +1019,9 @@ mod written_through_tests;
 mod one_head_tests;
 
 #[cfg(test)]
+mod sync_race_tests;
+
+#[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
