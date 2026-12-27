@@ -2,8 +2,9 @@
 //! gives that number when it asks for none (#1956).
 
 use anyhow::Result;
-use dialog_corpus::{Cardinality, Changes, Fact, Instruction, Value};
-use dialog_peer::helpers::Seed;
+use dialog_corpus::{Cardinality, Changes, Fact, Instruction, Value, ValueDataType};
+use dialog_peer::helpers::{Seed, test_session_with_peer};
+use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{ConceptQuery, DeductiveRule, Parameters, Term};
@@ -11,34 +12,40 @@ use serde_json::{Value as Json, json};
 
 use super::cold_lookup_tests::{Env, REPLICA, replica_of};
 use crate::Branch;
+use crate::helpers::{Order, test_repo};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// The types a rule's body and its head may give a number.
-const TYPES: [Option<&str>; 8] = [
+const TYPES: [Option<&str>; 6] = [
     None,
     Some("natural:"),
     Some("integer:"),
     Some("float:"),
     Some("decimal:"),
-    Some("number:"),
     Some("natural:8"),
-    Some("integer:8"),
 ];
 
-fn numbers() -> [Value; 10] {
-    [
+fn numbers() -> Vec<Value> {
+    let decimal = |text: &str| Value::Decimal(text.parse().expect("a decimal"));
+    vec![
         Value::UnsignedInt(4),
         Value::UnsignedInt(300),
-        Value::UnsignedInt(0),
-        Value::SignedInt(5),
         Value::SignedInt(-4),
         Value::Float(4.0),
         Value::Float(4.3),
-        Value::Float(-4.0),
         Value::Float(-0.5),
         Value::Float(0.1),
+        Value::Float(4.36),
+        decimal("4.3"),
+        decimal("4.0"),
+        decimal("4.369")
+            .viewed_as(ValueDataType::DecimalPlaces(2))
+            .expect("a number"),
+        decimal("4")
+            .viewed_as(ValueDataType::DecimalPlaces(1))
+            .expect("a number"),
     ]
 }
 
@@ -77,6 +84,17 @@ fn both(relation: &str, size: Option<&str>) -> Json {
     })
 }
 
+/// Asks `relation`, its size read as `size`, for the size `asked`, or for any.
+fn asking((relation, size): (&str, Option<&str>), asked: Option<&Value>) -> Result<ConceptQuery> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("name".into(), Term::var("name"));
+    let term = asked.map_or_else(|| Term::var("size"), |value| Term::Constant(value.clone()));
+    terms.insert("size".into(), term);
+    let predicate = serde_json::from_value(json!({ "with": both(relation, size) }))?;
+    Ok(ConceptQuery { predicate, terms })
+}
+
 /// The rows `relation` gives, its size read as `size`, for the size `asked`.
 async fn rows(
     branch: &Branch,
@@ -84,13 +102,7 @@ async fn rows(
     (relation, size): (&str, Option<&str>),
     asked: Option<&Value>,
 ) -> Result<Vec<(String, Value)>> {
-    let mut terms = Parameters::new();
-    terms.insert("this".into(), Term::var("this"));
-    terms.insert("name".into(), Term::var("name"));
-    let term = asked.map_or_else(|| Term::var("size"), |value| Term::Constant(value.clone()));
-    terms.insert("size".into(), term);
-    let predicate = serde_json::from_value(json!({ "with": both(relation, size) }))?;
-    let query = branch.select(ConceptQuery { predicate, terms });
+    let query = branch.select(asking((relation, size), asked)?);
     let mut found = Vec::new();
     for row in query.perform(env).try_vec().await? {
         let size = row.view("size").flatten().expect("a size").to_value()?;
@@ -100,31 +112,43 @@ async fn rows(
     Ok(found)
 }
 
-/// Whatever type the body and the head give a number, asking for one the
-/// rule concludes finds every row it concludes it for, and no other.
+/// Whatever type the body, the head and the read give a number, asking for one
+/// finds every row the read gives of those the rule concludes it for, and no
+/// other: where the
+/// rule is all there is, and where a fact is stored beside it.
 #[dialog_common::test]
 async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
     let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
         let mut facts = Vec::new();
+        let mut hold = |the: &str, of: &str, is: Value| -> Result<()> {
+            let (the, of) = (the.parse()?, of.parse()?);
+            let fact = Fact { the, of, is };
+            facts.push(Instruction::Assert(fact, Cardinality::One));
+            Ok(())
+        };
         for (at, size) in numbers().into_iter().enumerate() {
-            for (the, is) in [
-                ("item/size", size),
-                ("item/name", Value::String(format!("{at}"))),
-            ] {
-                let of = format!("item:{at}").parse()?;
-                let fact = Fact {
-                    the: the.parse()?,
-                    of,
-                    is,
-                };
-                facts.push(Instruction::Assert(fact, Cardinality::One));
-            }
+            hold("item/size", &format!("item:{at}"), size)?;
+            hold(
+                "item/name",
+                &format!("item:{at}"),
+                Value::String(format!("{at}")),
+            )?;
         }
         let mut held = upstream.transaction();
         for (at, body) in TYPES.into_iter().enumerate() {
             for (to, head) in TYPES.into_iter().enumerate() {
-                if let Some(rule) = derive(&format!("derived{at}x{to}"), body, head) {
-                    held = held.assert(&rule);
+                let alone = format!("alone{at}x{to}");
+                let beside = format!("beside{at}x{to}");
+                if let (Some(rule), Some(other)) =
+                    (derive(&alone, body, head), derive(&beside, body, head))
+                {
+                    held = held.assert(&rule).assert(&other);
+                    hold(&format!("{beside}/size"), "item:stored", Value::Float(4.3))?;
+                    hold(
+                        &format!("{beside}/name"),
+                        "item:stored",
+                        Value::String("s".into()),
+                    )?;
                 }
             }
         }
@@ -139,29 +163,178 @@ async fn it_finds_a_concept_by_a_number_its_rule_reads_down() -> Result<()> {
     let (mut asked, mut wrong) = (0, Vec::new());
     for (at, body) in TYPES.into_iter().enumerate() {
         for (to, head) in TYPES.into_iter().enumerate() {
-            let relation = format!("derived{at}x{to}");
-            if derive(&relation, body, head).is_none() {
+            if derive("alone", body, head).is_none() {
                 continue;
             }
-            let every = rows(&branch, &env, (&relation, head), None).await?;
-            for (_, size) in &every {
-                asked += 1;
-                let found = rows(&branch, &env, (&relation, head), Some(size)).await?;
-                let expected: Vec<_> = every
-                    .iter()
-                    .filter(|(_, other)| other.same_number(size))
-                    .map(|(this, _)| this)
-                    .collect();
-                let found: Vec<_> = found.iter().map(|(this, _)| this).collect();
-                if found != expected {
-                    wrong.push(format!(
-                        "{body:?} into {head:?}, {size:?}: {found:?} for {expected:?}"
-                    ));
+            for (sources, read) in ["alone", "beside"]
+                .into_iter()
+                .flat_map(|sources| TYPES.map(|read| (sources, read)))
+            {
+                let relation = format!("{sources}{at}x{to}");
+                let every = rows(&branch, &env, (&relation, read), None).await?;
+                // A number written out is met by the number concluded, and not
+                // by what the type of the read makes of it.
+                let concluded = rows(&branch, &env, (&relation, None), None).await?;
+                for size in numbers() {
+                    asked += 1;
+                    let found = rows(&branch, &env, (&relation, read), Some(&size)).await?;
+                    let expected: Vec<_> = concluded
+                        .iter()
+                        .filter(|(_, other)| other.reads_as(&size))
+                        .map(|(this, _)| this)
+                        .filter(|this| every.iter().any(|(other, _)| other == *this))
+                        .collect();
+                    let found: Vec<_> = found.iter().map(|(this, _)| this).collect();
+                    if found != expected {
+                        wrong.push(format!(
+                            "{sources}: {body:?} into {head:?} read as {read:?}, {size:?}: \
+                             {found:?} for {expected:?}"
+                        ));
+                    }
                 }
             }
         }
     }
-    println!("ASKED {asked}, wrong {}", wrong.len());
     assert!(asked > 0 && wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// An entity spread over the tree.
+fn spread(at: usize) -> String {
+    format!("item:{:08x}", (at as u32).wrapping_mul(2_654_435_761))
+}
+
+/// The items of each size.
+const EACH: usize = 20;
+
+/// The blocks and the round trips of a first read of the [`EACH`] items of the
+/// size `asked`, or of all, beside those of `sizes` others. With `parted`
+/// every other item has a fraction more than its size.
+async fn first_read(
+    sizes: usize,
+    (parted, head): (bool, Option<&str>),
+    asked: Option<Value>,
+) -> Result<(u64, usize)> {
+    let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
+        let mut facts = Vec::new();
+        for at in 0..sizes * EACH {
+            let more = if parted {
+                (at / sizes % 2) as f64 / 2.0
+            } else {
+                0.0
+            };
+            for (the, is) in [
+                ("item/size", Value::Float((at % sizes) as f64 + more)),
+                ("item/name", Value::String(format!("{at}"))),
+            ] {
+                let (the, of) = (the.parse()?, spread(at).parse()?);
+                let fact = Fact { the, of, is };
+                facts.push(Instruction::Assert(fact, Cardinality::One));
+            }
+        }
+        upstream
+            .transaction()
+            .assert(&derive("derived", None, head).expect("a rule"))
+            .integrate(facts.into_iter().collect::<Changes>())
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        Ok(())
+    })
+    .await?;
+    env.reset();
+    let read = rows(&branch, &env, ("derived", head), asked.as_ref());
+    let (found, rounds) = env.rounds(Order::Together, read).await;
+    let expected = if asked.is_some() { EACH } else { sizes * EACH };
+    assert_eq!(found?.len(), expected);
+    Ok((env.fetched_blocks().0, rounds.len()))
+}
+
+/// Asked for a number, the rule's body reads the numbers its type reads as
+/// that one, and no others: it costs what the same answer costs where each is
+/// that number itself, and less than every size does.
+#[dialog_common::test]
+async fn it_reads_only_the_numbers_read_as_the_one_asked_for() -> Result<()> {
+    const SIZES: usize = 100;
+    let three = Some(Value::UnsignedInt(3));
+    let itself = first_read(SIZES, (false, None), three.clone()).await?;
+    let read_down = first_read(SIZES, (true, Some("natural:")), three).await?;
+    let every = first_read(SIZES, (true, Some("natural:")), None).await?;
+    assert!(
+        read_down.0 <= itself.0 + 1 && read_down.1 <= itself.1,
+        "(blocks, trips) read down {read_down:?}, itself {itself:?}"
+    );
+    assert!(
+        read_down.0 < every.0 && read_down.1 <= every.1,
+        "(blocks, trips) read down {read_down:?}, every size {every:?}"
+    );
+    Ok(())
+}
+
+/// Commits the size of the item `of`, and its name.
+async fn hold<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    of: &str,
+    size: Value,
+) -> Result<()> {
+    let mut facts = Vec::new();
+    for (the, is) in [
+        ("item/size", size),
+        ("item/name", Value::String(of.to_string())),
+    ] {
+        let (the, of) = (the.parse()?, of.parse()?);
+        facts.push(Instruction::Assert(Fact { the, of, is }, Cardinality::One));
+    }
+    branch
+        .transaction()
+        .integrate(facts.into_iter().collect::<Changes>())
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    Ok(())
+}
+
+/// A subscription to a number the rule reads down is told of an item whose
+/// stored number is another one, when it comes and when it goes. The rule is
+/// read through a second one, which hands on the number asked for.
+#[dialog_common::test]
+async fn it_tells_a_subscription_of_a_number_read_down() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repository = test_repo(&session, &peer).await;
+    let branch = repository.branch("main").open().perform(&session).await?;
+    let through: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": both("through", None) },
+        "when": [{
+            "assert": { "with": both("derived", Some("natural:")) },
+            "where": { "this": var("this"), "size": var("size"), "name": var("name") }
+        }]
+    }))?;
+    branch
+        .transaction()
+        .assert(&derive("derived", None, Some("natural:")).expect("a rule"))
+        .assert(&through.compile()?)
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    hold(&branch, &session, "item:1", Value::Float(5.2)).await?;
+    for (relation, kind) in [("derived", Some("natural:")), ("through", None)] {
+        let four = Value::UnsignedInt(4);
+        let mut four = branch.subscribe(asking((relation, kind), Some(&four))?);
+        let first = four.poll(&session).await?.expect("the first poll");
+        assert!(first.asserted.is_empty(), "{relation}");
+
+        hold(&branch, &session, "item:1", Value::Float(4.3)).await?;
+        let came = four.poll(&session).await?.expect("a size read as 4");
+        assert_eq!(came.asserted.len(), 1, "{relation}");
+        assert_eq!(came.asserted[0].entity().to_string(), "item:1");
+
+        hold(&branch, &session, "item:1", Value::Float(5.2)).await?;
+        let gone = four.poll(&session).await?.expect("a size read as 5");
+        assert_eq!((gone.asserted.len(), gone.retracted.len()), (0, 1));
+    }
     Ok(())
 }
