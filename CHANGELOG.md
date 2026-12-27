@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### `max` and `min` in a head pick among their own rule's rows
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1413](https://github.com/dialog-db/dialog-db/issues/1413).
+[#2042](https://github.com/dialog-db/dialog-db/pull/2042), for [#1413](https://github.com/dialog-db/dialog-db/issues/1413).
 
 ```clj
 (assert (?shop :grocery/newest {:at (max ?at) :item ?item})
