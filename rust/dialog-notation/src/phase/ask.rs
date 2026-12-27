@@ -95,7 +95,10 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     let unsaid = super::optional::unsaid(&premises, relations);
     let mut places = Places::default();
     let lowered = lowered(tree, relations, &mut places).map_err(|found| places.written(found));
-    let said = unsaid.into_iter().map(premise).chain(unread).collect();
+    let tied = super::blank::tied(tree);
+    let tied = tied.into_iter().map(|(at, _, error)| (at, error));
+    let said = unsaid.into_iter().map(premise);
+    let said = said.chain(tied).chain(unread).collect();
     let lowered = Refusals::beside(said, lowered)?;
     let unbound = super::optional::unbound(&premises, &[]);
     Refusals::gathered(unbound.into_iter().map(premise).collect())?;

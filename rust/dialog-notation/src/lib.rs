@@ -419,6 +419,7 @@ impl Error {
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             Error::BlankInput(premise, part) => Error::BlankInput(say(&premise), part),
             Error::OpenMap(premise, instead) => Error::OpenMap(say(&premise), instead),
+            Error::OwnFallback(premise, source) => Error::OwnFallback(say(&premise), source),
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
             Error::EntryTrigger(on) => Error::EntryTrigger(on),
@@ -1612,6 +1613,16 @@ pub enum Error {
     /// that holds its entries, so neither side is a value to compare.
     #[error("{0} can never be asked under `unless`: {why}", why = open_map(.1.as_deref()))]
     OpenMap(String, Option<String>),
+    /// A `coalesce` whose fallback is its own source, by the same variable or
+    /// by one an `=` makes equal: the premise as written, and its source. Where the source has no value the
+    /// fallback has none either, so the row is dropped, and where it has one
+    /// the premise gives nothing new.
+    #[error(
+        "{0} falls back to its own source, the same variable or one an `=` makes equal to it: \
+         where `?{1}` has no value the fallback has none either, and the row is dropped; write a \
+         value as the `:fallback`, or a variable that another premise binds"
+    )]
+    OwnFallback(String, String),
     /// An effect's trigger, its `:on` as written, that no premise under
     /// its `:when` reads: an effect fires when a fact of its trigger
     /// comes to hold, so it reads it there.

@@ -32,7 +32,72 @@ pub(crate) fn premises(form: &Syntax) -> Vec<(Path, Syntax, Error)> {
         let at = vec![Segment::Term("when".into()), Segment::Value(at)];
         gather(item, at, false, &mut found);
     }
+    for (at, item, error) in tied(form) {
+        if !found.iter().any(|(known, ..)| *known == at) {
+            found.push((at, item, error));
+        }
+    }
     found
+}
+
+/// The premises of `form` that fall back to their own source, by the same
+/// variable or by one an `=` beside them makes equal to it.
+pub(crate) fn tied(form: &Syntax) -> Vec<(Path, Syntax, Error)> {
+    let Syntax::Application(_, operand) = form else {
+        return Vec::new();
+    };
+    let items = operand.items.iter().enumerate();
+    let core = operand.terms.get("when").and_then(members);
+    let core = core.into_iter().flatten().enumerate();
+    let written: Vec<(Path, &Syntax)> = items
+        .map(|(at, item)| (vec![Segment::Item(at)], item))
+        .chain(core.map(|(at, item)| {
+            let at = vec![Segment::Term("when".into()), Segment::Value(at)];
+            (at, item)
+        }))
+        .collect();
+    let beside: Vec<&Syntax> = written.iter().map(|(_, item)| *item).collect();
+    written
+        .iter()
+        .filter_map(|(at, item)| {
+            let error = tied_fallback(item, &beside)?;
+            Some((at.clone(), (*item).clone(), error))
+        })
+        .collect()
+}
+
+/// The refusal of `item`, a `coalesce` whose fallback an `=` among `beside`
+/// makes the same variable as its source: a compile puts one name for both,
+/// and refuses the premise under a name its author may not have written there.
+fn tied_fallback(item: &Syntax, beside: &[&Syntax]) -> Option<Error> {
+    let Ok(Premise::Constraint { left, name, .. }) = Premise::read(item) else {
+        return None;
+    };
+    let (source, fallback) = compile::coalesced_of(&left).filter(|_| name == "coalesce")?;
+    let ties: Vec<(String, String)> = beside
+        .iter()
+        .filter_map(|premise| match Premise::read(premise).ok()? {
+            Premise::Constraint {
+                left: Syntax::Variable(left),
+                name,
+                right: Syntax::Variable(right),
+            } if name == "=" => Some((left, right)),
+            _ => None,
+        })
+        .collect();
+    let mut same = BTreeSet::from([source.clone()]);
+    loop {
+        let more: Vec<String> = ties
+            .iter()
+            .filter(|(left, right)| same.contains(left) != same.contains(right))
+            .flat_map(|(left, right)| [left.clone(), right.clone()])
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        same.extend(more);
+    }
+    (same.contains(fallback)).then(|| Error::OwnFallback(item.to_string(), source.clone()))
 }
 
 /// [`premises`] of `item`, a premise at `at`, or an `unless` of some.
@@ -59,7 +124,7 @@ fn refusal(item: &Syntax, negated: bool) -> Option<Error> {
         Ok(engine) => engine,
         // The one a compile refuses itself: Dialog-DB takes a `coalesce` with
         // a blank fallback, and one that is stored runs.
-        Err(error @ Error::BlankInput(..)) => return Some(error),
+        Err(error @ (Error::BlankInput(..) | Error::OwnFallback(..))) => return Some(error),
         Err(_) => return None,
     };
     let read = crate::primitive::premise(&engine).ok()?;

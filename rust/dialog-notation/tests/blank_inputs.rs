@@ -9,7 +9,7 @@ use dialog_notation::{Analyzer, Error, Segment};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_repository::CommitError;
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[path = "support/session.rs"]
 mod session;
@@ -310,11 +310,99 @@ async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
     Ok(())
 }
 
-/// Dialog-DB takes a `coalesce` with a blank fallback, which drops a row whose
-/// source has no value: a rule with one that a peer or an older release stored
-/// answers as before, though a check refuses to write it.
+/// A fallback that is the source itself gives nothing where the source has no
+/// value, and the row was dropped with nothing said (#2046): it is refused in
+/// every form, and named as what it is.
 #[dialog_common::test]
-async fn it_answers_a_stored_rule_with_a_blank_fallback() -> Result<()> {
+fn it_refuses_a_fallback_that_is_its_own_source() -> Result<()> {
+    let mut wrong = Vec::new();
+    for premise in [
+        "({:source ?m :fallback ?m} coalesce ?b)",
+        "({:fallback ?m :source ?m} coalesce ?b)",
+        "({:source ?m :fallback ?m} coalesce _)",
+        "({:source ?a :fallback ?a} coalesce ?b)",
+    ] {
+        for form in FORMS {
+            let text = form.replace('%', &format!("(?e :c/m (option ?m)) {premise}"));
+            let found = refusals(&text)?;
+            if !matches!(&found[..], [(Error::OwnFallback(said, _), at)]
+                if said == premise && at == premise)
+            {
+                wrong.push(format!("{text}: {found:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// One an `=` makes equal to the source is refused too, in every form and
+/// order, and said of the premise as it is written: Dialog-DB reads both by
+/// one name.
+#[dialog_common::test]
+fn it_refuses_a_fallback_tied_to_its_source() -> Result<()> {
+    let premise = "({:source ?m :fallback ?f} coalesce ?b)";
+    let mut wrong = Vec::new();
+    for ties in [
+        "(?f = ?m)",
+        "(?m = ?f)",
+        "(?f = ?g) (?m = ?g)",
+        "(?g = ?m) (?f = ?g)",
+    ] {
+        for form in FORMS {
+            for premises in [
+                format!("(?e :c/m (option ?m)) {ties} {premise}"),
+                format!("{premise} {ties} (?e :c/m (option ?m))"),
+            ] {
+                let text = form.replace('%', &premises);
+                let found = refusals(&text)?;
+                if !matches!(&found[..], [(Error::OwnFallback(said, source), at)]
+                    if said == premise && at == premise && source == "m")
+                {
+                    wrong.push(format!("{text}: {found:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Another variable is let through, and gives a row where the source has no
+/// value.
+#[dialog_common::test]
+async fn it_answers_a_fallback_that_is_another_variable() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit("(assert (c:1 :c/v 3 :c/m 7)) (assert (c:2 :c/v 4))")
+        .await?;
+    let premises = "(?e :c/v ?a) (?e :c/m (option ?m)) ({:source ?m :fallback ?a} coalesce ?b)";
+    let selected = notebook.submit(&format!("(select {premises})")).await?;
+    assert_eq!(selected.0.len(), 2);
+    notebook
+        .submit(&format!("(assert (?e :o/r* ?b) {premises})"))
+        .await?;
+    let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+    assert_eq!(answered.0, ["(c:1 :o/r* 7)", "(c:2 :o/r* 4)"]);
+    Ok(())
+}
+
+/// Dialog-DB takes a `coalesce` with a blank fallback, or with its source as
+/// the fallback, which drops a row whose source has no value: a rule with one
+/// that a peer or an older release stored answers as before, though a check
+/// refuses to write it.
+#[dialog_common::test]
+async fn it_answers_a_stored_rule_with_a_fallback_of_no_value() -> Result<()> {
+    let blank = json!({ "?": {} });
+    let own = json!({ "?": { "name": "a" } });
+    for fallback in [blank, own] {
+        answers_with_fallback(fallback).await?;
+    }
+    Ok(())
+}
+
+async fn answers_with_fallback(fallback: Value) -> Result<()> {
     let var = |name: &str| json!({ "?": { "name": name } });
     let descriptor: DeduceDescriptor = serde_json::from_value(json!({
         "when": [
@@ -325,7 +413,7 @@ async fn it_answers_a_stored_rule_with_a_blank_fallback() -> Result<()> {
                 } },
                 "where": { "this": var("this"), "m": var("m"), "v": var("a") }
             },
-            { "assert": "coalesce", "where": { "source": var("a"), "fallback": { "?": {} }, "is": var("b") } },
+            { "assert": "coalesce", "where": { "source": var("a"), "fallback": fallback, "is": var("b") } },
         ],
         "deduce": [{
             "attribute": { "the": "xyz.o/r", "cardinality": "many" },
