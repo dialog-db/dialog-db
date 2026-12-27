@@ -143,9 +143,12 @@ impl Change {
                     Cardinality::Many => held.values().filter(reads).cloned().collect(),
                 };
                 // One the commit took out already is not the last, whether it
-                // is still stored beneath what a read elects or not.
-                let elected = *cardinality == Cardinality::One && held.gone.contains(is);
-                if taken.is_empty() && !held.contains(is) && !elected {
+                // is still stored beneath what a read elects or not. A number
+                // is one whatever it is stored as: a retraction of the integer
+                // 4 would take out a stored natural 4.
+                let is_it = |value: &Value| value.reads_as(is);
+                let elected = *cardinality == Cardinality::One && held.gone.iter().any(is_it);
+                if taken.is_empty() && !held.values().any(is_it) && !elected {
                     return vec![Change::Retract(is.clone())];
                 }
                 taken.iter().for_each(|value| held.remove(value));
