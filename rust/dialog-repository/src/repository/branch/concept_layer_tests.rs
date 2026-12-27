@@ -452,3 +452,84 @@ async fn it_picks_among_a_peers_deductions_from_any_layer_on_a_filesystem_branch
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     pick_scenario(&session, &peer).await
 }
+
+/// A rule deriving a [`TITLE`] from a [`DRAFT`], each in the draft's layer.
+fn drafted_in_place() -> Result<DeductiveRule> {
+    let title =
+        json!({ "the": TITLE, "as": "text:", "cardinality": "many", "in": variable("place") });
+    Ok(serde_json::from_value(json!({
+        "deduce": { "with": { "title": title } },
+        "when": [{
+            "assert": { "the": { "symbol:": DRAFT }, "cardinality": "one" },
+            "where": { "of": variable("this"), "is": variable("title"), "in": variable("place") }
+        }]
+    }))?)
+}
+
+/// A read of a concept that picks the greatest [`TITLE`] of an entity that
+/// has a [`TAG`], and binds the layer the title is in.
+fn picked_in_place() -> Result<Premise> {
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({ "with": {
+        "title": {
+            "the": TITLE, "as": "text:", "cardinality": "many", "pick": "max",
+            "in": variable("where")
+        },
+        "tag": { "the": TAG, "as": "text:" }
+    } }))?;
+    let mut terms = Parameters::new();
+    for name in ["this", "title", "tag", "where"] {
+        terms.insert(name.into(), Term::var(name));
+    }
+    Ok(Premise::Assert(Proposition::Concept(ConceptQuery {
+        predicate,
+        terms,
+    })))
+}
+
+/// A concept of several fields that picks one and binds the layer it is in
+/// answers for titles a rule deduced as for the same titles stored.
+async fn picked_layer_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let mut answers = Vec::new();
+    for (rule, relation) in [(concept_rule()?, TITLE), (drafted_in_place()?, DRAFT)] {
+        let stack = peered(session, peer, &[&rule]).await?;
+        stack
+            .transaction()
+            .assert(fact(TAG, "id:c", "t")?)
+            .assert(fact(relation, "id:c", "m")?)
+            .assert(fact(relation, "id:c", "z")?.at("session:a".parse::<Entity>()?))
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        let read = answered(
+            &stack,
+            session,
+            picked_in_place()?,
+            &["this", "title", "where"],
+        );
+        answers.push(read.await?);
+    }
+    assert_eq!(answers[0], ["id:c m memory:", "id:c z session:a"], "stored");
+    assert_eq!(answers[1], answers[0], "deduced");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_picks_in_each_layer_of_a_peers_deductions_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    picked_layer_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run of
+/// `it_picks_in_each_layer_of_a_peers_deductions_on_a_volatile_branch`
+/// pins the scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_picks_in_each_layer_of_a_peers_deductions_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    picked_layer_scenario(&session, &peer).await
+}

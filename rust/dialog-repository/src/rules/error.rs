@@ -99,7 +99,7 @@ pub enum RuleError {
     /// binds to no entity, so the rule would conclude nothing
     /// ([`DeductiveRule::misplaced`](dialog_query::DeductiveRule::misplaced)).
     Placed {
-        /// What the head names: a blank, or, for a variable,
+        /// What the head names: a blank, an entity, or, for a variable,
         /// the variable as its author wrote it, `?layer`. A stored body
         /// is a rule's canonical spelling, which keeps no name its author
         /// wrote (`?~1`), so the written name is read from the source map

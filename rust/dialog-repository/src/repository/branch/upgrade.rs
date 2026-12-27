@@ -267,7 +267,8 @@ pub struct RulesUpgraded {
     /// ([`renamed`](Self::renamed)), with the first such layer: a rule an
     /// earlier release stored naming a layer it declared under another
     /// name, such as `mail:box`. A commit refuses such a rule
-    /// ([`CommitError::UnknownLayer`]), so the upgrade does not install it
+    /// ([`CommitError::UnknownLayer`], or [`RuleError::Placed`] for a
+    /// deduction's head), so the upgrade does not install it
     /// again: it is left as it is, and reads and writes nothing in that
     /// layer, until its author writes it naming a layer by its scheme. A
     /// rule naming both is left as it is too, `control:` unrenamed. Its

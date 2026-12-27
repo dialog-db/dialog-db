@@ -3606,7 +3606,18 @@ where
         }
         false => reducer.fold(body).await?,
     };
-    let operands = fixpoint::operand_names(rule.conclusion());
+    let mut operands = fixpoint::operand_names(rule.conclusion());
+    if rule.conclusion().attribute_field().is_none() {
+        // A read that binds the layer of a field finds it in the row: the
+        // fold keeps apart what is in two layers, and its caller asks which.
+        for (_, field) in rule.conclusion().with().iter() {
+            if let Some(layer) = field.descriptor().layer().and_then(Term::name)
+                && !operands.iter().any(|operand| **operand == *layer)
+            {
+                operands.push(layer.into());
+            }
+        }
+    }
     let head = HeadLayer::of(rule);
     let answers = folded
         .iter()
