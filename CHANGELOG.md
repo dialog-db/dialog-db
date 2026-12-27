@@ -604,8 +604,8 @@ What this changes for you:
   `Error::BlankInput` in the notation. In the Rust API it is
   `TypeError::BlankInput`, from the compile of a rule and from
   `PremiseQuery::new`.
-- `(?a = _)`, `(?l = [_ 1])`, and a `coalesce` whose fallback or result is a
-  blank, run as before.
+- `(?a = _)`, `(?l = [_ 1])`, and a `coalesce` whose result is a blank, run as
+  before.
 
 Why: what a check accepts has to run, and no rule another replica stored may stop
 a read.
@@ -1908,6 +1908,32 @@ Why: reading or building every item of a list (the lines of an order, the
 parts of a call) had no form short of a rule for each length. The syntax
 rules need it for a pattern or a template written once for each part, and
 any rule over a list of records needs it as much.
+
+### A `coalesce` refuses a blank as its fallback
+
+[#2030](https://github.com/dialog-db/dialog-db/pull/2030), for [#1647](https://github.com/dialog-db/dialog-db/issues/1647).
+
+`({:source ?a :fallback _} coalesce ?b)` was accepted. A blank has no value to
+fall back to, so a row whose source has none was dropped.
+
+What this changes for you:
+
+- It is `Error::BlankInput` at the check, in every form that holds premises,
+  asserted or under `unless`.
+- To drop the rows that have no value, ask for the value: `(?e :c/v ?a)` in place
+  of `(?e :c/v (option ?a))`, with no `coalesce`.
+- The Rust API takes such a `coalesce` as before, and a stored rule that holds
+  one answers as before. The text of that rule can not be submitted again as it
+  is.
+- A stored macro whose template writes a blank fallback can no longer be used: the
+  form that uses it is refused with the same error, until the macro is replaced.
+
+Why: a fallback that gives nothing is a mistake its author can cure, and it lost
+rows silently.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity.
 
 ### A list pattern says the last items of a list
 
