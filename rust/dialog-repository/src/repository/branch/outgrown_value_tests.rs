@@ -32,7 +32,7 @@ use serde_json::{Value as Json, json};
 
 use crate::helpers::{arrive, test_repo};
 use crate::rules::error::set_aside_attr;
-use crate::{Branch, CommitError, Download, Entry, RuleError};
+use crate::{Branch, CommitError, Download, Entry, Report, RuleError};
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -624,12 +624,19 @@ async fn it_commits_beside_a_rule_that_meets_the_limit() -> Result<()> {
         put(&mut staged, "s/holds", "t:1", nested(MAX_DEPTH)?)?;
         put(&mut staged, "s/holds", "t:2", text("flat"))?;
         put(&mut staged, "s/own", "t:1", text("kept"))?;
+        let report = Report::default();
         main.transaction()
             .assert(staged)
+            .reporting(&report)
             .commit()
             .publish()
             .perform(session)
             .await?;
+        assert_eq!(
+            report.entries(),
+            [left_out(Some(&blamed), ValueLimit::Depth)],
+            "{reads}"
+        );
 
         assert_eq!(
             written(&main, session, "log/listed").await?,
