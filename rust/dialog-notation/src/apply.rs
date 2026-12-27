@@ -45,7 +45,7 @@ use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::Publish;
 use futures_util::future::join_all;
 use futures_util::stream::{self, StreamExt as _};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use dialog_corpus::{Entity, Relation, Statement, Value, ValueDataType, memory_layer};
@@ -278,15 +278,22 @@ struct Written(HashMap<Cell, Left>);
 struct Left {
     /// Whether each value a form wrote is there.
     values: HashMap<Value, bool>,
-    /// The strata a form gave one value, so that no other of them is there.
-    replaced: HashSet<ValueDataType>,
+    /// The last value a form asserted of each stratum, which a read of one
+    /// value returns and the next assertion of one takes the place of.
+    last: HashMap<ValueDataType, Value>,
 }
 
 impl Left {
-    /// Whether `value` is there, `None` where no form says.
-    fn holds(&self, value: &Value) -> Option<bool> {
-        let replaced = || self.replaced.contains(&value.stratum()).then_some(false);
-        self.values.get(value).copied().or_else(replaced)
+    /// Whether a retraction of `fact` finds what it names, `None` where no
+    /// form says. Of one value that is the last alone.
+    fn holds(&self, fact: &Attribution) -> Option<bool> {
+        let written = |value: &Value| self.values.get(value).copied();
+        match self.last.get(&fact.is.stratum()) {
+            Some(last) if fact.cardinality == Cardinality::One => {
+                Some(last.reads_through(&fact.is, fact.lens) && written(last) == Some(true))
+            }
+            _ => written(&fact.is),
+        }
     }
 }
 
@@ -295,11 +302,11 @@ impl Written {
     fn assert(&mut self, layer: &Entity, this: &Entity, fact: &Attribution) {
         let cell = (layer.clone(), fact.the.clone(), this.clone());
         let left = self.0.entry(cell).or_default();
-        if fact.cardinality == Cardinality::One {
-            // It takes the place of any other of its stratum.
-            let stratum = fact.is.stratum();
-            left.values.retain(|value, _| value.stratum() != stratum);
-            left.replaced.insert(stratum);
+        let last = left.last.insert(fact.is.stratum(), fact.is.clone());
+        if fact.cardinality == Cardinality::One
+            && let Some(last) = last
+        {
+            left.values.insert(last, false);
         }
         left.values.insert(fact.is.clone(), true);
     }
@@ -309,13 +316,18 @@ impl Written {
     fn retract(&mut self, layer: &Entity, this: &Entity, fact: &Attribution) -> Option<bool> {
         let cell = (layer.clone(), fact.the.clone(), this.clone());
         let left = self.0.entry(cell).or_default();
-        let held = left.holds(&fact.is);
-        left.values.insert(fact.is.clone(), false);
+        let held = left.holds(fact);
+        if held != Some(false) {
+            let last = left.last.get(&fact.is.stratum());
+            let last = last.filter(|_| fact.cardinality == Cardinality::One);
+            let taken = last.unwrap_or(&fact.is).clone();
+            left.values.insert(taken, false);
+        }
         let session = |layer: &Entity| layer.as_str().starts_with(SESSION);
         // One from a session layer hides the fact in the layers beneath.
         let beneath = || {
             let there = self.0.iter().any(|((at, the, of), left)| {
-                !session(at) && *the == fact.the && of == this && left.holds(&fact.is) == Some(true)
+                !session(at) && *the == fact.the && of == this && left.holds(fact) == Some(true)
             });
             there.then_some(true)
         };
@@ -356,7 +368,8 @@ pub enum Did {
     Retracted(ConceptStatement),
     /// Facts retracted that were not stored in the layer the retraction
     /// names, nor, where that is a session layer, read in the primary or a
-    /// durable layer, each with it: nothing was taken for them, which is no
+    /// durable layer, each with it, and of a relation of one value the facts
+    /// that were not its last: nothing was taken for them, which is no
     /// error. A fact a rule derives is one, and still reads: retract what it
     /// is derived from, or the rule. A session layer keeps the retraction of
     /// one no rule derives, and today goes on hiding the fact when it is

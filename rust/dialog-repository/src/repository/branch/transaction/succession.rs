@@ -425,17 +425,18 @@ async fn claims_in(
     Ok(claims)
 }
 
-/// A retraction through a number type, by the layer it is made in, with
-/// whether it takes a fact out.
+/// A retraction as it was made, by the layer it is made in, with whether it
+/// takes a fact out.
 pub(crate) type Named = (Entity, Fact, bool);
 
-/// Put in place of each retraction through a number type in `written`, the
-/// writes bound for the primary, and in `shares`, those into layers, the
-/// retraction of the fact it takes ([`Change::RetractThrough`]). A commit
-/// and a read of a transaction do so before anything else reads the writes.
+/// Put in place of each retraction in `written`, the writes bound for the
+/// primary, and in `shares`, those into layers, the retractions of the facts
+/// it takes ([`Change::RetractThrough`]). A commit and a read of a
+/// transaction do so before anything else reads the writes.
 ///
 /// The cells are read together, over the lines of `composite`, and nothing
-/// is read where no write is such a retraction. Returns each, as written.
+/// is read where no write is such a retraction. Returns, as written, each that
+/// takes another fact than the one it names, or none.
 pub(crate) async fn name_retracted(
     composite: &Composite,
     overlay: &Ephemeral,
@@ -475,13 +476,17 @@ pub(crate) async fn name_retracted(
     let mut named = Vec::with_capacity(cells.len());
     let mut note =
         |layer: &Entity, the: &CorpusRelation, of: &Entity, change: &Change, held: &[Value]| {
-            if let Change::RetractThrough(number, _) = change {
+            if let Change::RetractThrough(value, ..) = change {
                 let gone = change.clone().named(&mut held.to_vec());
-                let takes = held.contains(gone.value());
+                // One of the value itself is found as any retraction is.
+                if gone == [Change::Retract(value.clone())] {
+                    return;
+                }
+                let takes = gone.iter().any(|gone| held.contains(gone.value()));
                 let fact = Fact {
                     the: the.clone(),
                     of: of.clone(),
-                    is: number.clone(),
+                    is: value.clone(),
                 };
                 named.push((layer.clone(), fact, takes));
             }
@@ -506,7 +511,7 @@ pub(crate) async fn name_retracted(
     Ok(named)
 }
 
-/// The numbers a retraction from the cell of `the` and `of` in `layer` may
+/// The values a retraction from the cell of `the` and `of` in `layer` may
 /// take, the one a read returns last: the ones the layer holds, and of the
 /// primary the ones the session overlay of its line does, which its commit
 /// takes out too, and which stand before every stored one. A session layer
@@ -518,20 +523,19 @@ pub(crate) async fn held_in(
     the: &CorpusRelation,
     of: &Entity,
 ) -> Result<Vec<Value>, CommitError> {
-    let numbers = |claims: Vec<Candidate>| -> Vec<Value> {
-        let numbers = claims
+    let ordered = |claims: Vec<Candidate>| -> Vec<Value> {
+        let standing = claims
             .into_iter()
-            .filter(|claim| claim.value.data_type().is_number());
-        let standing = numbers.map(|claim| (claim.value, claim.standing));
+            .map(|claim| (claim.value, claim.standing));
         Cardinality::ordered(standing.collect())
     };
-    let mut held = numbers(claims_in(view, the, of, Some(layer)).await?);
+    let mut held = ordered(claims_in(view, the, of, Some(layer)).await?);
     if *layer == memory_layer() {
-        let mut overlaid = view.overlay_numbers(the, of);
+        let mut overlaid = view.overlay_values(the, of);
         overlaid.retain(|value| !held.contains(value));
         held.splice(0..0, overlaid);
     } else if held.is_empty() && is_session(layer) {
-        held = numbers(claims_of(view, the, of).await?);
+        held = ordered(claims_of(view, the, of).await?);
     }
     Ok(held)
 }
@@ -809,17 +813,17 @@ impl Cell {
                 self.live.retain(|claim| claim.value != *value);
                 vec![change.clone()]
             }
-            // The commit and a read name the fact it takes before they
+            // The commit and a read name the facts it takes before they
             // settle anything (see `name_retracted`): this is what naming
             // leaves of the same cell.
             Change::RetractThrough(..) => {
                 let live = self.live.iter();
-                let numbers = live.filter(|claim| claim.value.data_type().is_number());
-                let standing = numbers.map(|claim| (claim.value.clone(), claim.standing.clone()));
+                let standing = live.map(|claim| (claim.value.clone(), claim.standing.clone()));
                 let mut held = Cardinality::ordered(standing.collect());
                 let named = change.clone().named(&mut held);
-                self.live.retain(|claim| claim.value != *named.value());
-                vec![named]
+                self.live
+                    .retain(|claim| !named.iter().any(|gone| gone.value() == &claim.value));
+                named
             }
             Change::Assert(value, Cardinality::One) | Change::AssertThrough(value, _) => {
                 // The claim a read returns, the newest, among the live

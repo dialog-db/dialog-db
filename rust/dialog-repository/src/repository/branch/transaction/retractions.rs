@@ -31,6 +31,7 @@ pub struct Retraction {
     /// retraction from a session layer hides it there. One another session
     /// layer hides already is not read, and one another session layer stores
     /// goes on reading. A fact only a rule derives is not stored.
+    /// Of a relation of one value, only the last is taken out.
     pub held: bool,
 }
 

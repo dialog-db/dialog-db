@@ -14,6 +14,43 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a retraction through a plain name takes the last value alone
+
+[#PRNUMBER](https://github.com/dialog-db/dialog-db/pull/PRNUMBER), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+`(retract (item:1 :grocery/tag "dairy"))` removed the tag wherever it stood
+among the item's tags. Through the plain name it is of the last value now, as
+a read and an assertion are, and does nothing where the last value is another.
+`(retract (item:1 :grocery/tag* "dairy"))` removes the tag wherever it stands.
+
+What this changes for you:
+
+- To remove one of several values, retract it through the starred name. With a
+  `4.3` and a `4.7` stored, `(retract (?p :p/score* 4))` under an `integer`
+  claim removes both, since both read as `4`.
+- An older value that another replica wrote apart, which no read shows, is not
+  removed by its name through `:x`. It is shown once the last one is retracted.
+- `(retract (?item :grocery/tag _))` in an effect takes the last value, as it did
+  in a document. It took every one: write `:grocery/tag*` for that.
+- The same holds in Rust: a typed attribute or concept field of cardinality one
+  takes the last value where that is the one named, and one of cardinality many
+  takes the value it names. `Update::dissociate` takes the fact it names, as
+  before.
+- A commit reads the cell of a cardinality one retraction before it writes, as
+  it does for an assertion. That costs no round trip: the blocks it reads are
+  the ones the retraction writes over.
+
+Why: what `:x` names in a read and an assertion is the last value, and a
+retraction that named another was the one use that did not.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A stored rule that retracts through a relation of
+  one value now takes the last value alone, by the count it was stored with. To
+  have it take any, submit it again with a star.
+- An older release runs the same rule as it did, so two replicas of different
+  releases that fire one effect may retract differently.
+
 ### Breaking: one or every value is said where a relation is used
 
 [#PRNUMBER](https://github.com/dialog-db/dialog-db/pull/PRNUMBER), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -25,8 +62,6 @@ says how to cut a release.
 (?item :grocery/tag* ?tag)                ; every value, one row each
 (assert (item:1 :grocery/tag "dairy"))    ; takes the place of the last value
 (assert (item:1 :grocery/tag* "dairy"))   ; adds a value
-(retract (item:1 :grocery/tag "dairy"))   ; removes it where it is the last
-(retract (item:1 :grocery/tag* "dairy"))  ; removes it
 ```
 
 A claim says no count. Its one claim gives a relation both names, and the star
@@ -173,12 +208,11 @@ What this changes for you:
 - An app that reads a relation through `integer` can store a `4` over a `4.3`
   on purpose: retract the `4` it reads and write `4`, in one commit or two.
 - Under a claim of `any`, and with no declared type, a retraction takes out the
-  number it names and no other, as before. So does undoing a batch
-  (`Changes::retract`).
+  number it names and no other. So does undoing a batch (`Changes::retract`).
 - A stored rule says the type it retracts a number through, `(integer 4)`, as
   it does of a write.
-- `Change` has a new variant, `RetractThrough(…, type)`, which a `match` needs
-  an arm for. A commit names the fact it takes out before it applies it, so
+- `Change` has a new variant, `RetractThrough(…, cardinality, type)`, which a
+  `match` needs an arm for. A commit names the fact it takes out before it applies it, so
   `Instruction` has none. `Update` has `dissociate_through` and
   `dissociate_through_in`, which are `dissociate` and `dissociate_in` where a
   type implementing it does not say otherwise, and `ConceptField` a method

@@ -219,7 +219,7 @@ impl State {
                 self.electing.insert(the, of);
                 self.apply(Instruction::AssertThrough(fact(value), *lens));
             }
-            Change::Retract(value) | Change::RetractThrough(value, _) => {
+            Change::Retract(value) | Change::RetractThrough(value, ..) => {
                 self.apply(Instruction::Retract(fact(value)));
             }
         }
@@ -327,12 +327,12 @@ impl Staged {
             .clone()
     }
 
-    /// The cells bound for the primary that hold a retraction through a
-    /// number type, each once, in order.
+    /// The cells bound for the primary that hold a retraction whose
+    /// facts are not named, each once, in order.
     pub(crate) fn cells_retracted_through(&self) -> Vec<(Relation, Entity)> {
         let log = self.0.log.iter();
         let mut cells: Vec<(Relation, Entity)> = log
-            .filter(|(_, _, change)| matches!(change, Change::RetractThrough(..)))
+            .filter(|(_, _, change)| change.unnamed())
             .map(|(the, of, _)| (the.clone(), of.clone()))
             .collect();
         cells.sort();
@@ -346,7 +346,7 @@ impl Staged {
         cell.map_or(&[], |(writes, _)| writes)
     }
 
-    /// Put in place of each retraction through a number type the retractions
+    /// Put in place of each such retraction the retractions
     /// of the facts it takes, of `held`, the values each such cell holds, and
     /// of what the transaction asserts there before it. The store reads and
     /// commits as if they had been made.
@@ -365,7 +365,9 @@ impl Staged {
             let recorded = self.0.by_cell.get(&cell).is_some_and(|(_, engine)| *engine);
             match held.get_mut(&cell) {
                 Some(held) => {
-                    named.apply_change(the, of, &change.clone().named(held), recorded);
+                    for change in change.clone().named(held) {
+                        named.apply_change(the, of, &change, recorded);
+                    }
                 }
                 None => named.apply_change(the, of, change, recorded),
             }

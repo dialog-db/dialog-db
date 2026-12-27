@@ -247,6 +247,89 @@ async fn it_retracts_a_value_through_either_name() -> Result<()> {
     Ok(())
 }
 
+/// A retraction through the plain name is of the last value alone, as every
+/// plain use is: one that names an earlier value takes nothing, in a document
+/// and in an effect, and one through the starred name takes it.
+#[dialog_common::test]
+async fn it_retracts_no_value_but_the_last_through_the_plain_name() -> Result<()> {
+    let effects = "(claim :grocery/drop :the demo.grocery/drop :as {:item entity :tag text})
+         (claim :grocery/purge :the demo.grocery/purge :as {:item entity :tag text})
+         (effect (_ :grocery/drop! {:item ?i :tag ?t}) (retract (?i :grocery/tag ?t)))
+         (effect (_ :grocery/purge! {:item ?i :tag ?t}) (retract (?i :grocery/tag* ?t)))";
+    for (plain, starred) in [
+        (
+            r#"(retract (item:1 :grocery/tag "dairy"))"#,
+            r#"(retract (item:1 :grocery/tag* "dairy"))"#,
+        ),
+        (
+            r#"(:grocery/drop! {:item item:1 :tag "dairy"})"#,
+            r#"(:grocery/purge! {:item item:1 :tag "dairy"})"#,
+        ),
+    ] {
+        let mut notebook = tagged().await?;
+        notebook.submit(effects).await?;
+        notebook.submit(plain).await?;
+        assert_eq!(values(&mut notebook, ALL).await?, ["dairy", "organic"]);
+        notebook.submit(starred).await?;
+        assert_eq!(values(&mut notebook, ALL).await?, ["organic"], "{starred}");
+        // It is the last one now, once it is written again.
+        notebook
+            .submit(r#"(assert (item:1 :grocery/tag* "dairy"))"#)
+            .await?;
+        notebook.submit(plain).await?;
+        assert_eq!(values(&mut notebook, ALL).await?, ["organic"], "{plain}");
+    }
+    Ok(())
+}
+
+/// A retraction of a blank takes the last value through the plain name and
+/// every value through the starred one, in a document and in an effect.
+#[dialog_common::test]
+async fn it_retracts_the_last_value_or_every_one_by_a_blank() -> Result<()> {
+    let effects = "(claim :grocery/drop :the demo.grocery/drop :as {:item entity})
+         (claim :grocery/purge :the demo.grocery/purge :as {:item entity})
+         (effect (_ :grocery/drop! {:item ?i}) (retract (?i :grocery/tag _)))
+         (effect (_ :grocery/purge! {:item ?i}) (retract (?i :grocery/tag* _)))";
+    for (write, left) in [
+        ("(retract (item:1 :grocery/tag _))", vec!["dairy"]),
+        ("(:grocery/drop! {:item item:1})", vec!["dairy"]),
+        ("(retract (item:1 :grocery/tag* _))", vec![]),
+        ("(:grocery/purge! {:item item:1})", vec![]),
+    ] {
+        let mut notebook = tagged().await?;
+        notebook.submit(effects).await?;
+        notebook.submit(write).await?;
+        assert_eq!(values(&mut notebook, ALL).await?, left, "{write}");
+    }
+    Ok(())
+}
+
+/// `4` retracted through the starred name takes every number the claim reads
+/// as `4`, and through the plain one the last number alone, where that reads
+/// as it.
+#[dialog_common::test]
+async fn it_retracts_every_number_that_reads_as_the_one_named() -> Result<()> {
+    let claims = "(claim :p/score :the demo.p/score :as integer)
+         (claim :p/stored :the demo.p/score :as any)";
+    for (retracted, left) in [
+        ("(retract (p:1 :p/score* 4))", 1),
+        ("(retract (p:1 :p/score 4))", 3),
+        ("(retract (p:1 :p/score 5))", 2),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(claims).await?;
+        for number in ["4.3", "4.7", "5"] {
+            notebook
+                .submit(&format!("(assert (p:1 :p/stored* {number}))"))
+                .await?;
+        }
+        notebook.submit(retracted).await?;
+        let (rows, _) = notebook.submit("(select (p:1 :p/stored* ?n))").await?;
+        assert_eq!(rows.len(), left, "{retracted}: {rows:?}");
+    }
+    Ok(())
+}
+
 /// What a rule or a view that concludes one value reads is judged by the
 /// name it reads through: many through the starred one, and one through the
 /// other.

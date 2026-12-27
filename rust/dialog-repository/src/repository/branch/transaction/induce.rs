@@ -3274,8 +3274,8 @@ async fn emit_matches<'a>(
                     let write = asserting(fact, cardinality, lens);
                     shared.push((layer, write, Polarity::Assert));
                 }
-                // A retracting write dissociates the exact bound triple,
-                // cardinality-independent.
+                // A retraction names the fact it takes (see
+                // `name_retracted`), whatever its cardinality.
                 (_, Polarity::Retract) => {
                     dialog_corpus::Update::dissociate(&mut retracted, fact.the, fact.of, fact.is);
                 }
@@ -3395,36 +3395,35 @@ async fn emit_matches<'a>(
     Ok(())
 }
 
-/// `cells`, with each that retracts a number through a number type as one of
-/// the fact its type reads as the number in the round view, as a commit names
-/// it. One bound for a channel, which `loops` tells, is a row of that
-/// channel and stays as it is.
+/// `cells`, with each retraction as those of the facts it takes in the round
+/// view, as a commit names them ([`Change::RetractThrough`]). One bound for a
+/// channel, which `loops` tells, is a row of that channel and stays as it is.
 async fn name_retracted(
     view: &QueryEnv<'_>,
     cells: Vec<WrittenCell>,
     loops: impl Fn(Option<&Entity>) -> bool,
 ) -> Result<Vec<WrittenCell>, CommitError> {
-    let through = |(polarity, _, _, is, cardinality, lens, layer): &WrittenCell| {
-        let lens = lens.filter(|lens| lens.compares(is, *cardinality))?;
-        (*polarity == Polarity::Retract && !loops(layer.as_ref())).then_some(lens)
-    };
-    if !cells.iter().any(|cell| through(cell).is_some()) {
-        return Ok(cells);
-    }
-    let mut named = Vec::with_capacity(cells.len());
-    for cell in cells {
-        let Some(lens) = through(&cell) else {
-            named.push(cell);
-            continue;
-        };
-        let (polarity, of, the, is, cardinality, _, layer) = cell;
+    let name = async |cell: WrittenCell| -> Result<Vec<WrittenCell>, CommitError> {
+        let (polarity, of, the, is, cardinality, lens, layer) = &cell;
+        if *polarity != Polarity::Retract || loops(layer.as_ref()) {
+            return Ok(vec![cell]);
+        }
+        let change = Change::retraction(is.clone(), *cardinality, *lens);
+        if !change.unnamed() {
+            return Ok(vec![cell]);
+        }
         let from = layer.clone().unwrap_or_else(memory_layer);
-        let mut held = super::succession::held_in(view, &from, &the, &of).await?;
-        let change = Change::RetractThrough(is, lens).named(&mut held);
-        let is = change.value().clone();
-        named.push((polarity, of, the, is, cardinality, None, layer));
-    }
-    Ok(named)
+        let mut held = super::succession::held_in(view, &from, the, of).await?;
+        let taken = change.named(&mut held).into_iter().map(|change| {
+            let is = change.value().clone();
+            let (of, the, layer) = (of.clone(), the.clone(), layer.clone());
+            (*polarity, of, the, is, *cardinality, None, layer)
+        });
+        Ok(taken.collect())
+    };
+    // Read together: no cell waits for another.
+    let named = try_join_all(cells.into_iter().map(name)).await?;
+    Ok(named.into_iter().flatten().collect())
 }
 
 /// The write of `fact` under `cardinality` through `lens`, the type its

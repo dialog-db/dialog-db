@@ -334,14 +334,15 @@ pub(super) fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<
                 }
             }
             Change::RetractThrough(..) => {
-                let mut held = overlay.numbers(the, of);
-                let named = change.clone().named(&mut held);
-                if held.contains(named.value()) {
-                    retracted.push(Fact {
-                        the: the.clone(),
-                        of: of.clone(),
-                        is: named.value().clone(),
-                    });
+                let held = overlay.values(the, of);
+                for named in change.clone().named(&mut held.clone()) {
+                    if held.contains(named.value()) {
+                        retracted.push(Fact {
+                            the: the.clone(),
+                            of: of.clone(),
+                            is: named.value().clone(),
+                        });
+                    }
                 }
             }
             Change::Assert(..) | Change::AssertThrough(..) => {}
@@ -2156,8 +2157,7 @@ where
             }
         }
     }
-    // A retraction through a type is, from here on, one of the fact the
-    // type reads as its number.
+    // A retraction is, from here on, of the facts it takes.
     let through = Box::pin(succession::name_retracted(
         &composite,
         &shared_metadata(from_ref(&view), &operator),
