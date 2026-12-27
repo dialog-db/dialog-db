@@ -17,7 +17,7 @@ use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Error, Step, stage};
+use dialog_notation::{Analyzer, Error, LeftOut, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::{ConceptConclusion, ConceptQuery};
@@ -667,9 +667,9 @@ const SCORES: &str = r#"
 /// `ShapeError::Unspread`; `(list ?x :by ?k)` is not accepted in any of
 /// these heads, so the message does not name it. A spread is named as each
 /// place takes it, and each is accepted where the message is raised:
-/// in markup an element a row, `[:ul ... #{[:li ?x]}]` (a spread of the
+/// in markup an element a row, `[:ul ... (distinct [:li ?x])]` (a spread of the
 /// bare value there is refused, `ShapeError::Unelemented`), and
-/// elsewhere the value, `[... #{?x}]`.
+/// elsewhere the value, `[... (distinct ?x)]`.
 #[dialog_common::test]
 async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Result<()> {
     for head in [
@@ -689,8 +689,8 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         for named in [
             "(max ?x)",
             "(min ?x)",
-            "[:ul ... #{[:li ?x]}]",
-            "[... #{?x}]",
+            "[:ul ... (distinct [:li ?x])]",
+            "[... (distinct ?x)]",
         ] {
             assert!(message.contains(named), "{head}: names {named}: {message}");
         }
@@ -698,10 +698,10 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         // accepted there.
         let (spread, elsewhere) = match markup {
             true => (
-                head.replace("[:p ?x]", "[:ul ... #{[:li ?x]}]"),
-                head.replace("[:p ?x]", "[:ul ... #{?x}]"),
+                head.replace("[:p ?x]", "[:ul ... (distinct [:li ?x])]"),
+                head.replace("[:p ?x]", "[:ul ... (distinct ?x)]"),
             ),
-            false => (head.replace("?x})", "[... #{?x}]})"), String::new()),
+            false => (head.replace("?x})", "[... (distinct ?x)]})"), String::new()),
         };
         assert_eq!(refusal(&format!("{SCORES}\n{spread}"))?, None, "{spread}");
         if !elsewhere.is_empty() {
@@ -1463,6 +1463,46 @@ impl Kept {
     }
 }
 
+/// A rule set aside because it closes a cycle through an election is named as
+/// left out by a live query, and is no longer named once it is retracted, as
+/// a query asked anew says at each step (#1342).
+#[dialog_common::test]
+async fn a_live_query_stops_naming_a_rule_left_out_once_it_is_retracted() -> Result<()> {
+    let mut replica = Replica::open(
+        "(claim :c/next :the xyz.c/next :as entity) (claim :c/mark :the xyz.c/mark :as text)
+         (claim :c/many* :the xyz.c/many :as natural)
+         (claim :app/top :the xyz.app/top :as {:mark text :best natural})
+         (assert (c:1 :c/next c:2)) (assert (c:2 :c/next c:3))
+         (assert (c:3 :c/mark \"m\")) (assert (c:3 :c/many* 3))",
+    )
+    .await?;
+    replica
+        .write("(assert (?x :app/top {:mark ?m :best (max ?v)}) (?x :c/mark ?m) (?x :c/many* ?v))")
+        .await?;
+    replica
+        .write("(assert (?x :c/mark ?m) (?x :c/next ?y) (?y :app/top {:mark ?m :best ?b}))")
+        .await?;
+    let mut kept = Kept::open(&replica, "(select (?x :c/mark ?m))").await?;
+    let (rows, warned) = replica.warned(&kept.select).await?;
+    assert_eq!(rows, ["(c:3 :c/mark \"m\")"]);
+    assert_eq!(kept.held, rows);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    let rule = match kept.standing.left_out().as_slice() {
+        [LeftOut::Rule { rule, .. }] => rule.clone(),
+        other => bail!("the rule is left out: {other:?}"),
+    };
+
+    replica.write(&format!("(retract {rule})")).await?;
+    kept.poll(&replica).await?;
+    let (rows, warned) = replica.warned(&kept.select).await?;
+    assert_eq!(rows, ["(c:3 :c/mark \"m\")"]);
+    assert_eq!(kept.held, rows);
+    assert_eq!(warned, Vec::<String>::new());
+    let left = kept.standing.left_out();
+    assert!(left.is_empty(), "{left:?}");
+    Ok(())
+}
+
 /// A value two members bind stands as the newer of the two facts, whichever
 /// member that is and however they are written, so where one value is
 /// elected it wins over a value deduced between them. Here `1` stands on a
@@ -1730,6 +1770,37 @@ async fn a_kept_recursion_answers_as_a_fresh_one_whatever_its_table_holds() -> R
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A deduction from two layers that have no order is answered, and nothing
+/// is left out, asked anew and live: a live query went on naming it as left
+/// out after it was answered (#1342).
+#[dialog_common::test]
+async fn it_leaves_out_no_deduction_of_two_layers_without_an_order() -> Result<()> {
+    let mut replica = Replica::open(
+        "(claim :n/w* :the app.n/w :as text) (claim :n/v* :the app.n/v :as text)
+         (claim :h/r* :the demo.h/r :as text)
+         (assert (?t :h/r* ?x) (?t :n/v* ?x :in _) (?t :n/w* ?x :in _))",
+    )
+    .await?;
+    let mut kept = Kept::open(&replica, "(select (?t :h/r* ?x :in ?l))").await?;
+    for write in [
+        "(assert (n:1 :n/v* \"x\" :in memory:a)) (assert (n:1 :n/w* \"x\" :in memory:b))",
+        "(assert (n:1 :n/v* \"x\")) (assert (n:1 :n/w* \"x\"))",
+    ] {
+        replica.write(write).await?;
+        kept.poll(&replica).await?;
+        let (rows, warned) = replica.warned(&kept.select).await?;
+        assert_eq!(rows, ["(n:1 :h/r* \"x\")"], "{write}");
+        assert_eq!(kept.held, rows, "live: {write}");
+        assert_eq!(warned, Vec::<String>::new(), "{write}");
+        assert!(
+            kept.standing.left_out().is_empty(),
+            "live: {write}: {:?}",
+            kept.standing.left_out()
+        );
+    }
     Ok(())
 }
 

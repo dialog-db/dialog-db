@@ -12,10 +12,12 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_corpus::Value;
 use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Core, Relations};
 use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, Error, Segment, Step, Syntax};
+use dialog_query::{AttributeStatement, Cardinality};
 
 #[path = "support/session.rs"]
 mod session;
@@ -495,7 +497,7 @@ fn phases(text: &str) -> Result<(Syntax, Syntax)> {
     Ok((core.form(), resolved.primitive.form()))
 }
 
-/// A view whose markup repeats, `... #{X}`, is one rule whose head holds
+/// A view whose markup repeats, `... (distinct X)`, is one rule whose head holds
 /// its markup (`prelude.clj`, `repeat`; the list end to end is
 /// `tests/lists.rs`), each handler in it the event a page posts, and the
 /// analyzer keeps it as the shape of its value. A view whose subject only
@@ -512,8 +514,8 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
             r#"(view/html (?item :grocery/listing ?view)
                  {outside}
                  (?item :grocery/name ?name)
-                 (?view = [:ul ... #{{[:li [:button {{:onclick (:grocery/toggle! {{:item ?item}})}}]
-                                         ?name]}}]))"#
+                 (?view = [:ul ... (distinct [:li [:button {{:onclick (:grocery/toggle! {{:item ?item}})}}]
+                                         ?name])]))"#
         )
     };
     let view = listing("(?item :grocery/done _)");
@@ -529,8 +531,8 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
                  {:when   #{(?item :grocery/done _)
                             (?item :grocery/name ?name)}
                   :assert #{(?item :grocery/listing
-                              {:html [:ul ... #{[:li [:button {:on/click (grocery/toggle! {:item ?item})}]
-                                                    ?name]}]})}
+                              {:html [:ul ... (distinct [:li [:button {:on/click (grocery/toggle! {:item ?item})}]
+                                                    ?name])]})}
                   :name   :grocery/listing})"#
         )
         .to_string()]
@@ -560,12 +562,12 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
     );
     let primitive = r#"(deduce
          {:when   #{(_ claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                    (?view = [:ul ... #{[:li ?name]}])}
+                    (?view = [:ul ... (distinct [:li ?name])])}
           :assert #{(_ claim-one {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
     let refused = refusals(&format!("{MORE}\n{primitive}"))?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))]
-            if message.starts_with("... #{[:li") && message.contains("in the rule's head")),
+            if message.starts_with("... (distinct [:li") && message.contains("in the rule's head")),
         "{primitive}: {refused:?}"
     );
     Ok(())
@@ -1026,5 +1028,104 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
             if message.contains(":grocery/line") && message.contains("no claim")),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// A page draws bytes as a select answers them, `[1 2]`, as an element's
+/// child, as an attribute's value and as one part of a list of them. It
+/// drew the program's own debug text, `Bytes([1, 2])` (#1428). Bytes have no
+/// written form, so they are stored as a program stores them.
+#[dialog_common::test]
+async fn it_draws_bytes_as_an_answer_writes_them() -> Result<()> {
+    for value in [Value::Bytes(vec![1, 2]), Value::Record(vec![1, 2])] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(
+                r#"(claim :st/v :the xyz.st/v :as any)
+                   (claim :st/card :the xyz.st/card :as {:html any})
+                   (view/html (?t :st/card ?view)
+                     (?t :st/v ?v)
+                     (?view = [:p {:title ?v :class ["is " ?v]} ?v]))"#,
+            )
+            .await?;
+        let fact = AttributeStatement {
+            the: "xyz.st/v".parse::<dialog_corpus::Relation>()?.into(),
+            of: "s:1".parse()?,
+            is: value.clone(),
+            cardinality: Some(Cardinality::One),
+        };
+        notebook
+            .branch
+            .transaction()
+            .assert(fact)
+            .commit()
+            .publish()
+            .perform(&notebook.operator)
+            .await?;
+        notebook.branch.refresh(&notebook.operator).await?;
+        let answered = notebook.submit("(select (s:1 :st/v ?v))").await?.0;
+        assert_eq!(answered, ["(s:1 :st/v [1 2])"], "{value:?}");
+        let mut shown = notebook
+            .page(
+                "(select (s:1 :st/card {:html ?h}))",
+                dialog_html::StringHost::default(),
+            )
+            .await?;
+        notebook.frame(&mut shown).await?;
+        assert_eq!(
+            shown.html.host().html(),
+            r#"<p title="[1 2]" class="is [1 2]">[1 2]</p>"#,
+            "{value:?}"
+        );
+    }
+    Ok(())
+}
+
+/// What a page draws of each kind of value, as an element's child, as an
+/// attribute's value and as one part of a list of them: text as it is, a
+/// case of a listing by its name, and a record or a collection as an answer
+/// writes it. Never the program's own debug text, which a record was drawn
+/// as before (#1428). A truth as an attribute's value is the attribute
+/// there with nothing in it, or not there.
+#[dialog_common::test]
+async fn it_draws_each_kind_of_value_as_it_is_written() -> Result<()> {
+    let page = r#"
+        (claim :st/v :the xyz.st/v :as any)
+        (claim :st/card :the xyz.st/card :as {:html any})
+        (view/html (?t :st/card ?view)
+          (?t :st/v ?v)
+          (?view = [:p {:title ?v :class ["is " ?v]} ?v]))"#;
+    let titled = |said: &str| format!(r#"<p title="{said}" class="is {said}">{said}</p>"#);
+    for (value, drawn) in [
+        (r#""a <b>""#, titled("a &lt;b&gt;")),
+        ("3", titled("3")),
+        ("-3", titled("-3")),
+        ("2.5", titled("2.5")),
+        ("true", r#"<p title="" class="is true">true</p>"#.into()),
+        ("false", r#"<p class="is false">false</p>"#.into()),
+        (":done", titled("done")),
+        (":app/done", titled("app/done")),
+        ("item:1", titled("item:1")),
+        (r#"{:a "good"}"#, titled("{:a &quot;good&quot;}")),
+        ("{:a 1 :b {:c [1 2]}}", titled("{:a 1 :b {:c [1 2]}}")),
+        ("[1 2]", titled("[1 2]")),
+        ("'(1 2)", titled("&#39;(1 2)")),
+        ("#{2 1}", titled("#{1 2}")),
+        ("{}", titled("{}")),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(page).await?;
+        notebook
+            .submit(&format!("(assert (s:1 :st/v {value}))"))
+            .await?;
+        let mut shown = notebook
+            .page(
+                "(select (s:1 :st/card {:html ?h}))",
+                dialog_html::StringHost::default(),
+            )
+            .await?;
+        notebook.frame(&mut shown).await?;
+        assert_eq!(shown.html.host().html(), drawn, "{value}");
+    }
     Ok(())
 }
