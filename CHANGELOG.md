@@ -223,7 +223,8 @@ and what they conclude has to have a place a reader can name.
 
 **Breaking:** `(concept (?i :grocery/item {:name ?n}) …)` needs a
 `(claim :grocery/item :the demo.grocery/item :as {:name text})`, in its document,
-before the concept or after it, or in one submitted earlier. A view needs none.
+before the concept or after it, or in one submitted earlier. A rule written
+`(assert HEAD premise…)` needs one alike, and a view needs none.
 
 What this changes for you:
 
@@ -338,6 +339,7 @@ one that had changed since.
 ```clj
 (assert (note:1 :note/form `(app/greet person:ada "Hello")))
 
+(claim :note/greets :the demo.note/greets :as any)
 (concept (?note :note/greets ?who)
   (?note :note/form `(app/greet ?who ... _)))
 ```

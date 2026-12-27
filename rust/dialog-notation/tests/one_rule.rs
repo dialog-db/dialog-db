@@ -50,6 +50,9 @@ const CLAIMS: &str = "(claim (:c/b text) :xyz.c/b)
     (claim (:c/card {:name text :nick (option text)}) :xyz.c/card)
     (claim (:c/page {:html any}) :xyz.c/page)
     (claim (:k/v* {:v text}) :xyz.k/v)
+    (claim (:k/any* {:v any}) :xyz.k/any)
+    (claim (:k/last {:at any :item any}) :xyz.k/last)
+    (claim (:k/all {:k text :all any}) :xyz.k/all)
     (claim (:out/v* any) :xyz.out/v)";
 
 /// What a rule is written as, what it concludes at `VALUE` and its
