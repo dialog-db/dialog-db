@@ -124,13 +124,13 @@ A concept field can be optional: `quantity: Option<grocery::Quantity>`. An item 
 
 A rule derives facts from other facts. An app could say *an item is urgent if it is tagged `"breakfast"` and not done*, and then query for urgent items as if `urgent` were stored.
 
-What a rule derives are facts in relations, like the ones an app asserts. A rule in Rust that concludes a concept derives one fact for each of the concept's fields. So any concept that reads one of those relations sees the derived values next to the stored ones, not only the concept the rule was written for. A concept written in Dialog's notation is itself a rule, and derives one fact whose value is a record of its fields (see [Definitions](./definitions.md)).
+What a rule derives are facts in relations, like the ones an app asserts. A rule in Rust that concludes a concept derives one fact for each of the concept's fields. So any concept that reads one of those relations sees the derived values next to the stored ones, not only the concept the rule was written for. A rule written in Dialog's notation concludes one relation, and where that holds a record, derives one fact whose value is the record (see [The Data Model](./model.md#a-rule)).
 
 Rules are installed by asserting them, and they are stored as facts in the tree, under `dialog.rule/`. So a rule syncs with the data like everything else. When Bob's phone pulls Alice's rule, his queries start using it.
 
 A rule is named by a hash of what it means, not of the bytes its author wrote. Before hashing, its variables are renamed by where they appear and its patterns are put in order, and the concepts it uses enter by their own names. Two people who write the same rule with different variable names install the same entity. That canonical form is what gets stored and run. The names an author chose are no part of it. They belong in a source map beside the rule, from which the rule can be shown as it was written (see [Definitions](./definitions.md#compiling)).
 
-Most rules run at query time. A rule can also run when a commit is made, and write its conclusions into the tree. That suits derived data that is read far more often than it changes, and it is how an app reacts to a [command](./layers.md#commands).
+Most rules run at query time. A rule can also run when a commit is made, and write its conclusions into the tree. That suits derived data that is read far more often than it changes, and it is how an app reacts to a [command](./commands.md).
 
 ### Rules that say "not"
 
