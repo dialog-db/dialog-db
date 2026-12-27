@@ -1,0 +1,249 @@
+# Commands and Effects
+
+Bob's list has data and no way to change it but a line he types. An app does not type. It has a checkbox, and when Bob taps the one next to the bread, something has to put the bread in the basket.
+
+The page could write the fact itself. It would read the item's line, work out the opposite of `done`, and assert it. Then every page that shows a checkbox has to know what a tap means for this list, and so does every script and every other app that wants to tick something off. When the meaning changes, they all change.
+
+Dialog splits the two. Whoever sees the tap says only that it happened. What it means is said once, beside the [data model](./model.md) it changes.
+
+## A tap is a fact
+
+That something happened is a fact like any other, in a relation with a claim:
+
+```clj
+(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+```
+
+Its value is a record that says which item was tapped. The page writes the fact with a `!` after the relation's name:
+
+```clj
+(:grocery/toggle! {:item item:3})
+```
+
+A fact written this way is a **command**, and writing it is **invoking** the command. The `!` says that this fact is not to be kept. It is there for one turn, long enough for whoever cares to see it, and then it is gone. It is never stored, so it is not among the facts a question finds:
+
+```clj
+(select (?tap :grocery/toggle ?what))
+```
+
+answers nothing. ([Channels](./channels.md) says where such a fact lives while it does.)
+
+A command is written without an entity, and at the top level without an `assert`.
+
+Bob's tap is accepted, with a warning:
+
+```
+no rule reads this command
+```
+
+The bread is as it was. A command changes nothing. It is a request, and so far nobody is listening.
+
+## An effect
+
+An **effect** listens:
+
+```clj
+; Toggling an item flips whether it is done.
+(effect (_ :grocery/toggle! {:item ?item})
+  (?item :grocery/item {:done ?done})
+  (?done boolean-not ?flipped)
+  (assert (?item :grocery/done ?flipped)))
+```
+
+Its first fact is its **trigger**. After it come conditions, as in a rule, and then what to write. Read it as: *when a toggle arrives for an item, find the item's line, take the opposite of its `done`, and assert that*.
+
+Bob taps again:
+
+```clj
+(:grocery/toggle! {:item item:3})
+```
+
+```clj
+(select (item:3 :grocery/item ?line))
+```
+
+```clj
+(item:3 :grocery/item {:done true :name "Bread" :shop "Bakery"})
+```
+
+Follow what happened. The command arrived. The effect's trigger matched it, with `?item` as `item:3`. The condition read the bread's line, which the rule of the last chapter derives, and found `false` there, since nobody had said anything about the bread being done. The formula turned it into `true`. The effect wrote one fact, `(item:3 :grocery/done true)`, and the command was gone.
+
+The write is an ordinary stored fact, so everything derived from it follows. The line says `:done true`, the bread is no longer left, and the bakery's count went from two to one.
+
+The effect read the line and not the stored `:grocery/done`. That is why a first tap works on an item nobody has ticked before: the line always has a `done`, and the stored relation may have none.
+
+A second tap takes the bread out again. But two taps in one turn are one:
+
+```clj
+(:grocery/toggle! {:item item:3})
+(:grocery/toggle! {:item item:3})
+```
+
+The bread goes from done to not done, once. The two lines are the same fact, and a turn that holds a fact twice holds it once. A text that is applied as a whole is one turn.
+
+A tap on an item that is not on the list, `(:grocery/toggle! {:item item:99})`, does nothing. The trigger matches, the condition finds no line, and so there is nothing to write. A tap on something that is no item at all is refused where it is written, by the command's claim: `(:grocery/toggle! {:item "eggs"})` says `"eggs"` is no entity.
+
+## While, and when
+
+A rule and an effect look alike, and they differ in the one way that matters.
+
+| | A rule | An effect |
+|---|---|---|
+| Written | `(assert FACT condition…)` | `(effect TRIGGER condition… (assert FACT))` |
+| Says | the fact holds *while* the conditions are met | *when* the trigger arrives and the conditions are met, write the fact |
+| Its fact | is stored nowhere, and goes when a condition does | is stored, and stays until something retracts it |
+| Can it retract? | no | yes |
+
+A rule describes. An effect changes. Neither is a procedure that some code has to call: both are stored in the repository with the data, and Dialog runs them where the data is.
+
+That an effect needs a trigger is what keeps it from running forever. "Whenever an item is done, flip it" has no end. "When a toggle arrives" happens once for each tap.
+
+## Adding an item
+
+Typing `item:4` for the flour was Bob choosing an entity by hand. The page has a text field and a shop picker, and no idea what the next free number is. It only knows what Bob typed:
+
+```clj
+(claim :grocery/add :the demo.grocery/add :as {:name text :shop entity})
+
+; Adding puts an item on the list, not yet in the basket.
+(effect (?item :grocery/add! {:name ?name :shop ?shop})
+  (assert (?item :grocery/name ?name :grocery/shop ?shop :grocery/done false)))
+```
+
+The new part is the `?item` where the toggle had `_`. Every fact has an entity, a command too. Nobody wrote one, so Dialog makes it from the command's relation and its value. The effect uses that entity as the new item.
+
+```clj
+(:grocery/add! {:name "Butter" :shop shop:market})
+```
+
+```clj
+(select (?item :grocery/item {:name "Butter"}))
+```
+
+```clj
+(id:2m1Z397bT2Ztft1fLQMocbw6VDzCRjc3Ar7m2RFdeMdq :grocery/item
+  {:done false :name "Butter" :shop "Market"})
+```
+
+The same relation with the same value always gives the same entity, and every member of the record is part of the value. So adding butter at the market a second time adds nothing: the effect writes the same three facts about the same item. That is what a shopping list wants. Two people who both remember the butter get one line of butter.
+
+It is also why the effect writes `:grocery/done false`. Butter that was bought last week and is still ticked comes back as not done when someone adds it again. Without that fact the add would find the item already there and change nothing.
+
+Butter at the bakery has another value, so it is another item.
+
+## A condition guards a write
+
+Bob wants to fix a name without typing an `assert`:
+
+```clj
+(claim :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
+
+; Renaming gives an item on the list another name.
+(effect (_ :grocery/rename! {:item ?item :name ?name})
+  (?item :grocery/name _)
+  (assert (?item :grocery/name ?name)))
+```
+
+The condition asks only that the item has a name already, whatever it is. Without it, a rename of an entity that was never an item would give it a name, and a thing with a name is the beginning of an item.
+
+```clj
+(:grocery/rename! {:item item:3 :name "Rye bread"})
+(:grocery/rename! {:item item:77 :name "Ghost"})
+```
+
+The bread is rye bread now, and there is no ghost.
+
+## One command, many writes
+
+Leaving the market, Bob wants everything he got there off the list in one go:
+
+```clj
+(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
+
+; Clearing takes what is in the basket from a shop off the list.
+(effect (_ :grocery/clear! {:shop ?shop})
+  (?item :grocery/shop ?shop :grocery/done true)
+  (retract (?item :grocery/name _))
+  (retract (?item :grocery/shop _))
+  (retract (?item :grocery/tag* _))
+  (retract (?item :grocery/done _)))
+```
+
+The command names a shop and no item. The condition is met by every item of that shop that is done, and the effect does its writes once for each. A `_` in a retraction takes back whatever value is there, and with a star every value there is.
+
+```clj
+(:grocery/clear! {:shop shop:market})
+```
+
+```clj
+(select (?item :grocery/item ?line))
+```
+
+```clj
+(id:2m1Z397bT2Ztft1fLQMocbw6VDzCRjc3Ar7m2RFdeMdq :grocery/item
+  {:done false :name "Butter" :shop "Market"})
+(item:3 :grocery/item {:done false :name "Rye bread" :shop "Bakery"})
+(item:4 :grocery/item {:done false :name "Flour" :shop "Bakery"})
+```
+
+The oat milk and the eggs are gone. The butter is the market's too, but it is not in the basket yet. The bakery was not asked about. There was no item to delete. An item is the facts that share its entity, so taking it off the list is taking those facts back. The shops are untouched, and so are their names.
+
+All the writes of one turn land in one commit (see [Commits and History](./history.md)). Nobody ever sees a list with the eggs' name gone and their shop still there.
+
+## What Bob has
+
+Four claims and four effects, beside the data model:
+
+```clj
+(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(claim :grocery/add :the demo.grocery/add :as {:name text :shop entity})
+(claim :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
+(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
+
+; Toggling an item flips whether it is done.
+(effect (_ :grocery/toggle! {:item ?item})
+  (?item :grocery/item {:done ?done})
+  (?done boolean-not ?flipped)
+  (assert (?item :grocery/done ?flipped)))
+
+; Adding puts an item on the list, not yet in the basket.
+(effect (?item :grocery/add! {:name ?name :shop ?shop})
+  (assert (?item :grocery/name ?name :grocery/shop ?shop :grocery/done false)))
+
+; Renaming gives an item on the list another name.
+(effect (_ :grocery/rename! {:item ?item :name ?name})
+  (?item :grocery/name _)
+  (assert (?item :grocery/name ?name)))
+
+; Clearing takes what is in the basket from a shop off the list.
+(effect (_ :grocery/clear! {:shop ?shop})
+  (?item :grocery/shop ?shop :grocery/done true)
+  (retract (?item :grocery/name _))
+  (retract (?item :grocery/shop _))
+  (retract (?item :grocery/tag* _))
+  (retract (?item :grocery/done _)))
+```
+
+The four commands are what a page will ask of the list, and the four effects are what those requests do. Whoever invokes a command needs to know its name and its record, and nothing about how the list is stored.
+
+So far Bob still invokes them by typing. The next chapter draws the list, and puts each command behind something he can tap.
+
+## The forms so far
+
+| Form | What it does |
+|---|---|
+| `(:name! VALUE)` | Invokes a command: a fact that is there for one turn and is not stored |
+| `(effect TRIGGER condition… write…)` | When the trigger arrives, does its writes once for each way the conditions are met |
+| `(assert FACT)` in an effect | Writes one fact |
+| `(retract FACT)` in an effect | Takes a fact back. A `_` as its value takes back whatever is there |
+
+| In a trigger | Means |
+|---|---|
+| `(_ :name! {…})` | The command, whatever its entity |
+| `(?x :name! {…})` | The command, and `?x` is the entity made of its relation and its value |
+
+<div class="aside">
+
+**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_commands.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_commands.rs), in the chapter's order. An effect is expanded in `dialog-notation/src/phase/expand/`, and what it becomes is in [Definitions](./definitions.md#expanding).
+
+</div>
