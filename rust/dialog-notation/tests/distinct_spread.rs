@@ -24,6 +24,7 @@ const CLAIMED: &str = "
     (claim (:t/tag* text) :app.t/tag)
     (claim (:t/rank* integer) :app.t/rank)
     (claim (:t/log {text entity}) :app.t.log)
+    (claim (:t/n integer) :app.t/n)
     (claim (:t/view {:html any}) :app.t/view)";
 
 const FACTS: &str = r#"
@@ -120,6 +121,116 @@ async fn it_draws_a_distinct_spread_as_a_set() -> Result<()> {
         page.after(&mut notebook, r#"(retract (t:1 :t/tag* "fig"))"#)
             .await?,
         "<ul><li>apple</li><li>pear</li></ul>"
+    );
+    Ok(())
+}
+
+/// A row that has no `?n` leaves out the element that shows it, wherever the
+/// list stands: the whole of the view, inside an element, inside two, and in
+/// the row of another list. So with a list in the order of `?n`.
+#[dialog_common::test]
+async fn it_leaves_out_what_shows_a_missing_value_wherever_the_list_stands() -> Result<()> {
+    let list = "[:ul ... (distinct [:li ?s [:b ?n]])]";
+    let ordered = "[:ul ... {?n [:li ?s [:b ?n]]}]";
+    for (view, before, after) in [
+        (list.to_string(), "", ""),
+        (format!("[:div {list}]"), "<div>", "</div>"),
+        (
+            format!("[:div [:p [:i ?a] {list}]]"),
+            "<div><p><i>one</i>",
+            "</p></div>",
+        ),
+        (
+            format!("[:ol ... (distinct [:li ?a {list}])]"),
+            "<ol><li>one",
+            "</li></ol>",
+        ),
+        (format!("[:div {ordered}]"), "<div>", "</div>"),
+        (
+            format!("[:ol ... (distinct [:li ?a {ordered}])]"),
+            "<ol><li>one",
+            "</li></ol>",
+        ),
+    ] {
+        let mut notebook = notebook().await?;
+        let body = "(?p :t/a _) (?p :t/a ?a) (?p :t/log {_ ?m}) (?m :t/a ?s) (?m :t/n (option ?n))";
+        let mut page = Page::open(&notebook, &format!("{body} (?v = {view})")).await?;
+        let shows = |rows: &str| format!("{before}<ul>{rows}</ul>{after}");
+        assert_eq!(
+            page.poll(&notebook).await?,
+            shows("<li>two</li><li>three</li>"),
+            "{view}"
+        );
+        for (write, rows) in [
+            (
+                "(assert (t:3 :t/n 5))",
+                "<li>two</li><li>three<b>5</b></li>",
+            ),
+            (
+                "(assert (t:2 :t/n 7))",
+                match view.contains("{?n") {
+                    true => "<li>three<b>5</b></li><li>two<b>7</b></li>",
+                    false => "<li>two<b>7</b></li><li>three<b>5</b></li>",
+                },
+            ),
+            (
+                "(retract (t:3 :t/n 5))",
+                match view.contains("{?n") {
+                    true => "<li>three</li><li>two<b>7</b></li>",
+                    false => "<li>two<b>7</b></li><li>three</li>",
+                },
+            ),
+        ] {
+            assert_eq!(
+                page.after(&mut notebook, write).await?,
+                shows(rows),
+                "{view} after {write}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Rows that show a value the page lacks are left out, and their list stands
+/// empty, inside an element as where the list is the whole of the view.
+#[dialog_common::test]
+async fn it_empties_a_list_whose_rows_show_what_the_page_lacks() -> Result<()> {
+    for (view, before, after) in [
+        ("[:ul ... (distinct [:li ?g ?n])]", "", ""),
+        ("[:div [:ul ... (distinct [:li ?g ?n])]]", "<div>", "</div>"),
+    ] {
+        let mut notebook = notebook().await?;
+        let body = "(?p :t/a _) (?p :t/tag* ?g) (?p :t/n (option ?n))";
+        let mut page = Page::open(&notebook, &format!("{body} (?v = {view})")).await?;
+        assert_eq!(
+            page.poll(&notebook).await?,
+            format!("{before}<ul></ul>{after}")
+        );
+        let rows = "<li>apple1</li><li>fig1</li><li>pear1</li>";
+        assert_eq!(
+            page.after(&mut notebook, "(assert (t:1 :t/n 1))").await?,
+            format!("{before}<ul>{rows}</ul>{after}")
+        );
+    }
+    Ok(())
+}
+
+/// A row whose own text is the value is left out with it, and the list
+/// around it stands, wherever that is.
+#[dialog_common::test]
+async fn it_leaves_out_a_row_of_a_missing_value_and_not_its_list() -> Result<()> {
+    let mut notebook = notebook().await?;
+    let body = "(?p :t/a ?a) (?p :t/log {_ ?m}) (?m :t/a ?s) (?m :t/n (option ?n))";
+    let view = format!("{body} (?v = [:div [:ul ... (distinct [:li ?s ?n])]])");
+    let mut page = Page::open(&notebook, &view).await?;
+    assert_eq!(page.poll(&notebook).await?, "<div><ul></ul></div>");
+    assert_eq!(
+        page.after(&mut notebook, "(assert (t:3 :t/n 5))").await?,
+        "<div><ul><li>three5</li></ul></div>"
+    );
+    assert_eq!(
+        page.after(&mut notebook, "(retract (t:3 :t/n 5))").await?,
+        "<div><ul></ul></div>"
     );
     Ok(())
 }

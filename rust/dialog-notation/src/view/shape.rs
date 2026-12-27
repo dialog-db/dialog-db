@@ -743,6 +743,18 @@ fn mentions(tree: &Syntax, variable: &str) -> bool {
     }
 }
 
+/// Whether the element `tree` shows `variable` in its own layer: a row of
+/// a repeat inside it is the top of a layer of its own, and what that shows
+/// is no part of this. A gathering, `(count ?x)`, is a value the element
+/// shows.
+fn shows(tree: &Syntax, variable: &str) -> bool {
+    match tree {
+        Syntax::Tuple(items) => items.iter().any(|item| shows(item, variable)),
+        _ if is_repeat(tree) && spread::Gather::of(tree).is_none() => false,
+        _ => mentions(tree, variable),
+    }
+}
+
 /// `tree`, the top of a layer where `top`, with the outermost element
 /// in it that mentions `variable` repeated, and whether an element
 /// mentions it: one repeated, or the layer's own element, which then has
@@ -774,7 +786,7 @@ fn lifted(
                 .iter()
                 .enumerate()
                 .map(|(index, item)| match item {
-                    Syntax::Tuple(_) if index > 0 && mentions(item, variable) => {
+                    Syntax::Tuple(_) if index > 0 && shows(item, variable) => {
                         touched = Touched::most(touched, Touched::Repeated);
                         Syntax::Application(
                             Box::new(Syntax::Reference(spread::ROWS.into())),
@@ -791,6 +803,22 @@ fn lifted(
                         }
                         lifted
                     }
+                })
+                .collect();
+            (Syntax::Tuple(items), touched)
+        }
+        // An element of its layer that shows nothing of it, but may hold
+        // the rows that do.
+        Syntax::Tuple(items) => {
+            let mut touched = None;
+            let items = items
+                .iter()
+                .map(|item| {
+                    let (lifted, inner) = lifted(item, variable, false, renamed);
+                    if let Some(inner) = inner {
+                        touched = Touched::most(touched, inner);
+                    }
+                    lifted
                 })
                 .collect();
             (Syntax::Tuple(items), touched)
