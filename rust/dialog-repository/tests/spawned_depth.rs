@@ -5,8 +5,15 @@
 //! 128 steps unless the crate asks for more. The futures a write nests use
 //! up some of them, and the rest is what a host has for its own calls.
 //!
+//! Laying the future out goes through the same futures and counts against
+//! the same limit.
+//!
 //! The guard is that this file builds: a write nested deeper fails it with
-//! `overflow evaluating the requirement` (E0275). It is a test target, so a
+//! `overflow evaluating the requirement` (E0275) or, for the layout,
+//! `queries overflow the depth limit`. Which comes first differs between
+//! compilers, so a build with a newer one than CI's can pass where CI's
+//! fails. The cure is a future of the write whose type is erased
+//! (`untyped.rs`), not fewer calls here. It is a test target, so a
 //! crate of its own, and says nothing of a recursion limit. It must not.
 //! The levels are the most v0.5.0 built. On the web nothing asks for `Send`,
 //! so there the file builds whatever the depth, and only the writes are
