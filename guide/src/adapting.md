@@ -149,7 +149,7 @@ The fix was not in the grocery list and not in the recipe app. It was in the rul
 
 The list began as one fact about oat milk. It now has a model, commands, a page, a second person, a place for what is one device's own, a way to ask the world for a price, an answer for two people writing at once, and a second app joined to it. Each of those was a few lines in the same notation, kept as data beside the groceries.
 
-One thing has been written out by hand again and again. Every flag on the list would want an effect like the toggle's, and the notation has no word for "a flag with a toggle". The [next chapter](./metaprogramming.md) gives it one, with a rule.
+One thing has been written out by hand again and again. Every flag on the list would want an effect like the toggle's, and the notation has no word for "a flag with a toggle". [Metaprogramming](./metaprogramming.md) gives it one, with a rule. Before that, [Definitions](./definitions.md) follows one of Bob's effects from the text he typed down to what Dialog stores, since a rule about the notation works on exactly that.
 
 <div class="aside">
 

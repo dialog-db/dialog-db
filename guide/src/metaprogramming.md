@@ -19,7 +19,7 @@ Some things Alice and Bob buy every week. Bob wants a second checkbox on each it
 (claim :grocery/toggle-weekly :the demo.grocery/toggle-weekly :as {:item entity})
 ```
 
-It also takes an effect. Bob has one that flips `:grocery/done`. He copies it and changes two names:
+It also takes an effect. The toggle of [Commands and Effects](./commands.md#an-effect) reads whether an item is done from its line, and a line has no weekly flag in it. So Bob writes the toggle to read its flag directly, copies it, and changes two names:
 
 ```clj
 (effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
@@ -296,7 +296,7 @@ That does no harm here. Both read the flag as it stood when the command arrived,
 
 ## When both are meant
 
-Alice opens the list and finds the eggs changed, and not by her. The list should say who changed an item last. Each device already keeps its user in the session, so that is one more effect on every toggle.
+Alice opens the list and finds the eggs changed, and not by her. The list should say who changed an item last. A device keeps who is using it in its session, beside [the shop it is in](./layers.md), so that is one more effect on every toggle.
 
 Bob leaves Alice's rule alone and adds a rule beside it, for the same form:
 

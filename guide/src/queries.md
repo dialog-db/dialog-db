@@ -124,7 +124,7 @@ A concept field can be optional: `quantity: Option<grocery::Quantity>`. An item 
 
 A rule derives facts from other facts. An app could say *an item is urgent if it is tagged `"breakfast"` and not done*, and then query for urgent items as if `urgent` were stored.
 
-What a rule derives are facts in relations, like the ones an app asserts. A rule in Rust that concludes a concept derives one fact for each of the concept's fields. So any concept that reads one of those relations sees the derived values next to the stored ones, not only the concept the rule was written for. A concept written in Dialog's notation is itself a rule, and derives one fact whose value is a record of its fields (see [Definitions](./definitions.md)).
+What a rule derives are facts in relations, like the ones an app asserts. A rule in Rust that concludes a concept derives one fact for each of the concept's fields. So any concept that reads one of those relations sees the derived values next to the stored ones, not only the concept the rule was written for. A rule written in Dialog's notation concludes one relation, and where that holds a record, derives one fact whose value is the record (see [The Data Model](./model.md#a-rule)).
 
 Rules are installed by asserting them, and they are stored as facts in the tree, under `dialog.rule/`. So a rule syncs with the data like everything else. When Bob's phone pulls Alice's rule, his queries start using it.
 

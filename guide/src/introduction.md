@@ -62,7 +62,7 @@ The same list appears in every chapter, so the same facts, keys and hashes turn 
 16. [Channels](./channels.md): where a command is and how long it lasts, and how the list asks something of the world outside.
 17. [When Both Change Something](./converging.md): what two people writing one thing at once come to, and how the data model decides it.
 18. [Two Apps, One Rule](./adapting.md): another app's facts joined to the list by a rule, and choosing what an item is.
-19. [Definitions](./definitions.md): claims, concepts, effects and views as text, and what Dialog stores of them.
+19. [Definitions](./definitions.md): how a claim, a rule, an effect and a view get from text to what Dialog stores.
 20. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
 
 <div class="aside">
