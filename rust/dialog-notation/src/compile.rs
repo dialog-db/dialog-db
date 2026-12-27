@@ -25,6 +25,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::{Entity, Relation, Value};
+#[cfg(feature = "repository")]
+use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::TypeError;
@@ -706,6 +708,42 @@ fn redomained(
     let text = serde_json::to_string(concept).map_err(failed)?;
     let text = text.replace(&format!("\"{from}/"), &format!("\"{to}/"));
     serde_json::from_str(&text).map_err(failed)
+}
+
+impl Query {
+    /// The facts its premises ask the store for, whatever the others
+    /// answer: each relation read, of the entity and with the value the form
+    /// gives where it gives one.
+    #[cfg(feature = "repository")]
+    pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
+        let read = self.premises.iter().filter_map(|premise| match premise {
+            DialogPremise::Assert(Proposition::Concept(read)) => Some(read),
+            _ => None,
+        });
+        read.flat_map(|read| {
+            let given = |name: &str| match read.terms.get(name) {
+                Some(dialog_query::Term::Constant(value)) => Some(value.clone()),
+                _ => None,
+            };
+            let of = match given("this") {
+                Some(Value::Entity(of)) => dialog_query::Term::from(of),
+                _ => dialog_query::Term::var("of"),
+            };
+            read.predicate
+                .with()
+                .iter()
+                .filter_map(move |(name, field)| {
+                    let is = given(name).map(dialog_query::Term::Constant);
+                    let the = field.the().to_string().parse::<dialog_query::Relation>();
+                    Some(AttributeQueryAll::new(
+                        dialog_query::Term::from(the.ok()?),
+                        of.clone(),
+                        is.unwrap_or_else(|| dialog_query::Term::var("is")),
+                        dialog_query::Term::var("cause"),
+                    ))
+                })
+        })
+    }
 }
 
 impl Query {
@@ -2101,6 +2139,7 @@ pub(crate) fn rule_of(
             descriptor.deduce.needs = needs;
             let rule = descriptor
                 .compile()
+                .and_then(DeductiveRule::strict)
                 .map_err(|error| rule_refused(error, &first))?;
             Step::Deduce(Box::new(concluding_somewhere(rule)?))
         }
@@ -2114,6 +2153,7 @@ pub(crate) fn rule_of(
             Step::Induce(Box::new(
                 descriptor
                     .compile()
+                    .and_then(InductiveRule::strict)
                     .map_err(|error| rule_refused(error, &first))?,
             ))
         }
@@ -4377,7 +4417,11 @@ fn deductive(
     let mut descriptor: DeductiveRuleDescriptor =
         serde_json::from_value(written).map_err(|error| refused("the rule", error))?;
     descriptor.when.extend(patterns);
-    concluding_somewhere(descriptor.compile().map_err(refusal)?)
+    let rule = descriptor
+        .compile()
+        .and_then(DeductiveRule::strict)
+        .map_err(refusal)?;
+    concluding_somewhere(rule)
 }
 
 /// `rule`, refused where its head names what can be no layer.
@@ -4494,14 +4538,17 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
         // named as written, not by the rule's identity.
         TypeError::RequiredHeadFromOptional { variable, .. } => {
             let name = variable.trim_start_matches('?');
-            let written = match crate::syntax::unwritten(name) {
-                true => "a value its head concludes".to_string(),
-                false => format!("?{name}"),
+            let (written, instead) = match crate::syntax::unwritten(name) {
+                true => (
+                    "a value its head concludes".to_string(),
+                    "a variable".to_string(),
+                ),
+                false => (format!("?{name}"), format!("`?{name}`")),
             };
             Error::Refused(format!(
-                "the rule's head says {written}, which only an optional premise binds: where \
-                 the value is absent the rule would conclude nothing; bind it from a premise \
-                 that holds a value, or read it through a rule, `(assert HEAD premise…)`, which keeps the answer"
+                "the rule's head says {written}, which only an optional premise binds, by an \
+                 `(option …)`: where the value is absent the rule would conclude nothing; write \
+                 {instead} in place of that `(option …)`, to read only what holds a value"
             ))
         }
         error => refused("the rule", error),
@@ -4545,6 +4592,7 @@ fn induce(rule: &Rule, read: &Read, head: &str) -> Result<InductiveRule, Error> 
     descriptor.when.extend(patterns);
     descriptor
         .compile()
+        .and_then(InductiveRule::strict)
         .map_err(|error| rule_refused(error, read))
 }
 
