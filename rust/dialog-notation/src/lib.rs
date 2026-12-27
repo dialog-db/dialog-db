@@ -409,6 +409,7 @@ impl Error {
                 Error::Circular(name, through.iter().map(|part| say(part)).collect())
             }
             Error::Shape(refused) => Error::Shape(refused.said(say)),
+            Error::BlankInput(premise, part) => Error::BlankInput(say(&premise), part),
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
             Error::EntryTrigger(on) => Error::EntryTrigger(on),
@@ -1516,6 +1517,14 @@ pub enum Error {
         through = .1.join(" and ")
     )]
     Circular(String, Vec<String>),
+    /// A premise with a `_` where it needs a value, `(?a > _)`: the premise
+    /// as written, and which part of it the `_` is. No premise gives `_` a
+    /// value, so this one could never be asked.
+    #[error(
+        "{0} can never be asked: it needs a value for {1}, and a blank has none; write a value \
+         there, or a variable that a premise binds"
+    )]
+    BlankInput(String, String),
     /// An effect's trigger, its `:on` as written, that no premise under
     /// its `:when` reads: an effect fires when a fact of its trigger
     /// comes to hold, so it reads it there.
