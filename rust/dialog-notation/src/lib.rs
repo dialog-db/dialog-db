@@ -381,7 +381,6 @@ impl Error {
             // The fact is shown as written.
             Error::Forged(a) => Error::Forged(a),
             Error::Concluded(a) => Error::Concluded(say(&a)),
-            Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             // The word is shown as written.
             Error::SizedFloat(a) => Error::SizedFloat(a),
@@ -746,12 +745,13 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
     }
 }
 
-/// A write of a relation a concept derives ([`Error::Derived`]).
+/// A write of a relation a view derives, or a concept no claim is declared
+/// for ([`Error::Derived`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Derived {
     /// The write, as written.
     pub write: String,
-    /// The relation written, `:todo/home`: the concept's name.
+    /// The relation written, `:todo/home`: the view's or the concept's name.
     pub relation: String,
     /// The relations the concept's body reads, each once, in the order
     /// it reads them: what a document writes instead. Empty where the
@@ -784,7 +784,7 @@ fn derived(derived: &Derived) -> String {
         ),
     };
     format!(
-        "{} writes `{}`, a concept: a concept is read and never written; {instead}",
+        "{} writes `{}`, which is only derived, and has no place for a fact: {instead}",
         derived.write, derived.relation
     )
 }
@@ -1037,15 +1037,6 @@ pub enum Error {
         "{0} concludes a channel fact: a deduction holds while its premises hold, and a channel fact lasts one invocation"
     )]
     Concluded(String),
-    /// A deduction says where its conclusion goes, the fact as written
-    /// and the layer: a deduced fact is in no layer, so only an inductive
-    /// rule says where what it writes goes.
-    #[error(
-        "{0} says its conclusion goes into {1}: a deduction concludes a fact that holds while \
-         its premises hold and is in no layer; write `(assert …)` where a write goes into a \
-         layer"
-    )]
-    Placed(String, String),
     /// A fact written with no entity, the fact given as written: a send
     /// where a rule retracts. A send writes; a rule reads a fact as a
     /// fact of its subject, and may leave the subject out.
@@ -1385,11 +1376,11 @@ pub enum Error {
          into the primary and read there"
     )]
     ClaimLayer(String, String, String),
-    /// A read `:in` a layer of a relation only a concept or a view
-    /// concludes, `(?t :todo/open ?o :in :session)`: what is concluded is
-    /// in no layer. The relation and the layer, as written.
+    /// A read `:in` a layer of a relation only a view concludes,
+    /// `(?t :todo/item ?o :in :session)`: what a view concludes is in the
+    /// primary. The relation and the layer, as written.
     #[error(
-        "{0} holds only what a concept or a view concludes, which is in no layer, so no read of \
+        "{0} holds only what a view concludes, which is in :memory, so no read of \
          it `:in {1}` finds any: write `:in {1}` on the premises of its definition, and read \
          {0} with no `:in`"
     )]
