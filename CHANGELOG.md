@@ -29,7 +29,7 @@ What this changes for you:
   `=` at any depth, as in `([1 _] = [_ 2])`, in a type test such as
   `(natural _)`, as either term of `starts-with`, as the source of a `coalesce`
   and as the `:of` of a `collection-partition`, asserted or under `unless`. It is
-  `Error::Refused` in the notation. In the Rust API it is
+  `Error::BlankInput` in the notation. In the Rust API it is
   `TypeError::BlankInput`, from the compile of a rule and from
   `PremiseQuery::new`.
 - `(?a = _)`, `(?l = [_ 1])`, and a `coalesce` whose fallback or result is a
@@ -2568,6 +2568,28 @@ What this changes for you:
 
 Why: a pull with a small change on each side is the common one, and what it
 fetched followed the shape of the tree and not the change.
+
+### A premise refused for a blank is named as it was written
+
+[#1966](https://github.com/dialog-db/dialog-db/pull/1966), for [#1942](https://github.com/dialog-db/dialog-db/issues/1942).
+
+`(?a > _)` was refused in the engine's words, as `?c0<Value> > _` with no value
+for `with`, at the start of the form that holds it. The refusal now shows the
+premise as it is written, says which part of it needs a value, and is placed at
+the premise.
+
+What this changes for you:
+
+- The refusal is `Error::BlankInput`, with the premise and the part, where it
+  was `Error::Refused`. Each such premise of a form is said, not the first.
+- A blank input of a formula, `({:of _ :with 1} math-sum _)`, is said the same
+  way.
+- A `select` holding a pattern that is set equal to `_`, `({:k ?a} = _)`, answers
+  as a rule with that premise does. It was refused.
+- `Premise::blank_input` in dialog-query says which slot of a premise needs a
+  value and holds a blank.
+
+Why: a refusal has to name what its author wrote, or they cannot act on it.
 
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
