@@ -1133,7 +1133,7 @@ The notation compiles every arithmetic formula, `+ - * /` and the `math/*` names
 }
 ```
 
-**Modulo**: Computes the remainder of division. Produces no result when the divisor is zero.
+**Modulo**: Computes the remainder of division, which has the sign of the number divided: `-7` modulo `3` is `-1`, and `7` modulo `-3` is `1`. Produces no result when the divisor is zero.
 
 ```json
 { 

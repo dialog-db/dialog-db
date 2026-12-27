@@ -61,6 +61,8 @@ mod negated_tests;
 pub mod numbers;
 #[cfg(test)]
 mod optional_layer_tests;
+#[cfg(test)]
+mod recursion_layer_tests;
 pub mod report;
 pub mod scenario;
 #[cfg(test)]
