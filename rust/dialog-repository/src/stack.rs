@@ -213,6 +213,7 @@ use crate::repository::branch::session::Composite;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::Source;
 use crate::schema::Replica;
+use crate::untyped::Untyped;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
 use durable::Durables;
@@ -356,10 +357,13 @@ impl OpenStack {
             self.declared,
             subscriptions.scheduled(),
         );
-        layout.open(head.as_ref(), crate::erased(env)).await?;
+        let opening: Untyped<'_, _> = Box::pin(layout.open(head.as_ref(), crate::erased(env)));
+        opening.await?;
         // A durable layer is where the primary, as the stack read it,
         // points it.
-        layout.durables().refresh(primary.revision(), env).await?;
+        let durables = layout.durables();
+        let refreshing: Untyped<'_, _> = Box::pin(durables.refresh(primary.revision(), env));
+        refreshing.await?;
         // A restored stack starts from the rows the backup holds, and
         // from where the backup saw the primary; a fresh one from
         // nothing, and from the primary's head.
