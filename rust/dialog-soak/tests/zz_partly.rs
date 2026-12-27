@@ -305,6 +305,20 @@ async fn partly(way: &str, ahead: bool) -> Result<()> {
     }
     let branch = replica.branch("main").open().perform(&session).await?;
     let before = branch.revision();
+    let into = async |at: &str, of: &str| -> Result<()> {
+        // A save into the layer that needs nothing of what is away.
+        let wrote = write(&branch, &session, text(Some(LAYER), "doc/kind", of, "a")?).await;
+        branch.refresh(&session).await?;
+        println!(
+            "ZZ {way} {ahead} INTO THE LAYER {at}: {}",
+            match &wrote {
+                Ok(()) => "landed".to_string(),
+                Err(error) => format!("REFUSED {error:?}").chars().take(300).collect(),
+            }
+        );
+        Ok(())
+    };
+    into("before the save", "doc:2000").await?;
     let saved = write(&branch, &session, text(None, "cmd/done", document, "a")?).await;
     branch.refresh(&session).await?;
     let moved = branch.revision() != before;
@@ -327,17 +341,27 @@ async fn partly(way: &str, ahead: bool) -> Result<()> {
                 .map_err(|it| it.to_string())
         );
     }
+    into("after the save, still away", "doc:2001").await?;
+    let near = write(&branch, &session, text(None, "cmd/done", "doc:6", "a")?).await;
+    branch.refresh(&session).await?;
+    println!(
+        "ZZ {way} {ahead} a save of a document that is here: landed {} {:?}",
+        near.is_ok(),
+        seen(&branch).await.map_err(|it| it.to_string())
+    );
     for path in &away {
         if way.ends_with("offline") {
             std::fs::remove_file(path)?;
         }
         rename(aside(path), path)?;
     }
+    into("after it is back, no sync", "doc:2002").await?;
     for of in ["doc:7", "doc:8"] {
         write(&branch, &session, text(None, "other/note", of, "a")?).await?;
         branch.refresh(&session).await?;
         println!("ZZ {way} {ahead} after {:?}", seen(&branch).await?);
     }
+    into("after it fired", "doc:2003").await?;
     Ok(())
 }
 
