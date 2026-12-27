@@ -24,10 +24,10 @@
 //! :session)`; a write naming none is written into the primary, and a
 //! read naming none reads the primary, in a definition as anywhere.
 //!
-//! A name that ends in `*`, `(:grocery/tag* text)`, holds many values a
-//! subject, and any other one: an `assert` of it adds a value, and of
-//! one with no star supersedes the value before. `:cardinality :one`
-//! or `:many` is still read where it agrees with the name
+//! A claim says no count: `:grocery/tag` is the last value where it is
+//! used, and `:grocery/tag*` every one. A name claimed with the star,
+//! `(:grocery/tag* text)`, gives both names too. `:cardinality :one` or
+//! `:many` is still read where it agrees with the name
 //! ([`Claim::starred`], [`Claim::unstarred_many`]). The star is the
 //! short name's, not the attribute's, which is written without it.
 //!
@@ -842,8 +842,8 @@ impl Claim {
     /// written in, its form is the claim with the head of the short name
     /// and the map: one claim, of one reference, in every spelling.
     ///
-    /// A name that ends in `*` holds many values a subject, and any other
-    /// one ([`Claim::starred`]); `:cardinality` need not be said, and a
+    /// A name may end in `*` ([`Claim::starred`]), and gives the relation
+    /// both names either way; `:cardinality` need not be said, and a
     /// name ending in `*` that says `:one` is refused
     /// ([`Error::Cardinality`]). A name with no star that says `:many`,
     /// of a record or a scalar, is refused where the document is
@@ -1137,8 +1137,9 @@ impl Claim {
                                 path(at),
                                 format!(
                                     "{tree} gives `:cardinality` {said}: it is `:one` or \
-                                     `:many`, and need not be said: a name ending in `*`, \
-                                     `:todo/tag*`, holds many values, and any other one"
+                                     `:many`, and need not be said: a use of the name reads \
+                                     the last value, and one ending in `*`, `:todo/tag*`, \
+                                     every one"
                                 ),
                             ));
                         }
@@ -1206,8 +1207,8 @@ impl Claim {
                         tree.to_string(),
                         ":one".into(),
                         format!(
-                            "`:{name}` ends in `*`, which holds many values; for one, name it \
-                             `:{}`; for many, leave `:cardinality` out",
+                            "a claim says no count: leave `:cardinality` out, and use `:{}` for \
+                             the last value and `:{name}` for every one",
                             name.trim_end_matches('*')
                         ),
                     ),
@@ -1217,15 +1218,6 @@ impl Claim {
             (None, true) => Cardinality::Many,
             (None, false) => Cardinality::One,
         };
-        // A position holds every member written at it (the engine keeps
-        // a sequence many a position), so a positional relation is named
-        // with the star that says so.
-        if value.positional() && !starred {
-            return Err((
-                name_at,
-                Error::UnstarredPosition(tree.to_string(), format!(":{name}*")),
-            ));
-        }
         let claim = Claim {
             name: name.to_string(),
             value,
@@ -1260,6 +1252,54 @@ impl Claim {
         spelled(&self.form)
     }
 
+    /// The claim, once for each name a use may give its relation: with no
+    /// star, of the last value, and with one, of every value. A position
+    /// holds every member written at it, so a positional collection has its
+    /// starred name alone; and what a concept infers, or Dialog itself
+    /// names, is of the one name it has.
+    pub(crate) fn names(&self) -> Vec<Claim> {
+        if self.concept || dialogs(&self.name) {
+            return vec![self.clone()];
+        }
+        let bare = self.name.trim_end_matches('*');
+        let last = self.named(bare, Cardinality::One);
+        let every = self.named(&format!("{bare}*"), Cardinality::Many);
+        match self.value.positional() {
+            true => vec![every],
+            false => vec![last, every],
+        }
+    }
+
+    /// The claim under the name `name`, a use of which reads `cardinality`.
+    fn named(&self, name: &str, cardinality: Cardinality) -> Claim {
+        if self.name == name {
+            return self.clone();
+        }
+        Claim {
+            name: name.to_string(),
+            cardinality,
+            form: self.form_of(name),
+            ..self.clone()
+        }
+    }
+
+    /// Its form with `name` for its name, saying no count.
+    fn form_of(&self, name: &str) -> Syntax {
+        let mut form = self.form.clone();
+        if let Syntax::Application(_, operand) = &mut form {
+            for part in &mut operand.items {
+                match part {
+                    Syntax::Application(relation, _) => **relation = super::keyword(name),
+                    // What the older spelling says of the count is of the
+                    // name it was written with.
+                    Syntax::Map(said) => said.retain(|(key, _)| member(key) != Some("cardinality")),
+                    _ => {}
+                }
+            }
+        }
+        form
+    }
+
     /// Whether its name ends in `*`: it holds many values a subject.
     pub fn starred(&self) -> bool {
         self.name.ends_with('*')
@@ -1281,8 +1321,8 @@ impl Claim {
                 spelled(&self.form).to_string(),
                 ":many".into(),
                 format!(
-                    "`:{}` has no `*`, which holds one value; for many, name it `:{}*` where it \
-                     is declared and where it is used, and leave `:cardinality` out",
+                    "a claim says no count: leave `:cardinality` out, and use `:{}` for the \
+                     last value and `:{}*` for every one",
                     self.name, self.name
                 ),
             )
@@ -1344,13 +1384,17 @@ impl Claim {
         })
     }
 
-    /// What tells this claim from another of its name: a concept's its
-    /// attribute, as its shape is that of whichever definitions are held.
+    /// What tells this claim from another of its relation, the same for both
+    /// of the relation's [names](Self::names): a concept's its attribute, as
+    /// its shape is that of whichever definitions are held.
     #[cfg(feature = "repository")]
     pub(crate) fn told_by(&self) -> String {
         match self.concept {
             true => self.the.clone(),
-            false => self.form.to_string(),
+            false => {
+                let form = self.form_of(self.name.trim_end_matches('*'));
+                form.to_string()
+            }
         }
     }
 
@@ -2087,6 +2131,11 @@ impl Relations {
     /// replaces no other, whatever documents read apart from its own claimed
     /// the name for ([`admit`](Self::admit)).
     pub(crate) fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
+        (claim.names().iter()).find_map(|claim| self.supplanted_of_name(claim))
+    }
+
+    /// [`supplanted`](Self::supplanted), of the claims of `claim`'s own name.
+    fn supplanted_of_name(&self, claim: &Claim) -> Option<&Claim> {
         let claims = self.claims.get(&claim.name)?;
         let claims = claims.iter().filter(|known| self.answers_to(known));
         let same = |known: &Claim| match (known.concept, claim.concept) {
@@ -2131,7 +2180,18 @@ impl Relations {
     /// infers is identified by its name alone, not by the type inferred
     /// for it, and replaces the one a concept inferred for that name
     /// before ([`infer`](Self::infer)).
+    ///
+    /// A claim says no count, so one an author wrote is of both its names,
+    /// `:todo/tag` and `:todo/tag*`, whichever it was written with
+    /// ([`Claim::names`]).
     pub fn declare(&mut self, claim: Claim) {
+        for claim in claim.names() {
+            self.declare_name(claim);
+        }
+    }
+
+    /// Declare `claim` for the name it has, and no other.
+    fn declare_name(&mut self, claim: Claim) {
         let name = claim.name.clone();
         let claims = Arc::make_mut(self.claims.entry(name.clone()).or_default());
         if let Some(own) = &mut self.own.0 {
@@ -2169,22 +2229,43 @@ impl Relations {
         self.own = Uncompared(Some(Own::default()));
     }
 
-    /// The claims in force of each name.
+    /// The claims in force of each relation, once for both of its
+    /// [names](Claim::names): by the one with no star, where it has that.
     #[cfg(feature = "repository")]
-    pub(crate) fn in_force(&self) -> impl Iterator<Item = (&String, &[Claim])> {
-        let claims = self.claims.iter();
-        claims.map(|(name, claims)| (name, claims.as_slice()))
+    pub(crate) fn in_force(&self) -> impl Iterator<Item = (&String, Vec<&Claim>)> {
+        let relations = self.claims.iter().filter(|(name, _)| {
+            let last = name.strip_suffix('*');
+            last.is_none_or(|last| !self.claims.contains_key(last))
+        });
+        relations.map(|(name, claims)| {
+            let mut claims: Vec<&Claim> = claims.iter().collect();
+            let every = self.claims.get(&format!("{name}*")).into_iter();
+            for claim in every.flat_map(|claims| claims.iter()) {
+                let known = |known: &&Claim| {
+                    known.the == claim.the
+                        && known.concept == claim.concept
+                        && (known.concept || known.same_signature(claim))
+                };
+                if !claims.iter().any(known) {
+                    claims.push(claim);
+                }
+            }
+            (name, claims)
+        })
     }
 
-    /// Declare none of `hidden`, claims by their name and [what tells each
-    /// apart](Claim::told_by).
+    /// Declare none of `hidden`, claims by the name of their relation, either
+    /// one, and [what tells each apart](Claim::told_by).
     #[cfg(feature = "repository")]
     pub(crate) fn hide(&mut self, hidden: &BTreeSet<(String, String)>) {
-        let mut of: BTreeMap<&String, BTreeSet<&String>> = BTreeMap::new();
+        let mut of: BTreeMap<String, BTreeSet<&String>> = BTreeMap::new();
         for (name, told) in hidden {
-            of.entry(name).or_default().insert(told);
+            let last = name.trim_end_matches('*');
+            for name in [last.to_string(), format!("{last}*")] {
+                of.entry(name).or_default().insert(told);
+            }
         }
-        for (name, hidden) in of {
+        for (name, hidden) in &of {
             if let Some(claims) = self.claims.get_mut(name) {
                 let claims = Arc::make_mut(claims);
                 claims.retain(|claim| !hidden.contains(&claim.told_by()));
@@ -2592,36 +2673,6 @@ impl Relations {
         }
     }
 
-    /// The attribute of every claim of cardinality one: a relation a read
-    /// of which the engine elects one value a subject of. An unstarred
-    /// concept's claim is one (it elects one whole candidate across its
-    /// definitions, `design/notation-integration.md`, A1); a claim that
-    /// says `:cardinality :many` is many whatever its name.
-    pub fn functional(&self) -> std::collections::BTreeSet<String> {
-        self.claims
-            .values()
-            .flat_map(|claims| claims.iter())
-            .filter(|claim| claim.cardinality == Cardinality::One)
-            .map(|claim| claim.the.clone())
-            .collect()
-    }
-
-    /// The claim already declared over `claim`'s attribute with the other
-    /// cardinality, where `claim` is one a document writes: the one a
-    /// concept infers is the notation's own.
-    pub(crate) fn uncardinal(&self, claim: &Claim) -> Option<&Claim> {
-        if claim.concept {
-            return None;
-        }
-        let mut known = self.claims.values().flat_map(|claims| claims.iter());
-        known.find(|known| {
-            !known.concept
-                && known.the == claim.the
-                && known.cardinality != claim.cardinality
-                && self.answers_to(known)
-        })
-    }
-
     /// The claims that keep their facts under `attribute`, every short
     /// name's.
     pub(crate) fn kept_under(&self, attribute: &str) -> Vec<&Claim> {
@@ -2718,7 +2769,7 @@ impl Relations {
     /// ([`transient`](Self::transient)).
     pub(crate) fn declare_transient(&mut self, claim: Claim, fold: String) {
         self.transient.push((claim.name.clone(), fold));
-        self.declare(claim);
+        self.declare_name(claim);
     }
 
     /// Forget the claims and the answers [`declare_transient`]
@@ -2830,6 +2881,15 @@ impl Relations {
             .iter()
             .find(|near| near.as_str() != name && !self.claims(near).is_empty())
         {
+            Some(near)
+                if near.trim_end_matches('*') == name
+                    && self
+                        .claims(near)
+                        .iter()
+                        .any(|claim| claim.value.positional()) =>
+            {
+                Error::UnstarredPosition(format!(":{name}"), format!(":{near}"))
+            }
             Some(near) => Error::Misnamed(format!(":{name}"), format!(":{near}")),
             None => Error::Undeclared(format!(":{name}")),
         }

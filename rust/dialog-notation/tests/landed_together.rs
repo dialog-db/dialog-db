@@ -1590,8 +1590,9 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
 ///
 /// What is asked for beside the rest may lie across the end of a block, whose
 /// next one is only then known to be wanted. Where that is, is by the
-/// identities of the authors, so it is told from a wait by its not being so on
-/// each of three trees.
+/// identities of the authors and the names of the relations, so it is told from a
+/// wait by its not being so on each of ten trees. An elected record, whose index
+/// has two entries for a rule, meets it in about one tree of five.
 ///
 /// Each is measured beside the same documents without the peer's, on the same
 /// tree, by a replica of its own.
@@ -1616,7 +1617,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
     let _uncounted = simulation::uncounted().await;
     const NAMES: &str = "(claim :k/n :the BY/n :as text) (claim :k/i :the BY/i :as natural) \
                          (claim :k/end :the BY/end :as {:item entity})";
-    const TREES: usize = 3;
+    const TREES: usize = 10;
     const GONE: &str = "a concept of no rule";
     const MINE: [(&str, &str); 6] = [
         (GONE, "(assert (?t :app.o/gone ?n) (?t :k/n ?n))"),
@@ -2025,6 +2026,64 @@ async fn it_reads_a_form_by_the_type_its_author_claimed() -> Result<()> {
             assert_eq!(refusals(document), [], "{text}: {order:?}");
             let meant = stored.get(text).cloned().unwrap_or_default();
             assert_eq!(rules(document), meant, "{text}: {order:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A claim gives a relation two names, `:a/x` for its last value and `:a/x*`
+/// for every one, whichever it was written with. So two documents that claim
+/// the two under one attribute claim one relation, and neither refuses the
+/// other or a use of either name. Under attributes of their own they are two
+/// claims of one name, which one author is refused ([`Error::Supplants`]) and
+/// a peer is not: both documents are in force, each form read by the claim its
+/// author knew, and a new use of the name is told of both.
+#[dialog_common::test]
+async fn it_reads_the_two_names_of_a_relation_as_one() -> Result<()> {
+    let mine = "(claim :a/x :the app.one/x :as text) (claim :u/r :the app.one/r :as text)";
+    let last = "(assert (?t :u/r ?p) (?t :a/x ?p))";
+    let every = "(assert (?t :u/s* ?p) (?t :a/x* ?p))";
+    for (attribute, one) in [("app.one/x", true), ("app.two/x", false)] {
+        let theirs =
+            format!("(claim :a/x* :the {attribute} :as text) (claim :u/s :the app.two/s :as text)");
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut stored = BTreeMap::new();
+        for (claims, form) in [(mine, last), (&theirs, every)] {
+            let mut author = Analyzer::new()?;
+            for text in [claims, form] {
+                let checked = taken(check(&author, text))?;
+                stored.insert(text, rules(&checked));
+                apply(&mut author, &branch, &checked, &env).await?;
+            }
+        }
+        for order in orders(&[mine, last, &theirs, every]) {
+            let mut analyzer = Analyzer::new()?;
+            let documents = landed(&mut analyzer, &branch, &order, &env).await?;
+            for (text, document) in order.iter().zip(&documents) {
+                assert_eq!(refusals(document), [], "{text}: {order:?}");
+                assert_eq!(&rules(document), &stored[text], "{text}: {order:?}");
+            }
+            for select in ["(select (?t :a/x ?p))", "(select (?t :a/x* ?p))"] {
+                let said = refusals(&check(&analyzer, select));
+                let right = match one {
+                    true => said.is_empty(),
+                    false => {
+                        matches!(&said[..], [Error::Several(_, claims, _)] if claims.len() == 2)
+                    }
+                };
+                assert!(right, "{select}: {said:?}: {order:?}");
+            }
+            // One author who knows the first is refused the second.
+            let mut knowing = Analyzer::new()?;
+            knowing.applied(&taken(check(&knowing, mine))?);
+            let said = refusals(&check(&knowing, &theirs));
+            assert_eq!(
+                matches!(&said[..], [Error::Supplants(..)]),
+                !one,
+                "{said:?}"
+            );
         }
     }
     Ok(())

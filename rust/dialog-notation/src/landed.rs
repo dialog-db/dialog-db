@@ -1775,7 +1775,7 @@ impl<'a> Readings<'a> {
                 if !words.contains(bare(name)) {
                     continue;
                 }
-                let told: Vec<String> = claims.iter().map(Claim::told_by).collect();
+                let told: Vec<String> = claims.iter().map(|claim| claim.told_by()).collect();
                 if let [only] = &told[..] {
                     single.push((name.clone(), only.clone()));
                     continue;
@@ -2326,7 +2326,7 @@ impl<'a> Readings<'a> {
             if claims.len() > 1 {
                 several.insert(bare(name));
             }
-            let claims: Vec<String> = claims.iter().map(Claim::told_by).collect();
+            let claims: Vec<String> = claims.iter().map(|claim| claim.told_by()).collect();
             let without = |hide: &dyn Fn(&String) -> bool| -> Hidden {
                 let hidden = claims.iter().filter(|claim| hide(claim));
                 hidden.map(|claim| (name.clone(), claim.clone())).collect()
