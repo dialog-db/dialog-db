@@ -1,0 +1,408 @@
+//! A read from outside a cycle of rules asks whether a fact of it was deduced:
+//! it answers as it does of the same rules drawn out into a chain with no
+//! cycle. One that names the cause, the same constant for every fact, does not
+//! fail either, and a replica that pulls the two halves from two others goes on
+//! committing.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_corpus::{Entity, Relation as CorpusRelation, Value};
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
+use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
+use dialog_query::{
+    AttributeQuery, AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Proposition,
+    Relation, Term,
+};
+use serde_json::{Value as Json, json};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::test_repo;
+use crate::{Branch, Download};
+
+fn relation(the: &str) -> Relation {
+    Relation::from(the.parse::<CorpusRelation>().expect("a relation"))
+}
+
+fn variable(name: &str) -> Json {
+    json!({ "?": { "name": name } })
+}
+
+fn entity(name: &str) -> Entity {
+    format!("id:{name}").parse().expect("an entity")
+}
+
+fn claim(the: &str, of: &str, is: &str) -> AttributeStatement {
+    AttributeStatement {
+        the: relation(the),
+        of: entity(of),
+        is: Value::String(is.into()),
+        cardinality: Some(Cardinality::Many),
+    }
+}
+
+/// `to(this) = value` for each `from(this) = value`, `to` under `cardinality`.
+fn copies(to: &str, from: &str, cardinality: &str) -> Result<DeductiveRule> {
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "when": [{
+            "assert": { "with": { "value": { "the": from, "as": "text:", "cardinality": "many" } } },
+            "where": { "this": variable("this"), "value": variable("value") }
+        }],
+        "deduce": [{
+            "attribute": { "the": to, "as": "text:", "cardinality": cardinality },
+            "of": variable("this"),
+            "is": variable("value")
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// The rules of a ring: `ring/a` holds what `ring/source` does, and what it
+/// holds comes back to it by `ring/b`.
+fn ring() -> Result<Vec<DeductiveRule>> {
+    Ok(vec![
+        copies("ring/a", "ring/source", "many")?,
+        copies("ring/b", "ring/a", "many")?,
+        copies("ring/a", "ring/b", "many")?,
+    ])
+}
+
+/// The variables `query` binds, of those [`asks`] names.
+fn bound(query: &AttributeQuery) -> Vec<&'static str> {
+    let names = [
+        ("this", query.of().name()),
+        ("value", query.is().name()),
+        ("deduced", query.deduced().name()),
+        ("cause", query.cause().name()),
+    ];
+    let bound = names.into_iter().filter(|(_, named)| named.is_some());
+    bound.map(|(name, _)| name).collect()
+}
+
+/// A read of `the`, of `of` where given, asking `deduced`, and naming the cause.
+fn asks(
+    the: &str,
+    of: Option<&str>,
+    cardinality: Cardinality,
+    deduced: Term<bool>,
+    cause: bool,
+) -> AttributeQuery {
+    AttributeQuery::new(
+        Term::from(relation(the)),
+        match of {
+            Some(of) => Term::from(entity(of)),
+            None => Term::<Entity>::var("this"),
+        },
+        Term::var("value"),
+        match cause {
+            true => Term::var("cause"),
+            false => Term::blank(),
+        },
+        Some(cardinality),
+    )
+    .with_deduced(deduced)
+}
+
+fn spelled(rows: Vec<PremiseRow>, select: &[&str]) -> Vec<String> {
+    let mut spelled: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let of = |name: &&str| match row.get(name) {
+                Some(Value::String(text)) => text.clone(),
+                Some(Value::Entity(entity)) => entity.to_string(),
+                Some(other) => format!("{other:?}"),
+                None => "-".to_string(),
+            };
+            select.iter().map(of).collect::<Vec<_>>().join(" ")
+        })
+        .collect();
+    spelled.sort();
+    spelled
+}
+
+async fn rows<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    read: AttributeQuery,
+) -> Result<Vec<String>> {
+    let select = bound(&read);
+    let query = PremiseQuery::new(vec![read.into()], select.iter().copied())?;
+    let rows = branch
+        .query()
+        .select(query)
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(spelled(rows, &select))
+}
+
+async fn commit<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    claims: Vec<AttributeStatement>,
+) -> Result<()> {
+    let mut transaction = branch.transaction();
+    for claim in claims {
+        transaction = transaction.assert(claim);
+    }
+    transaction.commit().publish().perform(session).await?;
+    Ok(())
+}
+
+async fn install<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    rules: &[DeductiveRule],
+) -> Result<()> {
+    let mut transaction = branch.transaction();
+    for rule in rules {
+        transaction = transaction.assert(rule);
+    }
+    transaction.commit().publish().perform(session).await?;
+    Ok(())
+}
+
+/// Every way of asking is answered of `ring/a` as of `chain/a`, which the same
+/// rules derive without a cycle: once round is as far as a value goes.
+async fn alike_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    for head in ["many", "one"] {
+        let branch = repository.branch(head).open().perform(session).await?;
+        install(
+            &branch,
+            session,
+            &[
+                copies("ring/a", "ring/source", head)?,
+                copies("ring/b", "ring/a", "many")?,
+                copies("ring/a", "ring/b", head)?,
+                copies("chain/first", "ring/source", "many")?,
+                copies("chain/b", "chain/first", "many")?,
+                copies("chain/a", "ring/source", head)?,
+                copies("chain/a", "chain/b", head)?,
+            ],
+        )
+        .await?;
+        let stored = |of: &str, is: &str| {
+            let places = ["ring/a", "chain/a", "chain/first"];
+            places.map(|the| claim(the, of, is)).to_vec()
+        };
+        commit(&branch, session, vec![claim("ring/source", "a", "one")]).await?;
+        let both = vec![
+            claim("ring/source", "a", "two"),
+            claim("ring/source", "b", "three"),
+        ];
+        commit(&branch, session, both).await?;
+        commit(&branch, session, stored("a", "one")).await?;
+        commit(&branch, session, stored("c", "four")).await?;
+
+        for cardinality in [Cardinality::Many, Cardinality::One] {
+            for of in [None, Some("a"), Some("c")] {
+                for deduced in [Term::from(true), Term::from(false), Term::var("deduced")] {
+                    for cause in [false, true] {
+                        let read = |the| asks(the, of, cardinality, deduced.clone(), cause);
+                        let found = rows(&branch, session, read("ring/a")).await?;
+                        assert_eq!(
+                            found,
+                            rows(&branch, session, read("chain/a")).await?,
+                            "{head} {cardinality:?} {of:?} {deduced:?} {cause}"
+                        );
+                        assert!(!found.is_empty(), "{head} {of:?} {deduced:?}");
+                    }
+                }
+            }
+        }
+        let read = |deduced: bool| {
+            let deduced = Term::from(deduced);
+            asks("ring/a", None, Cardinality::Many, deduced, false)
+        };
+        assert_eq!(
+            rows(&branch, session, read(true)).await?,
+            ["id:a one", "id:a two", "id:b three", "id:c four"]
+        );
+        assert_eq!(
+            rows(&branch, session, read(false)).await?,
+            ["id:a one", "id:c four"]
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_answers_of_a_cycle_as_of_a_chain_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    alike_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_of_a_cycle_as_of_a_chain_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    alike_scenario(&session, &peer).await
+}
+
+/// `ring/seen(this) = value` for each `ring/a(this) = value` that was deduced,
+/// or, where `cause`, that `ring/source` holds, the two joined on their
+/// cause, which is the same constant for every fact.
+fn effect(cause: bool) -> Result<InductiveRule> {
+    let mut when = vec![serde_json::to_value(Proposition::from(asks(
+        "ring/a",
+        None,
+        Cardinality::Many,
+        if cause {
+            Term::blank()
+        } else {
+            Term::from(true)
+        },
+        cause,
+    )))?];
+    if cause {
+        when.push(serde_json::to_value(Proposition::from(
+            AttributeQuery::new(
+                Term::from(relation("ring/source")),
+                Term::<Entity>::var("this"),
+                Term::var("value"),
+                Term::var("cause"),
+                Some(Cardinality::Many),
+            ),
+        ))?);
+    }
+    let descriptor: InduceDescriptor = serde_json::from_value(json!({
+        "when": when,
+        "induce": { "assert": [{
+            "attribute": { "the": "ring/seen", "as": "text:", "cardinality": "many" },
+            "of": variable("this"),
+            "is": variable("value")
+        }] }
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// One replica saves an effect that asks of `ring/a`, another the ring. Each is
+/// accepted, and whichever pulls the other goes on: a commit of an unrelated
+/// fact lands, and the effect fires on what the ring derives after. So does one
+/// that saves both itself.
+async fn effect_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let plain = |the: &str| asks(the, None, Cardinality::Many, Term::blank(), false);
+    for cause in [false, true] {
+        for way in ["effect pulls", "ring pulls", "effect first", "ring first"] {
+            let named = |it: &str| format!("{}-{cause}-{it}", way.replace(' ', "-"));
+            let (one, other) = (named("one"), named("other"));
+            let one = repository
+                .branch(one.as_str())
+                .open()
+                .perform(session)
+                .await?;
+            commit(&one, session, vec![claim("ring/source", "old", "old")]).await?;
+            let other = match way {
+                "effect pulls" | "ring pulls" => {
+                    let other = repository.branch(other.as_str());
+                    let other = other.open().perform(session).await?;
+                    let pulled = other.pull(Download::MinimalRanges).from(&one);
+                    pulled.perform(session).await?;
+                    other
+                }
+                _ => one.clone(),
+            };
+            if way == "ring first" {
+                install(&other, session, &ring()?).await?;
+            }
+            let saved = one.transaction().assert(&effect(cause)?).commit().publish();
+            saved.perform(session).await?;
+            if way != "ring first" {
+                install(&other, session, &ring()?).await?;
+            }
+            let (here, there) = match way {
+                "ring pulls" => (&other, &one),
+                _ => (&one, &other),
+            };
+            if way.ends_with("pulls") {
+                let pulled = here.pull(Download::MinimalRanges).from(there);
+                pulled.perform(session).await?;
+            }
+
+            commit(here, session, vec![claim("ring/apart", "new", "apart")]).await?;
+            assert_eq!(
+                rows(here, session, plain("ring/apart")).await?,
+                ["id:new apart"],
+                "{way} {cause}"
+            );
+            commit(here, session, vec![claim("ring/source", "new", "new")]).await?;
+            let seen = rows(here, session, plain("ring/seen")).await?;
+            assert!(
+                seen.contains(&"id:new new".to_string()),
+                "{way} {cause}: {seen:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_commits_beside_an_effect_that_asks_of_a_cycle_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    effect_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_commits_beside_an_effect_that_asks_of_a_cycle_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    effect_scenario(&session, &peer).await
+}
+
+/// A subscription that asks follows a fact as it comes to be deduced, stored
+/// beside it, and no longer deduced: each poll says what a new query would.
+#[dialog_common::test]
+async fn it_follows_whether_a_fact_of_a_cycle_was_deduced() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repository = test_repo(&session, &peer).await;
+    for asked in [Term::from(true), Term::from(false), Term::var("deduced")] {
+        let name = format!("{asked:?}").replace(|it: char| !it.is_ascii_alphanumeric(), "-");
+        let branch = repository
+            .branch(name.as_str())
+            .open()
+            .perform(&session)
+            .await?;
+        install(&branch, &session, &ring()?).await?;
+        let read = || asks("ring/a", None, Cardinality::Many, asked.clone(), false);
+        let select = bound(&read());
+        let mut subscription = branch.subscribe(PremiseQuery::new(
+            vec![read().into()],
+            select.iter().copied(),
+        )?);
+        let mut held: Vec<String> = Vec::new();
+        for turn in 0..6 {
+            let source = claim("ring/source", "a", "one");
+            let stored = claim("ring/a", "a", "one");
+            let transaction = branch.transaction();
+            let transaction = match turn {
+                0 => transaction.assert(claim("ring/apart", "a", "apart")),
+                1 => transaction.assert(source),
+                2 => transaction.assert(stored),
+                3 => transaction.retract(source),
+                4 => transaction.assert(claim("ring/source", "b", "two")),
+                _ => transaction.retract(stored),
+            };
+            transaction.commit().publish().perform(&session).await?;
+            if let Some(change) = subscription.poll(&session).await? {
+                let gone = spelled(change.retracted, &select);
+                held.retain(|row| !gone.contains(row));
+                held.extend(spelled(change.asserted, &select));
+                held.sort();
+            }
+            assert_eq!(
+                held,
+                rows(&branch, &session, read()).await?,
+                "{asked:?} after {turn}"
+            );
+        }
+    }
+    Ok(())
+}
