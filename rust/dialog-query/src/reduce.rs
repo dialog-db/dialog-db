@@ -1386,6 +1386,45 @@ mod tests {
         assert_eq!(stands(Aggregator::Count, none).await, Some(at(9)));
     }
 
+    /// A value several rows hold is ranked by the facts behind all of them,
+    /// and stands as they do together: `7` is drawn from a newer fact than
+    /// `8`, though the row of it that cites the newest is not. A fact behind
+    /// the other value does not count.
+    #[dialog_common::test]
+    async fn it_ranks_a_value_by_every_row_that_holds_it() {
+        use dialog_corpus::history::Edition;
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let read = |x: u128, standing: Standing| {
+            let mut row = row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", Some(Value::UnsignedInt(x))),
+            ]);
+            row.cite_variable_standing(&Arc::from("x"), standing);
+            row
+        };
+        let rows = [
+            read(7, at(1).beside(&at(9))),
+            read(8, at(4).beside(&at(9))),
+            read(7, at(5)),
+        ];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            for (apply, value, stands) in [
+                (Aggregator::Last, 7, at(5).beside(&at(9))),
+                (Aggregator::Min, 7, at(5).beside(&at(9))),
+                (Aggregator::Max, 8, at(4).beside(&at(9))),
+            ] {
+                let entry = ReduceEntry::new("n", apply, Term::var("x"));
+                let rows = order.map(|at| rows[at].clone()).to_vec();
+                let folded = Reduce::new(vec!["dept".to_string()], vec![entry])
+                    .fold(selection(rows))
+                    .await
+                    .unwrap();
+                assert_eq!(present(&folded[0], "n"), Value::UnsignedInt(value));
+                assert_eq!(folded[0].standing_of("n"), Some(stands), "{apply:?}");
+            }
+        }
+    }
+
     /// One number held as two types is one distinct value, and one
     /// group, whatever order its rows arrive in; the group's key reads
     /// as the narrowest type, the natural.

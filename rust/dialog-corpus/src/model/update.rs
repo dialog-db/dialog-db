@@ -2564,6 +2564,11 @@ mod tests {
         assert!(!one.raises(&both) && !other.raises(&both));
         assert_eq!(raised(at(2), &at(3)), at(3));
         assert_eq!(raised(at(3), &at(2)), at(3));
+
+        // Where none is drawn from another claim than its newest, the
+        // greatest is all of them raised together.
+        assert!(older.is_drawn_apart() && !at(5).is_drawn_apart());
+        assert_eq!(older.computed(), at(5));
     }
 
     /// Between claims that stand equal, `last` elects by the hash of the
