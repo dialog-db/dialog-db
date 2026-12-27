@@ -1046,7 +1046,7 @@ impl Reading<'_> {
 
 /// Where a durable layer stands, for telling whether its rules changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Placed {
+pub(crate) enum Placed {
     /// At this tree, or at none yet.
     At(Option<Blake3Hash>),
     /// At a claim this replica cannot read.

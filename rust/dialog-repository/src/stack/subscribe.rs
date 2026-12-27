@@ -93,7 +93,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::sync::Notify;
 
-use crate::repository::branch::subscription::{Check, Rules};
+use crate::repository::branch::{Check, Rules};
 use crate::{Delta, OpenStackEnv, Stack, Subscription};
 
 pub use dialog_query::QueryHash;
@@ -392,7 +392,8 @@ enum Looking {
 
 impl<Q> Shared<Q>
 where
-    Q: Application,
+    Q: Application + Clone + ConditionalSync,
+    Q::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
 {
     /// What the polls so far believed; `None` while one runs, which asks for
     /// a look itself once it is done.

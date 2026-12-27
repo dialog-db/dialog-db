@@ -187,6 +187,7 @@ pub use subscribe::{QueryHash, Subscriber};
 pub use sync::{SyncEnv, SyncError, SyncStack};
 pub use transaction::{StackBatch, StackBatchPublish, StackCommit, StackPublish, StackTransaction};
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dialog_capability::{Fork, Provider};
