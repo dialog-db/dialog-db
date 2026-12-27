@@ -2881,26 +2881,29 @@ pub(crate) const PARTITION: &str = "collection-partition";
 /// ?kind :text ?text})`.
 pub(crate) const KEY_FORMULAS: [&str; 2] = ["key-part", "separator-part"];
 
+/// The engine's own schema of `name`, one of its sources of rows ([`CELLS`]).
+fn source_schema(name: &str) -> Option<Schema> {
+    let engine = engine(name)?;
+    let formula = FormulaQuery::registered()
+        .into_iter()
+        .find_map(|(known, schema)| (known == engine).then_some(schema));
+    formula.or_else(|| {
+        let blank = json!({ "assert": engine, "where": {} });
+        let resolver: ResolverQuery = serde_json::from_value(blank).ok()?;
+        Some(resolver.schema())
+    })
+}
+
 /// The cells of each of the engine's sources of rows a premise names, the
 /// resolvers ([`RESOLVERS`]) and [`KEY_FORMULAS`], by its short name: the
 /// word of each cell's type, as the engine declares it.
 static CELLS: LazyLock<BTreeMap<&'static str, BTreeMap<String, &'static str>>> =
     LazyLock::new(|| {
-        let formulas: BTreeMap<&str, Schema> = FormulaQuery::registered().into_iter().collect();
-        let schema = |name: &str| {
-            let engine = engine(name)?;
-            if let Some(schema) = formulas.get(engine) {
-                return Some(schema.clone());
-            }
-            let blank = json!({ "assert": engine, "where": {} });
-            let resolver: ResolverQuery = serde_json::from_value(blank).ok()?;
-            Some(resolver.schema())
-        };
         RESOLVERS
             .into_iter()
             .chain(KEY_FORMULAS)
             .filter_map(|name| {
-                let schema = schema(name)?;
+                let schema = source_schema(name)?;
                 let cells = schema.iter().filter_map(|(cell, field)| {
                     let kind = field.content_type()?;
                     let word = [
@@ -5649,6 +5652,22 @@ mod tests {
             steps("(rule (report (xyz.a {:of ?a :n ?n})) (xyz.a {:of ?a :n ?n}) (unless (xyz.b {:of ?a :n _})))")
                 .is_ok()
         );
+    }
+
+    /// A cell of a type the notation has no word for would be left out of what
+    /// a read gives, without a word.
+    #[test]
+    fn it_knows_every_cell_a_source_of_rows_gives() {
+        for name in RESOLVERS.into_iter().chain(KEY_FORMULAS) {
+            let schema = source_schema(name).expect("a schema of the engine");
+            let given: Vec<_> = schema.iter().map(|(cell, _)| cell.to_string()).collect();
+            let known = cells(name).expect("a source of rows");
+            assert!(!given.is_empty(), "{name}");
+            for cell in &given {
+                assert!(known.contains_key(cell), "{name} gives {cell}");
+            }
+            assert_eq!(known.len(), given.len(), "{name}");
+        }
     }
 
     #[test]
