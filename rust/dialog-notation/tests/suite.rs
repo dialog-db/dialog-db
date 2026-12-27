@@ -246,6 +246,8 @@ mod live_in_layers;
 mod lone_of_member;
 #[path = "lower.rs"]
 mod lower;
+#[path = "made_numbers.rs"]
+mod made_numbers;
 #[path = "many_negated.rs"]
 mod many_negated;
 #[path = "match_bound.rs"]
@@ -262,6 +264,8 @@ mod mutual_concepts;
 mod narrowing;
 #[path = "natural_and_integer.rs"]
 mod natural_and_integer;
+#[path = "never_holds.rs"]
+mod never_holds;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]

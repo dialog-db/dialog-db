@@ -351,18 +351,25 @@ where
         edition: Option<memory::Edition<Vec<u8>>>,
         check: fn(&T) -> Result<(), ResolveError>,
     ) -> Result<(), ResolveError> {
-        request.read(match edition {
-            None => None,
-            Some(raw) => {
-                let content = self.decode(&raw.content).await?;
-                check(&content)?;
-                Some(memory::Edition {
-                    content,
-                    version: raw.version,
-                })
-            }
-        });
+        request.read(self.accept(edition, check).await?);
         Ok(())
+    }
+
+    /// `edition` decoded, where `check` accepts its content.
+    pub(super) async fn accept(
+        &self,
+        edition: Option<memory::Edition<Vec<u8>>>,
+        check: fn(&T) -> Result<(), ResolveError>,
+    ) -> Result<Option<Edition<T>>, ResolveError> {
+        let Some(raw) = edition else {
+            return Ok(None);
+        };
+        let content = self.decode(&raw.content).await?;
+        check(&content)?;
+        Ok(Some(memory::Edition {
+            content,
+            version: raw.version,
+        }))
     }
 }
 

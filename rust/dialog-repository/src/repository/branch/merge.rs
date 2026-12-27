@@ -79,7 +79,7 @@ where
 {
     let mut lost = lost;
     for _ in 0..RETRY_LIMIT {
-        super::resolve_readable(&branch.revision, env).await?;
+        super::resolve_readable(&branch.revision, branch.shown(), env).await?;
         let head = branch.revision.checkpoint();
         let Some(theirs) = branch.revision() else {
             // The head was emptied under the commit; there is nothing to
@@ -119,7 +119,8 @@ where
 
         let (merged, merged_context) =
             merged(branch, base.as_ref(), &mine, (&theirs, sound), context, env).await?;
-        match head.publish(merged.clone(), env).await {
+        let moved = |landed: &mut dyn FnMut()| branch.shown().moved(&merged, landed);
+        match head.publish_as(merged.clone(), env, moved).await {
             Ok(()) => {
                 branch.owed().pass(&merged);
                 branch.contexts().insert(merged.version(), merged_context);
