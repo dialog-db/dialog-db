@@ -452,6 +452,38 @@ async fn it_draws_a_constant_as_the_same_value_of_a_row() -> Result<()> {
     Ok(())
 }
 
+/// `true` written in the template is what a row's `true` is in the same
+/// attribute: its text in one that reads a boolean as text, `aria-pressed`,
+/// where an empty one says nothing, and the attribute there with no value in
+/// any other.
+#[dialog_common::test]
+async fn it_draws_true_as_a_rows_true_in_the_same_attribute() -> Result<()> {
+    const PRESSED: &str = r#"
+        (claim :thing/on :the xyz.thing/on :as boolean)
+        (claim :thing/item :the xyz.thing/item :as {:html any})
+        (view/html (?t :thing/item ?item)
+          (?t :thing/on ?on)
+          (?item = [:p [:b {:aria-pressed true :data-lit true :hidden true}]
+                       [:b {:aria-pressed ?on :data-lit ?on :hidden ?on}]]))"#;
+    let select = "(select (?t :thing/item {:html ?item}))";
+    let on = r#"<b aria-pressed="true" data-lit="true" hidden=""></b>"#;
+    let off = r#"<b aria-pressed="false" data-lit="false"></b>"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, PRESSED).await?;
+    write(&mut notebook, "(assert (thing:1 :thing/on true))").await?;
+    let mut drawing = drawing(&mut notebook, select).await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(drawing.html.host().render(), format!("<p>{on}{on}</p>"));
+    assert_eq!(
+        once(&notebook, PRESSED, select).await?,
+        format!("<p>{on}{on}</p>")
+    );
+    write(&mut notebook, "(assert (thing:1 :thing/on false))").await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(drawing.html.host().render(), format!("<p>{on}{off}</p>"));
+    Ok(())
+}
+
 /// The elements a page parses with no end tag, `br`, `img` and `input`,
 /// are written with none: `</br>` is read as a second `<br>`, and an end
 /// tag of the others is a parse error. A browser's parse of the text is

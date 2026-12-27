@@ -386,8 +386,9 @@ fn node(
 /// An attribute's value.
 ///
 /// A list is its parts joined, as text children are, `:href ["/n/" ?n]`,
-/// and `true` is the attribute present with no value, `:draft true`:
-/// both the managing agent's readings. `false` is refused: an attribute
+/// and `true` is the attribute present, `:draft true`, which a renderer
+/// writes with no value, or as the text `true` where the attribute reads
+/// one: both the managing agent's readings. `false` is refused: an attribute
 /// that is not there is left out.
 pub fn attribute(name: &str, value: &Syntax) -> Result<Attribute, Error> {
     Ok(match value {

@@ -280,6 +280,18 @@ pub(crate) fn textual(name: &str) -> bool {
     name.starts_with("aria-") || name.starts_with("data-")
 }
 
+/// The boolean `on` as the attribute `name` holds it, written in the
+/// template or bound by a row: `aria-pressed="false"` is a toggle that is
+/// off, so a [`textual`] one is its text, and any other is there, empty, or
+/// not there.
+fn boolean(name: &str, on: bool) -> Option<String> {
+    match (textual(name), on) {
+        (true, on) => Some(on.to_string()),
+        (false, true) => Some(String::new()),
+        (false, false) => None,
+    }
+}
+
 /// `text` as one component of a URL: every byte but a letter, a digit
 /// and `-._~` percent-encoded, so a value written after a URL's fixed
 /// start stays inside the component it was written into. `/evil.org`
@@ -360,15 +372,11 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
                     Attribute::Value(value) => Some(constant(value)),
                     Attribute::Variable(field) => match holes.get(field).cloned().flatten() {
                         None => None,
-                        // `aria-pressed="false"` is a toggle that is off:
-                        // these read the text.
-                        Some(Value::Boolean(on)) if textual(name) => Some(on.to_string()),
-                        Some(Value::Boolean(false)) => None,
-                        Some(Value::Boolean(true)) => Some(String::new()),
+                        Some(Value::Boolean(on)) => boolean(name, on),
                         Some(value) => Some(shown_as(&value)),
                     },
                     Attribute::Parts(parts) => Some(pieces(name, parts)),
-                    Attribute::Present => Some(String::new()),
+                    Attribute::Present => boolean(name, true),
                 };
                 (name.clone(), value)
             })

@@ -598,7 +598,7 @@ fn it_draws_a_constant_as_the_same_value_of_a_row() -> Result<(), JsValue> {
         (claim :thing/item :the xyz.thing/item :as {:html any})
         (view/html (?t :thing/item ?item)
           (?t :thing/kind ?kind)
-          (?item = [:p {:data-a :xyz.tonk/x :data-b ?kind} [:u :xyz.tonk/x] [:i ?kind]]))"#;
+          (?item = [:p {:data-a :xyz.tonk/x :data-b ?kind :aria-busy true} [:u :xyz.tonk/x] [:i ?kind]]))"#;
     let places = places_of(KINDS, "(select (?t :thing/item {:html ?item}))")?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
@@ -632,7 +632,7 @@ fn it_draws_a_constant_as_the_same_value_of_a_row() -> Result<(), JsValue> {
     html.apply(&edits).map_err(failed)?;
     assert_eq!(
         root.inner_html(),
-        r#"<p data-a="xyz.tonk/x" data-b="xyz.tonk/x"><u>xyz.tonk/x</u><i>xyz.tonk/x</i></p>"#
+        r#"<p data-a="xyz.tonk/x" data-b="xyz.tonk/x" aria-busy="true"><u>xyz.tonk/x</u><i>xyz.tonk/x</i></p>"#
     );
     let edits = mount
         .apply(vec![Broadcast::Batch(LevelBatch {
@@ -651,7 +651,7 @@ fn it_draws_a_constant_as_the_same_value_of_a_row() -> Result<(), JsValue> {
     html.apply(&edits).map_err(failed)?;
     assert_eq!(
         root.inner_html(),
-        r#"<p data-a="xyz.tonk/x" data-b="open"><u>xyz.tonk/x</u><i>open</i></p>"#
+        r#"<p data-a="xyz.tonk/x" data-b="open" aria-busy="true"><u>xyz.tonk/x</u><i>open</i></p>"#
     );
     root.remove();
     Ok(())

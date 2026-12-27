@@ -30,6 +30,10 @@ What this changes for you:
   it, as a row's value is: `:href ["/k/" :app/x]` is `/k/app%2Fx`. Write the part as
   text, `"/k/app/x"`, to keep its slashes.
 - A float written `1.0` is drawn `1`, as a row's is.
+- `true` in an `aria-…` or `data-…` attribute is drawn `"true"`, as a row's is:
+  `[:button {:aria-pressed true}]` drew `aria-pressed=""`. In any other attribute
+  it is the attribute with no value, as it was. `false` is refused in a template,
+  as it was: write `"false"`.
 
 Why: the colon is how the notation writes a keyword and no part of its name, and a
 page needs one text to match.
