@@ -13,6 +13,7 @@
 - [Sync](./sync.md)
 - [Queries](./queries.md)
 - [The Data Model](./model.md)
+- [Commands and Effects](./commands.md)
 - [Layers and Commands](./layers.md)
 - [Definitions](./definitions.md)
 - [Metaprogramming](./metaprogramming.md)
