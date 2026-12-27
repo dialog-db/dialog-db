@@ -111,9 +111,14 @@ mod subscription;
 pub use subscription::*;
 
 mod set_upstream;
+
+pub(crate) mod shown;
 pub use set_upstream::*;
+use shown::Shown;
 
 pub(crate) mod transaction;
+
+mod twin;
 pub use transaction::*;
 
 pub(crate) mod upstream;
@@ -310,6 +315,8 @@ mod supplied_tests;
 #[cfg(test)]
 mod syntax_rule_tests;
 #[cfg(test)]
+mod twin_tests;
+#[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
 mod typed_recursion_tests;
@@ -323,6 +330,8 @@ mod unfit_value_tests;
 mod unmet_bounds_tests;
 #[cfg(test)]
 mod unparsed_key_tests;
+#[cfg(test)]
+mod unread_record_tests;
 #[cfg(test)]
 mod untriggered_effect_tests;
 #[cfg(test)]
@@ -393,6 +402,9 @@ pub struct Branch {
     /// the caches; every change mints an instant subscriptions
     /// maintain from. See [`Ephemeral`].
     overlay: Ephemeral,
+    /// What makes a write show in the head and in the memory layers at
+    /// once. See [`Shown`].
+    shown: Shown,
     /// Shared plan cache for the deductive rules resolved on this branch,
     /// keyed by content-addressed `(rule, adornment)`. Handed to each
     /// per-query `ConceptRules` assembly so a re-assembled rule set reuses
@@ -728,6 +740,11 @@ impl Branch {
     /// persists. See [`Ephemeral`].
     pub fn overlay(&self) -> &Ephemeral {
         &self.overlay
+    }
+
+    /// What a write is shown under, and a poll takes its state under.
+    pub(crate) fn shown(&self) -> &Shown {
+        &self.shown
     }
 
     /// Returns the current revision of this branch, or `None` if the branch

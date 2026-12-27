@@ -18,12 +18,12 @@ use session::{Notebook, renderers};
 /// `c:1` has six values, a text of six, a greatest number of six and each
 /// number six. `c:2` has two values, a text of two and each number three.
 const FACTS: &str = r#"
-(claim (:c/n natural) :fm.c/n) (claim (:c/i integer) :fm.c/i)
-(claim (:c/j integer8) :fm.c/j) (claim (:c/f float) :fm.c/f)
-(claim (:c/a any) :fm.c/a) (claim (:c/z any) :fm.c/z)
-(claim (:c/l text) :fm.c/l) (claim (:c/x text) :fm.c/x) (claim (:c/s* text) :fm.c/s)
-(claim (:c/u entity) :fm.c/u) (claim (:c/m* natural) :fm.c/m)
-(claim (:c/k natural) :fm.c/k) (assert (c:1 :c/k 6)) (assert (c:2 :c/k 2))
+(claim :c/n :the fm.c/n :as natural) (claim :c/i :the fm.c/i :as integer)
+(claim :c/j :the fm.c/j :as integer8) (claim :c/f :the fm.c/f :as float)
+(claim :c/a :the fm.c/a :as any) (claim :c/z :the fm.c/z :as any)
+(claim :c/l :the fm.c/l :as text) (claim :c/x :the fm.c/x :as text) (claim :c/s* :the fm.c/s :as text)
+(claim :c/u :the fm.c/u :as entity) (claim :c/m* :the fm.c/m :as natural)
+(claim :c/k :the fm.c/k :as natural) (assert (c:1 :c/k 6)) (assert (c:2 :c/k 2))
 (assert (c:1 :c/m* 6)) (assert (c:1 :c/m* 2)) (assert (c:2 :c/m* 2))
 (assert (c:1 :c/n 6 :c/i 6 :c/j 6 :c/f 6.0 :c/a 6 :c/z 6.0 :c/l "one" :c/x "abcdef" :c/u c:1))
 (assert (c:1 :c/s* "u")) (assert (c:1 :c/s* "v")) (assert (c:1 :c/s* "w"))
@@ -60,12 +60,12 @@ const PLACES: [(&str, &str, &str); 5] = [
     ("select", "", "(select (?c :c/l ?l) %)"),
     (
         "deduce",
-        "(claim (:out/d# text) :fm.out/d#) (deduce (?c :out/d# ?l) (?c :c/l ?l) %)",
+        "(claim :out/d# :the fm.out/d# :as text) (assert (?c :out/d# ?l) (?c :c/l ?l) %)",
         "(select (?c :out/d# ?l))",
     ),
     (
         "concept",
-        "(concept (?c :out/c# {:l ?l}) (?c :c/l ?l) %)",
+        "(claim :out/c# :the fm.out/c# :as {:l text}) (assert (?c :out/c# {:l ?l}) (?c :c/l ?l) %)",
         "(select (?c :out/c# {:l ?l}))",
     ),
     (
@@ -75,7 +75,7 @@ const PLACES: [(&str, &str, &str); 5] = [
     ),
     (
         "effect",
-        "(claim (:out/e# text) :fm.out/e#) (claim (:go/x# {:c entity}) :fm.go/x#)
+        "(claim :out/e# :the fm.out/e# :as text) (claim :go/x# :the fm.go/x# :as {:c entity})
          (effect (?g :go/x#! {:c ?c}) @name :app.go/x# (?c :c/l ?l) % (assert (?c :out/e# ?l)))",
         "(select (?c :out/e# ?l))",
     ),
@@ -209,7 +209,7 @@ async fn it_writes_the_number_as_a_natural_that_is_read() -> Result<()> {
                     let mut notebook = Notebook::open_with(renderers()).await?;
                     notebook.submit(FACTS).await?;
                     let rule = format!(
-                        "(claim (:out/w {claim}) :fm.out/w) (deduce (?c :out/w ?n) {})",
+                        "(claim :out/w :the fm.out/w :as {claim}) (assert (?c :out/w ?n) {})",
                         order.join(" ")
                     );
                     found.push(match notebook.submitted(&rule).await {
@@ -251,7 +251,7 @@ async fn it_follows_a_count_and_the_number_it_equals() -> Result<()> {
         let premises = format!("(?c :c/l ?l) (?c :c/{read} ?n) (?c :c/s* (count ?n))");
         notebook
             .submit(&format!(
-                "(claim (:out/d text) :fm.out/d) (deduce (?c :out/d ?l) {premises})"
+                "(claim :out/d :the fm.out/d :as text) (assert (?c :out/d ?l) {premises})"
             ))
             .await?;
         let live = Live::new(notebook.branch.clone());
@@ -293,7 +293,7 @@ fn it_refuses_a_tie_to_what_is_no_number() -> Result<()> {
     let mut wrong = Vec::new();
     for kind in ["text", "boolean", "entity", "symbol", "bytes"] {
         let mut analyzer = Analyzer::new()?;
-        let claims = format!("{FACTS} (claim (:c/other {kind}) :fm.c/other)");
+        let claims = format!("{FACTS} (claim :c/other :the fm.c/other :as {kind})");
         let claims = check(&analyzer, &claims);
         assert!(claims.refusals().next().is_none());
         analyzer.applied(&claims);
@@ -307,7 +307,7 @@ fn it_refuses_a_tie_to_what_is_no_number() -> Result<()> {
                 premises.extend(ties.iter().map(|tie| tie.to_string()));
                 for order in orders(&premises) {
                     let premises = order.join(" ");
-                    for form in ["(select (?c :c/l ?l) %)", "(deduce (?c :c/l \"x\") %)"] {
+                    for form in ["(select (?c :c/l ?l) %)", "(assert (?c :c/l \"x\") %)"] {
                         let checked = check(&analyzer, &form.replace('%', &premises));
                         let refused = checked.refusals().next();
                         let refused = refused.and_then(|refused| refused.refusal.clone());
@@ -331,7 +331,7 @@ fn it_refuses_a_tie_to_what_is_no_number() -> Result<()> {
 async fn it_keeps_a_stored_rule_that_writes_a_length_into_a_float() -> Result<()> {
     use dialog_corpus::{Changes, Statement as _};
 
-    const CLAIMED: &str = "(claim (:o/float float) :fm.o/float)";
+    const CLAIMED: &str = "(claim :o/float :the fm.o/float :as float)";
     // As the release before this one compiled the first form refused below.
     let var = |name: &str, kind: &str| {
         let kind = serde_json::json!({ kind: {} });
@@ -366,8 +366,8 @@ async fn it_keeps_a_stored_rule_that_writes_a_length_into_a_float() -> Result<()
     assert_eq!(rows, ["(c:1 :o/float 6.0)"]);
     notebook
         .submit(
-            "(claim (:aside/cycle* any) :dialog.rule/quarantined)
-             (claim (:aside/why* any) :dialog.rule/invalid)",
+            "(claim :aside/cycle* :the dialog.rule/quarantined :as any)
+             (claim :aside/why* :the dialog.rule/invalid :as any)",
         )
         .await?;
     let (aside, _) = notebook
@@ -379,7 +379,7 @@ async fn it_keeps_a_stored_rule_that_writes_a_length_into_a_float() -> Result<()
     let claims = check(&analyzer, &format!("{FACTS} {CLAIMED}"));
     analyzer.applied(&claims);
     for beside in ["(?c :c/z ?n)", ""] {
-        let new = format!("(deduce (?c :o/float ?n) {beside} (?c :c/x ?w) (?w text-length ?n))");
+        let new = format!("(assert (?c :o/float ?n) {beside} (?c :c/x ?w) (?w text-length ?n))");
         let refused = check(&analyzer, &new);
         let refused = refused
             .refusals()
@@ -431,8 +431,8 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                     for (at, order) in orders(&premises).into_iter().enumerate() {
                         let body = order.join(" ");
                         let rule = format!(
-                            "(claim (:out/r{at} text) :fm.out/r{at})
-                             (deduce (?c :out/r{at} ?l) (?c :c/l ?l) {body})"
+                            "(claim :out/r{at} :the fm.out/r{at} :as text)
+                             (assert (?c :out/r{at} ?l) (?c :c/l ?l) {body})"
                         );
                         let mut asked = vec![(format!("(select (?c :c/l ?l) {body})"), None)];
                         asked.push((format!("(select (?c :out/r{at} ?l))"), Some(rule)));

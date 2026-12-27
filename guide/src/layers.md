@@ -43,9 +43,9 @@ Most facts do not name one. Three rules say what they mean, and they are the sam
 
 So with no `:in`, a fact is in `:memory`. With a `!` at the end of the relation's name, it is in `:channel`. A fact cannot have both a `!` and an `:in`.
 
-What a [rule](./queries.md#rules) derives is stored nowhere and is in no layer. A read with no `:in` finds it as well, and so do `:in :memory` and `:in _`. A read that names any other layer finds stored facts only.
+What a [rule](./queries.md#rules) derives is stored nowhere, and is in the layer its conclusion names: `:memory`, unless it says another. A read finds it as it finds a fact stored there. `(assert (?item :grocery/item {:name ?name} :in ?layer) (?item :grocery/name ?name :in ?layer))` concludes each item in the layer that holds its name. A `:memory` conclusion may read other layers, and the other way round.
 
-A premise of a [concept](./definitions.md), a view or a rule follows the same table, whoever reads the definition. One that should see the session says `:in :session` itself: `(select (?t :todo/open {:title ?x} :in :session))` is refused where `:todo/open` is a concept, and says so.
+A premise of a [rule](./definitions.md) or a view follows the same table, whoever reads the definition. One that should see the session says `:in :session` itself. Where a rule concludes `:todo/open` in `:memory`, `(select (?t :todo/open {:title ?x} :in :session))` finds nothing. What a view derives is always in `:memory`, and a read of it in another layer is refused.
 
 An app that never mentions a layer therefore works with the branch and its rules alone. A value that some other layer holds turns up in its reads only through a rule that reads other layers, with an `:in` that names one or with `:in _`.
 
@@ -69,7 +69,7 @@ When Bob taps the checkbox next to the eggs, the app does not write that the egg
 A request like this is a **command**. It is a fact in `:channel`, and there is nothing more to it. Its relation is declared like any other, by its plain name:
 
 ```clj
-(claim (:grocery/toggle {:item entity}) :demo.grocery/toggle)
+(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 ```
 
 To **invoke** the command is to write the fact. On its own at the top level it needs no `assert`:
@@ -135,7 +135,7 @@ A page invokes a command and does not say where it goes. An effect decides that:
 (assert (:mail/invite {:to ?address} :in channel:outbox))
 ```
 
-What a rule only derives, and does not write, is in no layer at all. So a rule that derives facts cannot invoke a command. Only an effect can.
+What a rule only derives, and does not write, is never in a channel, and a rule that names one in its conclusion is refused. So a rule that derives facts cannot invoke a command. Only an effect can.
 
 ## Rules and layers
 
@@ -145,7 +145,7 @@ Dialog runs the rules it finds in the session and memory layers. A rule written 
 
 **What is still open.** What should `:in _` call the newest value, when layers do not share a clock? ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
 
-Two things on this page are how it works now and are still to be confirmed ([#1351](https://github.com/dialog-db/dialog-db/issues/1351)): that `:in :memory` finds what a rule derives while any other named layer does not, and that a read of a concept or a view in another layer is refused.
+Two things on this page are how it works now and are still to be confirmed ([#1351](https://github.com/dialog-db/dialog-db/issues/1351)): that `:in :memory` finds what a rule derives while any other named layer does not, and that a read of a view in another layer is refused.
 
 </div>
 
