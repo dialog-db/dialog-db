@@ -108,8 +108,8 @@ async fn it_answers_alike_whichever_fact_a_select_shows() -> Result<()> {
         (&["(?p :k/r ?h)", "(unless (?h = {:m 1}))"], &["x:2", "x:3"]),
         (&["(?p :k/r ?h)", "(unless (?h = {:m _}))"], &["x:2"]),
         (&["(?p :k/r ?h)", "(unless (?h = {:m 1 ... _}))"], &["x:3"]),
-        // A blank equals every record, so `unless` leaves out each row that
-        // has one, and one that names a value that is missing is none.
+        // A blank equals every record, one whose member is missing too, so
+        // `unless` leaves out each row.
         (&["(?p :a/t ?t)", "(unless ({:k ?t} = _))"], &[]),
         (&["(?p :a/t ?t)", "(unless ({:k ?t} = {:k _}))"], &[]),
         (
@@ -118,7 +118,7 @@ async fn it_answers_alike_whichever_fact_a_select_shows() -> Result<()> {
                 "(?p :a/n (option ?n))",
                 "(unless ({:k ?n} = _))",
             ],
-            &["x:2", "x:3"],
+            &[],
         ),
         // A sized read is a read of its type.
         (
