@@ -375,8 +375,7 @@ fn it_says_that_a_listing_in_a_write_types_no_read() -> Result<()> {
     let listed = "([:done :todo] ?v)";
     let advised = "write `?v` here, and `([:done :todo] ?v)` in the premise that reads it";
     for text in [
-        "(assert (?t :out/v* WRITTEN) (?t :c/any READ))",
-        "(assert (?t :out/r* {:s WRITTEN}) (?t :c/any READ))",
+        "(deduce {:when #{(?t :c/any READ)} :assert #{(?t :out/r* {:s WRITTEN})}})",
         "(deduce {:when #{(?t :c/any READ)} :assert #{(?t :out/v* WRITTEN)}})",
         "(effect (?t :c/any READ) @name :app/e (assert (?t :out/v* WRITTEN)))",
         "(effect (?t :c/any READ) @name :app/e (retract (?t :out/v* WRITTEN)))",

@@ -774,6 +774,7 @@ async fn it_refuses_a_tie_its_negated_read_cannot_hold() -> Result<()> {
         for document in [
             format!("(select {body})"),
             format!("(assert (?p :u/v ?x) {body})"),
+            format!("(deduce {{:when #{{{body}}} :assert #{{(?p :u/v ?x)}}}})"),
         ] {
             let refused = notebook.submit(&document).await;
             assert!(

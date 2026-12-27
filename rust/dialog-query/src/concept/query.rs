@@ -553,10 +553,15 @@ impl<'de> Deserialize<'de> for ConceptQuery {
     }
 }
 
+/// One alternative of an attribute some rule derives: the installed head it
+/// evaluates by its place among those planned (`None` for the stored scan),
+/// its plan, and what it yields.
+type Read<'p> = (Option<usize>, &'p Conjunction, Alternative);
+
 /// What one alternative of an attribute some rule derives yields.
 enum Alternative {
-    /// Nothing was read: its head concludes an entry at another key than the
-    /// one asked for.
+    /// Nothing was read: not yet, or as its head concludes an entry at another
+    /// key than the one asked for.
     Passed,
     /// The rows a rule's body was remembered to yield.
     Recalled(Arc<Vec<Match>>),
@@ -1687,25 +1692,25 @@ impl ConceptQuery {
         })
     }
 
-    /// What each of `alternatives` of an attribute some rule derives yields
-    /// for `input`, one after the other: rules of one body share what the
-    /// first of them remembers. `entity` and `key` are those the caller
-    /// asks for, if any.
+    /// Read what each of `alternatives` of an attribute some rule derives
+    /// yields for `input`, one after the other: rules of one body share what
+    /// the first of them remembers. `entity` and `key` are those the caller
+    /// asks for, if any. Each is filled in where it stands, as this runs once
+    /// for every row of the caller.
     async fn read_alternatives<'a, Env>(
         &self,
-        alternatives: &[(Option<usize>, &Conjunction)],
+        alternatives: &mut [Read<'_>],
         input: &Match,
         entity: Option<&Value>,
         key: Option<&Value>,
         env: &'a Env,
         descent: &Descent<'a>,
-    ) -> Result<Vec<Alternative>, EvaluationError>
+    ) -> Result<(), EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
-        let mut found = Vec::with_capacity(alternatives.len());
-        for (_, conjunction) in alternatives {
-            found.push(match conjunction.steps.as_slice() {
+        for (_, conjunction, found) in alternatives {
+            *found = match conjunction.steps.as_slice() {
                 [Plan::Recall(_, recall)] => match (&recall.key, key) {
                     (Some(Term::Constant(concluded)), Some(asked))
                         if !concluded.same_number(asked) =>
@@ -1732,9 +1737,9 @@ impl ConceptQuery {
                             .await?,
                     )
                 }
-            });
+            };
         }
-        Ok(found)
+        Ok(())
     }
 
     /// Evaluate an attribute concept some rule derives. Per input row,
@@ -1892,7 +1897,7 @@ impl ConceptQuery {
                     admitted => (admitted, None),
                 };
                 let few: Vec<(Option<usize>, Conjunction)>;
-                let alternatives: Vec<(Option<usize>, &Conjunction)> = match (&admitted, &guards) {
+                let mut alternatives: Vec<Read<'_>> = match (&admitted, &guards) {
                     (Some(admitted), Some(guards)) => {
                         #[cfg(test)]
                         dispatch::tally::skipped(guards.planned() - admitted.len());
@@ -1912,7 +1917,7 @@ impl ConceptQuery {
                                 }
                             })
                             .collect();
-                        few.iter().map(|(head, plan)| (*head, plan)).collect()
+                        few.iter().map(|(head, plan)| (*head, plan, Alternative::Passed)).collect()
                     }
                     _ => {
                         let plan = stored.get_or_insert_with(|| {
@@ -1926,21 +1931,24 @@ impl ConceptQuery {
                         // claims; each other is an installed head's, by its
                         // place among those planned.
                         let places = iter::repeat_n(None, usize::from(stored_first)).chain((0..).map(Some));
-                        places.zip(plan.conjunctions()).collect()
+                        places.zip(plan.conjunctions()).map(|(head, plan)| (head, plan, Alternative::Passed)).collect()
                     }
                 };
                 // What is stored is read beside what the rules conclude: both
                 // are read whichever holds the winner, and over a tree this
                 // replica holds in part each may be round trips away.
-                let (scans, concluding) = alternatives.split_at(
-                    alternatives.partition_point(|(head, _)| head.is_none()),
-                );
-                let read = |of| app.read_alternatives(of, &input, entity.as_ref(), asked_key.as_ref(), env, &descent);
-                let (scanned, concluded) = try_join(read(scans), read(concluding)).await?;
+                let (entity_asked, key_asked) = (entity.as_ref(), asked_key.as_ref());
+                let stored_ones = alternatives.partition_point(|(head, ..)| head.is_none());
+                let (scans, concluding) = alternatives.split_at_mut(stored_ones);
+                try_join(
+                    app.read_alternatives(scans, &input, entity_asked, key_asked, env, &descent),
+                    app.read_alternatives(concluding, &input, entity_asked, key_asked, env, &descent),
+                )
+                .await?;
                 let mut candidates: Vec<Candidate> = Vec::new();
                 // Each with the installed head it evaluates, `None` for the
                 // stored scan.
-                for ((at, conjunction), found) in alternatives.iter().zip(scanned.into_iter().chain(concluded)) {
+                for (at, conjunction, found) in alternatives {
                     let head = at.map(|at| &heads[at]);
                     #[cfg(test)]
                     let before = candidates.len();

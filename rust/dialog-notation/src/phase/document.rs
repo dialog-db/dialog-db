@@ -875,7 +875,15 @@ fn declare_concept(
         }
         None => {
             let value = resolve::concept_value(&head.form, &when, &core.when, relations);
-            if relations.has_concept(name, &value) {
+            // What it gives is held to a claim that has its members, as any
+            // write through it is, where its head is resolved.
+            let members = |claim: &Claim| match (&claim.value, &value) {
+                (Type::Record(declared), Type::Record(given)) => given
+                    .iter()
+                    .all(|(member, _)| declared.iter().any(|(name, _)| name == member)),
+                _ => true,
+            };
+            if relations.declared(name).iter().any(members) {
                 return Ok(None);
             }
             let claim = super::claim::to_declare(name, &value.form().to_string());
