@@ -81,7 +81,7 @@ async fn full<S: PeerSpace>(
     let branch = seeded(repo, operator, name).await?;
     let mut facts = Changes::new();
     for (at, the) in NAMES.iter().chain(&["p/d", "x/n"]).enumerate() {
-        for is in [Value::SignedInt(at as i64 + 1), Value::String(format!("t{at}"))] {
+        for is in [Value::SignedInt(at as i128 + 1), Value::String(format!("t{at}"))] {
             facts.associate(the.parse()?, "id:alice".parse()?, is, dialog_corpus::Cardinality::Many);
         }
     }
@@ -266,7 +266,7 @@ fn number(to: &str, from: &str) -> Result<DeductiveRule> {
 /// but the ranges a pull brings, beside a ring of `names`.
 #[dialog_common::test]
 async fn zz_trips() -> Result<()> {
-    for apart in [20usize, 600] {
+    for apart in [20usize, 600, 20, 600, 20, 600, 20, 600, 20, 600, 20, 600] {
         for names in [2usize, 20] {
             for asker in [false, true] {
                 let (owner, owner_profile) = test_session_with_peer().await;
@@ -318,6 +318,52 @@ async fn zz_trips() -> Result<()> {
                     println!("ZZC apart {apart} names {names} asker {asker} | {told} | {done} | trips {} blocks {}",
                         env.round_trips(), env.fetched_blocks().0);
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An effect that asks of a cycle where nothing is there yet to fire on, saved
+/// or a peer's, and the commits after it.
+#[dialog_common::test]
+async fn zz_quiet_effect() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let ring = [rule("p/a", "q/n", "")?, rule("p/b", "p/a", "")?, rule("p/a", "p/b", "")?];
+    for ask in ["", "deduced", "cause"] {
+        for planted in [false, true] {
+            for late in [false, true] {
+                let mut effect = asks(head("log/seen", None, true), "p/a", None, ask);
+                effect.as_object_mut().expect("a rule").remove("deduce");
+                effect["assert!"] = json!({ "with": { "v": { "the": "log/seen", "cardinality": "many" } } });
+                let effect: InductiveRule = serde_json::from_value(effect)?;
+                let branch = seeded(&repo, &operator, &format!("quiet-{ask}-{planted}-{late}")).await?;
+                let mut said = Vec::new();
+                for turn in 0..2 {
+                    if (turn == 0) == late {
+                        let rules: Vec<_> = ring.iter().collect();
+                        if planted {
+                            said.push(format!("ring {:?}", plant(&branch, &operator, &rules).await.map_err(|e| code(&format!("{e:#}")))));
+                        } else {
+                            said.push(format!("ring {:?}", install(&branch, &operator, &rules).await.map_err(|e| code(&format!("{e:#}")))));
+                        }
+                    } else if planted {
+                        let mut facts = Changes::new();
+                        effect.clone().assert(&mut facts);
+                        said.push(format!("effect {:?}", arrive(&branch, &operator, facts).await.map(|_| ()).map_err(|e| code(&format!("{e:#}")))));
+                    } else {
+                        let saved = branch.transaction().assert(effect.clone()).commit().publish().perform(&operator).await;
+                        said.push(format!("effect {:?}", saved.map(|_| ()).map_err(|e| code(&format!("{e:#}")))));
+                    }
+                }
+                for (the, of) in [("x/n", "id:apart"), ("q/n", "id:new"), ("x/n", "id:apart2"), ("p/a", "id:stored")] {
+                    let mut fact = Changes::new();
+                    fact.associate(the.parse()?, of.parse()?, Value::SignedInt(9), dialog_corpus::Cardinality::One);
+                    let done = branch.transaction().assert(fact).commit().publish().perform(&operator).await;
+                    said.push(format!("{the} {:?}", done.map(|_| ()).map_err(|e| code(&format!("{e:#}")))));
+                }
+                println!("ZZQ `{ask}` planted {planted} late {late}: {}", said.join(" ; "));
             }
         }
     }
