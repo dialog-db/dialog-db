@@ -10,7 +10,7 @@ use dialog_corpus::tree::APPROVED_WITH;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_repository::{Branch, Stack, SyntaxRules};
 
-use super::approval::{Approvals, unwritten};
+use super::approval::{Approvals, named, unwritten};
 use super::engine::{EITHER_PREMISE, Either, Expanded, Gathered, Rules};
 use super::lower;
 use super::names::Meanings;
@@ -896,11 +896,12 @@ fn parted(trees: &[Syntax]) -> Parted {
         }
         about.extend(more);
     }
+    // By the name with no star: a claim is of both its names.
     let of = |part: fn(&lower::Said) -> &Vec<String>| -> BTreeSet<&str> {
         about
             .iter()
             .flat_map(|at| said[*at].iter().flat_map(part))
-            .map(String::as_str)
+            .map(|relation| relation.trim_end_matches('*'))
             .collect()
     };
     let concluded = of(|said| &said.concludes);
@@ -916,7 +917,8 @@ fn parted(trees: &[Syntax]) -> Parted {
     for (at, tree) in trees.iter().enumerate() {
         let claims = (tree.applies() == Some("claim"))
             .then(|| claimed(tree))
-            .flatten();
+            .flatten()
+            .map(|relation| relation.trim_end_matches('*'));
         match claims {
             _ if about.contains(&at) => {
                 theirs.push(tree.clone());
@@ -1022,6 +1024,8 @@ fn compiled(
         .chain(kept.named(APPROVED_WITH))
         .chain([APPROVED, APPROVED_WITH])
         .map(str::to_string)
+        // One claimed inside a form that a rule takes is a name of it too.
+        .chain(trees.iter().flat_map(named))
         .collect();
 
     // The names the rules wrote that mean another relation than the text says.
