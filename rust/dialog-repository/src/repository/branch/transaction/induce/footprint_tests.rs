@@ -160,6 +160,15 @@ async fn program(seed: u64, counts: &mut Counts) -> Result<()> {
     let here = repo.branch("main").open().perform(&operator).await?;
     let there = repo.branch("other").open().perform(&operator).await?;
     let both = [here, there];
+    // A branch with no head is none to pull from.
+    for branch in &both {
+        let mut first = Changes::new();
+        let is = Value::String("first".into());
+        first.associate("raw/r0".parse()?, "doc:0".parse()?, is, Cardinality::One);
+        let first = branch.transaction().assert(first);
+        first.commit().publish().perform(&operator).await?;
+        branch.refresh(&operator).await?;
+    }
     for turn in 0..40 {
         let on = random.below(2);
         let branch = &both[on];
