@@ -71,6 +71,8 @@ use crate::planner::fit::{self, Check, Given};
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+#[cfg(test)]
+use crate::recall::evaluations;
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::types::TypeEnv;
 use crate::selection::{Binding, Match, Standing};
@@ -3074,7 +3076,7 @@ where
     Env: crate::Scope<'a>,
 {
     #[cfg(test)]
-    crate::recall::evaluations::note_settled();
+    evaluations::note_settled();
     let root_entity = ProgramAnalysis::node(root);
     let members = discover(root, analysis, env).await?;
 

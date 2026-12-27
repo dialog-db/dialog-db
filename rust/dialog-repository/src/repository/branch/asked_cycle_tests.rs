@@ -110,7 +110,7 @@ fn spelled(rows: Vec<PremiseRow>, select: &[&str]) -> Vec<String> {
     let mut spelled: Vec<String> = rows
         .iter()
         .map(|row| {
-            let of = |name: &&str| match row.get(*name) {
+            let of = |name: &&str| match row.get(name) {
                 Some(Value::String(text)) => text.clone(),
                 Some(Value::Entity(entity)) => entity.to_string(),
                 Some(other) => format!("{other:?}"),
