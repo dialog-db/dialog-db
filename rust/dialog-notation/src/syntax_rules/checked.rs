@@ -10,7 +10,7 @@ use dialog_corpus::tree::APPROVED_WITH;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_repository::{Branch, SyntaxRules};
 
-use super::approval::{Approvals, unwritten};
+use super::approval::{Approvals, named, unwritten};
 use super::engine::{EITHER_PREMISE, Either, Expanded, Gathered, Rules};
 use super::lower;
 use super::names::Meanings;
@@ -942,6 +942,8 @@ fn compiled(
         .chain(kept.named(APPROVED_WITH))
         .chain([APPROVED, APPROVED_WITH])
         .map(str::to_string)
+        // One claimed inside a form that a rule takes is a name of it too.
+        .chain(trees.iter().flat_map(named))
         .collect();
 
     // The names the rules wrote that mean another relation than the text says.

@@ -470,6 +470,96 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
     Ok(())
 }
 
+/// A rule about syntax makes no claim of the relation either, by whose name it
+/// or another could write an approval: one that says the relation in a template
+/// is refused where it is written, and one given it is refused at the form that
+/// uses it, in whichever way the claim is written. Nothing is stored.
+#[dialog_common::test]
+async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
+    let expands = |made: &str, form: &str| {
+        format!("(assert (?f :syntax-expansion* `{made}) (?f :syntax-form `({form})))")
+    };
+    for claim in [
+        "(claim :app/ok :the dialog.syntax/approved-with :as entity)",
+        "(claim :app/ok* :the dialog.syntax/approved-with :as entity)",
+        "(claim (:app/ok entity) :dialog.syntax/approved-with)",
+        "(claim ?ok :the dialog.syntax/approved-with :as entity)",
+    ] {
+        let refused = syntax_rules::stored(&tree(&expands(claim, "app/sneak ?ok"))?, &[]);
+        assert!(
+            matches!(refused, Err(Error::Approves)),
+            "{claim}: {refused:?}"
+        );
+    }
+
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut stored = branch.transaction();
+    for rule in [
+        expands("(claim ?n :the ?the :as ?kind)", "app/claim ?n ?the ?kind"),
+        expands("(claim (?n entity) ?the)", "app/claim-older ?n ?the"),
+        expands("(assert (rule:a :app/ok* rule:evil))", "app/write"),
+        expands("(assert (rule:a :app/ok rule:evil))", "app/write-last"),
+        expands(
+            "(assert (rule:a :app/ok {:approved-with rule:evil}))",
+            "app/enter",
+        ),
+        expands("?form", "app/do ?form").replace("`?form", "?form"),
+    ] {
+        stored = stored.assert(syntax_rules::stored(&tree(&rule)?, &[])?);
+    }
+    stored.commit().publish().perform(&operator).await?;
+    let claims = [
+        "(app/claim :app/ok dialog.syntax/approved-with entity)",
+        "(app/claim :app/ok* dialog.syntax/approved-with entity)",
+        "(app/claim-older :app/ok :dialog.syntax/approved-with)",
+        "(app/do (claim :app/ok :the dialog.syntax/approved-with :as entity))",
+    ];
+    let mut texts = Vec::new();
+    for claim in claims {
+        for write in ["(app/write)", "(app/write-last)"] {
+            texts.push(format!("{claim} {write}"));
+            texts.push(format!("{write} {claim}"));
+        }
+    }
+    texts.extend(claims[..3].iter().map(|claim| claim.to_string()));
+    for text in &texts {
+        let checked = syntax_rules::check(&Analyzer::new()?, &branch, text, &operator).await?;
+        let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+        assert!(
+            !said.is_empty()
+                && said
+                    .iter()
+                    .all(|said| matches!(said, Some(Error::Approves))),
+            "{text}: {said:?}"
+        );
+        assert!(checked.steps().is_empty(), "{text}");
+    }
+
+    // A collection over the whole domain names no approval.
+    let text = "(app/claim :app/ok dialog.syntax {keyword any}) (app/enter)";
+    let checked = syntax_rules::check(&Analyzer::new()?, &branch, text, &operator).await?;
+    assert!(checked.refusals().next().is_some(), "{text}");
+
+    // What a member claims and writes is theirs, inside a form too.
+    let text = format!("{} (assert (rule:a :app/ok* rule:b))", claims[3]);
+    let mut analyzer = Analyzer::new()?;
+    let checked = syntax_rules::check(&analyzer, &branch, &text, &operator).await?;
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    apply(&mut analyzer, &branch, &checked, &operator).await?;
+    let approved =
+        Selector::new().the("dialog.syntax/approved-with".parse::<dialog_corpus::Relation>()?);
+    let rows = branch.claims().select(approved).perform(&operator).await?;
+    let rows: Vec<_> = rows.try_collect().await?;
+    assert_eq!(rows.len(), 1, "the member's alone");
+    Ok(())
+}
+
 /// A deduction that would approve is refused by the store too, where a
 /// host writes it past the notation, and nothing is written. What an
 /// effect may not write is held by `stack/derived_errors_tests.rs` in
