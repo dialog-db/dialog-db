@@ -128,7 +128,13 @@ fn files_with(site: PathBuf, content: &str) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-async fn partly(way: &str, ahead: bool) -> Result<()> {
+async fn stack_assert(branch: &Branch, operator: &Operator) -> Result<()> {
+    let stack = branch.stack().perform(operator).await?;
+    stack.assert(effect()?).perform(operator).await?;
+    Ok(())
+}
+
+async fn partly(way: &str, ahead: bool, withdraw: bool) -> Result<()> {
     let seed = Seed::new(1_348);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -345,6 +351,66 @@ async fn partly(way: &str, ahead: bool) -> Result<()> {
         );
     }
     into("after the save, still away", "doc:2001").await?;
+    if withdraw {
+        // The effect itself is taken back while it waits, and what it waits
+        // for never comes.
+        let stack = branch.stack().perform(&session).await?;
+        let transaction = stack.transaction().retract(effect()?);
+        transaction.commit().publish().perform(&session).await?;
+        for step in ["withdrawn", "one save on", "a sync on", "a save after it"] {
+            branch.refresh(&session).await?;
+            match step {
+                "one save on" | "a save after it" => {
+                    let note = text(None, "other/note", &format!("doc:{}", step.len()), "a")?;
+                    write(&branch, &session, note).await?;
+                }
+                "a sync on" => sync(&branch, &session).await?,
+                _ => {}
+            }
+            branch.refresh(&session).await?;
+            let stack = branch.stack().perform(&session).await?;
+            let waiting = stack.waiting().perform(&session).await?;
+            println!(
+                "ZZ WITHDRAWN {way} {ahead} {step}: waiting {}",
+                waiting.len()
+            );
+        }
+        // Installed again, it owes nothing of before.
+        let away_still = stack_assert(&branch, &session).await;
+        println!(
+            "ZZ WITHDRAWN {way} {ahead} installed while away: {:?}",
+            away_still.map_err(|it| it.to_string())
+        );
+        for path in &away {
+            rename(aside(path), path)?;
+        }
+        branch.refresh(&session).await?;
+        sync(&branch, &session).await?;
+        for step in ["back and synced", "one save on"] {
+            branch.refresh(&session).await?;
+            let note = text(None, "other/note", &format!("doc:{}", 40 + step.len()), "a")?;
+            write(&branch, &session, note).await?;
+            branch.refresh(&session).await?;
+            let stack = branch.stack().perform(&session).await?;
+            let waiting = stack.waiting().perform(&session).await?.len();
+            println!(
+                "ZZ WITHDRAWN {way} {ahead} {step}: waiting {waiting} seen {:?}",
+                seen(&branch).await?
+            );
+        }
+        stack_assert(&branch, &session).await?;
+        branch.refresh(&session).await?;
+        let wrote = write(&branch, &session, text(None, "cmd/done", "doc:6", "a")?).await;
+        branch.refresh(&session).await?;
+        let stack = branch.stack().perform(&session).await?;
+        println!(
+            "ZZ WITHDRAWN {way} {ahead} installed again: landed {} waiting {} seen {:?}",
+            wrote.is_ok(),
+            stack.waiting().perform(&session).await?.len(),
+            seen(&branch).await.map_err(|it| it.to_string())
+        );
+        return Ok(());
+    }
     let near = write(&branch, &session, text(None, "cmd/done", "doc:6", "a")?).await;
     branch.refresh(&session).await?;
     println!(
@@ -370,6 +436,9 @@ async fn partly(way: &str, ahead: bool) -> Result<()> {
             .map_err(|it| it.to_string())
     );
     into("after it is back, no sync", "doc:2002").await?;
+    println!("ZZ {way} {ahead} before a sync {:?}", seen(&branch).await?);
+    sync(&branch, &session).await?;
+    branch.refresh(&session).await?;
     for of in ["doc:7", "doc:8"] {
         write(&branch, &session, text(None, "other/note", of, "a")?).await?;
         branch.refresh(&session).await?;
@@ -383,7 +452,10 @@ async fn partly(way: &str, ahead: bool) -> Result<()> {
 async fn zz_partly() -> Result<()> {
     for ahead in [true, false] {
         for way in ["leaf", "value", "offline", "absent", "value-offline"] {
-            partly(way, ahead).await?;
+            partly(way, ahead, false).await?;
+        }
+        for way in ["leaf", "value"] {
+            partly(way, ahead, true).await?;
         }
     }
     Ok(())
