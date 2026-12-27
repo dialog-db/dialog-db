@@ -283,8 +283,7 @@ async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
 
 /// `:in ?layer` used nowhere else and `:in _` are two rules of two
 /// identities: one binds each layer's value, the other elects across them.
-/// One naming no layer, which the layer the concept is read in fills, is a
-/// third (#1139).
+/// One naming no layer, which reads the primary, is a third (#1261).
 #[dialog_common::test]
 fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
     let identity = |text: &str| -> Result<String> {
