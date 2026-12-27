@@ -60,6 +60,7 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::{Aggregator, ReduceSpec};
 use crate::rule::canonical::Label;
+use crate::rule::deductive::rename;
 use crate::rule::{DeductiveRule, InductiveRule, RuleKind};
 use crate::term::Term;
 use crate::types::{Any, Typed};
@@ -547,6 +548,52 @@ impl Writes {
         self.iter().any(|(_, write)| write.fold.is_some())
     }
 
+    /// The writes of a head that folds, and its rule's premises, with each
+    /// entity and each value written out, `cfg:sidebar`, read through a
+    /// variable that an equality among the premises binds to it: a fold
+    /// groups by variables.
+    pub(crate) fn varied(mut self, mut premises: Vec<Premise>) -> (Self, Vec<Premise>) {
+        let fixed = |write: &Write| {
+            matches!(write.of, Term::Constant(_))
+                || (write.fold.is_none() && matches!(write.is, Pattern::Term(Term::Constant(_))))
+        };
+        if !self.assert.iter().any(fixed) {
+            return (self, premises);
+        }
+        let mut taken = rename::variables(&premises);
+        taken.extend(self.variables());
+        let mut named = |constant: Value| {
+            let name = rename::fresh_name("fixed", &taken, &rename::Rename::new());
+            taken.insert(name.clone());
+            premises.push(Premise::from(Constraint::Equality(Equality::between(
+                Term::<Any>::var(name.clone()),
+                Pattern::Term(Term::Constant(constant)),
+            ))));
+            Term::<Any>::var(name)
+        };
+        // Every write about one entity goes on being about one.
+        let mut entities: Vec<(Value, Term<Any>)> = Vec::new();
+        for write in &mut self.assert {
+            if let Term::Constant(entity) = &write.of {
+                let known = entities.iter().find(|(known, _)| known == entity);
+                write.of = match known {
+                    Some((_, variable)) => variable.clone(),
+                    None => {
+                        let variable = named(entity.clone());
+                        entities.push((entity.clone(), variable.clone()));
+                        variable
+                    }
+                };
+            }
+            if write.fold.is_none()
+                && let Pattern::Term(Term::Constant(value)) = &write.is
+            {
+                write.is = Pattern::Term(named(value.clone()));
+            }
+        }
+        (self, premises)
+    }
+
     /// The writes as the rule runs them when one folds its value, and
     /// the folds: each folding write holds the field its fold defines
     /// ([`folded_field`]), and the fold is that field's, over the value
@@ -562,7 +609,13 @@ impl Writes {
                     let field = folded_field(at);
                     let input = write.is.as_term().cloned().unwrap_or_else(Term::blank);
                     let mut spec = ReduceSpec::new(fold.apply, input);
-                    spec.by = fold.by.clone();
+                    // A `max` or a `min` ranks by the value where it says
+                    // nothing else: any two values rank, so none a peer
+                    // wrote fails the read.
+                    spec.by = fold.by.clone().or_else(|| {
+                        matches!(fold.apply, Aggregator::Max | Aggregator::Min)
+                            .then(|| spec.of.clone())
+                    });
                     reduce.push((field.clone(), spec));
                     let mut unfolded = write.clone();
                     unfolded.fold = None;

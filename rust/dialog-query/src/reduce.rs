@@ -920,7 +920,11 @@ fn choose(
     read: Option<&Type>,
     inputs: Vec<Input>,
 ) -> Result<Option<Input>, EvaluationError> {
-    if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max) && entry.listed.is_empty() {
+    // A fold that says what it ranks by ranks any two values.
+    if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max)
+        && entry.listed.is_empty()
+        && entry.by.is_none()
+    {
         for pair in inputs.windows(2) {
             if order(
                 &as_read(read, pair[0].ranks()),
