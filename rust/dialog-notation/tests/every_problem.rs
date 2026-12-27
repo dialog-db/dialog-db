@@ -30,7 +30,10 @@ const CLAIMS: &str = r#"
     (claim (:c/alias (option text)) :xyz.c/alias)
     (claim (:c/card {:name text :nick (option text) :age (option integer)}) :xyz.c/card)
     (claim (:app/page {:html any}) :xyz.app/page)
-    (claim (:app/save {:t text :n integer}) :xyz.app/save)"#;
+    (claim (:app/save {:t text :n integer}) :xyz.app/save)
+    (claim (:it/is {:n integer}) :xyz.it/is)
+    (claim (:it/text {:t text}) :xyz.it/text)
+    (claim (:it/counts {:n any :all any}) :xyz.it/counts)"#;
 
 /// What `document` is refused with: each refusal, and the part of the
 /// document it is said of, as it is written there.
@@ -101,7 +104,7 @@ fn it_says_every_relation_no_claim_declares() -> Result<()> {
     let parts = [":no/a", ":no/b", ":no/c", ":no/d"];
     assert_refused("(select (?c :c/n ?n) %)", &premises, &parts)?;
     assert_refused("(deduce (?c :out/t ?t) %)", &premises, &parts)?;
-    assert_refused("(concept (?c :it/is {:t ?t}) %)", &premises, &parts)?;
+    assert_refused("(concept (?c :it/text {:t ?t}) %)", &premises, &parts)?;
     assert_refused(
         "(deduce (?c :no/e ?t) %)",
         &premises,
@@ -182,7 +185,7 @@ fn it_says_every_handler_of_a_view() -> Result<()> {
 #[dialog_common::test]
 fn it_says_the_part_as_written_of_a_form_read_as_another() -> Result<()> {
     assert_refused(
-        "(concept (?c :it/is {:n ?n :all ?s}) %)",
+        "(concept (?c :it/counts {:n ?n :all ?s}) %)",
         &[
             "(?c :no/name _)",
             "(?c :c/score* (count ?n))",
@@ -231,7 +234,7 @@ fn it_says_every_contradiction() -> Result<()> {
     for form in [
         "(select (?c :c/n ?n) %)",
         "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
-        "(concept (?c :it/is {:n ?n}) (?c :c/n ?n) %)",
+        "(concept (?c :xyz.it/is {:n ?n}) (?c :c/n ?n) %)",
     ] {
         for order in orders(&premises) {
             let document = form.replace('%', &order.join(" "));
@@ -339,7 +342,7 @@ fn it_says_what_stands_beside_a_contradiction() -> Result<()> {
     for form in [
         "(select (?c :c/n ?n) %)",
         "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
-        "(concept (?c :it/is {:n ?n}) (?c :c/n ?n) %)",
+        "(concept (?c :xyz.it/is {:n ?n}) (?c :c/n ?n) %)",
     ] {
         assert_refused(
             form,

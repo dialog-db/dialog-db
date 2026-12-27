@@ -124,11 +124,13 @@ const RULES: [(&str, &str); 6] = [
         "(?t :h/r* ?x",
     ),
     (
-        "(concept (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(claim (:k/r* {:x natural}) :demo.k/r)
+         (concept (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
-        "(concept (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(claim (:k/r* {:x natural}) :demo.k/r)
+         (concept (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :k/r* ?r",
     ),
     (

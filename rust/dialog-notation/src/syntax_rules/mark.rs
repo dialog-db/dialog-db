@@ -29,7 +29,7 @@ impl Mark {
                 name: self.name.as_str().into(),
                 key: self.key.as_str().into(),
                 kind: kind.form().to_string().into(),
-                claim: claim.form.to_string().into(),
+                claim: crate::phase::claim::spelled(&claim.form).to_string().into(),
             })
         };
         // The key of a record is a member its claim types.

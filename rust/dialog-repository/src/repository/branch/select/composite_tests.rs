@@ -194,8 +194,8 @@ async fn it_round_trips_composites_through_a_durable_tree() -> Result<()> {
     }
 }
 
-/// A node of the syntax tree as `syntax.rs` keeps it: a map that says its
-/// `type`, given its fields in the order `order` puts them.
+/// A node of a tree: a map that says its `type`, given its fields in the
+/// order `reverse` puts them.
 fn node(kind: &str, fields: Vec<(&str, Value)>, reverse: bool) -> Value {
     let mut fields = fields;
     fields.push(("type", entity(&format!("{kind}:"))));
@@ -205,12 +205,9 @@ fn node(kind: &str, fields: Vec<(&str, Value)>, reverse: bool) -> Value {
     map(fields)
 }
 
-/// `(todo ?t [1 2] state: :open tags: {"errand" _ "home" _} where: {:author ?who})`
-/// as `Syntax::value` writes it, built from plain data: an application
-/// with an unlabelled variable and tuple and three labelled parts, a set
-/// (a map of its members, each to a blank) and a struct (a map with
-/// entries). The notation spells a set `#{"errand" "home"}`, which
-/// `Syntax::value` refuses today for its repeated empty key.
+/// `(todo ?t [1 2] {:state :open :tags #{"errand" "home"} :where {:author
+/// ?who}})` as a tree of nodes, each a map, built from plain data: a value
+/// that nests deep, of maps and tuples of many sizes.
 fn syntax_tree(reverse: bool) -> Value {
     let variable = |name: &str| node("variable", vec![("name", text(name))], reverse);
     let constant = |value: Value| node("constant", vec![("value", value)], reverse);
