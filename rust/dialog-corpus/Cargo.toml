@@ -24,6 +24,7 @@ dialog-effects = { workspace = true }
 dialog-search-tree = { workspace = true }
 dialog-number = { workspace = true }
 merkle-reference = { workspace = true }
+num-bigint = { workspace = true }
 
 anyhow = { workspace = true, optional = true }
 arrayref = { workspace = true }

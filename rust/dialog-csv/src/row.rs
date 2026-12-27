@@ -1,5 +1,4 @@
-use base58::{FromBase58, ToBase58};
-use dialog_corpus::{Entity, Fact, Relation, Value};
+use dialog_corpus::{Entity, Fact, Relation, Value, base58btc};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
@@ -23,7 +22,7 @@ pub(crate) struct CsvRow {
 
 fn value_to_parts(value: &Value) -> (&'static str, String) {
     match value {
-        Value::Bytes(bytes) => ("bytes", bytes.to_base58()),
+        Value::Bytes(bytes) => ("bytes", base58btc::encode(bytes)),
         Value::Entity(entity) => ("entity", entity.to_string()),
         Value::Boolean(v) => ("boolean", v.to_string()),
         Value::String(s) => ("text", s.clone()),
@@ -31,9 +30,9 @@ fn value_to_parts(value: &Value) -> (&'static str, String) {
         Value::SignedInt(n) => ("integer", n.to_string()),
         Value::Float(n) => ("float", n.to_string()),
         Value::Decimal(n) => ("decimal", n.to_string()),
-        Value::Record(record) => ("record", record.to_base58()),
+        Value::Record(record) => ("record", base58btc::encode(record)),
         Value::Symbol(attr) => ("attribute", attr.to_string()),
-        Value::Composite(composite) => ("composite", composite.to_bytes().to_base58()),
+        Value::Composite(composite) => ("composite", base58btc::encode(&composite.to_bytes())),
     }
 }
 
@@ -44,7 +43,7 @@ fn parts_to_value(value_type: &str, is: &str) -> Result<Value, DialogCorpusError
 
     match value_type {
         "decimal" => Ok(Value::Decimal(is.parse().map_err(parse_err)?)),
-        "bytes" => Ok(Value::Bytes(is.from_base58().map_err(parse_err)?)),
+        "bytes" => Ok(Value::Bytes(base58btc::decode(is)?)),
         "entity" => Ok(Value::Entity(Entity::from_str(is)?)),
         "boolean" => {
             Ok(Value::Boolean(bool::from_str(is).map_err(|e| {
@@ -67,10 +66,10 @@ fn parts_to_value(value_type: &str, is: &str) -> Result<Value, DialogCorpusError
                 DialogCorpusError::InvalidValue(format!("{e}"))
             })?))
         }
-        "record" => Ok(Value::Record(is.from_base58().map_err(parse_err)?)),
+        "record" => Ok(Value::Record(base58btc::decode(is)?)),
         "attribute" => Ok(Value::Symbol(Relation::from_str(is)?)),
         "composite" => Ok(Value::Composite(dialog_corpus::Composite::from_bytes(
-            &is.from_base58().map_err(parse_err)?,
+            &base58btc::decode(is)?,
         )?)),
         _ => Err(DialogCorpusError::InvalidValue(format!(
             "unknown value type: {value_type}"

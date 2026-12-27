@@ -86,6 +86,8 @@ pub use reference::*;
 mod error;
 pub use error::*;
 
+pub mod base58btc;
+
 /// Format-agnostic export trait for facts.
 pub mod exporter;
 pub use exporter::Exporter;
