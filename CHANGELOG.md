@@ -4651,7 +4651,8 @@ What this changes for you:
   is another release's.
 - A revision record of a later format, or with a field this release does not
   know, that does not verify is `DialogCorpusError::OtherRelease`. It was
-  `InvalidSignature` or `InvalidValue`.
+  `InvalidSignature` or `InvalidValue`. A commit on a head with such a record
+  lands without skip links, as with any record that cannot be read.
 - A branch of the same replica is never set aside. A pull from one, and a push
   to one, goes by the records there are, as the branch itself does.
 - `fetch().perform` of a remote branch fails with `FetchRemoteBranchError::Fact`
