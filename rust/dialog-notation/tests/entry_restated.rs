@@ -7,9 +7,12 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[cfg(not(target_arch = "wasm32"))]
+use anyhow::Context as _;
 use anyhow::Result;
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
+use dialog_repository::Download;
 
 #[path = "support/session.rs"]
 mod session;
@@ -115,6 +118,81 @@ async fn it_answers_what_is_stated_again_on_the_filesystem() -> Result<()> {
             let root = tempfile::tempdir()?;
             let (session, branch) = support::filesystem::branch(root.path()).await?;
             answers_what_is_stated_again(relation, apart, Notebook::on(session, branch)?).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A relation of one value that a rule derives, and an effect that writes it.
+const DERIVED: &str = "(claim (:j/a natural) :app.j/a)
+    (claim (:j/c natural) :app.j/c)
+    (claim (:j/go natural) :app.j/go)
+    (deduce (?x :j/a ?v) (?x :j/c ?v))
+    (effect (?x :j/go _) @name :app.j/again (assert (?x :j/a 1)))";
+
+/// A write is what a read answers next where the value read before it is
+/// derived and an older stored claim says the same as that (#2067): written
+/// by hand and by an effect, whether the two claims are of two replicas or of
+/// one.
+async fn answers_over_a_value_stored_and_derived<E: Writer>(
+    write: &str,
+    mut main: Notebook<E>,
+    other: Option<Notebook<E>>,
+) -> Result<()> {
+    main.submit(DERIVED).await?;
+    main.submit("(assert (n:0 :j/a 0))").await?;
+    let context = format!("{write}, of two replicas: {}", other.is_some());
+    match other {
+        Some(mut other) => {
+            other.submit(DERIVED).await?;
+            other.submit("(assert (n:0 :j/a 1))").await?;
+            let upstream = main.branch.set_upstream(&other.branch);
+            upstream.perform(&main.operator).await?;
+            let pull = main.branch.pull(Download::MinimalRanges);
+            pull.perform(&main.operator).await?;
+        }
+        None => {
+            main.submit("(assert (n:0 :j/c 1))").await?;
+            main.submit("(assert (n:0 :j/a 1))").await?;
+        }
+    }
+    main.submit("(assert (n:0 :j/c 0))").await?;
+    let read = "(select (n:0 :j/a ?v))";
+    assert_eq!(main.submit(read).await?.0, ["(n:0 :j/a 0)"], "{context}");
+    main.submit(write).await?;
+    assert_eq!(main.submit(read).await?.0, ["(n:0 :j/a 1)"], "{context}");
+    Ok(())
+}
+
+const WRITES: [&str; 2] = ["(assert (n:0 :j/a 1))", "(assert (n:0 :j/go 1))"];
+
+#[dialog_common::test]
+async fn it_answers_a_write_over_a_value_stored_and_derived() -> Result<()> {
+    for write in WRITES {
+        answers_over_a_value_stored_and_derived(write, Notebook::open().await?, None).await?;
+        let (main, other) = Notebook::open_two().await?;
+        answers_over_a_value_stored_and_derived(write, main, Some(other)).await?;
+    }
+    Ok(())
+}
+
+/// Native only: the filesystem provider is not built for the web, where
+/// `it_answers_a_write_over_a_value_stored_and_derived` covers the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_a_write_over_a_value_stored_and_derived_on_the_filesystem() -> Result<()> {
+    for write in WRITES {
+        for replicas in [1, 2] {
+            let root = tempfile::tempdir()?;
+            let names = &["main", "other"][..replicas];
+            let (session, branches) = support::filesystem::branches(root.path(), names).await?;
+            let mut opened = Vec::new();
+            for branch in branches {
+                opened.push(Notebook::on(session.clone(), branch)?);
+            }
+            let mut opened = opened.into_iter();
+            let main = opened.next().context("main")?;
+            answers_over_a_value_stored_and_derived(write, main, opened.next()).await?;
         }
     }
     Ok(())

@@ -180,8 +180,22 @@ pub(crate) struct Deferred<'a> {
     open: bool,
 }
 
-/// How many cells [`look_ahead`] reads at once.
-const AHEAD: usize = 16;
+/// How many cells are read at once ahead of the work that needs them.
+const AHEAD: usize = 64;
+
+/// `cells` in the order to read them ahead in: as they sort, but each
+/// [`AHEAD`] of them spread over all there are. Cells that sort together
+/// share a block, so the first that are read reach as many blocks as they
+/// can, and which those are is no matter of chance or of the order the cells
+/// were written in.
+fn spread<T: Ord>(cells: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut cells: Vec<T> = cells.into_iter().collect();
+    cells.sort();
+    let apart = cells.len().div_ceil(AHEAD).max(1);
+    let mut placed: Vec<(usize, T)> = cells.into_iter().enumerate().collect();
+    placed.sort_by_key(|(at, _)| at % apart);
+    placed.into_iter().map(|(_, cell)| cell).collect()
+}
 
 /// Read what a commit of `staged` that leaves its writes to the tree is going
 /// to need: the cell of each write, and of one under cardinality one the rules
@@ -229,7 +243,9 @@ pub(crate) fn look_ahead<'a>(
             }
         };
         let mut cells = Vec::new();
-        for (the, of, change) in staged.log() {
+        let log = staged.log().iter().enumerate();
+        for (_, _, at) in spread(log.map(|(at, (the, of, _))| (the, of, at))) {
+            let (the, of, change) = &staged.log()[at];
             if !change.elects() {
                 // The tree looks for the claim itself, and no rule matters.
                 cells.push(Resume::later(async move {
@@ -283,7 +299,7 @@ pub(crate) fn cells_ahead<'v>(
 ) -> Resume<'v, ()> {
     let asked = view.routes().asked();
     let mut reads = Vec::with_capacity(cells.len());
-    for (the, of) in cells {
+    for (the, of) in spread(cells) {
         reads.push(Resume::later(async move {
             let _ = claims_of(view, &the, &of).await;
         }));
@@ -424,7 +440,7 @@ impl Deferred<'_> {
         // several, the rules they all need are asked for together first.
         if cells.len() > 1 {
             let line = &line;
-            let rules = cells.iter().map(|(the, of)| {
+            let rules = spread(&cells).into_iter().map(|(the, of)| {
                 Resume::later(async move {
                     let derived = Derives::default().at(line, the).await?;
                     let reads: Vec<ConceptQuery> = derived_reads(the, of, derived).collect();
