@@ -1,156 +1,201 @@
-# Layers and Commands
+# Layers
 
-So far every fact went to one place, the branch, where it is stored and synced. Some facts should not be. Which item Bob has selected concerns only his phone. That he tapped a checkbox matters only until the list has changed. Dialog keeps such facts too, as ordinary facts, in a **layer** of their own.
+With Alice in the list, Bob's phone knows something that is no business of her laptop: which shop he is standing in. The page should put that shop's items in front of him. Written like every other fact, "Bob is at the bakery" would be stored, synced, and true on Alice's laptop too.
 
-This chapter and the next write facts in Dialog's notation. A fact is written as a list of its entity, its relation and its value:
+So far a fact had one place to be. This chapter gives it three, and uses the second.
 
-```clj
-(item:2 :grocery/done true)
-```
-
-`:grocery/done` is a short name for the relation `demo.grocery/done`. [Definitions](./definitions.md) shows how it gets that name. `(assert …)` around a fact writes it, `(select …)` around a pattern reads it, and a name that starts with `?` is a blank to fill.
+It is a new week, and nothing on the list is bought yet: butter from the market, rye bread and flour from the bakery.
 
 ## Where a fact is kept
 
-A layer's name says what becomes of the facts in it:
+Every fact is in a **layer**, and the layer's name says what becomes of the fact:
 
-| Layer | Its facts | Example |
+| Layer | Its facts | In the grocery list |
 |---|---|---|
-| `:memory` | are stored in the branch, kept in its history, and synced | the grocery list |
-| `:session` | stay on this device while the app is open | which item is selected |
+| `:memory` | are stored in the repository, kept in its history, and synced | the items, the shops, what is done |
+| `:session` | stay on this device while the app is open | the shop this device is in |
 | `:channel` | last for one turn, and are never stored or synced | a tap on a checkbox |
 
-There can be more layers of each kind, each with a name after a colon. `session:draft` is another session layer, and `channel:outbox` another channel. Neither has to be declared. Reading one that does not exist reads an empty layer, and writing to one creates it. A named memory layer, such as `memory:holiday`, is stored and synced like the branch, so it does have to be declared.
+Everything in the chapters before this one was in `:memory`, except the commands. They were in `:channel`, and the [next chapter](./channels.md) is about them.
 
-A layer is a property of a fact, not of its relation. The same relation can hold facts in any layer.
+A layer is a property of a fact, not of its relation. The same relation can hold facts in any layer, and a claim says nothing of one.
 
-## Naming the layer
+## A fact that stays here
 
 A fact names its layer with `:in`, at the end:
 
 ```clj
-(assert (item:2 :grocery/selected true :in :session))
-(select (?item :grocery/selected true :in :session))
+(claim :grocery/here :the demo.grocery/here :as entity)
+
+(assert (app:grocery :grocery/here shop:bakery :in :session))
 ```
 
-Most facts do not name one. Three rules say what they mean, and they are the same for reading and for writing:
+This is a fact like the others, about the entity the [page](./view.md#a-list-is-rows-spread) is about. It is written and it can be asked for. What `:in :session` changes is where. A question that names no layer does not find it:
 
-| Written | Means |
-|---|---|
-| `(?item :grocery/done ?done)` | `(?item :grocery/done ?done :in :memory)` |
-| `(_ :grocery/toggle! {:item ?item})` | `(_ :grocery/toggle {:item ?item} :in :channel)` |
-| `(?item :grocery/done ?done :in :session)` | the layer it names |
+```clj
+(select (app:grocery :grocery/here ?shop))
+```
 
-So with no `:in`, a fact is in `:memory`. With a `!` at the end of the relation's name, it is in `:channel`. A fact cannot have both a `!` and an `:in`.
+answers nothing, and a question that names the session does:
 
-What a [rule](./queries.md#rules) derives is stored nowhere, and is in the layer its conclusion names: `:memory`, unless it says another. A read finds it as it finds a fact stored there. `(assert (?item :grocery/item {:name ?name} :in ?layer) (?item :grocery/name ?name :in ?layer))` concludes each item in the layer that holds its name. A `:memory` conclusion may read other layers, and the other way round.
+```clj
+(select (app:grocery :grocery/here ?shop :in :session))
+```
 
-A premise of a [rule](./definitions.md) or a view follows the same table, whoever reads the definition. One that should see the session says `:in :session` itself. Where a rule concludes `:todo/open` in `:memory`, `(select (?t :todo/open {:title ?x} :in :session))` finds nothing. What a view derives is always in `:memory`, and a read of it in another layer is refused.
+```clj
+(app:grocery :grocery/here shop:bakery)
+```
 
-An app that never mentions a layer therefore works with the branch and its rules alone. A value that some other layer holds turns up in its reads only through a rule that reads other layers, with an `:in` that names one or with `:in _`.
+A fact or a pattern that names no layer means `:memory`. That is why nothing before this chapter had to say `:in`, and why an app that never mentions a layer works with the shared list alone. Nothing from a session turns up in its answers by accident.
+
+The same holds in the other direction. `(select (item:3 :grocery/name ?name :in :session))` answers nothing, because the bread's name is in `:memory`.
+
+## An effect names the layer it writes
+
+The page should not assert facts by hand any more than it did for the list. Walking into a shop is a command, and the effect that receives it says where its write goes:
+
+```clj
+(claim :grocery/enter :the demo.grocery/enter :as {:shop entity})
+
+; Walking into a shop says where this device is.
+(effect (_ :grocery/enter! {:shop ?shop})
+  (assert (app:grocery :grocery/here ?shop :in :session)))
+```
+
+```clj
+(:grocery/enter! {:shop shop:bakery})
+```
+
+`:grocery/here` is written plainly, as one value, so entering the market later replaces the bakery, as a second name replaced the first in the [data model](./model.md#changing-a-fact-and-taking-one-back). The difference from an effect of the list is one `:in`. This write is in no commit, and no history remembers which shops Bob walked through.
+
+## A rule reads across layers
+
+What Bob wants in front of him is what is still to get in the shop he is in. That takes one fact from his session and the rest from the shared list, and a rule may read both:
+
+```clj
+(claim :grocery/nearby :the demo.grocery/nearby :as boolean)
+
+; What is still to get in the shop this device is in.
+(assert (?item :grocery/nearby true)
+  (app:grocery :grocery/here ?shop :in :session)
+  (?item :grocery/shop ?shop :grocery/left true))
+```
+
+Each condition says where it reads. The first names the session. The second names nothing, so it reads `:memory`, where it finds the items' shops and what the rule of the data model derives as left.
+
+```clj
+(select (?item :grocery/nearby true))
+```
+
+```clj
+(item:3 :grocery/nearby true)
+(item:4 :grocery/nearby true)
+```
+
+The rye bread and the flour, since Bob is at the bakery. What a rule concludes is stored nowhere, and is found in the layer its conclusion names: `:memory` here, since it names none. The question above names none either, and finds it.
+
+A view is a rule, so a view reads the session the same way:
+
+```clj
+; The shop this device is in, and what to get there.
+(view/html (app:grocery :grocery/aisle [:aside
+                                        [:h2 "You are at " ?where]
+                                        [:ul ... #{?row}]])
+  (app:grocery :grocery/here ?shop :in :session)
+  (?shop :shop/name ?where)
+  (?item :grocery/nearby true)
+  (?item :grocery/row {:html ?row}))
+```
+
+```html
+<aside>
+  <h2>You are at Bakery</h2>
+  <ul>
+    <li><input type="checkbox">Rye bread</li>
+    <li><input type="checkbox">Flour</li>
+  </ul>
+</aside>
+```
+
+Its rows are the rows of the list, with the same checkbox and the same command behind it. Bob ticks the flour, and the flour leaves this view, because it is no longer left. He walks on to the market and the app invokes `(:grocery/enter! {:shop shop:market})`. Nothing in the repository changed, and the view is drawn again all the same:
+
+```html
+<aside>
+  <h2>You are at Market</h2>
+  <ul>
+    <li><input type="checkbox">Butter</li>
+  </ul>
+</aside>
+```
+
+A [subscription](./view.md#drawing-it) watches the session as it watches the repository. To the view layer, a fact that changed is a fact that changed.
+
+## What reaches Alice
+
+Bob entered the bakery and ticked the flour. Alice's laptop pulls.
+
+<figure class="dg">
+<svg class="dg" viewBox="0 0 640 212" width="640" height="212" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The memory layer is the same on Bob's phone and Alice's laptop after a sync; each device has a session of its own that the other never sees">
+<defs><marker id="layer-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
+<rect class="bob" x="20" y="16" width="250" height="150" rx="6"/>
+<text class="title bob" x="145" y="38" text-anchor="middle">Bob's phone</text>
+<rect class="alice" x="370" y="16" width="250" height="150" rx="6"/>
+<text class="title alice" x="495" y="38" text-anchor="middle">Alice's laptop</text>
+<rect class="value dashed" x="36" y="50" width="218" height="42"/>
+<text class="label" x="145" y="67" text-anchor="middle">:session</text>
+<text class="small muted" x="145" y="83" text-anchor="middle">here: the bakery</text>
+<rect class="value dashed" x="386" y="50" width="218" height="42"/>
+<text class="label" x="495" y="67" text-anchor="middle">:session</text>
+<text class="small muted" x="495" y="83" text-anchor="middle">here: nothing yet</text>
+<rect class="hash" x="36" y="104" width="218" height="48"/>
+<text class="label" x="145" y="123" text-anchor="middle">:memory</text>
+<text class="small muted" x="145" y="140" text-anchor="middle">the list, the flour done</text>
+<rect class="hash" x="386" y="104" width="218" height="48"/>
+<text class="label" x="495" y="123" text-anchor="middle">:memory</text>
+<text class="small muted" x="495" y="140" text-anchor="middle">the list, the flour done</text>
+<line x1="258" y1="128" x2="382" y2="128" marker-start="url(#layer-arrow)" marker-end="url(#layer-arrow)"/>
+<text class="small muted" x="320" y="120" text-anchor="middle">sync</text>
+<text class="small muted" x="320" y="190" text-anchor="middle">Only :memory travels. A session is one device's own.</text>
+</svg>
+</figure>
+
+On her laptop the flour is done. Where Bob is, her laptop has never heard: `(select (app:grocery :grocery/here ?shop :in _))`, which reads every layer, answers nothing there. So nothing is nearby, and her page has no aisle.
+
+The rule and the effect did travel, as rules and effects do. So when Alice stops at the market on her way home and her phone, which pulled that morning, invokes `(:grocery/enter! {:shop shop:market})`, the effect Bob wrote writes into *her* session, and the rule Bob wrote answers her with the butter. Bob's phone still says the bakery.
+
+One definition, shared, gives each device an answer of its own. The definition is in `:memory`. What it reads is partly in whichever session it runs beside.
 
 ## Reading more than one layer
 
-Only two spellings read across layers. Both say so:
+Two spellings read across layers, and both say so:
 
 ```clj
-(select (?item :grocery/done ?done :in ?layer))   ; one value for each layer
-(select (?item :grocery/done ?done :in _))        ; one value, out of all layers
+(select (app:grocery :grocery/here ?shop :in ?layer))   ; a value for each layer that holds one
+(select (app:grocery :grocery/here ?shop :in _))        ; one value, out of all layers
 ```
 
-With a variable, the answer has one row for each layer that holds a value, and `?layer` says which. With `_`, a relation that holds one value gives one: an election between the layers picks it. A relation that holds many gives them all.
+With a variable, the answer has a row for each layer that holds a value; the rows show the fact and not the layer. With `_`, a plain read gives one value, picked between the layers as a read picks between two stored facts, and a starred read gives every layer's.
 
-Both include the channel. A read with neither never sees a command.
+Both include the channel. A question with neither never sees a command.
 
-## Commands
+## Which layer
 
-When Bob taps the checkbox next to the eggs, the app does not write that the eggs are done. The page may not know what done means for this list. It writes that he asked for it, and leaves the rest to a rule.
+| It is | So it goes in | Because |
+|---|---|---|
+| something a person decided about the list | `:memory` | everyone should see it, and it should still be there tomorrow |
+| something true of this device, now | `:session` | another device has its own answer: where it is, what is selected, what is half typed |
+| something that happened | `:channel` | it should be acted on once and then be gone |
 
-A request like this is a **command**. It is a fact in `:channel`, and there is nothing more to it. Its relation is declared like any other, by its plain name:
-
-```clj
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
-```
-
-To **invoke** the command is to write the fact. On its own at the top level it needs no `assert`:
-
-```clj
-(:grocery/toggle! {:item item:2})
-```
-
-An **effect** receives it. Its first fact is its trigger. When a fact of the trigger comes to hold, the effect reads its other premises and does its writes:
-
-```clj
-(effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
-  (?item :grocery/done ?done)
-  (?done boolean-not ?flipped)
-  (assert (?item :grocery/done ?flipped)))
-```
-
-The whole life of the command is one turn. It arrives, the effect fires, and its write goes to the branch in the same commit. Then the command is gone. Alice's laptop never sees it. What her laptop does see, after the next sync, is that the eggs are done.
-
-If another device should react, use a fact that travels. Write a plain relation, without the `!`, into a layer both devices share. But an effect on such a fact runs on every device it reaches, the writer's own among them. A toggle written that way would run on Bob's phone and again on Alice's laptop, and the eggs would be not done after all.
-
-So the fact has to say who should react. Name them in the value:
-
-```clj
-(assert (item:2 :grocery/ask {:to person:alice}))
-```
-
-Each device's effect then compares `:to` with its own user, kept in the session, and leaves the rest alone:
-
-```clj
-(effect (?item :grocery/ask {:to ?person}) @name :demo.grocery/asked
-  (_ :grocery/user ?person :in :session)
-  (assert (?item :grocery/done true)))
-```
-
-Or write the fact into a layer that only the one who should react listens to.
-
-Several effects can have the same trigger, and all of them run. A command that nothing receives does nothing.
-
-> ℹ️ The chapter on [identity](./identity.md) also speaks of commands and invocations. Those are UCAN's: signed requests from one key to another. A command here is a fact on one device, and nobody signs it.
-
-### Who is the fact about?
-
-The command above names no entity. A fact always has one, so Dialog derives it from the relation and the value, with the formula `entity-from`. In full, the invocation is:
-
-```clj
-({:relation :demo.grocery/toggle :payload {:item item:2}} entity-from ?invocation)
-(?invocation :grocery/toggle {:item item:2} :in :channel)
-```
-
-The same relation with the same value always gives the same entity. Two things follow:
-
-- If one turn holds the same command twice, it holds it once, and an effect runs once. Tapping twice in two turns runs it twice, so the eggs are done and then not done.
-- An effect can use the entity to name what it creates. An `:grocery/add!` with the name `"Bread"` creates the same item each time, and not a second one. To get two, make the values differ, by a time for example.
-
-Any fact can be written this way, not only a command. A premise that names no entity, `(:grocery/toggle! {:item ?item})`, matches any. A `select` writes a variable for it, `(select (?tap :grocery/toggle {:item ?item}))`, and a retraction writes the entity it means, or `_` for every one.
-
-### Who may name a layer
-
-A page invokes a command and does not say where it goes. An effect decides that: it can receive the command and write it on into `channel:outbox`, for a part of the app that talks to a server. Such a write has no `!`, since it names its layer:
-
-```clj
-(assert (:mail/invite {:to ?address} :in channel:outbox))
-```
-
-What a rule only derives, and does not write, is never in a channel, and a rule that names one in its conclusion is refused. So a rule that derives facts cannot invoke a command. Only an effect can.
-
-## Rules and layers
-
-Dialog runs the rules it finds in the session and memory layers. A rule written into a channel is data that passes through, and is not run.
+A fact in the wrong layer shows as one of two bugs. Selection that jumps when someone else taps is a session fact written to `:memory`. A setting that is lost when the app restarts is a memory fact written to `:session`.
 
 <div class="aside">
 
 **What is still open.** What should `:in _` call the newest value, when layers do not share a clock? ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
 
-Two things on this page are how it works now and are still to be confirmed ([#1351](https://github.com/dialog-db/dialog-db/issues/1351)): that `:in :memory` finds what a rule derives while any other named layer does not, and that a read of a view in another layer is refused.
-
 </div>
 
 <div class="aside">
 
-**Implementations.** Layers are read and written together by a stack, [`dialog-repository/src/stack.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/stack.rs). The meaning of `!` is pinned by the tests in [`dialog-notation/tests/channel_shorthand.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/channel_shorthand.rs), and invoking and receiving by [`commands.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/commands.rs) beside it.
+**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_layers.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_layers.rs). Layers are read and written together by a stack, [`dialog-repository/src/stack.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/stack.rs).
 
 </div>
