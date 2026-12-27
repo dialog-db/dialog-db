@@ -237,6 +237,22 @@ pub enum ShapeError {
         /// The read.
         premise: String,
     },
+    /// A premise that binds a variable to the whole record of a rule kept
+    /// as a shape, `(?t :todo/card ?card)`, where markup places the
+    /// variable: a page draws a record's markup, and no record.
+    #[error(
+        "{premise} binds ?{variable} to the whole record of a rule, and markup places \
+         ?{variable}: a page draws no record, so read the member to place, `{member}`, in its \
+         place"
+    )]
+    WholeInMarkup {
+        /// The read.
+        premise: String,
+        /// The variable the markup places.
+        variable: String,
+        /// The record that reads the member to place, `{:html ?card}`.
+        member: String,
+    },
     /// A premise that reads the value of a rule kept as a shape without
     /// placing it in the value, to filter by.
     #[error(
@@ -339,6 +355,15 @@ impl ShapeError {
             },
             ShapeError::Called { premise } => ShapeError::Called {
                 premise: say(&premise),
+            },
+            ShapeError::WholeInMarkup {
+                premise,
+                variable,
+                member,
+            } => ShapeError::WholeInMarkup {
+                premise: say(&premise),
+                variable,
+                member,
             },
             ShapeError::Filtered { premise, relation } => ShapeError::Filtered {
                 premise: say(&premise),
@@ -1987,6 +2012,27 @@ pub(crate) fn called(
         if !bind(term, &given, &mut bound) {
             return Err(refused());
         }
+        for (name, held) in &bound {
+            if let Syntax::Map(members) = held
+                && !crate::select::is_set(held)
+                && marks(&value, name)
+            {
+                let first = || {
+                    members
+                        .first()
+                        .and_then(|(key, _)| crate::phase::member(key))
+                };
+                let member = match is_view(held) {
+                    true => "html",
+                    false => first().unwrap_or("member"),
+                };
+                return Err(ShapeError::WholeInMarkup {
+                    premise: premise.to_string(),
+                    variable: name.clone(),
+                    member: format!("{{:{member} ?{name}}}"),
+                });
+            }
+        }
         // A variable another premise reads stands there for what the
         // callee binds it to, which must be one value of its row: a
         // gathered field read so filters by the shape, and the read is
@@ -2042,6 +2088,14 @@ pub(crate) fn called(
         }
     }
     Ok(Some((value, kept)))
+}
+
+/// Whether the markup of `value`, a view's record `{:html [:p ?title]}`,
+/// shows `variable`. What a handler sends is not shown.
+fn marks(value: &Syntax, variable: &str) -> bool {
+    matches!(value, Syntax::Map(entries) if entries.iter().any(|(key, markup)| {
+        crate::phase::member(key) == Some("html") && mentions(markup, variable)
+    }))
 }
 
 /// Whether part `ancestor` stands above part `part`, or is it.
