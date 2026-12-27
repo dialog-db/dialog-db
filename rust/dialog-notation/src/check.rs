@@ -2510,7 +2510,8 @@ mod tests {
         );
         let checked = check(&Analyzer::new()?, &text);
         assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics);
-        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5, 6, 7]);
+        // A rule declares the relation it concludes, and is a step too.
+        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5, 6, 7, 9]);
         assert_eq!(checked.step_forms.len(), checked.steps.len());
         assert!(
             checked
@@ -2549,7 +2550,8 @@ mod tests {
         };
         assert!(matches!(refusal.refusal, Some(Error::Unknown(_))));
         assert_eq!(refusal.path.first(), Some(&Segment::Item(8)));
-        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5, 6, 7]);
+        // A rule declares the relation it concludes, and is a step too.
+        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5, 6, 7, 9]);
         assert!(!checked.steps.is_empty());
         assert!(checked.step_forms.contains(&9));
         // The steps carry the rule's description, as `check` gives it.

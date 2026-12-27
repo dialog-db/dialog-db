@@ -3092,7 +3092,7 @@ mod tests {
             ),
             (
                 "(claim :a/b :the syntax.rule/origin :as any)",
-                Some(":syntax.rule/origin"),
+                Some("syntax.rule/origin"),
             ),
             (
                 "(claim (:a/b any) {:the :syntax.form/value :cardinality :many})",
