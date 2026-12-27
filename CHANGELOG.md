@@ -2172,8 +2172,9 @@ branch.
 
 What this changes for you:
 
-- `dialog.rule/error` and `dialog.rule/invalid` say why the upgrade leaves the rule, and to retract it and
-  write it again. A rule the upgrade carries is reported as before.
+- `dialog.rule/error` and `dialog.rule/invalid` say why the upgrade leaves the
+  rule, and to retract it and write it again. A rule the upgrade carries is
+  reported as before.
 - `Branch::upgrade_rules` no longer fails for a rule whose head no commit takes:
   it leaves that rule as it is, lists it in `RulesUpgraded::undecodable`, and
   moves the others.

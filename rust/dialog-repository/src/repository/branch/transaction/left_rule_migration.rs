@@ -17,6 +17,7 @@ use dialog_query::{
     ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters, Term, the,
 };
 use serde_json::{Value as Json, json};
+use std::slice::from_ref;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -119,9 +120,12 @@ async fn read<S: PeerSpace>(
     Ok(read)
 }
 
+/// What a rule the upgrade leaves is called here, its body, and a part of why.
+type Kept = (&'static str, Vec<u8>, Option<&'static str>);
+
 /// The rules an upgrade leaves, each with a part of why, `None` where it is
 /// not in a format an earlier release wrote.
-fn left() -> Result<Vec<(&'static str, Vec<u8>, Option<&'static str>)>> {
+fn left() -> Result<Vec<Kept>> {
     let reserved = Some("Reserved attribute");
     let entry = |layer: &str| text("dialog.db/y", Some(layer));
     Ok(vec![
@@ -246,7 +250,7 @@ async fn leaves_one<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
         let moved: Vec<_> = upgraded.reinstalled.iter().map(|(old, _)| old).collect();
         assert_eq!(moved, [&sound], "{name}: {upgraded:?}");
         if why.is_some() {
-            assert_eq!(upgraded.undecodable, [bad.clone()], "{name}: {upgraded:?}");
+            assert_eq!(upgraded.undecodable, from_ref(&bad), "{name}: {upgraded:?}");
         }
 
         branch
