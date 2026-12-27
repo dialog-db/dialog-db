@@ -4,7 +4,8 @@
 //! is, and whatever was read before.
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step};
 use dialog_query::ConceptQuery;
 use dialog_repository::Subscription;
 
