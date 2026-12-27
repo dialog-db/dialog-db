@@ -346,7 +346,7 @@ mod tests {
         let kept = Kept::of(&forms);
         let rule = forms
             .iter()
-            .find(|form| form.applies() == Some("deduce"))
+            .find(|form| form.bare().applies() == Some("deduce"))
             .expect("a rule is written");
         read(rule, &phase::Words::new())?.canonical(&kept)
     }
@@ -358,14 +358,14 @@ mod tests {
     #[dialog_common::test]
     fn a_rule_as_written_has_one_spelling() -> Result<(), Error> {
         let first = spelled(
-            "(deduce (?f :syntax-expansion* `(a/made ?x ?y)) :name :a/one
+            "(deduce (?f :syntax-expansion* `(a/made ?x ?y)) @name :a/one
                (?f :syntax-form `(a/b ?x ?y))
                (?x :a/next ?z)
                (?z :a/next ?y)
                (unless (?f :syntax-form `(a/b :never :never))))",
         )?;
         for text in [
-            "(deduce (?g :syntax-expansion* `(a/made ?a ?b)) :name :a/two
+            "(deduce (?g :syntax-expansion* `(a/made ?a ?b)) @name :a/two
                (unless (?g :syntax-form `(a/b :never :never)))
                (?c :a/next ?b)
                (?a :a/next ?c)

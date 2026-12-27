@@ -180,7 +180,7 @@ fn it_refuses_an_undeclared_command_in_the_primitive_form_of_a_view() -> Result<
               {{:when   #{{(_ claim-one {{:the :app.app/name :of ?a :is (text ?n)}})}}
                :assert #{{(_ claim-one
                            {{:the :app.app/button :of ?a
-                            :is {{:html [:button {{:on/click ({command} item: ?a done: true)}} ?n]}}}})}}}})"#
+                            :is {{:html [:button {{:on/click ({command} {{:item ?a :done true}})}} ?n]}}}})}}}})"#
         )
     };
     assert!(refused(&primitive("item/check!"))?.is_empty());
