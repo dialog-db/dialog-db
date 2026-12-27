@@ -1980,7 +1980,7 @@ Why: a live query is a read that is kept, and must hold what the read answers.
 
 ### Replication pulls again after a pull that failed
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2022](https://github.com/dialog-db/dialog-db/issues/2022).
+[#2051](https://github.com/dialog-db/dialog-db/pull/2051), for [#2022](https://github.com/dialog-db/dialog-db/issues/2022).
 
 A watch delivers each head of an upstream once. Where a commit of the branch
 landed while `Branch::replicate` pulled that head, the pull was refused, and
