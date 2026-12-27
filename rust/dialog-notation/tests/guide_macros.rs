@@ -26,7 +26,7 @@ const LIST: &str = r#"
 
 /// The effect Bob has, and the copy he makes of it.
 const COPIED: &str = r#"
-(effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
+(effect (_ :grocery/toggle! {:item ?item})
   (?item :grocery/done ?done)
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))

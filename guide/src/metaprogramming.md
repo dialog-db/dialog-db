@@ -22,7 +22,7 @@ Some things Alice and Bob buy every week. Bob wants a second checkbox on each it
 It also takes an effect. Bob has one that flips `:grocery/done`. He copies it and changes two names:
 
 ```clj
-(effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
+(effect (_ :grocery/toggle! {:item ?item})
   (?item :grocery/done ?done)
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
@@ -33,7 +33,7 @@ It also takes an effect. Bob has one that flips `:grocery/done`. He copies it an
   (assert (?item :grocery/weekly ?flipped)))
 ```
 
-Both pass every tap Bob tries. But one idea is now written down twice: *when this command arrives, flip that flag*. Only the command and the flag differ. The next checkbox will be a third copy, and a mistake in the idea will have to be found and mended in every one.
+Bob marks the oat milk as bought weekly, `(assert (item:1 :grocery/weekly true))`, and taps its new checkbox. The flag flips, and flips back. But one idea is now written down twice: *when this command arrives, flip that flag*. Only the command and the flag differ. The next checkbox will be a third copy, and a mistake in the idea will have to be found and mended in every one.
 
 Bob would rather write only what differs:
 
