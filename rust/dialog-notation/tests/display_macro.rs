@@ -259,7 +259,7 @@ async fn a_concept_holds_markup_in_its_head_as_a_view_does() -> Result<()> {
             r#"(claim :app/title :the demo.app/title :as text)
                (claim :app/page :the demo.app/page :as {:html any})
                (assert (app:main :app/title "Home"))
-               (concept (?p :app/page {:html [:h1 ?t]}) (?p :app/title ?t))"#,
+               (assert (?p :app/page {:html [:h1 ?t]}) (?p :app/title ?t))"#,
         )
         .await?;
     let (page, _) = notebook
@@ -281,7 +281,7 @@ fn a_handler_in_a_concept_no_display_checked_is_refused() -> Result<()> {
         r#"(claim :app/open :the demo.app/open :as {:page entity})
            (claim :app/title :the demo.app/title :as text)
            (claim :app/page :the demo.app/page :as {:html any})
-           (concept (?p :app/page {:html [:h1 {:onclick (:app/open! {:page ?p})} ?t]})
+           (assert (?p :app/page {:html [:h1 {:onclick (:app/open! {:page ?p})} ?t]})
              (?p :app/title ?t))"#,
     );
     let refusal = checked
@@ -359,7 +359,7 @@ async fn it_says_of_a_view_a_rule_wrote_what_is_said_of_the_form() -> Result<()>
     let view = "(view/lines (?p :app/line {:lines [:line ?t]}) (?p :app/title ?t))";
     for (beside, named) in [
         ("(assert (app:main :app/title \"Home\"))", 1),
-        ("(concept (?q :app/copy* ?s) (?q :app/title ?s))", 2),
+        ("(assert (?q :app/copy* ?s) (?q :app/title ?s))", 2),
     ] {
         let text = format!(
             "{claims} (deduce {{:when #{{(?f :syntax-form `(app/lined ?x))}}
@@ -393,7 +393,7 @@ async fn it_ends_the_check_where_a_rule_writes_a_view_of_a_hosts_own() -> Result
         (claim :app/line :the demo.app/line :as {:lines text})";
     let view = "(view/lines (?p :app/line {:lines [:line ?t]}) (?p :app/title ?t))";
     let rule =
-        format!("(deduce (?f :syntax-expansion* `{view}) (?f :syntax-form `(app/lined ?x)))");
+        format!("(assert (?f :syntax-expansion* `{view}) (?f :syntax-form `(app/lined ?x)))");
     let by_hand = check(&analyzer()?, &format!("{claims} {view}"));
     let expected: Vec<_> = by_hand.steps().iter().filter_map(deduced).collect();
     assert!(!expected.is_empty(), "{:?}", by_hand.diagnostics());
@@ -512,7 +512,7 @@ async fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Re
 }
 
 /// A rule about syntax that writes a view beside a concept, `:assert
-/// #{(?f :syntax-expansion* `(view/html …)) (?f :syntax-expansion* `(concept …))}`, has every form checked: the view by its
+/// #{(?f :syntax-expansion* `(view/html …)) (?f :syntax-expansion* `(assert …))}`, has every form checked: the view by its
 /// macro, and a handler in the concept, which no display checked, is
 /// refused as `Error::Handler`, and nothing of the document is kept.
 #[dialog_common::test]
@@ -520,7 +520,7 @@ async fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
     let refusals = refusals_of(
         r#"(deduce {:when   #{(?f :syntax-form `(app/pages ?p ?t ?m))}
                      :assert #{(?f :syntax-expansion* `(view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
-                               (?f :syntax-expansion* `(concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}} @name :pages)
+                               (?f :syntax-expansion* `(assert (?p :app/aside {:html ?m}) (?p :app/title ?t)))}} @name :pages)
            (app/pages ?p ?t [:h1 {:onclick (:app/open! {:page ?p})} ?t])"#,
     ).await?;
     assert!(
@@ -532,7 +532,7 @@ async fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
     let refusals = refusals_of(
         r#"(deduce {:when   #{(?f :syntax-form `(app/pages ?p ?t ?m))}
                      :assert #{(?f :syntax-expansion* `(view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
-                               (?f :syntax-expansion* `(concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}} @name :pages)
+                               (?f :syntax-expansion* `(assert (?p :app/aside {:html ?m}) (?p :app/title ?t)))}} @name :pages)
            (app/pages ?p ?t [:h2 ?t])"#,
     ).await?;
     assert!(refusals.is_empty(), "{refusals:?}");
@@ -641,7 +641,7 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
 #[dialog_common::test]
 async fn a_concept_binding_its_markup_by_a_premise_draws_as_the_view_does() -> Result<()> {
     for definition in [
-        "(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
+        "(assert (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
         "(view/html (?p :app/page ?h) (?p :app/title ?t) (?h = [:h1 ?t]))",
     ] {
         let mut notebook = Notebook::open_analyzed(analyzer()?).await?;
@@ -1207,7 +1207,7 @@ async fn it_types_what_a_primitive_deduce_sends_against_the_commands_field() -> 
 async fn it_suggests_a_claim_of_one_value_for_a_views_relation() -> Result<()> {
     for definition in [
         "(view/html (?p :app/strip [:p ?t]) (?p :app/title ?t))",
-        "(concept (?p :app/strip {:other ?t}) (?p :app/title ?t))",
+        "(assert (?p :app/strip {:other ?t}) (?p :app/title ?t))",
     ] {
         let refusals = refusals_of(&format!(
             "(claim :app/strip :the demo.app/strip :as {{:side text}})\n{definition}"
@@ -1230,7 +1230,7 @@ async fn it_suggests_a_claim_of_one_value_for_a_views_relation() -> Result<()> {
 #[dialog_common::test]
 async fn a_rule_about_syntax_writing_a_handler_is_refused_where_it_is_used() -> Result<()> {
     let rule = r#"(deduce {:when   #{(?f :syntax-form `(app/panel ?p))}
-                         :assert #{(?f :syntax-expansion* `(concept (?p :app/aside {:html [:h1 {:onclick (:app/open! {:page ?p})} "x"]})
+                         :assert #{(?f :syntax-expansion* `(assert (?p :app/aside {:html [:h1 {:onclick (:app/open! {:page ?p})} "x"]})
                                                (?p :app/title _)))}} @name :panel)"#;
     let alone = refusals_of(rule).await?;
     assert!(alone.is_empty(), "{alone:?}");

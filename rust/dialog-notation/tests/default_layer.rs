@@ -161,8 +161,8 @@ async fn it_reads_the_primary_where_a_rule_premise_names_no_layer() -> Result<()
 async fn it_follows_the_primary_alone_on_a_cycle_naming_no_layer() -> Result<()> {
     let graph = r#"(claim :g/edge* :the xyz.g/edge :as entity)
         (claim :g/reach* :the xyz.g/reach :as entity)
-        (deduce (?x :g/reach* ?y) (?x :g/edge* ?y))
-        (deduce (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))
+        (assert (?x :g/reach* ?y) (?x :g/edge* ?y))
+        (assert (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))
         (claim :g/poke :the xyz.g/poke :as {:node entity})
         (claim :g/seen* :the xyz.g/seen :as entity)
         (effect (_ :g/poke! {:node ?x}) @name :xyz.g/see
@@ -229,7 +229,9 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
             "{claim}: {refused:?}"
         );
         let held = notebook
-            .submit("(claim :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))")
+            .submit(
+                "(claim :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))",
+            )
             .await?
             .0;
         assert!(held.is_empty(), "{claim}: nothing is written: {held:?}");
@@ -284,7 +286,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
         (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
         (claim :grocery/item :the demo.grocery/item
           :as {:name text :done boolean})
-        (concept (?item :grocery/item {:name ?name :done ?done})
+        (assert (?item :grocery/item {:name ?name :done ?done})
           (?item :grocery/name ?name :in _) (?item :grocery/done ?done :in _))"#;
     let rule = |premise: &str| -> Result<Box<dialog_query::InductiveRule>> {
         let checked = check(
@@ -494,7 +496,9 @@ async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
             "{read}: {refused:?}"
         );
         let held = notebook
-            .submit("(claim :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))")
+            .submit(
+                "(claim :todo/note :the app.todo/note :as text) (select (?t :todo/note ?x :in _))",
+            )
             .await?
             .0;
         assert!(held.is_empty(), "{read}: nothing is written: {held:?}");

@@ -149,11 +149,11 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
             let body = order.join(" ");
             let forms = [
                 format!(
-                    "(claim :o/rule{at}* :the xyz.o/rule{at} :as any) (deduce (?p :o/rule{at}* ?v) {body})"
+                    "(claim :o/rule{at}* :the xyz.o/rule{at} :as any) (assert (?p :o/rule{at}* ?v) {body})"
                 ),
                 format!(
                     "(claim :o/concept{at}* :the xyz.o/concept{at} :as {{:v any}})
-                     (concept (?p :o/concept{at}* {{:v ?v}}) {body})"
+                     (assert (?p :o/concept{at}* {{:v ?v}}) {body})"
                 ),
                 format!(
                     "(claim :o/effect{at}* :the xyz.o/effect{at} :as any)
@@ -321,7 +321,7 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
                  (assert (c:2 :c/i 9)) (assert (c:2 :c/n 9))
                  (assert (c:3 :c/i 3)) (assert (c:3 :c/n 4)) (assert (c:4 :c/n 7))"
                     .to_string(),
-                format!("(deduce (?c :o/v* ?n) {body})"),
+                format!("(assert (?c :o/v* ?n) {body})"),
                 format!(
                     "(view/html (?c :o/view ?h) {body}
                        (?h = [:button {{:onclick (:o/send! {{:n ?n}})}} \"x\"]))"

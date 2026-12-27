@@ -943,7 +943,7 @@ async fn it_shows_a_count_in_a_view() -> Result<()> {
 async fn it_counts_in_a_concepts_field() -> Result<()> {
     const OPEN: &str = r#"
         (claim :list/open :the app.list/open :as {:n any})
-        (concept (?l :list/open {:n (count ?open)})
+        (assert (?l :list/open {:n (count ?open)})
           (?l :list/name _)
           (?open :todo/list ?l :todo/state :open))"#;
     let mut notebook = Notebook::open().await?;
@@ -1470,7 +1470,7 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
             r#"(claim :card/title :the xyz.card/title :as text)
                (claim :card/heading :the xyz.card/heading :as {:title text})
                (deduce {:when #{(?f :syntax-form `(app/view ?head ?premise))}
-                        :assert #{(?f :syntax-expansion* `(concept ?head ?premise))}} @name :app/view)
+                        :assert #{(?f :syntax-expansion* `(assert ?head ?premise))}} @name :app/view)
                (app/view (?c :card/heading {:title ?t}) (?c :card/title ?t))
                (assert (card:a :card/title "one"))
                (select (?c :card/heading {:title ?t}))"#,
@@ -1737,7 +1737,7 @@ const PEOPLE_VIEWS: &str = r#"
 
     ; The greatest label, elected in a concept's head.
     (claim :todo/top-label :the xyz.todo/top-label :as {:label any})
-    (concept (?t :todo/top-label {:label (max ?label)})
+    (assert (?t :todo/top-label {:label (max ?label)})
       (?t :todo/title _)
       (?t :todo/label* ?label))
     (claim :todo/top :the app.todo/top :as {:html any})
@@ -1928,7 +1928,7 @@ async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
     let whole = r#"
         (claim :list/x :the app.list/x :as {:html any})
         (claim :list/every :the xyz.list/every :as {:todos any})
-        (concept (?l :list/every {:todos [... #{?t}]}) (?l :list/name _) (?t :todo/list ?l))
+        (assert (?l :list/every {:todos [... #{?t}]}) (?l :list/name _) (?t :todo/list ?l))
         (view/html (?l :list/x ?x) (?l :list/every {:todos ?all}) (?x = [:ul ?all]))"#;
     let refused = refusal(&[CONCEPTS], whole);
     assert!(

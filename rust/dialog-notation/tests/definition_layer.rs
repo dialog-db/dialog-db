@@ -35,9 +35,9 @@ async fn answers<E: Writer>(notebook: &mut Notebook<E>, text: &str) -> Result<Ve
 const WIDE: &str = r#"
 (claim :n/name :the app.n/name :as text)
 (claim :c/wide* :the demo.c/wide :as {:v text})
-(concept (?t :c/wide* {:v ?v}) (?t :n/name ?v :in _))
+(assert (?t :c/wide* {:v ?v}) (?t :n/name ?v :in _))
 (claim :c/nested* :the demo.c/nested :as {:v any})
-(concept (?t :c/nested* {:v ?v}) (?t :c/wide* {:v ?v}))
+(assert (?t :c/nested* {:v ?v}) (?t :c/wide* {:v ?v}))
 (assert (t:1 :n/name "memory")) (assert (t:2 :n/name "alone"))"#;
 
 async fn reads_every_layer_where_a_premise_says_so<E: Writer>(
@@ -97,13 +97,13 @@ const PLACES: &str = r#"
 (claim :seen/tags* :the app.seen/tags :as natural)
 (claim :seen/unnamed* :the app.seen/unnamed :as text)
 (claim :c/plain* :the demo.c/plain :as {:v text})
-(concept (?t :c/plain* {:v ?v}) (?t :n/name ?v))
+(assert (?t :c/plain* {:v ?v}) (?t :n/name ?v))
 (claim :c/sent* :the demo.c/sent :as {:v text})
-(concept (?t :c/sent* {:v ?v}) (?t :n/name! ?v))
+(assert (?t :c/sent* {:v ?v}) (?t :n/name! ?v))
 (claim :c/tags* :the demo.c/tags :as {:v natural})
-(concept (?t :c/tags* {:v ?v}) (?t :n/kind _) (?t :n/tag* (count ?v)))
+(assert (?t :c/tags* {:v ?v}) (?t :n/kind _) (?t :n/tag* (count ?v)))
 (claim :c/unnamed* :the demo.c/unnamed :as {:v text})
-(concept (?t :c/unnamed* {:v ?v}) (?t :n/kind ?v) (unless (?t :n/name _)))
+(assert (?t :c/unnamed* {:v ?v}) (?t :n/kind ?v) (unless (?t :n/name _)))
 (induce {:when #{(_ :probe/go! _) (?t :c/plain* {:v ?v})} :assert #{(?t :seen/plain* ?v)}})
 (induce {:when #{(_ :probe/go! _) (?t :c/sent* {:v ?v})} :assert #{(?t :seen/sent* ?v)}})
 (induce {:when #{(_ :probe/go! _) (?t :c/tags* {:v ?v})} :assert #{(?t :seen/tags* ?v)}})
@@ -162,8 +162,8 @@ async fn it_finds_what_is_concluded_in_the_primary_there() -> Result<()> {
         .submit(
             r#"(claim :n/name* :the app.n/name :as text)
                (claim :n/alias* :the app.n/alias :as text)
-               (deduce (?t :n/name* ?v) (?t :n/alias* ?v))
-               (deduce (?t :n/name* ?v) (?t :n/alias* ?v :in :session))
+               (assert (?t :n/name* ?v) (?t :n/alias* ?v))
+               (assert (?t :n/name* ?v) (?t :n/alias* ?v :in :session))
                (assert (t:1 :n/name* "stored")) (assert (t:1 :n/alias* "derived"))"#,
         )
         .await?;
@@ -206,7 +206,7 @@ async fn it_finds_what_is_concluded_in_a_bound_layer() -> Result<()> {
             r#"(claim :n/name* :the app.n/name :as text)
                (claim :n/alias* :the app.n/alias :as text)
                (claim :n/at* :the app.n/at :as entity)
-               (deduce (?t :n/name* ?v) (?t :n/alias* ?v))
+               (assert (?t :n/name* ?v) (?t :n/alias* ?v))
                (assert (t:1 :n/name* "stored")) (assert (t:1 :n/alias* "derived"))
                (assert (t:1 :n/at* :memory)) (assert (t:1 :n/at* :session))"#,
         )
@@ -244,7 +244,7 @@ async fn it_finds_what_is_concluded_in_a_bound_layer() -> Result<()> {
     ] {
         notebook
             .submit(&format!(
-                "(claim :s/{relation}* :the app.s/{relation} :as text) (deduce (?t :s/{relation}* ?v) {body})"
+                "(claim :s/{relation}* :the app.s/{relation} :as text) (assert (?t :s/{relation}* ?v) {body})"
             ))
             .await?;
         let rows = answers(&mut notebook, &format!("(select (?t :s/{relation}* ?v))")).await?;
@@ -267,7 +267,7 @@ async fn it_finds_what_is_derived_in_a_layer_tied_to_the_primary() -> Result<()>
         .submit(
             r#"(claim :n/name* :the app.n/name :as text)
                (claim :n/alias* :the app.n/alias :as text)
-               (deduce (?t :n/name* ?v) (?t :n/alias* ?v))
+               (assert (?t :n/name* ?v) (?t :n/alias* ?v))
                (assert (t:1 :n/name* "stored")) (assert (t:1 :n/alias* "derived"))"#,
         )
         .await?;
@@ -297,7 +297,7 @@ async fn it_finds_what_is_derived_in_a_layer_tied_to_the_primary() -> Result<()>
     for (at, body) in bodies.iter().enumerate() {
         notebook
             .submit(&format!(
-                "(claim :s/r{at}* :the app.s/r{at} :as text) (deduce (?t :s/r{at}* ?v) {body})"
+                "(claim :s/r{at}* :the app.s/r{at} :as text) (assert (?t :s/r{at}* ?v) {body})"
             ))
             .await?;
         let rows = answers(&mut notebook, &format!("(select (?t :s/r{at}* ?v))")).await?;
@@ -321,8 +321,8 @@ async fn it_answers_a_rule_beside_a_fold_as_one_beside_its_value() -> Result<()>
         (":in :session", "", 0),
     ] {
         for fold in [
-            "(deduce (?f :k/m* ?n) (?f :k/k* (count ?n)))",
-            "(deduce (?f :k/m* 1) (?f :k/k* 7))",
+            "(assert (?f :k/m* ?n) (?f :k/k* (count ?n)))",
+            "(assert (?f :k/m* 1) (?f :k/k* 7))",
         ] {
             let mut notebook = Notebook::open().await?;
             notebook
@@ -331,9 +331,9 @@ async fn it_answers_a_rule_beside_a_fold_as_one_beside_its_value() -> Result<()>
                        (claim :k/k* :the app.k/k :as natural)
                        (claim :k/m* :the app.k/m :as natural)
                        (claim :k/w* :the app.k/w :as text)
-                       (deduce (?f :k/k* ?t) (?f :k/s* ?t {placed}))
+                       (assert (?f :k/k* ?t) (?f :k/s* ?t {placed}))
                        {fold}
-                       (deduce (?f :k/w* "W") (?f :k/s* ?t {placed}) (?f :k/m* 1))
+                       (assert (?f :k/w* "W") (?f :k/s* ?t {placed}) (?f :k/m* 1))
                        (assert (b:1 :k/s* 7 {stored}))"#
                 ))
                 .await?;

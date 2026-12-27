@@ -104,27 +104,27 @@ async fn it_joins_through_a_rule_whose_variable_is_not_named_as_its_field() -> R
     let mut wrong = Vec::new();
     for (index, (definition, read, expected)) in [
         (
-            "(claim :c/u :the demo.c/u :as {:v any}) (concept (?p :c/u {:v ?r}) (?p :a/any ?r))",
+            "(claim :c/u :the demo.c/u :as {:v any}) (assert (?p :c/u {:v ?r}) (?p :a/any ?r))",
             "(select (?q :r/f2 ?v) (?p :c/u {:v ?v}))",
             vec!["y:1", "y:2"],
         ),
         (
-            "(claim :c/u :the demo.c/u :as {:v any}) (concept (?p :c/u {:v ?r}) (?p :a/any ?r))",
+            "(claim :c/u :the demo.c/u :as {:v any}) (assert (?p :c/u {:v ?r}) (?p :a/any ?r))",
             "(select (?q :r/f2 ?w) (?p :c/u {:v ?v}) (?v = ?w))",
             vec!["y:1", "y:2"],
         ),
         (
-            "(claim :hit/v :the xyz.hit/v :as any) (deduce (?p :hit/v ?r) (?p :a/any ?r))",
+            "(claim :hit/v :the xyz.hit/v :as any) (assert (?p :hit/v ?r) (?p :a/any ?r))",
             "(select (?q :r/f2 ?v) (?p :hit/v ?v))",
             vec!["y:1", "y:2"],
         ),
         (
-            "(claim :hit/v :the xyz.hit/v :as any) (deduce (?p :hit/v ?r) (?p :a/any ?r))",
+            "(claim :hit/v :the xyz.hit/v :as any) (assert (?p :hit/v ?r) (?p :a/any ?r))",
             "(select (?p :hit/v ?v) (?q :r/f2 ?v))",
             vec!["x:2", "x:4"],
         ),
         (
-            "(claim :c/u :the demo.c/u :as {:v any}) (concept (?p :c/u {:v ?r}) (?p :a/any ?s) (?r = ?s))",
+            "(claim :c/u :the demo.c/u :as {:v any}) (assert (?p :c/u {:v ?r}) (?p :a/any ?s) (?r = ?s))",
             "(select (?q :r/f2 ?v) (?p :c/u {:v ?v}))",
             vec!["y:1", "y:2"],
         ),
@@ -284,7 +284,7 @@ async fn it_answers_what_was_wrong_before_h2() -> Result<()> {
     facts.push(("xyz.a/i", "n:1", Value::SignedInt(3)));
     let mut notebook = notebook(&facts).await?;
     notebook
-        .submit("(claim :c/u :the demo.c/u :as {:v any}) (concept (?p :c/u {:v ?r}) (?p :a/any ?r))")
+        .submit("(claim :c/u :the demo.c/u :as {:v any}) (assert (?p :c/u {:v ?r}) (?p :a/any ?r))")
         .await?;
     let mut wrong = Vec::new();
     let read = "(select (?p :c/u {:v ?v}) (?q :r/f2 ?v))";

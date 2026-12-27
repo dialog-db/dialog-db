@@ -939,7 +939,7 @@ const BOARD_LISTS: &str = r#"
 (claim :list/name :the app.list/name :as text)
 (claim :board/lists :the app.board/lists :as any)
 (claim :board/page :the app.board/page :as any)
-(deduce (?b :board/lists {:lists [... #{{:name ?ln}}]})
+(assert (?b :board/lists {:lists [... #{{:name ?ln}}]})
   (?b :board/open true) (?l :list/board ?b) (?l :list/name ?ln))
 "#;
 
@@ -957,14 +957,14 @@ const BOARD_LISTS: &str = r#"
 /// first and is warned of, and the same rule again is no other rule.
 #[dialog_common::test]
 async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<()> {
-    let filtered = "(deduce (?b :board/page {:title ?bn :lists [... #{{:name ?ln}}]})
+    let filtered = "(assert (?b :board/page {:title ?bn :lists [... #{{:name ?ln}}]})
                       (?b :board/name ?bn) (?l :list/board ?b) (?l :list/name ?ln)
                       (?b :board/lists ?any))";
-    let own = "(deduce (?b :board/page {:title ?bn :seen [... #{{:title ?t}}]})
+    let own = "(assert (?b :board/page {:title ?bn :seen [... #{{:title ?t}}]})
                  (?b :board/name ?bn) (?b :board/page {:title ?t}))";
-    let page = "(deduce (?b :board/page {:lists [... #{{:name ?ln}}]})
+    let page = "(assert (?b :board/page {:lists [... #{{:name ?ln}}]})
                   (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
-    let other = "(deduce (?b :board/page {:names [... #{?ln}]})
+    let other = "(assert (?b :board/page {:names [... #{?ln}]})
                    (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
     let refused_as = |text: &str, refused: &[Error]| match text {
         _ if text == filtered => matches!(refused,

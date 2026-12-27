@@ -110,7 +110,10 @@ fn it_refuses_a_claims_layer_in_its_head_and_after_it() -> Result<()> {
     }
     let shown = "(claim :todo/title :the app.todo/title :as text)";
     let expected = the_claim(shown, "todo/title")?;
-    let claim = the_claim("(claim :todo/title :the app.todo/title :as text)", "todo/title")?;
+    let claim = the_claim(
+        "(claim :todo/title :the app.todo/title :as text)",
+        "todo/title",
+    )?;
     assert_eq!(claim, expected);
     assert_eq!(claim.refers(), expected.refers());
     assert_eq!(claim.form.to_string(), shown);
@@ -163,15 +166,14 @@ fn it_reads_how_many_values_a_relation_holds_from_its_star() -> Result<()> {
     assert_eq!(tag.selector(), phase::Selector::Many);
     assert!(tag.starred());
     assert_eq!(tag.the, "app.todo/tag");
-    let title = the_claim("(claim :todo/title :the app.todo/title :as text)", "todo/title")?;
+    let title = the_claim(
+        "(claim :todo/title :the app.todo/title :as text)",
+        "todo/title",
+    )?;
     assert_eq!(title.selector(), phase::Selector::One);
     // Said, and agreeing.
     assert_eq!(
-        the_claim(
-            "(claim :todo/tag* :the app.todo/tag :as text)",
-            "todo/tag*"
-        )?
-        .selector(),
+        the_claim("(claim :todo/tag* :the app.todo/tag :as text)", "todo/tag*")?.selector(),
         phase::Selector::Many
     );
     assert_eq!(
@@ -429,9 +431,9 @@ const CARDS: &str = r#"
     (claim :doc/local* :the app.doc/local :as {:rank integer :title text})
     (claim :doc/shared* :the app.doc/shared :as {:rank integer :title text})
     (claim :doc/card :the demo.doc/card :as {:rank any :title any})
-    (concept (?d :doc/card {:rank (max ?r) :title ?t})
+    (assert (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))
-    (concept (?d :doc/card {:rank (max ?r) :title ?t})
+    (assert (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/shared* {:rank ?r :title ?t}))"#;
 
 /// The card a select answers, for each document, sorted.
@@ -523,13 +525,13 @@ const CARD_CLAIMS: &str = r#"
 /// The definition of the card that reads the local claim.
 const LOCAL_CARD: &str = r#"
     (claim :doc/card :the demo.doc/card :as {:rank any :title any})
-    (concept (?d :doc/card {:rank (max ?r) :title ?t})
+    (assert (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))"#;
 
 /// The definition of the card that reads the shared claim.
 const SHARED_CARD: &str = r#"
     (claim :doc/card :the demo.doc/card :as {:rank any :title any})
-    (concept (?d :doc/card {:rank (max ?r) :title ?t})
+    (assert (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/shared* {:rank ?r :title ?t}))"#;
 
 /// Zebra from local at 2 and Ant from shared at 10, of `doc:a`.
@@ -545,9 +547,9 @@ async fn it_elects_by_max_on_a_relation_written_in_full() -> Result<()> {
     let (_, said) = notebook
         .submit(&format!(
             "{CARD_CLAIMS}
-             (concept (?d :app.doc/card {{:rank (max ?r) :title ?t}})
+             (assert (?d :app.doc/card {{:rank (max ?r) :title ?t}})
                (?d :doc/local* {{:rank ?r :title ?t}}))
-             (concept (?d :app.doc/card {{:rank (max ?r) :title ?t}})
+             (assert (?d :app.doc/card {{:rank (max ?r) :title ?t}})
                (?d :doc/shared* {{:rank ?r :title ?t}}))"
         ))
         .await?;
@@ -693,7 +695,7 @@ fn it_refuses_a_record_elected_by_two_fields() -> Result<()> {
     ] {
         let refused = refusals(&format!(
             r#"(claim :doc/local* :the app.doc/local :as {{:rank integer :at integer :title text}})
-               (concept (?d :doc/card {{:rank ({rank} ?r) :at ({at} ?a) :title ?t}})
+               (assert (?d :doc/card {{:rank ({rank} ?r) :at ({at} ?a) :title ?t}})
                  (?d :doc/local* {{:rank ?r :at ?a :title ?t}}))"#,
         ))?;
         assert!(
@@ -754,6 +756,11 @@ async fn it_refuses_a_second_claim_of_an_attribute_with_the_other_cardinality() 
         );
     }
     assert!(refusals(&format!("{one}\n{one}"))?.is_empty());
-    assert!(refusals(&format!("{one}\n(claim :todo/note* :the app.todo/note :as text)"))?.is_empty());
+    assert!(
+        refusals(&format!(
+            "{one}\n(claim :todo/note* :the app.todo/note :as text)"
+        ))?
+        .is_empty()
+    );
     Ok(())
 }

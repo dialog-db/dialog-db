@@ -208,7 +208,7 @@ async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
         "(?p :a/n8 ?x) ({:of ?x :with 300} math-sum ?r)",
         "(?p :a/n8 ?x) (?p :r/n ?r) ({:of ?x :with ?x} math-sum ?s) ({:of ?s :with 1} math-sum ?r)",
     ] {
-        let document = format!("(deduce (?p :dst/any ?p) {body})");
+        let document = format!("(assert (?p :dst/any ?p) {body})");
         let refused = refusals(&document);
         if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
             wrong.push(format!("{document}: {refused:?}"));
@@ -228,7 +228,7 @@ async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
     .await?;
     let submitted = notebook
         .submit(
-            "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?p :r/f2 ?r) ({:of ?x :with 2} math-sum ?r))",
+            "(assert (?p :dst/any ?r) (?p :a/n ?x) (?p :r/f2 ?r) ({:of ?x :with 2} math-sum ?r))",
         )
         .await;
     assert!(
@@ -343,7 +343,7 @@ async fn it_compares_a_number_tied_to_a_field_as_written() -> Result<()> {
                 false => text.replace(":app.c/k", ":c/k"),
             };
             let mut notebook = notebook(&facts).await?;
-            let concept = named(&format!("{claim} (concept (?p :app.c/k {{:x ?x}}) {body})"));
+            let concept = named(&format!("{claim} (assert (?p :app.c/k {{:x ?x}}) {body})"));
             answered(&mut notebook, &concept).await?;
             for (read, subjects) in [
                 ("(select (?p :app.c/k {:x 0.5}))", &["x:1"][..]),
@@ -435,7 +435,7 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
         let integer = word.starts_with("integer");
         let mut rules = vec![
             (
-                "(deduce (?p :up/v ?r) (?p :s/v ?x) ({:of ?x :with 1} math-sum ?r))".to_string(),
+                "(assert (?p :up/v ?r) (?p :s/v ?x) ({:of ?x :with 1} math-sum ?r))".to_string(),
                 "(select (?p :up/any ?v))",
                 // `most + 1` is past the range; `1 + 1` and `least + 1`
                 // are in it.
@@ -452,7 +452,7 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
         ];
         if integer {
             rules.push((
-                "(deduce (?p :down/v ?r) (?p :s/v ?x) ({:of ?x :subtract 1} math-difference ?r))"
+                "(assert (?p :down/v ?r) (?p :s/v ?x) ({:of ?x :subtract 1} math-difference ?r))"
                     .to_string(),
                 "(select (?p :down/any ?v))",
                 // `least - 1` is past the range.
@@ -526,7 +526,7 @@ async fn it_runs_a_sized_integer_head_an_earlier_build_stored() -> Result<()> {
 (claim :s/i8 :the xyz.s/i8 :as integer8)
 (claim :t/i8 :the xyz.t/i8 :as integer8)
 (claim :t/any :the xyz.t/i8 :as any)"#;
-    let document = "(deduce (?p :t/i8 ?r) (?p :s/i8 ?x) ({:of ?x :subtract 1} math-difference ?r))";
+    let document = "(assert (?p :t/i8 ?r) (?p :s/i8 ?x) ({:of ?x :subtract 1} math-difference ?r))";
     let mut relations = phase::Relations::new();
     let refused = phase::declare(&phase::read(SIZED)?, &mut relations);
     anyhow::ensure!(refused.is_empty(), "{refused:?}");

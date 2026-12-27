@@ -57,7 +57,7 @@ fn relation_said(form: &Syntax) -> Option<&Syntax> {
     the.as_label().is_some().then_some(the)
 }
 
-/// `(deduce* [head…] :key value… premise…)` as the `deduce` that concludes
+/// `(deduce {:when #{premise…} :assert #{head…} :key value…})` as the `deduce` that concludes
 /// each head.
 pub(super) fn expand_each(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
     let Some(operand) = form.operand() else {
@@ -75,8 +75,8 @@ pub(super) fn expand_each(form: &Syntax, _: &str) -> Result<Option<Made>, Refuse
         return match is_fact(head) {
             true => Err(wrong(
                 head,
-                "is a head of `deduce*` not in a list: `(deduce* [(?a :rel v) (?b :rel v)] \
-                 premise…)` takes its heads in a list",
+                "is a head of `deduce*` not in a list: `(deduce {:when #{premise…}
+                                                                 :assert #{(?a :rel v) (?b :rel v)}})` takes its heads in a list",
             )),
             false => Ok(None),
         };

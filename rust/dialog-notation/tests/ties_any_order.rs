@@ -386,7 +386,7 @@ fn it_checks_a_chain_of_ties_as_a_direct_read() -> Result<()> {
 #[dialog_common::test]
 fn it_takes_a_count_tied_to_a_number_of_any_type() -> Result<()> {
     let analyzer = analyzer()?;
-    let deduce = "(deduce (?c :out/i ?n) %)".to_string();
+    let deduce = "(assert (?c :out/i ?n) %)".to_string();
     for premises in [
         &["(?c :c/s* (count ?n))", "(?c :c/i ?n)"][..],
         &["(?c :c/s* (count ?n))", "(?c :c/i ?b)", "(?n = ?b)"],
@@ -395,7 +395,7 @@ fn it_takes_a_count_tied_to_a_number_of_any_type() -> Result<()> {
             assert_accepted(&analyzer, form, premises)?;
         }
     }
-    let any = "(deduce (?c :out/a ?n) %)".to_string();
+    let any = "(assert (?c :out/a ?n) %)".to_string();
     for read in [
         "(?c :c/n ?b)",
         "(?c :c/i ?b)",
@@ -596,7 +596,7 @@ fn it_says_one_conflict_of_a_sum_tied_to_a_text() -> Result<()> {
     let mut said = Vec::new();
     for read in ["(?c :c/i ?b)", "(?c :c/n ?b)", "(?c :c/f ?b)"] {
         let premises = [read, "({:of ?b :with 1} math-sum ?n)", "(?n = \"a\")"];
-        let found = alike(&analyzer, "(deduce (?c :out/t ?n) %)", &premises)?;
+        let found = alike(&analyzer, "(assert (?c :out/t ?n) %)", &premises)?;
         let Some((Error::Refused(_), message)) = found else {
             bail!("{read}: {found:?}");
         };
@@ -678,7 +678,7 @@ fn it_refuses_a_tie_of_types_no_value_is_both_of() -> Result<()> {
                 format!("{gives_a} {gives_b} (?n = ?a) (?n = ?b)"),
                 format!("(?n = ?b) {gives_b} (?n = ?a) {gives_a}"),
             ] {
-                for form in ["(deduce (?c :out/a ?n) %)", SELECT, &send("a")] {
+                for form in ["(assert (?c :out/a ?n) %)", SELECT, &send("a")] {
                     let document = form.replace('%', &premises);
                     let found = refusal(&analyzer, &document)?;
                     let fits = match &found {
@@ -737,7 +737,7 @@ fn it_says_to_declare_a_claim_only_of_a_read() -> Result<()> {
 /// claim written for the concept is one to refuse by.
 #[dialog_common::test]
 fn it_refuses_a_tie_by_written_claims_alone() -> Result<()> {
-    let concept = "(concept (?c :k/made {:v ?v}) (?c :c/t ?v))";
+    let concept = "(assert (?c :k/made {:v ?v}) (?c :c/t ?v))";
     let ties = [
         "(?c :k/made {:v ?a}) (?c :c/s* (count ?b)) (?a = ?b)",
         "(?c :k/made {:v ?a}) (?c :c/s* (count ?a))",
@@ -756,7 +756,7 @@ fn it_refuses_a_tie_by_written_claims_alone() -> Result<()> {
             false => format!("{claim} {concept}"),
         };
         for premises in ties {
-            let document = format!("{defined} (deduce (?c :out/a ?a) {premises})");
+            let document = format!("{defined} (assert (?c :out/a ?a) {premises})");
             // Without a claim the concept is named in full.
             let document = match claim.is_empty() {
                 true => document.replace(":k/made", ":app.k/made"),
@@ -802,7 +802,7 @@ fn it_refuses_a_tie_alike_whichever_claim_came_first() -> Result<()> {
             TWO.join(" "),
             [TWO[1], TWO[0]].join(" "),
         ] {
-            let document = format!("{claims} (deduce (?c :out/a ?a) {premises})");
+            let document = format!("{claims} (assert (?c :out/a ?a) {premises})");
             found.push(refusal(&analyzer()?, &document)?);
         }
         assert!(
@@ -822,7 +822,7 @@ fn it_refuses_a_tie_alike_whichever_claim_came_first() -> Result<()> {
         for claims in [TWO.join(" "), [TWO[1], TWO[0]].join(" ")] {
             for (kind, refused) in [("text", true), ("natural", false)] {
                 let premises = premises.replace(":d/x ?a", &format!(":d/x ({kind} ?a)"));
-                let document = format!("{claims} (deduce (?c :out/a ?a) {premises})");
+                let document = format!("{claims} (assert (?c :out/a ?a) {premises})");
                 let found = refusal(&analyzer()?, &document)?;
                 assert!(
                     match &found {
@@ -847,7 +847,7 @@ async fn it_keeps_an_accepted_tie_once_a_peers_claim_arrives() -> Result<()> {
     let shared = "(claim :c/tag* :the xyz.c/tag :as text) (claim :out/a* :the xyz.out/a :as any)";
     here.submit(&format!("{shared} {}", TWO[1])).await?;
     here.submit(
-        "(deduce (?c :out/a* ?b) (?c :d/x ?a) (?c :c/tag* (count ?b)) (?a = ?b))
+        "(assert (?c :out/a* ?b) (?c :d/x ?a) (?c :c/tag* (count ?b)) (?a = ?b))
          (assert (c:1 :c/tag* \"p\")) (assert (c:1 :c/tag* \"q\")) (assert (c:1 :d/x 2))
          (assert (c:2 :c/tag* \"p\")) (assert (c:2 :d/x 2))",
     )
@@ -896,7 +896,7 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
         ],
     ] {
         for form in [
-            "(deduce (?t :w/out* ?v) BODY)",
+            "(assert (?t :w/out* ?v) BODY)",
             "(select (?t :w/any ?z) BODY)",
         ] {
             let mut said = std::collections::BTreeSet::new();
@@ -979,7 +979,7 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
     // A length is a natural beside a read of `any` too, and no float.
     assert_mistyped(
         &analyzer,
-        "(deduce (?c :out/f ?n) %)",
+        "(assert (?c :out/f ?n) %)",
         &["(?c :c/a ?n)", "(?c :c/t ?a)", "(?a text-length ?n)"],
         "(?c :out/f ?n)",
         "natural",

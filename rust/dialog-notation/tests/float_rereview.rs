@@ -87,7 +87,7 @@ async fn it_compares_a_float_read_under_unless_with_the_nearest_float() -> Resul
     let mut notebook = notebook(&[
         "(assert (x:1 :dst/f2 9007199254740993 :app/title \"a\")) \
          (assert (x:2 :dst/f2 9007199254740996 :app/title \"b\"))",
-        "(deduce (?p :dst/n 1) (?p :dst/f2 ?v) (unless (?v = 9007199254740993)))",
+        "(assert (?p :dst/n 1) (?p :dst/f2 ?v) (unless (?v = 9007199254740993)))",
         "(view/html (?p :app/page [:b \"kept\"]) (?p :dst/f2 ?v) \
          (unless (?v = 9007199254740993)))",
     ])
@@ -124,7 +124,7 @@ async fn it_keeps_a_number_reaching_a_float_field_through_a_variable_as_its_near
 {
     for (rule, literal, kept, found) in [
         (
-            "(deduce (?p :dst/f2 ?k) (?p :app/title ?t) (?k = 0.1))",
+            "(deduce {:when #{(?p :app/title ?t) (?k = 0.1)} :assert #{(?p :dst/f2 ?k)}})",
             "0.1",
             ":dst/f2 0.1)",
             1,
@@ -138,7 +138,7 @@ async fn it_keeps_a_number_reaching_a_float_field_through_a_variable_as_its_near
             1,
         ),
         (
-            "(deduce (?p :dst/f2 ?j) (?p :app/title ?t) (?k = 9007199254740993) (?j = ?k))",
+            "(deduce {:when #{(?p :app/title ?t) (?k = 9007199254740993) (?j = ?k)} :assert #{(?p :dst/f2 ?j)}})",
             "9007199254740993",
             ":dst/f2 9007199254740992.0)",
             0,
@@ -191,8 +191,8 @@ async fn it_reads_a_peers_float_under_a_float_claim_one_way() -> Result<()> {
     let mut notebook = notebook(&[
         "(assert (x:1 :app/title \"a\")) (assert (x:2 :app/title \"b\"))",
         "(assert (x:3 :app/title \"c\")) (assert (x:3 :dst/f2 0.5))",
-        "(deduce (?p :hit/a 1) (?p :dst/f2 0.1))",
-        "(deduce (?p :hit/b 1) (?p :dst/f2 ?v) (?v = 0.1))",
+        "(assert (?p :hit/a 1) (?p :dst/f2 0.1))",
+        "(deduce {:when #{(?p :dst/f2 ?v) (?v = 0.1)} :assert #{(?p :hit/b 1)}})",
     ])
     .await?;
     planted(

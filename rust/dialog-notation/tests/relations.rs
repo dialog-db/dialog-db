@@ -153,7 +153,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     let older_deduce = r#"(deduce
          {:when   #{(:memory claim-one {:the :demo.grocery/done :of ?i :is true})}
           :assert #{(_ claim-many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
-    let agreed_deduce = "(deduce (?i :grocery/tag* \"done\") (?i :grocery/done true))";
+    let agreed_deduce = "(assert (?i :grocery/tag* \"done\") (?i :grocery/done true))";
     let older = rules(CLAIMS, older_deduce)?;
     assert_eq!(older.len(), 1, "{older:?}");
     assert!(older[0].starts_with("deduce rule:"), "{older:?}");
@@ -168,19 +168,19 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
 fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
     let both = rules(
         CLAIMS,
-        "(deduce (?i :grocery/tag* \"done\" :grocery/name \"x\") (?i :grocery/done true))",
+        "(deduce {:when #{(?i :grocery/done true)} :assert #{(?i :grocery/tag* \"done\" :grocery/name \"x\")}})",
     )?;
     assert_eq!(both.len(), 1, "{both:?}");
     assert_eq!(
         rules(
             CLAIMS,
-            "(deduce* [(?i :grocery/tag* \"done\") (?i :grocery/name \"x\")] (?i :grocery/done true))",
+            "(deduce {:when #{(?i :grocery/done true)} :assert #{(?i :grocery/tag* \"done\") (?i :grocery/name \"x\")}})",
         )?,
         both
     );
     let tag = rules(
         CLAIMS,
-        "(deduce (?i :grocery/tag* \"done\") (?i :grocery/done true))",
+        "(assert (?i :grocery/tag* \"done\") (?i :grocery/done true))",
     )?;
     assert_ne!(tag, both);
     Ok(())
@@ -268,9 +268,7 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
     // A member that may be missing is read `(option ?n)`
     // (`tests/phases.rs` reads one back, present and absent).
     assert!(refusals("(select (?i :grocery/card {:title ?t :note (option ?n)}))")?.is_empty());
-    let refused = refusals(
-        "(claim :grocery/aisles :the demo.grocery/aisles :as (list text))",
-    )?;
+    let refused = refusals("(claim :grocery/aisles :the demo.grocery/aisles :as (list text))")?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("(list …)")),
         "{refused:?}"
@@ -365,9 +363,7 @@ const CLAIM_HEADS: [(&str, &str); 6] = [
 /// and a document that writes such a claim writes nothing.
 #[dialog_common::test]
 async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
-    for claim in
-        ["(claim :demo.grocery/done :the demo.grocery/done :as boolean)"]
-    {
+    for claim in ["(claim :demo.grocery/done :the demo.grocery/done :as boolean)"] {
         let refused = refusals(claim)?;
         assert!(
             matches!(refused.as_slice(), [Error::Refused(message)]
@@ -441,10 +437,8 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
     // full name, and is not refused: the claim is the expansion's, not
     // one the document writes (`tests/phases.rs`).
     assert!(
-        refusals(
-            "(concept (?item :demo.grocery/entry {:name ?name}) (?item :grocery/name ?name))"
-        )?
-        .is_empty()
+        refusals("(assert (?item :demo.grocery/entry {:name ?name}) (?item :grocery/name ?name))")?
+            .is_empty()
     );
     Ok(())
 }

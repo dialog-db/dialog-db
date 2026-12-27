@@ -206,12 +206,12 @@ async fn it_narrows_a_read_of_any_to_the_head_it_concludes() -> Result<()> {
             vec![r#"(x:1 :board/txt "hello")"#],
         ),
         (
-            "(deduce (?p :board/ded ?v) (?p :got/v ?v))",
+            "(assert (?p :board/ded ?v) (?p :got/v ?v))",
             "(select (?p :board/ded ?v))",
             vec![r#"(x:1 :board/ded "hello")"#],
         ),
         (
-            "(deduce (?p :board/num ?v) (?p :got/v ?v))",
+            "(assert (?p :board/num ?v) (?p :got/v ?v))",
             "(select (?p :board/num ?v))",
             vec!["(x:2 :board/num 5)", "(x:4 :board/num 2)"],
         ),
@@ -296,7 +296,7 @@ fn it_refuses_two_demands_no_value_meets() {
 async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
     for (rule, read, expected) in [
         (
-            "(deduce (?p :board/num ?w) (?p :got/v ?v) (?w = ?v))",
+            "(assert (?p :board/num ?w) (?p :got/v ?v) (?w = ?v))",
             "(select (?p :board/num ?v))",
             vec!["(x:2 :board/num 5)", "(x:4 :board/num 2)"],
         ),
@@ -352,9 +352,9 @@ const RECORDS: &str = r#"
 (assert (x:1 :any/odd* {:a 1}))
 (claim :any/by* :the demo.any.by :as {text any})
 (claim :any/whole* :the demo.any/whole :as any)
-(concept (?x :any/whole* ?v) (?x :any/v* ?v))
+(assert (?x :any/whole* ?v) (?x :any/v* ?v))
 (claim :any/inner* :the demo.any/inner :as {:r any})
-(concept (?x :any/inner* {:r ?v}) (?x :any/v* ?v))
+(assert (?x :any/inner* {:r ?v}) (?x :any/v* ?v))
 (claim :out/t* :the demo.out/t :as {:v text})
 (claim :out/o* :the demo.out/o :as {:v (option text)})
 (claim :out/o :the demo.out/none :as text)
@@ -579,7 +579,7 @@ async fn it_judges_a_fallback_in_a_standing_read() -> Result<()> {
         notebook.submit(FALLING).await?;
         notebook
             .submit(&format!(
-                "(deduce (?x :out/t* {{:v ?a}}) {read} (?x :out/o (option ?u)) \
+                "(assert (?x :out/t* {{:v ?a}}) {read} (?x :out/o (option ?u)) \
                  ({{:source ?u :fallback ?f}} coalesce ?a))"
             ))
             .await?;
@@ -644,7 +644,7 @@ fn it_types_what_a_coalesce_gives_only_where_its_fallback_may_not_fit() -> Resul
         let text = format!(
             "(claim :any/odd* :the demo.any/odd :as any) (claim :out/o :the demo.out/none :as text)
              (claim :ty/t* :the demo.ty/t :as {{:a text}}) (claim :out/t* :the demo.out/t :as {{:v {into}}})
-             (deduce (?x :out/t* {{:v ?a}}) {read} (?x :out/o (option ?u))
+             (assert (?x :out/t* {{:v ?a}}) {read} (?x :out/o (option ?u))
                ({{:source ?u :fallback ?f}} coalesce ?a))"
         );
         let checked = check(&Analyzer::new()?, &text);
@@ -680,7 +680,7 @@ async fn it_narrows_the_members_of_a_record_written_out_alone() -> Result<()> {
     for read in ["(?x :any/v* {:a ?a})", "(?x :any/v* ?w) (?w = {:a ?a})"] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(RECORDS).await?;
-        let tied = format!("(deduce (?x :out/t* ?r) {read} (?r = {{:v ?a}}))");
+        let tied = format!("(assert (?x :out/t* ?r) {read} (?r = {{:v ?a}}))");
         let error = notebook.submit(&tied).await.expect_err(&tied);
         assert!(
             matches!(
@@ -690,7 +690,7 @@ async fn it_narrows_the_members_of_a_record_written_out_alone() -> Result<()> {
             "{tied}: {error:#}"
         );
         notebook
-            .submit(&format!("(deduce (?x :out/t* {{:v ?a}}) {read})"))
+            .submit(&format!("(assert (?x :out/t* {{:v ?a}}) {read})"))
             .await?;
         let (rows, _) = notebook.submit("(select (?x :out/t* ?v))").await?;
         assert!(
@@ -726,13 +726,13 @@ fn it_makes_one_rule_of_a_type_inferred_and_a_type_written() -> Result<()> {
             "(?x :any/v* ?w) (?w = {:a (text ?a)})",
         ),
     ] {
-        let rule = |read: &str| identity(&format!("(deduce (?x :out/t* {{:v ?a}}) {read})"));
+        let rule = |read: &str| identity(&format!("(assert (?x :out/t* {{:v ?a}}) {read})"));
         assert_eq!(rule(inferred)?, rule(written)?, "{inferred}");
     }
     let typed = "(?x :ty/t* ?w) (?w = {:a ?a})";
-    let asked = identity(&format!("(deduce (?x :out/t* {{:v ?a}}) {typed})"))?;
+    let asked = identity(&format!("(assert (?x :out/t* {{:v ?a}}) {typed})"))?;
     let named = identity(&format!(
-        "(deduce (?x :out/t* {{:v ?a}}) {})",
+        "(assert (?x :out/t* {{:v ?a}}) {})",
         typed.replace("?a", "(text ?a)")
     ))?;
     assert_ne!(asked, named, "a type is added where the claim says it");
@@ -756,7 +756,7 @@ fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Resul
     };
     let written = |into: &str, body: &str| {
         [
-            format!("(deduce (?x {into} {{:v ?a}}) {body})"),
+            format!("(assert (?x {into} {{:v ?a}}) {body})"),
             format!("(induce {{:when #{{{body}}} :assert #{{(?x {into} {{:v ?a}})}}}})"),
             format!(
                 "(effect (?x :do/copy! {{:on _}}) @name :demo.do/run {body} \
@@ -792,7 +792,7 @@ fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Resul
     }
     // What the pattern leaves is a record of the members it does not name.
     for (into, taken) in [(":out/l*", true), (":out/t*", false)] {
-        let rule = format!("(deduce (?x {into} ?r) (?x :ty/t* ?w) (?w = {{:a _ ... ?r}}))");
+        let rule = format!("(assert (?x {into} ?r) (?x :ty/t* ?w) (?w = {{:a _ ... ?r}}))");
         match refusal(&rule)? {
             None => assert!(taken, "{rule}"),
             Some(Error::Mistyped(misfit)) => assert!(!taken && misfit.variable == "?r", "{rule}"),
@@ -837,7 +837,7 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
     let untyped = "(claim :out/t* :the demo.out/t :as {:v any})";
     let typed = "(claim :out/t* :the demo.out/t :as {:v text})";
     let effect = "(effect (?x :do/copy! {:on _}) @name :demo.do/run (?x :any/odd* {:a ?a}) (assert (?x :out/t* {:v ?a})))";
-    let deduce = "(deduce (?x :out/t* {:v ?a}) (?x :any/odd* {:a ?a}))";
+    let deduce = "(assert (?x :out/t* {:v ?a}) (?x :any/odd* {:a ?a}))";
     let before =
         "(claim :any/odd* :the demo.any/odd :as any) (claim :do/copy :the demo.do/copy :as {:on entity})
          (assert (x:1 :any/odd* {:a 1})) (assert (x:1 :any/odd* {:a \"t\"}))";

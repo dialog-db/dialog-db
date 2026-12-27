@@ -5,7 +5,7 @@
 //! forms by templates after one:
 //!
 //! ```clj
-//! (deduce (?f :app.do/assert* ?fact)
+//! (assert (?f :app.do/assert* ?fact)
 //!   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
 //!   (?effects collection-member ?effect)
 //!   (?effect = `(assert ?fact)))
@@ -3001,19 +3001,19 @@ mod tests {
     /// a premise under `unless`, a relation of the author's own and a run
     /// read member by member.
     const RULES: [&str; 6] = [
-        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true))
+        "(assert (?f :syntax-expansion* `(?t :todo/overdue true))
            (?f :syntax-form `(app/overdue ?t))
            (unless (?f :syntax-form `(app/overdue :never))))",
-        "(deduce (?f :syntax-claim* `(claim (?name text) ?the))
+        "(assert (?f :syntax-claim* `(claim (?name text) ?the))
            (?f :syntax-form `(app/text ?name ?the)))",
         "(deduce {:when #{(?f :syntax-form `(app/when ?when ?then))}
                   :assert #{(?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}}))
                             (?f :syntax-deduction* `(deduce {:when #{?when} :assert #{?then}}))}})",
-        r#"(deduce (?f :syntax-error* "app/no is refused")
+        r#"(assert (?f :syntax-error* "app/no is refused")
            (?f :syntax-form `(app/no ?x)))"#,
-        r#"(deduce (?f :syntax-warning* "app/old is old")
+        r#"(assert (?f :syntax-warning* "app/old is old")
            (?f :syntax-form `(app/old ?x)))"#,
-        "(deduce (?f :app.do/assert* ?fact)
+        "(assert (?f :app.do/assert* ?fact)
            (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
            (?effects collection-member ?effect)
            (?effect = `(assert ?fact)))",
@@ -3075,11 +3075,11 @@ mod tests {
     fn a_name_of_the_drivers_own_is_found_wherever_it_stands() -> Result<(), Error> {
         for (text, name) in [
             (
-                "(deduce (?f :syntax-rule/origin* ?x) (?f :a/b ?x))",
+                "(assert (?f :syntax-rule/origin* ?x) (?f :a/b ?x))",
                 Some(":syntax-rule/origin*"),
             ),
             (
-                "(deduce (?f :a/b ?x) (?f :syntax-match/p1-fits* ?x))",
+                "(assert (?f :a/b ?x) (?f :syntax-match/p1-fits* ?x))",
                 Some(":syntax-match/p1-fits*"),
             ),
             (
@@ -3099,7 +3099,7 @@ mod tests {
                 Some(":syntax.form/value"),
             ),
             (
-                "(deduce (?f :a/b `(app/x :syntax-form/value)) (?f :a/c ?x))",
+                "(assert (?f :a/b `(app/x :syntax-form/value)) (?f :a/c ?x))",
                 Some(":syntax-form/value"),
             ),
             (
@@ -3107,24 +3107,24 @@ mod tests {
                 Some("syntax.rule/origin"),
             ),
             (
-                r#"(deduce (?f :a/b {:the "syntax.rule/origin"}) (?f :a/c ?x))"#,
+                r#"(assert (?f :a/b {:the "syntax.rule/origin"}) (?f :a/c ?x))"#,
                 Some("syntax.rule/origin"),
             ),
             (
-                r#"(deduce (?f "syntax-rule/origin*" ?x) (?f :a/c ?x))"#,
+                r#"(assert (?f "syntax-rule/origin*" ?x) (?f :a/c ?x))"#,
                 Some("syntax-rule/origin*"),
             ),
             // What a rule says in words names no relation.
             (
-                r#"(deduce (?f :syntax-error* "syntax-rule/ is mine") (?f :syntax-form `(a/c ?x)))"#,
+                r#"(assert (?f :syntax-error* "syntax-rule/ is mine") (?f :syntax-form `(a/c ?x)))"#,
                 None,
             ),
             (
-                "(deduce (?f :syntax-expansion* `(a/b ?x)) (?f :syntax-form `(a/c ?x)))",
+                "(assert (?f :syntax-expansion* `(a/b ?x)) (?f :syntax-form `(a/c ?x)))",
                 None,
             ),
             (
-                r#"(deduce (?f :syntax-error* "no syntax-rule/ here") (?f :syntax-form `(a/c ?x)))"#,
+                r#"(assert (?f :syntax-error* "no syntax-rule/ here") (?f :syntax-form `(a/c ?x)))"#,
                 None,
             ),
         ] {

@@ -182,7 +182,7 @@ async fn a_pattern_for_each_item_of_a_list_reads_every_item() -> Result<()> {
                (claim :t/skus :the xyz.t/skus :as any)
                (assert (x:1 :t/lines [{:sku "nut" :n 4} {:sku "bolt" :n 2}]))
                (assert (x:2 :t/lines [{:sku "nut" :n 4} "a note"]))
-               (deduce (?x :t/skus [... ?skus]) (?x :t/lines [... {:sku ?skus}]))"#,
+               (assert (?x :t/skus [... ?skus]) (?x :t/lines [... {:sku ?skus}]))"#,
         )
         .await?;
     for (select, expected) in [

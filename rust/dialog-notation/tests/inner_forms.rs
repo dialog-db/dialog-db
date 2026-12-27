@@ -26,7 +26,7 @@ mod session;
 use session::Notebook;
 
 /// `(app/overdue ?t)` stands for a fact.
-const OVERDUE: &str = "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) \
+const OVERDUE: &str = "(assert (?f :syntax-expansion* `(?t :todo/overdue true)) \
      (?f :syntax-form `(app/overdue ?t)))";
 
 /// A fact that a rule made of a premise is said where the premise was
@@ -68,7 +68,7 @@ async fn many_forms_inside_one_rule_are_each_expanded() -> Result<()> {
         .join(" ");
     let core = driven::core(
         &[OVERDUE],
-        &format!("(deduce (thing:1 :app/all true) {many})"),
+        &format!("(assert (thing:1 :app/all true) {many})"),
     )
     .await?;
     assert_eq!(core.when.len(), 200);
@@ -91,7 +91,7 @@ async fn it_derives_through_a_form_inside_a_premise() -> Result<()> {
 (claim :todo/done :the app.todo/done :as boolean)
 (claim :todo/open :the app.todo/open :as {:title text})
 (deduce {:when #{(?f :syntax-form `(app/done ?t))} :assert #{(?f :syntax-expansion* `(?t :todo/done true))}})
-(concept (?t :todo/open {:title ?title})
+(assert (?t :todo/open {:title ?title})
   (?t :todo/title ?title)
   (unless (app/done ?t)))
 "#,

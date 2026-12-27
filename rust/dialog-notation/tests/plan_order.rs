@@ -222,7 +222,7 @@ fn it_plans_an_election_alike_whatever_it_is_called() -> Result<()> {
                 let concept = format!(
                     "(claim :k/m* :the mx.k/m :as integer) \
                      (claim :k/{name} :the mx.k/{name} :as {{:v integer}}) \
-                     (concept (?{subject} :k/{name} {{:v ({fold} ?{value})}}) \
+                     (assert (?{subject} :k/{name} {{:v ({fold} ?{value})}}) \
                      (?{subject} :k/m* ?{value}{from}))"
                 );
                 let checked = check(&Analyzer::new()?, &concept);
@@ -274,7 +274,7 @@ async fn rows_joined(names: &[&str; 4], firsts: usize, seconds: usize) -> Result
     }
     book.submit(&facts).await?;
     book.submit(&format!(
-        "(deduce (?x :k/n* ?m) (?x :k/n* ?n) (?n < 3) ({{:of ?n :with 1}} math-sum ?m)
+        "(assert (?x :k/n* ?m) (?x :k/n* ?n) (?n < 3) ({{:of ?n :with 1}} math-sum ?m)
            (?x :f/{first}* ?p) (?x :f/{second}* ?q) (?p :f/{third}* ?c) (?q :f/{fourth}* ?c))"
     ))
     .await?;

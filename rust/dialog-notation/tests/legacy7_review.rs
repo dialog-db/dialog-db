@@ -545,27 +545,27 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
     let mut wrong = Vec::new();
     for (rule, read, expected) in [
         (
-            "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))",
+            "(assert (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))",
             "(select (?p :c/n8-any ?v))",
             vec!["(x:2 :c/n8-any 120)"],
         ),
         (
-            "(deduce (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))",
+            "(assert (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))",
             "(select (?p :c/rec ?v))",
             vec!["x:2"],
         ),
         (
-            "(deduce (?p :c/i8 ?r) (?p :a/i8 ?x) ({:of ?x :with 100} math-sum ?r))",
+            "(assert (?p :c/i8 ?r) (?p :a/i8 ?x) ({:of ?x :with 100} math-sum ?r))",
             "(select (?p :c/i8 ?v))",
             vec!["x:3", "x:2"],
         ),
         (
-            "(deduce (?p :c/i8 ?r) (?p :a/i8 ?x) ({:of ?x :subtract 100} math-difference ?r))",
+            "(assert (?p :c/i8 ?r) (?p :a/i8 ?x) ({:of ?x :subtract 100} math-difference ?r))",
             "(select (?p :c/i8 ?v))",
             vec!["x:1", "x:3"],
         ),
         (
-            "(deduce (?p :c/n16 ?r) (?p :a/n16 ?x) ({:of ?x :with 10000} math-sum ?r))",
+            "(assert (?p :c/n16 ?r) (?p :a/n16 ?x) ({:of ?x :with 10000} math-sum ?r))",
             "(select (?p :c/n16 ?v))",
             vec!["x:2"],
         ),
@@ -673,7 +673,7 @@ async fn it_concludes_no_natural8_sum_through_an_equality_into_a_natural() -> Re
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
     ])
     .await?;
-    let rule = "(deduce (?p :c/n ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?s) (?r = ?s))";
+    let rule = "(assert (?p :c/n ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?s) (?r = ?s))";
     if refused_at_check(&refusals(rule)) {
         return Ok(());
     }
@@ -699,7 +699,7 @@ async fn it_reads_no_natural8_record_field_past_its_range() -> Result<()> {
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
     ])
     .await?;
-    let rule = "(deduce (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))";
+    let rule = "(assert (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))";
     anyhow::ensure!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     notebook.submit(rule).await?;
     let mut wrong = Vec::new();

@@ -156,10 +156,10 @@ async fn it_keeps_a_variable_written_into_a_float_member() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_natural_read_written_into_a_sized_member() -> Result<()> {
     for document in [
-        "(deduce (?p :x/small {:a ?x :b \"t\"}) (?p :src/n ?x))",
+        "(assert (?p :x/small {:a ?x :b \"t\"}) (?p :src/n ?x))",
         "(induce {:when   #{(?p :src/n ?x)}
                   :assert #{(?p :x/small {:a ?x :b \"t\"})}})",
-        "(deduce (?p :x/smalls {\"k\" ?x}) (?p :src/n ?x))",
+        "(assert (?p :x/smalls {\"k\" ?x}) (?p :src/n ?x))",
         "(induce {:when   #{(?p :src/n ?x)}
                   :assert #{(?p :x/smalls {\"k\" ?x})}})",
         "(view/html (?p :app/page [:button {:onclick (:app/s! {:s ?x :t \"x\"})} \"go\"]) \
@@ -254,7 +254,7 @@ async fn it_reads_a_peers_member_by_the_number_it_holds() -> Result<()> {
         let mut book = notebook(&[
             "(assert (x:1 :app/title \"a\")) (assert (x:2 :app/title \"b\")) \
              (assert (x:3 :app/title \"c\"))",
-            &format!("(deduce (?p :hit/a 1) {pattern})"),
+            &format!("(assert (?p :hit/a 1) {pattern})"),
             &format!("(view/html (?p :app/page [:b \"kept\"]) {pattern})"),
         ])
         .await?;

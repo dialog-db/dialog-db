@@ -132,7 +132,7 @@ const TAGGED: &str = r#"
     (claim :task/title :the xyz.task/title :as text)
     (claim :task/tag* :the xyz.task/tag :as text)
     (claim :task/pair* :the xyz.task/pair :as {:tag text :title text})
-    (concept (?t :task/pair* {:title ?title :tag ?g})
+    (assert (?t :task/pair* {:title ?title :tag ?g})
       (?t :task/title ?title)
       (?t :task/tag* ?g))
 "#;
@@ -356,7 +356,7 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
 async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result<()> {
     const NAMED: &str = "(claim :p/n :the xyz.p/n :as text)
          (claim :p/name :the xyz.p/name :as text)
-         (concept (?t :p/name ?n) (?t :p/n ?n))";
+         (assert (?t :p/name ?n) (?t :p/n ?n))";
     let select = "(select (?t :p/name ?n))";
     let mut notebook = Notebook::open().await?;
     notebook.submit(NAMED).await?;
@@ -399,7 +399,7 @@ async fn it_keeps_a_select_of_a_premise_election_over_a_listed_type_standing() -
             "(claim :account/status* :the xyz.account/status
                :as [:suspended :active :registered :archived])
              (claim :account/standing :the xyz.account/standing :as {:status [:active :archived :registered :suspended]})
-             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",
+             (assert (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

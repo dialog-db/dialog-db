@@ -195,11 +195,11 @@ async fn it_takes_every_spelling_of_where_a_deduction_concludes_but_a_channel() 
         .await?;
     for (written, installs) in [
         (
-            "(deduce (?d :mail/body ?t :in memory:x) (?d :doc/title ?t))",
+            "(assert (?d :mail/body ?t :in memory:x) (?d :doc/title ?t))",
             true,
         ),
         (
-            "(deduce (?d :mail/mem ?t :in :memory) (?d :doc/title ?t))",
+            "(assert (?d :mail/mem ?t :in :memory) (?d :doc/title ?t))",
             true,
         ),
         (
@@ -215,19 +215,19 @@ async fn it_takes_every_spelling_of_where_a_deduction_concludes_but_a_channel() 
             false,
         ),
         (
-            "(deduce* [(?d :mail/body ?t :in session:x)] (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in session:x)}})",
             true,
         ),
         (
-            "(deduce* [(?d :mail/body ?t :in channel:outbox)] (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in channel:outbox)}})",
             false,
         ),
         (
-            "(deduce* [(?d :mail/body ?t) (?d :mail/kept ?t :in :session)] (?d :doc/title ?t))",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t) (?d :mail/kept ?t :in :session)}})",
             true,
         ),
         (
-            "(deduce (?d :mail/card {:text ?t} :in session:x) (?d :doc/title ?t))",
+            "(assert (?d :mail/card {:text ?t} :in session:x) (?d :doc/title ?t))",
             true,
         ),
     ] {

@@ -21,7 +21,7 @@ const WAYS: [Eval; 2] = [Eval::Inverted, Eval::Engine];
 /// A rule that expands `(app/in pattern)` to `(app/out template)`.
 fn rule(pattern: &str, template: &str) -> String {
     format!(
-        "(deduce (?f :syntax-expansion* `(app/out {template}))\n  \
+        "(assert (?f :syntax-expansion* `(app/out {template}))\n  \
          (?f :syntax-form `(app/in {pattern})))"
     )
 }
@@ -205,11 +205,11 @@ async fn a_rest_of_a_set_spreads_in_the_sets_own_order() -> Result<()> {
 async fn a_row_for_each_member_is_asked_for() -> Result<()> {
     comes_to(
         "(claim :t/asserted* :the app.t/asserted :as any)
-         (deduce (?f :t/asserted* ?a)
+         (assert (?f :t/asserted* ?a)
            (?f :syntax-form `(app/in #{... ?effects}))
            (?effects collection-member ?effect)
            (?effect = `(assert ?a)))
-         (deduce (?f :syntax-expansion* `(app/out #{... ?all}))
+         (assert (?f :syntax-expansion* `(app/out #{... ?all}))
            (?f :syntax-form `(app/in ?any))
            (?f :t/asserted* (distinct ?all)))",
         &[
@@ -262,7 +262,7 @@ fn a_collected_variable_is_used_only_under_dots() -> Result<()> {
         "(unless (?a = 1))",
     ] {
         let why = refused(&format!(
-            "(deduce (?f :syntax-expansion* `(app/out #{{... ?a}}))\n  \
+            "(assert (?f :syntax-expansion* `(app/out #{{... ?a}}))\n  \
              (?f :syntax-form `(app/in #{{... (assert ?a)}}))\n  {premise})"
         ))?;
         assert!(
@@ -321,7 +321,7 @@ fn a_collected_variable_is_used_only_under_dots() -> Result<()> {
 async fn a_list_pattern_does_not_apply_to_a_set() -> Result<()> {
     let first = |pattern: &str| {
         format!(
-            "(deduce (?f :syntax-expansion* `(app/out ?first))\n  \
+            "(assert (?f :syntax-expansion* `(app/out ?first))\n  \
              (?f :syntax-form `(app/in {pattern}))\n  (?rest = [?first ... _]))"
         )
     };
@@ -456,7 +456,7 @@ async fn a_part_names_no_variable_a_member_may_leave_out() -> Result<()> {
 async fn a_variable_a_form_may_leave_out_is_one_form_or_nothing() -> Result<()> {
     let premised = |premise: &str, template: &str| {
         format!(
-            "(deduce (?f :syntax-expansion* `(app/out {template}))\n  \
+            "(assert (?f :syntax-expansion* `(app/out {template}))\n  \
              (?f :syntax-form `(app/in {{:a (option ?x) ... _}}))\n  {premise})"
         )
     };
@@ -484,8 +484,8 @@ async fn a_variable_a_form_may_leave_out_is_one_form_or_nothing() -> Result<()> 
     }
     comes_to(
         "(claim :app/skips* :the app.form/skips :as any)\n\
-         (deduce (?f :app/skips* ?s) (?f :syntax-form `(app/in {:skip ?s ... _})))\n\
-         (deduce (?f :syntax-expansion* `(app/out :taken))\n  \
+         (assert (?f :app/skips* ?s) (?f :syntax-form `(app/in {:skip ?s ... _})))\n\
+         (assert (?f :syntax-expansion* `(app/out :taken))\n  \
          (?f :syntax-form `(app/in {:a (option ?x) ... _}))\n  \
          (unless (?f :app/skips* ?x)))",
         &[
@@ -523,7 +523,7 @@ async fn a_variable_a_form_may_leave_out_is_one_form_or_nothing() -> Result<()> 
 /// `template`.
 fn person(template: &str) -> String {
     format!(
-        "(deduce (?f :syntax-expansion* `{template})\n  \
+        "(assert (?f :syntax-expansion* `{template})\n  \
          (?f :syntax-form `(app/person {{:who ?p :name ?name :nick (option ?nick)}})))"
     )
 }
@@ -659,11 +659,11 @@ async fn what_may_be_missing_is_handed_on_to_another_form() -> Result<()> {
     .await?;
     let claims = "(claim :app/name :the demo.app/name :as text)\n\
                   (claim :app/note :the demo.app/note :as (option text))\n";
-    let hand = "(deduce (?f :syntax-expansion* `(app/log ?p {:name ?n :note (option ?note)}))\n  \
+    let hand = "(assert (?f :syntax-expansion* `(app/log ?p {:name ?n :note (option ?note)}))\n  \
                   (?f :syntax-form `(app/person ?p {:name ?n :note (option ?note)})))\n";
     let takes = |note: &str, writes: &str| {
         format!(
-            "(deduce (?f :syntax-expansion* `(assert (?p :app/name ?n :app/note {writes})))\n  \
+            "(assert (?f :syntax-expansion* `(assert (?p :app/name ?n :app/note {writes})))\n  \
                (?f :syntax-form `(app/log ?p {{:name ?n :note {note}}})))\n"
         )
     };
@@ -689,7 +689,7 @@ async fn what_may_be_missing_is_handed_on_to_another_form() -> Result<()> {
         "{refused:?}"
     );
     // Through a third, which hands it on again.
-    let again = "(deduce (?f :syntax-expansion* `(app/person ?p {:name ?n :note (option ?note)}))\n  \
+    let again = "(assert (?f :syntax-expansion* `(app/person ?p {:name ?n :note (option ?note)}))\n  \
                    (?f :syntax-form `(app/member ?p {:name ?n :note (option ?note)})))\n";
     let uses = format!("{with}\n{without}").replace("app/person", "app/member");
     let (refused, analyzed) = checked(&format!("{claims}{again}{hand}{optional}{uses}")).await?;
@@ -733,7 +733,7 @@ async fn an_option_of_a_variable_that_is_always_there_is_as_written() -> Result<
     )
     .await?;
     let (operator, _profile) = test_session_with_peer().await;
-    let own = "(deduce (?f :syntax-expansion* `(app/out (?p :app/nick (option ?n)) ?n))\n  \
+    let own = "(assert (?f :syntax-expansion* `(app/out (?p :app/nick (option ?n)) ?n))\n  \
                (?f :syntax-form `(app/in ?p)))";
     for eval in WAYS {
         let read = Rules::read_by(own, eval)?;
@@ -851,7 +851,7 @@ async fn an_expansion_reads_an_optional_claim_by_its_mark() -> Result<()> {
              (claim :app/nick :the demo.app/nick :as (option text))\n\
              (claim :app/card :the demo.app/card :as {{:name text :nick (option text)}})\n\
              (claim :app/shown :the demo.app/shown :as text)\n\
-             (deduce (?f :syntax-expansion* `(deduce (?p :app/shown ?n) {premises}))\n  \
+             (assert (?f :syntax-expansion* `(assert (?p :app/shown ?n) {premises}))\n  \
              (?f :syntax-form `(app/show ?p ?n)))\n\
              (app/show ?who ?nick)"
         )
@@ -895,7 +895,7 @@ async fn a_mark_fits_a_claim_by_what_the_claim_says() -> Result<()> {
              (claim :app/full :the demo.app/full :as text)\n\
              (claim :app/tag* :the demo.app/tag :as text)\n\
              (claim :app/card :the demo.app/card :as {{:name {kind} :nick (option text)}})\n\
-             (deduce (?f :syntax-expansion* `(assert {fact}))\n  \
+             (assert (?f :syntax-expansion* `(assert {fact}))\n  \
              (?f :syntax-form `(app/person {{:who ?p :name ?name :nick (option ?nick)}})))\n\
              (app/person {{:who person:ada :name \"Ada\"}})"
         )
@@ -1008,7 +1008,7 @@ async fn a_member_read_by_a_premise_is_taken_apart_with_dots() -> Result<()> {
         ),
     ] {
         let rules = format!(
-            "(deduce (?f :syntax-expansion* `(app/out {template}))\n  \
+            "(assert (?f :syntax-expansion* `(app/out {template}))\n  \
              (?f :syntax-form `(app/in #{{... ?s}}))\n  \
              (?s collection-member ?m)\n  (?m = `{pattern}))"
         );
@@ -1027,7 +1027,7 @@ fn a_form_is_never_in_two_parts() -> Result<()> {
     for text in [
         rule(records, "1"),
         format!(
-            "(deduce (?f :syntax-expansion* `(app/out 1))
+            "(assert (?f :syntax-expansion* `(app/out 1))
                (?f :syntax-form `(app/in ?all))
                (?all = `{records}))"
         ),

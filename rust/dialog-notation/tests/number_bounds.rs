@@ -101,11 +101,11 @@ async fn compared(word: &str, many: &str) -> Result<Vec<String>> {
             document += &format!(
                 "(claim :o/r{name} :the nb.o/r{name} :as boolean) (claim :o/s{name} :the nb.o/s{name} :as boolean)\n\
                  (claim :o/u{name} :the nb.o/u{name} :as boolean)\n\
-                 (deduce (?p :o/r{name} true) {is} {test})\n\
-                 (deduce (?p :o/s{name} true) {test} {is})\n\
-                 (deduce (?p :o/u{name} true) {is} (unless {test}))\n\
+                 (assert (?p :o/r{name} true) {is} {test})\n\
+                 (assert (?p :o/s{name} true) {test} {is})\n\
+                 (assert (?p :o/u{name} true) {is} (unless {test}))\n\
                  (claim :k/c{name} :the demo.k/c{name} :as {{:x entity}})
-                 (concept (?p :k/c{name} {{:x ?p}}) {is} {test})\n"
+                 (assert (?p :k/c{name} {{:x ?p}}) {is} {test})\n"
             );
             for (select, expected) in [
                 (format!("(select {is} {test})"), &met),

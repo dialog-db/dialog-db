@@ -147,7 +147,7 @@ fn rule(at: usize, reversed: bool) -> String {
     // stored of it in another leaf, one block more to read.
     format!(
         "(claim :q/{name}{turned}* :the concept.q/{name}{turned} :as {{:k text :x text}})
-         (concept (?m :q/{name}{turned}* {{:k ?k :x ?x}}) {})\n",
+         (assert (?m :q/{name}{turned}* {{:k ?k :x ?x}}) {})\n",
         premises.join(" ")
     )
 }

@@ -26,8 +26,8 @@ const CLAIMS: &str = "(claim :grocery/name :the demo.grocery/name :as text)
 (claim :grocery/label* :the demo.grocery/label :as text)";
 
 const CONCEPTS: &str = "(claim :grocery/item :the demo.grocery/item :as {:name text})
-                        (concept (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))
-(concept (?i :grocery/label* ?n) (?i :grocery/name ?n))";
+                        (assert (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))
+(assert (?i :grocery/label* ?n) (?i :grocery/name ?n))";
 
 const ITEM: &str = "(select (item:milk :grocery/item {:name ?n}))";
 const LABEL: &str = "(select (item:milk :grocery/label* ?n))";
@@ -140,7 +140,7 @@ async fn it_is_the_rule_a_deduce_writes() -> Result<()> {
     let deduce =
         "(deduce {:when #{(?i :grocery/name ?n)} :assert #{(?i :grocery/item {:name ?n})}})";
     let concept = "(claim :grocery/item :the demo.grocery/item :as {:name text})
-                   (concept (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))";
+                   (assert (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))";
     let mut answers = Vec::new();
     for rule in [concept, deduce] {
         let mut notebook = Notebook::open().await?;
@@ -170,7 +170,7 @@ async fn it_writes_each_claim_of_a_name() -> Result<()> {
             r#"(claim :item/name :the xyz.item/name :as text)
                (claim :pair/card :the xyz.pair/card :as {:name text})
                (claim :pair/card :the xyz.pair/other :as {:title text})
-               (concept (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
+               (assert (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
         )
         .await?;
     for fact in [
@@ -287,13 +287,13 @@ async fn it_refuses_a_concept_no_claim_declares() -> Result<()> {
 (assert (item:milk :grocery/name \"Milk\"))";
     for (concept, claim, select, row) in [
         (
-            "(concept (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))",
+            "(assert (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))",
             "(claim :grocery/item :the domain.name/item :as {:name text})",
             ITEM,
             item("Milk"),
         ),
         (
-            "(concept (?i :grocery/label* ?n) (?i :grocery/name ?n))",
+            "(assert (?i :grocery/label* ?n) (?i :grocery/name ?n))",
             "(claim :grocery/label* :the domain.name/label :as text)",
             LABEL,
             "(item:milk :grocery/label* \"Milk\")".to_string(),
@@ -332,7 +332,7 @@ async fn it_refuses_a_concept_no_claim_declares() -> Result<()> {
 async fn an_earlier_rule_stands(mut notebook: Notebook) -> Result<()> {
     const EARLIER: &str = "(claim :grocery/name :the demo.grocery/name :as text)
 (claim :earlier/item :the concept.grocery/item :as {:name text})
-(concept (?i :earlier/item {:name ?n}) (?i :grocery/name ?n))
+(assert (?i :earlier/item {:name ?n}) (?i :grocery/name ?n))
 (assert (item:milk :grocery/name \"Milk\"))";
     const READ: &str = "(select (item:milk :earlier/item {:name ?n}))";
     let earlier = "(item:milk :earlier/item {:name \"Milk\"})";

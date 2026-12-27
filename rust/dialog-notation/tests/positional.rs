@@ -41,7 +41,7 @@ pub const LIST: &str = r#"
 
 ; The greatest position of a list.
 (claim :list/last :the app.list/last :as {:at any})
-(concept (?l :list/last {:at (max ?at)})
+(assert (?l :list/last {:at (max ?at)})
   (?l :list/item* {?at _}))
 
 (induce {:when   #{(_ :list/insert! {:list ?l :item ?t :after ?lo :before ?hi})
@@ -62,7 +62,7 @@ pub const LIST: &str = r#"
                     (?l :list/item* {?was ?t})}
          :retract #{(?l :list/item* {?was ?t})}})
 
-(deduce (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
+(assert (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
   (?l :list/name ?n)
   (?l :list/item* {?at ?t})
   (?t :todo/title ?title))
@@ -325,11 +325,11 @@ async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> R
             "(claim :list/first-member* :the app.list/first-member :as entity)
              (claim :list/last-member* :the app.list/last-member :as entity)
              (claim :list/first :the app.list/first :as {:at any})
-             (concept (?l :list/first {:at (min ?at)})
+             (assert (?l :list/first {:at (min ?at)})
                (?l :list/item* {?at _}))
-             (deduce (?l :list/first-member* ?t)
+             (assert (?l :list/first-member* ?t)
                (?l :list/first {:at ?at}) (?l :list/item* {?at ?t}))
-             (deduce (?l :list/last-member* ?t)
+             (assert (?l :list/last-member* ?t)
                (?l :list/last {:at ?at}) (?l :list/item* {?at ?t}))",
         )
         .await?;
@@ -477,12 +477,12 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
     for (path, rules, reads) in [
         (
             "a concept",
-            "(concept (?t :c/pl {:at ?p}) BODY)",
+            "(assert (?t :c/pl {:at ?p}) BODY)",
             "(?t :c/pl {:at ?k})",
         ),
         (
             "a deduced text",
-            "(deduce (?t :c/text ?p) BODY)",
+            "(assert (?t :c/text ?p) BODY)",
             "(?t :c/text ?k)",
         ),
         (
@@ -492,7 +492,7 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
         ),
         (
             "a text put together",
-            "(concept (?t :c/pl {:at ?p}) BODY)",
+            "(assert (?t :c/pl {:at ?p}) BODY)",
             r#"(?t :c/pl {:at ?p}) ({:first ?p :second "1"} text-concatenate ?k)"#,
         ),
     ] {

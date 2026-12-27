@@ -47,7 +47,7 @@ async fn holding(document: &str) -> Result<Notebook> {
 /// rule concludes into.
 const SMALL: &str = r#"
     (claim :thing/kind :the xyz.thing/kind :as entity)
-    (deduce (?x :thing/kind :small)
+    (assert (?x :thing/kind :small)
       (?x :thing/size ?n)
       (?n < 10))
 "#;
@@ -81,7 +81,7 @@ async fn it_concludes_the_constant_in_a_concepts_head() -> Result<()> {
     let mut notebook = holding(
         r#"
         (claim :kind/of :the xyz.kind/sort :as {:class entity})
-        (deduce (?x :kind/of {:class :small})
+        (assert (?x :kind/of {:class :small})
           (?x :thing/size ?n)
           (?n < 10))
         "#,
@@ -108,7 +108,7 @@ async fn it_concludes_the_constant_in_a_concepts_head() -> Result<()> {
 async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<()> {
     let mut notebook = holding(&format!(
         "{SMALL}
-        (deduce (?x :thing/kind :large)
+        (assert (?x :thing/kind :large)
           (?x :thing/size ?n)
           (?n >= 10))"
     ))
@@ -131,7 +131,7 @@ async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<(
 /// of a thing's size.
 const KIND: &str = r#"
     (claim :thing/kind :the xyz.thing/kind :as {:is entity})
-    (concept (?x :thing/kind {:is :small})
+    (assert (?x :thing/kind {:is :small})
       (?x :thing/size ?n)
       (?n < 10))
 "#;
@@ -139,7 +139,7 @@ const KIND: &str = r#"
 /// The concept of (c): a label for each thing, for the terminal.
 const TUI: &str = r#"
     (claim :thing/label* :the xyz.thing/label :as {:display entity :label any})
-    (concept (?x :thing/label* {:display :tui :label ?l})
+    (assert (?x :thing/label* {:display :tui :label ?l})
       (?x :thing/kind {:is ?l}))
 "#;
 
@@ -185,7 +185,7 @@ async fn it_answers_a_concepts_head_constant_however_it_is_read() -> Result<()> 
 /// thing is sized, a keyword as the terminal's label is, so the two
 /// definitions give one record.
 const GUI: &str = r#"
-    (concept (?x :thing/label* {:display :gui :label ?l})
+    (assert (?x :thing/label* {:display :gui :label ?l})
       (?x :thing/size _)
       (?l = :sized))
 "#;
@@ -253,7 +253,7 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
         (assert (window:1 :window/width 1))
         (assert (window:2 :window/width 2))
         (claim :window/page :the xyz.window/page :as integer)
-        (concept (?w :window/page ?p)
+        (assert (?w :window/page ?p)
           (?w :window/width ?p))
         "#,
     )
@@ -273,7 +273,7 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
 /// `:display ?d` down to the label it reads.
 const CARD: &str = r#"
     (claim :thing/card* :the xyz.thing/card :as {:card any :display any})
-    (concept (?x :thing/card* {:display ?d :card {:label ?l}})
+    (assert (?x :thing/card* {:display ?d :card {:label ?l}})
       (?x :thing/label* {:display ?d :label ?l}))
 "#;
 
@@ -401,7 +401,7 @@ async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
     let mut notebook = holding(&format!(
         "{KIND}
         (claim :thing/label* :the xyz.thing/label :as {{:display entity :label entity}})
-        (concept (?x :thing/label* {{:display ?d :label ?l}})
+        (assert (?x :thing/label* {{:display ?d :label ?l}})
           (?x :thing/kind {{:is ?l}})
           (?d = :tui))"
     ))

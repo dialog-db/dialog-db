@@ -106,7 +106,7 @@ fn it_refuses_an_option_read_disjoint_from_another_read() {
     ] {
         for document in [
             format!("(select {premises})"),
-            format!("(deduce (?p :dst/any ?t) {premises})"),
+            format!("(assert (?p :dst/any ?t) {premises})"),
         ] {
             let refused = refusals(&document);
             let fits = match refused_as {
@@ -133,7 +133,7 @@ async fn it_keeps_nothing_of_a_document_whose_option_read_it_refuses() -> Result
     let submitted = notebook
         .submit(
             "(assert (x:9 :a/n 9))\n\
-             (deduce (?p :dst/any ?t) (?p :a/t ?t) (?p :a/n (option ?v)) (?q :b/t ?v))",
+             (assert (?p :dst/any ?t) (?p :a/t ?t) (?p :a/n (option ?v)) (?q :b/t ?v))",
         )
         .await;
     assert!(
@@ -162,7 +162,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
     let mut notebook = notebook().await?;
     answered(
         &mut notebook,
-        "(deduce (?p :dst/any ?t) (?p :a/t ?t) (?p :a/n (option ?n)))",
+        "(assert (?p :dst/any ?t) (?p :a/t ?t) (?p :a/n (option ?n)))",
     )
     .await?;
     let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
@@ -171,7 +171,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
     let mut notebook = self::notebook().await?;
     answered(
         &mut notebook,
-        "(deduce (?p :dst/any ?t) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n ?n))",
+        "(assert (?p :dst/any ?t) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n ?n))",
     )
     .await?;
     let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
@@ -179,7 +179,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
 
     answered(
         &mut notebook,
-        "(concept (?p :app.c/o {:t ?t :n ?n}) (?p :a/t ?t) (?p :a/n (option ?n)))",
+        "(assert (?p :app.c/o {:t ?t :n ?n}) (?p :a/t ?t) (?p :a/n (option ?n)))",
     )
     .await?;
     let mut rows = answered(&mut notebook, "(select (?p :app.c/o ?v))").await?;
@@ -197,7 +197,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
 
     answered(
         &mut notebook,
-        "(deduce (?p :app/page {:html [:p ?t]}) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n ?n))",
+        "(assert (?p :app/page {:html [:p ?t]}) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n ?n))",
     )
     .await?;
     let mut page = notebook
@@ -248,7 +248,7 @@ fn compiled(text: &str) -> Result<dialog_query::DeductiveRule> {
 /// answers what the rule compiled now answers.
 #[dialog_common::test]
 async fn it_keeps_a_stored_rules_answers_and_gives_a_recompiled_one_a_new_identity() -> Result<()> {
-    let text = "(deduce (?p :dst/any ?t) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n ?n))";
+    let text = "(assert (?p :dst/any ?t) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n ?n))";
     let now = compiled(text)?;
     let json = serde_json::to_string(&now)?;
     let typed = r#"{"?":{"name":"?n","type":{"type":{"uint":{}}}}}"#;
@@ -291,8 +291,8 @@ async fn it_answers_option_reads_of_no_common_type_where_all_are_missing() -> Re
     let mut notebook = notebook().await?;
     let body = "(?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?v))";
     for document in [
-        format!("(claim :c/x :the demo.c/x :as {{:t text}}) (concept (?p :c/x {{:t ?t}}) {body})"),
-        format!("(deduce (?p :dst/any ?t) {body})"),
+        format!("(claim :c/x :the demo.c/x :as {{:t text}}) (assert (?p :c/x {{:t ?t}}) {body})"),
+        format!("(assert (?p :dst/any ?t) {body})"),
     ] {
         let refused = refusals(&document);
         assert!(refused.is_empty(), "{document}: {refused:?}");

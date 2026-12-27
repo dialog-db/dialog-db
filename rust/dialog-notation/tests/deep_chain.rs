@@ -43,7 +43,7 @@ fn chain() -> String {
         };
         text.push_str(&format!(
             "(claim :chain/c{at}* :the xyz.chain/c{at} :as {{:v any}})
-             (concept (?x :chain/c{at}* {{:v ?v}})\n  {premise})\n"
+             (assert (?x :chain/c{at}* {{:v ?v}})\n  {premise})\n"
         ));
     }
     text

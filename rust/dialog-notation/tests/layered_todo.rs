@@ -1081,7 +1081,7 @@ async fn it_runs_the_interaction_table_on_a_volatile_stack() -> Result<()> {
 /// the markup of its display under `:tui`.
 const SECOND_DISPLAY: &str = r#"
 (claim :tui/list :the demo.tui/list :as {:tui any})
-(concept (cfg:sidebar :tui/list {:tui [:list ... {?at [:line ?title]}]})
+(assert (cfg:sidebar :tui/list {:tui [:list ... {?at [:line ?title]}]})
   (cfg:sidebar :todo/item* ?todo)
   (?todo :todo/position ?at)
   (?todo :todo/visible-title {:layer ?layer :title ?title}))

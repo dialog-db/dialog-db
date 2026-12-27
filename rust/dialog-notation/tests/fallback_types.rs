@@ -27,7 +27,7 @@ const CLAIMS: &str = "(claim :c/r :the xyz.c/r :as {:m (option [:done :todo]) :n
     (claim :out/n* :the xyz.out/n :as natural)
     (claim :out/any* :the xyz.out/any :as any)
     (claim :k/any :the demo.k/any :as any)
-    (concept (?x :k/any ?v) (?x :c/any ?v))";
+    (assert (?x :k/any ?v) (?x :c/any ?v))";
 
 /// The error `text` is refused with beside [`CLAIMS`].
 fn refused(text: &str) -> Result<Option<Error>> {
@@ -172,18 +172,18 @@ fn it_refuses_a_fallback_of_another_type() -> Result<()> {
 #[dialog_common::test]
 fn it_says_a_count_is_a_natural_and_no_fallback() -> Result<()> {
     let premises = "(?t :c/text _) (?t :out/any* (count ?v))";
-    let error = refused(&format!("(deduce (?t :out/v* ?v) {premises})"))?;
+    let error = refused(&format!("(assert (?t :out/v* ?v) {premises})"))?;
     assert!(
         matches!(&error, Some(Error::Unlisted(unlisted)) if unlisted.bound == "natural"),
         "{error:?}"
     );
     let claim = "(claim :out/text* :the xyz.out/text :as text)";
-    let error = refused(&format!("{claim} (deduce (?t :out/text* ?v) {premises})"))?;
+    let error = refused(&format!("{claim} (assert (?t :out/text* ?v) {premises})"))?;
     assert!(
         matches!(&error, Some(Error::Mistyped(mistyped)) if mistyped.bound == "natural"),
         "{error:?}"
     );
-    assert!(refused(&format!("(deduce (?t :out/n* ?v) {premises})"))?.is_none());
+    assert!(refused(&format!("(assert (?t :out/n* ?v) {premises})"))?.is_none());
     Ok(())
 }
 
@@ -234,7 +234,7 @@ fn it_takes_what_a_coalesce_gives_that_is_listed() -> Result<()> {
         }
     }
     let premises = "(?t :c/r {:m (option ?u) :n ?n}) ({:source ?u :fallback :huge} coalesce ?v)";
-    assert!(refused(&format!("(deduce (?t :out/any* ?v) {premises})"))?.is_none());
+    assert!(refused(&format!("(assert (?t :out/any* ?v) {premises})"))?.is_none());
     Ok(())
 }
 
@@ -246,7 +246,7 @@ async fn it_answers_a_listed_fallback() -> Result<()> {
     notebook
         .submit(
             "(assert (t:1 :c/r {:n 1})) (assert (t:2 :c/r {:m :done :n 1}))
-             (deduce (?t :out/v* ?v) (?t :c/r {:m (option ?u) :n ?n})
+             (assert (?t :out/v* ?v) (?t :c/r {:m (option ?u) :n ?n})
                ({:source ?u :fallback :todo} coalesce ?v))",
         )
         .await?;
@@ -271,10 +271,10 @@ const RECORDS: &str = "(claim :c/z :the xyz.c/z :as natural)
 fn it_refuses_an_unlisted_fallback_in_a_record_an_equality_writes() -> Result<()> {
     let given = "(?t :c/r {:m (option ?u) :n _}) ({:source ?u :fallback :huge} coalesce ?v)";
     for text in [
-        format!("(deduce (?t :out/s* ?r) {given} (?r = {{:s ?v}}))"),
-        format!("(deduce (?t :out/s* ?r) (?r = {{:s ?v}}) {given})"),
-        format!("(deduce (?t :out/s* ?q) (?q = ?r) (?r = {{:s ?v}}) {given})"),
-        format!("(deduce (?t :out/s* {{:s ?v}}) {given})"),
+        format!("(assert (?t :out/s* ?r) {given} (?r = {{:s ?v}}))"),
+        format!("(assert (?t :out/s* ?r) (?r = {{:s ?v}}) {given})"),
+        format!("(assert (?t :out/s* ?q) (?q = ?r) (?r = {{:s ?v}}) {given})"),
+        format!("(assert (?t :out/s* {{:s ?v}}) {given})"),
     ] {
         let error = refused(&format!("{RECORDS} {text}"))?;
         assert!(
@@ -283,7 +283,7 @@ fn it_refuses_an_unlisted_fallback_in_a_record_an_equality_writes() -> Result<()
         );
     }
     let taken = given.replace(":huge", ":done");
-    let text = format!("{RECORDS} (deduce (?t :out/s* ?r) {taken} (?r = {{:s ?v}}))");
+    let text = format!("{RECORDS} (assert (?t :out/s* ?r) {taken} (?r = {{:s ?v}}))");
     assert_eq!(refused(&text)?, None);
     Ok(())
 }
@@ -313,7 +313,7 @@ fn it_holds_a_record_a_coalesce_gives_whole() -> Result<()> {
             format!("{source} {premise} {given}"),
             format!("{given} {premise} {source}"),
         ] {
-            let text = format!("(deduce (?t :out/a* ?v) {premises})");
+            let text = format!("(assert (?t :out/a* ?v) {premises})");
             let error = refused(&format!("{RECORDS} {text}"))?;
             match fits {
                 true => assert_eq!(error, None, "{text}"),
@@ -326,7 +326,7 @@ fn it_holds_a_record_a_coalesce_gives_whole() -> Result<()> {
     }
     // A record of fewer members goes where the others may be missing.
     let text = format!(
-        "{RECORDS} (deduce (?t :out/more* ?v) {source} (?t :rec/more* ?f) \
+        "{RECORDS} (assert (?t :out/more* ?v) {source} (?t :rec/more* ?f) \
          ({{:source ?u :fallback ?f}} coalesce ?v))"
     );
     assert_eq!(refused(&text)?, None);
@@ -342,7 +342,7 @@ fn it_takes_what_two_give_where_one_of_them_fits() -> Result<()> {
         "({:source ?u :fallback :done} coalesce ?v)",
     );
     for premises in [[source, huge, done], [done, huge, source]] {
-        let text = format!("(deduce (?t :out/v* ?v) {})", premises.join(" "));
+        let text = format!("(assert (?t :out/v* ?v) {})", premises.join(" "));
         assert_eq!(refused(&text)?, None, "{text}");
     }
     Ok(())
@@ -434,7 +434,7 @@ fn it_refuses_a_key_that_names_no_member() -> Result<()> {
         ];
         let turned: Vec<String> = given.iter().rev().cloned().collect();
         for premises in [&given[..], &turned] {
-            let text = format!("(deduce (?t :out/{name}* ?v) {})", premises.join(" "));
+            let text = format!("(assert (?t :out/{name}* ?v) {})", premises.join(" "));
             let error = refused(&format!("{claims} {text}"))?;
             match fits {
                 true => assert_eq!(error, None, "{text}"),
@@ -461,7 +461,7 @@ fn it_checks_a_long_chain_of_coalesces() -> Result<()> {
             })
             .collect();
         let text = format!(
-            "(deduce (?t :out/v* ?v0) (?t :c/z _) (?t :c/r {{:m (option ?u) :n _}}) {steps}
+            "(assert (?t :out/v* ?v0) (?t :c/z _) (?t :c/r {{:m (option ?u) :n _}}) {steps}
                ({{:source ?u :fallback {last}}} coalesce ?v60))"
         );
         let error = refused(&format!("{RECORDS} {text}"))?;
@@ -476,7 +476,7 @@ fn it_checks_a_long_chain_of_coalesces() -> Result<()> {
 #[dialog_common::test]
 async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
     let record = |given: &str| {
-        format!("(deduce (?t :out/a* ?v) (?t :c/z _) (?t :rec/a* (option ?u)) {given})")
+        format!("(assert (?t :out/a* ?v) (?t :c/z _) (?t :rec/a* (option ?u)) {given})")
     };
     for (refusal, said, followed, answers) in [
         (
@@ -514,11 +514,11 @@ async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
         // No read of a text is a case, nor is one of `{:b natural}` a record
         // of `:a`.
         (
-            "(deduce (?t :out/v* ?v) (?t :c/z _) (?t :c/text (option ?u)) \
+            "(assert (?t :out/v* ?v) (?t :c/z _) (?t :c/text (option ?u)) \
              ({:source ?u :fallback :done} coalesce ?v))"
                 .into(),
             "no read of ?u is a value of [:done :todo], so give another variable",
-            "(deduce (?t :out/v* ?v) (?t :c/z _) (?t :c/one (option ?u)) \
+            "(assert (?t :out/v* ?v) (?t :c/z _) (?t :c/one (option ?u)) \
              ({:source ?u :fallback :done} coalesce ?v))"
                 .into(),
             vec![":done"],
@@ -570,25 +570,25 @@ async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
 fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
     for (text, said) in [
         (
-            "(deduce (?t :out/n* ?v) (?t :c/z _) (?t :c/n (option ?u)) \
+            "(assert (?t :out/n* ?v) (?t :c/z _) (?t :c/n (option ?u)) \
              ({:source ?u :fallback \"none\"} coalesce ?v))",
             "a `coalesce` gives ?v, and its fallback is `\"none\"`, which is text: write a value of \
              natural in its place",
         ),
         (
-            "(deduce (?t :out/v* ?v) (?t :c/r {:m (option ?u) :n _}) (?t :c/keyword ?f) \
+            "(assert (?t :out/v* ?v) (?t :c/r {:m (option ?u) :n _}) (?t :c/keyword ?f) \
              ({:source ?u :fallback ?f} coalesce ?v))",
             "its fallback is ?f, read as keyword: read ?f as the cases where it is read, \
              `([:done :todo] ?f)`",
         ),
         (
-            "(deduce (?t :out/v* ?v) (?t :c/z _) (?t :c/any (option ?u)) \
+            "(assert (?t :out/v* ?v) (?t :c/z _) (?t :c/any (option ?u)) \
              ({:source ?u :fallback :done} coalesce ?v))",
             "its source is ?u, read as any: read ?u as the cases where it is read, \
              `([:done :todo] ?u)`",
         ),
         (
-            "(deduce (?t :out/v* ?v) (?t :c/one ?u) ({:source ?u :fallback :huge} coalesce ?v))",
+            "(assert (?t :out/v* ?v) (?t :c/one ?u) ({:source ?u :fallback :huge} coalesce ?v))",
             "its fallback is `:huge`: write one of the cases in its place. Its source ?u is \
              always there, so the fallback is given only where ?u is read as `(option ?u)`",
         ),
@@ -599,7 +599,7 @@ fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
     }
     // A record read whole is not narrowed, as a member read by name is.
     let error = refused(&format!(
-        "{RECORDS} (deduce (?t :out/a* ?v) (?t :c/z _) (?t :rec/a* (option ?u)) \
+        "{RECORDS} (assert (?t :out/a* ?v) (?t :c/z _) (?t :rec/a* (option ?u)) \
          (?t :rec/any* ?f) ({{:source ?u :fallback ?f}} coalesce ?v))"
     ))?;
     let shown = error.map(|error| error.to_string()).unwrap_or_default();
@@ -609,9 +609,9 @@ fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
     );
     // What it tells the author to write is taken.
     for text in [
-        "(deduce (?t :out/v* ?v) (?t :c/z _) (?t :c/any (option ([:done :todo] ?u))) \
+        "(assert (?t :out/v* ?v) (?t :c/z _) (?t :c/any (option ([:done :todo] ?u))) \
          ({:source ?u :fallback :done} coalesce ?v))",
-        "(deduce (?t :out/v* ?v) (?t :c/r {:m (option ?u) :n _}) \
+        "(assert (?t :out/v* ?v) (?t :c/r {:m (option ?u) :n _}) \
          (?t :c/keyword ([:done :todo] ?f)) ({:source ?u :fallback ?f} coalesce ?v))",
     ] {
         assert_eq!(refused(&format!("{RECORDS} {text}"))?, None, "{text}");
@@ -636,7 +636,7 @@ fn it_holds_a_fallback_tied_to_a_float_in_any_order() -> Result<()> {
         ["(?f = ?g)", "(?t :c/float ?g)"],
     ] {
         for premises in [[&given[..], &tied].concat(), [&tied[..], &given].concat()] {
-            let text = format!("(deduce (?t :out/f* ?v) {})", premises.join(" "));
+            let text = format!("(assert (?t :out/f* ?v) {})", premises.join(" "));
             assert_eq!(refused(&format!("{claims} {text}"))?, None, "{text}");
         }
     }

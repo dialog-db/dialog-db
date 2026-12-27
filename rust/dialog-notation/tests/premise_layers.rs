@@ -127,8 +127,8 @@ const CLAIMS: &str = "(claim :n/u* :the app.n/u :as natural)
 (claim :h/one :the demo.h/one :as natural)
 (claim :h/key :the demo.h.key :as {text natural})";
 
-const CHAIN: &str = "(deduce (?t :h/j* ?x) (?t :h/i* ?x))
-(deduce (?t :h/k* ?x) (?t :h/j* ?x :in _))";
+const CHAIN: &str = "(assert (?t :h/j* ?x) (?t :h/i* ?x))
+(assert (?t :h/k* ?x) (?t :h/j* ?x :in _))";
 
 /// Each way a read finds what a definition deduces.
 const READS: [&str; 4] = ["", " :in :memory", " :in _", " :in ?l"];
@@ -158,8 +158,8 @@ async fn answers_once(rules: &str, writes: &[&str], relations: &[&str]) -> Resul
 #[dialog_common::test]
 async fn it_answers_a_value_two_rules_deduce_once() -> Result<()> {
     let rules = format!(
-        "(deduce (?t :h/i* ?x) (?t :n/u* ?x :in _))
-(deduce (?t :h/i* ?x) (?t :n/w* ?x :in _))
+        "(assert (?t :h/i* ?x) (?t :n/u* ?x :in _))
+(assert (?t :h/i* ?x) (?t :n/w* ?x :in _))
 {CHAIN}"
     );
     let (u, w) = (
@@ -181,7 +181,7 @@ async fn it_answers_a_fact_several_layers_hold_once() -> Result<()> {
         (":n/one ?x", ":n/one 7"),
         (":n/key {\"m\" ?x}", ":n/key {\"m\" 7}"),
     ] {
-        let rules = format!("(deduce (?t :h/i* ?x) (?t {member} :in _))\n{CHAIN}");
+        let rules = format!("(assert (?t :h/i* ?x) (?t {member} :in _))\n{CHAIN}");
         let write = |layer: &str| format!("(assert (n:1 {fact} {layer}))");
         let (primary, a, b) = (write(""), write(":in memory:a"), write(":in memory:b"));
         for writes in [[&a, &b], [&b, &a], [&primary, &b], [&b, &primary]] {
@@ -198,8 +198,8 @@ async fn it_answers_a_fact_several_layers_hold_once() -> Result<()> {
 async fn it_answers_the_value_elected_across_every_layer() -> Result<()> {
     for head in [":h/one ?x", ":h/key {\"m\" ?x}"] {
         let rules = format!(
-            "(deduce (?t {head}) (?t :n/one ?x :in _))
-(deduce (?t :h/j* ?x) (?t {head}))"
+            "(assert (?t {head}) (?t :n/one ?x :in _))
+(assert (?t :h/j* ?x) (?t {head}))"
         );
         let writes = [
             "(assert (n:1 :n/one 3 :in memory:a))",
@@ -218,10 +218,10 @@ async fn it_folds_a_value_two_layers_hold_once() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{CLAIMS}
 (claim :h/n :the demo.h/n :as natural)
-(deduce (?t :h/i* ?x) (?t :n/u* ?x :in _))
-(deduce (?t :h/n (count ?x)) (?t :h/i* ?x))
+(assert (?t :h/i* ?x) (?t :n/u* ?x :in _))
+(assert (?t :h/n (count ?x)) (?t :h/i* ?x))
 (claim :h/top :the demo.h/top :as {{:x any}})
-(concept (?t :h/top {{:x (max ?x)}}) (?t :h/i* ?x :in _))"
+(assert (?t :h/top {{:x (max ?x)}}) (?t :h/i* ?x :in _))"
     ))
     .await?;
     for write in [
@@ -298,7 +298,7 @@ impl Rule {
         let valued = self.value.iter().map(|member| member.text("?x"));
         let beside = self.beside.iter().map(|member| member.text("_"));
         let body: Vec<String> = valued.chain(beside).collect();
-        format!("(deduce (?t :{} ?x) {})", self.head, body.join(" "))
+        format!("(assert (?t :{} ?x) {})", self.head, body.join(" "))
     }
 
     /// Whether this rule deduces `value`.
@@ -448,13 +448,13 @@ async fn it_answers_a_deep_definition_two_layers_hold() -> Result<()> {
     const DEPTH: usize = 12;
     let mut text = String::from(
         "(claim :n/u* :the app.n/u :as natural)\n(claim :d/c0* :the app.d/c0 :as {:x natural :y natural})
-         (concept (?t :d/c0* {:x ?x :y ?y}) (?t :n/u* ?x :in _) (?t :n/u* ?y :in _))\n",
+         (assert (?t :d/c0* {:x ?x :y ?y}) (?t :n/u* ?x :in _) (?t :n/u* ?y :in _))\n",
     );
     for at in 1..=DEPTH {
         let below = at - 1;
         text += &format!(
             "(claim :d/c{at}* :the app.d/c{at} :as {{:x any :y any}})
-             (concept (?t :d/c{at}* {{:x ?x :y ?y}}) (?t :d/c{below}* {{:x ?x :y ?y}} :in _) (?t :d/c{below}* {{:x ?y :y ?x}} :in _))\n"
+             (assert (?t :d/c{at}* {{:x ?x :y ?y}}) (?t :d/c{below}* {{:x ?x :y ?y}} :in _) (?t :d/c{below}* {{:x ?y :y ?x}} :in _))\n"
         );
     }
     let mut replica = Replica::open(&text).await?;
@@ -477,9 +477,9 @@ async fn it_reads_a_bound_number_across_every_layer() -> Result<()> {
     let text = format!(
         "{CLAIMS}
 (claim :n/raw :the app.n/one :as float)
-(deduce (?t :h/i* ?v) (w:1 :n/w* ?v :in _) (?t :n/one ?v :in _))
-(deduce (?t :h/j* ?v) (?t :n/one ?v :in _) (w:1 :n/w* ?v :in _))
-(deduce (?t :h/k* ?v) (?t :n/one ?v :in _))
+(assert (?t :h/i* ?v) (w:1 :n/w* ?v :in _) (?t :n/one ?v :in _))
+(assert (?t :h/j* ?v) (?t :n/one ?v :in _) (w:1 :n/w* ?v :in _))
+(assert (?t :h/k* ?v) (?t :n/one ?v :in _))
 (assert (w:1 :n/w* 1 :in memory:a))
 (assert (w:1 :n/w* 1 :in memory:b))"
     );
@@ -594,14 +594,15 @@ async fn it_answers_a_wide_record_several_layers_hold_once() -> Result<()> {
 /// A definition of `members` relations of many values, each read with a
 /// blank in `within`, beside one value that it answers.
 fn blanks(members: usize, within: &str) -> String {
-    let mut text =
-        String::from("(claim :n/x :the app.n/x :as natural)\n(claim :k/full* :the app.k/full :as natural)\n");
+    let mut text = String::from(
+        "(claim :n/x :the app.n/x :as natural)\n(claim :k/full* :the app.k/full :as natural)\n",
+    );
     let mut body = String::new();
     for at in 0..members {
         text += &format!("(claim :n/b{at}* :the app.n/b{at} :as natural)\n");
         body += &format!(" (?t :n/b{at}* _{within})");
     }
-    format!("{text}(deduce (?t :k/full* ?x) (?t :n/x ?x{within}){body})")
+    format!("{text}(assert (?t :k/full* ?x) (?t :n/x ?x{within}){body})")
 }
 
 /// Two values of each of `members` relations, and the one answered, of
@@ -669,21 +670,24 @@ async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
     for (declared, member) in [
         ("", "(?t :n/b{at}* (option _))"),
         (
-            "(claim :d/r{at}* :the app.d/r{at} :as natural) (deduce (?t :d/r{at}* ?v) (?t :n/b{at}* ?v))",
+            "(claim :d/r{at}* :the app.d/r{at} :as natural) (assert (?t :d/r{at}* ?v) (?t :n/b{at}* ?v))",
             "(?t :d/r{at}* _)",
         ),
         (
             "(claim :c/k{at}* :the app.c/k{at} :as {:v natural})
-             (concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
+             (assert (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
             "(?t :c/k{at}* _)",
         ),
         // A blank entity, beside a blank and beside a constant.
         ("", "(_ :n/b{at}* _)"),
         ("", "(_ :n/b{at}* 1)"),
-        ("(claim :n/o{at} :the app.n/o{at} :as natural)", "(_ :n/o{at} _)"),
+        (
+            "(claim :n/o{at} :the app.n/o{at} :as natural)",
+            "(_ :n/o{at} _)",
+        ),
         (
             "(claim :c/k{at}* :the app.c/k{at} :as {:v natural})
-             (concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
+             (assert (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
             "(_ :c/k{at}* _)",
         ),
     ] {
@@ -698,7 +702,7 @@ async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
             body += &member.replace("{at}", &at);
         }
         let mut replica = Replica::open(&format!(
-            "{text}(deduce (?t :k/full* ?x) (?t :n/x ?x) {body})"
+            "{text}(assert (?t :k/full* ?x) (?t :n/x ?x) {body})"
         ))
         .await?;
         for record in ["n:1", "n:2", "n:3"] {

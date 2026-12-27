@@ -114,7 +114,8 @@ impl<E: Writer + Pulls> Replica<E> {
 }
 
 /// The rules a branch reports it does not evaluate, each with why.
-const ERRORS: &str = "(claim :rule/error* :the dialog.rule/error :as text) (select (?r :rule/error* ?v))";
+const ERRORS: &str =
+    "(claim :rule/error* :the dialog.rule/error :as text) (select (?r :rule/error* ?v))";
 
 /// The rules a commit set aside, each with why, kept in the session.
 const ASIDE: &str = "(claim :rule/aside* :the dialog.rule/set-aside :as text)
@@ -153,7 +154,7 @@ async fn shares_a_fold_between_forms<E: Writer>(operator: E, branch: Branch) -> 
         [busy.to_vec(), vec!["(b:2 :board/name \"Away\")"]],
         "each select is laid the fold"
     );
-    let tally = "(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let tally = "(assert (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     // The select first, then the concept.
     let answers = replica.write(&format!("{select}\n{tally}")).await?;
     assert_eq!(answers, [busy.to_vec()], "the select answers");
@@ -163,7 +164,7 @@ async fn shares_a_fold_between_forms<E: Writer>(operator: E, branch: Branch) -> 
         "the concept the select's fold was laid beside is stored with it"
     );
     // The concept first, then the select.
-    let again = "(concept (?b :p/again {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let again = "(assert (?b :p/again {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let answers = replica.write(&format!("{again}\n{select}")).await?;
     assert_eq!(answers, [busy.to_vec()], "the select answers");
     assert_eq!(
@@ -198,7 +199,7 @@ async fn it_shares_a_fold_between_forms_on_a_filesystem_branch() -> Result<()> {
 fn it_gives_each_form_reading_a_fold_its_rule() -> Result<()> {
     let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
     let tally = "(claim :p/tally :the app.p/tally :as {:n any})\n\
-                 (concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+                 (assert (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     // Each query's laid rules, and the rules stored, by entity.
     let made = |checked: &Checked| {
         let mut laid = Vec::new();
@@ -268,7 +269,7 @@ async fn keeps_folds_of_two_claims_apart<E: Writer + Pulls + Clone>(
     here.write(&format!(
         "{SCORES}
 (claim :p/tally :the app.p/tally :as {{:n any}})
-(concept (?b :p/tally {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
+(assert (?b :p/tally {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
     ))
     .await?;
     there
@@ -280,7 +281,7 @@ async fn keeps_folds_of_two_claims_apart<E: Writer + Pulls + Clone>(
 (assert (b:2 :board/score* 21))
 (assert (b:2 :board/score* 22))
 (claim :p/pts :the app.p/pts :as {{:n any}})
-(concept (?b :p/pts {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
+(assert (?b :p/pts {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
         ))
         .await?;
     let ones = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n = 1))";
@@ -498,7 +499,7 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     there: Branch,
 ) -> Result<()> {
     let tally = "(claim :p/tally :the app.p/tally :as {:n any})
-(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+(assert (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
     let rule = fold_rule(&here.analyzer, tally)?;
@@ -714,7 +715,7 @@ async fn it_gives_a_view_its_folds_beside_a_select_or_another_reader() -> Result
   (?h = [:p ?m \" \" ?n]))";
     let rule = fold_rule(&analyzer, view)?;
     let tally = "(claim :p/tally :the app.p/tally :as {:n any})
-(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+(assert (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     for text in [
         format!("{view}\n(select (?b :p/page ?v))"),
         format!("{tally}\n{view}"),
@@ -753,7 +754,7 @@ async fn need_arrives_again_by_sync<E: Writer + Pulls + Clone>(
     there: Branch,
 ) -> Result<()> {
     let tally = "(claim :p/tally :the app.p/tally :as {:n any})
-(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+(assert (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
     let rule = fold_rule(&here.analyzer, tally)?;
@@ -844,7 +845,7 @@ async fn joins_a_count_with_a_number_of_any_type<E: Writer>(
         );
     }
     replica
-        .write("(concept (?b :p/full {:n ?n}) (?b :board/limit ?n) (?b :board/score* (count ?n)))")
+        .write("(assert (?b :p/full {:n ?n}) (?b :board/limit ?n) (?b :board/score* (count ?n)))")
         .await?;
     assert_eq!(
         replica.rows("(select (?b :p/full ?v))").await?,
@@ -857,7 +858,7 @@ async fn joins_a_count_with_a_number_of_any_type<E: Writer>(
         ["(b:1 :board/name \"Home\")"]
     );
     replica
-        .write("(concept (?b :p/capped {:n ?n}) (?b :board/cap ?n) (?b :board/score* (count ?n)))")
+        .write("(assert (?b :p/capped {:n ?n}) (?b :board/cap ?n) (?b :board/score* (count ?n)))")
         .await?;
     assert_eq!(
         replica.rows("(select (?b :p/capped ?v))").await?,
@@ -911,11 +912,11 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
         .await?;
     replica
         .write(
-            "(concept (?b :p/two {:n ?n :s ?s}) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))
-(concept (?b :p/ne {:n ?n}) (unless (?b = b:3)) (?b :board/score* (count ?n)))
-(concept (?held :p/nm1 {:n ?n}) (?held :board/name _) (?held :board/score* (count ?n)))
-(concept (?b :p/nm2 {:n ?held}) (?b :board/name _) (?b :board/score* (count ?held)))
-(concept (?b :p/nm3 {:n ?none}) (?b :board/name _) (?b :board/score* (distinct ?none)))
+            "(assert (?b :p/two {:n ?n :s ?s}) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))
+(assert (?b :p/ne {:n ?n}) (unless (?b = b:3)) (?b :board/score* (count ?n)))
+(assert (?held :p/nm1 {:n ?n}) (?held :board/name _) (?held :board/score* (count ?n)))
+(assert (?b :p/nm2 {:n ?held}) (?b :board/name _) (?b :board/score* (count ?held)))
+(assert (?b :p/nm3 {:n ?none}) (?b :board/name _) (?b :board/score* (distinct ?none)))
 (induce {:when   #{(?b :board/name _)
                    (?b :board/score* (count ?n))
                    (?n > 1)}
@@ -1020,9 +1021,9 @@ async fn folds_in_unless_and_in_the_map_form<E: Writer>(operator: E, branch: Bra
         .await?;
     replica
         .write(
-            "(concept (?b :p/off {:m ?m}) (?b :board/name ?m) (?b :board/limit ?l) (unless (?b :board/score* (count ?l))))
+            "(assert (?b :p/off {:m ?m}) (?b :board/name ?m) (?b :board/limit ?l) (unless (?b :board/score* (count ?l))))
 (deduce {:when #{(?b :board/name _) (?b :board/score* (count ?n))} :assert #{(?b :p/dm ?n)}})
-(concept (?b :p/both {:n ?n :s ?s}) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))",
+(assert (?b :p/both {:n ?n :s ?s}) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))",
         )
         .await?;
     let cases: [(&str, &[&str]); 4] = [
@@ -1205,11 +1206,11 @@ async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
     here.write(SCORES).await?;
     here.write(
         "(claim :p/body :the app.p/body :as {:all any})
-(concept (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
+(assert (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
 (claim :p/again :the app.p/again :as {:all any})
-(concept (?b :p/again {:all ?a}) (?b :p/body {:all ?a}))
+(assert (?b :p/again {:all ?a}) (?b :p/body {:all ?a}))
 (claim :p/copy :the app.p/copy :as any)
-(deduce (?b :p/copy ?a) (?b :p/body {:all ?a}))
+(assert (?b :p/copy ?a) (?b :p/body {:all ?a}))
 (claim :p/page :the app.p/page :as {:html any})
 (view/html (?b :p/page ?h) (?b :board/name ?m) (?b :board/score* (distinct ?s))
   (?h = [:p ?m \" \" ?s]))",
@@ -1326,11 +1327,11 @@ async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Resul
     replica
         .write(
             "(claim :p/head :the app.p/head :as {:all any})
-             (concept (?b :p/head {:all (distinct ?x)}) (?b :board/name _) (?b :board/score* ?x))
+             (assert (?b :p/head {:all (distinct ?x)}) (?b :board/name _) (?b :board/score* ?x))
 (claim :p/body :the app.p/body :as {:all any})
-(concept (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
+(assert (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
 (claim :p/kept :the app.p/kept :as any)
-(deduce (?b :p/kept (distinct ?x)) (?b :board/score* ?x))",
+(assert (?b :p/kept (distinct ?x)) (?b :board/score* ?x))",
         )
         .await?;
     let sets = ["#{1 3}", "#{}", "#{5}"];
@@ -1436,7 +1437,7 @@ async fn empties_a_group_under_subscription<E: Writer>(operator: E, branch: Bran
         .write(&format!(
             "{SCORES}
 (claim :p/tally :the app.p/tally :as {{:n any}})
-(concept (?b :p/tally {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
+(assert (?b :p/tally {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
         ))
         .await?;
     let live: dialog_notation::live::Live = (&replica.branch).into();
@@ -1488,7 +1489,7 @@ async fn it_empties_a_group_under_subscription_on_a_filesystem_branch() -> Resul
 async fn it_answers_a_premise_fold_after_the_replica_is_opened_again() -> Result<()> {
     let root = tempfile::tempdir()?;
     let tally = "(claim :p/tally :the app.p/tally :as {:n any})
-(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+(assert (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     {
         let (operator, branch) = store::open(root.path()).await?;
         let mut replica = Replica::new(operator, branch)?;
@@ -1524,7 +1525,7 @@ async fn it_answers_a_premise_fold_after_the_replica_is_opened_again() -> Result
 async fn it_sets_aside_a_fold_reader_when_opened_again_without_its_rule() -> Result<()> {
     let root = tempfile::tempdir()?;
     let tally = "(claim :p/tally :the app.p/tally :as {:n any})
-(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+(assert (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let (definition, needed) = {
         let (operator, branch) = store::open(root.path()).await?;
         let mut replica = Replica::new(operator, branch)?;
@@ -1594,7 +1595,7 @@ async fn sets_aside_a_malformed_fold_rule<E: Writer + Pulls + Clone>(
     use dialog_notation::store::Read as _;
     use dialog_query::Term;
     let tally = "(claim :p/tally :the app.p/tally :as {:n any})
-(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+(assert (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
     let rule = fold_rule(&here.analyzer, tally)?;
@@ -1771,7 +1772,7 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
     there: Branch,
 ) -> Result<()> {
     let tally = "(claim :p/tally :the app.p/tally :as {:n any})
-(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+(assert (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let ones = "(select (?b :board/score* (count ?n)))";
     let select = "(select (?b :p/tally ?v))";
     let mut here = Replica::new(operator.clone(), here)?;
@@ -1809,7 +1810,8 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
     );
 
     // Every board counts 99, under the fold's name.
-    let made = "(claim :p/made :the app.p/made :as integer) (deduce (?b :p/made 99) (?b :board/name _))";
+    let made =
+        "(claim :p/made :the app.p/made :as integer) (assert (?b :p/made 99) (?b :board/name _))";
     let [plain] = rules_of(&here.analyzer, made)?
         .try_into()
         .expect("one rule");
@@ -1934,7 +1936,7 @@ async fn it_keeps_folds_of_one_attribute_at_two_types_apart() -> Result<()> {
             )
         };
         let concept =
-            |kind: &str| format!("(concept (?x :w/{kind} {{:n ?n}}) (?x :w/v* (count ?n)))");
+            |kind: &str| format!("(assert (?x :w/{kind} {{:n ?n}}) (?x :w/v* (count ?n)))");
         let mut any = Replica::new(operator.clone(), branch.clone())?;
         any.write(&claims("any")).await?;
         any.write("(assert (x:1 :w/v* \"a\")) (assert (x:1 :w/v* 3))")
@@ -1976,10 +1978,10 @@ fn it_refuses_the_short_name_of_a_fold_in_a_document() -> Result<()> {
     }
     let name = "fold-y64rgn5s25yjpl7c6upubsbnvq/count";
     for text in [
-        format!("(deduce (?b :{name} 7) (?b :board/name _))"),
+        format!("(assert (?b :{name} 7) (?b :board/name _))"),
         format!("(claim :{name} :the app.z/z :as integer)"),
         format!("(select (?b :{name} ?n))"),
-        format!("(concept (?b :{name} {{:n ?n}}) (?b :board/score* ?n))"),
+        format!("(assert (?b :{name} {{:n ?n}}) (?b :board/score* ?n))"),
     ] {
         let checked = check(&analyzer, &text);
         let refused: Vec<_> = checked.refusals().collect();
@@ -2012,7 +2014,7 @@ async fn it_sets_aside_a_fold_under_another_name_until_it_is_stored_again() -> R
     here.write(SCORES).await?;
     here.write("(claim :p/tally :the app.p/tally :as {:n any})")
         .await?;
-    let text = "(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    let text = "(assert (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let rules = rules_of(&here.analyzer, text)?;
     let now = rules
         .iter()
@@ -2103,7 +2105,7 @@ async fn it_answers_every_fold_it_stores() -> Result<()> {
             let read = read.replace("WORD", word);
             here.write(&format!("(claim :{name} :the app.{name} :as {{:v any}})"))
                 .await?;
-            let text = format!("(concept (?n :{name} {{:v ?v}}) (?n :nb/rank _) (?n {read}))");
+            let text = format!("(assert (?n :{name} {{:v ?v}}) (?n :nb/rank _) (?n {read}))");
             for rule in rules_of(&here.analyzer, &text)? {
                 let the = concludes(&rule);
                 if !the.starts_with("dialog.n.f.") {

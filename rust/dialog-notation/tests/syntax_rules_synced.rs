@@ -381,7 +381,7 @@ async fn it_writes_the_users_relation_where_the_form_passes_its_name() -> Result
     let origin = Origin::new().await?;
     let mut author = Analyzer::new()?;
     let defines = "(claim :app/greeting :the demo.app/greeting :as text)
-        (concept (?form :syntax-expansion* `(assert (?who ?rel ?text)))
+        (assert (?form :syntax-expansion* `(assert (?who ?rel ?text)))
           (?form :syntax-form `(app/greet-as ?rel ?who ?text)))
         (app/greet-as :app/greeting person:ada \"by the author\")";
     let (checked, _) = run(&mut author, &origin.branch, defines, &origin.writer).await?;
@@ -545,9 +545,10 @@ async fn it_writes_what_is_said_of_a_rule_about_syntax_beside_it() -> Result<()>
 /// which `{}` stands.
 const NAMING: &str = "(deduce {
   :when   #{(?f :syntax-form `(app/pair ?b ?c))}
-  :assert #{(?f :syntax-expansion* `(deduce (?t ?b ?x) {} (?t ?c ?x)))}})";
+  :assert #{(?f :syntax-expansion* `(assert (?t ?b ?x) {} (?t ?c ?x)))}})";
 
-const PAIRED: &str = "(claim :app/copy* :the demo.app/copy :as text) (app/pair :app/copy* :app/greeting)";
+const PAIRED: &str =
+    "(claim :app/copy* :the demo.app/copy :as text) (app/pair :app/copy* :app/greeting)";
 
 /// A name among the parts of the rule a template writes is refused where the
 /// template is written, and nothing of the text lands.
@@ -697,18 +698,18 @@ const LIST: &str = "(claim :grocery/done :the demo.grocery/done :as boolean)
   (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})";
 const ONES: &str = "(claim :app/one* :the demo.app/one :as boolean)
   (claim :app/two* :the demo.app/two :as boolean)";
-const TOGGLE: &str = "(concept (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
-                                      (?item ?flag ?value)
-                                      (?value boolean-not ?flipped)
-                                      (assert (?item ?flag ?flipped))))
+const TOGGLE: &str = "(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
+                                     (?item ?flag ?value)
+                                     (?value boolean-not ?flipped)
+                                     (assert (?item ?flag ?flipped))))
   (?form :syntax-form `(app/toggle ?command ?flag)))";
 /// One that gives a premise, and one that gives two concepts.
-const OPEN: &str = "(concept (?form :syntax-expansion* `(?item :grocery/done false))
+const OPEN: &str = "(assert (?form :syntax-expansion* `(?item :grocery/done false))
   (?form :syntax-form `(app/open ?item)))";
 const BOTH: &str = "(deduce {
   :when   #{(?form :syntax-form `(app/both ?one ?two))}
-  :assert #{(?form :syntax-expansion* `(concept (?a ?one ?x) (?a :grocery/done ?x)))
-            (?form :syntax-expansion* `(concept (?b ?two ?y) (?b :grocery/done ?y)))}})";
+  :assert #{(?form :syntax-expansion* `(assert (?a ?one ?x) (?a :grocery/done ?x)))
+            (?form :syntax-expansion* `(assert (?b ?two ?y) (?b :grocery/done ?y)))}})";
 
 /// The facts `checked` writes of Dialog's own relations, `@name` and
 /// `@description`, by what each is about.
@@ -796,8 +797,8 @@ async fn it_says_of_each_definition_what_is_said_of_the_form() -> Result<()> {
     );
     let named: BTreeSet<Entity> = told_of(&checked).into_iter().map(|(of, _)| of).collect();
     let by_hand = format!(
-        "{LIST} {ONES} (concept (?a :app/one* ?x) @name :app/pair (?a :grocery/done ?x))
-         (concept (?b :app/two* ?y) @name :app/pair (?b :grocery/done ?y))"
+        "{LIST} {ONES} (assert (?a :app/one* ?x) @name :app/pair (?a :grocery/done ?x))
+         (assert (?b :app/two* ?y) @name :app/pair (?b :grocery/done ?y))"
     );
     let by_hand = check(&Analyzer::new()?, &branch, &by_hand, &reader).await?;
     let expected: BTreeSet<Entity> = told_of(&by_hand).into_iter().map(|(of, _)| of).collect();
@@ -814,12 +815,12 @@ async fn it_says_of_the_definition_alone_what_is_said_beside_a_write() -> Result
     let kept = "(deduce {
       :when   #{(?form :syntax-form `(app/kept ?one))}
       :assert #{(?form :syntax-expansion* `(assert (item:1 :grocery/done true)))
-                (?form :syntax-expansion* `(concept (?b ?one ?y) (?b :grocery/done ?y)))}})";
+                (?form :syntax-expansion* `(assert (?b ?one ?y) (?b :grocery/done ?y)))}})";
     let (reader, branch) = replica(vec![stored(&tree(kept)?, &[])?]).await?;
     let mut analyzer = Analyzer::new()?;
     let text = format!("{LIST} {ONES} (app/kept :app/one* @name :app/kept)");
     let by_hand =
-        format!("{LIST} {ONES} (concept (?b :app/one* ?y) @name :app/kept (?b :grocery/done ?y))");
+        format!("{LIST} {ONES} (assert (?b :app/one* ?y) @name :app/kept (?b :grocery/done ?y))");
     let by_hand = check(&analyzer, &branch, &by_hand, &reader).await?;
     let (checked, _) = run(&mut analyzer, &branch, &text, &reader).await?;
     assert!(
@@ -837,7 +838,7 @@ async fn it_says_of_the_definition_alone_what_is_said_beside_a_write() -> Result
 /// both is said twice of one form, and refused as it is by hand.
 #[dialog_common::test]
 async fn it_keeps_what_is_said_inside_a_form_beside_what_is_said_around_it() -> Result<()> {
-    let pass = "(deduce (?f :syntax-expansion* ?form) (?f :syntax-form `(app/do ?form)))";
+    let pass = "(assert (?f :syntax-expansion* ?form) (?f :syntax-form `(app/do ?form)))";
     let (reader, branch) = replica(vec![stored(&tree(pass)?, &[])?]).await?;
     let used = |inside: &str, around: &str| {
         format!(
@@ -910,7 +911,7 @@ async fn it_refuses_at_its_place_what_cannot_be_said_of_a_form_a_rule_takes() ->
 /// takes: each has the name, and a retraction by it takes them all.
 #[dialog_common::test]
 async fn it_names_every_effect_a_premise_of_two_meanings_gives() -> Result<()> {
-    let noted = "(concept (?form :syntax-expansion* `(?item :grocery/note* \"x\"))
+    let noted = "(assert (?form :syntax-expansion* `(?item :grocery/note* \"x\"))
       (?form :syntax-form `(app/open ?item)))";
     let rules = vec![stored(&tree(OPEN)?, &[])?, stored(&tree(noted)?, &[])?];
     let (reader, branch) = replica(rules).await?;
@@ -972,7 +973,7 @@ async fn it_refuses_what_is_said_of_a_form_that_comes_to_no_definition() -> Resu
 #[dialog_common::test]
 async fn it_leaves_out_what_a_stored_rule_marks() -> Result<()> {
     let person =
-        "(deduce (?f :syntax-expansion* `(assert (?p :app/name ?name :app/nick (option ?nick))))
+        "(assert (?f :syntax-expansion* `(assert (?p :app/name ?name :app/nick (option ?nick))))
         (?f :syntax-form `(app/person {:who ?p :name ?name :nick (option ?nick)})))";
     let rule = stored(&tree(person)?, &[])?;
     let forms = "(app/person {:who person:1 :name \"Ada\"})

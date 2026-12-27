@@ -155,7 +155,7 @@ async fn it_joins_keyed_lines_that_share_a_key_without_crossing() -> Result<()> 
         .submit(&format!(
             r#"{PANELS}
                (claim :panel/variant* :the xyz.panel/variant :as {{:markup text :title text :variant text}})
-               (concept (?i :panel/variant* {{:variant ?d :markup ?m :title ?t}})
+               (assert (?i :panel/variant* {{:variant ?d :markup ?m :title ?t}})
                  (?i :panel/markup {{?d ?m}})
                  (?i :panel/title {{?d ?t}}))
                (assert (p:1 :panel/markup {{"tui" "[T]"}} :panel/title {{"tui" "Terminal"}}))
@@ -189,7 +189,7 @@ async fn it_repeats_an_unkeyed_line_beside_each_keyed_row() -> Result<()> {
         .submit(&format!(
             r#"{PANELS}
                (claim :panel/owned* :the xyz.panel/owned :as {{:markup text :owner text :variant text}})
-               (concept (?i :panel/owned* {{:variant ?d :markup ?m :owner ?o}})
+               (assert (?i :panel/owned* {{:variant ?d :markup ?m :owner ?o}})
                  (?i :panel/markup {{?d ?m}})
                  (?i :panel/owner ?o))
                (assert (o:1 :panel/markup {{"tui" "[T]"}} :panel/owner "Ann"))
@@ -222,8 +222,8 @@ const DISPLAY: &str = r#"
     (claim :display/markup :the xyz.display :as {text text})
     (assert (thing:a :thing/name "A"))
     (assert (thing:a :thing/note "note A"))
-    (deduce (?i :display/markup {"tui" ?m}) (?i :thing/name ?m))
-    (deduce (?i :display/markup {"gui" ?m}) (?i :thing/note ?m))
+    (assert (?i :display/markup {"tui" ?m}) (?i :thing/name ?m))
+    (assert (?i :display/markup {"gui" ?m}) (?i :thing/note ?m))
 "#;
 
 /// Two rules for one entity, told apart by the key: a key constant reads
@@ -255,7 +255,7 @@ async fn it_tells_two_rules_for_one_entity_apart_by_their_key() -> Result<()> {
 /// one leaving it free every block with its key.
 const CARDS: &str = r#"
     (claim :nb/card* :the xyz.nb/card :as {:block entity :key any})
-    (concept (?n :nb/card* {:key ?k :block ?b})
+    (assert (?n :nb/card* {:key ?k :block ?b})
       (?n :nb/block* {?k ?b}))
 "#;
 
@@ -309,7 +309,7 @@ async fn it_spreads_entries_in_the_order_of_their_keys() -> Result<()> {
                (assert (nb:1 :nb/title "Field notes"))
                (assert (nb:2 :nb/title "Untitled"))
                (claim :nb/outline :the xyz.nb/outline :as {:blocks any :title text})
-               (concept (?n :nb/outline {:title ?t :blocks [... {?k {:key ?k :block ?b}}]})
+               (assert (?n :nb/outline {:title ?t :blocks [... {?k {:key ?k :block ?b}}]})
                  (?n :nb/title ?t)
                  (?n :nb/block* {?k ?b}))"#,
         )
@@ -348,7 +348,7 @@ async fn it_refuses_a_rule_concluding_an_integer_key() -> Result<()> {
         "{written:?}"
     );
     for rule in [
-        "(deduce (?l :list/item {?at ?i}) (?l :list/at ?at) (?l :list/member ?i))",
+        "(assert (?l :list/item {?at ?i}) (?l :list/at ?at) (?l :list/member ?i))",
         "(induce {:when   #{(?l :list/at ?at)
                             (?l :list/member ?i)}
                   :assert #{(?l :list/item {?at ?i})}})",
@@ -379,7 +379,7 @@ async fn it_reads_every_pair_of_entries_of_two_collections_at_two_keys() -> Resu
                (claim :two/block* :the xyz.two.block :as {position entity})
                (claim :two/pair* :the xyz.two/pair
                  :as {:name text :source text :at text :block entity})
-               (concept (?e :two/pair* {:name ?n :source ?s :at ?p :block ?b})
+               (assert (?e :two/pair* {:name ?n :source ?s :at ?p :block ?b})
                  (?e :two/source {?n ?s})
                  (?e :two/block* {?p ?b}))
                (assert (e:1 :two/source {"a" "x"}))
@@ -658,9 +658,9 @@ async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<
             notebook
                 .submit(&format!(
                     "(claim :r/derived* :the xyz.r/derived :as any)
-                     (deduce (?t :r/derived* ?k) (?t :r/key ?k))
+                     (assert (?t :r/derived* ?k) (?t :r/key ?k))
                      (claim :r/keyed :the xyz.r/keyed :as {{:k any}})
-                     (concept (?t :r/keyed {{:k ?k}}) (?t :r/key ?k))
+                     (assert (?t :r/keyed {{:k ?k}}) (?t :r/key ?k))
                      (assert (t:1 :r/key {bad:?}))
                      (assert (t:2 :r/key {good:?}))
                      (induce {{:when #{{(_ :e/add! {{:item ?t}}) {read}}}

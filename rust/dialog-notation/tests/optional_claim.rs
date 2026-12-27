@@ -50,10 +50,10 @@ async fn refusal(notebook: &mut Notebook, text: &str) -> Result<Error> {
 fn forms(premises: &str) -> [(&'static str, String); 4] {
     [
         ("select", format!("(select {premises})")),
-        ("deduce", format!("(deduce (?p :app/seen true) {premises})")),
+        ("deduce", format!("(assert (?p :app/seen true) {premises})")),
         (
             "concept",
-            format!("(concept (?p :app.app/person {{:nick ?n}}) {premises})"),
+            format!("(assert (?p :app.app/person {{:nick ?n}}) {premises})"),
         ),
         (
             "effect",
@@ -110,7 +110,7 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
              (claim :app/ask :the demo.app/ask :as {:who entity :why (option text)})
              (assert (person:ada :app/card {:name "Ada"}))
              (assert (person:bob :app/card {:name "Bob" :nick "B"}))
-             (concept (?p :app.app/free {:name ?m :nick (option ?n)})
+             (assert (?p :app.app/free {:name ?m :nick (option ?n)})
                (?p :app/name ?m) (?p :app/nick (option ?n)))"#,
         )
         .await?;
@@ -243,7 +243,7 @@ async fn it_gives_a_row_with_the_value_or_with_none() -> Result<()> {
     assert_eq!(rows, [bob]);
     let (rows, _) = notebook
         .submit(&format!(
-            "(deduce (?p :app/shown ?n) {read} (text ?n))\n(select (?p :app/shown ?n))"
+            "(assert (?p :app/shown ?n) {read} (text ?n))\n(select (?p :app/shown ?n))"
         ))
         .await?;
     assert_eq!(rows, [r#"(person:bob :app/shown "B")"#]);
@@ -307,7 +307,7 @@ async fn it_reads_a_claim_that_is_not_optional_either_way() -> Result<()> {
 async fn a_stored_rule_that_reads_plainly_still_answers() -> Result<()> {
     let (mut main, mut other) = Notebook::open_two().await?;
     let claims = CLAIMS.replace("(option text)", "text");
-    let rule = "(deduce (?p :app/shown ?n) (?p :app/nick ?n))";
+    let rule = "(assert (?p :app/shown ?n) (?p :app/nick ?n))";
     let shown = "(select (?p :app/shown ?n))";
     let bob = [r#"(person:bob :app/shown "B")"#];
     other.submit(&claims).await?;
@@ -349,7 +349,7 @@ async fn a_stored_rule_that_reads_a_member_plainly_still_answers() -> Result<()>
             "(claim :app/card :the demo.app/card :as {{:name text :nick {kind}}}) (claim :app/shown :the demo.app/shown :as text)"
         )
     };
-    let rule = "(deduce (?p :app/shown ?n) (?p :app/card {:nick ?n}))";
+    let rule = "(assert (?p :app/shown ?n) (?p :app/card {:nick ?n}))";
     let shown = "(select (?p :app/shown ?n))";
     let bob = [r#"(person:bob :app/shown "B")"#];
     other.submit(&claim("text")).await?;

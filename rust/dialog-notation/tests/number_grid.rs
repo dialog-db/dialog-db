@@ -221,12 +221,14 @@ fn claims() -> String {
                 "(claim :{source}/{word} :the xyz.{source}/{word} :as {word})\n"
             ));
         }
-        text.push_str(&format!("(claim :m/{word}* :the xyz.m/{word} :as {word})\n"));
         text.push_str(&format!(
-            "(deduce (?p :d/{word} ?v) (?p :none/{word} ?v))\n"
+            "(claim :m/{word}* :the xyz.m/{word} :as {word})\n"
         ));
         text.push_str(&format!(
-            "(deduce (?p :c/{word} ?v) (?p :none/next ?q) (?q :c/{word} ?v))\n"
+            "(assert (?p :d/{word} ?v) (?p :none/{word} ?v))\n"
+        ));
+        text.push_str(&format!(
+            "(assert (?p :c/{word} ?v) (?p :none/next ?q) (?q :c/{word} ?v))\n"
         ));
     }
     text.push_str(
@@ -364,14 +366,14 @@ impl<E: Writer> Grid<E> {
             let Question { body, subject, .. } = question;
             let other = subject.other();
             install.push_str(&format!(
-                "(claim :j{at}/v* :the xyz.j{at}/v :as any)\n(deduce (?p :j{at}/v* {other}) {body})\n\
+                "(claim :j{at}/v* :the xyz.j{at}/v :as any)\n(assert (?p :j{at}/v* {other}) {body})\n\
                  (claim :c{at}/p :the demo.c{at}/p :as {{:x entity}})
-                 (concept (?p :c{at}/p {{:x ?p}}) {body})\n"
+                 (assert (?p :c{at}/p {{:x ?p}}) {body})\n"
             ));
             if other == "?q" {
                 install.push_str(&format!(
                     "(claim :c{at}/q :the demo.c{at}/q :as {{:x entity}})
-                 (concept (?q :c{at}/q {{:x ?q}}) {body})\n"
+                 (assert (?q :c{at}/q {{:x ?q}}) {body})\n"
                 ));
             }
         }
@@ -598,9 +600,9 @@ async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
 (claim :w/a :the xyz.w/v :as any)
 (claim :s/a :the xyz.s/a :as any)
 (claim :s/b :the xyz.s/b :as any)
-(deduce (?p :v/a ?v) (?p :s/a ?v))
-(deduce (?p :v/a ?v) (?p :s/b ?v))
-(deduce (?p :w/a ?v) (?p :s/b ?v))
+(assert (?p :v/a ?v) (?p :s/a ?v))
+(assert (?p :v/a ?v) (?p :s/b ?v))
+(assert (?p :w/a ?v) (?p :s/b ?v))
 (assert (a:1 :s/a 1))
 (assert (a:1 :s/b 1.5))
 (assert (a:1 :w/a 1))
@@ -909,8 +911,8 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
         .map(|(word, _)| {
             format!(
                 "(claim :o/{word} :the xyz.o/{word} :as {{:n any :v (option {word})}})\n\
-                 (concept (?p :o/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n\
-                 (concept (?p :app.u/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
+                 (assert (?p :o/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n\
+                 (assert (?p :app.u/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
             )
         })
         .collect();

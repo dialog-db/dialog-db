@@ -318,7 +318,7 @@ async fn it_negates_arithmetic_of_a_concepts_fields_as_its_exact_complement() ->
             let (_, said) = notebook
                 .submitted(&format!(
                     "(claim :{concept} :the xyz.{concept} :as {{:x any :y any}})
-                     (concept (?p :{concept} {{:x ?x :y ?y}}) (?p :a/{x} ?x) (?p :b/{y} ?y))"
+                     (assert (?p :{concept} {{:x ?x :y ?y}}) (?p :a/{x} ?x) (?p :b/{y} ?y))"
                 ))
                 .await?;
             assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -438,7 +438,7 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
     }
     let concluded = answer(
         &mut notebook,
-        "(deduce (?p :dst/any ?x) (?p :a/any ?x) (?p :a/f2 ?x))",
+        "(assert (?p :dst/any ?x) (?p :a/any ?x) (?p :a/f2 ?x))",
     )
     .await;
     let rows = answer(&mut notebook, "(select (?p :dst/any ?v))").await;
@@ -465,14 +465,14 @@ async fn it_compares_a_variable_of_two_number_types_with_a_number_only_exactly()
     let (_, said) = notebook
         .submitted(
             "(claim :c/k :the demo.c/k :as {:x float})
-                    (concept (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f2 ?x))",
+                    (assert (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f2 ?x))",
         )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let (_, said) = notebook
         .submitted(
             "(claim :c/j :the demo.c/j :as {:x float})
-                    (concept (?p :c/j {:x ?x}) (?p :a/f2 ?x) (?p :a/any ?x))",
+                    (assert (?p :c/j {:x ?x}) (?p :a/f2 ?x) (?p :a/any ?x))",
         )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");

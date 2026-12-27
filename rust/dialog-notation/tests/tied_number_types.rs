@@ -177,7 +177,7 @@ async fn written_scenario(form: usize) -> Result<()> {
                     (
                         format!(
                             "(claim :rule/k{at}* :the mt.rule/k{at} :as {into})
-                             (deduce (?c :rule/k{at}* ?n) {premises})"
+                             (assert (?c :rule/k{at}* ?n) {premises})"
                         ),
                         format!("(select (?c :rule/k{at}* ?v))"),
                         format!("(c:1 :rule/k{at}* {three})"),
@@ -302,7 +302,7 @@ async fn it_never_writes_the_nearest_float() -> Result<()> {
                 "(c:1 :page/k{at} {{:html [:button {{:onclick (:send/x! {{:x {sent}}})}} \"b\"]}})"
             );
             assert_eq!(rows, Some(vec![row]), "{page}");
-            let rule = format!("(deduce (?c :r/x* ?n) {premises})");
+            let rule = format!("(assert (?c :r/x* ?n) {premises})");
             let rows = answered(&mut notebook, &rule, "(select (?c :r/x* ?v))").await?;
             assert_eq!(rows, Some(vec![format!("(c:1 :r/x* {one})")]), "{rule}");
             let rule = induce(&at.to_string(), into, premises);
@@ -342,7 +342,9 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
             "(c:1 :page/k {:html [:button {:onclick (:send/float! {:x 3})} \"b\"]})",
         ),
         (
-            format!("(claim :rule/k* :the mt.rule/k :as float) (deduce (?c :rule/k* ?n) {premises})"),
+            format!(
+                "(claim :rule/k* :the mt.rule/k :as float) (assert (?c :rule/k* ?n) {premises})"
+            ),
             "(select (?c :rule/k* ?v))".to_string(),
             "(c:1 :rule/k* 3.0)",
         ),
@@ -399,7 +401,7 @@ async fn it_writes_the_float_a_whole_number_is_exactly() -> Result<()> {
                 (
                     format!(
                         "(claim :rule/k{at}* :the mt.rule/k{at} :as {into})
-                         (deduce (?c :rule/k{at}* ?n) {premises})"
+                         (assert (?c :rule/k{at}* ?n) {premises})"
                     ),
                     format!("(select (?c :rule/k{at}* ?v))"),
                     format!("(c:1 :rule/k{at}* {one})"),
@@ -428,25 +430,25 @@ fn it_warns_of_another_number_read_through_a_concept_into_a_natural() -> Result<
     let claims =
         "(claim :u/f :the mt.u/f :as float) (claim :u/i :the mt.u/i :as integer) (claim :u/n :the mt.u/n :as natural)
         (claim :u/out* :the mt.u/out :as natural) (claim :u/real* :the mt.u/real :as float)
-        (concept (?p :app.u/c ?x) (?p :u/f ?x)) (concept (?p :app.u/d ?x) (?p :u/i ?x))
-        (concept (?p :app.u/e ?x) (?p :u/n ?x))";
+        (assert (?p :app.u/c ?x) (?p :u/f ?x)) (assert (?p :app.u/d ?x) (?p :u/i ?x))
+        (assert (?p :app.u/e ?x) (?p :u/n ?x))";
     let claimed = check(&analyzer, claims);
     assert_eq!(claimed.refusals().count(), 0);
     analyzer.applied(&claimed);
     for (form, bound) in [
-        ("(deduce (?p :u/out* ?x) (?p :app.u/c ?x))", "float"),
+        ("(assert (?p :u/out* ?x) (?p :app.u/c ?x))", "float"),
         (
-            "(deduce (?p :u/out* ?n) (?p :app.u/c ?x) (?n = ?x))",
+            "(assert (?p :u/out* ?n) (?p :app.u/c ?x) (?n = ?x))",
             "float",
         ),
         (
-            "(deduce (?p :u/out* ?n) (?x = ?n) (?p :app.u/c ?x))",
+            "(assert (?p :u/out* ?n) (?x = ?n) (?p :app.u/c ?x))",
             "float",
         ),
-        ("(deduce (?p :u/out* ?n) (?p :app.u/e ?x) (?n = ?x))", ""),
-        ("(deduce (?p :u/real* ?n) (?p :app.u/c ?x) (?n = ?x))", ""),
+        ("(assert (?p :u/out* ?n) (?p :app.u/e ?x) (?n = ?x))", ""),
+        ("(assert (?p :u/real* ?n) (?p :app.u/c ?x) (?n = ?x))", ""),
         (
-            "(deduce (?p :u/out* ?n) (?p :app.u/d ?x) (?n = ?x))",
+            "(assert (?p :u/out* ?n) (?p :app.u/d ?x) (?n = ?x))",
             "integer",
         ),
     ] {
