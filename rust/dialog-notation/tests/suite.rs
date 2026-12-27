@@ -32,6 +32,8 @@ mod answers_kept;
 mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
+#[path = "assert_rule.rs"]
+mod assert_rule;
 #[path = "blank_inputs.rs"]
 mod blank_inputs;
 #[path = "bound_field.rs"]
@@ -44,6 +46,8 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "claim_spelling.rs"]
+mod claim_spelling;
 #[path = "claim_takes.rs"]
 mod claim_takes;
 #[path = "closure.rs"]
@@ -80,8 +84,10 @@ mod definition_built;
 mod definition_layer;
 #[path = "definition_types.rs"]
 mod definition_types;
-#[path = "derived_in_no_layer.rs"]
-mod derived_in_no_layer;
+#[path = "derived_age.rs"]
+mod derived_age;
+#[path = "derived_layers.rs"]
+mod derived_layers;
 #[path = "descriptions.rs"]
 mod descriptions;
 #[path = "determined.rs"]
@@ -118,6 +124,8 @@ mod float_members;
 mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
+#[path = "form_values.rs"]
+mod form_values;
 #[path = "forms.rs"]
 mod forms;
 #[path = "formula_names.rs"]
@@ -254,6 +262,10 @@ mod numbers;
 mod older_reports;
 #[path = "one_answer.rs"]
 mod one_answer;
+#[path = "one_name.rs"]
+mod one_name;
+#[path = "one_rule.rs"]
+mod one_rule;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]
@@ -388,6 +400,8 @@ mod syntax_either;
 mod syntax_identity;
 #[path = "syntax_keyed.rs"]
 mod syntax_keyed;
+#[path = "syntax_layer.rs"]
+mod syntax_layer;
 #[path = "syntax_names.rs"]
 mod syntax_names;
 #[path = "syntax_origin.rs"]

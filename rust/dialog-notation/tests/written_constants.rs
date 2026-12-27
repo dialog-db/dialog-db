@@ -62,7 +62,10 @@ async fn it_elects_among_the_values_of_a_written_constants_kind_in_every_form() 
                     format!("(assert (t:1 :c/v {first}))"),
                     format!("(assert (t:1 :c/v {second}))"),
                     format!("(assert (?t :out/rule* true) {read})"),
-                    format!("(assert (?t :k/v {{:g ?g}}) (?t :c/go ?g) {read})"),
+                    format!(
+                        "(claim :k/v :the xyz.k/v :as {{:g any}})
+                             (assert (?t :k/v {{:g ?g}}) (?t :c/go ?g) {read})"
+                    ),
                     format!("(effect {read} @name :app/h (assert (?t :out/head* true)))"),
                     format!(
                         "(effect (?t :c/go ?g) @name :app/e {read} (assert (?t :out/effect* true)))"
@@ -163,6 +166,7 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
                     }
                     text += &format!(
                         "(assert (?t :out/rule{at}* true) {read})
+                         (claim :k/v{at} :the xyz.k/v{at} :as {{:t entity}})
                          (assert (?t :k/v{at} {{:t ?t}}) {read})
                          (effect (?t :c/go ?g) @name :app/e{at} {read}
                            (assert (?t :out/effect{at}* true)))
@@ -283,6 +287,7 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
                     }
                     text += &format!(
                         "(assert (?t :out/rule{at}* true) {read})
+                         (claim :k/v{at} :the xyz.k/v{at} :as {{:t entity}})
                          (assert (?t :k/v{at} {{:t ?t}}) {read})
                          (effect (?t :c/go ?g) @name :app/e{at} {read}
                            (assert (?t :out/effect{at}* true)))"

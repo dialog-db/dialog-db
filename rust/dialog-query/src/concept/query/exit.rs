@@ -10,7 +10,7 @@
 use super::fixpoint::{self, Answer};
 use super::nesting::Descent;
 use super::rules::ConceptRules;
-use super::{ConceptQuery, Election, declared, pick_rows};
+use super::{ConceptQuery, Election, by_layer, declared, layer_slot, pick_rows};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
@@ -45,8 +45,23 @@ pub(crate) enum Exiting {
 }
 
 impl Exiting {
-    /// What leaves of `rows`, every candidate of `concept`.
+    /// What leaves of `rows`, every candidate of `concept`: of each layer on
+    /// its own, where the concept binds the layer of a row.
     fn take(
+        &self,
+        rows: Vec<Answer>,
+        concept: &ConceptDescriptor,
+    ) -> Result<Vec<Answer>, EvaluationError> {
+        let mut taken = Vec::new();
+        for rows in by_layer(rows, layer_slot(concept)) {
+            taken.extend(self.take_within(rows, concept)?);
+        }
+        Ok(taken)
+    }
+
+    /// What leaves of `rows`, every candidate of `concept` in one layer, or in
+    /// all of them where it binds none.
+    fn take_within(
         &self,
         rows: Vec<Answer>,
         concept: &ConceptDescriptor,
@@ -428,28 +443,30 @@ mod tests {
         Ok(())
     }
 
-    /// The same for a read that names its layer, the primary one, where what
-    /// rules derive is found.
+    /// The same for a read that says a layer: the primary one, where what these
+    /// rules derive is found, or each, bound to a variable.
     #[dialog_common::test]
-    async fn it_evaluates_a_cycle_once_for_every_entity_asked_in_the_primary_layer() -> Result<()> {
-        let titles = rule(
-            text("folder/titles"),
-            vec![
-                read(entity("folder/above"), "this", var("y")),
-                read(text("folder/title"), "y", var("is")),
-            ],
-            None,
-        )?;
-        let query = vec![
-            read(entity("doc/folder"), "d", var("x")),
-            json!({
-                "assert": { "the": { "symbol:": "folder/titles" }, "cardinality": "many" },
-                "where": { "of": var("x"), "is": var("is"), "in": { "entity:": "memory:" } }
-            }),
-        ];
-        let (rows, evaluated) = asked(Some(titles), query).await?;
-        assert_eq!(rows.len(), FOLDERS * (FOLDERS - 1) / 2);
-        assert_eq!(evaluated, 1);
+    async fn it_evaluates_a_cycle_once_for_every_entity_asked_in_a_layer() -> Result<()> {
+        for layer in [json!({ "entity:": "memory:" }), var("layer")] {
+            let titles = rule(
+                text("folder/titles"),
+                vec![
+                    read(entity("folder/above"), "this", var("y")),
+                    read(text("folder/title"), "y", var("is")),
+                ],
+                None,
+            )?;
+            let query = vec![
+                read(entity("doc/folder"), "d", var("x")),
+                json!({
+                    "assert": { "the": { "symbol:": "folder/titles" }, "cardinality": "many" },
+                    "where": { "of": var("x"), "is": var("is"), "in": layer }
+                }),
+            ];
+            let (rows, evaluated) = asked(Some(titles), query).await?;
+            assert_eq!(rows.len(), FOLDERS * (FOLDERS - 1) / 2, "{layer}");
+            assert_eq!(evaluated, 1, "{layer}");
+        }
         Ok(())
     }
 }
