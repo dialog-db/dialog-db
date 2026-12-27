@@ -2855,6 +2855,25 @@ finish reading.
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
 
+### A delegation this replica cannot read costs itself and no other
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2061](https://github.com/dialog-db/dialog-db/issues/2061).
+
+A peer, or a newer release, can store a fact on a delegation that this replica
+cannot use: text that is not UTF-8, a value no store holds, an issuer that is no
+DID. `Delegations::prove` stopped at the first one it met, though another grant
+proved the claim.
+
+What this changes for you:
+
+- `prove` skips such a delegation as a whole and goes on. With no other grant it
+  answers `AuthorizeError::UnprovenSubject`, where it was `Malformed`.
+- `issued_by` and `issued_to` pass over such a fact, and `retained` finds a
+  certificate behind one.
+- A store that does not answer is an error, as before.
+
+Why: one bad fact may not take every grant of a holder away.
+
 ### A commit lands on a head whose revision record cannot be read
 
 [#2020](https://github.com/dialog-db/dialog-db/pull/2020), for [#2009](https://github.com/dialog-db/dialog-db/issues/2009).

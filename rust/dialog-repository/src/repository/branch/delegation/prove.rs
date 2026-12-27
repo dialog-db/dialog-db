@@ -14,7 +14,10 @@
 //!   the hop has been tried, preserving the direct-first preference of the
 //!   certificate-store walk;
 //! - a candidate whose subject, command cover, or validity window already
-//!   fails on the facts is skipped without touching its envelope.
+//!   fails on the facts is skipped without touching its envelope;
+//! - a candidate with a fact this replica cannot read, or an issuer that is
+//!   no DID, is skipped whole. A peer writes these facts, and one it got
+//!   wrong costs the delegation it stands on and no other.
 //!
 //! Each queue entry carries the principals already on its path, so a cyclic
 //! delegation graph cannot loop the walk; `MAX_DEPTH` still bounds honest
@@ -22,9 +25,12 @@
 
 use dialog_capability::access::{AuthorizeError, Certificate as _, Proof as _, TimeRange};
 use dialog_capability::{ANY_SUBJECT, Did, Fork, Provider};
-use dialog_common::{ConditionalSend, ConditionalSync};
+use dialog_common::{Blake3Hash as NodeHash, ConditionalSend, ConditionalSync};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{Entity, Fact, Selector, Value};
+use dialog_corpus::{
+    AttributeKey, AttributeKeyPart, DialogCorpusError, Entity, Fact, Index, Key, KeyView as _,
+    KeyViewConstruct, KeyViewMut as _, Relation, Selector, State, Value, pass_over,
+};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::Load as BlobLoad;
@@ -44,7 +50,7 @@ use super::{
     DELEGATION_AUDIENCE, DELEGATION_COMMAND, DELEGATION_EXPIRATION, DELEGATION_ISSUER,
     DELEGATION_NOT_BEFORE, DELEGATION_SUBJECT, Delegations,
 };
-use crate::repository::archive::erased;
+use crate::repository::archive::{TreeEnv, erased};
 use crate::{Blob, Branch, RemoteSite, Select};
 
 /// Maximum chain depth, matching
@@ -205,9 +211,9 @@ impl Retained<'_> {
 
 /// The retained certificates whose `attribute` fact names `did`, or every
 /// retained certificate carrying the attribute when no `did` is given,
-/// their envelopes read back. An envelope that is unavailable or
-/// undecodable is skipped; the caller checks it against the fact it was
-/// found by.
+/// their envelopes read back. A fact this replica cannot read, and an
+/// envelope that is unavailable or undecodable, is skipped; the caller
+/// checks each certificate against the fact it was found by.
 async fn certificates<Env>(
     branch: &Branch,
     attribute: &str,
@@ -236,28 +242,14 @@ where
     if branch.revision().is_none() {
         return Ok(Vec::new());
     }
-    let store = erased(env);
-    let attribute = attribute
+    let attribute: Relation = attribute
         .parse()
         .map_err(|error| malformed("delegation attribute", error))?;
-    let selector = match did {
-        Some(did) => Selector::new()
-            .the(attribute)
-            .is(Value::String(did.to_string())),
-        None => Selector::new().the(attribute),
+    let store = erased(env);
+    let entities = match did {
+        Some(did) => naming(branch, attribute, did, store).await?,
+        None => carrying(branch, &attribute, store).await?,
     };
-    let facts = Select::new(branch, selector)
-        .execute(store)
-        .await
-        .map_err(|error| malformed("delegation read failed", error))?;
-    futures_util::pin_mut!(facts);
-    let mut entities = Vec::new();
-    while let Some(item) = facts.next().await {
-        let fact: Fact = item
-            .and_then(|view| view.to_owned())
-            .map_err(|error| malformed("delegation fact undecodable", error))?;
-        entities.push(fact.of);
-    }
 
     let mut found = Vec::new();
     for entity in entities {
@@ -285,6 +277,72 @@ where
         found.push(certificate);
     }
     Ok(found)
+}
+
+/// The entities whose `attribute` fact names `did`.
+async fn naming(
+    branch: &Branch,
+    attribute: Relation,
+    did: &Did,
+    store: &dyn TreeEnv,
+) -> Result<Vec<Entity>, AuthorizeError> {
+    let selector = Selector::new()
+        .the(attribute)
+        .is(Value::String(did.to_string()));
+    let facts = Select::new(branch, selector)
+        .execute(store)
+        .await
+        .map_err(|error| malformed("delegation read failed", error))?;
+    futures_util::pin_mut!(facts);
+    let mut entities = Vec::new();
+    while let Some(item) = facts.next().await {
+        match item.and_then(|view| view.to_owned()) {
+            Ok(fact) => entities.push(fact.of),
+            Err(error) => skip_unread("delegation fact undecodable", error)?,
+        }
+    }
+    Ok(entities)
+}
+
+/// The entities that carry an `attribute` fact, whatever it says. They are
+/// read from the keys: a select ends at the first value it cannot load, and
+/// what stands behind it would be missed.
+async fn carrying(
+    branch: &Branch,
+    attribute: &Relation,
+    store: &dyn TreeEnv,
+) -> Result<Vec<Entity>, AuthorizeError> {
+    let Some(revision) = branch.revision() else {
+        return Ok(Vec::new());
+    };
+    let tree = Index::at(branch.subject(), NodeHash::from(*revision.tree.hash()));
+    let range = <AttributeKey<Key> as KeyViewConstruct>::min()
+        .set_attribute(AttributeKeyPart::from(attribute))
+        .into_key()
+        ..=<AttributeKey<Key> as KeyViewConstruct>::max()
+            .set_attribute(AttributeKeyPart::from(attribute))
+            .into_key();
+    let entries = tree.stream_range(range, &store);
+    futures_util::pin_mut!(entries);
+    let mut entities: Vec<Entity> = Vec::new();
+    while let Some(entry) = entries.next().await {
+        let entry = entry.map_err(|error| malformed("delegation read failed", error))?;
+        if !matches!(entry.value, State::Added(_)) {
+            continue;
+        }
+        let key = AttributeKey(entry.key);
+        let of = std::str::from_utf8(key.entity().raw())
+            .ok()
+            .and_then(|uri| Entity::from_stored(uri).ok());
+        match of {
+            Some(of) => entities.push(of),
+            None => {
+                let reason = "the entity of a delegation does not read".to_string();
+                pass_over(Some(key.0.as_ref()), reason);
+            }
+        }
+    }
+    Ok(entities)
 }
 
 impl<'a> Delegations<'a> {
@@ -332,6 +390,22 @@ struct Hop {
 fn malformed(context: &str, error: impl Display) -> AuthorizeError {
     AuthorizeError::Malformed {
         detail: format!("{context}: {error}"),
+    }
+}
+
+/// Sets aside a fact that failed to read with `error`, where that says the
+/// fact is one this replica cannot read: it does not decode, or no store it
+/// reaches holds its value. Any other error, such as a store that does not
+/// answer, says nothing of the fact, and is the walk's.
+fn skip_unread(context: &str, error: DialogCorpusError) -> Result<(), AuthorizeError> {
+    match error {
+        DialogCorpusError::CorruptEntry(reason)
+        | DialogCorpusError::InvalidKey(reason)
+        | DialogCorpusError::InvalidValue(reason) => {
+            pass_over(None, format!("{context}: {reason}"));
+            Ok(())
+        }
+        error => Err(malformed(context, error)),
     }
 }
 
@@ -407,9 +481,13 @@ impl ProveDelegation<'_> {
             let mut admitted_direct = None;
 
             while let Some(item) = candidates.next().await {
-                let fact = item
-                    .and_then(|view| view.to_owned())
-                    .map_err(|error| malformed("candidate fact undecodable", error))?;
+                let fact = match item.and_then(|view| view.to_owned()) {
+                    Ok(fact) => fact,
+                    Err(error) => {
+                        skip_unread("candidate fact undecodable", error)?;
+                        continue;
+                    }
+                };
                 let Some(candidate) = self.candidate(branch, &store, fact.of, &subject).await?
                 else {
                     continue;
@@ -475,7 +553,9 @@ impl ProveDelegation<'_> {
 
     /// Read a candidate's slim facts and filter on them: subject match,
     /// command cover, validity window. `None` means the candidate cannot
-    /// serve this claim and its envelope is never touched.
+    /// serve this claim and its envelope is never touched. A fact on it that
+    /// this replica cannot read skips it whole: with that fact alone left
+    /// out, a bound that does not read would look like none.
     async fn candidate<S>(
         &self,
         branch: &Branch,
@@ -508,9 +588,13 @@ impl ProveDelegation<'_> {
         let mut not_before = None;
         let mut expiration = None;
         while let Some(item) = facts.next().await {
-            let fact: Fact = item
-                .and_then(|view| view.to_owned())
-                .map_err(|error| malformed("candidate fact undecodable", error))?;
+            let fact: Fact = match item.and_then(|view| view.to_owned()) {
+                Ok(fact) => fact,
+                Err(error) => {
+                    skip_unread("candidate fact undecodable", error)?;
+                    return Ok(None);
+                }
+            };
             match (fact.the.as_str(), fact.is) {
                 (DELEGATION_ISSUER, Value::String(did)) => issuer = Some(did),
                 (DELEGATION_SUBJECT, Value::String(did)) => candidate_subject = Some(did),
@@ -554,9 +638,10 @@ impl ProveDelegation<'_> {
             return Ok(None);
         }
 
-        let issuer: Did = issuer
-            .parse()
-            .map_err(|_| malformed("candidate issuer is not a DID", issuer.clone()))?;
+        let Ok(issuer) = issuer.parse::<Did>() else {
+            tracing::warn!(%entity, %issuer, "delegation issuer is not a DID; skipping candidate");
+            return Ok(None);
+        };
 
         Ok(Some(Candidate {
             entity,
