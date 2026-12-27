@@ -68,7 +68,8 @@ impl<'a> Body<'a> {
     /// The body of `rule`, its rows about the entity `?this` binds.
     pub fn of(rule: &'a DeductiveRule) -> Self {
         let analysis = rule.analysis();
-        Self::new(&analysis.premises, &analysis.types, "this")
+        let (premises, types) = analysis.body();
+        Self::new(premises, types, "this")
     }
 
     /// The premises, in the order they were given.

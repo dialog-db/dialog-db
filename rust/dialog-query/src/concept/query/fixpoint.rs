@@ -1375,7 +1375,7 @@ impl SplitRule {
     /// Whether `seed`, bound from a new fact or a row to derive again, holds
     /// only values that the premises of the body can take.
     fn takes(&self, seed: &Match) -> bool {
-        fit::fits(self.rule.analysis().types.typed_slots(), seed)
+        fit::fits(self.rule.analysis().body().1.typed_slots(), seed)
     }
 }
 
@@ -1648,7 +1648,8 @@ where
             let mut occurrences = Vec::new();
             let mut own = Vec::new();
             let mut base = Vec::new();
-            for premise in rule.analysis().premises() {
+            let (premises, types) = rule.analysis().body();
+            for premise in premises {
                 match in_component(premise, analysis, &root_entity)? {
                     Some(query) => {
                         // An occurrence names the concept under the
@@ -1680,7 +1681,7 @@ where
                     None => base.push(premise.clone()),
                 }
             }
-            let typed = rule.analysis().types.typed_slots();
+            let typed = types.typed_slots();
             let named = rule.compiled_identity();
             let since = installed.map(|installed| match &named {
                 Some(rule) => analysis.in_force_since(rule, &installed).clone(),
@@ -1861,7 +1862,7 @@ where
     let untyped = Arc::new(TypeEnv::default());
     let types = match split.stored {
         true => &untyped,
-        false => &split.rule.analysis().types,
+        false => split.rule.analysis().body().1,
     };
     while !base.is_empty() || !siblings.is_empty() {
         let (mut ready, later): (Vec<Premise>, Vec<Premise>) = base

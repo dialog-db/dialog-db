@@ -6,6 +6,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
+use dialog_notation::live::Live;
 use std::collections::BTreeMap;
 
 #[path = "support/session.rs"]
@@ -244,6 +245,88 @@ async fn it_writes_no_text_into_a_claim_of_a_number() -> Result<()> {
             let rows = notebook.submit(&format!("(select (?b {raw} ?v))")).await?.0;
             assert_eq!(rows, [format!("(b:1 {raw} {stored})")], "{body}");
         }
+    }
+    Ok(())
+}
+
+/// What a rule concludes is the same however it is asked: for every row, for
+/// one number, by a live query that hears of one read after another, of
+/// another entity than the rule's, and by an effect that one of the reads
+/// sets off. Each binds a variable of the premises from outside them.
+#[dialog_common::test]
+async fn it_concludes_alike_however_it_is_asked() -> Result<()> {
+    let bodies = [
+        "(?b :b/any ?n) (?b :b/two ?n)",
+        "(?b :b/any ?n) (?b :b/two ?m) (?m = ?n)",
+        "(?b :b/any ?n) (unless (?b :b/word \"no\")) (?b :b/two ?n)",
+    ];
+    for (body, (head, number)) in bodies
+        .iter()
+        .flat_map(|body| [("integer", "3"), ("natural", "3"), ("any", "3.5")].map(|to| (*body, to)))
+    {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook
+            .submit(&format!(
+                "(claim (:q/at entity) :fm.q/at) (claim (:o/out {head}) :fm.o/out) \
+                 (claim (:o/by {head}) :fm.o/by) (claim (:e/out {head}) :fm.e/out) \
+                 (deduce (?b :o/out ?n) {body}) \
+                 (deduce (?q :o/by ?n) (?q :q/at ?b) {body}) \
+                 (effect (?b :b/two ?n) @name :app.write/out (?b :b/any ?n) (assert (?b :e/out ?n))) \
+                 (assert (q:0 :q/at b:0)) (assert (q:1 :q/at b:1))"
+            ))
+            .await?;
+        let every = "(select (?q :o/by ?n))";
+        let query = notebook.select(every)?;
+        let mut standing = Live::new(notebook.branch.clone()).standing(&query)?;
+        standing.poll(&notebook.operator).await?;
+        let mut held: Vec<String> = Vec::new();
+        let row = |of: &str, relation: &str| format!("({of} {relation} {number})");
+        let steps: [(&str, &[&str]); 6] = [
+            ("(assert (b:0 :b/any 3.5))", &[]),
+            ("(assert (b:0 :b/two 3.5))", &["q:0"]),
+            ("(assert (b:1 :b/two 3))", &["q:0"]),
+            ("(assert (b:1 :b/any 3.5))", &["q:0"]),
+            ("(assert (b:1 :b/two 3.5))", &["q:0", "q:1"]),
+            ("(assert (b:0 :b/two 3))", &["q:1"]),
+        ];
+        for (step, there) in steps {
+            notebook.submit(step).await?;
+            let expected: Vec<String> = there.iter().map(|of| row(of, ":o/by")).collect();
+            let mut anew = notebook.submitted(every).await?.0;
+            anew.sort();
+            assert_eq!(anew, expected, "{head}: {body} after {step}");
+            if let Some(answers) = standing.poll(&notebook.operator).await? {
+                held = answers.iter().map(ToString::to_string).collect();
+                held.sort();
+            }
+            assert_eq!(held, expected, "live, {head}: {body} after {step}");
+        }
+        for (asked, expected) in [
+            (
+                format!("(select (?b :o/out {number}))"),
+                vec![row("b:1", ":o/out")],
+            ),
+            (
+                format!("(select (b:1 :o/out {number}))"),
+                vec![row("b:1", ":o/out")],
+            ),
+            ("(select (?b :o/out 4))".to_string(), vec![]),
+            (
+                format!("(select (?q :o/by {number}))"),
+                vec![row("q:1", ":o/by")],
+            ),
+        ] {
+            assert_eq!(
+                notebook.submitted(&asked).await?.0,
+                expected,
+                "{head}: {body}, {asked}"
+            );
+        }
+        let mut written = notebook.submitted("(select (?b :e/out ?n))").await?.0;
+        written.sort();
+        let effects = [row("b:0", ":e/out"), row("b:1", ":e/out")];
+        assert_eq!(written, effects, "effect, {head}");
     }
     Ok(())
 }

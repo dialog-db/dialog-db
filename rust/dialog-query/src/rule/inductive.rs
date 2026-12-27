@@ -122,7 +122,8 @@ impl InductiveRule {
     /// execution plan ([`Conjunction`]) ordered for the given bindings.
     /// Reuses the analysis-inferred types; planning never re-infers.
     pub fn plan(&self, scope: &Environment) -> Conjunction {
-        Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
+        let (premises, types) = self.analysis.body();
+        Planner::with_types(premises.to_vec(), types.clone())
             .plan(scope)
             .expect("an analyzed rule is plannable by construction")
     }

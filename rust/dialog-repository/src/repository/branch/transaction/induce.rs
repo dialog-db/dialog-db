@@ -2121,7 +2121,7 @@ impl<'a> Dispatch<'a> {
             + ConditionalSync
             + 'static,
     {
-        for premise in &rule.analysis().premises {
+        for premise in rule.analysis().body().0 {
             let Premise::Assert(Proposition::Concept(query)) = premise else {
                 continue;
             };
@@ -2132,7 +2132,7 @@ impl<'a> Dispatch<'a> {
                 continue;
             }
             let planned = || {
-                Planner::with_types(vec![premise.clone()], rule.analysis().types.clone())
+                Planner::with_types(vec![premise.clone()], rule.analysis().body().1.clone())
                     .plan(&Environment::new())
             };
             let mut plan = match planned() {
@@ -2716,7 +2716,7 @@ async fn seeded_matches<'a>(
     aside: &mut Vec<String>,
 ) -> Result<Vec<Match>, CommitError> {
     let mut matches: Vec<Match> = Vec::new();
-    for (at, premise) in rule.analysis().premises.iter().enumerate() {
+    for (at, premise) in rule.analysis().body().0.iter().enumerate() {
         let Premise::Assert(Proposition::Concept(query)) = premise else {
             continue;
         };
@@ -2809,10 +2809,9 @@ async fn evaluate_seed<'a, 'r>(
         let Some((matched, scope)) = seed(query, rows.clone()) else {
             return Ok(None);
         };
-        let analysis = rule.analysis();
-        let premises = premises.map_or_else(|| analysis.premises.clone(), <[Premise]>::to_vec);
-        let plan =
-            Planner::with_types(premises, analysis.types.clone()).plan_seeded(&scope, &matched)?;
+        let (body, types) = rule.analysis().body();
+        let premises = premises.unwrap_or(body).to_vec();
+        let plan = Planner::with_types(premises, types.clone()).plan_seeded(&scope, &matched)?;
         Ok(plan.map(|plan| (plan, matched)))
     };
     let Some(first) = planned().map_err(|error: TypeError| Seeded::Planning(error.to_string()))?
@@ -2859,7 +2858,7 @@ enum Seeded {
 /// what the unnamed subject matched and constrains nothing else, so a
 /// full evaluation finds the same matches with it or without.
 fn subject_named(rule: &InductiveRule, at: usize) -> Option<(Vec<Premise>, ConceptQuery)> {
-    let premises = &rule.analysis().premises;
+    let premises = rule.analysis().body().0;
     let Premise::Assert(Proposition::Concept(query)) = &premises[at] else {
         return None;
     };
@@ -2892,7 +2891,7 @@ fn subject_named(rule: &InductiveRule, at: usize) -> Option<(Vec<Premise>, Conce
     query
         .terms
         .insert("this".to_string(), Term::<Any>::var(subject));
-    let mut premises = premises.clone();
+    let mut premises = premises.to_vec();
     premises[at] = Premise::Assert(Proposition::Concept(query.clone()));
     Some((premises, query))
 }

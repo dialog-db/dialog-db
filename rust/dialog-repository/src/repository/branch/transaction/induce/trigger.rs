@@ -272,7 +272,7 @@ fn through(rule: &InductiveRule, field: Option<Kind>, is: &Term<Any>) -> Vec<Kin
     }
     let inferred = is
         .name()
-        .and_then(|name| rule.analysis().type_of(name).cloned());
+        .and_then(|name| rule.analysis().body().1.get(name).cloned());
     field.into_iter().chain(is.kind()).chain(inferred).collect()
 }
 
@@ -333,7 +333,7 @@ impl Trigger {
     /// fires on every premise.
     pub(super) fn of(rule: &InductiveRule) -> Option<Self> {
         let relation: Relation = rule.label().trigger.as_ref()?.parse().ok()?;
-        let mut premises = rule.analysis().premises.clone();
+        let mut premises = rule.analysis().body().0.to_vec();
         let mut reads = Vec::new();
         for at in rule.trigger_premises() {
             let Premise::Assert(premise) = &mut premises[at] else {
@@ -459,7 +459,7 @@ impl Trigger {
                 }
                 premise => premise.clone(),
             };
-            let plan = Planner::with_types(vec![premise], Arc::clone(&rule.analysis().types))
+            let plan = Planner::with_types(vec![premise], Arc::clone(rule.analysis().body().1))
                 .plan(&Environment::new())
                 .map_err(|error| Unread::Planning(error.to_string()))?;
             let rows: Vec<Match> = view
@@ -518,16 +518,18 @@ pub(super) async fn triggered_matches<'a>(
     before: Option<&QueryEnv<'a>>,
     aside: &mut Vec<String>,
 ) -> Result<Vec<Match>, CommitError> {
-    let plan =
-        match Planner::with_types(trigger.premises.clone(), Arc::clone(&rule.analysis().types))
-            .plan(&Environment::new())
-        {
-            Ok(plan) => plan,
-            Err(error) => {
-                aside.push(planning(rule, "its firing", error));
-                return Ok(Vec::new());
-            }
-        };
+    let plan = match Planner::with_types(
+        trigger.premises.clone(),
+        Arc::clone(rule.analysis().body().1),
+    )
+    .plan(&Environment::new())
+    {
+        Ok(plan) => plan,
+        Err(error) => {
+            aside.push(planning(rule, "its firing", error));
+            return Ok(Vec::new());
+        }
+    };
     let matches = view.setting_aside(|| {
         plan.clone()
             .evaluate(Match::new().seed(), view)

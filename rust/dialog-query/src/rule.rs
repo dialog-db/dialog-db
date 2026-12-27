@@ -808,7 +808,8 @@ fn compile_rule_as<T: Compile>(
     // Verify the rule is plannable: ordering at an empty scope
     // surfaces unsatisfiable premises (e.g. a formula whose
     // required input is never bound) as a planning error.
-    let binds = Planner::binds(&analysis.premises, &analysis.types)?;
+    let (premises, types) = analysis.body();
+    let binds = Planner::binds(premises, types)?;
 
     // Verify that every conclusion parameter is derived by one of
     // the premises; otherwise the rule could never fully bind its
@@ -995,8 +996,8 @@ fn compile_rule_as<T: Compile>(
         if spelling == Spelling::Stored {
             #[cfg(test)]
             STORED_PLANS.with(|count| count.set(count.get() + 1));
-            Planner::with_types(analysis.premises.clone(), analysis.types.clone())
-                .plan(&Environment::new())?;
+            let (premises, types) = analysis.body();
+            Planner::with_types(premises.to_vec(), types.clone()).plan(&Environment::new())?;
         }
     }
     if respelled || kept {

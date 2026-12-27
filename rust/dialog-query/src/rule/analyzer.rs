@@ -236,6 +236,9 @@ pub struct AnalyzedRule {
     /// as the concept its writes form ([`Writes::view`]) and is
     /// evaluated by its writes alone.
     pub shaped: bool,
+    /// The premises and their types as they are run, where the head sees a
+    /// number through a type of its own ([`Self::body`]).
+    pub lowered: Option<Arc<(Vec<Premise>, Arc<TypeEnv>)>>,
     /// What plans of a rule with no identity of its own are cached by: a
     /// stored rule rewritten within a layer
     /// (`DeductiveRule::within_layer`) is planned under its source's
@@ -347,6 +350,7 @@ impl AnalyzedRule {
             canonical: None,
             writes: None,
             shaped: true,
+            lowered: None,
             plan_key: None,
         }
     }
@@ -359,6 +363,19 @@ impl AnalyzedRule {
     /// Iterate over the analyzed premises.
     pub fn premises(&self) -> impl Iterator<Item = &Premise> {
         self.premises.iter()
+    }
+
+    /// The premises as they are run, and their types: those of
+    /// [`premises`](Self::premises), each at its place, over the variables
+    /// they meet in, and after them what gives a variable of the head the
+    /// number its own type sees of what they met in ([`TypeEnv::lowered`]).
+    /// Whatever plans the body or a part of it, or binds a variable of it
+    /// from elsewhere, takes this one.
+    pub fn body(&self) -> (&[Premise], &Arc<TypeEnv>) {
+        match self.lowered.as_deref() {
+            Some((premises, types)) => (premises, types),
+            None => (&self.premises, &self.types),
+        }
     }
 
     /// Look up a variable's inferred type by name.
@@ -1070,6 +1087,12 @@ pub(crate) fn analyze_head(
     }
 
     let graph = DependencyGraph::from_premises(&premises);
+    let lowered = types
+        .lowered(&premises)
+        .map_err(|error| AnalysisError::Inference {
+            reason: error.to_string(),
+        })?
+        .map(|(premises, types)| Arc::new((premises, Arc::new(types))));
     Ok(AnalyzedRule {
         conclusion,
         premises,
@@ -1080,6 +1103,7 @@ pub(crate) fn analyze_head(
         canonical: None,
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),
+        lowered,
         plan_key: None,
     })
 }

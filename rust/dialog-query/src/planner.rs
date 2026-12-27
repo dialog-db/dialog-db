@@ -100,8 +100,7 @@ impl Planner {
     /// binds is the same in every order that runs, and it is found here
     /// without choosing the cheapest. Only a body that has no order, or
     /// that holds a formula, whose outputs planning may read through a type,
-    /// is planned, or one whose head sees what it meets in ([`TypeEnv::seen`]),
-    /// which planning gives a variable more.
+    /// is planned.
     pub(crate) fn binds(
         premises: &[Premise],
         types: &Arc<TypeEnv>,
@@ -118,7 +117,7 @@ impl Planner {
                     | Premise::Unless(Negation(Proposition::Formula(_)))
             )
         });
-        if formulas || !types.seen().is_empty() {
+        if formulas {
             return planned();
         }
         let mut bound = Environment::new();
@@ -381,6 +380,12 @@ impl Planner {
     /// `Planner` is consumed by a single `plan` call, so `narrow`
     /// runs at most once per planner.
     fn narrow(&mut self) -> Result<Arc<TypeEnv>, TypeError> {
+        debug_assert!(
+            self.types
+                .as_ref()
+                .is_none_or(|types| types.seen().is_empty()),
+            "a rule is planned as its body runs (`AnalyzedRule::body`)"
+        );
         let types = match self.types.take() {
             Some(types) => types,
             None => Arc::new(TypeEnv::infer(&self.premises).map_err(|err| {
@@ -389,10 +394,6 @@ impl Planner {
                 }
             })?),
         };
-        // The premises take what they hold a variable as, and only the head
-        // what its type sees of it.
-        let among = types.among_premises();
-        let held = among.as_ref().unwrap_or(&types);
         // Types leave a comparison as it is, so the variables it proves are
         // read off the premises before they are typed, and the intervals a
         // scan states are read before types add to them.
@@ -403,12 +404,12 @@ impl Planner {
             (!proved.is_empty()).then_some(proved)
         });
         let keys = match &proved {
-            Some(proved) => entry_keys(&self.premises, proved, held),
+            Some(proved) => entry_keys(&self.premises, proved, &types),
             None => Vec::new(),
         };
         let mut premises = Vec::with_capacity(self.premises.len());
         for premise in self.premises.drain(..) {
-            match within_keys(plan::apply_types(premise, held), &keys) {
+            match within_keys(plan::apply_types(premise, &types), &keys) {
                 Premise::Assert(Proposition::Attribute(query))
                     if proved
                         .as_ref()
@@ -419,17 +420,17 @@ impl Planner {
                     ))));
                 }
                 Premise::Assert(Proposition::Formula(formula)) => {
-                    let formula = plan::viewed_inputs(formula, held, &mut premises);
+                    let formula = plan::viewed_inputs(formula, &types, &mut premises);
                     premises.push(Premise::Assert(Proposition::Formula(formula)));
                 }
                 Premise::Unless(Negation(Proposition::Formula(formula))) => {
-                    let formula = plan::viewed_inputs(formula, held, &mut premises);
+                    let formula = plan::viewed_inputs(formula, &types, &mut premises);
                     premises.push(Premise::Unless(Negation(Proposition::Formula(formula))));
                 }
                 premise => premises.push(premise),
             }
         }
-        self.premises = plan::seen(premises, &types)?;
+        self.premises = premises;
         self.proved = proved;
         self.relative = relative_ranges(&self.premises);
         Ok(types)
@@ -444,7 +445,7 @@ impl Planner {
             {
                 let mut required = Environment::new();
                 for name in &needs {
-                    required.add(name.as_str());
+                    required.add(name.strip_suffix(plan::MET).unwrap_or(name));
                 }
                 return Err(TypeError::RequiredBindings { required });
             }

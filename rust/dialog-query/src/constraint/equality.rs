@@ -122,6 +122,10 @@ impl Equality {
     /// record bound by an optional field is of a kind that may be absent,
     /// and the record is built without it where it is.
     pub(crate) fn typed(self, types: &TypeEnv) -> Self {
+        // The head's type is said, and the number met in is taken as it is.
+        if self.sees().is_some() {
+            return self;
+        }
         let leaf = |term: &Term<Any>| match term.name().and_then(|name| types.get(name)) {
             Some(kind) if term.kind().is_none() => {
                 let name = term.name().unwrap_or_default();
@@ -155,6 +159,22 @@ impl Equality {
         }
     }
 
+    /// The variable of a head and the one its premises meet in, where this
+    /// gives the first what its type sees of the number in the second
+    /// ([`TypeEnv::lowered`]). It goes that way alone: many numbers are seen
+    /// as one, `3.5` and `3` as the integer `3`, so what is asked of the
+    /// first says of the second only which to leave out.
+    fn sees(&self) -> Option<(&Term<Any>, &Term<Any>)> {
+        match (&self.this, &self.is) {
+            (Pattern::Term(this), Pattern::Term(is)) => is
+                .name()
+                .and_then(|name| name.strip_suffix(MET))
+                .is_some_and(|name| this.name() == Some(name))
+                .then_some((this, is)),
+            _ => None,
+        }
+    }
+
     /// Whether two values are equal as this constraint decides it of a
     /// row both of whose sides are bound: one value, or two numbers of
     /// one value whatever types they were read as, the zeros one number
@@ -177,15 +197,6 @@ impl Equality {
     /// does not read is no value of the joined variable, so it equals
     /// nothing.
     fn read_as_one(this: &Term<Any>, is: &Term<Any>, this_val: &Value, is_val: &Value) -> bool {
-        // What a rule concludes is what its type sees of the number its
-        // premises met in ([`plan::seen`](crate::planner::plan::seen)).
-        if is.name().is_some_and(|name| name.ends_with(MET))
-            && let Some(seen) = this.kind()
-        {
-            return seen
-                .view(is_val.clone())
-                .is_some_and(|seen| Self::holds(this_val, &seen));
-        }
         if this_val.data_type().is_number() && is_val.data_type().is_number() {
             return Self::holds(this_val, is_val);
         }
@@ -228,12 +239,16 @@ impl Equality {
     pub fn schema(&self) -> Schema {
         let mut schema = Schema::new();
         let requirement = Requirement::new_group();
+        let (this, is) = match self.sees() {
+            Some(_) => (Requirement::Optional, Requirement::required()),
+            None => (requirement.required(), requirement.required()),
+        };
         schema.insert(
             "this".into(),
             Field {
                 description: "Term that must be equal to the \"is\" term.".into(),
                 content_type: kind_of(&self.this),
-                requirement: requirement.required(),
+                requirement: this,
                 cardinality: Cardinality::One,
             },
         );
@@ -242,7 +257,7 @@ impl Equality {
             Field {
                 description: "Term that must be equal to the \"this\" term.".into(),
                 content_type: kind_of(&self.is),
-                requirement: requirement.required(),
+                requirement: is,
                 cardinality: Cardinality::One,
             },
         );
@@ -254,6 +269,9 @@ impl Equality {
     /// Returns `Some(cost)` if the constraint can be evaluated (at least one term is bound).
     /// Returns `None` if the constraint cannot be evaluated yet (neither term is bound).
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
+        if let Some((_, met)) = self.sees() {
+            return met.is_bound(env).then_some(EQUALITY_COST);
+        }
         // A side that is only ever built, the set of what its parts
         // are, is no way to bind its variables from the other side.
         let ready = |side: &Pattern| side.is_bound(env) || !side.builds_only();
@@ -291,6 +309,12 @@ impl Equality {
         try_stream! {
             for await candidate in selection {
                 let base = candidate?;
+                if let Some((head, met)) = self.sees() {
+                    if let Some(row) = Self::seen(base, head, met)? {
+                        yield row;
+                    }
+                    continue;
+                }
                 match (&self.this, &self.is) {
                     (Pattern::Term(this), Pattern::Term(is)) => {
                         match (base.lookup(this), base.lookup(is)) {
@@ -368,6 +392,42 @@ impl Equality {
                 }
             }
         }
+    }
+
+    /// `row` with `head` as its type sees the number `met` holds, or none
+    /// where it sees none, or another than `head` holds already. What is
+    /// missing is concluded where `head` may be.
+    fn seen(
+        row: Match,
+        head: &Term<Any>,
+        met: &Term<Any>,
+    ) -> Result<Option<Match>, EvaluationError> {
+        let mut row = row;
+        let seen = match row.lookup(met)? {
+            Binding::Present(number) => match head.kind() {
+                Some(kind) => kind.view(number),
+                None => Some(number),
+            },
+            Binding::Absent if head.is_optional() => {
+                return Ok(match row.lookup(head) {
+                    Ok(Binding::Present(_)) => None,
+                    Ok(Binding::Absent) => Some(row),
+                    Err(_) => {
+                        row.bind_absent(head)?;
+                        Some(row)
+                    }
+                });
+            }
+            Binding::Absent => None,
+        };
+        let Some(seen) = seen else {
+            return Ok(None);
+        };
+        Ok(match row.lookup(head) {
+            Ok(Binding::Present(held)) => Self::holds(&held, &seen).then_some(row),
+            Ok(Binding::Absent) => None,
+            Err(_) => read(row.bind(head, seen))?.then_some(row),
+        })
     }
 
     /// One row of an equality a side of which is a map

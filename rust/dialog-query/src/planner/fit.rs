@@ -14,6 +14,7 @@ use crate::attribute::query::all::CAUSE;
 use crate::concept::query::ConceptQuery;
 use crate::corpus::Type as ValueType;
 use crate::proposition::slots::Slot;
+use crate::rule::deductive::rename::Rename;
 use crate::selection::{Match, Selection};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -192,6 +193,18 @@ pub(crate) fn typed(premises: &[Premise], types: &HashMap<String, Kind>) -> Type
         }
     }
     Some(slots)
+}
+
+/// The `typed` slots of a body whose variables are renamed by `map`.
+pub(crate) fn renamed(typed: Typed, map: &Rename) -> Typed {
+    typed.map(|mut slots| {
+        for slot in &mut slots {
+            if let Some(name) = map.get(&*slot.variable) {
+                slot.variable = name.as_str().into();
+            }
+        }
+        slots
+    })
 }
 
 /// Whether `row` holds in every one of the `typed` slots a value it takes.

@@ -27,21 +27,23 @@ use crate::Premise;
 use crate::Proposition;
 use crate::Requirement;
 use crate::Term;
-use crate::constraint::Constraint;
+use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Type as ValueType, Value};
-use crate::error::InferenceError;
+use crate::error::{InferenceError, TypeError};
 use crate::formula::number::Numeric;
 use crate::matching::reads_several;
 use crate::negation::Negation;
 use crate::pattern::Pattern;
 use crate::planner::field_kind;
 use crate::planner::fit::{self, Typed};
-use crate::rule::deductive::rename::variables;
+use crate::planner::plan::MET;
+use crate::rule::deductive::rename::{rename_premises, variables};
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
 use crate::types::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::mem;
 use std::slice;
 
 mod read;
@@ -176,7 +178,7 @@ pub struct TypeEnv {
     /// Of those, the variables of the head that a read gives a number as it
     /// is stored, each with the type it is concluded into ([`Self::seen`]).
     seen: BTreeMap<String, Kind>,
-    /// What the premises hold each of those as ([`Self::among_premises`]).
+    /// What the premises hold each of those as ([`Self::lowered`]).
     met: BTreeMap<String, Kind>,
     /// The variables of the head that stand for a record or a collection it
     /// makes, each made by an equality among the premises ([`Self::makes`]).
@@ -2266,17 +2268,57 @@ impl TypeEnv {
         self.tied.get(name)
     }
 
-    /// These types as the premises hold them: a variable whose number the head
-    /// sees through its own type ([`Self::seen`]) is what the premises make of
-    /// it, and not what is concluded. `None` where the two do not differ.
-    pub(crate) fn among_premises(&self) -> Option<Self> {
-        (!self.met.is_empty()).then(|| {
-            let mut types = self.clone();
-            for (name, kind) in &self.met {
-                types.by_name.insert(name.clone(), kind.clone());
+    /// `premises`, and these types, as they are run: each variable of the head
+    /// whose type sees the number the premises meet in ([`Self::seen`]) has a
+    /// variable of its own among them, and after them stands an equality that
+    /// gives the head's what its type sees of that number, or no row where it
+    /// sees none. What makes a record of the head ([`Self::makes`]) makes it
+    /// of what was seen. Each premise stays where it was. `None` where the
+    /// premises run as they are.
+    ///
+    /// A body is lowered whole and once, so that what runs a part of it, or
+    /// binds what one premise reads from elsewhere, reads and binds the
+    /// variable the premises hold and not the head's.
+    pub(crate) fn lowered(
+        &self,
+        premises: &[Premise],
+    ) -> Result<Option<(Vec<Premise>, Self)>, TypeError> {
+        if self.seen.is_empty() {
+            return Ok(None);
+        }
+        let met = |name: &str| format!("{name}{MET}");
+        let map = self.seen.keys().map(|name| (name.clone(), met(name)));
+        let map = map.collect();
+        let mut lowered = Vec::with_capacity(premises.len() + self.seen.len());
+        for premise in premises {
+            match self.makes(premise) {
+                true => lowered.push(premise.clone()),
+                false => lowered.extend(rename_premises(slice::from_ref(premise), &map)?),
             }
-            types
-        })
+        }
+        lowered.extend(self.seen.iter().map(|(name, kind)| {
+            Premise::Assert(Proposition::Constraint(Constraint::Equality(
+                Equality::new(
+                    Term::typed_var(name.clone(), kind.clone()),
+                    Term::var(met(name)),
+                ),
+            )))
+        }));
+        let mut types = self.clone();
+        types.seen.clear();
+        for (name, kind) in mem::take(&mut types.met) {
+            types.by_name.insert(met(&name), kind);
+        }
+        for name in self.seen.keys() {
+            if types.apart.remove(name) {
+                types.apart.insert(met(name));
+            }
+            if let Some(tied) = types.tied.remove(name) {
+                types.tied.insert(met(name), tied);
+            }
+        }
+        types.typed_slots = fit::renamed(types.typed_slots, &map);
+        Ok(Some((lowered, types)))
     }
 
     /// Record a variable's type directly, bypassing inference. Used
