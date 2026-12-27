@@ -409,7 +409,7 @@ async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> 
 fn keyed_by_an_entity() -> Json {
     json!({
         "deduce": [{
-            "attribute": { "the": "z.count/[symbol]", "as": "natural:" },
+            "attribute": { "the": { "domain": "z.count", "keyed": "dictionary" }, "as": "natural:" },
             "of": var("this"),
             "is": 2,
             "key": var("k")
@@ -433,7 +433,7 @@ async fn keyed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     let alice: Entity = "id:alice".parse()?;
     let sound: DeduceDescriptor = serde_json::from_value(json!({
         "deduce": [{
-            "attribute": { "the": "z.count/[symbol]", "as": "natural:" },
+            "attribute": { "the": { "domain": "z.count", "keyed": "dictionary" }, "as": "natural:" },
             "of": var("this"),
             "is": 3,
             "key": "ruled"
@@ -472,7 +472,7 @@ async fn keyed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         .perform(session)
         .await?;
     let all: ConceptDescriptor = serde_json::from_value(json!({
-        "with": { "count": { "the": "z.count/[symbol]", "as": "natural:" } }
+        "with": { "count": { "the": { "domain": "z.count", "keyed": "dictionary" }, "as": "natural:" } }
     }))?;
     let mut terms = Parameters::new();
     for name in ["this", "count", "count/key"] {

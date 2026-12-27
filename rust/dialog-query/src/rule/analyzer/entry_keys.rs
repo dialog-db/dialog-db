@@ -24,7 +24,7 @@ fn read(the: &str, kind: &str, is: &str) -> Json {
 
 fn entry(is: Json, key: Json) -> Json {
     json!({
-        "attribute": { "the": "note.count/[symbol]", "as": "natural:" },
+        "attribute": { "the": { "domain": "note.count", "keyed": "dictionary" }, "as": "natural:" },
         "of": var("this"),
         "is": is,
         "key": key
