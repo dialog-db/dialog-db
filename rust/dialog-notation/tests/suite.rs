@@ -144,6 +144,8 @@ mod guide_definitions;
 mod guide_macros;
 #[path = "guide_model.rs"]
 mod guide_model;
+#[path = "guide_view.rs"]
+mod guide_view;
 #[path = "h2_review.rs"]
 mod h2_review;
 #[path = "handlers.rs"]
