@@ -12,7 +12,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::phase::{Macro, Refusal};
-use dialog_notation::{Analyzer, Error, Parameters, Segment, Syntax};
+use dialog_notation::{Analyzer, Error, Parameters, Segment, Step, Syntax};
 
 #[path = "support/driven.rs"]
 mod driven;
@@ -346,6 +346,42 @@ const PAGES: &str = r#"
 /// is given: `(app/page ?p ?t MARKUP)`.
 const PAGE_RULE: &str = r#"(deduce {:when   #{(?f :syntax-form `(app/page ?p ?t ?m))}
          :assert #{(?f :syntax-expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))}} @name :page)"#;
+
+/// A view of a host's own that a rule about syntax writes is a definition, and
+/// has what is said of the form, beside a write and beside a concept. No rule
+/// is looked for that would expand its word: the check asked for one without
+/// end.
+#[dialog_common::test]
+async fn it_says_of_a_view_a_rule_wrote_what_is_said_of_the_form() -> Result<()> {
+    let claims = "(claim (:app/title text) :demo.app/title)
+        (claim (:app/line {:lines text}) :demo.app/line)
+        (claim (:app/copy* text) :demo.app/copy)";
+    let view = "(view/lines (?p :app/line {:lines [:line ?t]}) (?p :app/title ?t))";
+    for (beside, named) in [
+        ("(assert (app:main :app/title \"Home\"))", 1),
+        ("(concept (?q :app/copy* ?s) (?q :app/title ?s))", 2),
+    ] {
+        let text = format!(
+            "{claims} (deduce {{:when #{{(?f :syntax-form `(app/lined ?x))}}
+               :assert #{{(?f :syntax-expansion* `{view}) (?f :syntax-expansion* `{beside})}}}})
+             (app/lined 1 @name :app/lined)"
+        );
+        let checked = driven::check(&analyzer()?, &text).await?;
+        assert!(
+            checked.refusals().next().is_none(),
+            "{:?}",
+            checked.diagnostics()
+        );
+        let of: std::collections::BTreeSet<_> = (checked.steps().iter())
+            .filter_map(|step| match step {
+                Step::Relate(said) => Some(said.of.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(of.len() >= named, "{beside}: {of:?}");
+    }
+    Ok(())
+}
 
 /// The refusals of `document` checked whole, after [`PAGES`], asserting
 /// nothing of it is kept.

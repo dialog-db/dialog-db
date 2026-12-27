@@ -31,8 +31,13 @@ What this changes for you:
 - A form that comes to several definitions has the fact stored of each.
 - On a form that comes to no definition, such as one that gives an `assert`, it is
   `Error::MisplacedSaid`, as on an `assert` written by hand.
-- Where the rule about syntax says a relation of one value of what it writes, and
-  the form says it too, what the form says stands.
+- A form that a rule about syntax carries over from inside another keeps what is
+  said of it, beside what is said of the one around it: `(app/do (effect …
+  @description "a") @name :app/b)` has both. One relation of one value said of both
+  is `Error::SaidTwice`, as it is twice on one form.
+- Fixed on the way: checking a document never ended where a rule about syntax
+  writes a view of a host's own, a word given to `Analyzer::with_macro`, such as
+  `view/lines`.
 
 Why: who writes a form says what it is called, and no rule about syntax has to pass
 that along.

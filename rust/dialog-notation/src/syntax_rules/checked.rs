@@ -939,6 +939,9 @@ fn compiled(
     // stands as written.
     let mut made = Vec::new();
     let mut origin: Vec<(usize, bool)> = Vec::new();
+    // How many relations the text says of each.
+    let mut of_text: Vec<usize> = Vec::new();
+    let words = analyzer.words();
     // Which of `made` are one form, by their places there.
     let mut either: Vec<Either> = Vec::new();
     for (at, expanded) in others.iter().zip(expanded) {
@@ -967,25 +970,29 @@ fn compiled(
                 // given: it is said of what the form came to.
                 let bare = trees[*at].bare();
                 let as_written = expanded.forms.as_slice() == std::slice::from_ref(bare);
+                // What the text says of each form it came to.
+                let about = match &trees[*at] {
+                    Syntax::Said(_, about) if !as_written => {
+                        match about_each(&expanded.forms, about, &words) {
+                            Ok(about) => about,
+                            Err((relation, error)) => {
+                                said.push(Diagnostic::refused(
+                                    Some(trees[*at].clone()),
+                                    vec![Segment::Item(*at), Segment::Said(relation, 0)],
+                                    error,
+                                ));
+                                continue;
+                            }
+                        }
+                    }
+                    _ => vec![&[] as &[Said]; expanded.forms.len()],
+                };
                 let from = made.len();
                 either.extend(expanded.either.into_iter().map(|one| Either {
                     places: one.places.iter().map(|at| from + at).collect(),
                     read: place_names(&one.read),
                     ..one
                 }));
-                let defines: Vec<bool> = (expanded.forms.iter()).map(is_definition).collect();
-                if let (true, Syntax::Said(_, about)) = (defines.is_empty(), &trees[*at])
-                    && let Some(about) = about.first()
-                {
-                    said.push(Diagnostic::refused(
-                        Some(trees[*at].clone()),
-                        vec![Segment::Item(*at), Segment::Said(0, 0)],
-                        Error::MisplacedSaid(format!("@{}", about.key)),
-                    ));
-                }
-                // Where no form it came to is a definition, the first is
-                // refused for what is said of it, as one written is.
-                let none = !defines.contains(&true);
                 for (nth, form) in expanded.forms.into_iter().enumerate() {
                     let form = if as_written {
                         trees[*at].clone()
@@ -1005,14 +1012,8 @@ fn compiled(
                     } else {
                         form
                     };
-                    let form = match &trees[*at] {
-                        Syntax::Said(_, said)
-                            if !as_written && (defines[nth] || (none && nth == 0)) =>
-                        {
-                            also_said(form, said)
-                        }
-                        _ => form,
-                    };
+                    let form = also_said(form, about[nth]);
+                    of_text.push(about[nth].len());
                     origin.push((*at, as_written));
                     made.push(place_names(&form));
                 }
@@ -1070,11 +1071,9 @@ fn compiled(
         };
         if let Some((from, as_written)) = origin.get(at) {
             // What the text says of the form is said first ([`also_said`]).
-            let of_text = match (diagnostic.path.get(1), &trees[*from]) {
-                (Some(Segment::Said(relation, _)), Syntax::Said(_, said)) => *relation < said.len(),
-                _ => false,
-            };
-            if !as_written && !of_text {
+            let by_text = matches!(diagnostic.path.get(1),
+                Some(Segment::Said(relation, _)) if *relation < of_text[at]);
+            if !as_written && !by_text {
                 let part =
                     written_part(&trees[*from], &made[at], &diagnostic.path[1..], diagnostic);
                 diagnostic.path.truncate(1);
@@ -1425,26 +1424,84 @@ fn by_form(
     }
 }
 
-/// Whether `form`, one a form of a text came to, gives a definition, which
-/// something can be said of: a rule, a concept or a claim, and no write or
-/// question.
-fn is_definition(form: &Syntax) -> bool {
-    match form.bare().applies() {
-        Some("deduce" | "deduce*" | "induce" | "effect" | "concept" | "claim" | "view") => true,
-        _ => phase::expand::several(form).is_some_and(|parts| parts.iter().any(is_definition)),
+/// What of `about`, what a text says of a form, is said of each of `forms`,
+/// those it came to: all of it of each that gives a definition, and none of a
+/// write or a question. Where none does the first has it, and is refused for
+/// it as one written by hand is.
+///
+/// Refused, with the place of the relation, where there is no form at all, and
+/// where a form carried over from inside the one the text wrote says a relation
+/// of one value too: one form says it once.
+fn about_each<'a>(
+    forms: &[Syntax],
+    about: &'a [Said],
+    words: &phase::Words,
+) -> Result<Vec<&'a [Said]>, (usize, Error)> {
+    let mut defines: Vec<bool> = (forms.iter())
+        .map(|form| is_definition(form, words))
+        .collect();
+    if !defines.contains(&true) {
+        match (defines.first_mut(), about.first()) {
+            (Some(first), _) => *first = true,
+            (None, Some(said)) => {
+                return Err((0, Error::MisplacedSaid(format!("@{}", said.key))));
+            }
+            (None, None) => {}
+        }
+    }
+    let relation = |said: &Said| said.key.trim_end_matches('*').to_string();
+    for (form, _) in forms.iter().zip(&defines).filter(|(_, defines)| **defines) {
+        let Syntax::Said(_, theirs) = form else {
+            continue;
+        };
+        let twice = about.iter().position(|said| {
+            theirs.iter().any(|theirs| {
+                let several = said.key.ends_with('*') && theirs.key.ends_with('*');
+                relation(said) == relation(theirs) && !several
+            })
+        });
+        if let Some(at) = twice {
+            return Err((at, Error::SaidTwice(relation(&about[at]))));
+        }
+    }
+    let each = defines.into_iter().map(|defines| match defines {
+        true => about,
+        false => &[],
+    });
+    Ok(each.collect())
+}
+
+/// Whether `form` gives a definition, which something can be said of: a rule,
+/// a concept or a claim, and no write or question. A word of a host's own,
+/// `view/lines`, is what `words` make of it.
+fn is_definition(form: &Syntax, words: &phase::Words) -> bool {
+    let form = form.bare();
+    if let Some(parts) = phase::expand::several(form) {
+        return parts.iter().any(|part| is_definition(part, words));
+    }
+    match form.applies() {
+        Some("deduce" | "deduce*" | "induce" | "effect" | "concept" | "claim") => true,
+        Some(word) if words.builtins().any(|own| own == word) => {
+            let made = words.steps(form).ok();
+            let made = made.and_then(|mut steps| steps.pop());
+            made.is_some_and(|step| {
+                step.form.applies() != Some(word) && is_definition(&step.form, words)
+            })
+        }
+        _ => false,
     }
 }
 
-/// `form`, which a form of a text came to, with `said`, what the text says of
-/// that form, before what the rule that made it says. Of a relation of one
-/// value the text's word stands alone.
-fn also_said(form: Syntax, said: &[Said]) -> Syntax {
-    let mut all = said.to_vec();
+/// `form`, one that a form of a text came to, with `about`, what the text says
+/// of it, before what is said of it already.
+fn also_said(form: Syntax, about: &[Said]) -> Syntax {
+    if about.is_empty() {
+        return form;
+    }
+    let mut all = about.to_vec();
     let form = match form {
         Syntax::Said(form, theirs) => {
-            let several = |theirs: &Said| theirs.key.ends_with('*');
-            let new = |theirs: &Said| said.iter().all(|said| said.key != theirs.key);
-            all.extend((theirs.into_iter()).filter(|theirs| several(theirs) || new(theirs)));
+            all.extend(theirs);
             form
         }
         form => Box::new(form),
