@@ -5,7 +5,8 @@ use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
-use dialog_notation::{Analyzer, Step, check, stage};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::ConceptConclusion;
 use dialog_repository::{LayerDeclaration, LayerType, Stack, Branch};
@@ -134,8 +135,9 @@ fn views() -> Vec<(&'static str, String)> {
 async fn put<E: Writer>(an: &mut Analyzer, br: &Branch, st: &Stack, op: &E, text: &str) -> Result<()> {
     let checked = check(an, text);
     if let Some(r) = checked.refusals().next() { anyhow::bail!("{text}\n   refused: {}", r.message); }
-    let (t, _) = stage(st.transaction(), &checked, op).await?;
+    let (t, _) = stage(st.transaction(), an, &checked, op).await?;
     t.commit().publish().perform(op).await?;
+    an.applied(&checked);
     br.refresh(op).await?;
     Ok(())
 }
