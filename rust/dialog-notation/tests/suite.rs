@@ -32,6 +32,8 @@ mod answers_kept;
 mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
+#[path = "blank_inputs.rs"]
+mod blank_inputs;
 #[path = "bound_field.rs"]
 mod bound_field;
 #[path = "channel_shorthand.rs"]
@@ -42,16 +44,22 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "claim_takes.rs"]
+mod claim_takes;
 #[path = "claimed_names.rs"]
 mod claimed_names;
 #[path = "claimed_names_cost.rs"]
 mod claimed_names_cost;
 #[path = "closure.rs"]
 mod closure;
+#[path = "collection_member.rs"]
+mod collection_member;
 #[path = "collections.rs"]
 mod collections;
 #[path = "commands.rs"]
 mod commands;
+#[path = "computed_numbers.rs"]
+mod computed_numbers;
 #[path = "concept_layer.rs"]
 mod concept_layer;
 #[path = "conformance.rs"]
@@ -116,12 +124,18 @@ mod float_rereview;
 mod float_ties;
 #[path = "forms.rs"]
 mod forms;
+#[path = "formula_names.rs"]
+mod formula_names;
 #[path = "fresh.rs"]
 mod fresh;
 #[path = "gaps.rs"]
 mod gaps;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "guide_definitions.rs"]
+mod guide_definitions;
+#[path = "guide_macros.rs"]
+mod guide_macros;
 #[path = "h2_review.rs"]
 mod h2_review;
 #[path = "handlers.rs"]
@@ -134,6 +148,8 @@ mod head_fold_names;
 mod inferred;
 #[path = "inherited.rs"]
 mod inherited;
+#[path = "inner_forms.rs"]
+mod inner_forms;
 #[path = "joined_reads.rs"]
 mod joined_reads;
 #[path = "key_range_trips.rs"]
@@ -154,6 +170,8 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
+#[path = "layer_after_commit.rs"]
+mod layer_after_commit;
 #[path = "layer_cardinality.rs"]
 mod layer_cardinality;
 #[path = "layered_todo.rs"]
@@ -218,6 +236,8 @@ mod mount;
 mod mutual_concepts;
 #[path = "narrowing.rs"]
 mod narrowing;
+#[path = "natural_and_integer.rs"]
+mod natural_and_integer;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]
@@ -238,6 +258,8 @@ mod option_select;
 mod option_typed;
 #[path = "optional.rs"]
 mod optional;
+#[path = "optional_claim.rs"]
+mod optional_claim;
 #[path = "optional_layer.rs"]
 mod optional_layer;
 #[path = "optional_layer_live.rs"]
@@ -260,6 +282,8 @@ mod phases;
 mod pick_of_one_value;
 #[path = "places.rs"]
 mod places;
+#[path = "plan_order.rs"]
+mod plan_order;
 #[path = "policy.rs"]
 mod policy;
 #[path = "positional.rs"]
@@ -320,6 +344,8 @@ mod revision_relations;
 mod round_trip;
 #[path = "rule_identities.rs"]
 mod rule_identities;
+#[path = "rule_relations.rs"]
+mod rule_relations;
 #[path = "said_of_definitions.rs"]
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
@@ -328,6 +354,8 @@ mod said_of_forms;
 mod select_trips;
 #[path = "send.rs"]
 mod send;
+#[path = "set_pattern.rs"]
+mod set_pattern;
 #[path = "shaped.rs"]
 mod shaped;
 #[path = "shared_reads.rs"]
@@ -348,6 +376,32 @@ mod store;
 mod stored_pick;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "syntax_approval.rs"]
+mod syntax_approval;
+#[path = "syntax_differential.rs"]
+mod syntax_differential;
+#[path = "syntax_either.rs"]
+mod syntax_either;
+#[path = "syntax_identity.rs"]
+mod syntax_identity;
+#[path = "syntax_keyed.rs"]
+mod syntax_keyed;
+#[path = "syntax_names.rs"]
+mod syntax_names;
+#[path = "syntax_origin.rs"]
+mod syntax_origin;
+#[path = "syntax_rule_told.rs"]
+mod syntax_rule_told;
+#[path = "syntax_rules_engine.rs"]
+mod syntax_rules_engine;
+#[path = "syntax_rules_synced.rs"]
+mod syntax_rules_synced;
+#[path = "syntax_select.rs"]
+mod syntax_select;
+#[path = "syntax_set_meaning.rs"]
+mod syntax_set_meaning;
+#[path = "syntax_value_cost.rs"]
+mod syntax_value_cost;
 #[path = "tied_constants.rs"]
 mod tied_constants;
 #[path = "tied_number_types.rs"]
@@ -364,6 +418,8 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "unless_missing.rs"]
+mod unless_missing;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
 #[path = "view.rs"]
@@ -382,6 +438,8 @@ mod writes;
 mod written_constants;
 #[path = "written_number_heads.rs"]
 mod written_number_heads;
+#[path = "written_through.rs"]
+mod written_through;
 #[path = "written_types.rs"]
 mod written_types;
 

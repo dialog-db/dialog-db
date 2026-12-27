@@ -15,7 +15,7 @@ use dialog_capability::Provider;
 use dialog_common::helpers::entropy;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, answer, apply, check, check_on, stage};
+use dialog_notation::{Analyzer, answer, apply, check, check_on, compiler, stage};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{
@@ -24,8 +24,6 @@ use dialog_repository::{
 use dialog_storage::provider::FileSystem;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Principal as _;
-
-use crate::claimed_names_cost::REMOTE;
 
 /// How many claims the database holds.
 const HELD: usize = 400;
@@ -37,6 +35,10 @@ const FACTS: usize = 20;
 /// How many concepts it holds, each a rule: enough that the rules, and the
 /// index that finds them, are blocks of their own.
 const RULES: std::ops::Range<usize> = 8..308;
+
+/// A rule about syntax the database holds, that writes a name it claims.
+const SAY: &str = "(deduce {:when #{(?f :syntax-form `(app/say ?t ?x))}
+                            :assert #{(?f :syntax-expansion* `(assert (?t :k7/v ?x)))}})";
 
 /// A document that uses four names.
 const RULE_AND_EFFECT: &str = "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
@@ -167,6 +169,11 @@ fn documents() -> Vec<(&'static str, String)> {
                 .to_string(),
         ),
         ("rule and effect", RULE_AND_EFFECT.to_string()),
+        // The rules of the word are asked for beside the name.
+        (
+            "a stored word and a name",
+            "(app/say new:7 \"new\") ".to_string() + &reads(99),
+        ),
     ]
 }
 
@@ -229,8 +236,9 @@ async fn cost_after(
     held.extend(
         RULES.map(|at| format!("(concept (?t :k{at}/card* {{:v ?x}}) (?t :k{at}/v ?x))\n")),
     );
+    held.push_str(SAY);
     let mut author = Analyzer::new()?;
-    let checked = check(&author, &held);
+    let checked = check(&author, &upstream, &held, &operator).await?;
     apply(&mut author, &upstream, &checked, &operator).await?;
     if matches!(before, Before::Evaluated | Before::Again) {
         upstream.refresh(&operator).await?;
@@ -324,7 +332,7 @@ async fn cost_after(
 
     let mut analyzer = Analyzer::new()?;
     if names == Names::Told {
-        let told = check(&analyzer, &claims);
+        let told = compiler::check(&analyzer, &claims);
         analyzer.applied(&told);
     }
     if before == Before::Names {
@@ -366,7 +374,7 @@ async fn cost_after(
         1 => {
             let checked = match names {
                 Names::Stored => check_on(&analyzer, &branch, text, &session).await?,
-                Names::Told => check(&analyzer, text),
+                Names::Told => check(&analyzer, &branch, text, &session).await?,
             };
             assert_eq!(checked.refusals().next(), None);
             let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
@@ -381,7 +389,7 @@ async fn cost_after(
             let stack = branch.stack().perform(&session).await?;
             let checked = match names {
                 Names::Stored => check_on(&analyzer, &stack, text, &session).await?,
-                Names::Told => check(&analyzer, text),
+                Names::Told => check(&analyzer, stack.primary(), text, &session).await?,
             };
             assert_eq!(checked.refusals().next(), None);
             let (transaction, _) =
@@ -415,7 +423,7 @@ async fn cost_after(
 /// does ([`it_asks_for_a_claim_beside_what_the_evaluation_reads`]).
 #[tokio::test(start_paused = true)]
 async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> {
-    let _alone = REMOTE.lock().await;
+    let _alone = simulation::counting().await;
     assert_eq!(
         dearer(Before::Nothing).await?,
         [1, 3]
@@ -431,7 +439,7 @@ async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> 
 /// it is in is held, a document waits as long as one told the names.
 #[tokio::test(start_paused = true)]
 async fn it_waits_no_longer_for_names_looked_up_before() -> Result<()> {
-    let _alone = REMOTE.lock().await;
+    let _alone = simulation::counting().await;
     assert_eq!(dearer(Before::Names).await?, []);
     Ok(())
 }
@@ -464,7 +472,7 @@ async fn dearer(before: Before) -> Result<Vec<(usize, &'static str, u128)>> {
 /// the document reads, and not written again.
 #[tokio::test(start_paused = true)]
 async fn it_asks_for_a_claim_beside_what_the_evaluation_reads() -> Result<()> {
-    let _alone = REMOTE.lock().await;
+    let _alone = simulation::counting().await;
     let mut dearer = Vec::new();
     for (layers, ahead) in OVER {
         for (name, claims, without) in claiming() {
@@ -588,7 +596,7 @@ fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
 /// fact, and a document evaluated here before waits for nothing.
 #[tokio::test(start_paused = true)]
 async fn it_stores_a_claim_beside_what_the_commit_reads() -> Result<()> {
-    let _alone = REMOTE.lock().await;
+    let _alone = simulation::counting().await;
     let mut wrong = Vec::new();
     let table = storing();
     let fact = table.last().context("a fact")?.2;

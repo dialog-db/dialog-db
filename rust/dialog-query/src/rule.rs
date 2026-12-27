@@ -41,6 +41,8 @@ use std::sync::Arc;
 pub mod analyzer;
 pub mod body;
 pub mod canonical;
+/// What a rule may do with what a set's part collected.
+pub mod collected;
 /// Deductive rule definitions for deriving new facts.
 pub mod deductive;
 /// Inductive rule definitions (a.k.a. effects).
@@ -401,6 +403,25 @@ enum Spelling {
     Deferred,
 }
 
+/// Refuses `premises` where one is a constraint holding a blank in a slot it
+/// needs a value of ([`Constraint::blank_input`]). A blank requires no
+/// binding, so the planner orders such a premise anywhere, and evaluating it
+/// would fail every read of what the premises are of.
+pub(crate) fn refuse_blank_inputs(premises: &[Premise]) -> Result<(), TypeError> {
+    for premise in premises {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+        if let Proposition::Constraint(constraint) = proposition
+            && let Some(input) = constraint.blank_input()
+        {
+            return Err(TypeError::BlankInput {
+                premise: Box::new(premise.clone()),
+                input,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// [`compile_rule`] for a rule the engine writes for itself: a
 /// concept's implicit rule, a selecting or covering rule, a head
 /// split from a source. Such a rule reads a field under whatever
@@ -632,6 +653,13 @@ fn compile_rule_as<T: Compile>(
             ),
         });
     }
+    // What a set's part collected has an order no set has, and is read
+    // nowhere but under a run of a set in the head. Asked of every rule
+    // its writer compiles, one a peer stored among them, and of none the
+    // engine rebuilds of one, whose patterns may be lowered.
+    if spelling == Spelling::Stored {
+        collected::check(&premises, writes.as_ref(), &reduce)?;
+    }
     let mut number = 0u64;
     let premises = pattern::lower_with(premises, pattern::Lowering::Concepts, &mut number);
     // A write's lowering names what it adds apart from a premise's: a
@@ -681,7 +709,17 @@ fn compile_rule_as<T: Compile>(
         }
     }
     let analysis =
-        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped) {
+        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped)
+            .and_then(|analysis| {
+                let authored = spelling == Spelling::Stored && T::KIND == RuleKind::Deductive;
+                let negated = authored.then(|| {
+                    analyzer::self_negation(&analysis.conclusion, &analysis.premises, unshaped)
+                });
+                match negated.flatten() {
+                    Some(error) => Err(error),
+                    None => Ok(analysis),
+                }
+            }) {
             Ok(analysis) => analysis,
             Err(err) => {
                 let rule = T::in_progress(conclusion, display_premises);
@@ -766,6 +804,8 @@ fn compile_rule_as<T: Compile>(
             });
         }
     }
+
+    refuse_blank_inputs(&analysis.premises)?;
 
     // Verify the rule is plannable: ordering at an empty scope
     // surfaces unsatisfiable premises (e.g. a formula whose

@@ -9,7 +9,7 @@
 //!   @name :grocery/flip
 //!   :description "Toggling an item flips whether it is done."
 //!   (?item :grocery/item {:done ?done})
-//!   (?done boolean/not ?flipped)
+//!   (?done boolean-not ?flipped)
 //!   (assert (?item :grocery/done ?flipped)))
 //! ```
 //!
@@ -103,6 +103,41 @@ pub fn facts(form: &Syntax) -> Syntax {
         ),
         other => other.clone(),
     }
+}
+
+/// The one fact of several relations the set `form` was read from
+/// ([`facts`]), its relations in the order of the set: `None` where `form`
+/// is no set of facts of one relation about one subject.
+#[cfg(feature = "repository")]
+pub(crate) fn one_fact(form: &Syntax) -> Option<Syntax> {
+    let Syntax::Map(members) = form else {
+        return None;
+    };
+    if members.len() < 2 || !crate::select::is_set(form) {
+        return None;
+    }
+    let mut about = None;
+    let mut items = Vec::with_capacity(2 * members.len());
+    for (_, fact) in members {
+        if !is_fact(fact) || subjectless(fact) || super::applied_layer(fact).is_some() {
+            return None;
+        }
+        let Syntax::Application(subject, operand) = fact else {
+            return None;
+        };
+        if operand.items.len() != 2
+            || !operand.terms.is_empty()
+            || *about.get_or_insert(subject) != subject
+        {
+            return None;
+        }
+        items.extend(operand.items.iter().cloned());
+    }
+    let operand = Parameters {
+        items,
+        terms: Default::default(),
+    };
+    Some(Syntax::Application(about?.clone(), operand))
 }
 
 /// Where a part of what [`facts`] made of `written` was written: the way

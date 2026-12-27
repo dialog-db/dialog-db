@@ -12,7 +12,7 @@ use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
 use dialog_notation::{
     Analyzer, ApplyError, Aside, Checked, Declaration, Error, Meta, Step, StoredClaim, Syntax,
-    apply, check, check_forms_on, check_on,
+    apply, check_forms_on, check_on, compiler,
 };
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::{Relation, Statement, Term};
@@ -85,7 +85,7 @@ impl<E: Writer> Desk<'_, E> {
 
 /// What the claim `text` is stored as.
 fn stored(text: &str) -> Result<StoredClaim> {
-    let checked = check(&Analyzer::new()?, text);
+    let checked = compiler::check(&Analyzer::new()?, text);
     assert_eq!(checked.refusals().next(), None, "{text}");
     match checked.declarations() {
         [Declaration::Claim(claim)] => Ok((*claim.stored).clone()),
@@ -156,7 +156,7 @@ async fn resolves_a_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         Error::Undeclared(name) if name == ":todo/title"
     ));
     let whole = format!("{CLAIMS} {LOUD} {MILK}");
-    let first = check(&Analyzer::new()?, &whole);
+    let first = compiler::check(&Analyzer::new()?, &whole);
     desk.submit(&whole).await?;
     assert_eq!(
         desk.submit(TITLES).await?,
@@ -191,7 +191,7 @@ async fn resolves_a_name<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit_with(&mut analyzer, TITLES).await?;
     desk.submit_with(&mut analyzer, LOUD).await?;
     assert!(matches!(
-        check(&analyzer, TITLES)
+        compiler::check(&analyzer, TITLES)
             .refusals()
             .next()
             .and_then(|said| said.refusal.clone()),
@@ -1070,8 +1070,18 @@ on_both!(
     it_lets_no_document_write_what_a_claim_is_stored_as_on_a_filesystem_branch
 );
 
-/// A name a word's rule writes is asked for where the word is used, in the
-/// document that defines it and in a later one of the same session.
+/// The rule that a form of `word`, whose parts are `parts`, stands for `made`.
+fn word(word: &str, parts: &str, made: &str) -> String {
+    format!(
+        "(deduce {{:when #{{(?f :syntax-form `({word} {parts}))}}
+                   :assert #{{(?f :syntax-expansion* `{made})}}}})"
+    )
+}
+
+/// A name a rule about syntax writes is looked up for the document that
+/// defines the rule, which stores what it means: a later document that uses
+/// the word asks for nothing, and means the same once the database holds
+/// another claim of the name.
 #[dialog_common::test]
 async fn it_resolves_a_name_a_rule_about_syntax_writes() -> Result<()> {
     let (operator, branch) = volatile().await?;
@@ -1080,18 +1090,63 @@ async fn it_resolves_a_name_a_rule_about_syntax_writes() -> Result<()> {
         operator: &operator,
     };
     desk.submit(CLAIMS).await?;
-    let word = "(deduce {:when #{(expand (app/titled ?t ?x))}
-                          :assert #{(syntax (assert (?t :todo/title ?x)))}
-                          :name :app/titled})";
-    let mut session = Analyzer::new()?;
-    desk.submit_with(
-        &mut session,
-        &format!("{word} (app/titled todo:1 \"milk\")"),
-    )
-    .await?;
-    desk.submit_with(&mut session, "(app/titled todo:2 \"eggs\")")
+    let titled = word("app/titled", "?t ?x", "(assert (?t :todo/title ?x))");
+    desk.submit(&format!("{titled} (app/titled todo:1 \"milk\")"))
         .await?;
-    assert_eq!(desk.submit(TITLES).await?.len(), 2);
+    assert_eq!(desk.submit(TITLES).await?.len(), 1);
+    desk.submit("(claim (:todo/title text) :other.todo/title)")
+        .await?;
+    assert!(matches!(desk.refused(TITLES).await?, Error::Contested(..)));
+    let used = desk.check("(app/titled todo:2 \"eggs\")").await?;
+    no_refusal(&used);
+    assert!(used.taken().is_empty(), "{:?}", used.taken());
+    desk.submit("(app/titled todo:2 \"eggs\")").await?;
+    assert_eq!(
+        desk.submit("(claim (:todo/title text) :app.todo/title) (select (?t :todo/title ?x))")
+            .await?
+            .len(),
+        2
+    );
+    Ok(())
+}
+
+/// A name a rule about syntax writes that its author claims nowhere means what
+/// it does in the document that uses the word: what the database holds under
+/// it, though the document does not say the name, checked whole or form by
+/// form.
+#[dialog_common::test]
+async fn it_resolves_a_name_that_only_an_expansion_says() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    let desk = Desk {
+        branch: &branch,
+        operator: &operator,
+    };
+    // To `app/late` the name is a part of another word's form, which may be
+    // data, so it is stored with no claim of it.
+    desk.submit(&word("app/note", "?t ?the ?x", "(assert (?t ?the ?x))"))
+        .await?;
+    desk.submit(&word("app/late", "?t ?x", "(app/note ?t :todo/title ?x)"))
+        .await?;
+    let late = "(app/late todo:1 \"milk\")";
+    assert!(matches!(
+        desk.refused(late).await?,
+        Error::Undeclared(name) if name == ":todo/title"
+    ));
+    desk.submit(CLAIMS).await?;
+    let used = desk.check(late).await?;
+    no_refusal(&used);
+    let taken: Vec<_> = used.taken().iter().map(|taken| &taken.name).collect();
+    assert_eq!(taken, ["todo/title"]);
+    no_refusal(&check_forms_on(&Analyzer::new()?, desk.branch, late, desk.operator).await?);
+    desk.submit(late).await?;
+    assert_eq!(
+        desk.submit(TITLES).await?,
+        ["(todo:1 :todo/title \"milk\")"]
+    );
+    // Two claims of it leave it open there as they do in the text.
+    desk.submit("(claim (:todo/title text) :other.todo/title)")
+        .await?;
+    assert!(matches!(desk.refused(late).await?, Error::Contested(..)));
     Ok(())
 }
 
@@ -1218,7 +1273,7 @@ const ENTITIES: [(&str, &str); 9] = [
 fn it_refuses_a_name_no_claim_can_have() -> Result<()> {
     for name in [":task/label*", ":task/label!", ":app.task/label"] {
         let text = format!("(claim (:todo/title text) :app.todo/title @name {name})");
-        let checked = check(&Analyzer::new()?, &text);
+        let checked = compiler::check(&Analyzer::new()?, &text);
         assert!(
             matches!(
                 checked.refusals().next().and_then(|said| said.refusal.clone()),

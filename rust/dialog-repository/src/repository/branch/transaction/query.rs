@@ -67,12 +67,14 @@ use dialog_effects::memory::Resolve;
 use dialog_query::query::{Application, Output};
 use dialog_search_tree::nodes;
 
+use super::succession::name_retracted;
 use crate::repository::branch::session::{
-    Capabilities, CollectionKeys, Composite, KeysRequest, QueryEnv, refuse_laid, refused_laid,
-    shared_metadata,
+    Capabilities, CollectionKeys, Composite, Erased, KeysRequest, QueryEnv, refuse_laid,
+    refused_laid, shared_metadata,
 };
+use crate::repository::ephemeral::Moment;
 use crate::repository::source::View;
-use crate::{Answered, Ephemeral, RemoteSite, Report, Staged};
+use crate::{Answered, CommitError, Ephemeral, RemoteSite, Report, Staged};
 use dialog_corpus::{Changes, Statement as _};
 use dialog_query::DeductiveRule;
 use std::slice::from_ref;
@@ -185,14 +187,14 @@ impl<'a> TransactionQuery<'a> {
 
     /// The environment a read of this transaction runs in, as
     /// [`TransactionSelectQuery::perform`] builds it, without a report.
-    fn env<'e, Env>(
+    async fn env<'e, Env>(
         view: View<'e>,
         layers: Vec<Staged>,
         rules: Changes,
         composite: Option<Composite>,
         operator: &Capability<Operator>,
         env: &'e Env,
-    ) -> QueryEnv<'e>
+    ) -> Result<QueryEnv<'e>, DialogCorpusError>
     where
         Env: Capabilities + 'static,
     {
@@ -204,8 +206,9 @@ impl<'a> TransactionQuery<'a> {
             metadata.export().assert(&mut overlay);
             Ephemeral::holding(overlay)
         };
-        let composite = composite.unwrap_or_else(|| Composite::of(view.into_source()));
-        QueryEnv::over(composite, overlay, env).with_layers(layers)
+        let mut composite = composite.unwrap_or_else(|| Composite::of(view.into_source()));
+        let layers = named(layers, &mut composite, &overlay, env).await?;
+        Ok(QueryEnv::over(composite, overlay, env).with_layers(layers))
     }
 
     /// The rows `selector` reads in this transaction's view, in `order`.
@@ -230,9 +233,64 @@ impl<'a> TransactionQuery<'a> {
             self.composite,
             &operator,
             env,
-        );
+        )
+        .await?;
         rows_in_order(&query_env, selector, order).await
     }
+}
+
+/// `layers`, a transaction's writes, with each retraction through a number
+/// type as the commit makes it: one of the fact its type reads as the number
+/// (see [`name_retracted`]). A share so named is read as the layer of
+/// `composite` it lands in with the share applied, as any other is. Nothing
+/// is read where no write is such a retraction.
+async fn named(
+    layers: Vec<Staged>,
+    composite: &mut Composite,
+    overlay: &Ephemeral,
+    env: &Erased,
+) -> Result<Vec<Staged>, DialogCorpusError> {
+    let through = |layer: &Staged| !layer.cells_retracted_through().is_empty();
+    if !layers.iter().any(through) {
+        return Ok(layers);
+    }
+    let failed = |error: CommitError| DialogCorpusError::Storage(error.to_string());
+    let mut read = Vec::with_capacity(layers.len());
+    for mut staged in layers {
+        if !through(&staged) {
+            read.push(staged);
+            continue;
+        }
+        let Some(layer) = staged.layer().cloned() else {
+            Box::pin(name_retracted(
+                composite,
+                overlay,
+                &mut staged,
+                &mut [],
+                env,
+            ))
+            .await
+            .map_err(failed)?;
+            read.push(staged);
+            continue;
+        };
+        let mut shares = [(layer, staged.export())];
+        let mut none = Staged::default();
+        Box::pin(name_retracted(
+            composite,
+            overlay,
+            &mut none,
+            &mut shares,
+            env,
+        ))
+        .await
+        .map_err(failed)?;
+        let [(layer, share)] = shares;
+        if !composite.absorb(&layer, &share, Moment::PENDING) {
+            read.push(Staged::from(share).in_layer(layer));
+        }
+    }
+    Ok(read)
 }
 
 /// A read of the greatest keys of a collection on a [`TransactionQuery`].
@@ -278,7 +336,8 @@ impl<'a> TransactionKeysQuery<'a> {
             .perform(env)
             .await
             .map_err(|e| DialogCorpusError::Storage(format!("identify: {e}")))?;
-        let query_env = TransactionQuery::env(view, layers, rules, composite, &operator, env);
+        let query_env =
+            TransactionQuery::env(view, layers, rules, composite, &operator, env).await?;
         let Some(selector) = request.selector() else {
             return Ok(CollectionKeys::none());
         };
@@ -377,7 +436,8 @@ impl<'a, Q: Application> TransactionSelectQuery<'a, Q> {
                 // uses is what guarantees identical behavior — fact reads,
                 // tombstones, schema metadata, and deductive-rule
                 // resolution all share one implementation.
-                let composite = composite.unwrap_or_else(|| Composite::of(view.into_source()));
+                let mut composite = composite.unwrap_or_else(|| Composite::of(view.into_source()));
+                let layers = named(layers, &mut composite, &overlay, env).await?;
                 let sources = composite.sources.clone();
                 let query_env =
                     QueryEnv::reporting(composite, overlay, env, reporting).with_layers(layers);

@@ -4,7 +4,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Applied, ApplyError, Did, apply, check, check_forms, stage};
+use dialog_notation::compiler::{check, check_forms};
+use dialog_notation::{Analyzer, Applied, ApplyError, Did, apply, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;

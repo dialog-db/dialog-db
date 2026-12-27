@@ -52,9 +52,10 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
+use std::sync::LazyLock;
 
 use base58::ToBase58;
-use dialog_corpus::{Composite, Entity, Value};
+use dialog_corpus::{Composite, CompositeDraft, CompositeError, CompositePart, Entity, Value};
 use merkle_reference::Reference;
 
 use crate::Error;
@@ -482,7 +483,7 @@ pub fn declarable(name: &str) -> bool {
 /// the formulas whose code is the notation's, and the folds. A macro
 /// registered under one would shadow what the notation means by it, so
 /// none may be.
-pub const FORMS: [&str; 21] = [
+pub const FORMS: [&str; 22] = [
     "concept",
     "claim",
     "command",
@@ -499,11 +500,12 @@ pub const FORMS: [&str; 21] = [
     "syntax",
     "refusal",
     "quote",
+    "quasiquote",
     "distinct",
-    "dialog/position",
-    "syntax/read",
-    "syntax/expand",
-    "syntax/analyze",
+    "position",
+    "syntax-read",
+    "syntax-expand",
+    "syntax-analyze",
 ];
 
 /// Whether a document may not name `name`, a relation or an attribute
@@ -597,6 +599,53 @@ pub fn declares(name: &str) -> bool {
 /// The variable the notation names `name` with `tag`: `x[3]`.
 pub fn tagged(name: &str, tag: &str) -> String {
     format!("{name}[{tag}]")
+}
+
+/// A number two trees that are the same have the same: what a tree
+/// given twice is found by among many, without comparing it with each.
+pub(crate) fn numbered(form: &Syntax) -> u64 {
+    fn walk(node: &Syntax, state: &mut std::collections::hash_map::DefaultHasher) {
+        use std::hash::Hash;
+        std::mem::discriminant(node).hash(state);
+        match node {
+            Syntax::Application(operator, operand) => {
+                walk(operator, state);
+                operand.items.len().hash(state);
+                operand.items.iter().for_each(|item| walk(item, state));
+                for (label, term) in &operand.terms {
+                    label.hash(state);
+                    walk(term, state);
+                }
+            }
+            Syntax::Variable(name) | Syntax::Reference(name) => name.hash(state),
+            Syntax::Blank => {}
+            Syntax::Constant(value) => value.hash(state),
+            Syntax::Map(entries) => {
+                entries.len().hash(state);
+                for (key, value) in entries {
+                    walk(key, state);
+                    walk(value, state);
+                }
+            }
+            Syntax::Tuple(items) => {
+                items.len().hash(state);
+                items.iter().for_each(|item| walk(item, state));
+            }
+            Syntax::Said(form, said) => {
+                walk(form, state);
+                said.len().hash(state);
+                for said in said {
+                    said.key.hash(state);
+                    said.values.len().hash(state);
+                    said.values.iter().for_each(|value| walk(value, state));
+                }
+            }
+        }
+    }
+    use std::hash::Hasher;
+    let mut state = std::collections::hash_map::DefaultHasher::new();
+    walk(form, &mut state);
+    state.finish()
 }
 
 /// A node of the syntax tree.
@@ -912,13 +961,34 @@ fn made<'a>(
             if let Some(note) = note.as_mut() {
                 note.order = order;
             }
-            let application = Syntax::Application(Box::new(operator?), operand);
+            let operator = operator?;
+            shorten(&operator, &mut operand);
+            let application = Syntax::Application(Box::new(operator), operand);
             match relations.is_empty() {
                 true => application,
                 false => Syntax::Said(Box::new(application), relations),
             }
         }
     })
+}
+
+/// Writes the name of a relation of syntax short where it is the relation of a
+/// fact of `subject`: `:dialog/syntax-form` is `:syntax-form`. A keyword anywhere
+/// else is data.
+fn shorten(subject: &Syntax, operand: &mut Parameters) {
+    if matches!(subject, Syntax::Reference(_)) {
+        return;
+    }
+    for relation in operand.items.iter_mut().step_by(2) {
+        let name = relation
+            .as_label()
+            .and_then(|name| name.strip_prefix(dialog_query::formula::name::NAMESPACE))
+            .filter(|name| name.starts_with("syntax-"))
+            .map(str::to_string);
+        if let Some(name) = name {
+            *relation = crate::phase::keyword(&name);
+        }
+    }
 }
 
 impl TryFrom<&Form> for Syntax {
@@ -936,40 +1006,132 @@ impl TryFrom<&Form> for Syntax {
     }
 }
 
-/// A node of `kind` with `fields`.
-fn node<'a>(
-    kind: &str,
-    fields: impl IntoIterator<Item = (&'a str, Value)>,
-) -> Result<Value, Error> {
-    data::record(
-        fields
-            .into_iter()
-            .chain([("type", data::entity(&format!("{kind}:"))?)]),
-    )
+/// An entry of a [`Syntax::Map`] being put in order: the key and the
+/// value as they go into the tree, and the values they are on their
+/// own, which order them.
+struct Pair {
+    key: CompositeDraft,
+    value: CompositeDraft,
+    key_bytes: Composite,
+    /// Written only for a set, whose members their keys do not tell
+    /// apart.
+    value_bytes: Option<Composite>,
 }
 
-fn list(nodes: &[Syntax]) -> Result<Value, Error> {
-    data::tuple(
-        nodes
-            .iter()
-            .map(Syntax::value)
-            .collect::<Result<Vec<_>, _>>()?,
+impl Pair {
+    /// By key, then by value: each by the bytes it has as a value of
+    /// its own.
+    fn order(&self, other: &Self) -> std::cmp::Ordering {
+        self.key_bytes
+            .to_bytes()
+            .cmp(&other.key_bytes.to_bytes())
+            .then_with(|| match (&self.value_bytes, &other.value_bytes) {
+                (Some(one), Some(other)) => one.to_bytes().cmp(&other.to_bytes()),
+                _ => std::cmp::Ordering::Equal,
+            })
+    }
+}
+
+fn refusal(error: CompositeError) -> Error {
+    Error::Refused(error.to_string())
+}
+
+/// The name of each field of a node and the entity of each type of
+/// one, as the values a node holds them as: made once, since every node
+/// of every tree is written with them.
+struct Names {
+    kind: Value,
+    name: Value,
+    value: Value,
+    operator: Value,
+    operand: Value,
+    items: Value,
+    terms: Value,
+    entries: Value,
+    application: Value,
+    parameters: Value,
+    variable: Value,
+    blank: Value,
+    constant: Value,
+    reference: Value,
+    map: Value,
+    tuple: Value,
+    said: Value,
+    form: Value,
+    relations: Value,
+}
+
+static NAMES: LazyLock<Names> = LazyLock::new(|| {
+    let kind = |name: &str| {
+        Value::Entity(Entity::from_str(&format!("{name}:")).expect("a type's name is an entity"))
+    };
+    Names {
+        kind: data::text("type"),
+        name: data::text("name"),
+        value: data::text("value"),
+        operator: data::text("operator"),
+        operand: data::text("operand"),
+        items: data::text("items"),
+        terms: data::text("terms"),
+        entries: data::text("entries"),
+        application: kind("application"),
+        parameters: kind("parameters"),
+        variable: kind("variable"),
+        blank: kind("blank"),
+        constant: kind("constant"),
+        reference: kind("reference"),
+        map: kind("map"),
+        tuple: kind("tuple"),
+        said: kind("said"),
+        form: data::text("form"),
+        relations: data::text("relations"),
+    }
+});
+
+/// A node of `kind` with `fields`, not written yet. The fields are
+/// named apart, and none is `type`.
+fn node<'a>(
+    kind: &Value,
+    fields: impl IntoIterator<Item = (&'a Value, CompositePart)>,
+) -> Result<CompositeDraft, Error> {
+    CompositeDraft::map(
+        fields
+            .into_iter()
+            .chain([(&NAMES.kind, CompositePart::Value(kind.clone()))]),
     )
+    .map_err(refusal)
+}
+
+fn list(nodes: &[Syntax]) -> Result<CompositePart, Error> {
+    let items = nodes
+        .iter()
+        .map(Syntax::draft)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(CompositeDraft::tuple(items).map_err(refusal)?.into())
 }
 
 impl Parameters {
-    fn value(&self) -> Result<Value, Error> {
-        let terms = data::record(
-            self.terms
-                .iter()
-                .map(|(label, term)| Ok((label.as_str(), term.value()?)))
-                .collect::<Result<Vec<_>, Error>>()?,
-        )?;
+    fn draft(&self) -> Result<CompositeDraft, Error> {
+        // A parameter name is held once, so the map holds each once.
+        let terms = self
+            .terms
+            .iter()
+            .map(|(label, term)| Ok((data::text(label.as_str()), term.draft()?)))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let terms = CompositeDraft::map(terms).map_err(refusal)?;
         node(
-            "parameters",
-            [("items", list(&self.items)?), ("terms", terms)],
+            &NAMES.parameters,
+            [
+                (&NAMES.items, list(&self.items)?),
+                (&NAMES.terms, terms.into()),
+            ],
         )
     }
+}
+
+/// The value `draft` is written as.
+fn built(draft: &CompositeDraft) -> Result<Composite, Error> {
+    draft.build().map_err(refusal)
 }
 
 impl Syntax {
@@ -987,32 +1149,48 @@ impl Syntax {
     /// | `:map` | `entries`, a map from node to node |
     /// | `:tuple` | `items`, a list of nodes |
     /// | `:said` | `form`, a node; `relations`, a list of `[key values]`, in the order of the keys |
+    ///
+    /// The whole tree is drafted and its bytes are written once, so
+    /// what this costs grows with the size of the tree and not with its
+    /// depth.
     pub fn value(&self) -> Result<Value, Error> {
+        built(&self.draft()?).map(Value::from)
+    }
+
+    /// The tree as the composite it is kept as, not written yet: the
+    /// content of [`Syntax::value`], which a node above this one holds
+    /// without this one's bytes being written and read back.
+    fn draft(&self) -> Result<CompositeDraft, Error> {
         match self {
             Syntax::Application(operator, operand) => node(
-                "application",
+                &NAMES.application,
                 [
-                    ("operator", operator.value()?),
-                    ("operand", operand.value()?),
+                    (&NAMES.operator, operator.draft()?.into()),
+                    (&NAMES.operand, operand.draft()?.into()),
                 ],
             ),
-            Syntax::Variable(name) => node("variable", [("name", data::text(name))]),
-            Syntax::Blank => node("blank", []),
-            Syntax::Constant(value) => node("constant", [("value", value.clone())]),
+            Syntax::Variable(name) => {
+                node(&NAMES.variable, [(&NAMES.name, data::text(name).into())])
+            }
+            Syntax::Blank => node(&NAMES.blank, []),
+            Syntax::Constant(value) => {
+                node(&NAMES.constant, [(&NAMES.value, value.clone().into())])
+            }
             // A name is kept as a relation: one too long for it is
             // refused saying so, in the author's terms.
             Syntax::Reference(name) => node(
-                "reference",
+                &NAMES.reference,
                 [(
-                    "name",
+                    &NAMES.name,
                     data::symbol(name)
-                        .map_err(|_| Error::Refused(unkept(name).unwrap_or_else(|| long(name))))?,
+                        .map_err(|_| Error::Refused(unkept(name).unwrap_or_else(|| long(name))))?
+                        .into(),
                 )],
             ),
             Syntax::Map(entries) => node(
-                "map",
+                &NAMES.map,
                 [(
-                    "entries",
+                    &NAMES.entries,
                     // A key is a node, and a map's key is text, so the
                     // entries are pairs. They are kept in the order of
                     // their keys and not as written, since a struct
@@ -1021,50 +1199,77 @@ impl Syntax {
                     // keys are all the empty label: it is kept in the
                     // order of its members, and a member twice is
                     // refused.
+                    //
+                    // The order is that of the bytes each key, and each
+                    // member, has as a value of its own, so those are
+                    // written here, apart from the tree's: every key,
+                    // and every value where the keys do not tell the
+                    // entries apart, which is in a set. A struct's
+                    // values are never written but in the tree.
                     {
                         let set = crate::select::is_set(self);
                         let mut pairs = entries
                             .iter()
-                            .map(|(key, value)| Ok((key.value()?, value.value()?)))
+                            .map(|(key, value)| {
+                                let key = key.draft()?;
+                                let value = value.draft()?;
+                                Ok(Pair {
+                                    key_bytes: built(&key)?,
+                                    value_bytes: set.then(|| built(&value)).transpose()?,
+                                    key,
+                                    value,
+                                })
+                            })
                             .collect::<Result<Vec<_>, Error>>()?;
-                        pairs.sort_by(|(a, x), (b, y)| {
-                            a.to_bytes()
-                                .cmp(&b.to_bytes())
-                                .then_with(|| x.to_bytes().cmp(&y.to_bytes()))
-                        });
-                        let same = |pair: &[(Value, Value)]| {
-                            pair[0].0 == pair[1].0 && (!set || pair[0].1 == pair[1].1)
+                        pairs.sort_by(Pair::order);
+                        let same = |pair: &[Pair]| {
+                            pair[0].key_bytes == pair[1].key_bytes
+                                && (!set || pair[0].value_bytes == pair[1].value_bytes)
                         };
                         if let Some(pair) = pairs.windows(2).find(|pair| same(pair)) {
-                            let (what, twice) = if set {
-                                ("member", from_value(&pair[0].1)?)
-                            } else {
-                                ("key", from_value(&pair[0].0)?)
+                            let (what, twice) = match &pair[0].value_bytes {
+                                Some(member) => {
+                                    ("member", from_value(&Value::from(member.clone()))?)
+                                }
+                                None => {
+                                    ("key", from_value(&Value::from(pair[0].key_bytes.clone()))?)
+                                }
                             };
                             return Err(Error::Refused(format!(
                                 "{self} says the {what} {twice} twice"
                             )));
                         }
-                        data::tuple(
-                            pairs
-                                .into_iter()
-                                .map(|(key, value)| data::tuple([key, value]))
-                                .collect::<Result<Vec<_>, Error>>()?,
-                        )?
+                        let pairs = pairs
+                            .into_iter()
+                            .map(|pair| CompositeDraft::tuple([pair.key, pair.value]))
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(refusal)?;
+                        CompositeDraft::tuple(pairs).map_err(refusal)?.into()
                     },
                 )],
             ),
-            Syntax::Tuple(items) => node("tuple", [("items", list(items)?)]),
+            Syntax::Tuple(items) => node(&NAMES.tuple, [(&NAMES.items, list(items)?)]),
             Syntax::Said(form, said) => {
-                // What is said of a form says the same in any order.
+                // What is said of a form says the same in any order: the
+                // order of the bytes each pair has as a value of its own.
                 let mut pairs = said
                     .iter()
-                    .map(|said| data::tuple([data::text(&said.key), list(&said.values)?]))
+                    .map(|said| {
+                        let key: CompositePart = data::text(&said.key).into();
+                        let pair =
+                            CompositeDraft::tuple([key, list(&said.values)?]).map_err(refusal)?;
+                        Ok((built(&pair)?, pair))
+                    })
                     .collect::<Result<Vec<_>, Error>>()?;
-                pairs.sort_by_key(|pair| pair.to_bytes());
+                pairs.sort_by(|(one, _), (other, _)| one.to_bytes().cmp(&other.to_bytes()));
+                let pairs = CompositeDraft::tuple(pairs.into_iter().map(|(_, pair)| pair))
+                    .map_err(refusal)?;
                 node(
-                    "said",
-                    [("form", form.value()?), ("relations", data::tuple(pairs)?)],
+                    &NAMES.said,
+                    [
+                        (&NAMES.form, form.draft()?.into()),
+                        (&NAMES.relations, pairs.into()),
+                    ],
                 )
             }
         }
@@ -1209,10 +1414,34 @@ impl Syntax {
     }
 
     /// The entity that names the tree: `form:` and its reference.
+    ///
+    /// This builds the tree's value to name it. A caller that holds
+    /// the value already names it with [`Syntax::entity_of`], which
+    /// builds nothing.
     pub fn entity(&self) -> Result<Entity, Error> {
+        Self::entity_of(&self.value()?)
+    }
+
+    /// The entity that names the tree `value` keeps, as
+    /// [`Syntax::entity`] gives it: `form:` and the value's reference.
+    /// The value is one [`Syntax::value`] gave; it is not read here, so
+    /// a value that keeps no tree is named all the same.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// use dialog_notation::{Syntax, read};
+    ///
+    /// let syntax = Syntax::try_from(&read("(todo ?t state: :open)")?[0])?;
+    /// // The value is built once, and named from what was built.
+    /// let kept = syntax.value()?;
+    /// assert_eq!(Syntax::entity_of(&kept)?, syntax.entity()?);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn entity_of(value: &Value) -> Result<Entity, Error> {
         Entity::from_str(&format!(
             "form:{}",
-            self.reference()?.as_bytes().to_base58()
+            value.reference().as_bytes().to_base58()
         ))
         .map_err(|error| refused("not an entity", error))
     }
@@ -1320,7 +1549,7 @@ impl Syntax {
                 )
             }
             Syntax::Application(..) if crate::view::shape::spread::is_rows(self) => {
-                Form::Vector(spread_forms(self))
+                Form::Vector(vec![spread_form(self)])
             }
             // A relation applied to a record, `(:todo/add! {:list ?l})`,
             // which the reader keeps as the call of its fields, is said
@@ -1423,12 +1652,12 @@ impl Syntax {
             Syntax::Tuple(items) => Form::Vector(
                 items
                     .iter()
-                    .flat_map(|item| {
+                    .map(|item| {
                         match crate::view::shape::spread::is_rows(item)
                             && crate::view::shape::spread::Gather::of(item).is_none()
                         {
-                            true => spread_forms(item),
-                            false => vec![item.form()],
+                            true => spread_form(item),
+                            false => item.form(),
                         }
                     })
                     .collect(),
@@ -1437,20 +1666,17 @@ impl Syntax {
     }
 }
 
-/// The forms a spread of rows the check read is written as: `...` and
-/// `{?at ROW}`, or `...` and `#{ROW}`.
-fn spread_forms(tree: &Syntax) -> Vec<Form> {
+/// The form a spread of rows the check read is written as: `...
+/// {?at ROW}`, or `... #{ROW}`.
+fn spread_form(tree: &Syntax) -> Form {
     let Some((row, key)) = crate::view::shape::spread::parts(tree) else {
-        return vec![Form::Symbol(crate::pattern::REST.into())];
+        return Form::rest(Form::Blank);
     };
     let entry = match key {
         Some(key) => (Form::Variable(key.to_string()), row.form()),
         None => (Form::symbol(""), row.form()),
     };
-    vec![
-        Form::Symbol(crate::pattern::REST.into()),
-        Form::Map(vec![entry]),
-    ]
+    Form::rest(Form::Map(vec![entry]))
 }
 
 /// What a value with no written form, bytes or a list, is shown as where a
@@ -1932,11 +2158,12 @@ mod tests {
         Ok(())
     }
 
-    /// The tree gives `...` no meaning either: it is a name among the
-    /// parts, and what it is followed by is the part after it. The
-    /// analyzer reads the two as the parts not named.
+    /// Among the parts of a call the tree holds `...` and the form
+    /// after it as one part, the application of `...` to the form, which
+    /// the analyzer reads as the parts not named; in a struct `...` is a
+    /// key, and what follows it the value.
     #[test]
-    fn it_keeps_three_dots_as_a_name_among_the_parts() -> Result<(), Error> {
+    fn it_keeps_three_dots_and_what_follows_as_one_part() -> Result<(), Error> {
         let Syntax::Application(operator, operand) = one("(?name ?this label: _ ... ?fields)")
         else {
             panic!("an application");
@@ -1946,8 +2173,7 @@ mod tests {
             operand.items,
             vec![
                 Syntax::Variable("this".into()),
-                Syntax::Reference("...".into()),
-                Syntax::Variable("fields".into())
+                crate::pattern::rest(Syntax::Variable("fields".into())),
             ]
         );
         assert_eq!(operand.terms.get("label"), Some(&Syntax::Blank));
@@ -1955,10 +2181,15 @@ mod tests {
             one("(?name ?this label: _ ... ?fields)").to_string(),
             "(?name ?this ... ?fields label: _)"
         );
-        // With nothing after it, it is the last part.
+        // With nothing after it, it applies to `_`, and is the last
+        // part.
         assert_eq!(
             one("(todo ?t list: ?l ...)").to_string(),
-            "(todo ?t ... list: ?l)"
+            "(todo ?t ... _ list: ?l)"
+        );
+        assert_eq!(
+            one("(todo ?t list: ?l ...)"),
+            one("(todo ?t ... _ list: ?l)")
         );
         // In a struct it is a key, and what follows it the value.
         assert_eq!(
@@ -2169,10 +2400,7 @@ mod tests {
                 "(xyz.todo/title {:of todo:1 :is \"Milk\"})",
                 "(xyz.todo/title todo:1 is: \"Milk\")",
             ),
-            (
-                "(dialog/position {:of ?b :after ?a})",
-                "(dialog/position ?b after: ?a)",
-            ),
+            ("(position {:of ?b :after ?a})", "(position ?b after: ?a)"),
             ("(f {:this ?t})", "(f this: ?t)"),
         ] {
             let (trees, written) = crate::parse_written(structured)?;
