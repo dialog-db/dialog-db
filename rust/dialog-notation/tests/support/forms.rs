@@ -13,8 +13,8 @@ pub const RETAG: &str = r#"(app/do {:effect #{(assert (?i :item/tag* ?b)) (retra
 /// needs escaping, nested structs and sets and tuples, a struct said in
 /// two orders, and a set that holds a member twice, which is refused.
 const EXTRA: &str = r#"
-(todo ?t state: :open)
-(todo state: :open of: ?t)
+(todo {:of ?t :state :open})
+(todo {:state :open :of ?t})
 (f 0 1 -1 3.5 -0.25 1e21 "text" "" "a\"b\\c\n" true false :label _ ?x)
 {:b 2 :a 1}
 {:a 1 :b 2}
