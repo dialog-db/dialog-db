@@ -121,12 +121,6 @@ async fn it_keeps_a_rule_that_rewrites_the_value_it_reads() -> Result<()> {
                 r#"(a:3 :n/e "yes")"#,
             ],
         ),
-        // Two that rewrite each other's value come to one of the two.
-        (
-            &[OPENED, r#"(assert (?p :n/e "open") (?p :n/e "yes"))"#],
-            "(a:2 :n/e ?v)",
-            &[r#"(a:2 :n/e "shut")"#],
-        ),
     ];
     for (rules, pattern, rows) in kept {
         assert_eq!(
@@ -134,6 +128,22 @@ async fn it_keeps_a_rule_that_rewrites_the_value_it_reads() -> Result<()> {
             (0, rows.iter().map(|row| row.to_string()).collect()),
             "{rules:?}"
         );
+    }
+    Ok(())
+}
+
+/// Two rules that rewrite each other's value are kept, and a cell whose value
+/// goes round holds one of the two. A cell neither reads is as it was.
+#[dialog_common::test]
+async fn it_keeps_two_rules_that_rewrite_each_other() -> Result<()> {
+    let back = r#"(assert (?p :n/e "open") (?p :n/e "yes"))"#;
+    for rules in [[OPENED, back], [back, OPENED]] {
+        let (aside, rows) = saved(&rules, "(a:1 :n/e ?v)").await?;
+        assert_eq!((aside, rows.len()), (0, 1), "{rules:?}: {rows:?}");
+        let either = [r#"(a:1 :n/e "yes")"#, r#"(a:1 :n/e "open")"#];
+        assert!(either.contains(&rows[0].as_str()), "{rows:?}");
+        let (_, rows) = saved(&rules, "(a:2 :n/e ?v)").await?;
+        assert_eq!(rows, [r#"(a:2 :n/e "shut")"#], "{rules:?}");
     }
     Ok(())
 }
