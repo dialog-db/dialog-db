@@ -133,9 +133,9 @@ const PRICE: &str = "(select (item:milk :grocery/price ?n))";
 /// The greatest offer of the shops an item is in, which one rule finds by
 /// each of them, or the quote of an item in any.
 const OFFERED: &str = "
-(claim :grocery/shop* :the demo.grocery/shop :as entity)
+(claim :grocery/shop :the demo.grocery/shop :as entity)
 (claim :grocery/offer :the demo.grocery/offer :as natural)
-(claim :grocery/offered* :the demo.grocery/offered :as natural)
+(claim :grocery/offered :the demo.grocery/offered :as natural)
 (claim :grocery/quote :the demo.grocery/quote :as natural)
 (claim :grocery/price :the demo.grocery/price :as natural)
 (deduce {:when #{(?i :grocery/shop* ?s) (?s :grocery/offer ?n)} :assert #{(?i :grocery/offered* ?n)}})

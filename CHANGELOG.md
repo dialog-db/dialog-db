@@ -3068,21 +3068,6 @@ not in the next.
   before. Nothing reports it yet
   ([#1228](https://github.com/dialog-db/dialog-db/issues/1228)).
 
-### A write reads the nodes its buffered writes go to together
-
-[#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
-
-When the writes buffered in an index node outgrow it, it hands the largest
-groups to its children. It read those children one after another, and over a
-remote each took a round trip. It now reads them together, level by level.
-
-What this changes for you:
-
-- A commit or a merge that has to fetch such nodes waits for fewer round trips.
-  The nodes it reads and the tree it writes are the same.
-
-Why: which children take writes is known before any of them is read.
-
 ### A value derived in several ways has the facts of each behind it
 
 [#2080](https://github.com/dialog-db/dialog-db/pull/2080), for [#2040](https://github.com/dialog-db/dialog-db/issues/2040).
@@ -3117,6 +3102,21 @@ new. The facts behind it are.
 - Nothing stored is rewritten and there is nothing to run. A replica on an
   older release holds the same facts, and may read another of the competing
   values from them until it is upgraded.
+
+### A write reads the nodes its buffered writes go to together
+
+[#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
+
+When the writes buffered in an index node outgrow it, it hands the largest
+groups to its children. It read those children one after another, and over a
+remote each took a round trip. It now reads them together, level by level.
+
+What this changes for you:
+
+- A commit or a merge that has to fetch such nodes waits for fewer round trips.
+  The nodes it reads and the tree it writes are the same.
+
+Why: which children take writes is known before any of them is read.
 
 ### A report on the rules says which layer it could not read
 

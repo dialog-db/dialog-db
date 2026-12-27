@@ -24,9 +24,9 @@ const CLAIMS: &str = "
 (claim :item/f :the demo.item/f :as boolean)
 (claim :item/g :the demo.item/g :as boolean)
 (claim :item/h :the demo.item/h :as boolean)
-(claim :item/in* :the demo.item/in :as entity)
+(claim :item/in :the demo.item/in :as entity)
 (claim :item/one :the demo.item/one :as natural)
-(claim :item/many* :the demo.item/many :as natural)
+(claim :item/many :the demo.item/many :as natural)
 (claim :item/last :the demo.item/last :as natural)
 (claim :item/like :the demo.item/like :as entity)";
 
