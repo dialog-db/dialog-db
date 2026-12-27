@@ -3753,7 +3753,7 @@ async fn it_writes_beside_a_value_that_may_be_missing_what_the_page_writes() -> 
 
 /// The outermost element of its layer that shows a missing value is left out,
 /// each value taken by itself on the page as it is written, so the order of the
-/// premises decides nothing, and an element that shows two such values is taken
+/// reads of such values decides nothing, and an element that shows two such values is taken
 /// wherever it stands. On a page opened then as on one open all along.
 #[dialog_common::test]
 async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> Result<()> {
@@ -3768,8 +3768,18 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
         "(?a :s/name (option ?n))",
         "(?a :s/at (option ?m))",
     ];
+    let three = [
+        "(?p :s/one _)",
+        "(?p :s/title (option ?t))",
+        "(?p :s/name (option ?n))",
+        "(?p :s/at (option ?m))",
+    ];
+    let record = [
+        "(?p :s/title _)",
+        "(?p :s/both {:k _ :n (option ?n) :m (option ?m)})",
+    ];
     // What is drawn with neither value, with `n`, with both, and with `m`.
-    let shown: [(&[&str], &str, [&str; 4]); 8] = [
+    let shown: [(&[&str], &str, [&str; 4]); 11] = [
         (
             &page,
             "[:main [:em [:u ?n] [:b ?m]]]",
@@ -3845,18 +3855,50 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
                 "<main><ul><li>e:1</li></ul></main>",
             ],
         ),
+        (
+            &three,
+            "[:main [:em [:u ?n] [:b ?t ?m]] [:i ?n]]",
+            [
+                "<main></main>",
+                "<main><i>N</i></main>",
+                "<main><em><u>N</u><b>TM</b></em><i>N</i></main>",
+                "<main></main>",
+            ],
+        ),
+        (
+            &row,
+            "[:main ... (distinct [:ul ?a ... (distinct [:li ?a [:em [:u ?n] [:b ?m]]])])]",
+            [
+                "<main><ul>e:1<li>e:1</li></ul></main>",
+                "<main><ul>e:1<li>e:1</li></ul></main>",
+                "<main><ul>e:1<li>e:1<em><u>N</u><b>M</b></em></li></ul></main>",
+                "<main><ul>e:1<li>e:1</li></ul></main>",
+            ],
+        ),
+        (
+            &record,
+            "[:main [:em [:u ?n] [:b ?m]] [:i ?m]]",
+            [
+                "<main></main>",
+                "<main></main>",
+                "<main><em><u>N</u><b>M</b></em><i>M</i></main>",
+                "<main><i>M</i></main>",
+            ],
+        ),
     ];
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, model::DOC).await?;
     write(
         &mut notebook,
-        r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1))"#,
+        r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1))
+           (assert (page:1 :s/one e:1)) (assert (page:1 :s/both {:k "k"}))"#,
     )
     .await?;
     let mut open = Vec::new();
     for (premises, view, drawn) in &shown {
-        for order in orders_of(premises) {
-            let mut body: Vec<String> = order.iter().map(ToString::to_string).collect();
+        for order in orders_of(&premises[1..]) {
+            let written = premises[..1].iter().chain(&order);
+            let mut body: Vec<String> = written.map(ToString::to_string).collect();
             body.push(format!("(?view = {view})"));
             let live = model::page(&notebook, &body)
                 .map_err(|refused| anyhow::anyhow!("{body:?}: {refused}"))?;
@@ -3867,16 +3909,23 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
         (0, ""),
         (
             1,
-            r#"(assert (page:1 :s/name "N")) (assert (e:1 :s/name "N"))"#,
+            r#"(assert (page:1 :s/name "N")) (assert (e:1 :s/name "N"))
+               (assert (page:1 :s/both {:k "k" :n "N"}))"#,
         ),
-        (2, r#"(assert (page:1 :s/at "M")) (assert (e:1 :s/at "M"))"#),
+        (
+            2,
+            r#"(assert (page:1 :s/at "M")) (assert (e:1 :s/at "M"))
+               (assert (page:1 :s/both {:k "k" :n "N" :m "M"}))"#,
+        ),
         (
             3,
-            r#"(retract (page:1 :s/name "N")) (retract (e:1 :s/name "N"))"#,
+            r#"(retract (page:1 :s/name "N")) (retract (e:1 :s/name "N"))
+               (assert (page:1 :s/both {:k "k" :m "M"}))"#,
         ),
         (
             0,
-            r#"(retract (page:1 :s/at "M")) (retract (e:1 :s/at "M"))"#,
+            r#"(retract (page:1 :s/at "M")) (retract (e:1 :s/at "M"))
+               (assert (page:1 :s/both {:k "k"}))"#,
         ),
     ];
     for (now, change) in changes {
