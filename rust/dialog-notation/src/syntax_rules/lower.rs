@@ -1115,6 +1115,20 @@ pub(super) fn written_as_rule(form: &Syntax) -> bool {
 /// the rule would write it, and it is no part of a rule
 /// ([`phase::expand::named`]).
 pub(super) fn template_named(form: &Syntax) -> Option<&Syntax> {
+    in_templates(form, &phase::expand::named)
+}
+
+/// The refusal of a `deduce` with its head first, or a `deduce*`, that
+/// `form`, a rule about syntax, writes for the form it is given
+/// ([`phase::expand::word::deduce::in_template`]): every use of the rule
+/// would be refused.
+pub(super) fn template_retired(form: &Syntax) -> Option<Error> {
+    in_templates(form, &phase::expand::word::deduce::in_template)
+}
+
+/// The first answer of `ask` of a form that `form`, a rule about syntax,
+/// writes in place of the one it is given.
+fn in_templates<'a, T>(form: &'a Syntax, ask: &dyn Fn(&'a Syntax) -> Option<T>) -> Option<T> {
     let mut open = vec![form.bare()];
     while let Some(part) = open.pop() {
         match part {
@@ -1125,9 +1139,9 @@ pub(super) fn template_named(form: &Syntax) -> Option<&Syntax> {
                         .any(|made| relation.as_label() == Some(made.written()))
                     && value.applies() == Some("quasiquote")
                     && let Some(made) = value.operand().and_then(|quoted| quoted.items.first())
-                    && let Some(name) = phase::expand::named(made.bare())
+                    && let Some(found) = ask(made.bare())
                 {
-                    return Some(name);
+                    return Some(found);
                 }
                 open.push(operator);
                 open.extend(&operand.items);

@@ -579,6 +579,68 @@ async fn it_refuses_a_rule_about_syntax_that_names_what_it_writes_inside() -> Re
     Ok(())
 }
 
+/// One whose template writes a rule in the short form of `deduce`, or a
+/// `deduce*`, is refused where the template is written: every use of it would
+/// be. Nothing of the text lands.
+#[dialog_common::test]
+async fn it_refuses_a_rule_about_syntax_that_writes_a_short_deduce() -> Result<()> {
+    let (reader, branch) = replica(vec![stored(&tree(HAIL)?, &[])?]).await?;
+    let before = branch.revision();
+    for (word, rest) in [
+        ("deduce", "(?t ?b ?x) (?t ?c ?x)"),
+        ("deduce", "(?t :app/greeting ?x) (?t ?c ?x)"),
+        ("deduce*", "[(?t ?b ?x)] (?t ?c ?x)"),
+        ("deduce", "?b ?c"),
+        ("deduce*", "?b ?c"),
+    ] {
+        let made = format!("({word} {rest})");
+        let text = format!(
+            "{GREETING} (deduce {{:when   #{{(?f :syntax-form `(app/pair ?b ?c))}}
+                                  :assert #{{(?f :syntax-expansion* `{made})}}}})"
+        );
+        let mut analyzer = Analyzer::new()?;
+        for checked in [
+            check(&analyzer, &branch, &text, &reader).await?,
+            check_forms(&analyzer, &branch, &text, &reader).await?,
+        ] {
+            let refusals: Vec<_> = checked.refusals().collect();
+            assert!(
+                matches!(refusals.as_slice(), [said] if matches!(said.refusal, Some(Error::Retired(..)))),
+                "{made}: {refusals:?}"
+            );
+            assert!(!(checked.steps().iter()).any(|step| matches!(step, Step::Syntax(_))));
+        }
+        let checked = check(&analyzer, &branch, &text, &reader).await?;
+        let applied = apply(&mut analyzer, &branch, &checked, &reader).await;
+        assert!(matches!(applied, Err(ApplyError::Refused(_))));
+        assert_eq!(branch.revision(), before);
+    }
+    Ok(())
+}
+
+/// One that a peer stored is refused where it is used, and stops nothing else:
+/// the branch opens, and a form beside it that no such rule takes lands.
+#[dialog_common::test]
+async fn it_refuses_the_use_of_a_stored_rule_that_writes_a_short_deduce() -> Result<()> {
+    let short = NAMING.replace(
+        "{:when #{(?t ?c ?x)} :assert #{(?t ?b ?x)} {}}",
+        "(?t ?b ?x) (?t ?c ?x)",
+    );
+    let (reader, branch) = replica(vec![stored(&tree(&short)?, &[])?]).await?;
+    let mut analyzer = Analyzer::new()?;
+    let used = format!("{GREETING} {PAIRED}");
+    let checked = check(&analyzer, &branch, &used, &reader).await?;
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(refusals.as_slice(), [said] if matches!(said.refusal, Some(Error::Retired(..)))),
+        "{refusals:?}"
+    );
+    let beside = format!("{GREETING} (assert (person:1 :app/greeting \"hi\"))");
+    let (checked, _) = run(&mut analyzer, &branch, &beside, &reader).await?;
+    assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+    Ok(())
+}
+
 /// One that a peer stored is used all the same, with a warning: the rule it
 /// writes is the one it would write without the name, and has none.
 #[dialog_common::test]
