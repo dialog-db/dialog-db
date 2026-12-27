@@ -32,7 +32,7 @@ use crate::syntax::{self, Parameters, Syntax};
 
 use super::core::Kind;
 use super::primitive::{Definition, Fact, Premise, Selector, The};
-use super::{keyword, member, option, typed};
+use super::{claim, keyword, member, option, typed};
 
 /// What a primitive form compiles to.
 #[derive(Debug, Clone)]
@@ -1073,17 +1073,17 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
     }
 }
 
-/// Whether `value` is of the type `kind`, the word of a cell's type
-/// ([`crate::compile::cells`]).
-fn is_of(value: &Value, kind: &str) -> bool {
+/// `value` as a cell of the type `kind`, the word of a cell's type
+/// ([`crate::compile::cells`]), holds it: a number written in any form that is
+/// a natural is that natural. `None` where no cell of the type holds it.
+fn held_as(value: &Value, kind: &str) -> Option<Value> {
     match (kind, value) {
         ("text", Value::String(_))
         | ("entity", Value::Entity(_))
         | ("bytes", Value::Bytes(_))
-        | ("boolean", Value::Boolean(_))
-        | ("natural", Value::UnsignedInt(_)) => true,
-        ("natural", Value::SignedInt(value)) => *value >= 0,
-        _ => false,
+        | ("boolean", Value::Boolean(_)) => Some(value.clone()),
+        ("natural", _) => claim::as_number(kind, value),
+        _ => None,
     }
 }
 
@@ -1117,6 +1117,16 @@ fn source_read(
     let known = crate::compile::cells(name).ok_or_else(|| {
         Error::Unsupported(format!("{tree}: `{name}` is no source of rows known here"))
     })?;
+    // The engine holds a cell to the value given it and says nothing of one it
+    // never is.
+    let held = |cell: &str, kind: &str, part: &Syntax| match part {
+        Syntax::Constant(value) => held_as(value, kind).map(Syntax::Constant).ok_or_else(|| {
+            Error::Refused(format!(
+                "{tree}: `:{cell}` is a value of the type `{kind}`, and {part} is none"
+            ))
+        }),
+        _ => Ok(part.clone()),
+    };
     let gives = || {
         let given = known.keys().filter(|cell| *cell != "of");
         given
@@ -1148,16 +1158,10 @@ fn source_read(
                 "{tree}: :{cell} {part}: a cell is a variable, `_` or a value"
             )));
         }
-        // The engine holds a cell to the value given it and says nothing of
-        // one it never is.
-        if let Syntax::Constant(value) = part
-            && !is_of(value, kind)
+        if terms
+            .insert(cell.clone(), held(cell, kind, part)?)
+            .is_some()
         {
-            return Err(Error::Refused(format!(
-                "{tree}: `:{cell}` is a value of the type `{kind}`, and {part} is none"
-            )));
-        }
-        if terms.insert(cell.clone(), part.clone()).is_some() {
             return Err(Error::Refused(format!(
                 "{tree} gives `:{cell}` twice: name it once, and tie another variable to it \
                  by `=`"
@@ -1165,7 +1169,8 @@ fn source_read(
         }
     }
     let label = syntax::entity(&format!("{name}:")).map(Syntax::Constant)?;
-    let items = vec![of.clone()];
+    let kind = known.get("of").copied().unwrap_or("entity");
+    let items = vec![held("of", kind, of)?];
     Ok(Syntax::Application(
         Box::new(label),
         Parameters { items, terms },
