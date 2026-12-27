@@ -62,7 +62,9 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
 use super::reference::BranchReference;
-use crate::{Cell, CommitError, PublishError, PullError, ResolveError, Revision, TreeReference};
+use crate::{
+    Cell, CommitError, PublishError, PullError, PushError, ResolveError, Revision, TreeReference,
+};
 
 /// What is owed at each mark a writer may leave the branch at.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -427,6 +429,15 @@ pub(crate) enum MarkError {
 }
 
 impl From<MarkError> for CommitError {
+    fn from(error: MarkError) -> Self {
+        match error {
+            MarkError::Resolve(error) => error.into(),
+            MarkError::Publish(error) => error.into(),
+        }
+    }
+}
+
+impl From<MarkError> for PushError {
     fn from(error: MarkError) -> Self {
         match error {
             MarkError::Resolve(error) => error.into(),
@@ -822,7 +833,10 @@ impl OwedCell {
     /// [`beside`](Self::beside) last answered it.
     pub(crate) fn awaits_migration(&self, mark: Option<&Revision>) -> bool {
         let at = mark.map(|mark| mark.edition);
-        let older = self.0.cell.read(|owed| owed.older.as_ref().map(|older| older.at));
+        let older = self
+            .0
+            .cell
+            .read(|owed| owed.older.as_ref().map(|older| older.at));
         older.flatten() == Some(at)
     }
 

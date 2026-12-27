@@ -248,8 +248,7 @@ async fn it_keeps_a_bound_past_64_bits_through_a_migration_on_a_volatile_branch(
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_keeps_a_bound_past_64_bits_through_a_migration_on_a_filesystem_branch() -> Result<()>
-{
+async fn it_keeps_a_bound_past_64_bits_through_a_migration_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     wide_bound_scenario(&session, &peer).await

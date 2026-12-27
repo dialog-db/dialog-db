@@ -23,7 +23,8 @@ use dialog_query::{
 };
 use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
 use dialog_varsig::Principal as _;
-use futures_util::TryStreamExt as _;
+use futures_util::channel::mpsc::unbounded;
+use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt as _};
 use ruzstd::decoding::StreamingDecoder;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -31,10 +32,11 @@ use std::path::Path;
 use std::{fs, io};
 use tempfile::TempDir;
 
+use crate::helpers::arrive;
 use crate::rules::source_attr;
 use crate::{
-    Branch, CommitError, Download, Entry, Migrated, Migration, Repository, RepositoryExt as _,
-    RuleError, StoredRule,
+    Branch, CommitError, Download, Entry, Migrated, Migration, PushError, ReplicateError,
+    Replicated, Repository, RepositoryExt as _, RuleError, StoredRule,
 };
 
 const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");
@@ -547,6 +549,95 @@ async fn it_migrates_again_what_an_older_device_pushes() -> Result<()> {
         let again = store.migrate(&main).await?;
         assert!(again.is_empty(), "{again:?}");
     }
+    Ok(())
+}
+
+/// A push is refused until the migration, as a commit is, so a head of this
+/// release that reaches a peer holds no rule that waits. Replication goes on
+/// pulling, says it once, and pushes after the migration.
+#[dialog_common::test]
+async fn it_refuses_a_push_until_the_migration() -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    let main = store.branch("main").await?;
+    let shared = store.branch("shared").await?;
+    let refused = main.push().to(&shared).perform(&store.session).await;
+    assert!(
+        matches!(refused, Err(PushError::NeedsMigration { .. })),
+        "{refused:?}"
+    );
+    shared.refresh(&store.session).await?;
+    assert_eq!(shared.revision(), None, "nothing is pushed");
+
+    main.set_upstream(&shared).perform(&store.session).await?;
+    let (tick, ticks) = unbounded();
+    let every = main.replicate(Download::MinimalRanges).every(ticks);
+    let mut done = Box::pin(every.perform(&store.session));
+    for _ in 0..3 {
+        tick.unbounded_send(())?;
+    }
+    let told = done.next().await;
+    assert!(
+        matches!(
+            told,
+            Some(Err(ReplicateError::Push(PushError::NeedsMigration { .. })))
+        ),
+        "{told:?}"
+    );
+    // Nothing more is told, however often the host ticks.
+    assert!(done.next().now_or_never().is_none());
+    store.migrate(&main).await?;
+    tick.unbounded_send(())?;
+    let pushed = done.next().await;
+    assert!(
+        matches!(&pushed, Some(Ok(Replicated::Pushed(head))) if Some(head) == main.revision().as_ref()),
+        "{pushed:?}"
+    );
+    shared.refresh(&store.session).await?;
+    assert_eq!(shared.revision(), main.revision());
+    Ok(())
+}
+
+/// A peer may write a head of this release with rules of an earlier one in it
+/// all the same. It brings no migration back: they wait, a read says so, and a
+/// commit goes on. A migration called by hand converts them, once.
+#[dialog_common::test]
+async fn it_commits_beside_older_rules_in_a_head_of_this_release() -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    let old = store.branch("main").await?;
+    let mut rules = Changes::new();
+    for of in store.stored(&old).await? {
+        let facts = old.claims().select(Selector::new().of(of));
+        let facts = facts.to_owned().perform(&store.session).await?;
+        let facts: Vec<Fact> = facts.try_collect().await?;
+        for fact in facts {
+            rules.associate(fact.the, fact.of, fact.is, Cardinality::Many);
+        }
+    }
+    let peer = store.branch("peer").await?;
+    arrive(&peer, &store.session, rules).await?;
+    peer.refresh(&store.session).await?;
+
+    let mine = store.branch("mine").await?;
+    store.writes(&mine, "user/name", "user:ann", "Ann").await?;
+    for _ in 0..2 {
+        store.pull(&mine, &peer).await?;
+        assert!(!mine.needs_migration(&store.session).await?);
+        store.writes(&mine, "user/name", "user:cat", "Cat").await?;
+    }
+    let waits = |reason: &RuleError| matches!(reason, RuleError::Older { .. });
+    let missed = store.missed(&mine).await?;
+    assert!(missed.iter().any(waits), "a read says so: {missed:?}");
+    let cat: [(&str, &str, &[&str]); 1] = [("out/label", "user:cat", &[])];
+    store.holds(&mine, &cat, "the rules wait").await?;
+
+    let migrated = store.migrate(&mine).await?;
+    assert_eq!(migrated.rules.reinstalled.len(), 5, "{migrated:?}");
+    assert_eq!(store.missed(&mine).await?, vec![]);
+    store.writes(&mine, "user/name", "user:eve", "Eve").await?;
+    let eve: [(&str, &str, &[&str]); 1] = [("out/label", "user:eve", &["Eve"])];
+    store.holds(&mine, &eve, "converted, they fire").await?;
+    let again = store.migrate(&mine).await?;
+    assert!(again.is_empty(), "{again:?}");
     Ok(())
 }
 

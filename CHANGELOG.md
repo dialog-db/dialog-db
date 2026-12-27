@@ -37,8 +37,10 @@ if branch.needs_migration(&env).await?
 What this changes for you:
 
 - Until a branch 0.5.0 wrote is migrated, a commit on it is refused with
-  `CommitError::NeedsMigration`. Reads and pulls go on. Its rules answer
-  nothing and fire for nothing meanwhile.
+  `CommitError::NeedsMigration`, and a push of it with
+  `PushError::NeedsMigration`. Reads and pulls go on. Its rules answer nothing
+  and fire for nothing meanwhile. `Branch::replicate` goes on pulling, says so
+  once, and pushes after the migration.
 - After a pull ask `needs_migration` again. It answers from what the replica
   holds, with no round trip. A read of what such a rule concludes reports it,
   `Entry::RuleSkipped` with `RuleError::Older`.

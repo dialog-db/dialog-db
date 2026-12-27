@@ -23,7 +23,8 @@
 //! is under, is not what this release gives it. [`Branch::migrate`] is the
 //! whole move for a branch such a release wrote, and until it ran a commit on
 //! the branch is refused with [`CommitError::NeedsMigration`], while reads and
-//! pulls go on. Whether it has to run is said by this replica's own record of
+//! pulls go on, and a push of it is refused as well
+//! ([`PushError::NeedsMigration`](crate::PushError::NeedsMigration)). Whether it has to run is said by this replica's own record of
 //! where its rules last ran, and of a pull that brought what such a release
 //! wrote since: the migration runs again then, over what came.
 //!
@@ -72,6 +73,7 @@ use crate::placement::{Declared, branch_tree_attr, declared, layer_type_attr};
 use crate::repository::archive::persist;
 use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::commit::Commit;
+use crate::repository::branch::induction::MarkError;
 use crate::repository::branch::transaction::awaits_migration;
 use crate::repository::branch::upgrade::{Decoded, Read, convert};
 use crate::rules::{is_rule_attribute, source_attr};
@@ -258,15 +260,28 @@ impl Branch {
         let Some(head) = self.revision() else {
             return Ok(false);
         };
-        let mark = self.owed().beside(self.induction_cell(), Some(&head), env);
-        let mark = mark.await?.map(|(mark, _)| mark);
-        if awaits_migration(self.owed(), mark.as_ref(), &head) {
+        if self.rules_await_migration(&head, env).await? {
             return Ok(true);
         }
         Ok(self
             .storage_encoding(env)
             .await?
             .is_some_and(|encoding| encoding != NUMBER_BAND))
+    }
+
+    /// Whether the rules an earlier release stored on this branch have yet to
+    /// be migrated, by this replica's own record alone.
+    pub(crate) async fn rules_await_migration<Env>(
+        &self,
+        head: &Revision,
+        env: &Env,
+    ) -> Result<bool, MarkError>
+    where
+        Env: Provider<Resolve> + ConditionalSync,
+    {
+        let mark = self.owed().beside(self.induction_cell(), Some(head), env);
+        let mark = mark.await?.map(|(mark, _)| mark);
+        Ok(awaits_migration(self.owed(), mark.as_ref(), head))
     }
 
     /// Rewrite the head's tree under `value_encoding` and publish the

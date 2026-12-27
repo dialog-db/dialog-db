@@ -104,6 +104,19 @@ pub enum ReplicateError {
     Push(#[from] PushError),
 }
 
+impl PushError {
+    /// Whether an upstream was refused the push until the branch is migrated.
+    pub(crate) fn awaits_migration(&self) -> bool {
+        match self {
+            PushError::NeedsMigration { .. } => true,
+            PushError::Partial { unreached, .. } => {
+                unreached.iter().any(|(_, error)| error.awaits_migration())
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Why where a contact is reached could not be learned.
 #[derive(Error, Debug)]
 pub enum DiscoverContactError {
@@ -944,6 +957,16 @@ pub enum PushError {
     #[error("Branch {branch} has no upstream")]
     BranchHasNoUpstream {
         /// The local branch with no configured upstream.
+        branch: String,
+    },
+
+    /// The branch holds what an earlier release wrote and has yet to be
+    /// migrated, for which a commit on it is refused too
+    /// ([`CommitError::NeedsMigration`]). Nothing is sent. Run
+    /// [`Branch::migrate`](crate::Branch::migrate) first.
+    #[error("Branch {branch} must be migrated before it is pushed")]
+    NeedsMigration {
+        /// The local branch.
         branch: String,
     },
 

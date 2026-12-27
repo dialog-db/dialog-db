@@ -15,6 +15,7 @@ use futures_util::stream::BoxStream;
 use futures_util::stream::LocalBoxStream;
 use futures_util::stream::{self, Pending, SelectAll};
 use futures_util::{Stream, StreamExt as _};
+use std::mem;
 
 use super::resolve::resolve;
 use crate::{
@@ -50,6 +51,11 @@ pub enum Replicated {
 /// waiting to be watched again are pulled from on the host's
 /// [`every`](Self::every) ticks. Each tick also pushes the branch's own
 /// commits.
+///
+/// A branch that has yet to be migrated from an earlier release is pulled into
+/// and not pushed: the stream says so once,
+/// [`PushError::NeedsMigration`](crate::PushError::NeedsMigration), and pushes
+/// at the first tick or pull after the migration.
 ///
 /// The stream does the work only while it is read, and holds nothing of
 /// the environment but the borrow: a host that stops reading it pauses
@@ -259,6 +265,7 @@ where
             let mut unsupported: Vec<Target> = Vec::new();
             let mut rewatch = Rewatch::default();
             let mut local = false;
+            let mut waits = false;
             if pull {
                 if let Err(error) = resolve(branch, env).await {
                     yield Err(ReplicateError::from(crate::PullError::from(error)));
@@ -277,7 +284,7 @@ where
             }
 
             // Catch up once, as the stream begins.
-            for item in sync(branch, env, pull, push, true, &download).await {
+            for item in sync(branch, env, pull, push, true, &download, &mut waits).await {
                 yield item;
             }
 
@@ -291,13 +298,13 @@ where
                     // it.
                     Event::Observed(target, Ok(Observation::Advanced(_) | Observation::Stale)) => {
                         rewatch.delivered(&target);
-                        for item in sync(branch, env, pull, push, false, &download).await {
+                        for item in sync(branch, env, pull, push, false, &download, &mut waits).await {
                             yield item;
                         }
                     }
                     Event::Observed(target, Ok(Observation::Diverged)) => {
                         rewatch.delivered(&target);
-                        for item in sync(branch, env, pull, push, true, &download).await {
+                        for item in sync(branch, env, pull, push, true, &download, &mut waits).await {
                             yield item;
                         }
                     }
@@ -306,7 +313,7 @@ where
                     // so no tick asks where it stands: ask now.
                     Event::Observed(_, Err(error)) => {
                         yield Err(error.into());
-                        for item in sync(branch, env, pull, push, true, &download).await {
+                        for item in sync(branch, env, pull, push, true, &download, &mut waits).await {
                             yield item;
                         }
                     }
@@ -334,7 +341,7 @@ where
                             }
                         }
                         let confirm = pull && (local || !unwatched.is_empty());
-                        for item in sync(branch, env, confirm, push, confirm, &download).await {
+                        for item in sync(branch, env, confirm, push, confirm, &download, &mut waits).await {
                             yield item;
                         }
                     }
@@ -424,6 +431,10 @@ where
 /// Unless `confirm`, a remote upstream is not asked where it stands: the
 /// head last recorded for it, which a watch keeps current, is merged and
 /// pushed onto.
+///
+/// A push refused until the branch is migrated is told where `waits` does not
+/// say it was: it fails without asking any upstream, and goes on failing until
+/// the application migrates the branch.
 async fn sync<Env>(
     branch: &Branch,
     env: &Env,
@@ -431,6 +442,7 @@ async fn sync<Env>(
     push: bool,
     confirm: bool,
     download: &Download,
+    waits: &mut bool,
 ) -> Vec<Result<Replicated, ReplicateError>>
 where
     Env: ResolveEnv
@@ -465,9 +477,12 @@ where
         } else {
             branch.push().perform(env).await
         };
+        let awaits = matches!(&pushed, Err(error) if error.awaits_migration());
+        let told = mem::replace(waits, awaits);
         match pushed {
             Ok(Some(revision)) => done.push(Ok(Replicated::Pushed(revision))),
             Ok(None) => {}
+            Err(_) if told && awaits => {}
             Err(error) => done.push(Err(error.into())),
         }
     }

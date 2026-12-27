@@ -19,7 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{Firing, Reads, RuleEnv, arrivals, induce, read_triggers, awaits_migration};
+use super::induce::{Firing, Reads, RuleEnv, arrivals, awaits_migration, induce, read_triggers};
 use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;

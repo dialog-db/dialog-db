@@ -155,6 +155,11 @@ impl Push<'_> {
     ///   the last sync, or our head does not hold the upstream's (a reset
     ///   moved it behind); pull to integrate before pushing again.
     ///
+    /// - `Err(PushError::NeedsMigration)`: the branch holds what an earlier
+    ///   release wrote and has yet to be migrated, as a commit on it is refused
+    ///   for. A head this release pushes holds no rule of an earlier one, which
+    ///   is what a pull of it goes by. Nothing is sent, and no upstream asked.
+    ///
     /// For remote upstream, bytes land on the remote in reference order
     /// — blob bytes and spilled values, then by-reference frontier
     /// subtrees, then held novelty children-before-parents, then the
@@ -457,6 +462,13 @@ where
         // an idle branch does no push I/O.
         if Some(&revision.tree) == base.as_ref() {
             return Ok(Some(revision));
+        }
+
+        // Asked of this replica's own record, before any upstream is.
+        if branch.rules_await_migration(&revision, env).await? {
+            return Err(PushError::NeedsMigration {
+                branch: branch.name().to_string(),
+            });
         }
 
         match &upstream_state {

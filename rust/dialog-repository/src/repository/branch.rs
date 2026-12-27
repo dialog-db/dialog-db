@@ -209,6 +209,8 @@ mod long_recursion_tests;
 mod long_rule_tests;
 #[cfg(test)]
 mod many_negated_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod migrate_once_tests;
 #[cfg(test)]
 mod missed_cycle_race_tests;
 #[cfg(test)]
@@ -264,6 +266,8 @@ mod review_port_a_7_tests;
 mod review_port_a_tests;
 #[cfg(test)]
 pub(crate) mod rewritten_fact_tests;
+#[cfg(test)]
+mod rule_arrival_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
 #[cfg(test)]
@@ -330,10 +334,6 @@ mod unparsed_key_tests;
 mod unread_record_tests;
 #[cfg(test)]
 mod untriggered_effect_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod migrate_once_tests;
-#[cfg(test)]
-mod rule_arrival_tests;
 #[cfg(test)]
 mod upgrade_unsettled_tests;
 #[cfg(test)]
