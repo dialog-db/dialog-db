@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a rule is one entity in whichever form it is written
 
-For [#1541](https://github.com/dialog-db/dialog-db/issues/1541).
+[#2007](https://github.com/dialog-db/dialog-db/pull/2007), for [#1541](https://github.com/dialog-db/dialog-db/issues/1541).
 
 A constant or a variable that `=` ties in a rule's premises is put in its place
 before the rule is stored. This was so of a `concept` and of a `deduce` with its
