@@ -11,11 +11,13 @@ use anyhow::Result;
 use dialog_corpus::{Entity, Relation as CorpusRelation, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::concept::descriptor::ConceptConclusion;
+use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
 use dialog_query::{
-    AttributeQuery, AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Proposition,
-    Relation, Term,
+    AttributeQuery, AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Parameters,
+    Proposition, Relation, Term,
 };
 use serde_json::{Value as Json, json};
 
@@ -404,5 +406,206 @@ async fn it_follows_whether_a_fact_of_a_cycle_was_deduced() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+/// `ring/a` of every thing, one value of each and only a text: as a premise
+/// that asks whether it was deduced, and as a concept, whose recursion is
+/// carried on from change to change.
+fn typed(deduced: bool) -> Result<(PremiseQuery, ConceptQuery)> {
+    let text = || Term::<String>::var("value");
+    let read = AttributeQuery::new(
+        Term::from(relation("ring/a")),
+        Term::<Entity>::var("this"),
+        text().into(),
+        Term::blank(),
+        Some(Cardinality::One),
+    );
+    let premise = PremiseQuery::new(
+        vec![read.with_deduced(Term::from(deduced)).into()],
+        ["this", "value"],
+    )?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("value".into(), text().into());
+    let predicate = serde_json::from_value(json!({
+        "with": { "value": { "the": "ring/a", "as": "text:", "cardinality": "one" } }
+    }))?;
+    Ok((premise, ConceptQuery { predicate, terms }))
+}
+
+/// A live read that asks whether a fact of a cycle was deduced, and reads one
+/// type of it, holds what one asked anew answers: also where a change leaves
+/// every row of the cycle as it was, and moves only what is stored beside them.
+#[dialog_common::test]
+async fn it_follows_a_cycle_asked_by_a_type() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repository = test_repo(&session, &peer).await;
+    let mut answered = [0, 0];
+    for deduced in [true, false] {
+        let branch = repository.branch(format!("typed-{deduced}"));
+        let branch = branch.open().perform(&session).await?;
+        install(&branch, &session, &ring()?).await?;
+        let (premise, concept) = typed(deduced)?;
+        let mut by_premise = branch.subscribe(premise.clone());
+        let mut by_concept = branch.subscribe(concept.clone());
+        let number = AttributeStatement {
+            is: Value::from(7u128),
+            ..claim("ring/a", "a", "")
+        };
+        let turns = [
+            (claim("ring/source", "a", "one"), true),
+            (claim("ring/source", "b", "two"), true),
+            (claim("ring/a", "a", "one"), true),
+            (number.clone(), true),
+            (claim("ring/a", "c", "three"), true),
+            (claim("ring/source", "a", "one"), false),
+            (number, false),
+            (claim("ring/a", "a", "one"), false),
+        ];
+        for (turn, (change, holds)) in turns.into_iter().enumerate() {
+            let transaction = branch.transaction();
+            let transaction = match holds {
+                true => transaction.assert(change),
+                false => transaction.retract(change),
+            };
+            transaction.commit().publish().perform(&session).await?;
+            by_premise.poll(&session).await?;
+            by_concept.poll(&session).await?;
+            let anew: Vec<PremiseRow> = branch
+                .query()
+                .select(premise.clone())
+                .perform(&session)
+                .try_vec()
+                .await?;
+            let anew = spelled(anew, &["this", "value"]);
+            let held = spelled(by_premise.results().to_vec(), &["this", "value"]);
+            assert_eq!(held, anew, "premise, {deduced} after {turn}");
+            let told = |rows: &[ConceptConclusion]| {
+                let mut told: Vec<String> = rows.iter().map(|row| format!("{row:?}")).collect();
+                told.sort();
+                told
+            };
+            let fresh: Vec<ConceptConclusion> = branch
+                .query()
+                .select(concept.clone())
+                .perform(&session)
+                .try_vec()
+                .await?;
+            assert_eq!(
+                told(by_concept.results()),
+                told(&fresh),
+                "concept, {deduced} after {turn}"
+            );
+            assert!(
+                fresh.len() >= anew.len(),
+                "{deduced} after {turn}: {anew:?}"
+            );
+            answered[usize::from(deduced)] += anew.len();
+        }
+    }
+    assert!(answered.iter().all(|rows| *rows > 0), "{answered:?}");
+    Ok(())
+}
+
+/// `ring/a` of a thing read four ways at once: whether each fact was deduced
+/// and in which layer it is, every value, and the one value it elects.
+fn every_way() -> Result<PremiseQuery> {
+    let read = |value: &str, cardinality| {
+        AttributeQuery::new(
+            Term::from(relation("ring/a")),
+            Term::<Entity>::var("this"),
+            Term::var(value),
+            Term::blank(),
+            Some(cardinality),
+        )
+    };
+    Ok(PremiseQuery::new(
+        vec![
+            read("each", Cardinality::Many)
+                .with_deduced(Term::var("deduced"))
+                .into(),
+            read("each", Cardinality::Many)
+                .with_layer(Term::var("layer"))
+                .into(),
+            read("other", Cardinality::Many).into(),
+            read("elected", Cardinality::One).into(),
+        ],
+        ["this", "each", "deduced", "layer", "other", "elected"],
+    )?)
+}
+
+/// What a live read keeps of a cycle from one change to the next still says
+/// whether each fact was deduced and which layer it is in, as a read asked
+/// anew does, where one query reads the cycle several ways and the ways share
+/// the rows kept of it. The cycle itself is followed beside it, carried from
+/// change to change.
+#[dialog_common::test]
+async fn it_follows_a_cycle_read_several_ways_at_once() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repository = test_repo(&session, &peer).await;
+    let branch = repository.branch("ways").open().perform(&session).await?;
+    install(&branch, &session, &ring()?).await?;
+    let ways = ["this", "each", "deduced", "layer", "other", "elected"];
+    let concept = |cardinality: &str| -> Result<ConceptQuery> {
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("value".into(), Term::var("value"));
+        let predicate = serde_json::from_value(json!({
+            "with": { "value": { "the": "ring/a", "as": "text:", "cardinality": cardinality } }
+        }))?;
+        Ok(ConceptQuery { predicate, terms })
+    };
+    let concepts = [concept("one")?, concept("many")?];
+    let mut asked = branch.subscribe(every_way()?);
+    let mut carried = concepts.clone().map(|query| branch.subscribe(query));
+
+    let mut state = 0x51ed_270b_9f4a_7c15u64;
+    let mut roll = |among: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as usize % among
+    };
+    let (mut deduced, mut written) = (0, 0);
+    for turn in 0..60 {
+        let the = ["ring/source", "ring/a", "ring/b"][roll(3)];
+        let fact = claim(the, ["a", "b"][roll(2)], ["one", "two", "three"][roll(3)]);
+        let transaction = branch.transaction();
+        let transaction = match roll(5) < 3 {
+            true => transaction.assert(fact),
+            false => transaction.retract(fact),
+        };
+        transaction.commit().publish().perform(&session).await?;
+
+        asked.poll(&session).await?;
+        let anew = branch
+            .query()
+            .select(every_way()?)
+            .perform(&session)
+            .try_vec()
+            .await?;
+        let anew = spelled(anew, &ways);
+        assert_eq!(spelled(asked.results().to_vec(), &ways), anew, "{turn}");
+        deduced += anew.iter().filter(|row| row.contains("true")).count();
+        written += anew.iter().filter(|row| row.contains("false")).count();
+
+        for (live, query) in carried.iter_mut().zip(&concepts) {
+            live.poll(&session).await?;
+            let told = |rows: &[ConceptConclusion]| {
+                let mut told: Vec<String> = rows.iter().map(|row| format!("{row:?}")).collect();
+                told.sort();
+                told
+            };
+            let anew: Vec<ConceptConclusion> = branch
+                .query()
+                .select(query.clone())
+                .perform(&session)
+                .try_vec()
+                .await?;
+            assert_eq!(told(live.results()), told(&anew), "carried, {turn}");
+        }
+    }
+    assert!(deduced > 0 && written > 0, "{deduced} {written}");
     Ok(())
 }

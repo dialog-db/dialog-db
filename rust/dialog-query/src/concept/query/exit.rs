@@ -150,7 +150,19 @@ impl Exit {
             return Ok(exit);
         }
         let rows = match rules.continuation() {
-            Some(continuation) => continuation.rows(concept, analysis, env, descent).await?,
+            Some(continuation) => {
+                // One carried over a change answers for what the change moved
+                // alone. Two reads need every row: one that adds the stored
+                // claims of a type below, where one may change and no row
+                // does, and one whose rows are kept, for reads that ask of
+                // every thing.
+                let typed = matches!(&reading, Exiting::Elected { lens: Some(_), .. });
+                let continuation = match typed || descent.keeps() {
+                    true => continuation.clone().whole(),
+                    false => continuation.clone(),
+                };
+                continuation.rows(concept, analysis, env, descent).await?
+            }
             None => fixpoint::evaluate_within(concept, analysis, env, descent).await?,
         };
         // The cycle holds the newest stored value of a cell, whatever its
