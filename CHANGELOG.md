@@ -73,6 +73,11 @@ retraction that named another was the one use that did not.
 
 #### Compatibility and migration
 
+- A rule whose head elects a field, into a claim that lists cases (#2096), is
+  another rule where it is defined again: the reads of its candidates are held
+  to the cases. Nothing is rewritten. One stored before goes on as it was
+  until its document is evaluated again, and the one before it is then to be
+  retracted, as for any rule that changes.
 - Nothing stored is rewritten. A stored rule that retracts through a relation of
   one value now takes the last value alone, by the count it was stored with. To
   have it take any, submit it again with a star.
@@ -3751,6 +3756,30 @@ switched off what worked before the peer's rule came.
 - An older release reading the same branch still counts from the last
   write, so until every replica is upgraded two may set aside different
   rules of one cycle. Nothing stored differs by it.
+
+### Breaking: a rule whose head elects a field is judged by the claim of what it concludes
+
+For [#2096](https://github.com/dialog-db/dialog-db/issues/2096).
+
+`(assert (?s :s/pick {:rank (min ?r) :state ?c}) premise…)` keeps one record
+of a subject, the one of the least `:rank`. What it wrote was not compared
+with the claim of `:s/pick`. Now it is, as for a head that elects nothing.
+
+What this changes for you:
+
+- A field that lists its cases may elect, `:state (min ?c)`, where `?c` is
+  read from one that lists the same or fewer. It was refused, and the message
+  asked for `([:a :b] ?c)`, which was refused with the same message.
+- A record with a case the claim does not list is no candidate. One that a
+  peer wrote could be elected, and the subject then answered nothing though
+  it had a record that is listed.
+- **Refused, and taken before:** a field that lists a case the claim does not,
+  or that is read as `any` where the claim lists cases (`Error::Unlisted`),
+  and a value of another type, a text where the claim says `natural`
+  (`Error::Mistyped`). Each is refused in the words the rule is written in.
+
+Why: a rule that is accepted has to conclude what its claim says, and what a
+message advises has to be accepted.
 
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
