@@ -22,12 +22,12 @@
 ; sequence, every block keyed by a fractional position, in document order.
 
 ; The notebook's title.
-(claim (:notebook/title text) :xyz.example.notebook/title)
+(claim :notebook/title :the xyz.example.notebook/title :as text)
 
 ; The notebook's blocks, in document order: a positional relation, each
 ; block under its position, `xyz.example.notebook/<position>`. `pick: :all`
 ; per entry in the YAML (line 55), so the renderer iterates the entries.
-(claim (:notebook/at* {position entity}) :xyz.example.notebook)
+(claim :notebook/at* :the xyz.example.notebook :as {position entity})
 
 ; Where a block sits, as the sequence and the document edge say.
 ;
@@ -52,7 +52,7 @@
 ; deduction folds by `count` alone, so the first entry is not a `min`.
 
 ; A block's position, derived or stored.
-(claim (:block/at* text) :xyz.example.notebook.block/at)
+(claim :block/at* :the xyz.example.notebook.block/at :as text)
 
 ; Where a block inserted in this commit sits: derived, never stored. Derived
 ; from the block's neighbours, which may be blocks inserted in the same
@@ -61,7 +61,7 @@
 ; in the commit, so outside one it is empty.
 
 ; The position an insert in this commit derives for its block.
-(claim (:block/inserted-at* text) :xyz.example.notebook.block/inserted-at)
+(claim :block/inserted-at* :the xyz.example.notebook.block/inserted-at :as text)
 
 ; An entry of a block that is not the block's first: some entry of the same
 ; block sorts before it. A sequence written before the placement rules can
@@ -72,7 +72,7 @@
 ; unstratified.
 
 ; A position a block holds besides its first.
-(claim (:block/stray-at* text) :xyz.example.notebook.block/stray-at)
+(claim :block/stray-at* :the xyz.example.notebook.block/stray-at :as text)
 
 ; Both entries are read through the block, never through the notebook: the
 ; second read names its notebook `?other` and the two are compared after,
@@ -103,12 +103,12 @@
 ; placement lands still belongs somewhere.
 
 ; The notebook this block belongs to.
-(claim (:block/notebook entity) :xyz.example.notebook.block/notebook)
+(claim :block/notebook :the xyz.example.notebook.block/notebook :as entity)
 
 ; The block's markdown source.
-(claim (:block/source text) :xyz.example.notebook.block/source)
+(claim :block/source :the xyz.example.notebook.block/source :as text)
 
-(claim (:notebook/block {:notebook entity :source text}) :demo.notebook/block)
+(claim :notebook/block :the demo.notebook/block :as {:notebook entity :source text})
 ; One markdown block of a notebook, read whole.
 (concept (?b :notebook/block {:notebook ?n :source ?s})
   (?b :block/notebook ?n :block/source ?s))
@@ -120,7 +120,7 @@
 ; still a block.
 
 ; The following block, or `case:none` at the tail.
-(claim (:block/next* entity) :xyz.example.notebook.block/next)
+(claim :block/next* :the xyz.example.notebook.block/next :as entity)
 
 ; Not the space shell. This library once re-pointed `id:tonk/space` at a
 ; notebook model, so installing it replaced the space home. A library that
@@ -143,16 +143,16 @@
 ; the name is written as the attribute tonk reads, `db.name/referent`.
 
 ; The entity a name refers to.
-(claim (:name/referent entity) :db.name/referent)
+(claim :name/referent :the db.name/referent :as entity)
 
 ; What an element is for.
-(claim (:element/description text) :xyz.tonk.element/description)
+(claim :element/description :the xyz.tonk.element/description :as text)
 
 ; An element's methods, keyed by name. Core's `element` holds four
 ; collections under four keys (methods, properties, attributes, events),
 ; each a relation of its own, of which this library writes the methods.
 ; YAML 211-301.
-(claim (:element/method {text text}) :xyz.tonk.element.method)
+(claim :element/method :the xyz.tonk.element.method :as {text text})
 
 ; GAP: text spanning lines and holding `"` and `\`. Every method is a
 ; JavaScript text over several lines; the escapes are Clojure's, which the
@@ -285,9 +285,9 @@
 ; concept over `repo` and `branch`, and its views collide with theirs. YAML 395.
 
 ; The space repository, picked off the site entity.
-(claim (:site/repo text) :xyz.tonk.site/repo)
+(claim :site/repo :the xyz.tonk.site/repo :as text)
 
-(claim (:notebook/index-route {:repo text :branch text}) :xyz.tonk.notebook/index-route)
+(claim :notebook/index-route :the xyz.tonk.notebook/index-route :as {:repo text :branch text})
 ; The notebook index (`/space/{repo}/notebook`): the space repository and
 ; branch, picked off the site entity.
 (concept (?site :notebook/index-route {:repo ?repo :branch ?branch})
@@ -309,9 +309,9 @@
 ; GAP: a concept pinned to an entity, `this: tonk:notebook/route`. YAML 442.
 
 ; The notebook entity from the path, picked off the site.
-(claim (:site/entity entity) :xyz.tonk.site/entity)
+(claim :site/entity :the xyz.tonk.site/entity :as entity)
 
-(claim (:notebook/route {:entity entity :repo text :branch text}) :xyz.tonk.notebook/route)
+(claim :notebook/route :the xyz.tonk.notebook/route :as {:entity entity :repo text :branch text})
 ; A single notebook page (`/space/{repo}/notebook/{entity}`): the notebook
 ; entity, the space repository and branch, picked off the site entity.
 (concept (?site :notebook/route {:entity ?entity :repo ?repo :branch ?branch})
@@ -333,8 +333,8 @@
 ; follows, or `tonk:notebook/edge` at the document head. Only the chain's
 ; last block consults `prev`; the others take their bound from their
 ; successor.
-(claim (:block/insert {:notebook entity :source text :next entity :prev entity})
-  :xyz.example.notebook.command/insert)
+(claim :block/insert :the xyz.example.notebook.command/insert
+  :as {:notebook entity :source text :next entity :prev entity})
 
 ; Create a notebook from the index's heading switcher: the switcher's create
 ; row fires it, with only a title. (No form follows in the YAML: the
@@ -369,8 +369,8 @@
 
 ; Set a notebook's title from its leading heading: the notebook entity,
 ; and the heading text, without its `#` markers.
-(claim (:notebook/retitle {:subject entity :title text})
-  :xyz.example.notebook.command/retitle)
+(claim :notebook/retitle :the xyz.example.notebook.command/retitle
+  :as {:subject entity :title text})
 
 ; Said from the command palette on a notebook's page, "rename to Plans"
 ; renames that notebook: the notebook the page shows is derived onto the
@@ -383,7 +383,7 @@
 ; GAP: a concept named by an entity, `concept: tonk:notebook/route`. YAML 604.
 
 ; The notebook entity a retitle's intent renames.
-(claim (:retitle/subject entity) :xyz.example.notebook.retitle/subject)
+(claim :retitle/subject :the xyz.example.notebook.retitle/subject :as entity)
 
 ; The notebook a page shows is the one a retitle from its palette renames.
 (deduce (?i :retitle/subject ?n)
@@ -402,7 +402,7 @@
 
 ; The notebook a followed retitle renamed, as its invocation's output, kept
 ; in `session:`.
-(claim (:notebook/retitled entity) :xyz.tonk.invocation/output)
+(claim :notebook/retitled :the xyz.tonk.invocation/output :as entity)
 
 ; A followed retitle produces the notebook it renamed: the premise names
 ; the invocation, which core's stamp is on. YAML 870.
@@ -415,8 +415,8 @@
 ; notebook the block belongs to. The notebook is carried on every edit: a
 ; block written with only its source has no `:block/notebook`, so it
 ; renders no row. Re-asserting it on an existing block changes nothing.
-(claim (:block/edit {:subject entity :source text :notebook entity})
-  :xyz.tonk.block/edit)
+(claim :block/edit :the xyz.tonk.block/edit
+  :as {:subject entity :source text :notebook entity})
 
 ; Placement is per block: put this block into its notebook's sequence under a
 ; position. The element derives the position between the block's neighbours,
@@ -424,8 +424,8 @@
 
 ; Place one block in its notebook's sequence: the block entity, the
 ; notebook whose sequence the block joins, and the block's position in it.
-(claim (:block/place {:subject entity :notebook entity :key text})
-  :xyz.tonk.block/place)
+(claim :block/place :the xyz.tonk.block/place
+  :as {:subject entity :notebook entity :key text})
 
 ; A move re-keys a block that already has an entry: its entries go and one
 ; under `key` takes their place, in the same commit. `from` names the entry
@@ -435,14 +435,14 @@
 ; Move one block to another position in its notebook's sequence: the block
 ; entity, the notebook whose sequence it moves in, the position it held
 ; and the position it moves to.
-(claim (:block/move {:subject entity :notebook entity :from text :key text})
-  :xyz.tonk.block/move)
+(claim :block/move :the xyz.tonk.block/move
+  :as {:subject entity :notebook entity :from text :key text})
 
 ; Take one block out of its notebook's sequence: the block entity, the
 ; notebook whose sequence it leaves, and the position it held. Its own
 ; relation: two commands of one shape would both decode from one event.
-(claim (:block/remove {:subject entity :notebook entity :key text})
-  :xyz.tonk.block/remove)
+(claim :block/remove :the xyz.tonk.block/remove
+  :as {:subject entity :notebook entity :key text})
 
 ; An inserted block exists. Its entity is the insert's own: the premise
 ; names the invocation, as the YAML reads the insert's entity, `this:

@@ -14,10 +14,10 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-    (claim (:m/b* natural) :xyz.m/b)
-    (claim (:m/e* {keyword any}) :xyz.m.e)
-    (claim (:m/i* {position entity}) :xyz.m.i)
-    (claim (:o/x* natural) :xyz.o/x)";
+    (claim :m/b* :the xyz.m/b :as natural)
+    (claim :m/e* :the xyz.m.e :as {keyword any})
+    (claim :m/i* :the xyz.m.i :as {position entity})
+    (claim :o/x* :the xyz.o/x :as natural)";
 
 const FACTS: &str = r#"
     (assert (c:1 :m/b* 1)) (assert (c:2 :m/b* 1)) (assert (c:3 :m/b* 1)) (assert (c:4 :m/b* 1))
@@ -33,7 +33,7 @@ fn ways(absent: &str) -> [(String, String); 5] {
     [
         (String::new(), format!("(select {body})")),
         (
-            format!("(claim (:k/c* {{:v any}}) :xyz.k/c) (concept (?x :k/c* {{:v ?v}}) {body})"),
+            format!("(claim :k/c* :the xyz.k/c :as {{:v any}}) (concept (?x :k/c* {{:v ?v}}) {body})"),
             "(select (?x :k/c* {:v ?v}))".into(),
         ),
         (format!("(deduce (?x :o/x* ?v) {body})"), read()),
@@ -110,7 +110,7 @@ async fn it_answers_by_the_entries_there_are() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(&format!(
-            "{CLAIMS} (claim (:m/from* natural) :xyz.m/from)
+            "{CLAIMS} (claim :m/from* :the xyz.m/from :as natural)
              (deduce (?x :o/x* ?v) (?x :m/b* ?v) (unless (?x :m/e* {{_ 3}})))
              (deduce (?x :m/e* {{:d ?v}}) (?x :m/from* ?v))"
         ))
@@ -192,7 +192,7 @@ async fn it_sets_aside_a_rule_that_denies_what_it_concludes() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!(
-                "{CLAIMS} (claim (:m/d* any) :xyz.m.e/d)
+                "{CLAIMS} (claim :m/d* :the xyz.m.e/d :as any)
                  (deduce (?x :m/e* {{:d ?v}}) (?x :m/b* ?v) (unless {absent}))"
             ))
             .await?;

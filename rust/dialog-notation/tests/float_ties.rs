@@ -21,9 +21,9 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:a/f float) :xyz.a/f)
-(claim (:d/f float) :xyz.d/f)
-(claim (:a/any any) :xyz.a/any)"#;
+(claim :a/f :the xyz.a/f :as float)
+(claim :d/f :the xyz.d/f :as float)
+(claim :a/any :the xyz.a/any :as any)"#;
 
 /// The subjects of `rows`, each once.
 fn subjects(rows: &[String]) -> BTreeSet<String> {
@@ -131,12 +131,12 @@ async fn it_reads_a_number_in_a_read_by_its_value_in_every_form() -> Result<()> 
         }
         for (install, read) in [
             (
-                format!("(claim (:d{at}/v any) :xyz.d{at}/v)\n(deduce (?p :d{at}/v ?p) {body})"),
+                format!("(claim :d{at}/v :the xyz.d{at}/v :as any)\n(deduce (?p :d{at}/v ?p) {body})"),
                 format!("(select (?p :d{at}/v ?q))"),
             ),
             (
                 format!(
-                    "(claim (:c{at}/k {{:x entity}}) :demo.c{at}/k)
+                    "(claim :c{at}/k :the demo.c{at}/k :as {{:x entity}})
                          (concept (?p :c{at}/k {{:x ?p}}) {body})"
                 ),
                 format!("(select (?p :c{at}/k {{:x ?q}}))"),
@@ -166,7 +166,7 @@ async fn it_reads_a_number_in_a_read_by_its_value_in_every_form() -> Result<()> 
 #[dialog_common::test]
 async fn it_answers_one_rule_alike_in_each_spelling_of_its_number() -> Result<()> {
     let rule = |number: &str| {
-        format!("(claim (:h/v any) :xyz.h/v)\n(deduce (?p :h/v ?p) (?p :a/f {number}))")
+        format!("(claim :h/v :the xyz.h/v :as any)\n(deduce (?p :h/v ?p) (?p :a/f {number}))")
     };
     for order in [["1", "1.0"], ["1.0", "1"]] {
         let mut notebook = notebook(&facts()).await?;
@@ -226,7 +226,7 @@ async fn it_reads_the_number_written_last_and_no_other() -> Result<()> {
                 let context = format!("{claim}: {first}, then {last}");
                 let mut notebook = Notebook::open().await?;
                 for line in [
-                    format!("(claim (:c/v {claim}) :xyz.c/v)"),
+                    format!("(claim :c/v :the xyz.c/v :as {claim})"),
                     format!("(assert (t:1 :c/v {first}))"),
                     format!("(assert (t:1 :c/v {last}))"),
                 ] {
@@ -277,8 +277,8 @@ async fn it_joins_no_whole_number_with_a_fraction_above_it() -> Result<()> {
         ] {
             let mut notebook = Notebook::open().await?;
             for line in [
-                "(claim (:c/one any) :xyz.c/one)\n(claim (:c/two any) :xyz.c/two)\n\
-                 (claim (:out/v any) :xyz.out/v)"
+                "(claim :c/one :the xyz.c/one :as any)\n(claim :c/two :the xyz.c/two :as any)\n\
+                 (claim :out/v :the xyz.out/v :as any)"
                     .to_string(),
                 format!("(assert (s:1 :c/one {one}))\n(assert (t:1 :c/two {other}))"),
                 format!("(deduce (?t :out/v ?a) {body})"),
@@ -341,7 +341,7 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
     for (at, (first, second)) in joins.into_iter().enumerate() {
         let mut notebook = notebook(&facts).await?;
         let (_, said) = notebook
-            .submit("(claim (:r/i integer) :xyz.r/i)\n(claim (:r/n natural) :xyz.r/n)")
+            .submit("(claim :r/i :the xyz.r/i :as integer)\n(claim :r/n :the xyz.r/n :as natural)")
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let renamed = |premise: &str| {
@@ -369,7 +369,7 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
         ] {
             let head = head.replace(":j/v*", &format!(":j{at}{order}/v*"));
             let install = format!(
-                "(claim (:j{at}{order}/v* any) :xyz.j{at}{order}/v)\n(deduce ({head}) {body})"
+                "(claim :j{at}{order}/v* :the xyz.j{at}{order}/v :as any)\n(deduce ({head}) {body})"
             );
             let (_, said) = notebook.submit(&install).await?;
             assert!(
@@ -440,8 +440,8 @@ async fn it_coalesces_a_number_alike_in_either_premise_order() -> Result<()> {
             ("xyz.a/n", "a:1", Value::UnsignedInt(1)),
         ])
         .await?;
-        let claims = "(claim (:a/t text) :xyz.a/t)\n(claim (:a/n natural) :xyz.a/n)\n\
-                      (claim (:h/v* any) :xyz.h/v)\n(claim (:h/w* any) :xyz.h/w)";
+        let claims = "(claim :a/t :the xyz.a/t :as text)\n(claim :a/n :the xyz.a/n :as natural)\n\
+                      (claim :h/v* :the xyz.h/v :as any)\n(claim :h/w* :the xyz.h/w :as any)";
         let read = "(?p :a/t ?t) (?p :a/f (option ?o))";
         for (head, body) in [
             (":h/v*", format!("{read} (?p :a/n ?x) {coalesce}")),
@@ -480,11 +480,11 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
     let k = "9007199254740993";
     let (_, said) = notebook
         .submit(&format!(
-            "(claim (:a/t text) :xyz.a/t)\n\
+            "(claim :a/t :the xyz.a/t :as text)\n\
              (assert (y:3 :a/f {k}))\n\
-             (claim (:c/member {{:n float}}) :xyz.c/member)\n\
+             (claim :c/member :the xyz.c/member :as {{:n float}})\n\
              (concept (?p :c/member {{:n ?n}}) (?p :a/f ?n))\n\
-             (claim (:c/untyped {{:n any}}) :xyz.c/untyped)\n\
+             (claim :c/untyped :the xyz.c/untyped :as {{:n any}})\n\
              (concept (?p :c/untyped {{:n ?n}}) (?p :a/f ?n))"
         ))
         .await?;
@@ -519,8 +519,8 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(claim (:d{at}/v* any) :xyz.d{at}/v)\n(deduce (?p :d{at}/v* ?p) {body})\n\
-                 (claim (:c{at}/k {{:x entity}}) :demo.c{at}/k)
+                "(claim :d{at}/v* :the xyz.d{at}/v :as any)\n(deduce (?p :d{at}/v* ?p) {body})\n\
+                 (claim :c{at}/k :the demo.c{at}/k :as {{:x entity}})
                  (concept (?p :c{at}/k {{:x ?p}}) {body})"
             ))
             .await?;
@@ -556,7 +556,7 @@ async fn it_tells_a_decimal_from_the_float_nearest_it_in_every_premise_order() -
         ("xyz.a/t", "z:2", Value::Float(0.1)),
     ])
     .await?;
-    let (_, said) = notebook.submit("(claim (:a/t float) :xyz.a/t)").await?;
+    let (_, said) = notebook.submit("(claim :a/t :the xyz.a/t :as float)").await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let (one, both) = (set(&["z:1"]), set(&["z:1", "z:2"]));
     for (at, (first, second, expected)) in [
@@ -573,9 +573,9 @@ async fn it_tells_a_decimal_from_the_float_nearest_it_in_every_premise_order() -
             let name = format!("j{at}{order}");
             let (_, said) = notebook
                 .submit(&format!(
-                    "(claim (:{name}/v* any) :xyz.{name}/v)\n\
+                    "(claim :{name}/v* :the xyz.{name}/v :as any)\n\
                      (deduce (?p :{name}/v* ?p) {body})\n\
-                     (claim (:{name}/k {{:x entity}}) :xyz.{name}/k)
+                     (claim :{name}/k :the xyz.{name}/k :as {{:x entity}})
                      (concept (?p :{name}/k {{:x ?p}}) {body})"
                 ))
                 .await?;
@@ -607,8 +607,8 @@ async fn it_concludes_a_literal_as_written_in_a_concept_and_a_fallback() -> Resu
     let k = "9007199254740993";
     let (_, said) = notebook
         .submit(&format!(
-            "(claim (:a/t text) :xyz.a/t)\n(claim (:h/v* any) :xyz.h/v)\n\
-             (claim (:k/d {{:x entity :v any}}) :xyz.k/d)\n\
+            "(claim :a/t :the xyz.a/t :as text)\n(claim :h/v* :the xyz.h/v :as any)\n\
+             (claim :k/d :the xyz.k/d :as {{:x entity :v any}})\n\
              (concept (?p :k/d {{:x ?p :v ?v}}) (?p :a/f ?v) (?v = {k}))\n\
              (deduce (?p :h/v* ?v) (?p :a/f ?v) (?v = {k}))"
         ))
@@ -686,8 +686,8 @@ async fn it_joins_no_natural_with_the_float_nearest_it_through_an_entity() -> Re
             let body = format!("{} {} {}", premises[a], premises[b], premises[c]);
             let mut notebook = Notebook::open().await?;
             for line in [
-                "(claim (:c/n natural) :mt.c/n)\n(claim (:c/f float) :mt.c/f)\n\
-                 (claim (:c/on entity) :mt.c/on)\n(claim (:r/k* natural) :mt.r/k)"
+                "(claim :c/n :the mt.c/n :as natural)\n(claim :c/f :the mt.c/f :as float)\n\
+                 (claim :c/on :the mt.c/on :as entity)\n(claim :r/k* :the mt.r/k :as natural)"
                     .to_string(),
                 format!(
                     "(assert (c:3 :c/n {natural}))\n(assert (c:3 :c/f 9007199254740992.0))\n\
@@ -730,9 +730,9 @@ async fn it_ranks_a_whole_number_beside_a_fraction_on_a_cycle_too() -> Result<()
                     }
                     let mut notebook = Notebook::open().await?;
                     let mut lines = vec![format!(
-                        "(claim (:k/r* {typed}) :mn.k/r)\n(claim (:c/up* entity) :mn.c/up)\n\
-                         (claim (:o/e* any) :mn.o/e)\n(claim (:o/max* any) :mn.o/max)\n\
-                         (claim (:o/min* any) :mn.o/min)"
+                        "(claim :k/r* :the mn.k/r :as {typed})\n(claim :c/up* :the mn.c/up :as entity)\n\
+                         (claim :o/e* :the mn.o/e :as any)\n(claim :o/max* :the mn.o/max :as any)\n\
+                         (claim :o/min* :the mn.o/min :as any)"
                     )];
                     if cycle {
                         lines.push("(deduce (?x :k/r* ?v) (?x :c/up* ?y) (?y :k/r* ?v))".into());

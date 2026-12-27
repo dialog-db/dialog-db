@@ -25,16 +25,16 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:src/n natural) :xyz.src/n)
-(claim (:src/i integer) :xyz.src/i)
-(claim (:src/f float) :xyz.src/f)
-(claim (:src/g float) :xyz.src/g)
-(claim (:src/f2 float) :xyz.src/f2)
-(claim (:src/any any) :xyz.src/any)
-(claim (:src/t text) :xyz.src/t)
-(claim (:dst/f2 float) :xyz.dst/f2)
-(claim (:dst/n natural) :xyz.dst/n)
-(claim (:dst/any any) :xyz.dst/any)"#;
+(claim :src/n :the xyz.src/n :as natural)
+(claim :src/i :the xyz.src/i :as integer)
+(claim :src/f :the xyz.src/f :as float)
+(claim :src/g :the xyz.src/g :as float)
+(claim :src/f2 :the xyz.src/f2 :as float)
+(claim :src/any :the xyz.src/any :as any)
+(claim :src/t :the xyz.src/t :as text)
+(claim :dst/f2 :the xyz.dst/f2 :as float)
+(claim :dst/n :the xyz.dst/n :as natural)
+(claim :dst/any :the xyz.dst/any :as any)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -379,13 +379,13 @@ async fn it_reads_a_whole_number_written_with_a_point_as_the_number() -> Result<
 async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> {
     let mut wrong = Vec::new();
     for document in [
-        "(claim (:c/u {:x float}) :app.c/u)
+        "(claim :c/u :the app.c/u :as {:x float})
          (concept (?p :c/u {:x ?x}) (?p :src/any ?x) (?p :src/f2 ?x)) \
          (deduce (?q :dst/f2 ?v) (?q :c/u {:x ?v}))",
-        "(claim (:c/u {:x float}) :app.c/u)
+        "(claim :c/u :the app.c/u :as {:x float})
          (concept (?p :c/u {:x ?x}) (?p :src/f2 ?x) (?p :src/any ?x)) \
          (deduce (?q :dst/f2 ?v) (?q :c/u {:x ?v}))",
-        "(claim (:c/m {:x natural}) :app.c/m)
+        "(claim :c/m :the app.c/m :as {:x natural})
          (concept (?p :c/m {:x ?x}) (?p :src/any ?x) (?p :src/n ?x)) \
          (deduce (?q :dst/n ?v) (?q :c/m {:x ?v}))",
     ] {
@@ -395,9 +395,9 @@ async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> 
         }
     }
     for document in [
-        "(claim (:c/t {:x text}) :app.c/t) (concept (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
+        "(claim :c/t :the app.c/t :as {:x text}) (concept (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
          (deduce (?q :dst/n ?v) (?q :c/t {:x ?v}))",
-        "(claim (:c/t {:x text}) :app.c/t) (concept (?p :c/t {:x ?x}) (?p :src/t ?x) (?p :src/any ?x)) \
+        "(claim :c/t :the app.c/t :as {:x text}) (concept (?p :c/t {:x ?x}) (?p :src/t ?x) (?p :src/any ?x)) \
          (deduce (?q :dst/n ?v) (?q :c/t {:x ?v}))",
     ] {
         let refused = refusals(document);
@@ -421,7 +421,7 @@ async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> 
     .await?;
     let submitted = notebook
         .submit(
-            "(claim (:c/t {:x text}) :app.c/t) (concept (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
+            "(claim :c/t :the app.c/t :as {:x text}) (concept (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
              (deduce (?q :dst/n ?v) (?q :c/t {:x ?v}))",
         )
         .await;
@@ -506,7 +506,7 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
             format!("(select {reads} {tie})"),
             format!("(deduce (?p :dst/any ?x) {reads} {tie})"),
             format!(
-                "(claim (:c/v {{:x any}}) :app.c/v)
+                "(claim :c/v :the app.c/v :as {{:x any}})
                      (concept (?p :c/v {{:x ?x}}) {reads} {tie})"
             ),
         ]

@@ -40,20 +40,20 @@ use spellings::spellings;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:c/b text) :xyz.c/b)
-    (claim (:c/other* any) :xyz.c/other)
-    (claim (:c/s text) :xyz.c/s)
-    (claim (:c/k keyword) :xyz.c/k)
-    (claim (:c/n integer) :xyz.c/n)
-    (claim (:c/m integer) :xyz.c/m)
-    (claim (:c/r {:x text}) {:the :xyz.c/r})
-    (claim (:c/card {:name text :nick (option text)}) :xyz.c/card)
-    (claim (:c/page {:html any}) :xyz.c/page)
-    (claim (:k/v* {:v text}) :xyz.k/v)
-    (claim (:k/any* {:v any}) :xyz.k/any)
-    (claim (:k/last {:at any :item any}) :xyz.k/last)
-    (claim (:k/all {:k text :all any}) :xyz.k/all)
-    (claim (:out/v* any) :xyz.out/v)";
+const CLAIMS: &str = "(claim :c/b :the xyz.c/b :as text)
+    (claim :c/other* :the xyz.c/other :as any)
+    (claim :c/s :the xyz.c/s :as text)
+    (claim :c/k :the xyz.c/k :as keyword)
+    (claim :c/n :the xyz.c/n :as integer)
+    (claim :c/m :the xyz.c/m :as integer)
+    (claim :c/r :the xyz.c/r :as {:x text})
+    (claim :c/card :the xyz.c/card :as {:name text :nick (option text)})
+    (claim :c/page :the xyz.c/page :as {:html any})
+    (claim :k/v* :the xyz.k/v :as {:v text})
+    (claim :k/any* :the xyz.k/any :as {:v any})
+    (claim :k/last :the xyz.k/last :as {:at any :item any})
+    (claim :k/all :the xyz.k/all :as {:k text :all any})
+    (claim :out/v* :the xyz.out/v :as any)";
 
 /// What a rule is written as, what it concludes at `VALUE` and its
 /// premises at `%`.
@@ -599,8 +599,8 @@ const MACROS: &[(&str, &[&str])] = &[
 async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
-    let claims = "(claim (:o/a any) :xyz.o/a) (claim (:o/b any) :xyz.o/b) (claim (:o/n any) :xyz.o/n) (claim (:o/page any) :xyz.o/page)
-        (claim (:c/item* {text text}) :xyz.c.item) (assert (t:1 :c/item* {\"one\" \"x\" }))
+    let claims = "(claim :o/a :the xyz.o/a :as any) (claim :o/b :the xyz.o/b :as any) (claim :o/n :the xyz.o/n :as any) (claim :o/page :the xyz.o/page :as any)
+        (claim :c/item* :the xyz.c.item :as {text text}) (assert (t:1 :c/item* {\"one\" \"x\" }))
         (assert (t:1 :c/item* {\"two\" \"y\"}))";
     let gathered =
         "(concept (?t :k/all {:k ?k :all (FOLD ?p)}) (?t :c/b ?k) (?t :c/other* ?p) (?k = ?p))";
@@ -682,7 +682,7 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
 async fn it_repeats_the_same_rows_in_every_spelling() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
-    let page = "(claim (:o/page any) :xyz.o/page)";
+    let page = "(claim :o/page :the xyz.o/page :as any)";
     let head = "(?t :o/page {:title ?b :items [... #{{:text ?x :kind KIND}}]})";
     let of = "(?t :o/page {:title ?b :items [... #{{:text ?x}}]})";
     for (head, ways) in [

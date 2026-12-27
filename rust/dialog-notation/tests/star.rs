@@ -107,9 +107,9 @@ fn it_refuses_a_claims_layer_in_its_head_and_after_it() -> Result<()> {
         );
         assert!(relations.claims("todo/title").is_empty(), "{written}");
     }
-    let shown = "(claim (:todo/title text) {:the :app.todo/title})";
+    let shown = "(claim :todo/title :the app.todo/title :as text)";
     let expected = the_claim(shown, "todo/title")?;
-    let claim = the_claim("(claim (:todo/title text) :app.todo/title)", "todo/title")?;
+    let claim = the_claim("(claim :todo/title :the app.todo/title :as text)", "todo/title")?;
     assert_eq!(claim, expected);
     assert_eq!(claim.refers(), expected.refers());
     assert_eq!(claim.form.to_string(), shown);
@@ -117,7 +117,7 @@ fn it_refuses_a_claims_layer_in_its_head_and_after_it() -> Result<()> {
     assert_eq!(claim.the, "app.todo/title");
     // A record the head applies its name to, and a description.
     let card = the_claim(
-        "; How a todo is shown.\n(claim (:todo/card {:title text}) :app.todo/card)",
+        "; How a todo is shown.\n(claim :todo/card :the app.todo/card :as {:title text})",
         "todo/card",
     )?;
     assert_eq!(card.the, "app.todo/card");
@@ -137,11 +137,11 @@ fn it_refuses_a_claims_layer_in_its_head_and_after_it() -> Result<()> {
 #[dialog_common::test]
 fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
     let bare = the_claim(
-        "(claim (:todo/toggle {:item entity}) :app.todo/toggle)",
+        "(claim :todo/toggle :the app.todo/toggle :as {:item entity})",
         "todo/toggle!",
     )?;
     let mapped = the_claim(
-        "(claim (:todo/toggle {:item entity}) {:the :app.todo/toggle})",
+        "(claim :todo/toggle :the app.todo/toggle :as {:item entity})",
         "todo/toggle!",
     )?;
     assert_eq!(bare, mapped);
@@ -158,16 +158,16 @@ fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
 /// view derives into.
 #[dialog_common::test]
 fn it_reads_how_many_values_a_relation_holds_from_its_star() -> Result<()> {
-    let tag = the_claim("(claim (:todo/tag* text) :app.todo/tag)", "todo/tag*")?;
+    let tag = the_claim("(claim :todo/tag* :the app.todo/tag :as text)", "todo/tag*")?;
     assert_eq!(tag.selector(), phase::Selector::Many);
     assert!(tag.starred());
     assert_eq!(tag.the, "app.todo/tag");
-    let title = the_claim("(claim (:todo/title text) :app.todo/title)", "todo/title")?;
+    let title = the_claim("(claim :todo/title :the app.todo/title :as text)", "todo/title")?;
     assert_eq!(title.selector(), phase::Selector::One);
     // Said, and agreeing.
     assert_eq!(
         the_claim(
-            "(claim (:todo/tag* text) {:the :app.todo/tag :cardinality :many})",
+            "(claim :todo/tag* :the app.todo/tag :as text)",
             "todo/tag*"
         )?
         .selector(),
@@ -175,7 +175,7 @@ fn it_reads_how_many_values_a_relation_holds_from_its_star() -> Result<()> {
     );
     assert_eq!(
         the_claim(
-            "(claim (:todo/title text) {:the :app.todo/title :cardinality :one})",
+            "(claim :todo/title :the app.todo/title :as text)",
             "todo/title"
         )?
         .selector(),
@@ -204,14 +204,14 @@ fn it_reads_how_many_values_a_relation_holds_from_its_star() -> Result<()> {
         "{refused:?}"
     );
     let card = the_claim(
-        "(claim (:todo/card* {:title text}) :app.todo/card)",
+        "(claim :todo/card* :the app.todo/card :as {:title text})",
         "todo/card*",
     )?;
     assert_eq!(card.selector(), phase::Selector::Many);
     // A command's claim, which the notation writes many with no star, is
     // not refused: each invocation is a fact.
     assert!(
-        refusals("(claim (:todo/create {:title text}) :app.todo/create)")?.is_empty(),
+        refusals("(claim :todo/create :the app.todo/create :as {:title text})")?.is_empty(),
         "a command is declared"
     );
     Ok(())
@@ -224,9 +224,9 @@ fn it_reads_how_many_values_a_relation_holds_from_its_star() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_an_attribute_that_ends_in_a_star() -> Result<()> {
     for text in [
-        "(claim (:todo/tag* text) :app.todo/tag*)",
-        "(claim (:todo/tag* text) {:the :app.todo/tag*})",
-        "(claim (:todo/ping {:n text}) :app.todo/ping*)",
+        "(claim :todo/tag* :the app.todo/tag* :as text)",
+        "(claim :todo/tag* :the app.todo/tag* :as text)",
+        "(claim :todo/ping :the app.todo/ping* :as {:n text})",
     ] {
         let refused = refusals(text)?;
         assert!(
@@ -234,8 +234,8 @@ fn it_refuses_an_attribute_that_ends_in_a_star() -> Result<()> {
             "{text}: {refused:?}"
         );
     }
-    let text = "(claim (:todo/item entity) :app.todo/item)
-                (claim (:todo/item* entity) :app.todo/item)";
+    let text = "(claim :todo/item :the app.todo/item :as entity)
+                (claim :todo/item* :the app.todo/item :as entity)";
     assert_eq!(
         the_claim(text, "todo/item")?.selector(),
         phase::Selector::One
@@ -253,11 +253,11 @@ fn it_refuses_an_attribute_that_ends_in_a_star() -> Result<()> {
 #[dialog_common::test]
 fn it_reads_a_name_ending_in_a_star_as_one_keyword() -> Result<()> {
     for text in [
-        "(claim (:todo/tag* text) :app.todo/tag)",
+        "(claim :todo/tag* :the app.todo/tag :as text)",
         "(?t :todo/tag* ?tag)",
         "(todo:1 :todo/tag* \"home\")",
         "(?t :todo/card {:tags* ?tags})",
-        "(claim (:todo/tag* text) {:the :app.todo/tag*})",
+        "(claim :todo/tag* :the app.todo/tag* :as text)",
     ] {
         let forms = dialog_notation::parse(text)?;
         let [form] = forms.as_slice() else {
@@ -280,10 +280,10 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook
         .submit(
-            "(claim (:todo/title text) :app.todo/title)
-             (claim (:todo/tag* text) :app.todo/tag)
-             (claim (:todo/retitle {:todo entity :title text}) :app.todo/retitle)
-             (claim (:todo/label {:todo entity :tag text}) :app.todo/label)
+            "(claim :todo/title :the app.todo/title :as text)
+             (claim :todo/tag* :the app.todo/tag :as text)
+             (claim :todo/retitle :the app.todo/retitle :as {:todo entity :title text})
+             (claim :todo/label :the app.todo/label :as {:todo entity :tag text})
              (induce {:when   #{(_ :todo/retitle! {:todo ?todo :title ?title})}
                       :assert #{(?todo :todo/title ?title)}})
              (induce {:when   #{(_ :todo/label! {:todo ?todo :tag ?tag})}
@@ -361,8 +361,8 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
 /// declares is refused as undeclared.
 #[dialog_common::test]
 async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
-    let claims = "(claim (:todo/status [:todo :done]) :app.todo/status)
-                  (claim (:todo/done {:todo entity}) :app.todo/done)";
+    let claims = "(claim :todo/status :the app.todo/status :as [:todo :done])
+                  (claim :todo/done :the app.todo/done :as {:todo entity})";
     let bare = "(induce {:when   #{(:todo/done! {:todo ?todo})}
                          :assert #{(?todo :todo/status :done)}})";
     let blank = "(induce {:when   #{(_ :todo/done! {:todo ?todo})}
@@ -401,7 +401,7 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
     // Any other claim reads so too.
     let refused = refusals(&format!(
         "{claims}
-         (claim (:todo/pick {{:todo entity}}) :app.todo/pick)
+         (claim :todo/pick :the app.todo/pick :as {{:todo entity}})
          (induce {{:when   #{{(:todo/pick {{:todo ?todo}})}}
                   :assert #{{(?todo :todo/status :done)}}}})"
     ))?;
@@ -422,9 +422,9 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
 /// `(max ?r)` (`design/notation-integration.md`, A3), each reading its
 /// own claim of ranked titles.
 const CARDS: &str = r#"
-    (claim (:doc/local* {:rank integer :title text}) :app.doc/local)
-    (claim (:doc/shared* {:rank integer :title text}) :app.doc/shared)
-    (claim (:doc/card {:rank any :title any}) :demo.doc/card)
+    (claim :doc/local* :the app.doc/local :as {:rank integer :title text})
+    (claim :doc/shared* :the app.doc/shared :as {:rank integer :title text})
+    (claim :doc/card :the demo.doc/card :as {:rank any :title any})
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
@@ -513,18 +513,18 @@ async fn it_reveals_the_next_candidate_and_withdraws_with_none() -> Result<()> {
 
 /// The claims [`CARDS`] reads.
 const CARD_CLAIMS: &str = r#"
-    (claim (:doc/local* {:rank integer :title text}) :app.doc/local)
-    (claim (:doc/shared* {:rank integer :title text}) :app.doc/shared)"#;
+    (claim :doc/local* :the app.doc/local :as {:rank integer :title text})
+    (claim :doc/shared* :the app.doc/shared :as {:rank integer :title text})"#;
 
 /// The definition of the card that reads the local claim.
 const LOCAL_CARD: &str = r#"
-    (claim (:doc/card {:rank any :title any}) :demo.doc/card)
+    (claim :doc/card :the demo.doc/card :as {:rank any :title any})
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))"#;
 
 /// The definition of the card that reads the shared claim.
 const SHARED_CARD: &str = r#"
-    (claim (:doc/card {:rank any :title any}) :demo.doc/card)
+    (claim :doc/card :the demo.doc/card :as {:rank any :title any})
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/shared* {:rank ?r :title ?t}))"#;
 
@@ -637,7 +637,7 @@ async fn it_filters_on_the_elected_record_after_the_election() -> Result<()> {
 /// `attribute`.
 async fn rules_reading(notebook: &mut Notebook, attribute: &str) -> Result<Vec<String>> {
     let rows = notebook
-        .submit("(claim (:rule/reads* any) {:the :dialog.rule/reads :cardinality :many}) (select (?r :rule/reads* ?v))")
+        .submit("(claim :rule/reads* :the dialog.rule/reads :as any) (select (?r :rule/reads* ?v))")
         .await?
         .0;
     let mut rules: Vec<String> = rows
@@ -688,7 +688,7 @@ fn it_refuses_a_record_elected_by_two_fields() -> Result<()> {
         ("min", "max"),
     ] {
         let refused = refusals(&format!(
-            r#"(claim (:doc/local* {{:rank integer :at integer :title text}}) :app.doc/local)
+            r#"(claim :doc/local* :the app.doc/local :as {{:rank integer :at integer :title text}})
                (concept (?d :doc/card {{:rank ({rank} ?r) :at ({at} ?a) :title ?t}})
                  (?d :doc/local* {{:rank ?r :at ?a :title ?t}}))"#,
         ))?;

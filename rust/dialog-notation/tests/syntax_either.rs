@@ -16,15 +16,15 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// `(app/over ?t)` by two rules: a task is over where it is done, and where
 /// it is dropped. `(app/hot ?t)` likewise: it is urgent, or it is late.
 const RULES: &str = r#"
-(claim (:todo/title text) :demo.todo/title)
-(claim (:todo/done boolean) :demo.todo/done)
-(claim (:todo/dropped boolean) :demo.todo/dropped)
-(claim (:todo/urgent boolean) :demo.todo/urgent)
-(claim (:todo/late boolean) :demo.todo/late)
-(claim (:todo/tag* text) :demo.todo/tag)
-(claim (:todo/found* any) :demo.todo/found)
-(claim (:todo/poke {:item entity}) :demo.todo/poke)
-(claim (:todo/poked* text) :demo.todo/poked)
+(claim :todo/title :the demo.todo/title :as text)
+(claim :todo/done :the demo.todo/done :as boolean)
+(claim :todo/dropped :the demo.todo/dropped :as boolean)
+(claim :todo/urgent :the demo.todo/urgent :as boolean)
+(claim :todo/late :the demo.todo/late :as boolean)
+(claim :todo/tag* :the demo.todo/tag :as text)
+(claim :todo/found* :the demo.todo/found :as any)
+(claim :todo/poke :the demo.todo/poke :as {:item entity})
+(claim :todo/poked* :the demo.todo/poked :as text)
 (claim :todo/ended :the demo.todo/ended :as {:title text})
 (claim :todo/total :the demo.todo/total :as {:n any})
 (claim :todo/card :the demo.todo/card :as {:v any})
@@ -335,7 +335,7 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
     ] {
         let mut analyzer = Analyzer::new()?;
         let text = format!(
-            "{claims}(claim (:todo/ended {{:title text}}) :demo.todo/ended)
+            "{claims}(claim :todo/ended :the demo.todo/ended :as {{:title text}})
                      (concept (?t :todo/ended {{:title ?title}})
                (?t :todo/title ?title) {premise})
              (select (?t :todo/ended {{:title ?title}}))"
@@ -381,11 +381,11 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
 #[dialog_common::test]
 async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
     let values = r#"
-(claim (:todo/size integer) :demo.todo/size)
-(claim (:todo/rank integer) :demo.todo/rank)
-(claim (:todo/said* integer) :demo.todo/said)
-(claim (:todo/value integer) :demo.todo/value)
-(claim (:todo/values* integer) :demo.todo/values)
+(claim :todo/size :the demo.todo/size :as integer)
+(claim :todo/rank :the demo.todo/rank :as integer)
+(claim :todo/said* :the demo.todo/said :as integer)
+(claim :todo/value :the demo.todo/value :as integer)
+(claim :todo/values* :the demo.todo/values :as integer)
 (deduce (?f :syntax-expansion* `(?t :todo/size ?v)) @name :app/size
   (?f :syntax-form `(app/value ?t ?v)))
 (deduce (?f :syntax-expansion* `(?t :todo/rank ?v)) @name :app/rank
@@ -442,7 +442,7 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
 async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
     let view = |premise: &str| {
         format!(
-            "{RULES}(claim (:todo/page {{:html any}}) :demo.todo/page)
+            "{RULES}(claim :todo/page :the demo.todo/page :as {{:html any}})
                     (concept (?t :todo/page {{:html ?h}}) (?t :todo/title ?x) {premise}
                (?h = [:p ?x]))"
         )
@@ -473,7 +473,7 @@ async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
     // The way round.
     let round = format!(
         "{RULES}(concept (?t :todo/ended {{:title ?x}}) (?t :todo/title ?x) (app/over ?t))
-         (claim (:todo/page {{:html any}}) :demo.todo/page)
+         (claim :todo/page :the demo.todo/page :as {{:html any}})
          (concept (?t :todo/page {{:html ?h}}) (?t :todo/ended {{:title ?x}}) (?h = [:p ?x]))"
     );
     let checked = syntax_rules::check_written(&analyzer, &round, &operator).await?;

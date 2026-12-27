@@ -13,12 +13,12 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// What the documents write and read.
 const CLAIMS: &str = r#"
-    (claim (:todo/title text) :xyz.todo/title)
-    (claim (:todo/loud text) :xyz.todo.loud/title)
-    (claim (:todo/seen text) :xyz.todo.seen/title)
-    (claim (:my/tag* entity) :xyz.my/tag)
-    (claim (:my/rank natural) :xyz.my/rank)
-    (claim (:said/name* any) :dialog.meta/name)"#;
+    (claim :todo/title :the xyz.todo/title :as text)
+    (claim :todo/loud :the xyz.todo.loud/title :as text)
+    (claim :todo/seen :the xyz.todo.seen/title :as text)
+    (claim :my/tag* :the xyz.my/tag :as entity)
+    (claim :my/rank :the xyz.my/rank :as natural)
+    (claim :said/name* :the dialog.meta/name :as any)"#;
 
 const DEDUCE: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x)";
 
@@ -127,7 +127,7 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
     let installed = rules(two)?.len();
     assert!(installed > 0);
     assert_eq!(count(two)?, installed);
-    let concept = "(claim (:todo/item {:title text}) :xyz.todo/item)
+    let concept = "(claim :todo/item :the xyz.todo/item :as {:title text})
                    (concept (?t :todo/item {:title ?x}) (?t :todo/title ?x) @name :todo/item)";
     let checked = check(&analyzer()?, concept);
     let mut of: Vec<String> = checked
@@ -217,7 +217,7 @@ async fn it_reads_the_name_a_peer_gave_the_same_rule_beside_its_own() -> Result<
         &mut single,
         &here,
         &operator,
-        "(claim (:said/one any) :dialog.meta/name) (select (?d :said/one ?n))",
+        "(claim :said/one :the dialog.meta/name :as any) (select (?d :said/one ?n))",
     )
     .await?;
     assert_eq!(one.len(), 1, "{one:?}");

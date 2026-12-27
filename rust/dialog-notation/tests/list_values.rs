@@ -21,7 +21,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 async fn open() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit("(claim (:t/pair any) :xyz.t/pair) (claim (:t/first any) :xyz.t/first)")
+        .submit("(claim :t/pair :the xyz.t/pair :as any) (claim :t/first :the xyz.t/first :as any)")
         .await?;
     notebook
         .submit("(assert (x:tuple :t/pair [1 2 3]))")
@@ -114,8 +114,8 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(
-                "(claim (:t/g any) :xyz.t/g) (claim (:t/k any) :xyz.t/k) \
-                 (claim (:t/p any) :xyz.t/p) (claim (:o/u any) :xyz.o/u) \
+                "(claim :t/g :the xyz.t/g :as any) (claim :t/k :the xyz.t/k :as any) \
+                 (claim :t/p :the xyz.t/p :as any) (claim :o/u :the xyz.o/u :as any) \
                  (deduce (?g :o/u (list ?v :by ?k)) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
             )
             .await?;

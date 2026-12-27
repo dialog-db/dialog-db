@@ -24,7 +24,7 @@ mod driven;
 mod session;
 use session::Notebook;
 
-const CARDS: &str = "(claim (:card/title text) :xyz.card/title)\n";
+const CARDS: &str = "(claim :card/title :the xyz.card/title :as text)\n";
 
 /// The one refusal of `text`, checked with nothing installed.
 fn refusal(text: &str) -> Error {

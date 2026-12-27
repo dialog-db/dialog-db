@@ -12,9 +12,9 @@ use anyhow::Result;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:p/lo integer) :app.p/lo)
-(claim (:p/up entity) :app.p/up)
-(claim (:rule/error text) :dialog.rule/error)";
+const CLAIMS: &str = "(claim :p/lo :the app.p/lo :as integer)
+(claim :p/up :the app.p/up :as entity)
+(claim :rule/error :the dialog.rule/error :as text)";
 
 const CHAIN: &str = "(assert (p:1 :p/lo 3)) (assert (p:2 :p/up p:1)) (assert (p:3 :p/up p:2))";
 
@@ -77,7 +77,7 @@ async fn values(texts: &[&str]) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn it_takes_a_value_from_its_parent() -> Result<()> {
     for (kind, base, step, value) in FORMS {
-        let claim = format!("(claim (:k/a {kind}) :app.k/a)");
+        let claim = format!("(claim :k/a :the app.k/a :as {kind})");
         let rows: Vec<String> = (1..=3).map(|p| format!("(p:{p} :k/a {value})")).collect();
         for rules in [[base, step], [step, base]] {
             let apart = [CLAIMS, &claim, rules[0], rules[1], CHAIN];
@@ -93,7 +93,7 @@ async fn it_takes_a_value_from_its_parent() -> Result<()> {
 /// candidates of a relation of one value are elected.
 #[dialog_common::test]
 async fn it_has_the_newest_of_its_own_value_and_its_parents() -> Result<()> {
-    let claim = "(claim (:k/a integer) :app.k/a)";
+    let claim = "(claim :k/a :the app.k/a :as integer)";
     let own = "(assert (p:2 :p/lo 7))";
     let kept = [CLAIMS, claim, BASE, STEP, CHAIN, own];
     assert_eq!(
@@ -112,7 +112,7 @@ async fn it_has_the_newest_of_its_own_value_and_its_parents() -> Result<()> {
 /// and none has any without.
 #[dialog_common::test]
 async fn it_takes_a_value_round_a_loop_of_parents() -> Result<()> {
-    let claim = "(claim (:k/a integer) :app.k/a)";
+    let claim = "(claim :k/a :the app.k/a :as integer)";
     let parents = "(assert (p:1 :p/up p:3)) (assert (p:2 :p/up p:1)) (assert (p:3 :p/up p:2))";
     let texts = [CLAIMS, claim, BASE, STEP, parents];
     assert_eq!(values(&texts).await?, Vec::<String>::new());
@@ -129,7 +129,7 @@ async fn it_takes_a_value_round_a_loop_of_parents() -> Result<()> {
 /// reported, and the relation answers without it.
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_that_decides_on_the_value() -> Result<()> {
-    let claim = "(claim (:k/a integer) :app.k/a)";
+    let claim = "(claim :k/a :the app.k/a :as integer)";
     for step in [
         "(deduce (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t) (?t < 9))",
         "(deduce (?p :k/a ?t) (?p :p/up ?q) (?q :k/a ?t) (?q :p/lo ?t))",
@@ -172,7 +172,7 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
             "(deduce (?p :k/a {:at {:at ?t}}) (?p :p/up ?q) (?q :k/a {:at ?t}))",
         ),
     ] {
-        let claim = format!("(claim (:k/a {kind}) :app.k/a)");
+        let claim = format!("(claim :k/a :the app.k/a :as {kind})");
         let mut notebook = opened(&[CLAIMS, &claim, BASE, loops]).await?;
         let aside = usize::from(kind == "integer");
         let saved = notebook.submitted(step).await;
@@ -276,7 +276,7 @@ async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
         ("integer", vec![sum]),
         ("any", vec![record, other]),
     ] {
-        let claims = format!("(claim (:k/a {kind}) :app.k/a) (claim (:p/w entity) :app.p/w)");
+        let claims = format!("(claim :k/a :the app.k/a :as {kind}) (claim :p/w :the app.p/w :as entity)");
         for rules in orders(&[vec![BASE, STEP], making.clone()].concat()) {
             let together = rules.join("\n");
             for documents in [rules.clone(), vec![&*together]] {
@@ -317,7 +317,7 @@ async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
 async fn it_keeps_a_rule_that_writes_the_record_it_reads() -> Result<()> {
     let base = "(concept (?t :app.k/n {:left ?n}) (?t :k/o ?n))";
     let again = "(concept (?t :app.k/n {:left ?n}) (?t :app.k/n {:left ?n}))";
-    let claims = "(claim (:k/o integer) :app.k/o) (claim (:rule/error text) :dialog.rule/error)";
+    let claims = "(claim :k/o :the app.k/o :as integer) (claim :rule/error :the dialog.rule/error :as text)";
     for rules in [[base, again], [again, base]] {
         let together = rules.join("\n");
         for documents in [rules.to_vec(), vec![&*together]] {

@@ -19,11 +19,11 @@ use session::Notebook;
 /// Two pages: app:main's cached value differs from the markup its title
 /// makes, app:sec's is that markup.
 const PAGES: &str = r#"
-(claim (:app/title text) :demo.app/title)
-(claim (:app/cached any) :demo.app/cached)
-(claim (:app/page {:html any}) :demo.app/page)
-(claim (:app/both {:html any :more any}) :demo.app/both)
-(claim (:app/screen {:tui any}) :demo.app/screen)
+(claim :app/title :the demo.app/title :as text)
+(claim :app/cached :the demo.app/cached :as any)
+(claim :app/page :the demo.app/page :as {:html any})
+(claim :app/both :the demo.app/both :as {:html any :more any})
+(claim :app/screen :the demo.app/screen :as {:tui any})
 (assert (app:main :app/title "Home"))
 (assert (app:main :app/cached "other"))
 (assert (app:sec :app/title "Second"))
@@ -466,8 +466,8 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
 /// deduction and a view, and answers what the other clause holds.
 #[dialog_common::test]
 async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<()> {
-    let claims = "(claim (:x/pair* {:a any :b any}) :demo.x/pair)
-(claim (:x/seen* any) :demo.x/seen)";
+    let claims = "(claim :x/pair* :the demo.x/pair :as {:a any :b any})
+(claim :x/seen* :the demo.x/seen :as any)";
     let holding =
         "(concept (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
     let agreeing = "(concept (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = ?t) (?b = ?t))";
@@ -509,7 +509,7 @@ async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<
 /// refused, `Error::Circular`.
 #[dialog_common::test]
 async fn a_read_of_a_concept_is_answered_warm_as_cold() -> Result<()> {
-    let claim = "(claim (:x/pair* {:a any :b any}) :demo.x/pair)";
+    let claim = "(claim :x/pair* :the demo.x/pair :as {:a any :b any})";
     let read = "(select (?p :x/pair* {:a ?h :b ?h}))";
     let mut warm = Notebook::open_with(dialog_html::policies()).await?;
     warm.submit(PAGES).await?;

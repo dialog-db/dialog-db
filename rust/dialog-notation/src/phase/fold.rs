@@ -1021,7 +1021,7 @@ fn lift_head(
     // folds by is `count` and `distinct`, and an election over a starred
     // relation is the fold `max` or `min` of its values.
     let fold_claim =
-        parsed(&format!("(claim (:{folded}* {kind}) :{attribute})")).map_err(refuse)?;
+        parsed(&format!("(claim :{folded}* :the {attribute} :as {kind})")).map_err(refuse)?;
     // The templates name only variables of their own, renamed to names
     // an author cannot write before the author's are placed, so `?s` or
     // `?o` written by an author is the author's.
@@ -1391,7 +1391,9 @@ fn folding(
     )?;
     let attribute = folded;
     let folded = short(&attribute);
-    let claim = parsed(&format!("(claim (:{folded} {identity}) :{attribute})"))?;
+    let claim = parsed(&format!(
+        "(claim :{folded} :the {attribute} :as {identity})"
+    ))?;
     let rule = parsed(&format!("(deduce (?s :{folded} ({word} ?v)) {read})"))?;
     if !lifted.claims.contains(&claim) {
         lifted.claims.push(claim);
@@ -1582,7 +1584,7 @@ mod tests {
         let mut analyzer = Analyzer::new().unwrap();
         let checked = check(
             &analyzer,
-            "(claim (:c/v* integer) :xyz.c/v) (claim (:out/m integer) :xyz.out/m)",
+            "(claim :c/v* :the xyz.c/v :as integer) (claim :out/m :the xyz.out/m :as integer)",
         );
         analyzer.applied(&checked);
         assert_eq!(checked.refusals().count(), 0);

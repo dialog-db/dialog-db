@@ -24,7 +24,7 @@ use session::Notebook;
 
 /// Two things, one of size 3 and one of size 30.
 const SIZES: &str = r#"
-    (claim (:thing/size integer) :xyz.thing/size)
+    (claim :thing/size :the xyz.thing/size :as integer)
     (assert (thing:a :thing/size 3))
     (assert (thing:b :thing/size 30))
 "#;
@@ -33,7 +33,7 @@ const SIZES: &str = r#"
 /// rest of its body as `head` and `body` say.
 fn small(head: &str, body: &str) -> String {
     format!(
-        "(claim (:thing/label {{:is integer :display any}}) :xyz.thing/label)
+        "(claim :thing/label :the xyz.thing/label :as {{:is integer :display any}})
          (concept (?x :thing/label {{:is ?n {head}}})
            (?x :thing/size ?n)
            (?n < 10)
@@ -218,7 +218,7 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
     );
     let concept = |display: &str, body: &str| {
         format!(
-            "(claim (:thing/small {{:display entity :size integer}}) :xyz.thing/small)
+            "(claim :thing/small :the xyz.thing/small :as {{:display entity :size integer}})
              (concept (?x :thing/small {{:display {display} :size ?n}})
                (?x :thing/size ?n)
                (?n < 10)
@@ -248,11 +248,11 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
 /// The rule of `definition`, beside claims of a todo's title and count
 /// and a configured layer, or the first refusal.
 fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
-    let claims = "(claim (:todo/title text) :app.todo/title)
-(claim (:todo/count natural) :app.todo/count)
-(claim (:app/layer entity) :app.cfg/layer)
-(claim (:p/x {:n natural}) :demo.p/x)
-(claim (:p/y {:title text}) :demo.p/y)";
+    let claims = "(claim :todo/title :the app.todo/title :as text)
+(claim :todo/count :the app.todo/count :as natural)
+(claim :app/layer :the app.cfg/layer :as entity)
+(claim :p/x :the demo.p/x :as {:n natural})
+(claim :p/y :the demo.p/y :as {:title text})";
     let checked = check(
         &Analyzer::new().map_err(|error| Error::Refused(format!("{error}")))?,
         &format!("{claims}\n{definition}"),

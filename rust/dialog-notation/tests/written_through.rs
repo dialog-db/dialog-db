@@ -20,11 +20,11 @@ mod session;
 use session::Notebook;
 
 /// One relation claimed as each type, and a command.
-const CLAIMS: &str = "(claim (:i/score integer) :demo.p/score)
-    (claim (:n/score natural) :demo.p/score)
-    (claim (:f/score float) :demo.p/score)
-    (claim (:a/score any) :demo.p/score)
-    (claim (:p/touch {:item entity :to any}) :demo.p/touch)";
+const CLAIMS: &str = "(claim :i/score :the demo.p/score :as integer)
+    (claim :n/score :the demo.p/score :as natural)
+    (claim :f/score :the demo.p/score :as float)
+    (claim :a/score :the demo.p/score :as any)
+    (claim :p/touch :the demo.p/touch :as {:item entity :to any})";
 
 /// The number stored, the claim it is written over through, the number
 /// written, and the number then stored.
@@ -363,7 +363,7 @@ async fn it_retracts_what_an_effect_reads_until_nothing_fires_it() -> Result<()>
         for pulled in [false, true] {
             let (mut ours, mut theirs) = Notebook::open_two().await?;
             ours.submit(CLAIMS).await?;
-            ours.submit("(claim (:t/label text) :demo.t/label)").await?;
+            ours.submit("(claim :t/label :the demo.t/label :as text)").await?;
             if pulled {
                 ours.submit(rule).await?;
                 theirs.submit(CLAIMS).await?;
@@ -408,8 +408,8 @@ async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
 /// the stored rule says the type it writes through.
 #[dialog_common::test]
 async fn it_writes_through_the_type_a_stored_rule_says() -> Result<()> {
-    const THEIRS: &str = "(claim (:a/score any) :demo.p/score)
-        (claim (:p/touch {:item entity :to any}) :demo.p/touch)";
+    const THEIRS: &str = "(claim :a/score :the demo.p/score :as any)
+        (claim :p/touch :the demo.p/touch :as {:item entity :to any})";
     let mut wrong = Vec::new();
     for (held, claim, number, after) in WRITES {
         for (way, documents) in ways(claim, number, "") {
@@ -490,7 +490,7 @@ fn it_shows_the_type_a_number_is_written_through() -> Result<()> {
                     _ => format!("(?p {claim} ?n) (_ :p/touch! {{:item ?p :to _}})"),
                 };
                 let text = format!(
-                    "{CLAIMS} (claim (:s/score natural8) :demo.p/score)
+                    "{CLAIMS} (claim :s/score :the demo.p/score :as natural8)
                      (claim (:o/score {}) :demo.p/other)
                      ({kind} {{:when #{{{from}}} :{set} #{{(?p {} {is})}}}})",
                     match claim {

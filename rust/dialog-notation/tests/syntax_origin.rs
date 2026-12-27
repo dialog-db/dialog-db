@@ -504,8 +504,8 @@ async fn a_query_reads_the_origin_of_a_compile() -> Result<()> {
 #[dialog_common::test]
 fn an_app_cannot_write_or_conclude_the_origin() -> Result<()> {
     let claims = format!(
-        "(claim (:app/origin* any) :{ORIGIN_ATTRIBUTE})
-         (claim (:app/name text) :demo.app/name)"
+        "(claim :app/origin* :the {ORIGIN_ATTRIBUTE} :as any)
+         (claim :app/name :the demo.app/name :as text)"
     );
     for text in [
         r#"(assert (form:1 :app/origin* "mine"))"#,
@@ -551,7 +551,7 @@ fn an_app_cannot_write_or_conclude_the_origin() -> Result<()> {
 /// `select` alike, where the same fact without it is taken.
 #[dialog_common::test]
 fn a_fact_has_no_slot_for_its_rule() -> Result<()> {
-    let claims = "(claim (:grocery/label* text) {:the :demo.grocery/label :cardinality :many})\n";
+    let claims = "(claim :grocery/label* :the demo.grocery/label :as text)\n";
     let select = |by: &str| {
         format!("(select (_ claim-many {{:the :demo.grocery/label :of ?i :is ?n{by}}}))")
     };
@@ -668,7 +668,7 @@ fn no_rule_an_author_writes_names_a_relation_of_the_drivers_own() -> Result<()> 
         // Another name for the driver's relation, by a claim.
         (
             ":syntax.rule/origin",
-            r#"(claim (:app/sneak* any) :syntax.rule/origin)
+            r#"(claim :app/sneak* :the syntax.rule/origin :as any)
 (deduce (?f :app/sneak* {:concluded "forged" :kind "error" :rule "5ewXUf"})
   (?f :syntax-form `(app/other ?t)))"#
                 .to_string(),
@@ -831,7 +831,7 @@ async fn a_rule_about_syntax_reads_the_origin_of_a_form() -> Result<()> {
 #[dialog_common::test]
 async fn a_rule_reads_the_origin_through_a_relation_of_its_authors_own() -> Result<()> {
     let text = format!(
-        r#"(claim (:app/expanded-by* entity) :demo.app/expanded-by)
+        r#"(claim :app/expanded-by* :the demo.app/expanded-by :as entity)
 {OVERDUE}
 (deduce (?f :app/expanded-by* ?rule) @name :app/by
   (?f :syntax-origin* {{:concluded ?made :rule ?rule}}))
@@ -878,8 +878,8 @@ fn a_rule_about_syntax_cannot_conclude_the_origin() -> Result<()> {
 #[dialog_common::test]
 async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
-    let claims = "(claim (:todo/overdue boolean) :demo.todo/overdue)\n\
-                  (claim (:todo/late boolean) :demo.todo/late)";
+    let claims = "(claim :todo/overdue :the demo.todo/overdue :as boolean)\n\
+                  (claim :todo/late :the demo.todo/late :as boolean)";
     let told = claimed(claims, &format!("{OVERDUE}\n{LATE}"))?;
     let row = |concluded: &str, rule: &Entity| {
         (
@@ -909,8 +909,8 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
 (deduce (?f :syntax-expansion* `(assert (?who :app/log ?text))) @name :app/logs
   (?f :syntax-form `(app/greet ?who ?text)))"#;
     let greet = r#"(app/greet person:ada "Hello")"#;
-    let claims = "(claim (:app/greeting text) :demo.app/greeting)\n\
-                  (claim (:app/log text) :demo.app/log)";
+    let claims = "(claim :app/greeting :the demo.app/greeting :as text)\n\
+                  (claim :app/log :the demo.app/log :as text)";
     let text = format!("{claims}{both}\n{greet}");
     let told = claimed(claims, both)?;
     let mut analyzer = Analyzer::new()?;
@@ -1224,10 +1224,10 @@ async fn a_relation_is_read_by_any_name_it_is_claimed_by() -> Result<()> {
             "(deduce (?f :syntax-warning* \"W\") (?f :syntax-form `(app/overdue ?t)) {premise})"
         )
     };
-    let named = "(claim (:app/o* any) :dialog.syntax/origin)
-(claim (:app/e* any) :dialog.syntax/expansion)
-(claim (:app/a* entity) :demo.app/by)
-(claim (:app/b* entity) :demo.app/by)
+    let named = "(claim :app/o* :the dialog.syntax/origin :as any)
+(claim :app/e* :the dialog.syntax/expansion :as any)
+(claim :app/a* :the demo.app/by :as entity)
+(claim :app/b* :the demo.app/by :as entity)
 (deduce (?f :app/a* ?r) (?f :syntax-origin* {:concluded ?m :rule ?r}))";
     for eval in WAYS {
         let (operator, _profile) = test_session_with_peer().await;
@@ -1263,10 +1263,10 @@ async fn a_relation_is_read_by_any_name_it_is_claimed_by() -> Result<()> {
 #[dialog_common::test]
 async fn the_check_of_a_text_finds_its_rules_by_attribute() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
-    let text = r#"(claim (:todo/overdue boolean) :demo.todo/overdue)
-(claim (:app/e* any) :dialog.syntax/expansion)
-(claim (:app/a* any) :demo.app/expanded)
-(claim (:app/b* any) :demo.app/expanded)
+    let text = r#"(claim :todo/overdue :the demo.todo/overdue :as boolean)
+(claim :app/e* :the dialog.syntax/expansion :as any)
+(claim :app/a* :the demo.app/expanded :as any)
+(claim :app/b* :the demo.app/expanded :as any)
 (deduce (?f :syntax-expansion* `(assert (?t :todo/overdue true)))
   (?f :syntax-form `(app/overdue ?t)))
 (deduce (?f :app/a* ?made) (?f :app/e* ?made))
@@ -1292,7 +1292,7 @@ async fn the_check_of_a_text_finds_its_rules_by_attribute() -> Result<()> {
 fn a_rule_cannot_conclude_a_relation_of_syntax_by_another_name() -> Result<()> {
     for the in [ORIGIN_ATTRIBUTE, "dialog.syntax/expansion"] {
         let text = format!(
-            "(claim (:app/mine* any) :{the})
+            "(claim :app/mine* :the {the} :as any)
 (deduce (?f :app/mine* \"mine\") (?f :syntax-form `(app/other ?t)))"
         );
         for eval in WAYS {
@@ -1426,7 +1426,7 @@ async fn rules_that_cannot_be_evaluated_together_are_refused_where_they_are_read
   (unless (?f :app/{reads}* _)))"
         )
     };
-    let claims = "(claim (:app/a* any) :demo.app/a)\n(claim (:app/b* any) :demo.app/b)";
+    let claims = "(claim :app/a* :the demo.app/a :as any)\n(claim :app/b* :the demo.app/b :as any)";
     let (mine, theirs) = (without("a", "b"), without("b", "a"));
     let reader = "(deduce (?f :syntax-warning* \"A\") (?f :app/a* _))";
     // On the cycle's relation and no part of what is wrong with it.
@@ -1457,8 +1457,8 @@ async fn rules_that_cannot_be_evaluated_together_are_refused_where_they_are_read
 /// refused where they are read, by the places of the ones that differ.
 #[dialog_common::test]
 fn two_rules_that_type_one_relation_apart_are_refused_only_on_a_circle() -> Result<()> {
-    let text = "(claim (:app/a* any) :demo.app/a)
-(claim (:app/b* any) :demo.app/b)
+    let text = "(claim :app/a* :the demo.app/a :as any)
+(claim :app/b* :the demo.app/b :as any)
 (deduce (?f :app/a* 1) (?f :syntax-form `(app/overdue ?t)))
 (deduce (?f :app/a* \"one\") (?f :syntax-form `(app/overdue ?t)))
 (deduce (?f :syntax-warning* \"text\") (?f :app/a* \"one\"))";

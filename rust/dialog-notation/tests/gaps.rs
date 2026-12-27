@@ -36,8 +36,8 @@ async fn submit(notebook: &mut Notebook, text: &str) -> Result<()> {
 /// Items by title, a rule deriving a keyed collection of them keyed by
 /// title, and a rule reading an entry of that collection in its body.
 const DERIVED_KEYED: &str = r#"
-    (claim (:item/title text) :app.item/title)
-    (claim (:list/at {text entity}) {:the :app.list.at :cardinality :one})
+    (claim :item/title :the app.item/title :as text)
+    (claim :list/at :the app.list.at :as {text entity})
     (deduce (list:1 :list/at {?title ?item}) (?item :item/title ?title))
     (concept (?item :item/listed {:key ?key})
       (list:1 :list/at {?key ?item}))"#;
@@ -79,8 +79,8 @@ async fn it_reads_a_derived_keyed_collection_in_another_rules_body() -> Result<(
 /// record; and a concept of the items whose record says no flag, by
 /// `unless` over a read of that record.
 const UNLESS_RECORD: &str = r#"
-    (claim (:item/title text) :app.item/title)
-    (claim (:item/flag boolean) :app.item/flag)
+    (claim :item/title :the app.item/title :as text)
+    (claim :item/flag :the app.item/flag :as boolean)
     (concept (?item :item/flagged {:on ?on})
       (?item :item/flag ?on))
     (concept (?item :item/plain {:title ?title})
@@ -153,14 +153,14 @@ async fn it_reads_unless_over_a_concepts_record_with_a_free_field() -> Result<()
 
 /// Two plain definitions of one unstarred concept, as A1 writes them.
 const IMPORTED: &str = r#"
-    (claim (:doc/card {:title text}) :app.doc/card)
+    (claim :doc/card :the app.doc/card :as {:title text})
     (concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))"#;
 const EDITED: &str = r#"
-    (claim (:doc/card {:title text}) :app.doc/card)
+    (claim :doc/card :the app.doc/card :as {:title text})
     (concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))"#;
 const TITLES: &str = r#"
-    (claim (:doc/imported-title text) :app.doc/imported-title)
-    (claim (:doc/edited-title text) :app.doc/edited-title)"#;
+    (claim :doc/imported-title :the app.doc/imported-title :as text)
+    (claim :doc/edited-title :the app.doc/edited-title :as text)"#;
 
 /// The card a select answers.
 const CARD: &str = "(select (?d :doc/card {:title ?t}))";

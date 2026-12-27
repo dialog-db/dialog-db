@@ -4373,7 +4373,7 @@ mod tests {
     /// `unless`, or a rule that gathers.
     #[dialog_common::test]
     async fn no_rule_reads_the_facts_of_a_form_that_are_committed() -> anyhow::Result<()> {
-        let text = "(claim (:app/part* any) :demo.app/part)
+        let text = "(claim :app/part* :the demo.app/part :as any)
              (deduce (?f :syntax-expansion* `(assert (?t :app/x 1)))
                (?f :syntax-form `(app/one ?t)))
              (deduce (?f :syntax-expansion* `(assert (?t :app/y 1)))
