@@ -1,0 +1,139 @@
+# When Both Change Something
+
+Alice and Bob [added the same butter](./sharing.md#two-people-one-list) and it came out as one item. That was the easy case, because both said the same thing. This chapter is about the other cases: two people, offline from each other, saying different things about one item. There is nobody to ask which of them is right, since no server sees both writes. So the list has to come out the same on both devices from the facts alone, and Bob, who wrote the data model, decides what "the same" should be.
+
+[Sync](./sync.md#when-both-change-the-same-thing) says how a merge keeps the facts. This chapter is about choosing, for each relation, which answer two writers should come to.
+
+## Two names for the bread
+
+The list says "Bread". On the tram Bob makes it "Rye bread". At her desk Alice makes it "Sourdough". Each device shows its own name, and each is right about what its owner typed.
+
+Then they sync. A merge never throws a fact away because another disagrees with it, so both replicas now store both names. But the claim says an item has one name:
+
+```clj
+(claim :grocery/name :the demo.grocery/name :as text)
+```
+
+```clj
+(select (item:3 :grocery/name ?name))
+```
+
+answers with one name, and with the same one on Bob's phone and on Alice's laptop. Which of the two is decided by an **election** over the stored facts: the write whose commit had seen more history wins, and a hash breaks a tie. No clock is consulted, and no device has to hear from the other to agree with it.
+
+One of them finds their name gone from the page. That is the right outcome for a name. A list can only show one, any rule for choosing is as good as another as long as both devices use it, and the person who lost can see it and type again. When Bob then writes "Rye sourdough", his write has seen both earlier names, so it replaces the winner on both devices.
+
+This is what a relation with no star means once there are two writers: *the last word*, where "last" is something every replica works out alike.
+
+## Two ticks
+
+Bob ticks the bread in the shop. Alice, who has not synced, ticks it at home because she found a loaf in the freezer.
+
+A toggle flips. If Alice's tap were replayed on Bob's phone, the bread would flip twice and be back on the list. It is not, and the reason is in [Channels](./channels.md#one-turn): a command never travels. Each tap ran the effect once, on the device where it happened. Each effect read `false` and wrote one fact, `(item:3 :grocery/done true)`. What syncs is two copies of that fact, which is one fact. The bread is done.
+
+The effect turned a request that depends on when it runs, *flip*, into a fact that does not, *done is true*. That is the general shape. A command is relative to the moment and stays on its device. A fact is a statement, and statements merge.
+
+## How many
+
+The list gets a quantity, and the first idea is a relation like the name:
+
+```clj
+(claim :grocery/quantity :the demo.grocery/quantity :as natural)
+```
+
+Bob wants two loaves, because his parents are coming. Alice wants three, because hers are. Each writes a quantity, they sync, and the election picks one of the two numbers. Both devices agree on it, and one family is a loaf short without anyone having been told.
+
+For a name, the last word was fine. For an amount it is wrong, and no better election would fix it: the trouble is that the model can hold only one of two things that are both true. Bob asked for two, *and* Alice asked for three.
+
+So the relation holds many values, and what to make of them is said where they are read:
+
+```clj
+(claim :grocery/want* :the demo.grocery/want :as natural)
+
+(assert (item:3 :grocery/want* 2))   ; on Bob's phone
+(assert (item:3 :grocery/want* 3))   ; on Alice's laptop
+```
+
+After the sync both replicas hold both:
+
+```clj
+(select (item:3 :grocery/want* ?n))
+```
+
+```clj
+(item:3 :grocery/want* 2)
+(item:3 :grocery/want* 3)
+```
+
+A read can pick from them by rank. `(max ?n)` in the place of the value takes the greatest, and `(min ?n)` the least:
+
+```clj
+(select (item:3 :grocery/want* (max ?n)))
+```
+
+```clj
+(item:3 :grocery/want* 3)
+```
+
+Bob gives the answer a name, so the rest of the list does not have to know how it is come by:
+
+```clj
+(claim :grocery/amount :the demo.grocery/amount :as natural)
+
+; How many to buy: the most anyone asked for.
+(assert (?item :grocery/amount ?most)
+  (?item :grocery/want* (max ?most)))
+```
+
+Three loaves, on both devices. Nobody's ask was dropped to get there, and the answer does not depend on who synced first or whose commit was deeper. It depends on the two numbers.
+
+<figure class="dg">
+<svg class="dg" viewBox="0 0 640 190" width="640" height="190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two values written apart: read as one value an election picks one of them; kept as many, a pick takes the greatest">
+<defs><marker id="conv-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
+<text class="title" x="10" y="20">written apart</text>
+<text class="title" x="250" y="20">stored after the sync</text>
+<text class="title" x="470" y="20">what a read answers</text>
+<rect class="bob" x="10" y="36" width="150" height="26"/>
+<text class="small" x="85" y="54" text-anchor="middle">Bob: 2</text>
+<rect class="alice" x="10" y="68" width="150" height="26"/>
+<text class="small" x="85" y="86" text-anchor="middle">Alice: 3</text>
+<rect class="value" x="250" y="36" width="150" height="26"/>
+<text class="small" x="325" y="54" text-anchor="middle">2</text>
+<rect class="value" x="250" y="68" width="150" height="26"/>
+<text class="small" x="325" y="86" text-anchor="middle">3</text>
+<line x1="164" y1="65" x2="246" y2="65" marker-end="url(#conv-arrow)"/>
+<line x1="404" y1="55" x2="466" y2="46" marker-end="url(#conv-arrow)"/>
+<line x1="404" y1="75" x2="466" y2="118" marker-end="url(#conv-arrow)"/>
+<rect class="hash" x="470" y="34" width="160" height="40"/>
+<text class="label small" x="550" y="50" text-anchor="middle">:grocery/quantity</text>
+<text class="small muted" x="550" y="66" text-anchor="middle">one of them, by election</text>
+<rect class="hash" x="470" y="100" width="160" height="40"/>
+<text class="label small" x="550" y="116" text-anchor="middle">:grocery/want* (max …)</text>
+<text class="small muted" x="550" y="132" text-anchor="middle">3, the greatest</text>
+<text class="small muted" x="10" y="168">The merge is the same in both cases: it keeps what each wrote.</text>
+<text class="small muted" x="10" y="184">What differs is the question the model asks of it.</text>
+</svg>
+</figure>
+
+## Choosing, relation by relation
+
+Every relation in the list now has an answer to *what if two people write it at once*, and Bob chose each by asking what the fact means.
+
+| Relation | Two writers come to | Because |
+|---|---|---|
+| `:grocery/name` | one name, by election | a line shows one name, and the loser can see it and retype |
+| `:grocery/done` | done, when either ticked | each tick wrote the same fact |
+| `:grocery/shop` | one shop, by election | an item is bought in one place |
+| `:grocery/tag*` | every tag either gave | tags add up |
+| `:grocery/want*`, read with `max` | the greater amount | both asks are true, and too much bread beats too little |
+| the item itself | one item, when both added the same thing | its entity is made of what was asked for |
+| `:grocery/price` | one price | whichever device asked, the service gave the same answer |
+
+There are three tools in that table and no more. A relation of one value takes the last word. A relation of many keeps every word, to be read whole or through `max` or `min`. And an entity made of what a thing *is* makes two people's new things one thing.
+
+None of them is a way to resolve a conflict after it happened. Each is a decision about what the facts are, made before anyone was offline. A model that needs a conflict resolved has usually stored a conclusion, such as a total, where it should have stored what each person said and derived the total with a rule.
+
+<div class="aside">
+
+**Implementations.** The examples of this chapter are run on two replicas by [`dialog-notation/tests/guide_converging.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_converging.rs). The election is described in [Sync](./sync.md#when-both-change-the-same-thing).
+
+</div>

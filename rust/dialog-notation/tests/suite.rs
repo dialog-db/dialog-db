@@ -140,6 +140,8 @@ mod gathered_keys;
 mod guide_channels;
 #[path = "guide_commands.rs"]
 mod guide_commands;
+#[path = "guide_converging.rs"]
+mod guide_converging;
 #[path = "guide_definitions.rs"]
 mod guide_definitions;
 #[path = "guide_layers.rs"]

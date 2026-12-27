@@ -60,8 +60,9 @@ The same list appears in every chapter, so the same facts, keys and hashes turn 
 14. [Sharing the List](./sharing.md): personas, profiles and peers, what reaches Alice, and what two people writing at once come to.
 15. [Layers](./layers.md): facts that stay on one device, and a rule that reads them beside the shared list.
 16. [Channels](./channels.md): where a command is and how long it lasts, and how the list asks something of the world outside.
-17. [Definitions](./definitions.md): claims, concepts, effects and views as text, and what Dialog stores of them.
-18. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
+17. [When Both Change Something](./converging.md): what two people writing one thing at once come to, and how the data model decides it.
+18. [Definitions](./definitions.md): claims, concepts, effects and views as text, and what Dialog stores of them.
+19. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
 
 <div class="aside">
 

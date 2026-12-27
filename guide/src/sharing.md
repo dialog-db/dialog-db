@@ -157,7 +157,7 @@ Two things went right, and neither is luck.
 
 This was decided in the data model, two chapters ago, with nobody thinking about sync. That is the general lesson of an app whose replicas merge: there is no place to put a fix afterwards, since no server sees both writes and picks. Whether two people's changes come out as one sensible list is decided by what the facts are.
 
-Butter was easy, because both said the same thing. Two people can also say different things about the same item, and [a later chapter](./sync.md#when-both-change-the-same-thing) is about that.
+Butter was easy, because both said the same thing. Two people can also say different things about the same item, and [a later chapter](./converging.md) is about that.
 
 ## What does not belong to both
 

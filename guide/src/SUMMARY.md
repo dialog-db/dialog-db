@@ -18,6 +18,7 @@
 - [Sharing the List](./sharing.md)
 - [Layers](./layers.md)
 - [Channels](./channels.md)
+- [When Both Change Something](./converging.md)
 - [Definitions](./definitions.md)
 - [Metaprogramming](./metaprogramming.md)
 
