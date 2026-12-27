@@ -1988,7 +1988,7 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
         (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
         (concept (?t :todo/item {:state ?s}) (?t :todo/state ?s))
         (deduce (?t :todo/shown* ?s) (?t :todo/item {:state ?s}))";
-    let claim = "(claim (:todo/item {:state [:open :done]}) :domain.name/item)";
+    let claim = "(claim :todo/item :the domain.name/item :as {:state [:open :done]})";
     let error = refused(example)?;
     assert!(
         matches!(&error, Some(Error::Unlisted(unlisted))
