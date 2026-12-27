@@ -22,6 +22,7 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "(claim :t/level* :the mx.t/level :as [:low :mid :high])
+    (claim :t/only* :the mx.t/only :as [:done])
     (claim :t/any* :the mx.t/any :as entity)
     (claim :t/size* :the mx.t/size :as natural)
     (claim :o/any* :the mx.o/any :as any)
@@ -82,12 +83,13 @@ fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
 }
 
 /// What has an order is elected as before: a number, an entity of no listing,
-/// and a number beside a listing's case.
+/// the one case of a listing, and a number beside a listing's case.
 #[dialog_common::test]
 fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
     for form in [
         "(select (?t :t/size* (max ?n)))",
         "(select (?t :t/any* (max ?e)))",
+        "(select (?t :t/only* (max ?p)))",
         "(select (?t :t/level* ?p))",
         "(select (?t :t/level* ?p) (?t :t/size* (max ?n)))",
         "(assert (?t :o/pick {:v (max ?n)}) (?t :t/size* ?n) (?t :t/level* ?p))",
