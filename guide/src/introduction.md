@@ -54,9 +54,10 @@ The same list appears in every chapter, so the same facts, keys and hashes turn 
 8. [Identity and Capabilities](./identity.md): who may read and write, and how a remote peer checks.
 9. [Sync](./sync.md): how Alice's and Bob's replicas converge.
 10. [Queries](./queries.md): how an app asks questions of all this.
-11. [Layers and Commands](./layers.md): facts that are not stored or synced, and how an app asks for a change.
-12. [Definitions](./definitions.md): claims, concepts, effects and views as text, and what Dialog stores of them.
-13. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
+11. [The Data Model](./model.md): the grocery list as an app, begun: claims, questions, and rules that derive what follows from what was written.
+12. [Layers and Commands](./layers.md): facts that are not stored or synced, and how an app asks for a change.
+13. [Definitions](./definitions.md): claims, concepts, effects and views as text, and what Dialog stores of them.
+14. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
 
 <div class="aside">
 

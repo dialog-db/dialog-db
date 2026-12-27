@@ -12,6 +12,7 @@
 - [Identity and Capabilities](./identity.md)
 - [Sync](./sync.md)
 - [Queries](./queries.md)
+- [The Data Model](./model.md)
 - [Layers and Commands](./layers.md)
 - [Definitions](./definitions.md)
 - [Metaprogramming](./metaprogramming.md)
