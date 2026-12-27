@@ -61,8 +61,9 @@ impl Command for Measure {
 /// fetching anything: `false` where a scan of it would have to ask a remote
 /// for a block first.
 ///
-/// The range's edge paths are what is looked at, as by [`Estimate`]. For the
-/// few facts of one entity that is all a scan of them reads.
+/// Every block of the range is looked at, until one is missing. So that asking
+/// costs little beside the read, a range of many leaves is not looked through
+/// and is said not to be held, whether it is or not.
 ///
 /// A planner uses it where one plan is the faster over what is held and the
 /// other fetches fewer blocks.

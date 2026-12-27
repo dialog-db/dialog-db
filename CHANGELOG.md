@@ -41,6 +41,9 @@ What this changes for you:
 - A reader that stops at its first rows does not fetch the relation: past the
   first eight blocks, the rest is asked for once it has taken a row. The first
   of those 10,000 entities takes 2 round trips and 2 blocks.
+- One row of a large relation reads its own blocks and the index over the
+  relation, never the relation: of 50,000 facts 3 round trips and 3 blocks, as
+  before.
 - A relation of eight blocks or fewer, over all layers, is read whole for any
   range of it, so a range of one row in such a relation may fetch up to eight
   blocks where it fetched three, in a round trip less. In several layers, where

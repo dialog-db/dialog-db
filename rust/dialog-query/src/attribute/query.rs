@@ -36,6 +36,12 @@ pub(crate) const PROBE_LOOKAHEAD: usize = 256;
 /// How many rows a premise holds ahead before it knows that its reader reads on.
 const FIRST: usize = 16;
 
+/// How many where they were counted. Their probes are the cells of one
+/// relation, which lie side by side ([`Selector::by_attribute`]): these are in
+/// a few leaves, where the reader of a screen of them would else wait for the
+/// next one by itself.
+const FIRST_COUNTED: usize = 32;
+
 /// How many rows a premise holds ahead of the one being probed where nothing
 /// is fetched on a guess, once its reader has taken `taken` before it and the
 /// evaluation's other premises hold `others`, which they may have taken from
@@ -43,11 +49,12 @@ const FIRST: usize = 16;
 /// it has taken is all there is to go by. A few rows are held from the first
 /// on, which costs a reader of one row a few blocks at most and saves every
 /// longer read a round trip, and `far` of them once it took a row that no other
-/// premise holds.
-fn held_ahead(taken: usize, others: usize, far: usize) -> usize {
+/// premise holds. Where the rows were `counted`, `far` is all of them.
+fn held_ahead(taken: usize, others: usize, counted: Option<usize>) -> usize {
+    let first = counted.map_or(FIRST, |_| FIRST_COUNTED);
     match taken <= others {
-        true => FIRST,
-        false => far.max(FIRST),
+        true => first,
+        false => counted.unwrap_or(PROBE_LOOKAHEAD).max(first),
     }
 }
 
@@ -253,15 +260,14 @@ where
             // how far it will read: the rows the other premises hold are
             // left out of what is counted as taken.
             Some(Likelihood::Needed) => {
-                let far = self.rows.unwrap_or(PROBE_LOOKAHEAD);
                 let others = match self.counted {
                     true => self.held.outlook().await.held,
                     false => 0,
                 };
                 let others = others.saturating_sub(self.held.rows);
                 let hold = match self.guesses {
-                    true => far,
-                    false => held_ahead(self.taken, others, far),
+                    true => self.rows.unwrap_or(PROBE_LOOKAHEAD),
+                    false => held_ahead(self.taken, others, self.rows),
                 };
                 if self.counted {
                     let reached = self.window.len() + 1;

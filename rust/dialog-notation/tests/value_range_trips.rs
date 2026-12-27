@@ -357,6 +357,70 @@ async fn few_rows_do_not_fetch_the_relation() -> Result<()> {
     Ok(())
 }
 
+/// So it is however large the relation, and whatever of it is held. A replica
+/// that has read its first and its last entity holds both ends of it and
+/// nothing between, which is not the relation.
+#[tokio::test(start_paused = true)]
+async fn one_row_of_a_large_relation_fetches_only_its_own_leaves() -> Result<()> {
+    const FACTS: usize = 20_000;
+    let _alone = simulation::counting().await;
+    let site = site_of(Seed::new(1_831), CLAIMS, 1, |own, _| {
+        for number in 0..FACTS {
+            let (the, of) = ("eg.v/a".parse()?, entity((number * 7_919) % FACTS)?);
+            let is = Value::UnsignedInt(number as u128);
+            own.associate_in(layer(0)?, the, of, is, Cardinality::One);
+        }
+        Ok(())
+    })
+    .await?;
+    let from = FACTS / 2;
+    let one = format!("(select (?p :v/a ?v) (?v >= {from}) (?v < {}))", from + 1);
+    for ahead in [false, true] {
+        let cost = cold(&site, ahead, &one, 1).await?;
+        assert!(cost.trips <= 3 && cost.blocks <= 3, "{ahead} {cost:?}");
+        let replica = Replica::of(&site, ahead).await?;
+        for at in [0, FACTS - 1] {
+            let ends = format!("(select ({} :v/a ?v))", entity(at)?);
+            assert_eq!(replica.read(&ends).await?.0, 1);
+        }
+        let (rows, cost) = replica.read(&one).await?;
+        assert_eq!(rows, 1);
+        assert!(cost.trips <= 3 && cost.blocks <= 3, "{ahead} {cost:?}");
+    }
+    Ok(())
+}
+
+/// So is it for the reader of one screen of rows, which waits for no more round
+/// trips than the reader of the first: the index, the rows, and their cells.
+/// Which cells share a leaf differs from one database to the next, so it is
+/// read of eight.
+#[tokio::test(start_paused = true)]
+async fn twenty_rows_of_a_value_wait_for_no_more_than_the_first() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let mut trips = Vec::new();
+    for database in 0..8 {
+        let seed = Seed::new(1_900 + database as u64);
+        let site = site_of(seed, CLAIMS, 1, |own, _| {
+            for number in 0..1_500 {
+                let of = entity(database * 10_007 + number)?;
+                for (the, is) in [("eg.v/a", number % 8), ("eg.v/b", number), ("eg.v/c", 7)] {
+                    let is = Value::UnsignedInt(is as u128);
+                    own.associate_in(layer(0)?, the.parse()?, of.clone(), is, Cardinality::One);
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        for rows in [1, 20] {
+            let replica = Replica::of(&site, false).await?;
+            let cost = replica.read_first("(select (?p :v/a 3))", rows).await?;
+            trips.push(cost.trips);
+        }
+    }
+    assert!(trips.iter().all(|trips| *trips <= 3), "{trips:?}");
+    Ok(())
+}
+
 /// A relation read by a value that each row before it bound asks for the
 /// values of many rows at once, and for their cells: it waits a few round
 /// trips and not one for each row.

@@ -423,6 +423,62 @@ where
         self.stream_range(.., storage)
     }
 
+    /// Whether every node a scan of the key range `[lower, upper)` reads can
+    /// be read, the range touching `most` leaves or fewer. Asked of a tree
+    /// that reads [`locally`](Self::locally), it says whether the range is
+    /// held whole, and nothing is fetched.
+    ///
+    /// The nodes of a level are read from the last to the first, and the first
+    /// one missing ends the walk. A scan that was left early holds the front of
+    /// its range, and one that never ran at most the two ends, so a range that
+    /// is not held is told after a few reads.
+    pub async fn holds_range<Env>(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        most: usize,
+        storage: &Env,
+    ) -> bool
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let Some(root) = self.stored_root() else {
+            return true;
+        };
+        let mut level: Vec<Cut<'_>> = vec![(root.clone(), Some(lower), Some(upper))];
+        while !level.is_empty() {
+            if level.len() > most {
+                return false;
+            }
+            let mut below = Vec::new();
+            for (hash, lower, upper) in level.into_iter().rev() {
+                let node: PersistentNode<Key, Value> = match self.reading.node(storage, &hash).await
+                {
+                    Ok(node) => node,
+                    Err(_) => return false,
+                };
+                let Ok(index) = node.as_index() else {
+                    continue;
+                };
+                let Ok(children) = children_cut(&index, lower, upper) else {
+                    return false;
+                };
+                let children: Vec<_> = children.collect();
+                for (at, lower, upper) in children.into_iter().rev() {
+                    let Ok(hash) = index.hash_at(at) else {
+                        return false;
+                    };
+                    below.push((hash.clone(), lower, upper));
+                }
+            }
+            below.reverse();
+            level = below;
+        }
+        true
+    }
+
     /// An advisory upper-bound estimate of how many entries fall in the key
     /// range `[lower, upper)`, read from the range's two edge paths.
     ///
@@ -451,41 +507,6 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
-        self.walk_edges(lower, upper, true, storage).await
-    }
-
-    /// Read the two edge paths of the key range `[lower, upper)`, the blocks
-    /// [`range_estimate`](Self::range_estimate) reads, and count nothing: for
-    /// a reader asking whether they are held.
-    pub async fn read_range_edges<Env>(
-        &self,
-        lower: &[u8],
-        upper: &[u8],
-        storage: &Env,
-    ) -> Result<(), DialogSearchTreeError>
-    where
-        Env: Provider<Read<PersistentNode<Key, Value>>>
-            + Provider<Preload<PersistentNode<Key, Value>>>
-            + ConditionalSync,
-    {
-        self.walk_edges(lower, upper, false, storage).await?;
-        Ok(())
-    }
-
-    /// Walk the edge paths of a range. The entries of the leaves at their
-    /// ends are counted where `count` says so, which reads each of their keys.
-    async fn walk_edges<Env>(
-        &self,
-        lower: &[u8],
-        upper: &[u8],
-        count: bool,
-        storage: &Env,
-    ) -> Result<Option<u64>, DialogSearchTreeError>
-    where
-        Env: Provider<Read<PersistentNode<Key, Value>>>
-            + Provider<Preload<PersistentNode<Key, Value>>>
-            + ConditionalSync,
-    {
         let Some(root) = self.stored_root() else {
             return Ok(None);
         };
@@ -507,12 +528,12 @@ where
                         self.reading.node(storage, beside),
                     )
                     .await?;
-                    let counted = Self::estimate_node(&beside, (*from, *to), count, &mut next)?;
+                    let counted = Self::estimate_node(&beside, (*from, *to), &mut next)?;
                     total = total.saturating_add(counted);
                     node
                 }
             };
-            let counted = Self::estimate_node(&node, (lower, upper), count, &mut next)?;
+            let counted = Self::estimate_node(&node, (lower, upper), &mut next)?;
             total = total.saturating_add(counted);
             level = next;
         }
@@ -520,20 +541,16 @@ where
     }
 
     /// How many entries of `node` between `lower` and `upper` can be told
-    /// from the node alone: each of a leaf, where `count` asks for them, and of an index node the scales
+    /// from the node alone: each of a leaf, and of an index node the scales
     /// of the children the range covers whole. The children an edge cuts
     /// are added to `next`, a single one with both cuts.
     fn estimate_node<'k>(
         node: &PersistentNode<Key, Value>,
         (lower, upper): (Option<&'k [u8]>, Option<&'k [u8]>),
-        count: bool,
         next: &mut Vec<Cut<'k>>,
     ) -> Result<u64, DialogSearchTreeError> {
         let Ok(index) = node.as_index() else {
-            return match count {
-                true => entries_within(node, lower, upper),
-                false => node.as_segment().map(|_| 0),
-            };
+            return entries_within(node, lower, upper);
         };
         let mut total = 0u64;
         for (at, lower, upper) in children_cut(&index, lower, upper)? {
@@ -1423,6 +1440,69 @@ mod tests {
                 "{from}..{to}: {edges:?} of {extent:?}"
             );
         }
+        Ok(())
+    }
+
+    /// A range is held where every one of its nodes is. One leaf missing
+    /// anywhere in it says that it is not, though both its ends are held, and
+    /// says nothing of a range beside it. A range of more leaves than are
+    /// looked through is not said to be held.
+    #[dialog_common::test]
+    async fn it_holds_a_range_only_with_all_of_its_leaves() -> Result<()> {
+        const COUNT: u32 = 40_000;
+        let manifest = crate::Manifest {
+            fanout_n: 4,
+            max_segment: 1_024,
+            ..crate::Manifest::default()
+        };
+        let whole = Blocks::new();
+        let mut delta = Delta::zero();
+        let mut edit = PersistentTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
+            crate::helpers::test_subject(),
+            manifest,
+        )
+        .edit();
+        for i in 0..COUNT {
+            edit = edit
+                .insert(i.to_be_bytes(), i.to_be_bytes().to_vec(), &whole)
+                .await?;
+        }
+        let tree = edit.persist(&mut delta)?;
+        let mut blocks = Vec::new();
+        for (_, node) in delta.flush() {
+            let block = node.buffer().expect("a node built from its block has one");
+            let first = match node.as_segment() {
+                Ok(segment) => match segment.keys::<[u8; 4]>()?.next_key()? {
+                    Some((_, key)) => Some(u32::from_be_bytes(key.try_into()?)),
+                    None => None,
+                },
+                Err(_) => None,
+            };
+            whole.store(block.clone());
+            blocks.push((first, block.clone()));
+        }
+        let mut leaves: Vec<u32> = blocks.iter().filter_map(|(first, _)| *first).collect();
+        leaves.sort();
+        let count = leaves.len();
+        assert!(blocks.len() - count > 3, "a tree of three levels");
+        let missing = leaves[count / 2];
+        let partial = Blocks::new();
+        for (first, block) in &blocks {
+            if *first != Some(missing) {
+                partial.store(block.clone());
+            }
+        }
+        let holds = async |storage: &Blocks, from: u32, to: u32, most: usize| {
+            tree.holds_range(&from.to_be_bytes(), &to.to_be_bytes(), most, storage)
+                .await
+        };
+        assert!(holds(&whole, 0, COUNT, count).await);
+        assert!(!holds(&whole, 0, COUNT, count - 1).await);
+        assert!(!holds(&partial, 0, COUNT, count).await);
+        assert!(!holds(&partial, missing, missing + 1, count).await);
+        assert!(!holds(&partial, 0, missing + 1, count).await);
+        assert!(holds(&partial, 0, missing, count).await);
+        assert!(holds(&partial, leaves[count / 2 + 1], COUNT, count).await);
         Ok(())
     }
 

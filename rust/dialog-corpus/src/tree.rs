@@ -893,13 +893,9 @@ pub trait CorpusExt {
             + ConditionalSync
             + Clone;
 
-    /// Read the edge paths [`estimate`](Self::estimate) reads, and count
-    /// nothing (see `PersistentTree::read_range_edges`).
-    async fn read_edges<S>(
-        self,
-        store: S,
-        selector: Selector<Constrained>,
-    ) -> Result<(), DialogCorpusError>
+    /// Whether every node a scan of `selector` reads can be read, there being
+    /// `most` leaves or fewer (see `PersistentTree::holds_range`).
+    async fn holds<S>(self, store: S, selector: Selector<Constrained>, most: usize) -> bool
     where
         Self: Sized,
         S: Provider<nodes::Read<CorpusNode>>
@@ -1163,11 +1159,7 @@ impl CorpusExt for Corpus {
         Ok(tree.range_estimate(&lower, &upper, &store).await?)
     }
 
-    async fn read_edges<S>(
-        self,
-        store: S,
-        selector: Selector<Constrained>,
-    ) -> Result<(), DialogCorpusError>
+    async fn holds<S>(self, store: S, selector: Selector<Constrained>, most: usize) -> bool
     where
         S: Provider<nodes::Read<CorpusNode>>
             + Provider<nodes::Preload<CorpusNode>>
@@ -1176,8 +1168,10 @@ impl CorpusExt for Corpus {
             + Clone,
     {
         let tree = self;
-        let (lower, upper) = half_open(&tree, &store, selector).await?;
-        Ok(tree.read_range_edges(&lower, &upper, &store).await?)
+        match half_open(&tree, &store, selector).await {
+            Ok((lower, upper)) => tree.holds_range(&lower, &upper, most, &store).await,
+            Err(_) => false,
+        }
     }
 
     async fn extent<S>(

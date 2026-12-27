@@ -21,6 +21,11 @@ use crate::repository::archive::erased;
 use crate::repository::source::{Live, View};
 use crate::{Branch, Index};
 
+/// The most leaves of a range that are looked through to say that it is held
+/// whole ([`Select::at_hand`]). To a reader that takes one row, each is a leaf
+/// read from the disk for nothing.
+const HELD_LEAVES: usize = 64;
+
 /// Command struct for selecting artifacts from a branch or a snapshot.
 ///
 /// A select reads one revision: the one its line stood at when the
@@ -357,8 +362,9 @@ impl Select<'_> {
         tree.extent(store, Measuring { selector, nodes }).await
     }
 
-    /// Whether this replica holds the edge paths of this selector's range,
-    /// which [`estimate`](Self::estimate) reads. Nothing is fetched.
+    /// Whether this replica holds every block a scan of this selector's range
+    /// reads, the range being no wider than [`HELD_LEAVES`]. Nothing is
+    /// fetched.
     pub(crate) async fn at_hand<S>(self, store: S) -> bool
     where
         S: Provider<nodes::Read<CorpusNode>>
@@ -373,9 +379,7 @@ impl Select<'_> {
         let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash)).locally();
         // A node the replica lacks is an error to a local read, and one it
         // cannot read is no more at hand.
-        CorpusExt::read_edges(tree, store, self.selector)
-            .await
-            .is_ok()
+        CorpusExt::holds(tree, store, self.selector, HELD_LEAVES).await
     }
 
     /// Reads every node on the way to this select's range and in it, where
