@@ -279,10 +279,9 @@ impl OptionalAttributeQuery {
     /// not against every fact of the relation. A variable of either stays
     /// blank: `row` binds it to no value, and may hold it absent. A layer `row`
     /// holds absent, as another read that found nothing leaves it, is a variable
-    /// `row` does not hold: this read finds the values stored in any layer, and
-    /// none that is deduced, which is in no layer. Of no type,
-    /// any such fact is one, and none has to be elected: a read elects among
-    /// the facts it asks for.
+    /// `row` does not hold: this read finds the values stored or deduced in any
+    /// layer. Of no type, any such fact is one, and none has to be elected: a
+    /// read elects among the facts it asks for.
     fn contradiction(&self, is: &Term<Any>, row: &Match) -> DynamicAttributeQuery {
         let query = &self.query;
         let layer = match query.layer() {
