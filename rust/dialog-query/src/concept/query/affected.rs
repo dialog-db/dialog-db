@@ -539,9 +539,7 @@ where
         }
         let (picks, one_valued) = (target.picks(), target.is_one_valued());
         let mut bundle = Provider::<SelectRules>::execute(states.after, target.concept).await?;
-        if !target.layers.find_deduced() {
-            bundle = bundle.stored_alone();
-        }
+        bundle = bundle.concluding_in(&target.layers);
         if bundle.recursion().is_some() {
             return Ok(None);
         }
