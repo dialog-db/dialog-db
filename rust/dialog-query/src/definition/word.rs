@@ -24,7 +24,12 @@ pub(super) const COUNT: &str = "count";
 pub(super) const DISTINCT: &str = "distinct";
 /// Opens a fold to a sequence.
 pub(super) const LIST: &str = "list";
-/// Stands before the position of a `list` fold.
+/// Opens a fold to the greatest.
+pub(super) const MAX: &str = "max";
+/// Opens a fold to the least.
+pub(super) const MIN: &str = "min";
+/// Stands before the position of a `list` fold, and before what a `max` or
+/// a `min` ranks by.
 pub(super) const BY: &str = "by";
 
 /// The symbol a word of no domain is. `None` where it is too long for one, or
