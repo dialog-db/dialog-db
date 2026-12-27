@@ -26,7 +26,7 @@ const LIST: &str = r#"
 
 /// The effect Bob has, and the copy he makes of it.
 const COPIED: &str = r#"
-(effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
+(effect (_ :grocery/toggle! {:item ?item})
   (?item :grocery/done ?done)
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
@@ -36,6 +36,9 @@ const COPIED: &str = r#"
   (?weekly boolean-not ?flipped)
   (assert (?item :grocery/weekly ?flipped)))
 "#;
+
+/// What a use with a text for its flag is told.
+const PART: &str = r#"(app/toggle :grocery/toggle-weekly! "weekly"): "weekly": a flag is a relation's name, such as :grocery/weekly"#;
 
 /// The line the chapter follows.
 const LINE: &str = "(app/toggle :grocery/toggle-weekly! :grocery/weekly)";
@@ -258,7 +261,12 @@ async fn it_expands_a_line_by_a_rule_that_was_pulled() -> Result<()> {
     let (mut bob, mut alice) = Notebook::open_two().await?;
     run(&mut bob, &format!("{LIST} {TOGGLE} {TOGGLED}")).await?;
     // Without the rule nothing says what her line is.
-    assert!(run(&mut alice, LOW).await.is_err());
+    let refused = run(&mut alice, LOW).await.expect_err("no rule yet");
+    assert!(
+        format!("{refused:#}")
+            .contains("nothing says what (app/toggle :grocery/toggle-low! :grocery/low) is"),
+        "{refused:#}"
+    );
     pull(&mut alice, &bob).await?;
     assert_eq!(run(&mut alice, LOW).await?.1, 0);
     run(&mut alice, "(assert (item:2 :grocery/low false))").await?;
@@ -302,8 +310,7 @@ async fn it_refuses_a_use_that_does_not_fit_in_the_authors_words() -> Result<()>
     let text = r#"(app/toggle :grocery/toggle-weekly! "weekly")"#;
     let (refused, _) = said(&format!("{rules} {text}")).await?;
     assert!(
-        matches!(refused.as_slice(), [Error::Refused(why)]
-            if why.contains(r#""weekly": a flag is a relation's name"#)),
+        matches!(refused.as_slice(), [Error::Refused(why)] if why == PART),
         "{refused:?}"
     );
 
