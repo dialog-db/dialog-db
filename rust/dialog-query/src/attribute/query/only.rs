@@ -1,5 +1,5 @@
 use super::Pipelined;
-use super::all::{AttributeQueryAll, Placed, Placement};
+use super::all::{AttributeQueryAll, Placed, Placement, ask_ahead};
 use crate::Claim;
 use crate::Value;
 use crate::attribute::Relation;
@@ -834,9 +834,10 @@ impl AttributeQueryOnly {
                     && !value_known
                     && !resolved.binds_layer();
 
-                if entity_known || (attribute_known && !value_known && !ranged) {
-                    // Sliding window path.
-                    let electing = selector.reading(&resolved, &base);
+                // The rows of a cell lie together where the scan holds the
+                // entity, or the attribute and no part of its values. A
+                // range of attributes that holds one alone is such a scan.
+                let windowed = if entity_known || (!value_known && !ranged) {
                     let scan = AttributeQueryAll::lookup(
                         resolved.the().clone(),
                         resolved.of().clone(),
@@ -844,7 +845,23 @@ impl AttributeQueryOnly {
                         resolved.cause().clone(),
                     )
                     .with_layer(resolved.layer().clone());
-                    let input: Selector<Constrained> = (&scan).try_into()?;
+                    let input = Selector::<Constrained>::try_from(&scan);
+                    if entity_known || attribute_known {
+                        Some((scan, input?))
+                    } else {
+                        input
+                            .ok()
+                            .filter(Selector::spans_one_attribute)
+                            .map(|input| (scan, input))
+                    }
+                } else {
+                    None
+                };
+
+                if let Some((scan, input)) = windowed {
+                    // Sliding window path.
+                    let electing = selector.reading(&resolved, &base);
+                    ask_ahead(env, &input).await;
 
                     // A read still binding each row's layer, `in` a
                     // variable the row leaves unbound, reads each row

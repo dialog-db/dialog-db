@@ -104,6 +104,8 @@ mod effect_trigger;
 mod election;
 #[path = "engine_rules.rs"]
 mod engine_rules;
+#[path = "entry_elections.rs"]
+mod entry_elections;
 #[path = "entry_trips.rs"]
 mod entry_trips;
 #[path = "equalities.rs"]

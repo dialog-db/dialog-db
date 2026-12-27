@@ -1006,19 +1006,7 @@ impl AttributeQueryAll {
                 }
                 let input = selector.selecting(&resolved, &base)?;
                 let reading = selector.reading(&resolved, &base);
-                // Such a scan reads the first block of its range before it
-                // knows of the others: where that block is not held, it
-                // waits once more than a scan of a wider range that begins
-                // at one that is. Asked for before it is read, the range
-                // comes at once.
-                if input.spans_one_attribute() {
-                    let outlook = Provider::<Lookahead>::execute(env, Holding::default()).await;
-                    if let Some(likelihood) = outlook.likelihood {
-                        let selector = input.clone();
-                        let request = PreloadRequest { selector, likelihood };
-                        Provider::<Preload>::execute(env, request).await;
-                    }
-                }
+                ask_ahead(env, &input).await;
 
                 // A scan still binding each row's layer, `in` a variable
                 // the row leaves unbound, reads each row with where it
@@ -1231,6 +1219,28 @@ impl Application for AttributeQueryAll {
 
     fn bindings(&self, claim: &Claim) -> Option<Match> {
         AttributeQueryAll::bindings(self, claim)
+    }
+}
+
+/// Hints the whole range of a scan of one attribute over every entity, just
+/// before it is read. Such a scan reads the first block of its range before
+/// it knows of the others: where that block is not held, it waits once more
+/// than a scan of a wider range that begins at one that is.
+pub(super) async fn ask_ahead<'a, Env>(env: &'a Env, input: &Selector<Constrained>)
+where
+    Env: crate::Scope<'a>,
+{
+    if !input.spans_one_attribute() {
+        return;
+    }
+    let outlook = Provider::<Lookahead>::execute(env, Holding::default()).await;
+    if let Some(likelihood) = outlook.likelihood {
+        let selector = input.clone();
+        let request = PreloadRequest {
+            selector,
+            likelihood,
+        };
+        Provider::<Preload>::execute(env, request).await;
     }
 }
 
