@@ -1671,6 +1671,7 @@ fn applied(value: Syntax) -> crate::syntax::Parameters {
 
 /// The claim `tree` as it is read, its name applied to its type, whichever
 /// way it was written: for what looks at a claim's parts before it is read.
+#[cfg_attr(not(feature = "repository"), allow(dead_code))]
 pub(crate) fn in_head(tree: &Syntax) -> std::borrow::Cow<'_, Syntax> {
     match named_parts(tree) {
         Ok(Some((read, _))) => std::borrow::Cow::Owned(read),
@@ -1679,6 +1680,7 @@ pub(crate) fn in_head(tree: &Syntax) -> std::borrow::Cow<'_, Syntax> {
 }
 
 /// The name of the relation the claim `tree` declares, as it is written.
+#[cfg_attr(not(feature = "repository"), allow(dead_code))]
 pub(crate) fn claimed(tree: &Syntax) -> Option<&str> {
     match tree.operand()?.items.first()? {
         Syntax::Application(relation, _) => relation.as_label(),
