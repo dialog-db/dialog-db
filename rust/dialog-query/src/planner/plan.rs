@@ -877,6 +877,12 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
                         }
                         _ => kind.clone(),
                     };
+                    // What is read is seen by a head of a sized type, which
+                    // holds a part of the numbers.
+                    let kind = match types.met_as(name) {
+                        Some(sized) => kind.within_range_of(sized),
+                        None => kind,
+                    };
                     Some(Term::typed_var(name.to_string(), kind))
                 });
                 terms.insert(param.clone(), stamped.unwrap_or_else(|| term.clone()));
