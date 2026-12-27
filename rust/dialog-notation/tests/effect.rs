@@ -1668,7 +1668,7 @@ async fn a_revoke_takes_a_rule_written_without_a_trigger() -> Result<()> {
     let (did, _) = desk
         .apply("(retract (effect :todo/toggle! @name :app.todo/x))")
         .await?;
-    assert_eq!(revoked(&did), [rule.clone()]);
+    assert_eq!(revoked(&did), std::slice::from_ref(&rule));
     assert!(desk.stored(&rule, "name").await?.is_empty());
     Ok(())
 }
