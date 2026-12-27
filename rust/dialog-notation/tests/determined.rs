@@ -376,7 +376,7 @@ impl Keyed {
             &analyzer,
             &format!(
                 "{LISTED} (claim :list/keys :the app.list/keys :as any)
-                 (deduce (?l :list/keys {{:rows [{view}) (?l :list/name _))
+                 (assert (?l :list/keys {{:rows [{view}) (?l :list/name _))
                  (select (list:1 :list/keys ?v))"
             ),
         );
