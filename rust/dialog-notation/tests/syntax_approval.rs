@@ -14,7 +14,7 @@ use dialog_corpus::{Entity, Selector};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::check;
 use dialog_notation::syntax_rules::{self, Approvals, Eval, Rules};
-use dialog_notation::{Analyzer, Error, Syntax, apply, read};
+use dialog_notation::{Analyzer, Error, Syntax, apply, check_on, read};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::attribute::AttributeStatement;
 use dialog_query::stream::TryStreamExt as _;
@@ -557,6 +557,41 @@ async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
     let rows = branch.claims().select(approved).perform(&operator).await?;
     let rows: Vec<_> = rows.try_collect().await?;
     assert_eq!(rows.len(), 1, "the member's alone");
+    Ok(())
+}
+
+/// A name the branch keeps a claim of, which an earlier document or a peer
+/// stored, is a name of the relation as one the text claims is: a rule that
+/// writes an approval by it is refused at the form, and a member may.
+#[dialog_common::test]
+async fn an_expansion_approves_by_no_name_the_branch_claims() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let claim = "(claim :app/ok :the dialog.syntax/approved-with :as entity)";
+    write(&branch, claim, &operator).await?;
+    let mut stored = branch.transaction();
+    for (form, name) in [("app/write", "ok*"), ("app/write-last", "ok")] {
+        let rule = format!(
+            "(assert (?f :syntax-expansion* `(assert (rule:a :app/{name} rule:evil)))
+               (?f :syntax-form `({form})))"
+        );
+        stored = stored.assert(syntax_rules::stored(&tree(&rule)?, &[])?);
+    }
+    stored.commit().publish().perform(&operator).await?;
+    for text in ["(app/write)", "(app/write-last)"] {
+        let checked = check_on(&Analyzer::new()?, &branch, text, &operator).await?;
+        let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+        assert!(
+            matches!(said.as_slice(), [Some(Error::Approves)]),
+            "{text}: {said:?}"
+        );
+        assert!(checked.steps().is_empty(), "{text}");
+    }
+    let text = "(assert (rule:a :app/ok* rule:b))";
+    let checked = check_on(&Analyzer::new()?, &branch, text, &operator).await?;
+    assert!(checked.refusals().next().is_none(), "{checked:?}");
+    assert_eq!(checked.steps().len(), 1);
     Ok(())
 }
 
