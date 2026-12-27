@@ -3688,15 +3688,23 @@ impl Scope {
             // `(:coalesce source: ?found fallback: ?none is: ?rows)`: the
             // engine's `coalesce`, `is:` the source where it has a value
             // and the fallback where it is absent. `as:` is the type of what
-            // it gives: a row it gives another is no match.
+            // it gives, and `cases:` which it lists: a row it gives another
+            // is no match.
             "coalesce" if result.is_none() => {
                 let mut cells = Map::new();
+                let listed: Vec<String> = match formula.at("cases") {
+                    Some(Term::Struct(Syntax::Tuple(cases))) => cases
+                        .iter()
+                        .filter_map(|case| case.as_label().map(str::to_string))
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 for cell in ["source", "fallback", "is"] {
                     let term = formula
                         .at(cell)
                         .ok_or_else(|| missing(&format!("`{cell}:` part")))?;
                     let term = match (cell, formula.at("as")) {
-                        ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &[])?,
+                        ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &listed)?,
                         _ => self.term(term, None)?,
                     };
                     cells.insert(cell.into(), term);

@@ -849,9 +849,9 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     Ok(())
 }
 
-/// A value of a concept no claim is written for is refused into a listing
-/// however it is written there: asserted, retracted, under a key or by a
-/// page, whole or a member, from a member or by an equality, where the
+/// A value of a concept no claim is written for is taken into a listing where
+/// it is asserted, as it is read by the cases (#1257), and refused where it is
+/// retracted or sent by a page, whole or a member, from a member or by an equality, where the
 /// definitions read a wider listing or the same one. It is taken once the
 /// claim is written, or the value is read through a claim of the listing or
 /// given a case of it.
@@ -891,6 +891,10 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
                 let concept = format!("(concept {head} (?x {source} ?v))");
                 let program = format!("{concept} {}", write(to, read));
                 let refused = refusal(claims, &program)?;
+                if to.starts_with("assert") {
+                    assert!(refused.is_none(), "{program}: {refused:?}");
+                    continue;
+                }
                 assert!(
                     matches!(&refused, Some(Error::Unlisted(unlisted))
                         if unlisted.claim.as_deref() == said
@@ -927,9 +931,10 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
     Ok(())
 }
 
-/// A value read through a claim of `any` is refused into a listing however
-/// it is written there, as one of a concept no claim is written for is
-/// (#1368), and taken where it is read through a claim of the listing as
+/// A value read through a claim of `any` is read by the cases of the listing
+/// it is asserted into (#1257), and refused where it is retracted or sent by
+/// a page, as one of a concept no claim is written for is (#1368). It
+/// is taken where it is read through a claim of the listing as
 /// well, or given a case of it. The attribute read through the listing holds
 /// listed cases only here: a read does not leave out another claim's.
 #[dialog_common::test]
@@ -948,7 +953,8 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
     let facts =
         "(assert (x:1 :c/any :huge)) (assert (x:1 :c/r {:m :huge})) (assert (x:1 :c/label \"k\"))
          (assert (x:2 :c/any :done)) (assert (x:2 :c/r {:m :done})) (assert (x:2 :c/label \"k\"))
-         (assert (x:2 :c/done :done))";
+         (assert (x:2 :c/done :done)) (assert (x:1 :c/many* :huge))
+         (assert (x:2 :c/many* :done)) (assert (x:2 :c/many* :huge))";
     for read in [
         "(?t :c/any ?v)",
         "(?t :c/r {:m ?v})",
@@ -966,11 +972,27 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
         ] {
             let program = write.replace("READ", read);
             let refused = refusal(claims, &program)?;
-            assert!(
-                matches!(&refused, Some(Error::Unlisted(unlisted))
-                    if unlisted.bound == "any" && unlisted.listing == "[:done]"),
-                "{program}: {refused:?}"
-            );
+            if write.contains("retract") || write.contains("view/html") {
+                assert!(
+                    matches!(&refused, Some(Error::Unlisted(unlisted))
+                        if unlisted.bound == "any" && unlisted.listing == "[:done]"),
+                    "{program}: {refused:?}"
+                );
+            } else {
+                assert!(refused.is_none(), "{program}: {refused:?}");
+                let mut notebook = Notebook::open().await?;
+                for document in [claims, &program, facts] {
+                    notebook.submit(document).await?;
+                }
+                let mut stored = Vec::new();
+                for select in ["(select (?t :raw/v* ?v))", "(select (?t :raw/k {?k ?v}))"] {
+                    stored.extend(notebook.submit(select).await?.0);
+                }
+                assert!(
+                    matches!(stored.as_slice(), [row] if row.contains("x:2") && row.contains(":done")),
+                    "{program}: {stored:?}"
+                );
+            }
             // A fold's output is read by no premise beside it.
             if read.contains("max") {
                 continue;
