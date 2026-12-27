@@ -18,8 +18,9 @@ use crate::helpers::{Order, test_repo};
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// The types a rule's body and its head may give a number.
-const TYPES: [Option<&str>; 7] = [
+const TYPES: [Option<&str>; 8] = [
     None,
+    Some("number:"),
     Some("natural:"),
     Some("integer:"),
     Some("float:"),

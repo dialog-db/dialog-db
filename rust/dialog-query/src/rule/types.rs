@@ -230,30 +230,35 @@ impl TypeEnv {
         premises: &[Premise],
         head: &[(String, Kind)],
     ) -> Result<Self, InferenceError> {
-        Self::infer_requiring(premises, head, &|_| false)
+        Self::infer_requiring(premises, head, &|_| false, Primitive::NUMERIC)
     }
 
     /// [`Self::infer_for`] for a head that concludes nothing without the
     /// variables `required`. One of them that only a record's optional
     /// member binds is present where another member requires it, so the
     /// rule concludes from the rows that hold it.
+    ///
+    /// A sized field of the head reads through its type a number the body
+    /// has typed within `seen`.
     pub(crate) fn infer_requiring(
         premises: &[Premise],
         head: &[(String, Kind)],
         required: &dyn Fn(&str) -> bool,
+        seen: Primitive,
     ) -> Result<Self, InferenceError> {
-        Self::infer_by(premises, head, required, Slots::AsHeld)
+        Self::infer_by(premises, head, required, seen, Slots::AsHeld)
             // Two slots of one premise may each conflict, and the refusal
             // says the first visited, so a rule refused is inferred again
             // with each premise's slots by name: one rule is refused with
             // one message in every process. A rule accepted pays nothing.
-            .or_else(|_| Self::infer_by(premises, head, required, Slots::ByName))
+            .or_else(|_| Self::infer_by(premises, head, required, seen, Slots::ByName))
     }
 
     fn infer_by(
         premises: &[Premise],
         head: &[(String, Kind)],
         required: &dyn Fn(&str) -> bool,
+        seen: Primitive,
         slots: Slots,
     ) -> Result<Self, InferenceError> {
         let mut ctx = Context::new();
@@ -536,7 +541,7 @@ impl TypeEnv {
                 .sized_view()
                 .filter(|view| open.sized_view() != Some(*view))
                 .is_some()
-                && membership.intersect(Primitive::NUMBERS) == Some(membership);
+                && membership.intersect(seen) == Some(membership);
             if !viewed
                 && (membership == target.primitive_part()
                     || !membership.includes(target.primitive_part()))
@@ -2673,7 +2678,8 @@ mod tests {
         for premises in [[read.clone(), built.clone()], [built, read]] {
             let env = TypeEnv::infer(&premises)?;
             assert!(env.get("y").expect("y inferred").is_optional());
-            let env = TypeEnv::infer_requiring(&premises, &[], &|name| name == "y")?;
+            let env =
+                TypeEnv::infer_requiring(&premises, &[], &|name| name == "y", Primitive::NUMERIC)?;
             assert!(!env.get("y").expect("y inferred").is_optional());
         }
         Ok(())
