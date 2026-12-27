@@ -184,6 +184,7 @@ use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
 use crate::rules::transient_attr;
+use crate::untyped::Untyped;
 use crate::{Branch, CommitError, Entry, RemoteSite, Report, Revision, Transient};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
@@ -1017,7 +1018,8 @@ impl UpgradeRules<'_> {
         }
         // Built from what this upgrade read: a lost race fails, for the
         // caller to upgrade again over the new head.
-        upgraded.revision = Some(transaction.commit().publish().once(env).await?);
+        let publishing: Untyped<'_, _> = Box::pin(transaction.commit().publish().once(env));
+        upgraded.revision = Some(publishing.await?);
         upgraded.unsettled = report
             .entries()
             .into_iter()
@@ -1027,15 +1029,9 @@ impl UpgradeRules<'_> {
             })
             .collect();
         if !withdrawn.is_empty() {
-            upgraded.revision = Some(
-                Box::pin(
-                    branch
-                        .commit(stream::iter(withdrawn))
-                        .machinery()
-                        .perform(env),
-                )
-                .await?,
-            );
+            let withdrawing = branch.commit(stream::iter(withdrawn)).machinery();
+            let withdrawing: Untyped<'_, _> = Box::pin(withdrawing.perform(env));
+            upgraded.revision = Some(withdrawing.await?);
         }
         Ok(upgraded)
     }
