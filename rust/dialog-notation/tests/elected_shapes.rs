@@ -114,7 +114,8 @@ fn forms(read: &str, at: usize) -> (String, Vec<String>) {
         selects.push(format!("(select (?t :out/{form}{at}* ?v))"));
     }
     text += &format!(
-        "(assert (?t :out/rule{at}* true) {read})
+        "(claim :c/v{at} :the xyz.c/v{at} :as {{:g any}})
+         (assert (?t :out/rule{at}* true) {read})
          (assert (?t :c/v{at} {{:g ?g}}) (?t :c/go ?g) {read})
          (effect {read} @name :app/h{at} (assert (?t :out/head{at}* true)))
          (effect (?t :c/go ?g) @name :app/e{at} {read} (assert (?t :out/effect{at}* true)))
@@ -253,7 +254,9 @@ async fn it_picks_among_the_values_of_a_shape() -> Result<()> {
         for turn in 0..3 {
             for layer in ["memory", "session"] {
                 let mut notebook = Notebook::open().await?;
-                notebook.submit("(claim :k/m* :the xyz.k/m :as any)").await?;
+                notebook
+                    .submit("(claim :k/m* :the xyz.k/m :as any)")
+                    .await?;
                 for at in 0..3 {
                     let value = values[(at + turn) % 3];
                     notebook
