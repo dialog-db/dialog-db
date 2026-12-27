@@ -294,6 +294,18 @@ impl Write {
         matches!(&self.is, Pattern::Term(term) if term.is_blank())
     }
 
+    /// The value as an author reads it, its fold around it.
+    fn written(&self) -> String {
+        match &self.fold {
+            None => self.is.to_string(),
+            Some(Fold { apply, by: None }) => format!("({apply} {})", self.is),
+            Some(Fold {
+                apply,
+                by: Some(by),
+            }) => format!("({apply} {} :by {by})", self.is),
+        }
+    }
+
     /// Refuse a write whose terms no write can hold.
     fn check(&self, polarity: Polarity) -> Result<(), TypeError> {
         let the = || self.the().to_string();
@@ -553,6 +565,15 @@ impl Writes {
     /// variable that an equality among the premises binds to it: a fold
     /// groups by variables.
     pub(crate) fn varied(mut self, mut premises: Vec<Premise>) -> (Self, Vec<Premise>) {
+        // `(max ?a :by ?a)` is `(max ?a)`: one meaning, one identity.
+        for write in &mut self.assert {
+            if let (Some(fold), Pattern::Term(of)) = (&mut write.fold, &write.is)
+                && matches!(fold.apply, Aggregator::Max | Aggregator::Min)
+                && fold.by.as_ref().is_some_and(|by| same_term(by, of))
+            {
+                fold.by = None;
+            }
+        }
         let fixed = |write: &Write| {
             matches!(write.of, Term::Constant(_))
                 || (write.fold.is_none() && matches!(write.is, Pattern::Term(Term::Constant(_))))
@@ -755,7 +776,7 @@ impl Writes {
     }
 
     /// Refuse two assertions of one cell of cardinality one holding
-    /// values that are not one term: one match would write two values
+    /// values that are not one term folded alike: one match would write two values
     /// where the cell holds one, and which stood would be decided by
     /// neither the author nor the data. The cell is one only where that
     /// is certain: one relation, one entity term, one key term and one
@@ -780,12 +801,12 @@ impl Writes {
                         (Some(layer), Some(other)) => same_term(layer, other),
                         _ => false,
                     };
-                if one_cell && !same_value(&other.is, &write.is) {
+                if one_cell && !(same_value(&other.is, &write.is) && other.fold == write.fold) {
                     return Err(TypeError::ConflictingWrites {
                         the: write.the().to_string(),
                         of: write.of.to_string(),
-                        is: write.is.to_string(),
-                        other: other.is.to_string(),
+                        is: write.written(),
+                        other: other.written(),
                     });
                 }
             }

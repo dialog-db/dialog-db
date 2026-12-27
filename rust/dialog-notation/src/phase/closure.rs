@@ -239,12 +239,6 @@ fn closed_keeping(
     let mut rows = Vec::new();
     repeated(head, &mut rows);
     let gathers = !folded.is_empty() || !rows.is_empty();
-    // A rule that concludes a fold groups its rows by the variables of its
-    // head, so what is concluded and what it is of stay variables.
-    let mut grouping = Vec::new();
-    if keep != Keep::ReadNumbers && concludes_a_fold(head) {
-        said(head, &mut grouping);
-    }
     // The variables each `unless` types.
     let within: Vec<Vec<String>> = body
         .iter()
@@ -286,8 +280,7 @@ fn closed_keeping(
         let read = keep != Keep::ReadNumbers
             || members.iter().any(|member| read_by_a_read.contains(member));
         let typed = types.iter().any(|(name, _)| members.contains(name))
-            || folded.iter().any(|name| members.contains(name))
-            || grouping.iter().any(|name| members.contains(name));
+            || folded.iter().any(|name| members.contains(name));
         let constant = classes
             .constant(&root)
             .filter(|constant| !typed && !(keep_numbers && read && number(constant)));
@@ -1021,51 +1014,6 @@ fn folds(head: &Syntax, found: &mut Vec<String>) {
         Syntax::Map(entries) => entries.iter().for_each(|(_, value)| folds(value, found)),
         Syntax::Tuple(items) => items.iter().for_each(|item| folds(item, found)),
         _ => {}
-    }
-}
-
-/// Whether a fact `head` concludes is a fold whole, `(?t :o/n (count ?o))`,
-/// and no field of a record.
-fn concludes_a_fold(head: &Syntax) -> bool {
-    let fold = |tree: &Syntax| tree.applies().is_some_and(is_fold);
-    match head {
-        Syntax::Application(_, operand) if crate::phase::is_fact(head) => {
-            let whole = operand
-                .items
-                .chunks(2)
-                .any(|pair| pair.last().is_some_and(fold));
-            // The primitive form, `(_ claim-many {… :is (count ?o)})`.
-            whole || operand.items.iter().any(concludes_a_fold)
-        }
-        Syntax::Application(_, operand) => {
-            (operand.items.iter().chain(operand.terms.values())).any(concludes_a_fold)
-        }
-        Syntax::Map(entries) => entries.iter().any(|(key, value)| {
-            key.as_label() == Some("is") && fold(value) || concludes_a_fold(value)
-        }),
-        Syntax::Tuple(items) => items.iter().any(concludes_a_fold),
-        _ => false,
-    }
-}
-
-/// Into `found`, each variable of `head` but one that only names the layer
-/// a fact is concluded in, `:in ?l`.
-fn said(head: &Syntax, found: &mut Vec<String>) {
-    match head {
-        Syntax::Application(operator, operand) if crate::phase::is_fact(head) => {
-            operator.variables(found);
-            for pair in operand.items.chunks(2) {
-                if pair[0].as_label() != Some("in") {
-                    pair.iter().for_each(|part| part.variables(found));
-                }
-            }
-        }
-        Syntax::Application(_, operand) => (operand.items.iter())
-            .chain(operand.terms.values())
-            .for_each(|part| said(part, found)),
-        Syntax::Map(entries) => entries.iter().for_each(|(_, value)| said(value, found)),
-        Syntax::Tuple(items) => items.iter().for_each(|item| said(item, found)),
-        _ => head.variables(found),
     }
 }
 

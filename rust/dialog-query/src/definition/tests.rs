@@ -257,6 +257,10 @@ fn it_writes_each_production_as_it_read_it() {
         "(count ?0)",
         "(distinct (text ?0))",
         "(list ?0 by ?1)",
+        "(max ?0)",
+        "(min ?0)",
+        "(max ?0 by ?1)",
+        "(min ?0 by ?1)",
         "{:a ?0}",
     ];
     let whole = [
@@ -574,6 +578,11 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("(count ?0 by ?1)", Part::Fold),
         ("(list ?0 by 1)", Part::Fold),
         ("(list ?0)", Part::Fold),
+        ("(max 1)", Part::Fold),
+        ("(max _)", Part::Fold),
+        ("(max ?0 ?1)", Part::Fold),
+        ("(max ?0 by 1)", Part::Fold),
+        ("(min ?0 by _)", Part::Fold),
         ("(sum ?0)", Part::Shape),
     ] {
         expected(concluding(is), part);

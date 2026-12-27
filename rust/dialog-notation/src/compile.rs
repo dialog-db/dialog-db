@@ -2062,7 +2062,7 @@ pub(crate) fn rule_of(
                             None => Variable::blank(),
                         })?;
                         let place = scope.fresh();
-                        scope.built.push((place.clone(), pattern));
+                        scope.shapes.push((place.clone(), record.clone(), pattern));
                         variable(&place)
                     }
                     folded => scope.term(folded, field.kind.as_deref())?,

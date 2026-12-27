@@ -39,6 +39,13 @@ What this changes for you:
   write. Retracting the rule takes one retraction.
 - It may name its layer, `(?t :a/best {:rank (max ?r)} :in :session)`, which was
   refused.
+- A head that folds, `count` and `distinct` among them, may be about something
+  written out, `(assert (list:1 :shop/size (count ?item)) …)`, hold a constant
+  beside the fold, and fold a list written out, `(distinct [?at ?item])`. Each
+  was refused.
+- Two folds into one cell of one value, `(max ?p)` and `(min ?p)`, or `(count
+  ?p)` and `(distinct ?p)`, are refused by `TypeError::ConflictingWrites`, as
+  two values are. One of them was kept, and which was not said.
 - A head may pick a value that is no record, `(?s :shop/top (max ?price))`, and
   a `deduce` may say what the value is picked by, `(max ?item :by ?at)`.
 - A form two rules expand is refused in a rule whose head picks, as it is where

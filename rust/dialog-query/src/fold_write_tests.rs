@@ -183,6 +183,35 @@ fn it_reads_back_every_fold_it_compiles() {
     );
 }
 
+/// Two folds into one cell of one value are refused as two values are: the
+/// greatest and the least of one variable, or the greatest of it by two
+/// ranks. One fold written twice is one write.
+#[dialog_common::test]
+fn it_refuses_two_folds_into_one_cell() {
+    let pick = |fold: &str, by: Option<&str>| {
+        let fold = match by {
+            Some(by) => json!({ "apply": fold, "by": variable(by) }),
+            None => json!({ "apply": fold }),
+        };
+        write(NAME, "list", "title", Some(fold))
+    };
+    let compiled = |one: Json, other: Json| {
+        deduce(vec![one, other], body("entry", "list", "position", "title"))
+    };
+    for (one, other) in [
+        (pick("max", None), pick("min", None)),
+        (pick("max", Some("position")), pick("max", Some("entry"))),
+        (pick("count", None), pick("distinct", None)),
+    ] {
+        let refused = compiled(one, other);
+        assert!(
+            matches!(&refused, Err(TypeError::ConflictingWrites { the, .. }) if the == NAME),
+            "{refused:?}"
+        );
+    }
+    compiled(pick("max", None), pick("max", None)).expect("one write, said twice");
+}
+
 /// The fold is part of the identity: a count and a list of one value are
 /// two rules, and a list by one position another than by a second.
 #[dialog_common::test]

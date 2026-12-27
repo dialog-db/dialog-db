@@ -2,19 +2,18 @@
 //! (?item :grocery/item {:name ?name}) (?item :grocery/name ?name))`. The
 //! older word for it, `concept`, is the same rule.
 //!
-//! Three steps, each a form of its own that the next is taken of:
+//! Two steps, each a form of its own that the next is taken of:
 //!
 //! | step | takes | gives |
 //! |---|---|---|
 //! | `bound` | a head whose field is a variable an `=` among the premises binds to a list written out | the rule whose head holds the list ([`bound`]) |
-//! | `max-field`, `min-field` | a head with a field `(max ?rank)` or `(min ?rank)` | its `deduce`, whose head picks the whole record by that field, `(max ?record :by ?rank)` ([`Election`]) |
-//! | `assert` | any other | its `deduce`, and the claim of a relation written in full |
+//! | `assert` | any other | its `deduce`, and the claim of a relation written in full. Where a field of the head is `(max ?rank)` or `(min ?rank)`, the `deduce` picks the whole record by it, `(max {:rank ?rank …} :by ?rank)` ([`Election`]) |
 
 use std::collections::BTreeMap;
 
 use crate::Error;
 use crate::phase::claim::attribute_shape;
-use crate::syntax::{CONCEPT, Parameters, Syntax, tagged};
+use crate::syntax::{CONCEPT, Parameters, Syntax};
 
 use super::super::super::{
     apply, apply_parts, fact_parts, formula_parts, keyword, member, wrapped,
@@ -38,7 +37,7 @@ use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, w
 /// A head may name the layer it concludes in, `:in :session` or `:in
 /// ?layer`, as a `deduce`'s may (#1848). A head that is any other fact is
 /// refused.
-pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> {
+pub(super) fn expand(form: &Syntax, _tag: &str) -> Result<Option<Made>, Refused> {
     let Some(operand) = form.operand() else {
         return Ok(None);
     };

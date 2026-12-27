@@ -324,7 +324,7 @@ impl Fold {
         match self {
             Fold::Count(of) | Fold::Distinct(of) => vec![of],
             Fold::List { of, by } => vec![of, by],
-            Fold::Pick { of, by, .. } => std::iter::once(of).chain(by).collect(),
+            Fold::Pick { of, by, .. } => [Some(of), by.as_ref()].into_iter().flatten().collect(),
         }
     }
 }
