@@ -774,6 +774,22 @@ pub(crate) fn analyze_head(
         }
     })?;
 
+    // An induction writes the constant it says, which a read of another type
+    // may find. A deduction's is read through the relation alone.
+    if kind == RuleKind::Deductive {
+        for (_, write) in writes.into_iter().flat_map(Writes::iter) {
+            let Pattern::Term(Term::Constant(value)) = &write.is else {
+                continue;
+            };
+            let declared = write.attribute.content_type().map(Kind::from);
+            if let Some(reason) =
+                declared.and_then(|declared| TypeEnv::misfit(write.the(), value, &declared))
+            {
+                return Err(AnalysisError::Inference { reason });
+            }
+        }
+    }
+
     // Premises can be written in any order. A producer may establish
     // a tighter bound for an intermediate after its consumer was seen.
     // Only positive premises establish bounds for other premises.

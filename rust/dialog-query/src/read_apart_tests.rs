@@ -461,3 +461,106 @@ async fn it_gives_a_variable_no_written_number_its_type_does_not_hold() -> Resul
     }
     Ok(())
 }
+
+/// A rule that ties a variable to a constant of another kind than a read of
+/// it, or the relation it is concluded into, is refused as the number its
+/// type does not hold is, in every order of its premises, through a second
+/// variable and on either side of the `=` (#1934). It was taken, and held of
+/// nothing. One tied to a constant of the kind is taken.
+#[dialog_common::test]
+fn it_refuses_a_constant_of_another_kind_than_a_read_or_the_head() {
+    let tied = |name: &str, is: &Json, first: bool| {
+        let (this, is) = match first {
+            true => (is.clone(), variable(name, "any")),
+            false => (variable(name, "any"), is.clone()),
+        };
+        json!({"assert": "==", "where": {"this": this, "is": is}})
+    };
+    let subject = || field("m/t", "t", "text:");
+    let mut wrong = Vec::new();
+    for (kind, constant, shown, holds) in [
+        ("natural:", json!("four"), "\"four\"", false),
+        ("natural:", json!(true), "true", false),
+        ("natural:8", json!("four"), "\"four\"", false),
+        ("float:", json!("a: b"), "\"a: b\"", false),
+        ("text:", json!(4), "4", false),
+        ("text:", json!(true), "true", false),
+        ("text:", json!({"entity:": "id:x"}), "id:x", false),
+        ("entity:", json!("four"), "\"four\"", false),
+        ("entity:", json!(4), "4", false),
+        ("boolean:", json!("true"), "\"true\"", false),
+        ("symbol:", json!("a/b"), "\"a/b\"", false),
+        ("bytes:", json!("a"), "\"a\"", false),
+        ("text:", json!("four"), "", true),
+        ("natural:", json!(2.0), "", true),
+        ("float:", json!(2), "", true),
+        ("boolean:", json!(true), "", true),
+        ("entity:", json!({"entity:": "id:x"}), "", true),
+        ("symbol:", json!({"symbol:": "a/b"}), "", true),
+    ] {
+        let into = json!({"o": {"the": "m/out", "as": kind}});
+        let open = json!({"o": {"the": "m/out"}});
+        let mut rules = Vec::new();
+        for first in [true, false] {
+            for (with, reads) in [
+                (&into, vec![subject()]),
+                (&open, vec![field("m/c", "o", kind)]),
+            ] {
+                let equals = tied("o", &constant, first);
+                rules.push((with, [reads.clone(), vec![equals.clone()]].concat()));
+                rules.push((with, [vec![equals], reads.clone()].concat()));
+                let through = [tied("y", &constant, first), equal("o", "y")];
+                rules.push((with, [through.to_vec(), reads.clone()].concat()));
+                rules.push((with, [reads, through.to_vec()].concat()));
+            }
+        }
+        for (with, when) in rules {
+            let spelling = json!({"deduce": {"with": with}, "when": when});
+            let rule = serde_json::from_value::<DeductiveRuleDescriptor>(spelling.clone())
+                .expect("a rule that is well formed")
+                .compile();
+            let right = match &rule {
+                Ok(_) => holds,
+                Err(TypeError::TypeInference { reason }) => {
+                    !holds && reason.contains(&format!("which holds no {shown},"))
+                }
+                Err(_) => false,
+            };
+            if !right {
+                wrong.push(format!("{spelling}: {rule:?}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// What says no type of the variable refuses no constant: a read under
+/// `unless`, which then excludes nothing, a read of any value, and a second
+/// constant, whichever of the two is written first.
+#[dialog_common::test]
+fn it_takes_a_constant_that_no_read_is_of_another_kind_than() {
+    let tie = |is: Json| written(&is, false);
+    let any = || direct("m/c", "o", "any");
+    for (when, unless) in [
+        (vec![any(), tie(json!("four"))], vec![]),
+        (
+            vec![any(), tie(json!("four"))],
+            vec![field("m/n", "o", "natural:")],
+        ),
+        (vec![any(), tie(json!("four")), tie(json!(4))], vec![]),
+        (vec![any(), tie(json!(4)), tie(json!("four"))], vec![]),
+    ] {
+        let spelling = json!({
+            "deduce": {"with": {"o": {"the": "m/out"}}}, "when": when, "unless": unless
+        });
+        let rule = serde_json::from_value::<DeductiveRuleDescriptor>(spelling.clone())
+            .expect("a rule that is well formed")
+            .compile();
+        assert!(rule.is_ok(), "{spelling}: {rule:?}");
+    }
+}

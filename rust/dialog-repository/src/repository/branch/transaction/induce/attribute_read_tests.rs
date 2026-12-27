@@ -875,11 +875,13 @@ fn it_names_the_same_constant_in_either_order_of_the_premises() {
     }
 }
 
-/// A value that reaches such a slot through a variable is not seen as the
-/// rule compiles: one an equality gives the variable, or a fact. The
-/// premise then matches nothing. Under `when` the rule concludes nothing,
-/// and under `unless` nothing is denied and it concludes what it reads. No
-/// read fails, no commit does, and an unrelated rule answers beside them.
+/// A value that reaches such a slot through a variable, one a fact gives it,
+/// is not seen as the rule compiles. The premise then matches nothing. Under
+/// `when` the rule concludes nothing, and under `unless` nothing is denied
+/// and it concludes what it reads. No read fails, no commit does, and an
+/// unrelated rule answers beside them. A constant an equality gives the
+/// variable is refused beside a premise under `when`, which would hold of
+/// nothing (#1934), and is as a fact's under `unless`.
 ///
 /// An induction's relation is a constant, so `the` is a deduction's alone.
 #[dialog_common::test]
@@ -896,7 +898,7 @@ async fn it_matches_nothing_by_a_variable_holding_what_a_slot_does_not_take() ->
     let mut concluded = Vec::new();
     for slot in slots().into_iter().filter(|slot| slot.joins) {
         let read = (slot.premise)(var("k"));
-        for given in &given {
+        for (at, given) in given.iter().enumerate() {
             for kind in ["deduce", "assert!"] {
                 if kind == "assert!" && slot.name == "the" {
                     continue;
@@ -911,6 +913,18 @@ async fn it_matches_nothing_by_a_variable_holding_what_a_slot_does_not_take() ->
                     } else {
                         painted(kind, &out, &[given.clone(), read.clone()], &[])
                     };
+                    if at == 0 && !negated {
+                        let refused = compiled(&body);
+                        assert!(
+                            matches!(
+                                &refused,
+                                Err(TypeError::TypeInference { reason })
+                                    if reason.contains("which holds no 5")
+                            ),
+                            "{body}: {refused:?}"
+                        );
+                        continue;
+                    }
                     if kind == "deduce" {
                         let rule: DeductiveRule = serde_json::from_value(body.clone())?;
                         commit(&branch, &session, rule).await?;
