@@ -127,7 +127,7 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
     let installed = rules(two)?.len();
     assert!(installed > 0);
     assert_eq!(count(two)?, installed);
-    let concept = "(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x) @name :todo/item)";
+    let concept = "(assert (?t :todo/item {:title ?x}) (?t :todo/title ?x) @name :todo/item)";
     let checked = check(&analyzer()?, concept);
     let mut of: Vec<String> = checked
         .steps()

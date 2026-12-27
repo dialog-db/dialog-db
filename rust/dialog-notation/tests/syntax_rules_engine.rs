@@ -2403,13 +2403,13 @@ async fn a_text_compiles_through_a_form_inside_a_concept() -> Result<()> {
         r#"{claims}
 (deduce (?f :syntax-expansion* `(?t :todo/done true)) :name :app/done
   (?f :syntax-form `(app/done ?t)))
-(concept (?t :todo/open {{:title ?title}})
+(assert (?t :todo/open {{:title ?title}})
   (?t :todo/title ?title)
   (unless (app/done ?t)))"#
     );
     let by_hand = format!(
         r#"{claims}
-(concept (?t :todo/open {{:title ?title}})
+(assert (?t :todo/open {{:title ?title}})
   (?t :todo/title ?title)
   (unless (?t :todo/done true)))"#
     );

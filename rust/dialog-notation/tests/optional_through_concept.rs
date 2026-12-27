@@ -18,7 +18,7 @@ use session::Notebook;
 const DEFINED: &str = "
     (claim :todo/title :the app.todo/title :as text)
     (claim :todo/flag :the app.todo/flag :as text)
-    (concept (?t :c/opt {:x ?x :y (option ?y)})
+    (assert (?t :c/opt {:x ?x :y (option ?y)})
       (?t :todo/title ?x) (?t :todo/flag (option ?y)))";
 
 /// A todo with a flag, and one without.
@@ -53,7 +53,7 @@ async fn answers(concepts: &str) -> Result<Vec<Vec<String>>> {
 }
 
 /// What a concept that reads the relations themselves answers.
-const DIRECT: &str = "(concept (?t :c/read {:x ?x :y ?y})
+const DIRECT: &str = "(assert (?t :c/read {:x ?x :y ?y})
     (?t :todo/title ?x) (?t :todo/flag (option ?y)))";
 
 const WITH: &str = r#"(t:1 :c/read {:x "with" :y "f"})"#;
@@ -75,13 +75,13 @@ async fn it_keeps_a_row_missing_the_field_another_concept_may_miss() -> Result<(
         ]
     );
     for through in [
-        "(concept (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))",
-        "(concept (?t :c/read {:x ?x :y (option ?y)}) (?t :c/opt {:x ?x :y (option ?y)}))",
-        "(concept (?a :c/read {:y ?b :x ?z}) (?a :c/opt {:y (option ?b) :x ?z}))",
-        "(concept (?t :c/read {:x ?x :y ?y}) (?t :todo/title ?x) (?t :c/opt {:y (option ?y)}))",
-        "(concept (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:y (option ?y)}) (?t :todo/title ?x))",
-        "(concept (?t :c/mid {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))
-         (concept (?t :c/read {:x ?x :y ?y}) (?t :c/mid {:x ?x :y (option ?y)}))",
+        "(assert (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))",
+        "(assert (?t :c/read {:x ?x :y (option ?y)}) (?t :c/opt {:x ?x :y (option ?y)}))",
+        "(assert (?a :c/read {:y ?b :x ?z}) (?a :c/opt {:y (option ?b) :x ?z}))",
+        "(assert (?t :c/read {:x ?x :y ?y}) (?t :todo/title ?x) (?t :c/opt {:y (option ?y)}))",
+        "(assert (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:y (option ?y)}) (?t :todo/title ?x))",
+        "(assert (?t :c/mid {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))
+         (assert (?t :c/read {:x ?x :y ?y}) (?t :c/mid {:x ?x :y (option ?y)}))",
     ] {
         assert_eq!(answers(through).await?, direct, "{through}");
     }
@@ -93,10 +93,10 @@ async fn it_keeps_a_row_missing_the_field_another_concept_may_miss() -> Result<(
 #[dialog_common::test]
 async fn it_leaves_out_a_row_missing_a_field_the_body_requires() -> Result<()> {
     for requires in [
-        "(concept (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:x ?x :y ?y}))",
-        "(concept (?t :c/read {:x ?x :y ?y})
+        "(assert (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:x ?x :y ?y}))",
+        "(assert (?t :c/read {:x ?x :y ?y})
            (?t :c/opt {:x ?x :y (option ?y)}) (?t :todo/flag ?y))",
-        "(concept (?t :c/read {:x ?x :y ?y})
+        "(assert (?t :c/read {:x ?x :y ?y})
            (?t :todo/flag ?y) (?t :c/opt {:x ?x :y (option ?y)}))",
     ] {
         assert_eq!(answers(requires).await?, vec![vec![WITH]; 4], "{requires}");
@@ -115,24 +115,24 @@ async fn it_keeps_a_row_missing_a_field_the_head_leaves_out() -> Result<()> {
     ];
     for (concept, expected) in [
         (
-            "(concept (?t :c/read {:x ?x}) (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
+            "(assert (?t :c/read {:x ?x}) (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
             &all[..],
         ),
         (
-            "(concept (?t :c/read {:x ?x}) (?t :c/opt {:x ?x :y (option ?y)}))",
+            "(assert (?t :c/read {:x ?x}) (?t :c/opt {:x ?x :y (option ?y)}))",
             &all,
         ),
         (
-            "(concept (?t :c/read {:x ?x}) (?t :c/opt {:y (option ?y)}) (?t :todo/title ?x))",
+            "(assert (?t :c/read {:x ?x}) (?t :c/opt {:y (option ?y)}) (?t :todo/title ?x))",
             &all,
         ),
         (
-            "(concept (?t :c/mid {:x ?x}) (?t :c/opt {:x ?x :y (option ?y)}))
-             (concept (?t :c/read {:x ?x}) (?t :c/mid {:x ?x}))",
+            "(assert (?t :c/mid {:x ?x}) (?t :c/opt {:x ?x :y (option ?y)}))
+             (assert (?t :c/read {:x ?x}) (?t :c/mid {:x ?x}))",
             &all,
         ),
         (
-            "(concept (?t :c/read {:x ?x}) (?t :c/opt {:x ?x :y _}))",
+            "(assert (?t :c/read {:x ?x}) (?t :c/opt {:x ?x :y _}))",
             &all[..1],
         ),
     ] {
@@ -204,7 +204,7 @@ async fn it_leaves_out_a_row_missing_a_member_another_premise_reads() -> Result<
                     r#"(claim :todo/raw :the app.todo/raw :as any)
                        (assert (t:1 :todo/raw {{:x "a" :y "f"}}))
                        (assert (t:2 :todo/raw {{:x "b"}}))
-                       (concept (?t :c/read {{:x ?x :y ?y}}) {body})"#
+                       (assert (?t :c/read {{:x ?x :y ?y}}) {body})"#
                 ))
                 .await?;
             let rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
@@ -221,7 +221,7 @@ async fn it_keeps_a_row_missing_a_member_of_a_nested_record() -> Result<()> {
     notebook.submit(DEFINED).await?;
     notebook.submit(TODOS).await?;
     notebook
-        .submit("(concept (?t :c/nested {:in {:x ?x :y ?y}}) (?t :c/opt {:x ?x :y (option ?y)}))")
+        .submit("(assert (?t :c/nested {:in {:x ?x :y ?y}}) (?t :c/opt {:x ?x :y (option ?y)}))")
         .await?;
     let mut rows = notebook.submit("(select (?t :c/nested ?v))").await?.0;
     rows.sort();
@@ -247,7 +247,7 @@ async fn it_requires_a_field_the_head_concludes_by_itself() -> Result<()> {
         .submit(
             "(claim :todo/pair :the app.todo/pair :as any)
              (claim :todo/copy :the app.todo/copy :as text)
-             (concept (?t :c/greatest {:x ?x :top (max ?y)}) (?t :c/opt {:x ?x :y (option ?y)}))
+             (assert (?t :c/greatest {:x ?x :top (max ?y)}) (?t :c/opt {:x ?x :y (option ?y)}))
              (deduce (?t :todo/copy ?y)
                (?t :c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y}) (?t :todo/pair ?r))",
         )
@@ -273,7 +273,7 @@ async fn it_follows_the_field_as_it_goes_and_comes() -> Result<()> {
     notebook.submit(DEFINED).await?;
     notebook.submit(TODOS).await?;
     notebook
-        .submit("(concept (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))")
+        .submit("(assert (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))")
         .await?;
     notebook
         .submit(r#"(retract (t:1 :todo/flag "f")) (assert (t:2 :todo/flag "g"))"#)
@@ -297,17 +297,17 @@ async fn it_follows_the_field_as_it_goes_and_comes() -> Result<()> {
 fn it_keeps_the_identity_of_the_rules() -> Result<()> {
     for (concept, in_memory, in_every_layer) in [
         (
-            "(concept (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}@))",
+            "(assert (?t :c/read {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}@))",
             "rule:FTZBfeF1tSNPqsncbZ9LrRnvzsx5wNwWCYREwrpcphfe",
             "rule:9UPxrrUdCo4PdgNeKFvREauFJwsr12kHo1sn81CYFeVj",
         ),
         (
-            "(concept (?t :c/read {:x ?x :y (option ?y)}) (?t :c/opt {:x ?x :y (option ?y)}@))",
+            "(assert (?t :c/read {:x ?x :y (option ?y)}) (?t :c/opt {:x ?x :y (option ?y)}@))",
             "rule:GVxawXtc5gGU7keRFpBVGZoGb4UU6cfz8nTERt1Z2ZNC",
             "rule:GkPrWurFb4ZXrQ8vu82Wp5f6Cc7H5Z3ns8ADSuGveqQq",
         ),
         (
-            "(concept (?t :c/read {:x ?x :y ?y})
+            "(assert (?t :c/read {:x ?x :y ?y})
                 (?t :todo/title ?x@) (?t :todo/flag (option ?y)@))",
             "rule:EsqjkTq4uq6XicN3RiyMLBnwrNiNPwzDhLe7axcEEZCG",
             "rule:CAdM4TJFrNz9LhqiRYaB6v7NbJrP9oB1fUSWxNRmhKYK",

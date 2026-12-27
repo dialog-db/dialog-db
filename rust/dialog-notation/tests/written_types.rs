@@ -114,7 +114,7 @@ async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
             notebook.submit(&claims(one, other)).await?;
             notebook
                 .submit(&format!(
-                    "(concept (?x :k/v* {{:a ?v}}) (?x :c/v* ({one} ?v)))
+                    "(assert (?x :k/v* {{:a ?v}}) (?x :c/v* ({one} ?v)))
                      (deduce (?t :out/v* ?v) (?t :c/v* ({one} ?v)))
                      (effect (?t :c/v* ({one} ?v)) @name :app/e (assert (?t :out/w* ?v)))"
                 ))
@@ -251,9 +251,9 @@ fn it_types_the_value_of_a_concept_no_claim_is_written_for() -> Result<()> {
     const CONCEPTS: &str = "(claim :c/any :the xyz.c/any :as any) (claim :c/t :the xyz.c/t :as text)
         (claim :out/any* :the xyz.out/any :as any) (claim :out/text* :the xyz.out/text :as text)
         (claim :out/done* :the xyz.out/done :as [:done]) (claim :out/key :the xyz.out.key :as {text [:done]})
-        (concept (?t :k/v ?v) (?t :c/any ?v))
-        (concept (?t :k/r {:m ?v}) (?t :c/any ?v))
-        (concept (?t :k/own {:m ?v}) (?t :c/any ?v))";
+        (assert (?t :k/v ?v) (?t :c/any ?v))
+        (assert (?t :k/r {:m ?v}) (?t :c/any ?v))
+        (assert (?t :k/own {:m ?v}) (?t :c/any ?v))";
     let refusal =
         |text: &str| -> Result<Option<Error>> { Ok(rules(CONCEPTS, text)?.err().flatten()) };
     for read in ["(?t :k/v VALUE)", "(?t :k/r {:m VALUE})"] {
@@ -264,8 +264,8 @@ fn it_types_the_value_of_a_concept_no_claim_is_written_for() -> Result<()> {
             "(deduce (?t :out/key {?k ?v}) (?t :c/t ?k) READ)",
             "(effect (?t :c/t ?k) @name :app/e READ (retract (?t :out/done* ?v)))",
             "(effect (?t :c/t ?k) @name :app/e READ (assert (?t :out/key {?k ?v})))",
-            "(concept (?t :k/new {:m ?v}) READ)",
-            "(concept (?t :k/own {:m ?v}) (?t :k/own {:m VALUE}) READ)",
+            "(assert (?t :k/new {:m ?v}) READ)",
+            "(assert (?t :k/own {:m ?v}) (?t :k/own {:m VALUE}) READ)",
         ] {
             let text = |value: &str| write.replace("READ", read).replace("VALUE", value);
             let judged = |value: &str| rules(CONCEPTS, &text(value));
@@ -309,7 +309,7 @@ async fn it_takes_a_value_written_a_keyword_into_a_claim_of_keyword() -> Result<
     const BASE: &str = "(claim :c/k* :the xyz.c/k :as keyword) (claim :c/any* :the xyz.c/k :as any)
         (claim :c/r* :the xyz.c/r :as {:m any}) (claim :c/go :the xyz.c/go :as text)
         (claim :out/k* :the xyz.out/k :as keyword) (claim :k/z* :the xyz.k/z :as {:m keyword})
-        (concept (?x :k/p* ?v) (?x :c/k* ?v)) (concept (?x :k/r* {:m ?v}) (?x :c/k* ?v))
+        (assert (?x :k/p* ?v) (?x :c/k* ?v)) (assert (?x :k/r* {:m ?v}) (?x :c/k* ?v))
         (assert (c:1 :c/k* :done)) (assert (c:1 :c/r* {:m :done})) (assert (c:1 :c/go \"go\"))";
     for read in [
         "(?x :k/p* VALUE)",
@@ -324,7 +324,7 @@ async fn it_takes_a_value_written_a_keyword_into_a_claim_of_keyword() -> Result<
                 "(c:1 :out/k* :done)",
             ),
             (
-                "(concept (?x :k/z* {:m ?v}) READ)",
+                "(assert (?x :k/z* {:m ?v}) READ)",
                 "(select (?x :k/z* ?v))",
                 "(c:1 :k/z* {:m :done})",
             ),

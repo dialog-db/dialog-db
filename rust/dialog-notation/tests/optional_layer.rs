@@ -76,7 +76,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                 at += 1;
                 let rows = match notebook
                     .submit(&format!(
-                        "(concept (?d :row/r{at}* {{:l ?l :t ?t :n (option ?n)}}) {body})
+                        "(assert (?d :row/r{at}* {{:l ?l :t ?t :n (option ?n)}}) {body})
                          (select (?d :row/r{at}* ?r))"
                     ))
                     .await
@@ -127,7 +127,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
             at += 1;
             let rows = match notebook
                 .submit(&format!(
-                    "(concept (?d :row/r{at}* {{:t ?t :n (option ?n)}}) {body})
+                    "(assert (?d :row/r{at}* {{:t ?t :n (option ?n)}}) {body})
                      (select (?d :row/r{at}* ?r))"
                 ))
                 .await
@@ -159,7 +159,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         let body = format!("(?d :doc/title {title}) (?d :doc/shared* ?l) {read}");
         let rows = match notebook
             .submit(&format!(
-                "(concept (?d :row/r{at}* {{:l ?l :n (option ?n)}}) {body})
+                "(assert (?d :row/r{at}* {{:l ?l :n (option ?n)}}) {body})
                  (select (?d :row/r{at}* ?r))"
             ))
             .await
@@ -184,7 +184,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         at += 1;
         notebook
             .submit(&format!(
-                "(concept (?d :row/r{at}* {{:l ?l :n (option ?n) :a (option ?a)}}) {body})"
+                "(assert (?d :row/r{at}* {{:l ?l :n (option ?n) :a (option ?a)}}) {body})"
             ))
             .await?;
         let expected: Vec<String> = [

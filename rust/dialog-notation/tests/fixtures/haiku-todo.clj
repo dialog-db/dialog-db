@@ -41,23 +41,23 @@
 
 ; A todo as one record, with all its tags. The due date is left out when
 ; there is none.
-(concept (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags (distinct ?tags)})
+(assert (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags (distinct ?tags)})
   (?todo :todo/title ?title
          :todo/status ?status
          :todo/due (option ?due))
   (?todo :todo/tag* ?tags))
 
 ; The todos still to do.
-(concept (?todo :todo/open {:title ?title})
+(assert (?todo :todo/open {:title ?title})
   (?todo :todo/title ?title :todo/status :todo))
 
 ; The todos of a list, with where each sits.
-(concept (?list :list/entry* {:position ?position :todo ?todo :title ?title})
+(assert (?list :list/entry* {:position ?position :todo ?todo :title ?title})
   (?list :list/item {?position ?todo})
   (?todo :todo/title ?title))
 
 ; How many todos of a list are still to do.
-(concept (?list :list/remaining {:count (count ?todo)})
+(assert (?list :list/remaining {:count (count ?todo)})
   (?list :list/item {_ _})
   (?list :list/item {_ ?todo})
   (?todo :todo/status :todo))

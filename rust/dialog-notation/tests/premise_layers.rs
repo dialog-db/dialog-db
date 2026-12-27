@@ -223,7 +223,7 @@ async fn it_folds_a_value_two_layers_hold_once() -> Result<()> {
 (claim :h/n :the demo.h/n :as natural)
 (deduce (?t :h/i* ?x) (?t :n/u* ?x :in _))
 (deduce (?t :h/n (count ?x)) (?t :h/i* ?x))
-(concept (?t :h/top {{:x (max ?x)}}) (?t :h/i* ?x :in _))"
+(assert (?t :h/top {{:x (max ?x)}}) (?t :h/i* ?x :in _))"
     ))
     .await?;
     for write in [
@@ -449,12 +449,12 @@ async fn it_answers_as_the_facts_say_on_the_filesystem() -> Result<()> {
 async fn it_answers_a_deep_definition_two_layers_hold() -> Result<()> {
     const DEPTH: usize = 12;
     let mut text = String::from(
-        "(claim :n/u* :the app.n/u :as natural)\n(concept (?t :d/c0* {:x ?x :y ?y}) (?t :n/u* ?x :in _) (?t :n/u* ?y :in _))\n",
+        "(claim :n/u* :the app.n/u :as natural)\n(assert (?t :d/c0* {:x ?x :y ?y}) (?t :n/u* ?x :in _) (?t :n/u* ?y :in _))\n",
     );
     for at in 1..=DEPTH {
         let below = at - 1;
         text += &format!(
-            "(concept (?t :d/c{at}* {{:x ?x :y ?y}}) (?t :d/c{below}* {{:x ?x :y ?y}} :in _) (?t :d/c{below}* {{:x ?y :y ?x}} :in _))\n"
+            "(assert (?t :d/c{at}* {{:x ?x :y ?y}}) (?t :d/c{below}* {{:x ?x :y ?y}} :in _) (?t :d/c{below}* {{:x ?y :y ?x}} :in _))\n"
         );
     }
     let mut replica = Replica::open(&text).await?;
@@ -553,7 +553,7 @@ async fn it_answers_a_wide_record_several_layers_hold_once() -> Result<()> {
                 };
             }
             text += &format!(
-                "(concept (?t :k/card* {{{fields}}}){body})\n(claim :n/seen* :the app.n/seen :as natural)\n\
+                "(assert (?t :k/card* {{{fields}}}){body})\n(claim :n/seen* :the app.n/seen :as natural)\n\
                  (effect (?t :k/card* {{:f0 ?x}}) @name :app/seen (assert (?t :n/seen* ?x)))"
             );
             let select = "(select (?t :k/card* {:f0 ?x}))";
@@ -668,7 +668,7 @@ async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
             "(?t :d/r{at}* _)",
         ),
         (
-            "(concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
+            "(assert (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
             "(?t :c/k{at}* _)",
         ),
         // A blank entity, beside a blank and beside a constant.
@@ -679,7 +679,7 @@ async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
             "(_ :n/o{at} _)",
         ),
         (
-            "(concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
+            "(assert (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
             "(_ :c/k{at}* _)",
         ),
     ] {

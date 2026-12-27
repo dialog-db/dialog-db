@@ -437,10 +437,8 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
     // full name, and is not refused: the claim is the expansion's, not
     // one the document writes (`tests/phases.rs`).
     assert!(
-        refusals(
-            "(concept (?item :demo.grocery/entry {:name ?name}) (?item :grocery/name ?name))"
-        )?
-        .is_empty()
+        refusals("(assert (?item :demo.grocery/entry {:name ?name}) (?item :grocery/name ?name))")?
+            .is_empty()
     );
     Ok(())
 }

@@ -471,7 +471,7 @@ const PING: &str = r#"
 (view/html (?x :demo/button ?view)
   (?x :demo/go ?n)
   (?view = [:button {:onclick (:demo/ping! {:n ?n})}]))
-(concept (?x :demo/expected ?e)
+(assert (?x :demo/expected ?e)
   (?x :demo/go ?n)
   ({:relation :demo.test/ping :payload {:n ?n}} entity-from ?e))"#;
 
@@ -1063,10 +1063,10 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
     // payloads, so the concepts of their invocations are starred.
     notebook
         .submit(
-            "(concept (?r :grocery/whole* ?e)
+            "(assert (?r :grocery/whole* ?e)
                (?r :grocery/request* ?p)
                ({:relation :demo.grocery/toggle :payload ?p} entity-from ?e))
-             (concept (?r :grocery/written* ?e)
+             (assert (?r :grocery/written* ?e)
                (?r :grocery/request* _)
                ({:relation :demo.grocery/toggle :payload {:item item:1}} entity-from ?e))",
         )
@@ -1096,10 +1096,10 @@ const SCHEDULE: &str = r#"
   (assert (:todo/schedule! {:todo ?todo :due (option ?due)})))
 (induce {:when   #{(?task :todo/schedule! {:todo ?todo})}
          :assert #{(?todo :todo/scheduled* ?task)}})
-(concept (?todo :todo/dated-schedule ?task)
+(assert (?todo :todo/dated-schedule ?task)
   (?todo :todo/title _)
   ({:relation :app.todo/schedule :payload {:todo ?todo :due "monday"}} entity-from ?task))
-(concept (?todo :todo/undated-schedule ?task)
+(assert (?todo :todo/undated-schedule ?task)
   (?todo :todo/title _)
   ({:relation :app.todo/schedule :payload {:todo ?todo}} entity-from ?task))"#;
 
@@ -1317,7 +1317,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     let claims = r#"(claim :note/text :the demo.note/text :as text)
                     (claim :note/card :the demo.note/card :as {:title text})
                     (claim :note/seen* :the demo.note/seen :as text)
-                    (concept (?e :note/derived ?d)
+                    (assert (?e :note/derived ?d)
                       (?e :note/text ?t)
                       ({:relation :demo.note/text :payload ?t} entity-from ?d))"#;
     let mut notebook = Notebook::open().await?;

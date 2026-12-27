@@ -993,7 +993,7 @@ fn apart(members: &[String], values: &[Syntax]) -> String {
     )
 }
 
-/// `definition`, a `(concept head …)`, closed over its body's equalities
+/// `definition`, a `(assert head …)`, closed over its body's equalities
 /// (see [`closed`]); a variable only an optional field binds is never
 /// tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {

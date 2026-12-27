@@ -753,7 +753,7 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
     }
     let concept = refusals(
         "(claim :c/v :the app.c/v :as {:x natural}) \
-         (concept (?p :c/v {:x ?x}) (?p :a/any ?x) (?p :a/n ?x)) \
+         (assert (?p :c/v {:x ?x}) (?p :a/any ?x) (?p :a/n ?x)) \
          (deduce (?q :dst/n8 ?v) (?q :c/v {:x ?v}))",
     );
     if !matches!(concept.as_slice(), [Error::Mistyped(m)] if m.bound == "natural") {
@@ -762,7 +762,7 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
         ));
     }
     let concept = refusals(
-        "(claim :c/w :the app.c/w :as {:x natural}) (concept (?p :c/w {:x ?x}) (?p :a/n ?x)) \
+        "(claim :c/w :the app.c/w :as {:x natural}) (assert (?p :c/w {:x ?x}) (?p :a/n ?x)) \
          (deduce (?q :dst/n8 ?v) (?q :c/w {:x ?v}))",
     );
     if !matches!(concept.as_slice(), [Error::Mistyped(m)] if m.bound == "natural") {

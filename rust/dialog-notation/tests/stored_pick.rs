@@ -37,11 +37,11 @@ fn readers(pick: &str) -> [(String, &'static str); 3] {
             "(select (?x :o/m* ?v))",
         ),
         (
-            format!("(concept (?x :o/c {{:at ?v}}) (?x :k/r* ({pick} ?v)))"),
+            format!("(assert (?x :o/c {{:at ?v}}) (?x :k/r* ({pick} ?v)))"),
             "(select (?x :o/c {:at ?v}))",
         ),
         (
-            format!("(concept (?x :o/c {{:at ({pick} ?v)}}) (?x :k/r* ?v))"),
+            format!("(assert (?x :o/c {{:at ({pick} ?v)}}) (?x :k/r* ?v))"),
             "(select (?x :o/c {:at ?v}))",
         ),
     ]

@@ -91,7 +91,7 @@ async fn it_derives_through_a_form_inside_a_premise() -> Result<()> {
 (claim :todo/done :the app.todo/done :as boolean)
 (claim :todo/open :the app.todo/open :as {:title text})
 (deduce {:when #{(?f :syntax-form `(app/done ?t))} :assert #{(?f :syntax-expansion* `(?t :todo/done true))}})
-(concept (?t :todo/open {:title ?title})
+(assert (?t :todo/open {:title ?title})
   (?t :todo/title ?title)
   (unless (app/done ?t)))
 "#,

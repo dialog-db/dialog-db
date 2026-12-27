@@ -214,7 +214,7 @@ async fn it_reads_facts_written_under_the_other_spelling() -> Result<()> {
     let text = "(claim :g/name :the demo.g/name :as text)\n\
                 (claim :g/tag* :the demo.g/tag :as text)\n\
                 (claim :g/label* :the demo.g/label :as {:name text :tag text})\n\
-                (concept (?i :g/label* {:name ?n :tag ?t})\n  \
+                (assert (?i :g/label* {:name ?n :tag ?t})\n  \
                   (?i :g/name ?n :g/tag* ?t))";
     let (_, said) = notebook.submit(text).await?;
     assert!(said.is_empty(), "{said:?}");
@@ -232,7 +232,7 @@ async fn it_reads_facts_written_under_the_other_spelling() -> Result<()> {
 async fn it_claims_what_a_macro_writes() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let text = "(claim :app/greeting :the demo.app/greeting :as text)\n\
-                (concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))\n  \
+                (assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))\n  \
                   (?form :syntax-form `(app/greet ?who ?text)))\n\
                 (app/greet person:ada \"Hello\")";
     let (_, said) = notebook.submit(text).await?;
@@ -248,7 +248,7 @@ async fn it_claims_what_a_macro_writes() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_claim_a_macro_writes() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    let text = "(concept (?form :syntax-expansion* `(claim ?name :the ?the :as text))\n  \
+    let text = "(assert (?form :syntax-expansion* `(claim ?name :the ?the :as text))\n  \
                   (?form :syntax-form `(app/texts ?name ?the)))";
     let (_, said) = notebook.submit(text).await?;
     assert!(said.is_empty(), "{said:?}");

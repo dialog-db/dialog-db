@@ -40,7 +40,7 @@ pub const LIST: &str = r#"
 (claim :list/move :the app.list/move :as {:list entity :item entity :after text :before text})
 
 ; The greatest position of a list.
-(concept (?l :list/last {:at (max ?at)})
+(assert (?l :list/last {:at (max ?at)})
   (?l :list/item* {?at _}))
 
 (induce {:when   #{(_ :list/insert! {:list ?l :item ?t :after ?lo :before ?hi})
@@ -323,7 +323,7 @@ async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> R
         .submit(
             "(claim :list/first-member* :the app.list/first-member :as entity)
              (claim :list/last-member* :the app.list/last-member :as entity)
-             (concept (?l :list/first {:at (min ?at)})
+             (assert (?l :list/first {:at (min ?at)})
                (?l :list/item* {?at _}))
              (deduce (?l :list/first-member* ?t)
                (?l :list/first {:at ?at}) (?l :list/item* {?at ?t}))
@@ -475,7 +475,7 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
     for (path, rules, reads) in [
         (
             "a concept",
-            "(concept (?t :c/pl {:at ?p}) BODY)",
+            "(assert (?t :c/pl {:at ?p}) BODY)",
             "(?t :c/pl {:at ?k})",
         ),
         (
@@ -490,7 +490,7 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
         ),
         (
             "a text put together",
-            "(concept (?t :c/pl {:at ?p}) BODY)",
+            "(assert (?t :c/pl {:at ?p}) BODY)",
             r#"(?t :c/pl {:at ?p}) ({:first ?p :second "1"} text-concatenate ?k)"#,
         ),
     ] {

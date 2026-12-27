@@ -147,7 +147,7 @@ async fn it_stores_a_rule_writing_two_entities_from_one_match_as_one_rule() -> R
 #[dialog_common::test]
 async fn it_reads_a_deduced_attribute_alike_through_a_concept_and_a_fact() -> Result<()> {
     let text = r#"(claim :grocery/name :the demo.grocery/name :as text)
-                  (concept (?i :demo.grocery/label ?n) (?i :grocery/name ?n))"#;
+                  (assert (?i :demo.grocery/label ?n) (?i :grocery/name ?n))"#;
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (1, 1, 0), "{rules:?}");
     let mut notebook = Notebook::open().await?;

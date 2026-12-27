@@ -16,7 +16,7 @@ Here is everything Bob writes for his grocery list:
 (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 
 ; Something on the list.
-(concept (?item :grocery/item {:name ?name :done ?done})
+(assert (?item :grocery/item {:name ?name :done ?done})
   (?item :grocery/name ?name)
   (?item :grocery/done ?done))
 
@@ -137,7 +137,7 @@ Expanding is itself done by rules. A **rule about syntax** is an ordinary rule t
 
 ```clj
 (claim :app/greeting :the demo.app/greeting :as text)
-(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+(assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))
 ```
 
@@ -147,7 +147,7 @@ No order decides between rules about syntax. Every one that fits a form is in fo
 
 ```clj
 (claim :app/greeted :the demo.app/greeted :as text)
-(concept (?form :syntax-expansion* `(assert (?who :app/greeted ?text)))
+(assert (?form :syntax-expansion* `(assert (?who :app/greeted ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))
 ```
 
@@ -234,10 +234,10 @@ If a head holds `(max ?x)`, the rule picks: `(assert (?shop :grocery/newest {:at
 The view becomes an `assert` first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to `assert`:
 
 ```clj
-(concept (?item :grocery/row {:html [:li
-                                     [:input {:type "checkbox" :checked ?done
-                                              :onchange (:grocery/toggle! {:item ?item})}]
-                                     ?name]})
+(assert (?item :grocery/row {:html [:li
+                                    [:input {:type "checkbox" :checked ?done
+                                             :onchange (:grocery/toggle! {:item ?item})}]
+                                    ?name]})
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 

@@ -18,7 +18,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"(claim :r/o :the xyz.r/o :as text)
 (claim :d/v :the xyz.d/v :as text)
-(concept (?t :r/item {:o ?o}) (?t :r/o ?o))"#;
+(assert (?t :r/item {:o ?o}) (?t :r/o ?o))"#;
 
 /// The steps of `text`, refused if any form of it is.
 fn steps(analyzer: &mut Analyzer, text: &str) -> Vec<Step> {

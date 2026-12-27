@@ -338,7 +338,7 @@ async fn it_compares_a_number_tied_to_a_field_as_written() -> Result<()> {
     ] {
         for claim in ["", "(claim :c/k :the xyz.c/k :as {:x float})"] {
             let mut notebook = notebook(&facts).await?;
-            let concept = format!("{claim} (concept (?p :c/k {{:x ?x}}) {body})");
+            let concept = format!("{claim} (assert (?p :c/k {{:x ?x}}) {body})");
             answered(&mut notebook, &concept).await?;
             for (read, subjects) in [
                 ("(select (?p :c/k {:x 0.5}))", &["x:1"][..]),

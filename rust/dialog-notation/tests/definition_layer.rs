@@ -33,8 +33,8 @@ async fn answers<E: Writer>(notebook: &mut Notebook<E>, text: &str) -> Result<Ve
 /// `:in _`, and `:c/nested*` reads `:c/wide*`.
 const WIDE: &str = r#"
 (claim :n/name :the app.n/name :as text)
-(concept (?t :c/wide* {:v ?v}) (?t :n/name ?v :in _))
-(concept (?t :c/nested* {:v ?v}) (?t :c/wide* {:v ?v}))
+(assert (?t :c/wide* {:v ?v}) (?t :n/name ?v :in _))
+(assert (?t :c/nested* {:v ?v}) (?t :c/wide* {:v ?v}))
 (assert (t:1 :n/name "memory")) (assert (t:2 :n/name "alone"))"#;
 
 async fn reads_every_layer_where_a_premise_says_so<E: Writer>(
@@ -93,10 +93,10 @@ const PLACES: &str = r#"
 (claim :seen/sent* :the app.seen/sent :as text)
 (claim :seen/tags* :the app.seen/tags :as natural)
 (claim :seen/unnamed* :the app.seen/unnamed :as text)
-(concept (?t :c/plain* {:v ?v}) (?t :n/name ?v))
-(concept (?t :c/sent* {:v ?v}) (?t :n/name! ?v))
-(concept (?t :c/tags* {:v ?v}) (?t :n/kind _) (?t :n/tag* (count ?v)))
-(concept (?t :c/unnamed* {:v ?v}) (?t :n/kind ?v) (unless (?t :n/name _)))
+(assert (?t :c/plain* {:v ?v}) (?t :n/name ?v))
+(assert (?t :c/sent* {:v ?v}) (?t :n/name! ?v))
+(assert (?t :c/tags* {:v ?v}) (?t :n/kind _) (?t :n/tag* (count ?v)))
+(assert (?t :c/unnamed* {:v ?v}) (?t :n/kind ?v) (unless (?t :n/name _)))
 (induce {:when #{(_ :probe/go! _) (?t :c/plain* {:v ?v})} :assert #{(?t :seen/plain* ?v)}})
 (induce {:when #{(_ :probe/go! _) (?t :c/sent* {:v ?v})} :assert #{(?t :seen/sent* ?v)}})
 (induce {:when #{(_ :probe/go! _) (?t :c/tags* {:v ?v})} :assert #{(?t :seen/tags* ?v)}})
@@ -350,11 +350,11 @@ async fn it_refuses_a_read_of_a_definition_in_a_layer() -> Result<()> {
         ("(select (?t :v/card {:html ?h} :in :session))", ":session"),
         ("(select (?t :v/card {:html ?h} :in :channel))", ":channel"),
         (
-            "(concept (?t :c/beside* {:v ?v}) (?t :c/wide* {:v ?v} :in :session))",
+            "(assert (?t :c/beside* {:v ?v}) (?t :c/wide* {:v ?v} :in :session))",
             ":session",
         ),
         (
-            "(concept (?t :c/beside* {:v ?v}) (?t :n/name ?v)
+            "(assert (?t :c/beside* {:v ?v}) (?t :n/name ?v)
                (unless (?t :c/wide* {:v ?v} :in :session)))",
             ":session",
         ),

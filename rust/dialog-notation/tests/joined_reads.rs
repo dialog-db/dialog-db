@@ -95,7 +95,7 @@ fn it_accepts_one_value_read_as_two_number_types() -> Result<()> {
         "(select (?p :a/n ?x) (?q :a/i ?x))",
         "(select (?p :a/i ?x) (?q :a/f ?x))",
         "(select (?p :a/n ?x) (?q :a/f ?x))",
-        "(concept (?p :c/w {:v ?x}) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
+        "(assert (?p :c/w {:v ?x}) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
         "(select (?p :a/n ?x :a/t ?y) (?q :a/i ?x))",
         "(select (?p :a/t ?y :a/n ?x) (?q :a/i ?z) (?x = ?z))",
         "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?c))",
@@ -319,8 +319,8 @@ async fn records() -> Result<Notebook> {
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     for concept in [
-        "(concept (?p :c/u {:v ?r}) (?p :a/any ?r))",
-        "(concept (?p :c/d {:v ?r}) (?p :a/f2 ?r))",
+        "(assert (?p :c/u {:v ?r}) (?p :a/any ?r))",
+        "(assert (?p :c/d {:v ?r}) (?p :a/f2 ?r))",
     ] {
         let (_, said) = notebook.submit(concept).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");

@@ -26,7 +26,7 @@ const CLAIMS: &str = "(claim :c/r :the xyz.c/r :as {:m (option [:done :todo]) :n
     (claim :out/keyed* :the xyz.out.keyed :as {text [:done :todo]})
     (claim :out/n* :the xyz.out/n :as natural)
     (claim :out/any* :the xyz.out/any :as any)
-    (concept (?x :k/any ?v) (?x :c/any ?v))";
+    (assert (?x :k/any ?v) (?x :c/any ?v))";
 
 /// The error `text` is refused with beside [`CLAIMS`].
 fn refused(text: &str) -> Result<Option<Error>> {

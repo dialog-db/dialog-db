@@ -59,7 +59,7 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
     );
     assert_eq!(
         answered(
-            "(concept (?t :todo/titles* {:title ?x}) (?t :todo/title ?x :in ?layer))
+            "(assert (?t :todo/titles* {:title ?x}) (?t :todo/title ?x :in ?layer))
              (select (?t :todo/titles* {:title ?x}))"
         )
         .await?,
@@ -70,7 +70,7 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
     );
     assert_eq!(
         answered(
-            "(concept (?t :todo/titled* {:title ?x :layer ?layer}) (?t :todo/title ?x :in ?layer))
+            "(assert (?t :todo/titled* {:title ?x :layer ?layer}) (?t :todo/title ?x :in ?layer))
              (select (?t :todo/titled* {:title ?x :layer ?l}))"
         )
         .await?,
@@ -96,7 +96,7 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
 async fn it_reads_one_value_where_the_layer_is_bound() -> Result<()> {
     assert_eq!(
         answered(
-            "(concept (?t :todo/session-title {:title ?x}) (?t :todo/title ?x :in :session))
+            "(assert (?t :todo/session-title {:title ?x}) (?t :todo/title ?x :in :session))
              (select (?t :todo/session-title {:title ?x}))"
         )
         .await?,
@@ -115,7 +115,7 @@ async fn it_elects_one_value_across_every_layer() -> Result<()> {
         answered("(select (?t :todo/title ?x :in _))").await?,
         [r#"(todo:1 :todo/title "session")"#]
     );
-    let any = "(concept (?t :todo/any-title {:title ?x}) (?t :todo/title ?x :in _))";
+    let any = "(assert (?t :todo/any-title {:title ?x}) (?t :todo/title ?x :in _))";
     assert_eq!(
         answered(&format!(
             "{any} (select (?t :todo/any-title {{:title ?x}} :in _))"
@@ -199,7 +199,7 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
         .await?;
     let mut rows = notebook
         .submit(&format!(
-            "{claims} (concept (?t :todo/top* {{:label ?l}}) (?t :todo/label* (max ?l) :in ?layer))
+            "{claims} (assert (?t :todo/top* {{:label ?l}}) (?t :todo/label* (max ?l) :in ?layer))
              (select (?t :todo/top* {{:label ?l}}))"
         ))
         .await?
@@ -301,12 +301,12 @@ fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("{text}: no rule: {:?}", checked.diagnostics()))
     };
     assert_ne!(
-        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in ?layer))")?,
-        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))")?
+        identity("(assert (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in ?layer))")?,
+        identity("(assert (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))")?
     );
     assert_ne!(
-        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x))")?,
-        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))")?
+        identity("(assert (?t :todo/t* {:title ?x}) (?t :todo/title ?x))")?,
+        identity("(assert (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))")?
     );
     Ok(())
 }
@@ -322,7 +322,7 @@ fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
 async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
     for (text, hole) in [
         (
-            "(concept (?t :todo/seen {:title ?x}) (?t :todo/title ?x :in ?layer))",
+            "(assert (?t :todo/seen {:title ?x}) (?t :todo/title ?x :in ?layer))",
             "x",
         ),
         (
@@ -332,7 +332,7 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
         ),
         (
             "(claim :todo/label* :the app.todo/label :as text)
-             (concept (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
+             (assert (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
             "x",
         ),
     ] {
@@ -380,7 +380,7 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
     let refused = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?,
         "(claim :todo/label* :the app.todo/label :as text)
-         (concept (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
+         (assert (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
     );
     let said: Vec<String> = refused.refusals().map(|r| r.message.clone()).collect();
     assert!(
@@ -393,7 +393,7 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
         "(?t :todo/title ?x :in :session)",
     ] {
         let rows = answered(&format!(
-            "(concept (?t :todo/top {{:title ?x}}) {body}) (select (?t :todo/top {{:title ?x}}))"
+            "(assert (?t :todo/top {{:title ?x}}) {body}) (select (?t :todo/top {{:title ?x}}))"
         ))
         .await?;
         assert_eq!(rows.len(), 1, "{body}: {rows:?}");

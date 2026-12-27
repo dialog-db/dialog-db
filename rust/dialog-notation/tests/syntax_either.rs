@@ -180,7 +180,7 @@ async fn an_expansion_goes_on_in_each_rule() -> Result<()> {
 #[dialog_common::test]
 async fn every_rule_that_holds_such_a_premise_means_either() -> Result<()> {
     let (rows, _) = answers(
-        "(concept (?t :todo/ended {:title ?title}) (?t :todo/title ?title) (app/over ?t))",
+        "(assert (?t :todo/ended {:title ?title}) (?t :todo/title ?title) (app/over ?t))",
         "(select (?t :todo/ended {:title ?title}))",
     )
     .await?;
@@ -259,15 +259,15 @@ async fn what_cannot_mean_either_is_refused_with_why() -> Result<()> {
             "no premise",
         ),
         (
-            "(concept (_ :todo/total {:n (count ?t)}) (?t :todo/title _) (app/over ?t))",
+            "(assert (_ :todo/total {:n (count ?t)}) (?t :todo/title _) (app/over ?t))",
             "gathers in what it concludes",
         ),
         (
-            "(concept (_ :todo/total {:n (sum ?n)}) (?t :todo/tag* ?n) (app/over ?t))",
+            "(assert (_ :todo/total {:n (sum ?n)}) (?t :todo/tag* ?n) (app/over ?t))",
             "gathers in what it concludes",
         ),
         (
-            "(concept (_ :todo/total {:n (count-distinct ?n)}) (?t :todo/tag* ?n) (app/over ?t))",
+            "(assert (_ :todo/total {:n (count-distinct ?n)}) (?t :todo/tag* ?n) (app/over ?t))",
             "gathers in what it concludes",
         ),
     ] {
@@ -280,7 +280,7 @@ async fn what_cannot_mean_either_is_refused_with_why() -> Result<()> {
         assert!(because.contains(why), "{form}: {because}");
     }
     let (rows, _) = answers(
-        "(concept (_ :todo/total {:n (count ?t)}) (?t :todo/title _) (unless (app/over ?t)))",
+        "(assert (_ :todo/total {:n (count ?t)}) (?t :todo/title _) (unless (app/over ?t)))",
         "(select (_ :todo/total {:n ?n}))",
     )
     .await?;
@@ -332,7 +332,7 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
     ] {
         let mut analyzer = Analyzer::new()?;
         let text = format!(
-            "{claims}(concept (?t :todo/ended {{:title ?title}})
+            "{claims}(assert (?t :todo/ended {{:title ?title}})
                (?t :todo/title ?title) {premise})
              (select (?t :todo/ended {{:title ?title}}))"
         );
@@ -396,7 +396,7 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
     for form in [
         "(deduce (?t :todo/value ?v) (app/value ?t ?v))",
         "(deduce (?t :todo/value ?v) (?t :todo/title _) (app/constant ?v))",
-        "(concept (?t :todo/card {:v ?v}) (?t :todo/title _) (app/value ?t ?v))",
+        "(assert (?t :todo/card {:v ?v}) (?t :todo/title _) (app/value ?t ?v))",
     ] {
         let error = refusal(&format!("{values}{form}")).await?;
         assert!(matches!(&error, Error::Shape(_)), "{form}: {error:?}");
@@ -420,7 +420,7 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
             &["(t:1 :todo/values* 5)", "(t:1 :todo/values* 7)"],
         ),
         (
-            "(concept (?t :todo/card {:v (max ?v)}) (?t :todo/title _) (app/value ?t ?v))",
+            "(assert (?t :todo/card {:v (max ?v)}) (?t :todo/title _) (app/value ?t ?v))",
             "(select (?t :todo/card ?c))",
             &["(t:1 :todo/card {:v 7})"],
         ),
@@ -438,7 +438,7 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
 async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
     let view = |premise: &str| {
         format!(
-            "{RULES}(concept (?t :todo/page {{:html ?h}}) (?t :todo/title ?x) {premise}
+            "{RULES}(assert (?t :todo/page {{:html ?h}}) (?t :todo/title ?x) {premise}
                (?h = [:p ?x]))"
         )
     };
@@ -454,7 +454,7 @@ async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
         matches!(&said.refusal, Some(Error::Several(form, rules, why))
             if form == "(app/over ?t)"
                 && rules == &["`app/done`", "`app/dropped`"]
-                && why.contains("hold the premise in a concept")),
+                && why.contains("hold the premise in a rule")),
         "{:?}",
         said.refusal
     );
@@ -467,8 +467,8 @@ async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
     );
     // The way round.
     let round = format!(
-        "{RULES}(concept (?t :todo/ended {{:title ?x}}) (?t :todo/title ?x) (app/over ?t))
-         (concept (?t :todo/page {{:html ?h}}) (?t :todo/ended {{:title ?x}}) (?h = [:p ?x]))"
+        "{RULES}(assert (?t :todo/ended {{:title ?x}}) (?t :todo/title ?x) (app/over ?t))
+         (assert (?t :todo/page {{:html ?h}}) (?t :todo/ended {{:title ?x}}) (?h = [:p ?x]))"
     );
     let checked = syntax_rules::check_written(&analyzer, &round, &operator).await?;
     assert!(

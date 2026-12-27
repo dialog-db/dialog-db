@@ -110,7 +110,7 @@ async fn read(
     for (at, order) in orders(premises.len()).into_iter().enumerate() {
         let body: Vec<&str> = order.iter().map(|at| premises[*at]).collect();
         let body = body.join(" ");
-        book.submit(&format!("(concept (?m :q/{name}-{at}* {{:k ?k}}) {body})"))
+        book.submit(&format!("(assert (?m :q/{name}-{at}* {{:k ?k}}) {body})"))
             .await?;
         let (_, _standing, mut live) =
             book.counted(&format!("(select (?m :q/{name}-{at}* ?v))"))?;
@@ -325,7 +325,7 @@ async fn it_answers_as_the_comparison_does_whatever_the_bound() -> Result<()> {
                 let kept = keys.iter().filter(|key| keeps(key, bound)).count();
                 let submitted = book
                     .submit(&format!(
-                        "(concept (?c {name} {{:k ?k}}) (?c :l/log {{?k ?m}}) {comparison})"
+                        "(assert (?c {name} {{:k ?k}}) (?c :l/log {{?k ?m}}) {comparison})"
                     ))
                     .await;
                 // A key given by `=` that no entry can have is refused.

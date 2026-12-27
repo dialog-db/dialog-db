@@ -41,14 +41,14 @@ const WINDOWED: &str = "(select (?i :o/row* {:w w:1 :k ?k :b ?b}))";
 
 /// Rules that read the window, and a select of what they conclude.
 fn programs() -> Vec<(String, &'static str)> {
-    let row = |body: &str| format!("(concept (?i :o/row* {{:k ?k :b ?b}}) {body})");
+    let row = |body: &str| format!("(assert (?i :o/row* {{:k ?k :b ?b}}) {body})");
     let shown = format!("(deduce (?i :o/shown ?b) {WINDOW} (?i :i/body ?b))");
     let through = row("(?i :o/shown ?b) (?i :i/key ?k)");
-    let by_variable = "(concept (?i :o/row* {:w ?w :k ?k :b ?b}) (?w :w/lo ?lo) (?w :w/hi ?hi)
+    let by_variable = "(assert (?i :o/row* {:w ?w :k ?k :b ?b}) (?w :w/lo ?lo) (?w :w/hi ?hi)
         (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))";
     let window_in = |layer: &str| {
         format!(
-            "(concept (?i :o/row* {{:w ?w :k ?k :b ?b}}) (?w :w/lo ?lo :in {layer})
+            "(assert (?i :o/row* {{:w ?w :k ?k :b ?b}}) (?w :w/lo ?lo :in {layer})
                (?w :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))"
         )
     };
@@ -95,7 +95,7 @@ fn programs() -> Vec<(String, &'static str)> {
         ),
         // The greatest key of the window.
         (
-            format!("(concept (w:1 :o/row* {{:k (max ?k) :b ?p}}) {WINDOW} (w:1 :w/pre ?p))"),
+            format!("(assert (w:1 :o/row* {{:k (max ?k) :b ?p}}) {WINDOW} (w:1 :w/pre ?p))"),
             SELECT,
         ),
     ]
@@ -285,7 +285,7 @@ async fn it_keeps_a_live_query_that_finds_the_layer_it_reads() -> Result<()> {
         .submit(
             r#"
             (claim :w/at :the app.window/at :as entity)
-            (concept (?i :o/row* {:k ?k :b ?b})
+            (assert (?i :o/row* {:k ?k :b ?b})
                 (w:1 :w/at ?at) (?i :i/key ?k) (?i :i/body ?b)
                 (unless (w:1 :w/pre "dark" :in ?at)))
             (assert (w:1 :w/at session:a))"#,
@@ -347,7 +347,7 @@ async fn it_finds_no_derived_row_in_a_layer_named_or_bound() -> Result<()> {
 /// counts on both sides for it, every poll pays: 68 rows here, and not 51.
 #[dialog_common::test]
 async fn it_reads_no_more_for_a_fact_beside_that_a_write_does_not_touch() -> Result<()> {
-    let rules = r#"(concept (?i :o/row* {:k ?k :b ?b})
+    let rules = r#"(assert (?i :o/row* {:k ?k :b ?b})
         (w:1 :w/pre ?p) (?i :i/hide "h") (?i :i/key ?k) (?i :i/body ?b))"#;
     let mut read = Vec::new();
     for (layers, beside) in [
@@ -410,7 +410,7 @@ async fn keeps(cases: &[Case<'_>]) -> Result<()> {
 /// being read in the other.
 #[dialog_common::test]
 async fn it_keeps_a_live_query_where_a_value_moves_to_another_layer() -> Result<()> {
-    let concept = "(concept (?x :o/row* {:v ?v}) (e:0 :g/a ?lo) (?x :g/a ?v) (?lo <= ?v))";
+    let concept = "(assert (?x :o/row* {:v ?v}) (e:0 :g/a ?lo) (?x :g/a ?v) (?lo <= ?v))";
     let derived = "(deduce (?x :d/b* ?v) (e:0 :g/a ?lo) (?x :g/a ?v) (?lo <= ?v))";
     let mut cases = Vec::new();
     let rows = [
@@ -441,8 +441,8 @@ async fn it_keeps_a_live_query_where_a_value_moves_to_another_layer() -> Result<
 async fn it_keeps_a_live_query_over_a_rule_that_names_its_layers() -> Result<()> {
     let pinned = "(deduce (?x :d/a ?v) (?x :g/a ?v :in memory:a))";
     let body = "(e:0 :g/a ?lo :in ?l) (?x :d/a ?v) (?lo <= ?v)";
-    let greatest = format!("{pinned} (concept (?x :o/row* {{:v (max ?v)}}) {body})");
-    let every = format!("{pinned} (concept (?x :o/row* {{:v ?v}}) {body})");
+    let greatest = format!("{pinned} (assert (?x :o/row* {{:v (max ?v)}}) {body})");
+    let every = format!("{pinned} (assert (?x :o/row* {{:v ?v}}) {body})");
     let through = "(deduce (?x :d/r* ?y) (?x :g/p ?y :in _))
         (deduce (?x :d/b* ?v) (?x :d/r* ?y) (?y :g/a ?v))";
     let facts = "(assert (e:0 :g/a 2 :in :session)) (assert (e:4 :g/a 3 :in memory:a))";
@@ -495,7 +495,7 @@ async fn it_keeps_a_live_query_over_a_value_taken_from_a_parent() -> Result<()> 
 async fn it_keeps_a_live_query_over_a_derived_value_another_replaces() -> Result<()> {
     let rules = "(deduce (?x :d/a ?v) (?x :g/a ?v))
         (deduce (?x :d/a ?v) (?x :g/p ?y) (?y :g/a ?v))";
-    let through = format!("{rules} (concept (?y :o/row* {{:v ?v}}) (?y :g/p ?x) (?x :d/a ?v))");
+    let through = format!("{rules} (assert (?y :o/row* {{:v ?v}}) (?y :g/p ?x) (?x :d/a ?v))");
     let facts = "(assert (e:2 :g/a 4 :g/p e:1)) (assert (e:0 :g/p e:2))";
     let writes: &[&str] = &[
         "(assert (e:1 :g/a 0))",
@@ -648,7 +648,7 @@ async fn it_keeps_a_live_query_for_a_constant_beside_a_value_of_another_type() -
 async fn it_keeps_a_live_query_where_a_rule_on_a_cycle_is_withdrawn() -> Result<()> {
     let cycle = "(deduce (?x :d/r* ?z) (?x :d/r* ?y) (?y :g/p ?z))";
     let rules = "(deduce (?x :d/b* ?v) (?x :d/r* ?y) (?y :g/a ?v))
-        (concept (?x :o/row* {:y ?y :v ?v :w ?w})
+        (assert (?x :o/row* {:y ?y :v ?v :w ?w})
             (?x :g/a ?v) (?x :g/p ?y) (?y :d/b* ?w) (unless (?x :d/r* e:2)))";
     let mut space = space().await?;
     for document in [GRAPH, rules, "(assert (e:2 :g/p e:3))"] {

@@ -86,8 +86,8 @@ async fn it_refuses_a_value_that_is_no_record() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_whole_record_of_a_concept_with_no_written_claim() -> Result<()> {
     for concept in [
-        "(concept (?x :k/w* {:a ?v}) (?x :in/t ?v))",
-        "(concept (?x :k/w* ?v) (?x :in/t ?v))",
+        "(assert (?x :k/w* {:a ?v}) (?x :in/t ?v))",
+        "(assert (?x :k/w* ?v) (?x :in/t ?v))",
     ] {
         refused(&format!("{concept} (deduce (?t :out/r* ?v) (?t :k/w* ?v))")).await?;
     }
@@ -95,7 +95,7 @@ async fn it_refuses_a_whole_record_of_a_concept_with_no_written_claim() -> Resul
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
-            "(concept (?x :k/w* {:a ?v}) (?x :in/t ?v))
+            "(assert (?x :k/w* {:a ?v}) (?x :in/t ?v))
              (deduce (?t :out/r* {:a ?a}) (?t :k/w* {:a ?a}))
              (assert (c:1 :in/t \"t\"))",
         )
@@ -149,12 +149,12 @@ async fn concluded(program: &str, out: &str) -> Result<Vec<String>> {
 /// with the definitions and the rule after it.
 #[dialog_common::test]
 async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
-    let one = "(concept (?x :k/w* {:a ?v}) (?x :in/t ?v))";
-    let two = "(concept (?x :k/w* {:a ?v}) (?x :in/t ?v))
-               (concept (?x :k/w* {:a ?v :b ?n}) (?x :in/t ?v) (?x :in/n ?n))";
-    let kinds = "(concept (?x :k/w* {:a ?v}) (?x :in/t ?v))
-                 (concept (?x :k/w* {:a :x}) (?x :in/n ?n))";
-    let nested = "(concept (?x :k/w* {:r ?v}) (?x :in/more* ?v))";
+    let one = "(assert (?x :k/w* {:a ?v}) (?x :in/t ?v))";
+    let two = "(assert (?x :k/w* {:a ?v}) (?x :in/t ?v))
+               (assert (?x :k/w* {:a ?v :b ?n}) (?x :in/t ?v) (?x :in/n ?n))";
+    let kinds = "(assert (?x :k/w* {:a ?v}) (?x :in/t ?v))
+                 (assert (?x :k/w* {:a :x}) (?x :in/n ?n))";
+    let nested = "(assert (?x :k/w* {:r ?v}) (?x :in/more* ?v))";
     for (definitions, read, out, claimed, expected) in [
         (
             "",
@@ -210,7 +210,7 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
             vec!["(c:1 :out/l* {:a :x})"],
         ),
         (
-            "(concept (?x :k/w* ?r) (?x :in/list* ?r))",
+            "(assert (?x :k/w* ?r) (?x :in/list* ?r))",
             "(?x :k/w* ?v)",
             "out/l*",
             true,
@@ -269,7 +269,7 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
          (assert (c:3 :in/any* {:a 1})) (assert (c:3 :in/any* {:a \"t\"}))
          (assert (c:3 :in/w* 5)) (assert (c:3 :in/w* {:b 1})) (assert (c:3 :in/w* {:a \"w\"}))
          (assert (c:3 :in/w* {:a 7})) (assert (c:3 :in/w* {:a :zz}))
-         (concept (?x :k/any* ?v) (?x :in/any* ?v)) (concept (?x :k/w* ?v) (?x :in/w* ?v))";
+         (assert (?x :k/any* ?v) (?x :in/any* ?v)) (assert (?x :k/w* ?v) (?x :in/w* ?v))";
     for (read, expected) in [
         ("(?x :in/any* ?v)", Some("(c:3 :out/r* {:a \"t\"})")),
         ("(?x :in/w* ?v)", Some("(c:3 :out/r* {:a \"w\"})")),
@@ -320,7 +320,7 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
         );
     }
     // A member a concept never gives has no read by name to say.
-    let program = "(concept (?x :k/w* {:a ?a}) (?x :in/same* {:a ?a}))
+    let program = "(assert (?x :k/w* {:a ?a}) (?x :in/same* {:a ?a}))
          (deduce (?x :out/both* ?v) (?x :k/w* ?v))";
     let whole = misfit(program).await?.whole.expect("a record is written");
     assert!(whole.contains("with `:b` bound by a premise"), "{whole}");
@@ -691,14 +691,14 @@ async fn it_takes_a_whole_record_its_claim_describes() -> Result<()> {
 #[dialog_common::test]
 async fn it_judges_no_write_into_a_relation_with_no_written_claim() -> Result<()> {
     for (definitions, expected) in [
-        ("(concept (?x :k/w* ?v) (?x :in/t ?v))", 1),
-        ("(concept (?x :k/w* ?v) (?x :in/r* ?v))", 1),
+        ("(assert (?x :k/w* ?v) (?x :in/t ?v))", 1),
+        ("(assert (?x :k/w* ?v) (?x :in/r* ?v))", 1),
         (
-            "(concept (?x :k/w* {:a ?v}) (?x :in/t ?v)) (concept (?x :k/w* ?v) (?x :in/r* ?v))",
+            "(assert (?x :k/w* {:a ?v}) (?x :in/t ?v)) (assert (?x :k/w* ?v) (?x :in/r* ?v))",
             2,
         ),
         (
-            "(concept (?x :k/w* ?v) (?x :in/r* ?v)) (concept (?x :k/w* {:a ?v}) (?x :in/t ?v))",
+            "(assert (?x :k/w* ?v) (?x :in/r* ?v)) (assert (?x :k/w* {:a ?v}) (?x :in/t ?v))",
             2,
         ),
     ] {

@@ -43,7 +43,7 @@ const DOCUMENT: &str = r#"
 /// rule of its own, and a select of a view, so it is a `Subscription`.
 const ASKED: &str = r#"
     (claim :task/title :the xyz.task/title :as text)
-    (concept (?t :task/named ?title) (?t :task/title ?title))
+    (assert (?t :task/named ?title) (?t :task/title ?title))
     (select (?t :task/named ?n) (?t :task/title ?n))
     (claim :task/row :the xyz.task/row :as {:html any})
     (view/html (?t :task/row ?row)

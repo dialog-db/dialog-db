@@ -9,7 +9,7 @@ Ana writes the notes app for her team. She wants to write `(app/greet person:ada
 ```clj
 (claim :app/greeting :the demo.app/greeting :as text)
 
-(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+(assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))
 ```
 
@@ -32,7 +32,7 @@ The rule is stored and synced like every other rule. Ben works in the same space
 Ben's text needs no claim of `:app/greeting`. A name in what a rule writes means what its author's claims say, so Ana's rule writes `demo.app/greeting` wherever it is used. A name that none of her claims declares is refused when she writes the rule. If Ben has an `:app/greeting` of his own, claimed for something else, Ana's rule never touches it. To let the user choose the relation, take it as a part of the form:
 
 ```clj
-(concept (?form :syntax-expansion* `(assert (?who ?relation ?text)))
+(assert (?form :syntax-expansion* `(assert (?who ?relation ?text)))
   (?form :syntax-form `(app/greet-as ?relation ?who ?text)))
 ```
 
@@ -101,7 +101,7 @@ A person can have a nickname, and need not. Ana's form takes one as a key that m
 (claim :app/name :the demo.app/name :as text)
 (claim :app/nick :the demo.app/nick :as (option text))
 
-(concept (?form :syntax-expansion* `(assert (?who :app/name ?name :app/nick (option ?nick))))
+(assert (?form :syntax-expansion* `(assert (?who :app/name ?name :app/nick (option ?nick))))
   (?form :syntax-form `(app/person ?who {:name ?name :nick (option ?nick)})))
 ```
 
@@ -110,7 +110,7 @@ A person can have a nickname, and need not. Ana's form takes one as a key that m
 The mark can also be passed on, to a key of another form that takes it. The key is then left out there too:
 
 ```clj
-(concept (?form :syntax-expansion* `(app/person ?who {:name ?name :nick (option ?nick)}))
+(assert (?form :syntax-expansion* `(app/person ?who {:name ?name :nick (option ?nick)}))
   (?form :syntax-form `(app/friend ?who {:name ?name :nick (option ?nick)})))
 ```
 
@@ -119,7 +119,7 @@ The mark can also be passed on, to a key of another form that takes it. The key 
 A rule about syntax can have more premises, like any rule. A test says what kind of thing a part is:
 
 ```clj
-(concept (?form :syntax-error* {:at ?text :reason "a greeting is text, not a number"})
+(assert (?form :syntax-error* {:at ?text :reason "a greeting is text, not a number"})
   (?form :syntax-form `(app/greet ?who ?text))
   (integer ?text))
 ```
@@ -129,7 +129,7 @@ A rule about syntax can have more premises, like any rule. A test says what kind
 ```clj
 (claim :todo/tag :the demo.todo/tag :as keyword)
 
-(concept (?form :syntax-expansion* `(assert (?t :todo/tag ?k)))
+(assert (?form :syntax-expansion* `(assert (?t :todo/tag ?k)))
   (?form :syntax-form `(app/tagged ?t ?k))
   (unless (?form :syntax-form `(app/tagged ?any :urgent))))
 ```
@@ -162,7 +162,7 @@ A variable the pattern binds is replaced by what it bound. Any other variable in
 ```clj
 (claim :memo/text :the demo.memo/text :as text)
 
-(concept (?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
+(assert (?form :syntax-expansion* `(assert (?t ?name ?x) (?t :memo/text ?x)))
   (?form :syntax-form `(app/memo-kind ?name)))
 ```
 
@@ -212,7 +212,7 @@ Dialog's own written forms could be rules of the same kind. This is what `concep
 
 ```clj
 (deduce
-  {:when   #{(?form :syntax-form `(concept (?subject ?relation ?value) ... ?premises))
+  {:when   #{(?form :syntax-form `(assert (?subject ?relation ?value) ... ?premises))
              (keyword ?relation)}
    :assert #{(?form :syntax-expansion*
                  `(deduce {:when   #{... ?premises}

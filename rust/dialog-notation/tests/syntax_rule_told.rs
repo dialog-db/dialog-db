@@ -603,14 +603,14 @@ fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
     Ok(())
 }
 
-/// A rule about syntax written as a `concept` is the `deduce` it stands
-/// for: one entity, one expansion, and the check of a text finds it. A
-/// concept that says nothing of syntax stays a form of the text.
+/// A rule about syntax written as an `assert` with premises is the `deduce` it stands
+/// for: one entity, one expansion, and the check of a text finds it. One
+/// that says nothing of syntax stays a form of the text.
 #[dialog_common::test]
-async fn a_rule_about_syntax_may_be_written_as_a_concept() -> Result<()> {
+async fn a_rule_about_syntax_may_be_written_as_an_assert() -> Result<()> {
     let body = "(?f :syntax-expansion* `(assert (?t :todo/overdue true)))
   (?f :syntax-form `(app/overdue ?t))";
-    let concept = format!("(concept {body})");
+    let concept = format!("(assert {body})");
     for eval in [Eval::Inverted, Eval::Engine] {
         assert_eq!(
             told(&concept, eval)?,
@@ -624,7 +624,7 @@ async fn a_rule_about_syntax_may_be_written_as_a_concept() -> Result<()> {
     let text = format!(
         "(claim :todo/overdue :the demo.todo/overdue :as boolean)
 {concept}
-(concept (?t :demo.todo/late {{:overdue ?o}}) (?t :todo/overdue ?o))
+(assert (?t :demo.todo/late {{:overdue ?o}}) (?t :todo/overdue ?o))
 (app/overdue todo:1)"
     );
     let checked =
@@ -649,7 +649,7 @@ async fn a_rule_about_syntax_may_be_written_as_a_concept() -> Result<()> {
 /// name of its own is refused with what to write.
 #[dialog_common::test]
 fn a_concept_about_syntax_gives_no_name() -> Result<()> {
-    let text = "(concept (?f :syntax-warning* \"W\") :name :app/w (?f :syntax-form `(a/b ?t)))";
+    let text = "(assert (?f :syntax-warning* \"W\") :name :app/w (?f :syntax-form `(a/b ?t)))";
     for eval in [Eval::Inverted, Eval::Engine] {
         let read = Rules::read_by(text, eval);
         assert!(

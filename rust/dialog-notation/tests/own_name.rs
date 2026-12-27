@@ -63,12 +63,12 @@ async fn it_refuses_a_concept_over_the_relation_of_its_name() -> Result<()> {
     let other = "(claim :k/o :the app.k/o :as integer)\n(assert (t:1 :k/o 4))";
     let up = "(claim :k/up :the app.k/up :as entity)\n(assert (t:2 :k/up t:1))";
     for definition in [
-        "(concept (?t :k/n {:left ?n}) (?t :k/n ?n))",
+        "(assert (?t :k/n {:left ?n}) (?t :k/n ?n))",
         "(deduce (?t :k/n {:left ?n}) (?t :k/n ?n))",
         "(deduce (?t :k/n [?n]) (?t :k/n ?n))",
-        "(concept (?t :k/n {:left ?n :right ?o}) (?t :k/o ?o) (?t :k/n ?n))",
-        "(concept (?t :k/n {:left ?n :right ?o}) (?t :k/n ?n) (?t :k/o ?o))",
-        "(concept (?t :k/n {:left ?n}) (?t :k/up ?u) (?u :k/n ?n))",
+        "(assert (?t :k/n {:left ?n :right ?o}) (?t :k/o ?o) (?t :k/n ?n))",
+        "(assert (?t :k/n {:left ?n :right ?o}) (?t :k/n ?n) (?t :k/o ?o))",
+        "(assert (?t :k/n {:left ?n}) (?t :k/up ?u) (?u :k/n ?n))",
         // Read if it is there.
         "(deduce (?t :k/n {:left (option ?n)}) (?t :k/up ?u) (?t :k/n (option ?n)))",
     ] {
@@ -80,8 +80,8 @@ async fn it_refuses_a_concept_over_the_relation_of_its_name() -> Result<()> {
 /// Through a second concept, saved before it or with it.
 #[dialog_common::test]
 async fn it_refuses_one_through_another_concept() -> Result<()> {
-    let second = "(concept (?t :k/m {:v ?n}) (?t :k/n ?n))";
-    let own = "(concept (?t :k/n {:left ?n}) (?t :k/m {:v ?n}))";
+    let second = "(assert (?t :k/m {:v ?n}) (?t :k/n ?n))";
+    let own = "(assert (?t :k/n {:left ?n}) (?t :k/m {:v ?n}))";
     refused(&[CLAIM, second, own], "app.k/n").await?;
     let together = format!("{second}\n{own}");
     refused_concluding(&[CLAIM, &together], &["app.k/n", "concept.k/m"], "app.k/n").await
@@ -125,8 +125,8 @@ async fn it_refuses_one_in_every_order_of_saving() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_one_that_wraps_its_own_member() -> Result<()> {
     let base = "(claim :k/o :the app.k/o :as integer)\n(assert (t:1 :k/o 4))\n\
-                (concept (?t :k/n {:left ?n}) (?t :k/o ?n))";
-    let own = "(concept (?t :k/n {:left {:left ?n}}) (?t :k/n {:left ?n}))";
+                (assert (?t :k/n {:left ?n}) (?t :k/o ?n))";
+    let own = "(assert (?t :k/n {:left {:left ?n}}) (?t :k/n {:left ?n}))";
     refused(&[base, own], "concept.k/n").await
 }
 
@@ -138,13 +138,13 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
         (
             [
                 "(claim :k/c :the app.k/n :as any)\n(assert (t:1 :k/c 3))",
-                "(concept (?t :k/n {:left ?n}) (?t :k/c ?n))",
+                "(assert (?t :k/n {:left ?n}) (?t :k/c ?n))",
             ],
             HELD,
             "(t:1 :k/n {:left 3})",
         ),
         (
-            [CLAIM, "(concept (?t :k/c {:left ?n}) (?t :k/n ?n))"],
+            [CLAIM, "(assert (?t :k/c {:left ?n}) (?t :k/n ?n))"],
             "(select (?t :k/c ?v))",
             "(t:1 :k/c {:left 3})",
         ),
@@ -200,7 +200,7 @@ async fn it_saves_what_ran_before() -> Result<()> {
     let mut book = Notebook::open().await?;
     book.submit("(claim :k/n* :the app.k/n :as any)\n(assert (t:1 :k/n* 3))")
         .await?;
-    book.submit("(concept (?t :k/n* {:left ?n}) (?t :k/n* ?n))")
+    book.submit("(assert (?t :k/n* {:left ?n}) (?t :k/n* ?n))")
         .await?;
     Ok(())
 }
@@ -210,7 +210,7 @@ async fn it_saves_what_ran_before() -> Result<()> {
 /// that is claimed for it, and no rule is set aside.
 #[dialog_common::test]
 async fn it_takes_a_concept_that_reads_the_member_it_concludes() -> Result<()> {
-    let concept = "(concept (?t :k/n {:left ?n}) (?t :k/n {:left ?n}))";
+    let concept = "(assert (?t :k/n {:left ?n}) (?t :k/n {:left ?n}))";
     for (kind, value) in [
         ("any", "3"),
         ("any", "{:left 3}"),

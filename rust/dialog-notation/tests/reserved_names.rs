@@ -171,7 +171,7 @@ async fn it_refuses_a_claim_and_a_concept_of_a_name_that_is_dialogs() -> Result<
     for name in ["title", "title*", "dialog/title"] {
         for document in [
             format!("(claim :{name} :the xyz.t/title :as text)"),
-            format!("(concept (?t :{name} {{:n ?n}}) (?t :t/n ?n))"),
+            format!("(assert (?t :{name} {{:n ?n}}) (?t :t/n ?n))"),
         ] {
             let mut notebook = Notebook::open().await?;
             let refused = notebook

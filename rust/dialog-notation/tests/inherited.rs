@@ -316,8 +316,8 @@ async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
 /// no value and decides on none: it is kept, and answers.
 #[dialog_common::test]
 async fn it_keeps_a_rule_that_writes_the_record_it_reads() -> Result<()> {
-    let base = "(concept (?t :k/n {:left ?n}) (?t :k/o ?n))";
-    let again = "(concept (?t :k/n {:left ?n}) (?t :k/n {:left ?n}))";
+    let base = "(assert (?t :k/n {:left ?n}) (?t :k/o ?n))";
+    let again = "(assert (?t :k/n {:left ?n}) (?t :k/n {:left ?n}))";
     let claims =
         "(claim :k/o :the app.k/o :as integer) (claim :rule/error :the dialog.rule/error :as text)";
     for rules in [[base, again], [again, base]] {

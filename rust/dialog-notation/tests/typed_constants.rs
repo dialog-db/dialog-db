@@ -69,7 +69,7 @@ async fn it_answers_the_value_equal_to_the_constant() -> Result<()> {
                 for line in [
                     format!("(deduce (?t :out/v* ?v) {})", pair(&read)),
                     format!("(deduce (?t :out/v* ?v) {})", pair(&member)),
-                    format!("(concept (?t :k/v {{:v ?v}}) {})", pair(&read)),
+                    format!("(assert (?t :k/v {{:v ?v}}) {})", pair(&read)),
                     format!("(effect {read} @name :app/e {tie} (assert (?t :c/one ?v)))"),
                     format!("(assert (t:1 :c/any {constant}))"),
                     format!("(assert (t:2 :c/any {other}))"),
@@ -172,7 +172,7 @@ fn it_keeps_what_the_type_says_of_the_read() -> Result<()> {
     ] {
         for text in [
             format!("(deduce (?t :out/v* ?v) {body})"),
-            format!("(concept (?t :k/v {{:v ?v}}) {body})"),
+            format!("(assert (?t :k/v {{:v ?v}}) {body})"),
             format!("(select {body})"),
         ] {
             let refused = refusal(&text)?;
@@ -198,7 +198,7 @@ fn it_refuses_a_constant_the_type_does_not_hold() -> Result<()> {
         let tie = format!("(?v = {constant})");
         for form in [
             "(deduce (?t :out/v* ?v) ONE OTHER)",
-            "(concept (?t :k/v {:v ?v}) ONE OTHER)",
+            "(assert (?t :k/v {:v ?v}) ONE OTHER)",
             "(select (?t :c/one ?v) ONE OTHER)",
             "(select (?t :c/one _) ONE OTHER)",
             "(effect (?t :c/one ?v) @name :app/e ONE OTHER (assert (?t :c/one ?v)))",

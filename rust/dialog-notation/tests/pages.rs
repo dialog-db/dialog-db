@@ -99,7 +99,7 @@ async fn it_gathers_the_tags_of_a_todo_into_a_set() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(&format!(
-            r#"(concept (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}})
+            r#"(assert (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}})
                  (?todo :todo/title ?title)
                  (?todo :todo/tag* ?tags))
                (assert ({MILK} :todo/tag* "dairy" :todo/tag* "cold"))"#
@@ -123,7 +123,7 @@ async fn it_answers_a_record_whose_member_may_be_missing() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(&format!(
-            r#"(concept (?todo :todo/dated {{:title ?title :due (option ?due)}})
+            r#"(assert (?todo :todo/dated {{:title ?title :due (option ?due)}})
                  (?todo :todo/title ?title :todo/due (option ?due)))
                (assert ({MILK} :todo/due "monday"))"#
         ))
@@ -203,7 +203,7 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
     // A concept reading another by fewer members.
     notebook
         .submit(
-            "(concept (?todo :todo/heading ?title)
+            "(assert (?todo :todo/heading ?title)
                (?todo :todo/card {:title ?title}))",
         )
         .await?;
@@ -532,7 +532,7 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
     notebook
         .submit(&format!(
             r#"(assert ({MILK} :todo/due "monday"))
-               (concept (?todo :todo/brief {{:title ?title :due (option ?due)}})
+               (assert (?todo :todo/brief {{:title ?title :due (option ?due)}})
                  (?todo :todo/card {{:title ?title :due (option ?due)}}))
                (claim :todo/card-page :the app.todo/card-page :as {{:html any}})
                (view/html (?todo :todo/card-page ?view)

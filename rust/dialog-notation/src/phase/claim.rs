@@ -655,7 +655,7 @@ pub struct Claim {
     /// Whether a `concept` declared it.
     pub concept: bool,
     /// What a read of a concept binds, where `value` does not say: a
-    /// variable its head concludes, `(concept (?x :k/w ?v) …)`, and a
+    /// variable its head concludes, `(assert (?x :k/w ?v) …)`, and a
     /// record's member read from one, which `value` types as the record of
     /// no members. Only the warning on a write asks ([`reads`](Self::reads)):
     /// a concept can gain a definition of another type later, so what is

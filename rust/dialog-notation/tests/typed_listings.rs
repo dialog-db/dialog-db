@@ -93,7 +93,7 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
         let mut notebook = open(&[
             &format!("(deduce (?t :out/v* ?v) {read})"),
             &format!("(deduce (?t :out/done* ?v) {read})"),
-            &format!("(concept (?t :k/v* {{:v ?v}}) {read})"),
+            &format!("(assert (?t :k/v* {{:v ?v}}) {read})"),
             &format!("(effect {read} @name :app/e (assert (?t :c/one ?v)))"),
         ])
         .await?;
@@ -349,8 +349,8 @@ fn it_checks_a_write_by_the_listing_read() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
     for text in [
-        "(concept (?t :k/v* {:s ([:done :todo] ?v)}) (?t :c/any ?v))",
-        "(concept (?t :k/v* ([:done :todo] ?v)) (?t :c/any ?v))",
+        "(assert (?t :k/v* {:s ([:done :todo] ?v)}) (?t :c/any ?v))",
+        "(assert (?t :k/v* ([:done :todo] ?v)) (?t :c/any ?v))",
         "(select (?t :c/any ([1 2] ?v)))",
         "(select (?t :c/any ([] ?v)))",
         "(select (?t :c/any ([:done :todo] :done)))",
@@ -723,8 +723,8 @@ async fn it_reads_the_listing_of_a_variable_nothing_else_uses() -> Result<()> {
         "(deduce (?t :d/m* ?v) (?t :c/m* ?v))",
         "(deduce (?t :d/r* ?v) (?t :c/m* ?v))",
         "(deduce (?t :d/r* ?v) (?t :c/next* ?n) (?n :d/r* ?v))",
-        "(concept (?t :k/v* {:v ?v}) (?t :c/one ?v))",
-        "(concept (?t :k/d* {:v ?v}) (?t :d/one ?v))",
+        "(assert (?t :k/v* {:v ?v}) (?t :c/one ?v))",
+        "(assert (?t :k/d* {:v ?v}) (?t :d/one ?v))",
         "(assert (t:1 :c/n 1))",
         "(assert (t:1 :c/one :a))",
         "(assert (t:1 :c/any :a))",
@@ -767,7 +767,7 @@ async fn it_reads_the_listing_of_a_variable_nothing_else_uses() -> Result<()> {
             .await
             .map_err(|error| error.context(body.clone()))?;
         notebook
-            .submit(&format!("(concept (?t :k/c{at}* {{:n ?n}}) {body})"))
+            .submit(&format!("(assert (?t :k/c{at}* {{:n ?n}}) {body})"))
             .await
             .map_err(|error| error.context(body.clone()))?;
     }
@@ -893,7 +893,7 @@ async fn it_holds_where_unless_reads_another_type_than_the_constant() -> Result<
         for stored in [constant, other] {
             let mut notebook = open(&[
                 &format!("(deduce (?t :out/v* ?v) {tied})"),
-                &format!("(concept (?t :k/v* {{:v ?v}}) {tied})"),
+                &format!("(assert (?t :k/v* {{:v ?v}}) {tied})"),
                 "(assert (t:1 :c/any 1))",
                 &format!("(assert (t:1 :c/one {stored}))"),
                 "(claim :out/e* :the xyz.out/e :as any)",
@@ -989,7 +989,7 @@ async fn it_reads_the_cases_of_a_concept_with_no_claim() -> Result<()> {
             "(?t :k/w* {:v (TYPE ?v)})",
         ),
     ] {
-        let first = format!("(concept {head} (?t :c/entity* ?v))");
+        let first = format!("(assert {head} (?t :c/entity* ?v))");
         let refused = rules(&format!("{first} (deduce (?t :out/done* ?v) {bare})"))?;
         assert!(
             matches!(refused, Err(Some(Error::Unlisted(_)))),
@@ -1001,7 +1001,7 @@ async fn it_reads_the_cases_of_a_concept_with_no_claim() -> Result<()> {
             &first,
             &format!("(deduce (?t :out/done* ?v) {listed})"),
             &format!("(deduce (?t :out/v* ?v) {keyword})"),
-            &format!("(concept {head} (?t :c/any ?v))"),
+            &format!("(assert {head} (?t :c/any ?v))"),
             "(assert (t:1 :c/entity* :done))",
             "(assert (t:2 :c/entity* :huge))",
             "(assert (t:3 :c/any :todo))",
@@ -1080,7 +1080,7 @@ async fn it_reads_outside_unless_as_without_the_type_within() -> Result<()> {
                         let expected: &[&str] = if asked { &["t:1"] } else { &["t:1", "t:2"] };
                         let lines = [
                             format!("(deduce (?t :out/v* [{at} ?v]) {body})"),
-                            format!("(concept (?t :k/c{at} {{:v ?v}}) {body})"),
+                            format!("(assert (?t :k/c{at} {{:v ?v}}) {body})"),
                         ];
                         for line in &lines {
                             if let Err(why) = notebook.submit(line).await {

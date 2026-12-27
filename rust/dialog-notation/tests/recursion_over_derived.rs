@@ -541,7 +541,7 @@ async fn it_follows_a_record_concluded_of_itself() -> Result<()> {
 (claim :n/s :the app.n/s :as natural)
 (claim :h/m :the demo.h/m :as text)
 (claim :h/v :the demo.h/v :as natural)
-(concept (?t :c/k* {:mark ?m :value ?v}) (?t :h/m ?m) (?t :h/v ?v))
+(assert (?t :c/k* {:mark ?m :value ?v}) (?t :h/m ?m) (?t :h/v ?v))
 (deduce (?t :c/k* {:mark ?m :value ?v}) (?t :c/k* {:mark ?m :value ?v}))";
     let read = "(select (?t :c/k* {:mark ?m :value ?v}))";
     for rule in [

@@ -427,9 +427,9 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
 const CARDS: &str = r#"
     (claim :doc/local* :the app.doc/local :as {:rank integer :title text})
     (claim :doc/shared* :the app.doc/shared :as {:rank integer :title text})
-    (concept (?d :doc/card {:rank (max ?r) :title ?t})
+    (assert (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))
-    (concept (?d :doc/card {:rank (max ?r) :title ?t})
+    (assert (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/shared* {:rank ?r :title ?t}))"#;
 
 /// The card a select answers, for each document, sorted.
@@ -520,12 +520,12 @@ const CARD_CLAIMS: &str = r#"
 
 /// The definition of the card that reads the local claim.
 const LOCAL_CARD: &str = r#"
-    (concept (?d :doc/card {:rank (max ?r) :title ?t})
+    (assert (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))"#;
 
 /// The definition of the card that reads the shared claim.
 const SHARED_CARD: &str = r#"
-    (concept (?d :doc/card {:rank (max ?r) :title ?t})
+    (assert (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/shared* {:rank ?r :title ?t}))"#;
 
 /// Zebra from local at 2 and Ant from shared at 10, of `doc:a`.
@@ -541,9 +541,9 @@ async fn it_elects_by_max_on_a_relation_written_in_full() -> Result<()> {
     let (_, said) = notebook
         .submit(&format!(
             "{CARD_CLAIMS}
-             (concept (?d :app.doc/card {{:rank (max ?r) :title ?t}})
+             (assert (?d :app.doc/card {{:rank (max ?r) :title ?t}})
                (?d :doc/local* {{:rank ?r :title ?t}}))
-             (concept (?d :app.doc/card {{:rank (max ?r) :title ?t}})
+             (assert (?d :app.doc/card {{:rank (max ?r) :title ?t}})
                (?d :doc/shared* {{:rank ?r :title ?t}}))"
         ))
         .await?;
@@ -689,7 +689,7 @@ fn it_refuses_a_record_elected_by_two_fields() -> Result<()> {
     ] {
         let refused = refusals(&format!(
             r#"(claim :doc/local* :the app.doc/local :as {{:rank integer :at integer :title text}})
-               (concept (?d :doc/card {{:rank ({rank} ?r) :at ({at} ?a) :title ?t}})
+               (assert (?d :doc/card {{:rank ({rank} ?r) :at ({at} ?a) :title ?t}})
                  (?d :doc/local* {{:rank ?r :at ?a :title ?t}}))"#,
         ))?;
         assert!(

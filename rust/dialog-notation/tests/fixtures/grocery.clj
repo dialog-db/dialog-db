@@ -24,7 +24,7 @@
 (claim :grocery/row :the demo.grocery/row :as {:html any})
 
 ; Something on the list.
-(concept (?item :grocery/item {:name ?name :done ?done})
+(assert (?item :grocery/item {:name ?name :done ?done})
   (?item :grocery/name ?name :grocery/done ?done))
 
 ; Toggling an item flips whether it is done.

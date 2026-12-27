@@ -142,7 +142,7 @@ async fn it_refuses_a_declared_wider_number_into_a_sized_field_on_every_path() -
         "(deduce (?p :dst/n8 ?y) (?p :src/n ?n) (?p :src/f ?x) \
          ({:of ?n :by 2} math-quotient ?q) ({:of ?q :with ?x} math-sum ?y))",
         "(deduce (?p :dst/n8 ?x) (?p :src/any ?x) (?p :src/n ?x))",
-        "(claim :c/v :the app.c/v :as {:f natural}) (concept (?p :c/v {:f ?x}) (?p :src/n ?x)) \
+        "(claim :c/v :the app.c/v :as {:f natural}) (assert (?p :c/v {:f ?x}) (?p :src/n ?x)) \
          (deduce (?p :dst/n8 ?y) (?p :c/v {:f ?y}))",
         r#"(view/html (?p :app/page [:button {:onclick (:app/r8! {:r ?y :t "a"})} "go"])
              (?p :src/n ?x) (?y = ?x))"#,

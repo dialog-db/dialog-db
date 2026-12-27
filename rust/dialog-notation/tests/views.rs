@@ -107,7 +107,7 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     let [lowered] = step.forms().try_into().expect("one form");
     assert_eq!(
         lowered,
-        one(r#"(concept (?item :grocery/row {:html ?view})
+        one(r#"(assert (?item :grocery/row {:html ?view})
                  :description "An item as a line of the list."
                  (?item :grocery/item {:name ?name :done ?done})
                  (?view = [:li

@@ -47,8 +47,7 @@ const ACCOUNTS: &str = r#"
 
 /// An account's record: its required name and label, and its optional
 /// `retired-at` and `noted-at`.
-const RECORD: &str =
-    "(concept (?a :account/record {:name ?n :retired-at ?r :noted-at ?t :label ?l})
+const RECORD: &str = "(assert (?a :account/record {:name ?n :retired-at ?r :noted-at ?t :label ?l})
       (?a :account/name ?n)
       (?a :account/retired-at (option ?r))
       (?a :account/noted-at (option ?t))
@@ -68,7 +67,7 @@ async fn named(premises: &str) -> Result<Vec<String>> {
     let mut notebook = accounts().await?;
     Ok(notebook
         .submit(&format!(
-            "(concept (?a :account/named ?n) (?a :account/name ?n) {premises})\n(select (?a :account/named ?n))"
+            "(assert (?a :account/named ?n) (?a :account/name ?n) {premises})\n(select (?a :account/named ?n))"
         ))
         .await?
         .0)
@@ -201,7 +200,7 @@ fn it_counts_what_a_view_template_says_as_read() {
 
 /// A concept of each account's `retired-at`, a field only an optional
 /// premise binds, the account itself bound by its required name.
-const RETIRED: &str = "(concept (?a :account/retired {:is ?r})\n  \
+const RETIRED: &str = "(assert (?a :account/retired {:is ?r})\n  \
     (?a :account/name _)\n  \
     (?a :account/retired-at (option ?r)))";
 
@@ -225,7 +224,7 @@ async fn it_keeps_the_answer_of_a_concept_saying_an_absent_value() -> Result<()>
     assert_eq!(
         notebook
             .submit(
-                "(concept (?a :account/same {:is ?r})\n  \
+                "(assert (?a :account/same {:is ?r})\n  \
                    (?a :account/retired-at (option ?r))\n  \
                    (?a :account/label ?r))\n\
                  (select (?a :account/same ?v))"
@@ -248,7 +247,7 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
     assert_eq!(
         notebook
             .submit(
-                "(concept (?a :account/old ?a) (?a :account/retired {:is \"1999\"}))\n\
+                "(assert (?a :account/old ?a) (?a :account/retired {:is \"1999\"}))\n\
                  (select (?a :account/old ?a))"
             )
             .await?
@@ -258,7 +257,7 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
     assert_eq!(
         notebook
             .submit(
-                "(concept (?a :account/then ?a) (?a :account/retired {:is \"2026\"}))\n\
+                "(assert (?a :account/then ?a) (?a :account/retired {:is \"2026\"}))\n\
                  (select (?a :account/then ?a))"
             )
             .await?
@@ -268,7 +267,7 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
     assert_eq!(
         notebook
             .submit(
-                "(concept (?a :account/match ?l) (?a :account/label ?l) (?a :account/retired {:is ?l}))\n\
+                "(assert (?a :account/match ?l) (?a :account/label ?l) (?a :account/retired {:is ?l}))\n\
                  (select (?a :account/match ?l))"
             )
             .await?

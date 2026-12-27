@@ -36,7 +36,7 @@ const SIZED: [(&str, &str); 10] = [
 fn declared(word: &str) -> AttributeDescriptor {
     let text = format!(
         "(claim :reading/size :the xyz.reading/size :as {word})\n\
-         (concept (?r :reading/item {{:size ?size}})\n  (?r :reading/size ?size))\n"
+         (assert (?r :reading/item {{:size ?size}})\n  (?r :reading/size ?size))\n"
     );
     let checked = check(&Analyzer::new().expect("the prelude"), &text);
     assert!(
@@ -136,7 +136,7 @@ async fn it_refuses_a_sized_float_wherever_a_type_is_written() -> Result<()> {
             "(select (?r :reading/any {:size (SIZED ?v)}))",
             "(select (?r :reading/any ?v) (unless (?r :reading/any (SIZED _))))",
             "(deduce (?r :reading/any ?v) (?r :reading/any (SIZED ?v)))",
-            "(concept (?r :reading/item {:size (SIZED ?v)}) (?r :reading/any ?v))",
+            "(assert (?r :reading/item {:size (SIZED ?v)}) (?r :reading/any ?v))",
             "(induce {:when #{(?r :reading/any (SIZED ?v))} :assert #{(?r :reading/any 1)}})",
         ] {
             let text = program(word, form);
@@ -221,7 +221,7 @@ async fn it_reads_back_what_it_writes_under_a_sized_type() -> Result<()> {
         .submit(
             r#"
             (claim :reading/size :the xyz.reading/size :as natural8)
-            (concept (?r :reading/item {:size ?size})
+            (assert (?r :reading/item {:size ?size})
               (?r :reading/size ?size))
             (assert (reading:a :reading/size 25))
             "#,

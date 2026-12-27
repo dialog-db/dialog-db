@@ -142,7 +142,7 @@ fn rule(at: usize, reversed: bool) -> String {
         premises.reverse();
     }
     format!(
-        "(concept (?m :q/{name}{}* {{:k ?k :x ?x}}) {})\n",
+        "(assert (?m :q/{name}{}* {{:k ?k :x ?x}}) {})\n",
         if reversed { "-reversed" } else { "" },
         premises.join(" ")
     )

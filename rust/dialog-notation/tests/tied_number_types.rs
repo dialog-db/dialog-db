@@ -430,8 +430,8 @@ fn it_warns_of_another_number_read_through_a_concept_into_a_natural() -> Result<
     let claims =
         "(claim :u/f :the mt.u/f :as float) (claim :u/i :the mt.u/i :as integer) (claim :u/n :the mt.u/n :as natural)
         (claim :u/out* :the mt.u/out :as natural) (claim :u/real* :the mt.u/real :as float)
-        (concept (?p :u/c ?x) (?p :u/f ?x)) (concept (?p :u/d ?x) (?p :u/i ?x))
-        (concept (?p :u/e ?x) (?p :u/n ?x))";
+        (assert (?p :u/c ?x) (?p :u/f ?x)) (assert (?p :u/d ?x) (?p :u/i ?x))
+        (assert (?p :u/e ?x) (?p :u/n ?x))";
     let claimed = check(&analyzer, claims);
     assert_eq!(claimed.refusals().count(), 0);
     analyzer.applied(&claimed);

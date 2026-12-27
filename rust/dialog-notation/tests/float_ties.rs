@@ -137,7 +137,7 @@ async fn it_reads_a_number_in_a_read_by_its_value_in_every_form() -> Result<()> 
                 format!("(select (?p :d{at}/v ?q))"),
             ),
             (
-                format!("(concept (?p :c{at}/k {{:x ?p}}) {body})"),
+                format!("(assert (?p :c{at}/k {{:x ?p}}) {body})"),
                 format!("(select (?p :c{at}/k {{:x ?q}}))"),
             ),
         ] {
@@ -482,8 +482,8 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
             "(claim :a/t :the xyz.a/t :as text)\n\
              (assert (y:3 :a/f {k}))\n\
              (claim :c/member :the xyz.c/member :as {{:n float}})\n\
-             (concept (?p :c/member {{:n ?n}}) (?p :a/f ?n))\n\
-             (concept (?p :c/unclaimed {{:n ?n}}) (?p :a/f ?n))"
+             (assert (?p :c/member {{:n ?n}}) (?p :a/f ?n))\n\
+             (assert (?p :c/unclaimed {{:n ?n}}) (?p :a/f ?n))"
         ))
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -518,7 +518,7 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
         let (_, said) = notebook
             .submit(&format!(
                 "(claim :d{at}/v* :the xyz.d{at}/v :as any)\n(deduce (?p :d{at}/v* ?p) {body})\n\
-                 (concept (?p :c{at}/k {{:x ?p}}) {body})"
+                 (assert (?p :c{at}/k {{:x ?p}}) {body})"
             ))
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -574,7 +574,7 @@ async fn it_tells_a_decimal_from_the_float_nearest_it_in_every_premise_order() -
                 .submit(&format!(
                     "(claim :{name}/v* :the xyz.{name}/v :as any)\n\
                      (deduce (?p :{name}/v* ?p) {body})\n\
-                     (concept (?p :{name}/k {{:x ?p}}) {body})"
+                     (assert (?p :{name}/k {{:x ?p}}) {body})"
                 ))
                 .await?;
             assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -606,7 +606,7 @@ async fn it_concludes_a_literal_as_written_in_a_concept_and_a_fallback() -> Resu
     let (_, said) = notebook
         .submit(&format!(
             "(claim :a/t :the xyz.a/t :as text)\n(claim :h/v* :the xyz.h/v :as any)\n\
-             (concept (?p :k/d {{:x ?p :v ?v}}) (?p :a/f ?v) (?v = {k}))\n\
+             (assert (?p :k/d {{:x ?p :v ?v}}) (?p :a/f ?v) (?v = {k}))\n\
              (deduce (?p :h/v* ?v) (?p :a/f ?v) (?v = {k}))"
         ))
         .await?;
