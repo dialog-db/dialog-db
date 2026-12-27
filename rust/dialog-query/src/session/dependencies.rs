@@ -2785,19 +2785,23 @@ impl ProgramAnalysis {
     ) -> Self {
         let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
         let program = Program::new(&bundles, &derived);
-        let (mut analysis, has_named) = Self::settled(&program, Draw::Evaluated, Vec::new());
+        let mut outsiders = HashSet::new();
+        let (mut analysis, has_named) =
+            Self::settled(&program, Draw::Evaluated, Vec::new(), &mut outsiders);
         if has_named {
             // A cycle through an absence test is looked for over the reads
             // by name too, first, and the rest is asked of the reads made
             // once its rules are left out. Each turn sets a rule aside or
-            // is the last.
+            // is the last; one that sets a rule aside for asking a cycle
+            // from outside may take others back.
             let mut set_aside = Vec::new();
+            outsiders.clear();
             loop {
-                let (named, _) = Self::settled(&program, Draw::Named, set_aside);
-                let known = named.quarantined.len();
+                let (named, _) = Self::settled(&program, Draw::Named, set_aside, &mut outsiders);
+                let known = out_of(&named.quarantined);
                 let evaluated = named.quarantined.clone();
-                (analysis, _) = Self::settled(&program, Draw::Evaluated, evaluated);
-                if analysis.quarantined.len() == known {
+                (analysis, _) = Self::settled(&program, Draw::Evaluated, evaluated, &mut outsiders);
+                if out_of(&analysis.quarantined) == known {
                     analysis.edges = named.edges;
                     analysis.absences = named.absences;
                     analysis.violations = named.violations;
@@ -2823,11 +2827,20 @@ impl ProgramAnalysis {
     /// analysed by their entries anew, since it may have been the one that
     /// put the collection on a cycle. Each pass folds at least one more
     /// collection or sets aside at least one more rule, so the passes end.
-    fn settled(program: &Program<'_, '_>, draw: Draw, set_aside: Vec<Quarantine>) -> (Self, bool) {
+    ///
+    /// `outsiders` are those of `set_aside` that ask a cycle from outside it
+    /// what its rows do not keep, and are given the ones found. A pass that
+    /// finds one judges every other rule anew, and finds each once.
+    fn settled(
+        program: &Program<'_, '_>,
+        draw: Draw,
+        set_aside: Vec<Quarantine>,
+        outsiders: &mut HashSet<Entity>,
+    ) -> (Self, bool) {
         let mut whole: HashSet<Entity> = HashSet::new();
         let mut set_aside = set_aside;
         loop {
-            match Self::analyze_entries(program, &whole, draw, &set_aside) {
+            match Self::analyze_entries(program, &whole, draw, &set_aside, outsiders) {
                 Ok(settled) => return settled,
                 Err(Again::Whole(folded)) => whole.extend(folded),
                 Err(Again::Aside(quarantined)) => {
@@ -3021,6 +3034,7 @@ impl ProgramAnalysis {
         whole: &HashSet<Entity>,
         draw: Draw,
         set_aside: &[Quarantine],
+        outsiders: &mut HashSet<Entity>,
     ) -> Result<(Self, bool), Again> {
         let drawn = program.edges(whole, draw);
         // With no collection whole nothing below asks the program about other
@@ -3094,6 +3108,28 @@ impl ProgramAnalysis {
             })
         };
 
+        // Sets the rule that asks a cycle from outside it aside, of the program
+        // without the rules `aside`, and names the rule that closed the cycle.
+        let outside = |asks: Asking, rules: &mut [RuleEdges<'_>], aside: &HashSet<Entity>| {
+            let order = feeding_in_turn(rules, &asks.cycle, aside);
+            let closed_by = closing(&order, |later| {
+                let aside = aside.iter().chain(later).cloned().collect();
+                let found = asking(Reader::Outside, rules, &aside);
+                found.iter().any(|it| it.rule == asks.rule)
+            });
+            let closed_by = closed_by.map(|rule| held_in(rules, &rule));
+            let mut quarantine = Quarantine {
+                held: asks.held.clone(),
+                concept: held_for(rules, &asks.rule),
+                rule: asks.rule.clone(),
+                reason: asks.reason(None),
+            };
+            if let QuarantineReason::Unkept { closed_by: by, .. } = &mut quarantine.reason {
+                *by = closed_by.unwrap_or_default();
+            }
+            quarantine
+        };
+
         let mut quarantined: Vec<Quarantine> = set_aside.to_vec();
         // One rule at a time, until no cycle reads a set it is still
         // deriving through a negation, an optional read or an election.
@@ -3126,10 +3162,10 @@ impl ProgramAnalysis {
                     Graph::of(rules, selecting, &out_of(&quarantined), concluded)
                 };
                 // Last, once the cycles are those reads go through, the rules
-                // outside one that ask it what no row keeps, and not the last
-                // installed of the cycle: a read of the cycle's relations
-                // reaches no rule outside it, so it would keep the rule that a
-                // read of what is outside leaves out.
+                // outside one that ask it what no row keeps. Each goes itself,
+                // and not the last installed of the cycle: a read of the
+                // cycle's relations reaches no rule outside it, so it would
+                // keep the rule that a read of what is outside leaves out.
                 let asks = match draw {
                     Draw::Evaluated => graph.asking(Reader::Outside, rules, &out_of(&quarantined)),
                     Draw::Named => Vec::new(),
@@ -3138,29 +3174,19 @@ impl ProgramAnalysis {
                     break graph;
                 }
                 // Those first whose own cycle is there whatever becomes of the
-                // rest: once one goes, the cycle it was on may be gone, and
-                // then what a rule asks of that cycle can be told.
+                // rest.
                 let asks = graph.asking_first(asks, rules);
                 let aside = out_of(&quarantined);
-                for asks in asks {
-                    let order = feeding_in_turn(rules, &asks.cycle, &aside);
-                    let closed_by = closing(&order, |later| {
-                        let aside = aside.iter().chain(later).cloned().collect();
-                        let found = asking(Reader::Outside, rules, &aside);
-                        found.iter().any(|it| it.rule == asks.rule)
-                    });
-                    let closed_by = closed_by.map(|rule| held_in(rules, &rule));
-                    let mut quarantine = Quarantine {
-                        held: asks.held.clone(),
-                        concept: held_for(rules, &asks.rule),
-                        rule: asks.rule.clone(),
-                        reason: asks.reason(None),
-                    };
-                    if let QuarantineReason::Unkept { closed_by: by, .. } = &mut quarantine.reason {
-                        *by = closed_by.unwrap_or_default();
-                    }
-                    quarantined.push(quarantine);
-                }
+                let going: Vec<Quarantine> = asks
+                    .into_iter()
+                    .map(|asks| outside(asks, rules, &aside))
+                    .collect();
+                // They go whatever becomes of the rest, and a cycle another
+                // rule was set aside for may be gone with them: the others are
+                // judged anew.
+                outsiders.extend(going.iter().map(|going| going.rule.clone()));
+                quarantined.extend(going);
+                quarantined.retain(|it| outsiders.contains(&it.rule));
                 if !whole.is_empty() {
                     return Err(Again::Aside(quarantined));
                 }
@@ -4553,20 +4579,25 @@ mod tests {
         })
     }
 
-    /// Those of `rules` that go though they stand beside the ones that stay:
-    /// each is put back alone, where it was installed.
-    fn gone_for_nothing(rules: &[DeductiveRule]) -> Vec<usize> {
+    /// Some of the rules that go of `rules`, but not all, that stand beside
+    /// those that stay: then the rest would have been enough.
+    fn gone_for_nothing(rules: &[DeductiveRule]) -> Option<Vec<usize>> {
         let goes = verdicts(rules).expect("they stand");
-        let back = |at: usize| {
-            let beside = (rules.iter().enumerate())
-                .filter(|(other, _)| *other == at || !goes[*other])
-                .map(|(_, rule)| rule.clone());
-            let own = goes[..at].iter().filter(|goes| !**goes).count();
-            verdicts(&beside.collect::<Vec<_>>()).expect("they stand")[own]
-        };
-        (0..rules.len())
-            .filter(|at| goes[*at] && !back(*at))
-            .collect()
+        let gone: Vec<usize> = (0..rules.len()).filter(|at| goes[*at]).collect();
+        let back = (1..1usize << gone.len()).map(|some| -> Vec<usize> {
+            let picked = gone.iter().enumerate();
+            picked
+                .filter(|(bit, _)| some >> bit & 1 == 1)
+                .map(|(_, at)| *at)
+                .collect()
+        });
+        back.into_iter().find(|back| {
+            let beside: Vec<DeductiveRule> = (rules.iter().enumerate())
+                .filter(|(at, _)| !goes[*at] || back.contains(at))
+                .map(|(_, rule)| rule.clone())
+                .collect();
+            !verdicts(&beside).expect("they stand").contains(&true)
+        })
     }
 
     /// As [`drawn`], but of rules that type what they conclude and read and
@@ -4658,8 +4689,7 @@ mod tests {
             let mut before: Vec<bool> = Vec::new();
             for upto in 1..=rules.len() {
                 let mut now = verdicts(&rules[..upto]).expect("they stand");
-                let nothing = gone_for_nothing(&rules[..upto]);
-                if !nothing.is_empty() {
+                if let Some(nothing) = gone_for_nothing(&rules[..upto]) {
                     for_nothing.push((program, now.clone(), nothing));
                 }
                 let last = now.pop();

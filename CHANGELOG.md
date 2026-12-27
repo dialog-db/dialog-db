@@ -3580,7 +3580,8 @@ What this changes for you:
   `dialog.rule/error`, as `unkept`, and reads answer without it, where they
   failed. If the rule that asks is one of the cycle, the last written of the
   cycle goes. If it is outside, it goes itself, whichever was written last, and
-  the report names the rule that closed the cycle.
+  the report names the rule that closed the cycle. It stays where that cycle is
+  gone with another rule that was set aside.
 - The entries of a keyed collection count as relations here: a rule that asks
   an entry which rules derive round a cycle is refused or set aside too.
 - Still accepted, and answered: a pick from outside the cycle, `:deduced false`,

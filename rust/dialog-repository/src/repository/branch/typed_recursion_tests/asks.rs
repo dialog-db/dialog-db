@@ -525,6 +525,49 @@ async fn in_a_row_scenario<S: PeerSpace>(
     let second = closing("p/f", "p/e", "p/c")?;
     let beside = moving(order, "z/o", "p/c", deduced)?;
     let last = moving(order, "z/o", "p/e", deduced)?;
+    // A cycle that closes over a rule of its own that asks: of these the last
+    // written goes, `p/h` or `p/g`, and `z/q`, which asks that cycle from
+    // outside, stays.
+    let inside = moving(order, "p/h", "p/g", deduced)?;
+    let closes = moving(order, "p/g", "p/h", None)?;
+    let stays = moving(order, "z/q", "p/g", deduced)?;
+    let goes = moving(order, "z/o", "p/a", deduced)?;
+    for (at, last) in [&inside, &closes].into_iter().enumerate() {
+        let other = if at == 0 { &closes } else { &inside };
+        for (from, written) in [
+            [&stays, &goes, other, last],
+            [other, &stays, last, &goes],
+            [other, last, &goes, &stays],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let held = seeded(&repo, operator, &format!("both-{at}-{from}")).await?;
+            install(&held, operator, &base).await?;
+            let peers = repo
+                .branch(format!("both-peers-{at}-{from}").as_str())
+                .open();
+            let peers = peers.perform(operator).await?;
+            pull(&peers, &held, operator).await?;
+            for rule in written {
+                plant(&peers, operator, &[rule]).await?;
+                pull(&held, &peers, operator).await?;
+            }
+            let fresh = repo
+                .branch(format!("both-fresh-{at}-{from}").as_str())
+                .open();
+            let fresh = fresh.perform(operator).await?;
+            pull(&fresh, &peers, operator).await?;
+            let mut gone = vec![last.this(), goes.this()];
+            gone.sort();
+            for replica in [&held, &peers, &fresh] {
+                let (mut aside, _) = set_aside(replica, operator).await?;
+                aside.sort();
+                assert_eq!(aside, gone, "{at} {from}");
+            }
+        }
+    }
+
     let two = [&first, &beside];
     let three = [&first, &second, &last];
     let programs: [(&[&DeductiveRule], Vec<&DeductiveRule>); 2] =
