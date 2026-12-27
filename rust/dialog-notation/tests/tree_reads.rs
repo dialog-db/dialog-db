@@ -165,7 +165,7 @@ async fn it_reads_a_node_in_a_select() -> Result<()> {
     .await?;
     assert!(!read.is_empty());
     // A number written is the cell's own type of number.
-    for (at, found) in [(0, 1), (100_000, 0)] {
+    for (at, found) in [("0", 1), ("0.0", 1), ("100000", 0)] {
         let select = format!("(select (?l :look/open* ?n) (?n tree-span {{:at {at} :node ?c}}))");
         assert_eq!(rows(&mut notebook, &select).await?.len(), found, "{select}");
     }
@@ -299,6 +299,15 @@ fn it_holds_a_read_to_its_cells_and_their_types() -> Result<()> {
         (
             "(assert (?n :node/child* ?n) (_ :look/open* ?n) (?n tree-node {:size -1}))",
             "`:size` is a value of the type `natural`",
+        ),
+        // What is read is held to its type as what is given is.
+        (
+            "(assert (?n :node/kind ?k) (_ :look/open* ?n) (\"hello\" tree-node {:kind ?k}))",
+            "`:of` is a value of the type `entity`",
+        ),
+        (
+            "(assert (?n :entry/part* ?t) (_ :look/open* ?n) (1 key-part {:text ?t}))",
+            "`:of` is a value of the type `bytes`",
         ),
         (
             "(assert (?n :node/child* ?n) (_ :look/open* ?n) (?n tree-node {:kind ?a :kind ?b}))",
