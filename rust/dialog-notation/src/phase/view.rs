@@ -3140,7 +3140,8 @@ fn posted(
             })
             .collect();
         if let Some(error) = relations.contested(command) {
-            return Err(at(error));
+            refused.push(at(error));
+            continue;
         }
         if claimed.is_empty() {
             refused.push(at(Error::Refused(format!(
