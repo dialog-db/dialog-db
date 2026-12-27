@@ -1784,6 +1784,10 @@ What this changes for you:
   round trip sooner on demand, over a stored relation too.
 - A read that names its layer fetches ahead from that layer alone. It fetched
   from every layer of the stack before, a read of a stored relation too.
+- A few cold reads that join a range to a derived relation in one layer of
+  several take one round trip more, such as `(select (?x :c/k ?k) (?k < 200)
+  (?x :m/a* ?a :in memory:layer-1))`, 5 for 4: a block they need used to come
+  along with what was fetched from the layers they do not name.
 
 Why: a rule between a read and what is stored should not make the read wait
 for each leaf in turn.
