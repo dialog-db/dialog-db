@@ -85,27 +85,20 @@
 (assert (?s :table/sheet {:table ?table :name ?name :order ?order})
   (?s :sheet/table ?table :sheet/name ?name :sheet/order ?order))
 
-; GAP: a concept pinned to an entity, `this: tonk:table/cell`. YAML 121.
-; GAP: an optional field, `maybe: style`: the cell's style, absent when
-; plain, is not among the record's fields. YAML 127-128.
-
-(claim :table/cell :the xyz.tonk.table/cell :as {:at text :content text :sheet entity})
+(claim :table/cell :the xyz.tonk.table/cell :as {:at text :content text :sheet entity :style (option text)})
 ; One non-empty cell of a sheet.
-(assert (?c :table/cell {:sheet ?sheet :at ?at :content ?content})
-  (?c :cell/sheet ?sheet :cell/at ?at :cell/content ?content))
+(assert (?c :table/cell {:sheet ?sheet :at ?at :content ?content :style ?style})
+  (?c :cell/sheet ?sheet :cell/at ?at :cell/content ?content)
+  (?c :cell/style (option ?style)))
 
 ; Sizing claims: only explicitly sized columns and rows have one. Every
 ; other line uses the engine default, so a fresh sheet mints zero sizing
 ; claims.
 
-; GAP: a concept pinned to an entity, `this: tonk:table/column`. YAML 149.
-
 (claim :table/column :the xyz.tonk.table/column :as {:at text :sheet entity :width text})
 ; An explicitly-sized column of a sheet.
 (assert (?k :table/column {:sheet ?sheet :at ?at :width ?width})
   (?k :column/sheet ?sheet :column/at ?at :column/width ?width))
-
-; GAP: a concept pinned to an entity, `this: tonk:table/row`. YAML 162.
 
 (claim :table/row :the xyz.tonk.table/row :as {:at text :height text :sheet entity})
 ; An explicitly-sized row of a sheet.
@@ -297,33 +290,34 @@
                  :data-table ?table
                  :data-name ?name
                  :data-order ?order
-                 :onrenamesheet (:table/rename-sheet! {:sheet ?s :name .detail.name})
+                 :onrenamesheet (:table/rename-sheet! {:sheet ?s :name .detail.renameName})
                  :oncreatecell (:table/create-cell! {:sheet ?s
-                                                     :at .detail.at
-                                                     :content .detail.content
+                                                     :at .detail.cellAt
+                                                     :content .detail.cellContent
                                                      :time .detail.time})
                  :oncreatecolumn (:table/create-column! {:sheet ?s
-                                                         :at .detail.at
-                                                         :width .detail.width
+                                                         :at .detail.columnAt
+                                                         :width .detail.columnWidth
                                                          :time .detail.time})
                  :oncreaterow (:table/create-row! {:sheet ?s
-                                                   :at .detail.at
-                                                   :height .detail.height
+                                                   :at .detail.rowAt
+                                                   :height .detail.rowHeight
                                                    :time .detail.time})}]))
-
-; GAP: an optional field, `data-style={style}`, as in table.clj. YAML 493.
 
 ; One cell's row.
 (claim :table/cell-row :the xyz.tonk.table.view/cell-row :as {:html any})
 
 (view/html (?c :table/cell-row ?row)
   (?c :cell/sheet ?sheet :cell/at ?at :cell/content ?content)
+  (?c :cell/style (option ?styled))
+  ({:source ?styled :fallback ""} coalesce ?style)
   (?row = [:div {:class "table-cell-row"
                  :subject ?c
                  :data-sheet ?sheet
                  :data-at ?at
                  :data-content ?content
-                 :oneditcell (:table/edit-cell! {:cell ?c :content .detail.content})
+                 :data-style ?style
+                 :oneditcell (:table/edit-cell! {:cell ?c :content .detail.editContent})
                  :onclearcell (:table/clear-cell! {:cell ?c})}]))
 
 ; One sized column's row.
@@ -336,7 +330,7 @@
                  :data-sheet ?sheet
                  :data-at ?at
                  :data-width ?width
-                 :onresizecolumn (:table/resize-column! {:column ?k :width .detail.width})}]))
+                 :onresizecolumn (:table/resize-column! {:column ?k :width .detail.resizeWidth})}]))
 
 ; One sized row's row.
 (claim :table/rowsize-row :the xyz.tonk.table.view/rowsize-row :as {:html any})
@@ -348,7 +342,7 @@
                  :data-sheet ?sheet
                  :data-at ?at
                  :data-height ?height
-                 :onresizerow (:table/resize-row! {:row ?r :height .detail.height})}]))
+                 :onresizerow (:table/resize-row! {:row ?r :height .detail.resizeHeight})}]))
 
 ; Each set is every row of its kind, read with a subject of its own for
 ; each, as the YAML's displays are. YAML 512-540.
@@ -364,8 +358,8 @@
   (?r :table/rowsize-row {:html ?sizes})
   (?ui = [:tonk-table {:subject ?t
                        :oncreatesheet (:table/create-sheet! {:table ?t
-                                                             :name .detail.name
-                                                             :order .detail.order
+                                                             :name .detail.sheetName
+                                                             :order .detail.sheetOrder
                                                              :time .detail.time})}
            [:div {:hidden true}
              [:div {:class "table-sheet-rows"} ... #{?sheets}]

@@ -303,22 +303,10 @@
 ; row fires it, with only a title. (No form follows in the YAML: the
 ; command it describes is not in this file.)
 
-; Events: how <tonk-notebook>'s CustomEvents fill the commands. Each is
-; inline in the views that bind it, as `:on<type>` with paths, so the four
-; `event!` forms have no form of their own here. Detail keys are spelled
-; the way the element spells them.
-
-; on/notebook-retitle: `titlechange`, subject from `.detail.notebook`, title
-; from `.detail.title`.
-
-; on/block-edit: `blockedit`, subject from `.currentTarget.dataset.subject`,
-; source from `.detail.source`, notebook from `.detail.notebook`.
-
-; on/block-place: `place`, subject from `.currentTarget.dataset.subject`,
-; notebook from `.detail.notebook`, key from `.detail.key`.
-
-; on/block-remove: `remove`, subject from `.currentTarget.dataset.subject`,
-; notebook from `.detail.notebook`, key from `.detail.removed`.
+; CHANGED: the YAML's four events, `blockedit`, `place`, `remove` and
+; `titlechange`, are left out with their handlers: <tonk-notebook> sends none
+; of them. It writes these commands itself, as a document of YAML
+; (tonk's rust/tonk-inspector/src/blocks.rs), which is to be in this notation.
 
 ; Rename a notebook from its document's own heading. The title is the first
 ; heading of the document: the element watches it and emits `titlechange`
