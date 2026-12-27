@@ -413,6 +413,7 @@ async fn merge_cold(
         (nothing.as_ref(), &theirs, ours),
         own.clone(),
         false,
+        None,
         ArchiveScope::new(subject),
         erased(&env),
     )

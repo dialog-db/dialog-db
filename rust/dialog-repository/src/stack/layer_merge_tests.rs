@@ -71,6 +71,7 @@ async fn merged<Env: TreeEnv>(
         (nothing.as_ref(), &theirs.tree, ours.tree.clone()),
         ours.context.clone(),
         false,
+        None,
         ArchiveScope::new(subject.clone()),
         erased(env),
     )
