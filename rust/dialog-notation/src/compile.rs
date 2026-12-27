@@ -26,6 +26,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use dialog_corpus::{Entity, Relation, Value};
+#[cfg(feature = "repository")]
+use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::TypeError;
@@ -709,6 +711,42 @@ fn redomained(
     let text = serde_json::to_string(concept).map_err(failed)?;
     let text = text.replace(&format!("\"{from}/"), &format!("\"{to}/"));
     serde_json::from_str(&text).map_err(failed)
+}
+
+impl Query {
+    /// The facts its premises ask the store for, whatever the others
+    /// answer: each relation read, of the entity and with the value the form
+    /// gives where it gives one.
+    #[cfg(feature = "repository")]
+    pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
+        let read = self.premises.iter().filter_map(|premise| match premise {
+            DialogPremise::Assert(Proposition::Concept(read)) => Some(read),
+            _ => None,
+        });
+        read.flat_map(|read| {
+            let given = |name: &str| match read.terms.get(name) {
+                Some(dialog_query::Term::Constant(value)) => Some(value.clone()),
+                _ => None,
+            };
+            let of = match given("this") {
+                Some(Value::Entity(of)) => dialog_query::Term::from(of),
+                _ => dialog_query::Term::var("of"),
+            };
+            read.predicate
+                .with()
+                .iter()
+                .filter_map(move |(name, field)| {
+                    let is = given(name).map(dialog_query::Term::Constant);
+                    let the = field.the().to_string().parse::<dialog_query::Relation>();
+                    Some(AttributeQueryAll::new(
+                        dialog_query::Term::from(the.ok()?),
+                        of.clone(),
+                        is.unwrap_or_else(|| dialog_query::Term::var("is")),
+                        dialog_query::Term::var("cause"),
+                    ))
+                })
+        })
+    }
 }
 
 impl Query {
@@ -1971,10 +2009,11 @@ pub(crate) fn rule_of(
             if apply != "count"
                 && apply != crate::primitive::LIST
                 && apply != crate::primitive::DISTINCT
+                && !matches!(apply.as_str(), "max" | "min")
             {
                 return Err(Error::Unsupported(format!(
-                    "{} folds by {apply}: a deduction folds by `count`, by `distinct`, or by \
-                     `list` ordered by a position",
+                    "{} folds by {apply}: a deduction folds by `count`, `distinct`, `max` \
+                     or `min`, or by `list` ordered by a position",
                     field.attribute
                 )));
             }
@@ -2048,9 +2087,21 @@ pub(crate) fn rule_of(
                     variable(&place)
                 }
                 // A folded value is the variable folded, and the fold
-                // beside it: what it applies, and the position a list
-                // orders by.
-                Term::Fold { of: folded, .. } => scope.term(folded, field.kind.as_deref())?,
+                // beside it: what it applies, and what it orders or ranks
+                // by. A record a `max` or a `min` picks is built in the body,
+                // and the fold is of the variable it is bound to.
+                Term::Fold { of: folded, .. } => match &**folded {
+                    Term::Struct(record) if has_variable(record) => {
+                        let pattern = concluded(record, &mut |name| match name {
+                            Some(name) => Variable::var(scope.name(name)),
+                            None => Variable::blank(),
+                        })?;
+                        let place = scope.fresh();
+                        scope.shapes.push((place.clone(), record.clone(), pattern));
+                        variable(&place)
+                    }
+                    folded => scope.term(folded, field.kind.as_deref())?,
+                },
                 other => scope.term(other, field.kind.as_deref())?,
             };
             let mut write = json!({ "attribute": attribute, "of": of.clone(), "is": is });
@@ -2881,26 +2932,29 @@ pub(crate) const PARTITION: &str = "collection-partition";
 /// ?kind :text ?text})`.
 pub(crate) const KEY_FORMULAS: [&str; 2] = ["key-part", "separator-part"];
 
+/// The engine's own schema of `name`, one of its sources of rows ([`CELLS`]).
+fn source_schema(name: &str) -> Option<Schema> {
+    let engine = engine(name)?;
+    let formula = FormulaQuery::registered()
+        .into_iter()
+        .find_map(|(known, schema)| (known == engine).then_some(schema));
+    formula.or_else(|| {
+        let blank = json!({ "assert": engine, "where": {} });
+        let resolver: ResolverQuery = serde_json::from_value(blank).ok()?;
+        Some(resolver.schema())
+    })
+}
+
 /// The cells of each of the engine's sources of rows a premise names, the
 /// resolvers ([`RESOLVERS`]) and [`KEY_FORMULAS`], by its short name: the
 /// word of each cell's type, as the engine declares it.
 static CELLS: LazyLock<BTreeMap<&'static str, BTreeMap<String, &'static str>>> =
     LazyLock::new(|| {
-        let formulas: BTreeMap<&str, Schema> = FormulaQuery::registered().into_iter().collect();
-        let schema = |name: &str| {
-            let engine = engine(name)?;
-            if let Some(schema) = formulas.get(engine) {
-                return Some(schema.clone());
-            }
-            let blank = json!({ "assert": engine, "where": {} });
-            let resolver: ResolverQuery = serde_json::from_value(blank).ok()?;
-            Some(resolver.schema())
-        };
         RESOLVERS
             .into_iter()
             .chain(KEY_FORMULAS)
             .filter_map(|name| {
-                let schema = schema(name)?;
+                let schema = source_schema(name)?;
                 let cells = schema.iter().filter_map(|(cell, field)| {
                     let kind = field.content_type()?;
                     let word = [
@@ -5649,6 +5703,22 @@ mod tests {
             steps("(rule (report (xyz.a {:of ?a :n ?n})) (xyz.a {:of ?a :n ?n}) (unless (xyz.b {:of ?a :n _})))")
                 .is_ok()
         );
+    }
+
+    /// A cell of a type the notation has no word for would be left out of what
+    /// a read gives, without a word.
+    #[test]
+    fn it_knows_every_cell_a_source_of_rows_gives() {
+        for name in RESOLVERS.into_iter().chain(KEY_FORMULAS) {
+            let schema = source_schema(name).expect("a schema of the engine");
+            let given: Vec<_> = schema.iter().map(|(cell, _)| cell.to_string()).collect();
+            let known = cells(name).expect("a source of rows");
+            assert!(!given.is_empty(), "{name}");
+            for cell in &given {
+                assert!(known.contains_key(cell), "{name} gives {cell}");
+            }
+            assert_eq!(known.len(), given.len(), "{name}");
+        }
     }
 
     #[test]

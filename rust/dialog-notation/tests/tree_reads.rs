@@ -166,8 +166,13 @@ async fn it_reads_a_node_in_a_select() -> Result<()> {
     assert!(!read.is_empty());
     // A number written is the cell's own type of number.
     for (at, found) in [("0", 1), ("0.0", 1), ("100000", 0)] {
-        let select = format!("(select (?l :look/open* ?n) (?n tree-span {{:at {at} :node ?c}}))");
-        assert_eq!(rows(&mut notebook, &select).await?.len(), found, "{select}");
+        let written = format!("(?n tree-span {{:at {at} :node ?c}})");
+        let tied = format!("(?n tree-span {{:at ?at :node ?c}}) (?at = {at})");
+        for read in [written, tied] {
+            let select = format!("(select (?l :look/open* ?n) {read})");
+            let answered = rows(&mut notebook, &select).await?;
+            assert_eq!(answered.len(), found, "{select}");
+        }
     }
     let none = rows(
         &mut notebook,
