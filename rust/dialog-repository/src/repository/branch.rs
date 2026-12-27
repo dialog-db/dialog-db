@@ -42,6 +42,8 @@ pub use claims::*;
 
 mod commit;
 #[cfg(test)]
+mod settling_tests;
+#[cfg(test)]
 pub(crate) use commit::legacy;
 pub use commit::*;
 
