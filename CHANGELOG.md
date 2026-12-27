@@ -2305,6 +2305,10 @@ What this changes for you:
   ```
 
 - The new error is `Error::Unranked`, `unranked` where a check reports its kind.
+- `(max ?item :by ?rank)` is refused where `?rank` is such a case, and taken
+  where it has an order.
+- A pick by the value itself into a claim that lists its cases, `(assert (?t
+  :my/state (max ?p)) …)`, is refused whatever `?p` is read as.
 - What is claimed as `entity` or `keyword` is elected by its name, as before.
 - Nothing is refused through a concept no claim is written for: its cases are
   not known where it is read.
@@ -2318,7 +2322,7 @@ leaves its meaning open.
 - Nothing stored is rewritten. A stored rule that elects among a listing's cases
   runs as it did, by their names, and an older release reads it. Its text is
   refused when it is submitted again: write it with numbers, and retract the
-  stored one.
+  stored one. Nothing reports such a rule yet, one a peer wrote included.
 
 ### A query layer keeps the store its queries read its changes from
 

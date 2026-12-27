@@ -7,11 +7,13 @@
 //! it stands.
 
 use std::collections::BTreeMap;
+use std::iter;
 
 use super::claim::{Relations, Type};
+use super::closure::equated;
 use super::fold::HEAD_FOLDS;
 use super::view::{Bound, types_written};
-use super::{Refusal, is_data, wrapped};
+use super::{Refusal, concluded, is_data, is_fact, wrapped};
 use crate::Error;
 use crate::primitive::listed;
 use crate::syntax::{Parameters, Syntax};
@@ -29,6 +31,10 @@ pub(crate) fn elects(tree: &Syntax) -> bool {
 /// The types are what the claims say ([`types_written`]). What a concept no
 /// claim is written for concludes is not asked, since its definitions come in
 /// any order and more may follow.
+///
+/// So is an election by the value itself, `(?t :o/state (max ?p))`, where the
+/// claim written into lists its cases, whatever `?p` is read as: what it
+/// concludes is the greatest of them all the same.
 pub(crate) fn unranked(
     tree: &Syntax,
     premises: &[Syntax],
@@ -52,7 +58,16 @@ pub(crate) fn unranked(
             }
             _ => None,
         };
-        let listing = listing(own.as_ref().unwrap_or(all).get(name)?)?;
+        let read = own.as_ref().unwrap_or(all).get(name).and_then(listing);
+        let written = match (read, election.fact) {
+            (None, Some(fact)) => {
+                let tied = premises.iter().filter(|it| equated(it).is_some());
+                let said: Vec<Syntax> = iter::once(concluded(fact)).chain(tied.cloned()).collect();
+                types_written(&said, relations)
+            }
+            _ => BTreeMap::new(),
+        };
+        let listing = read.or_else(|| written.get(name).and_then(listing))?;
         let refusal = Error::Unranked(
             election.word.into(),
             format!("?{name}"),
@@ -83,6 +98,8 @@ struct Election<'a> {
     name: String,
     /// What the innermost `unless` around it holds.
     absent: Option<&'a Parameters>,
+    /// The fact it is written in.
+    fact: Option<&'a Syntax>,
 }
 
 impl Election<'_> {
@@ -96,8 +113,8 @@ impl Election<'_> {
 /// ranks by `?x`. What is quoted is data, and elects nothing.
 fn elections(tree: &Syntax) -> Vec<Election<'_>> {
     let mut found = Vec::new();
-    let mut left = vec![(Path::new(), tree, None)];
-    while let Some((at, tree, absent)) = left.pop() {
+    let mut left = vec![(Path::new(), tree, None, None)];
+    while let Some((at, tree, absent, fact)) = left.pop() {
         if is_data(tree) {
             continue;
         }
@@ -117,6 +134,7 @@ fn elections(tree: &Syntax) -> Vec<Election<'_>> {
                 word,
                 name,
                 absent,
+                fact,
             });
             continue;
         }
@@ -125,6 +143,7 @@ fn elections(tree: &Syntax) -> Vec<Election<'_>> {
             path.push(segment);
             path
         };
+        let fact = is_fact(tree).then_some(tree).or(fact);
         // Pushed last to first, so that they are read as written.
         match tree {
             Syntax::Application(operator, operand) => {
@@ -133,22 +152,22 @@ fn elections(tree: &Syntax) -> Vec<Election<'_>> {
                     _ => absent,
                 };
                 for (name, term) in operand.terms.iter().rev() {
-                    left.push((under(Segment::Term(name.clone())), term, absent));
+                    left.push((under(Segment::Term(name.clone())), term, absent, fact));
                 }
                 for (item, part) in operand.items.iter().enumerate().rev() {
-                    left.push((under(Segment::Item(item)), part, absent));
+                    left.push((under(Segment::Item(item)), part, absent, fact));
                 }
-                left.push((under(Segment::Operator), operator, absent));
+                left.push((under(Segment::Operator), operator, absent, fact));
             }
             Syntax::Tuple(items) => {
                 for (item, part) in items.iter().enumerate().rev() {
-                    left.push((under(Segment::Item(item)), part, absent));
+                    left.push((under(Segment::Item(item)), part, absent, fact));
                 }
             }
             Syntax::Map(entries) => {
                 for (entry, (key, value)) in entries.iter().enumerate().rev() {
-                    left.push((under(Segment::Value(entry)), value, absent));
-                    left.push((under(Segment::Key(entry)), key, absent));
+                    left.push((under(Segment::Value(entry)), value, absent, fact));
+                    left.push((under(Segment::Key(entry)), key, absent, fact));
                 }
             }
             _ => {}
