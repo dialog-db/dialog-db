@@ -21,6 +21,7 @@ use crate::live::Reader;
 use crate::phase::Relations;
 use crate::phase::Words;
 use crate::phase::claim::{Claim, INFERRED, Wanted};
+use crate::phase::member;
 use crate::phase::view::HTML;
 use crate::store::Read;
 use crate::syntax::WHILE;
@@ -1630,9 +1631,8 @@ impl<'a> Readings<'a> {
 
     /// The rules to ask the branch about, not asked for before: those that
     /// conclude what a concept does, or fire on what an effect does, that is
-    /// not in force in `settled`, and of a form that writes the entries of a
-    /// collection those that stand on [each](Self::standing_on_each) of its
-    /// names. Where the branch holds a rule the form was
+    /// not in force in `settled`, and of any other rule those that stand on
+    /// [each](Self::standing_on_each) of its names. Where the branch holds a rule the form was
     /// guessed to come to, that one tells of it
     /// ([`doubt_guesses`](Self::doubt_guesses)).
     fn candidates(&self, settled: &Settled, held: &BTreeMap<Entity, bool>) -> BTreeSet<Entity> {
@@ -1648,8 +1648,11 @@ impl<'a> Readings<'a> {
                     let concludes = self.concludes(at, form, relations);
                     let found = concludes.iter().filter_map(|the| self.standing.get(the));
                     rules.extend(found.flatten().cloned());
-                } else if matches!(self.heads[at].get(form), Some(Some(_))) {
-                    rules.extend(self.standing_on_each(at, form, relations));
+                } else if let Some(tree) = self.texts[at].trees.get(form).filter(|tree| rule(tree))
+                {
+                    for words in stored_apart(tree) {
+                        rules.extend(self.standing_on_each(&words, relations));
+                    }
                 }
             }
         }
@@ -1657,12 +1660,15 @@ impl<'a> Readings<'a> {
         rules
     }
 
-    /// The rules that stand on a claim of each name with several that the form
-    /// `form` of the document at `at` writes, but for those no rule stands on.
-    /// A form that writes the entries of a collection is not found by what it
-    /// concludes, as each rule that reads the collection is under that too.
-    fn standing_on_each(&self, at: usize, form: usize, relations: &Relations) -> BTreeSet<Entity> {
-        let words = &self.forms[at][form];
+    /// The rules that stand on a claim of each name with several among `words`,
+    /// but for those no rule stands on. So a `deduce`, an `induce` and a form
+    /// that writes the entries of a collection are found, which are not by what
+    /// they conclude: each rule that reads the collection is under that too.
+    fn standing_on_each(
+        &self,
+        words: &BTreeSet<String>,
+        relations: &Relations,
+    ) -> BTreeSet<Entity> {
         let mut each: Option<BTreeSet<Entity>> = None;
         for (name, claims) in relations.in_force() {
             if claims.len() < 2 || !words.contains(bare(name)) {
@@ -1925,18 +1931,37 @@ impl<'a> Readings<'a> {
                         }
                         shown
                     };
-                    let mut others = Vec::new();
-                    for rule in left.clone() {
+                    let mut of_rules = Vec::new();
+                    for rule in &left {
+                        let bodies = self.bodies.get(rule).map_or(&[][..], Vec::as_slice);
+                        if let Some(slots) = Slots::of(rule, bodies) {
+                            let ways = matched(&names, &uses, &words, &slots);
+                            of_rules.push((rule.clone(), ways));
+                        }
+                    }
+                    // The rule that fits the form best first, as a peer may
+                    // have stored many more over the same attributes.
+                    of_rules.sort_by_key(|(_, ways)| ways.far);
+                    // A `deduce` of several conclusions is stored as a rule for
+                    // each, and each says nothing of the names the others
+                    // conclude alone.
+                    let mut beside = Way::new();
+                    for (_, ways) in &of_rules {
+                        for (name, told) in ways.likeliest.first().into_iter().flatten() {
+                            beside.entry(name).or_insert(told);
+                        }
+                    }
+                    let by = |way: &Way<'_>| {
+                        let mut both = beside.clone();
+                        both.extend(way.iter().map(|(name, told)| (*name, *told)));
+                        by(&both)
+                    };
+                    for (rule, ways) in &of_rules {
                         if only_first && !meant.is_empty() {
                             break;
                         }
-                        let bodies = self.bodies.get(&rule).map_or(&[][..], Vec::as_slice);
-                        let Some(slots) = Slots::of(&rule, bodies) else {
-                            continue;
-                        };
-                        let ways = matched(&names, &uses, &words, &slots);
                         for way in &ways.likeliest {
-                            if !left.contains(&rule) {
+                            if !left.contains(rule) {
                                 break;
                             }
                             let shown = by(way);
@@ -1944,15 +1969,11 @@ impl<'a> Readings<'a> {
                                 meant.push(shown);
                             }
                         }
-                        others.push((ways.far, rule, ways.varied));
                     }
-                    // The rule that fits the form best first, as a peer may
-                    // have stored many more over the same attributes.
-                    others.sort_by_key(|(far, ..)| *far);
-                    for (_, rule, ways) in others {
-                        for way in &ways {
+                    for (rule, ways) in &of_rules {
+                        for way in &ways.varied {
                             if varied == 0
-                                || !left.contains(&rule)
+                                || !left.contains(rule)
                                 || only_first && !meant.is_empty()
                             {
                                 break;
@@ -2816,6 +2837,30 @@ fn written(text: &str) -> BTreeSet<String> {
 fn rule(tree: &Syntax) -> bool {
     let word = tree.bare().word();
     matches!(word, Some(WHILE | "deduce" | "induce" | "effect"))
+}
+
+/// What the rule `tree` writes: of a `deduce` that concludes several facts,
+/// which is stored as a rule for each, what each of those writes too.
+fn stored_apart(tree: &Syntax) -> Vec<BTreeSet<String>> {
+    let every = written(&tree.to_string());
+    let members = |tree: &Syntax, key: &str| -> Option<Vec<Syntax>> {
+        let Some(Syntax::Map(entries)) = tree.bare().operand()?.items.first() else {
+            return None;
+        };
+        let (_, set) = entries.iter().find(|(at, _)| member(at) == Some(key))?;
+        Some(set.operand()?.items.clone())
+    };
+    let heads = members(tree, "assert").unwrap_or_default();
+    let mut each = vec![every];
+    if heads.len() > 1 {
+        let when = members(tree, "when").unwrap_or_default();
+        let when = when
+            .iter()
+            .flat_map(|premise| written(&premise.to_string()));
+        let when: BTreeSet<String> = when.collect();
+        each.extend(heads.iter().map(|head| &when | &written(&head.to_string())));
+    }
+    each
 }
 
 /// What the form `tree` is told by, where it is a concept or an effect.

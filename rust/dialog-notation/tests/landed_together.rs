@@ -2114,7 +2114,7 @@ fn each(names: &[String], fact: impl Fn(usize, &str) -> String) -> String {
     facts.collect::<Vec<_>>().join(" ")
 }
 
-const SHAPES: [Shape; 12] = [
+const SHAPES: [Shape; 16] = [
     Shape {
         says: "a rule, one value bound",
         mine: "text",
@@ -2227,6 +2227,48 @@ const SHAPES: [Shape; 12] = [
         form: |names| {
             let reads = each(names, |at, name| format!("(?t :{name} ?n{at})"));
             format!("(assert (?t :m/out {{\"mine\" ?n0}}) {reads})")
+        },
+    },
+    Shape {
+        says: "a deduce",
+        mine: "text",
+        out: "zz.m/out :as text",
+        form: |names| {
+            let reads = each(names, |at, name| format!("(?t :{name} ?n{at})"));
+            format!("(deduce {{:when #{{{reads}}} :assert #{{(?t :m/out ?n0)}}}})")
+        },
+    },
+    Shape {
+        says: "an induce",
+        mine: "text",
+        out: "zz.m/out :as text",
+        form: |names| {
+            let reads = each(names, |at, name| format!("(?t :{name} ?n{at})"));
+            format!("(induce {{:when #{{{reads}}} :assert #{{(?t :m/out ?n0)}}}})")
+        },
+    },
+    Shape {
+        says: "a deduce of two",
+        mine: "text",
+        out: "zz.m/out :as text",
+        form: |names| {
+            let reads = each(&names[1..], |at, name| format!("(?t :{name} ?n{at})"));
+            format!(
+                "(deduce {{:when #{{{reads}}} :assert #{{(?t :m/out ?n1) (?t :{} ?n1)}}}})",
+                names[0]
+            )
+        },
+    },
+    Shape {
+        says: "an induce of two",
+        mine: "text",
+        out: "zz.m/out :as text",
+        form: |names| {
+            let reads = each(&names[1..], |at, name| format!("(?t :{name} ?n{at})"));
+            format!(
+                "(induce {{:when #{{{reads}}} :assert #{{(?t :m/out ?n1) (?t :{} ?n1)}}}})",
+                names[0]
+            )
         },
     },
 ];
@@ -2487,6 +2529,10 @@ async fn it_reads_no_rule_of_a_peer_once_for_each_claim() -> Result<()> {
         assert_eq!(refusals(&documents[1]), [], "{claims} claims");
         assert_eq!(rules(&documents[1]), meant, "{claims} claims");
     }
-    eprintln!("READ {took:?}");
+    // Ten times the claims, and no reading more for each rule and claim.
+    assert!(
+        took[1] <= took[0] + 10 * names.len() * 2,
+        "{took:?} readings"
+    );
     Ok(())
 }

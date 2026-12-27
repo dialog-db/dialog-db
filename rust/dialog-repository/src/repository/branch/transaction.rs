@@ -27,7 +27,7 @@ mod withdraw;
 pub use batch::*;
 use batch::{apply_shares, mint_link, retract_from_overlay};
 pub use query::{TransactionQuery, TransactionSelectQuery};
-pub use retractions::{Retraction, Retractions};
+pub use retractions::{Retraction, RetractionOutcome, Retractions};
 pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
 pub(crate) use succession::{settle, stored_claims};
