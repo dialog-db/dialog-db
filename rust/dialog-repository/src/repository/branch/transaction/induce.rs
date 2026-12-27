@@ -3403,27 +3403,40 @@ async fn name_retracted(
     cells: Vec<WrittenCell>,
     loops: impl Fn(Option<&Entity>) -> bool,
 ) -> Result<Vec<WrittenCell>, CommitError> {
-    let name = async |cell: WrittenCell| -> Result<Vec<WrittenCell>, CommitError> {
-        let (polarity, of, the, is, cardinality, lens, layer) = &cell;
+    let unnamed = |(polarity, _, _, is, cardinality, lens, layer): &WrittenCell| {
         if *polarity != Polarity::Retract || loops(layer.as_ref()) {
-            return Ok(vec![cell]);
+            return None;
         }
-        let change = Change::retraction(is.clone(), *cardinality, *lens);
-        if !change.unnamed() {
-            return Ok(vec![cell]);
-        }
+        Some(Change::retraction(is.clone(), *cardinality, *lens)).filter(Change::unnamed)
+    };
+    let name = async |(_, of, the, _, _, _, layer): &WrittenCell, change: Change| {
         let from = layer.clone().unwrap_or_else(memory_layer);
         let mut held = super::succession::held_in(view, &from, the, of).await?;
-        let taken = change.named(&mut held).into_iter().map(|change| {
+        Ok::<_, CommitError>(change.named(&mut held))
+    };
+    // Read together: no cell waits for another. A round that retracts
+    // nothing, as most do, is left as it is.
+    let reads = cells
+        .iter()
+        .filter_map(|cell| Some(name(cell, unnamed(cell)?)));
+    let mut taken = try_join_all(reads).await?.into_iter();
+    if taken.len() == 0 {
+        return Ok(cells);
+    }
+    let mut named = Vec::with_capacity(cells.len());
+    for cell in cells {
+        if unnamed(&cell).is_none() {
+            named.push(cell);
+            continue;
+        }
+        let (polarity, of, the, _, cardinality, _, layer) = cell;
+        for change in taken.next().into_iter().flatten() {
             let is = change.value().clone();
             let (of, the, layer) = (of.clone(), the.clone(), layer.clone());
-            (*polarity, of, the, is, *cardinality, None, layer)
-        });
-        Ok(taken.collect())
-    };
-    // Read together: no cell waits for another.
-    let named = try_join_all(cells.into_iter().map(name)).await?;
-    Ok(named.into_iter().flatten().collect())
+            named.push((polarity, of, the, is, cardinality, None, layer));
+        }
+    }
+    Ok(named)
 }
 
 /// The write of `fact` under `cardinality` through `lens`, the type its
