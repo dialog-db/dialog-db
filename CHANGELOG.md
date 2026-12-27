@@ -1154,6 +1154,8 @@ What this changes for you:
   for one that does not.
 - `dialog.rule/set-aside` names the other rules of the cycle, and the report is
   taken back when one of them is withdrawn.
+- A replica reports a cycle where it met it unsettled. One that pulls the value
+  already settled reads the same and reports nothing.
 
 Why: the rule set aside was whichever derived in the last round, so it followed
 the value that arrived and what fired first, and two replicas chose differently.
