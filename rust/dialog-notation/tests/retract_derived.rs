@@ -199,6 +199,62 @@ async fn says_which_took_the_value<E: Writer>(branch: &Branch, env: &E) -> Resul
     let before = branch.revision();
     assert_eq!(did(&mut analyzer, branch, env, &text).await?, "~0");
     assert_eq!(branch.revision(), before, "nothing is written");
+    // So is one stored as that very number, of whatever type it is stored as.
+    for (item, number) in [("todo:10", "4"), ("todo:11", "4.0")] {
+        for number in [number, "7"] {
+            let assert = format!("(assert ({item} :todo/stored* {number}))");
+            did(&mut analyzer, branch, env, &assert).await?;
+        }
+        let four = format!("(retract ({item} :todo/score 4))");
+        let before = branch.revision();
+        assert_eq!(
+            did(&mut analyzer, branch, env, &four).await?,
+            "~",
+            "{number}"
+        );
+        assert_eq!(branch.revision(), before, "{number}: nothing is written");
+        let text = format!("(retract ({item} :todo/score 7)) {four}");
+        assert_eq!(
+            did(&mut analyzer, branch, env, &text).await?,
+            "--",
+            "{number}"
+        );
+    }
+    Ok(())
+}
+
+/// An effect takes the last value too: a 4 stored before a 7 stays, though a
+/// retraction of it is of the integer and it is stored as another type.
+#[dialog_common::test]
+async fn an_effect_leaves_a_number_that_is_not_the_last() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    let env = &operator;
+    for text in [
+        "(claim :todo/score :the xyz.todo/score :as integer)
+         (claim :todo/stored :the xyz.todo/score :as any)
+         (claim :todo/drop :the xyz.todo/drop :as integer)
+         (effect (?t :todo/drop ?n) @name :todo/dropping (retract (?t :todo/score ?n)))",
+        "(assert (todo:1 :todo/stored* 4))",
+        "(assert (todo:1 :todo/stored* 7))",
+        "(assert (todo:1 :todo/drop 4))",
+    ] {
+        did(&mut analyzer, &branch, env, text).await?;
+    }
+    // Both are there to be taken, the 7 first.
+    let text = "(retract (todo:1 :todo/score 7)) (retract (todo:1 :todo/score 4))";
+    assert_eq!(did(&mut analyzer, &branch, env, text).await?, "--");
+    for text in [
+        "(assert (todo:2 :todo/stored* 7))",
+        "(assert (todo:2 :todo/stored* 4))",
+        "(assert (todo:2 :todo/drop 4))",
+    ] {
+        did(&mut analyzer, &branch, env, text).await?;
+    }
+    let text = "(retract (todo:2 :todo/score 4)) (retract (todo:2 :todo/score 7))";
+    assert_eq!(did(&mut analyzer, &branch, env, text).await?, "0-");
     Ok(())
 }
 
@@ -251,7 +307,27 @@ async fn it_looks_in_the_layer_the_retract_names() -> Result<()> {
     let env = &operator;
     did(&mut analyzer, &branch, env, CLAIMS).await?;
     let stack = branch.stack().perform(env).await?;
+    // Of two the text writes into the layer itself, the last is by its value.
+    let order = |text: &str| Value::String(text.into()).tiebreak();
+    let (first, last) = match order("S") < order("T") {
+        true => ("S", "T"),
+        false => ("T", "S"),
+    };
+    let two = |retracted: [&str; 2]| {
+        let mut text = String::new();
+        for (word, name, [one, two]) in [
+            ("assert", "loud*", ["S", "T"]),
+            ("retract", "loud", retracted),
+        ] {
+            for loud in [one, two] {
+                text += &format!(r#"({word} (todo:6 :todo/{name} "{loud}" :in session:a)) "#);
+            }
+        }
+        text
+    };
     for (text, expected) in [
+        (two([last, first]).as_str(), "++--"),
+        (two([first, last]).as_str(), "++~-"),
         (r#"(assert (todo:1 :todo/loud "S" :in session:a))"#, "+"),
         (r#"(retract (todo:1 :todo/loud "S"))"#, "0"),
         // It reads the primary alone, and names no fact there.
