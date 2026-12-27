@@ -12,25 +12,25 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-    (claim (:x/vi* integer) {:the :xyz.x/v :cardinality :many})
-    (claim (:x/vf* float) {:the :xyz.x/v :cardinality :many})
-    (claim (:x/f* float) {:the :xyz.x/f :cardinality :many})
-    (claim (:y/w* integer) {:the :xyz.y/w :cardinality :many})
-    (claim (:z/copy* integer) {:the :xyz.z/copy :cardinality :many})
-    (claim (:z/none text) :xyz.z/none)
-    (claim (:z/total integer) :xyz.z/total)";
+    (claim :x/vi* :the xyz.x/v :as integer)
+    (claim :x/vf* :the xyz.x/v :as float)
+    (claim :x/f* :the xyz.x/f :as float)
+    (claim :y/w* :the xyz.y/w :as integer)
+    (claim :z/copy* :the xyz.z/copy :as integer)
+    (claim :z/none :the xyz.z/none :as text)
+    (claim :z/total :the xyz.z/total :as integer)";
 
 /// The cycle, and the rule beside it that starts it from a float.
 const RULES: [&str; 3] = [
-    "(deduce (?p :x/vi* ?v) (?p :y/w* ?v))",
-    "(deduce (?p :y/w* ?v) (?p :x/vi* ?v))",
-    "(deduce (?p :x/vf* ?v) (?p :x/f* ?v))",
+    "(assert (?p :x/vi* ?v) (?p :y/w* ?v))",
+    "(assert (?p :y/w* ?v) (?p :x/vi* ?v))",
+    "(assert (?p :x/vf* ?v) (?p :x/f* ?v))",
 ];
 
 const READERS: [&str; 3] = [
-    "(deduce (?p :z/copy* ?v) (?p :x/vi* ?v))",
-    "(deduce (?p :z/none \"none\") (?p :x/f* _) (unless (?p :x/vi* _)))",
-    "(deduce (?p :z/total (count ?v)) (?p :x/vi* ?v))",
+    "(assert (?p :z/copy* ?v) (?p :x/vi* ?v))",
+    "(assert (?p :z/none \"none\") (?p :x/f* _) (unless (?p :x/vi* _)))",
+    "(assert (?p :z/total (count ?v)) (?p :x/vi* ?v))",
 ];
 
 const ORDERS: [[usize; 3]; 6] = [

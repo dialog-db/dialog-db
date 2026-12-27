@@ -14,88 +14,88 @@ struct R(u64);
 impl R { fn n(&mut self, n: u64) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; (self.0 >> 11) % n } }
 
 const CLAIMS: &str = r#"
-(claim (:i/key natural) :x.i/key)
-(claim (:i/body text) :x.i/body)
-(claim (:i/note text) :x.i/note)
-(claim (:i/hide text) :x.i/hide)
-(claim (:i/tag* text) :x.i/tag)
-(claim (:i/list entity) :x.i/list)
-(claim (:i/a natural) :x.i/a)
-(claim (:i/b natural) :x.i/b)
-(claim (:i/v text) :x.i/v)
-(claim (:i/c natural) :x.i/bb)
-(claim (:i/v2 any) :x.i/v)
-(claim (:w/lo natural) :x.w/lo)
-(claim (:w/hi natural) :x.w/hi)
-(claim (:w/pre text) :x.w/pre)
-(claim (:w/alt* text) :x.w/alt)
-(claim (:w/list entity) :x.w/list)
-(claim (:w/next entity) :x.w/next)
-(claim (:l/item* {text entity}) :x.l.item)
-(claim (:w/from text) :x.w/from)
-(claim (:w/to text) :x.w/to)
-(claim (:o/shown text) :x.o/shown)
-(claim (:o/many* text) :x.o/many)
-(claim (:o/fix* entity) :x.o/fix)
-(claim (:o/fixn* text) :x.o/fixn)
-(claim (:o/top natural) :x.o/top)
-(claim (:l/rank natural) :x.l/rank)
-(claim (:v/page {:html any}) :x.v/page)
+(claim :i/key :the x.i/key :as natural)
+(claim :i/body :the x.i/body :as text)
+(claim :i/note :the x.i/note :as text)
+(claim :i/hide :the x.i/hide :as text)
+(claim :i/tag* :the x.i/tag :as text)
+(claim :i/list :the x.i/list :as entity)
+(claim :i/a :the x.i/a :as natural)
+(claim :i/b :the x.i/b :as natural)
+(claim :i/v :the x.i/v :as text)
+(claim :i/c :the x.i/bb :as natural)
+(claim :i/v2 :the x.i/v :as any)
+(claim :w/lo :the x.w/lo :as natural)
+(claim :w/hi :the x.w/hi :as natural)
+(claim :w/pre :the x.w/pre :as text)
+(claim :w/alt* :the x.w/alt :as text)
+(claim :w/list :the x.w/list :as entity)
+(claim :w/next :the x.w/next :as entity)
+(claim :l/item* :the x.l.item :as {text entity})
+(claim :w/from :the x.w/from :as text)
+(claim :w/to :the x.w/to :as text)
+(claim :o/shown :the x.o/shown :as text)
+(claim :o/many* :the x.o/many :as text)
+(claim :o/fix* :the x.o/fix :as entity)
+(claim :o/fixn* :the x.o/fixn :as text)
+(claim :o/top :the x.o/top :as natural)
+(claim :l/rank :the x.l/rank :as natural)
+(claim :v/page :the x.v/page :as {:html any})
 "#;
 
 const WIN: &str = "(w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi)";
 fn shapes() -> Vec<(&'static str, String, String)> {
     let w = WIN;
-    let c = |body: &str| format!("(concept (?i :o/row* {{:k ?k :b ?b}}) {body})");
+    let c = |body: &str| format!("(assert (?i :o/row* {{:k ?k :b ?b}}) {body})");
     let sel = "(select (?i :o/row* {:k ?k :b ?b}))".to_string();
     vec![
         ("win", c(&format!("{w} (?i :i/body ?b)")), sel.clone()),
-        ("winvar", format!("(concept (?i :o/row* {{:w ?w :k ?k :b ?b}}) (?w :w/lo ?lo) (?w :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))"), "(select (?i :o/row* {:w w:1 :k ?k :b ?b}))".into()),
-        ("keyed", "(concept (?i :o/row* {:k ?k :b ?b}) (w:1 :w/list ?l) (w:1 :w/from ?lo) (w:1 :w/to ?hi) (?l :l/item* {?k ?i}) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))".into(), sel.clone()),
-        ("opt", format!("(concept (?i :o/row* {{:k ?k :b ?b :n ?n}}) {w} (?i :i/body ?b) (?i :i/note (option ?n)))"), "(select (?i :o/row* ?v))".into()),
-        ("optcell", "(concept (?i :o/row* {:k ?k :b ?b :n ?n}) (?i :i/key ?k) (?i :i/body ?b) (w:1 :w/pre (option ?n)))".into(), "(select (?i :o/row* ?v))".into()),
+        ("winvar", format!("(assert (?i :o/row* {{:w ?w :k ?k :b ?b}}) (?w :w/lo ?lo) (?w :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))"), "(select (?i :o/row* {:w w:1 :k ?k :b ?b}))".into()),
+        ("keyed", "(assert (?i :o/row* {:k ?k :b ?b}) (w:1 :w/list ?l) (w:1 :w/from ?lo) (w:1 :w/to ?hi) (?l :l/item* {?k ?i}) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))".into(), sel.clone()),
+        ("opt", format!("(assert (?i :o/row* {{:k ?k :b ?b :n ?n}}) {w} (?i :i/body ?b) (?i :i/note (option ?n)))"), "(select (?i :o/row* ?v))".into()),
+        ("optcell", "(assert (?i :o/row* {:k ?k :b ?b :n ?n}) (?i :i/key ?k) (?i :i/body ?b) (w:1 :w/pre (option ?n)))".into(), "(select (?i :o/row* ?v))".into()),
         ("unless", c(&format!("{w} (?i :i/body ?b) (unless (?i :i/hide _))")), sel.clone()),
         ("unlesscell", c("(?i :i/key ?k) (?i :i/body ?b) (w:1 :w/pre ?p) (unless (w:1 :w/pre ?b))"), sel.clone()),
         ("onlyunless", c("(?i :i/key ?k) (?i :i/body ?b) (unless (w:1 :w/pre \"dark\"))"), sel.clone()),
-        ("many", format!("(concept (?i :o/row* {{:k ?k :b ?b}}) {w} (?i :i/tag* ?b))"), sel.clone()),
+        ("many", format!("(assert (?i :o/row* {{:k ?k :b ?b}}) {w} (?i :i/tag* ?b))"), sel.clone()),
         ("manycell", c("(?i :i/key ?k) (?i :i/body ?b) (w:1 :w/alt* ?b)"), sel.clone()),
         ("const", c("(?i :i/key ?k) (?i :i/body ?b) (w:1 :w/pre \"dark\")"), sel.clone()),
         ("cellval", c("(?i :i/key ?k) (?i :i/body ?b) (w:1 :w/pre ?b)"), sel.clone()),
-        ("join", format!("(concept (?i :o/row* {{:k ?k :b ?b :l ?c}}) {w} (?i :i/body ?b) (?i :i/list ?l) (?l :i/body ?c))"), "(select (?i :o/row* ?v))".into()),
-        ("chain", format!("(deduce (?i :o/shown ?b) {w} (?i :i/body ?b)) {}", c("(?i :o/shown ?b) (?i :i/key ?k)")), sel.clone()),
-        ("tworules", format!("(deduce (?i :o/shown ?b) {w} (?i :i/body ?b)) (deduce (?i :o/shown ?b) (?i :i/note ?b)) {}", c("(?i :o/shown ?b) (?i :i/key ?k)")), sel.clone()),
-        ("twowhole", format!("(deduce (?i :o/many* ?b) {w} (?i :i/body ?b)) (deduce (?i :o/many* ?p) (?i :i/key _) (w:1 :w/pre ?p))"), "(select (?i :o/many* ?b))".into()),
-        ("max", format!("(concept (?l :o/row* {{:k (max ?k) :b ?b}}) {w} (?i :i/body ?b) (?i :i/list ?l))"), sel.clone()),
-        ("min", format!("(concept (?l :o/row* {{:k (min ?k) :b ?b}}) {w} (?i :i/body ?b) (?i :i/list ?l))"), sel.clone()),
-        ("count", format!("(concept (?l :o/row* {{:n (count ?i)}}) (?l :i/body _) {w} (?i :i/list ?l))"), "(select (?l :o/row* ?v))".into()),
-        ("distinct", format!("(concept (?l :o/row* {{:n (distinct ?b)}}) (?l :i/body _) {w} (?i :i/body ?b) (?i :i/list ?l))"), "(select (?l :o/row* ?v))".into()),
-        ("fixed", format!("(deduce (p:1 :o/fix* ?i) {w} (?i :i/body _))"), "(select (?p :o/fix* ?i))".into()),
-        ("fixsum", "(deduce (p:1 :o/fix* ?i) (?i :i/a ?a) (?i :i/b ?b) ({:of ?a :with ?b} math/sum ?s) (w:1 :w/lo ?lo) (?s < ?lo))".into(), "(select (?p :o/fix* ?i))".into()),
-        ("fixeq", format!("(deduce (?p :o/fixn* ?b) (?q = p:1) (?p = ?q) {w} (?i :i/body ?b) (unless (?i :i/hide _)))"), "(select (?p :o/fixn* ?b))".into()),
-        ("fixopt", format!("(concept (p:1 :o/row* {{:b ?b :n ?n}}) {w} (?i :i/body ?b) (?i :i/note (option ?n)))"), "(select (?p :o/row* ?v))".into()),
-        ("fixtwo", format!("(deduce (p:1 :o/fixn* ?b) {w} (?i :i/body ?b)) (deduce (p:2 :o/fixn* ?b) {w} (?i :i/note ?b)) (deduce (?i :o/fixn* ?b) (?i :i/key ?k) (w:1 :w/pre ?b))"), "(select (?p :o/fixn* ?b))".into()),
-        ("fixchain", format!("(deduce (p:1 :o/fixn* ?b) {w} (?i :i/body ?b)) (concept (?i :o/row* {{:k ?k :b ?b}}) (?i :i/key ?k) (?i :i/body ?b) (unless (p:1 :o/fixn* ?b)))"), sel.clone()),
-        ("fixchain2", format!("(deduce (p:1 :o/fixn* ?b) {w} (?i :i/body ?b)) (concept (?i :o/row* {{:k ?k :b ?b}}) (?i :i/key ?k) (?i :i/note ?b) (p:1 :o/fixn* ?b))"), sel.clone()),
-        ("derivedcell", format!("(deduce (w:2 :o/top ?t) (w:1 :w/lo ?a) ({{:of ?a :with 3}} math/sum ?t)) {}", c("(w:2 :o/top ?t) (?i :i/key ?k) (?t <= ?k) (?i :i/body ?b)")), sel.clone()),
+        ("join", format!("(assert (?i :o/row* {{:k ?k :b ?b :l ?c}}) {w} (?i :i/body ?b) (?i :i/list ?l) (?l :i/body ?c))"), "(select (?i :o/row* ?v))".into()),
+        ("chain", format!("(assert (?i :o/shown ?b) {w} (?i :i/body ?b)) {}", c("(?i :o/shown ?b) (?i :i/key ?k)")), sel.clone()),
+        ("tworules", format!("(assert (?i :o/shown ?b) {w} (?i :i/body ?b)) (assert (?i :o/shown ?b) (?i :i/note ?b)) {}", c("(?i :o/shown ?b) (?i :i/key ?k)")), sel.clone()),
+        ("twowhole", format!("(assert (?i :o/many* ?b) {w} (?i :i/body ?b)) (assert (?i :o/many* ?p) (?i :i/key _) (w:1 :w/pre ?p))"), "(select (?i :o/many* ?b))".into()),
+        ("max", format!("(assert (?l :o/row* {{:k (max ?k) :b ?b}}) {w} (?i :i/body ?b) (?i :i/list ?l))"), sel.clone()),
+        ("min", format!("(assert (?l :o/row* {{:k (min ?k) :b ?b}}) {w} (?i :i/body ?b) (?i :i/list ?l))"), sel.clone()),
+        ("count", format!("(assert (?l :o/row* {{:n (count ?i)}}) (?l :i/body _) {w} (?i :i/list ?l))"), "(select (?l :o/row* ?v))".into()),
+        ("distinct", format!("(assert (?l :o/row* {{:n (distinct ?b)}}) (?l :i/body _) {w} (?i :i/body ?b) (?i :i/list ?l))"), "(select (?l :o/row* ?v))".into()),
+        ("fixed", format!("(assert (p:1 :o/fix* ?i) {w} (?i :i/body _))"), "(select (?p :o/fix* ?i))".into()),
+        ("fixsum", "(assert (p:1 :o/fix* ?i) (?i :i/a ?a) (?i :i/b ?b) ({:of ?a :with ?b} math/sum ?s) (w:1 :w/lo ?lo) (?s < ?lo))".into(), "(select (?p :o/fix* ?i))".into()),
+        ("fixeq", format!("(assert (?p :o/fixn* ?b) (?q = p:1) (?p = ?q) {w} (?i :i/body ?b) (unless (?i :i/hide _)))"), "(select (?p :o/fixn* ?b))".into()),
+        ("fixopt", format!("(assert (p:1 :o/row* {{:b ?b :n ?n}}) {w} (?i :i/body ?b) (?i :i/note (option ?n)))"), "(select (?p :o/row* ?v))".into()),
+        ("fixtwo", format!("(assert (p:1 :o/fixn* ?b) {w} (?i :i/body ?b)) (assert (p:2 :o/fixn* ?b) {w} (?i :i/note ?b)) (assert (?i :o/fixn* ?b) (?i :i/key ?k) (w:1 :w/pre ?b))"), "(select (?p :o/fixn* ?b))".into()),
+        ("fixchain", format!("(assert (p:1 :o/fixn* ?b) {w} (?i :i/body ?b)) (assert (?i :o/row* {{:k ?k :b ?b}}) (?i :i/key ?k) (?i :i/body ?b) (unless (p:1 :o/fixn* ?b)))"), sel.clone()),
+        ("fixchain2", format!("(assert (p:1 :o/fixn* ?b) {w} (?i :i/body ?b)) (assert (?i :o/row* {{:k ?k :b ?b}}) (?i :i/key ?k) (?i :i/note ?b) (p:1 :o/fixn* ?b))"), sel.clone()),
+        ("derivedcell", format!("(assert (w:2 :o/top ?t) (w:1 :w/lo ?a) ({{:of ?a :with 3}} math/sum ?t)) {}", c("(w:2 :o/top ?t) (?i :i/key ?k) (?t <= ?k) (?i :i/body ?b)")), sel.clone()),
         ("cursor", c("(w:1 :w/next ?i) (?i :i/key ?k) (?i :i/body ?b)"), sel.clone()),
-        ("twowindows", format!("(concept (?i :o/row* {{:w ?w :k ?k :b ?b}}) (w:1 :w/pre ?p) (?w :w/lo ?lo) (?w :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))"), "(select (?i :o/row* ?v))".into()),
-        ("twoover", "(deduce (?i :i/v ?b) (w:1 :w/pre ?b) (?i :i/hide _)) (deduce (?i :i/v2 ?b) (?i :i/key ?k) (?i :i/body ?b)) (concept (?i :o/row* {:k ?k :b ?b}) (?i :i/key ?k) (?i :i/v2 ?b))".into(), sel.clone()),
-        ("twoover2", "(deduce (?i :i/v ?b) (w:1 :w/pre ?b) (?i :i/hide _)) (deduce (?i :i/v2 ?b) (?i :i/key ?k) (?i :i/body ?b)) (concept (?i :o/row* {:k ?k :b ?b}) (?i :i/key ?k) (?i :i/v ?b))".into(), sel.clone()),
-        ("storedbeside", format!("(deduce (?i :o/shown ?b) {w} (?i :i/body ?b))"), "(select (?i :o/shown ?b))".into()),
+        ("twowindows", format!("(assert (?i :o/row* {{:w ?w :k ?k :b ?b}}) (w:1 :w/pre ?p) (?w :w/lo ?lo) (?w :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))"), "(select (?i :o/row* ?v))".into()),
+        ("twoover", "(assert (?i :i/v ?b) (w:1 :w/pre ?b) (?i :i/hide _)) (assert (?i :i/v2 ?b) (?i :i/key ?k) (?i :i/body ?b)) (assert (?i :o/row* {:k ?k :b ?b}) (?i :i/key ?k) (?i :i/v2 ?b))".into(), sel.clone()),
+        ("twoover2", "(assert (?i :i/v ?b) (w:1 :w/pre ?b) (?i :i/hide _)) (assert (?i :i/v2 ?b) (?i :i/key ?k) (?i :i/body ?b)) (assert (?i :o/row* {:k ?k :b ?b}) (?i :i/key ?k) (?i :i/v ?b))".into(), sel.clone()),
+        ("storedbeside", format!("(assert (?i :o/shown ?b) {w} (?i :i/body ?b))"), "(select (?i :o/shown ?b))".into()),
         ("record", c(&format!("{w} (?i :i/body ?b) (w:1 :w/pre ?p) (unless (?p = ?b))")), sel.clone()),
         ("pin1", c("(w:1 :w/lo 1) (?i :i/key ?k) (?i :i/body ?b)"), sel.clone()),
         ("free1", c("(w:1 :w/lo ?k) (?i :i/key ?k) (?i :i/body ?b)"), sel.clone()),
-        ("tagpage", "(deduce (p:1 :o/fix* ?i) (?i :i/key ?k) (?i :i/tag* \"t9\"))".into(), "(select (?p :o/fix* ?i))".into()),
-        ("board", "(deduce (p:1 :o/fixn* ?b) (l:1 :i/list ?l) (?i :i/list ?l) (?i :i/body ?b)) (concept (?i :o/row* {:k ?k :b ?b}) (?i :i/key ?k) (?i :i/body ?b) (unless (p:1 :o/fixn* ?b)))".into(), sel.clone()),
-        ("outer", "(deduce (?l :o/shown ?t) (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?l :l/rank ?r) (?lo <= ?r) (?r < ?hi) (?l :i/body ?t)) (concept (?i :o/row* {:k ?k :b ?t}) (?i :i/key ?k) (?i :i/list ?l) (?l :o/shown ?t))".into(), sel.clone()),
-        ("outer2", "(deduce (?l :o/shown ?t) (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?l :l/rank ?r) (?lo <= ?r) (?r < ?hi) (?l :i/body ?t)) (concept (?i :o/row* {:k ?k :b ?t :n ?n}) (?i :i/body ?t2) (?i :i/key ?k) (?i :i/a ?n) (?i :i/list ?l) (?l :o/shown ?t))".into(), "(select (?i :o/row* ?v))".into()),
-        ("listwin", "(concept (?i :o/row* {:k ?k :b ?t}) (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?l :l/rank ?r) (?lo <= ?r) (?r < ?hi) (?l :i/body ?t) (?i :i/list ?l) (?i :i/key ?k))".into(), sel.clone()),
-        ("curlist", "(concept (?i :o/row* {:k ?k :b ?b}) (w:1 :w/list ?l) (?i :i/list ?l) (?i :i/key ?k) (?i :i/body ?b))".into(), sel.clone()),
-        ("curflag", "(concept (?i :o/row* {:k ?k :b ?b}) (?i :i/v \"on\") (w:1 :w/pre ?p) (?i :i/key ?k) (?i :i/body ?b))".into(), sel.clone()),
-        ("selflag", "(concept (?i :o/row* {:k ?k :b ?b}) (w:1 :w/pre ?p) (?i :i/key ?k) (?i :i/body ?b))".into(), "(select (?i :o/row* {:k ?k :b ?b}) (?i :i/v \"on\"))".into()),
-        ("selunless", "(concept (?i :o/row* {:k ?k :b ?b}) (w:1 :w/pre ?p) (?i :i/v \"on\") (?i :i/key ?k) (?i :i/body ?b))".into(), "(select (?i :i/key ?k) (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))".into()),
-        ("neverwhole", "(deduce (?i :o/shown ?p) (?i :i/v \"on\") (w:1 :w/pre ?p)) (concept (?i :o/row* {:k ?k :b ?b}) (?i :i/key ?k) (?i :i/body ?b) (?i :o/shown ?p))".into(), sel.clone()),
-        ("count1", "(concept (?l :o/row* {:n (count ?i)}) (?l :l/rank ?r) (w:1 :w/lo ?lo) (?r = ?lo) (?i :i/list ?l))".into(), "(select (?l :o/row* {:n ?n}))".into()),
+        ("tagpage", "(assert (p:1 :o/fix* ?i) (?i :i/key ?k) (?i :i/tag* \"t9\"))".into(), "(select (?p :o/fix* ?i))".into()),
+        ("board", "(assert (p:1 :o/fixn* ?b) (l:1 :i/list ?l) (?i :i/list ?l) (?i :i/body ?b)) (assert (?i :o/row* {:k ?k :b ?b}) (?i :i/key ?k) (?i :i/body ?b) (unless (p:1 :o/fixn* ?b)))".into(), sel.clone()),
+        ("outer", "(assert (?l :o/shown ?t) (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?l :l/rank ?r) (?lo <= ?r) (?r < ?hi) (?l :i/body ?t)) (assert (?i :o/row* {:k ?k :b ?t}) (?i :i/key ?k) (?i :i/list ?l) (?l :o/shown ?t))".into(), sel.clone()),
+        ("outer2", "(assert (?l :o/shown ?t) (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?l :l/rank ?r) (?lo <= ?r) (?r < ?hi) (?l :i/body ?t)) (assert (?i :o/row* {:k ?k :b ?t :n ?n}) (?i :i/body ?t2) (?i :i/key ?k) (?i :i/a ?n) (?i :i/list ?l) (?l :o/shown ?t))".into(), "(select (?i :o/row* ?v))".into()),
+        ("listwin", "(assert (?i :o/row* {:k ?k :b ?t}) (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?l :l/rank ?r) (?lo <= ?r) (?r < ?hi) (?l :i/body ?t) (?i :i/list ?l) (?i :i/key ?k))".into(), sel.clone()),
+        ("curlist", "(assert (?i :o/row* {:k ?k :b ?b}) (w:1 :w/list ?l) (?i :i/list ?l) (?i :i/key ?k) (?i :i/body ?b))".into(), sel.clone()),
+        ("curflag", "(assert (?i :o/row* {:k ?k :b ?b}) (?i :i/v \"on\") (w:1 :w/pre ?p) (?i :i/key ?k) (?i :i/body ?b))".into(), sel.clone()),
+        ("selflag", "(assert (?i :o/row* {:k ?k :b ?b}) (w:1 :w/pre ?p) (?i :i/key ?k) (?i :i/body ?b))".into(), "(select (?i :o/row* {:k ?k :b ?b}) (?i :i/v \"on\"))".into()),
+        ("selunless", "(assert (?i :o/row* {:k ?k :b ?b}) (w:1 :w/pre ?p) (?i :i/v \"on\") (?i :i/key ?k) (?i :i/body ?b))".into(), "(select (?i :i/key ?k) (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))".into()),
+        ("neverwhole", "(assert (?i :o/shown ?p) (?i :i/v \"on\") (w:1 :w/pre ?p)) (assert (?i :o/row* {:k ?k :b ?b}) (?i :i/key ?k) (?i :i/body ?b) (?i :o/shown ?p))".into(), sel.clone()),
+        ("count1", "(assert (?l :o/row* {:n (count ?i)}) (?l :l/rank ?r) (w:1 :w/lo ?lo) (?r = ?lo) (?i :i/list ?l))".into(), "(select (?l :o/row* {:n ?n}))".into()),
         ("premcount", c(&format!("(w:1 :w/pre ?b) (?i :i/tag* (count ?k)) (?i :i/key _)")), sel.clone()),
     ]
 }

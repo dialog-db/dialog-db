@@ -4,7 +4,8 @@
 //! is, and whatever was read before.
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step};
 use dialog_query::ConceptQuery;
 use dialog_repository::Subscription;
 
@@ -18,64 +19,64 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// Items with a key, two of them on, in lists of four with a rank, and a
 /// window `w:1` over either.
 const CLAIMS: &str = r#"
-    (claim (:i/key integer) {:the :xyz.i/key :cardinality :one})
-    (claim (:i/body text) {:the :xyz.i/body :cardinality :one})
-    (claim (:i/a text) {:the :xyz.i/a :cardinality :one})
-    (claim (:i/v text) {:the :xyz.i/v :cardinality :one})
-    (claim (:i/list entity) {:the :xyz.i/list :cardinality :one})
-    (claim (:l/rank integer) {:the :xyz.l/rank :cardinality :one})
-    (claim (:l/body text) {:the :xyz.l/body :cardinality :one})
-    (claim (:w/lo integer) {:the :xyz.w/lo :cardinality :one})
-    (claim (:w/hi integer) {:the :xyz.w/hi :cardinality :one})
-    (claim (:w/pre text) {:the :xyz.w/pre :cardinality :one})
-    (claim (:o/fix* entity) :xyz.o/fix)
-    (claim (:o/fixn* text) :xyz.o/fixn)
-    (claim (:o/shown text) {:the :xyz.o/shown :cardinality :one})"#;
+    (claim :i/key :the xyz.i/key :as integer)
+    (claim :i/body :the xyz.i/body :as text)
+    (claim :i/a :the xyz.i/a :as text)
+    (claim :i/v :the xyz.i/v :as text)
+    (claim :i/list :the xyz.i/list :as entity)
+    (claim :l/rank :the xyz.l/rank :as integer)
+    (claim :l/body :the xyz.l/body :as text)
+    (claim :w/lo :the xyz.w/lo :as integer)
+    (claim :w/hi :the xyz.w/hi :as integer)
+    (claim :w/pre :the xyz.w/pre :as text)
+    (claim :o/fix* :the xyz.o/fix :as entity)
+    (claim :o/fixn* :the xyz.o/fixn :as text)
+    (claim :o/shown :the xyz.o/shown :as text)"#;
 
 /// The items in the window, as what one named page has.
 const PAGE: &str = r#"
-    (deduce (p:1 :o/fix* ?i)
+    (assert (p:1 :o/fix* ?i)
       (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k)
       (?lo <= ?k) (?k < ?hi) (?i :i/body _))
     (select (?p :o/fix* ?i))"#;
 
 /// The items whose note is the body of one the page shows.
 const SHOWN_BY_PAGE: &str = r#"
-    (deduce (p:1 :o/fixn* ?b)
+    (assert (p:1 :o/fixn* ?b)
       (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k)
       (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))
-    (concept (?i :o/row* {:k ?k :b ?b})
+    (assert (?i :o/row* {:k ?k :b ?b})
       (?i :i/key ?k) (?i :i/a ?b) (p:1 :o/fixn* ?b))
     (select (?i :o/row* {:k ?k :b ?b}))"#;
 
 /// The items whose body the page does not show.
 const HIDDEN_BY_PAGE: &str = r#"
-    (deduce (p:1 :o/fixn* ?b)
+    (assert (p:1 :o/fixn* ?b)
       (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k)
       (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))
-    (concept (?i :o/row* {:k ?k :b ?b})
+    (assert (?i :o/row* {:k ?k :b ?b})
       (?i :i/key ?k) (?i :i/body ?b) (unless (p:1 :o/fixn* ?b)))
     (select (?i :o/row* {:k ?k :b ?b}))"#;
 
 /// The items that are on, each with one setting: few, and found by a query
 /// that begins with every item.
 const FEW_OF_MANY: &str = r#"
-    (concept (?i :o/row* {:k ?k :b ?b})
+    (assert (?i :o/row* {:k ?k :b ?b})
       (w:1 :w/pre ?p) (?i :i/v "on") (?i :i/key ?k) (?i :i/body ?b))
     (select (?i :i/key ?k) (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))"#;
 
 /// The same rows, by a query that begins with the few.
 const FEW_FIRST: &str = r#"
-    (concept (?i :o/row* {:k ?k :b ?b})
+    (assert (?i :o/row* {:k ?k :b ?b})
       (w:1 :w/pre ?p) (?i :i/key ?k) (?i :i/body ?b))
     (select (?i :i/v "on") (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))"#;
 
 /// The items of the lists in a window over the lists.
 const LISTS: &str = r#"
-    (deduce (?l :o/shown ?t)
+    (assert (?l :o/shown ?t)
       (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?l :l/rank ?r)
       (?lo <= ?r) (?r < ?hi) (?l :l/body ?t))
-    (concept (?i :o/row* {:k ?k :b ?t :n ?n})
+    (assert (?i :o/row* {:k ?k :b ?t :n ?n})
       (?i :i/key ?k) (?i :i/a ?n) (?i :i/list ?l) (?l :o/shown ?t))
     (select (?i :o/row* {:k ?k :b ?t :n ?n}))"#;
 
@@ -176,10 +177,13 @@ async fn it_reads_little_for_a_change_a_named_page_does_not_show() -> Result<()>
     // rule derives, which then reads the page's items once.
     let page = [[2, 3], [2, 3]];
     let beside = [[213, 214], [813, 814]];
+    // The four rows of the item appended are read once more, to weigh the way
+    // it is answered by, however many items there are.
+    let hidden = [[217, 214], [817, 814]];
     for (text, pinned) in [
         (PAGE, page),
         (SHOWN_BY_PAGE, beside),
-        (HIDDEN_BY_PAGE, beside),
+        (HIDDEN_BY_PAGE, hidden),
     ] {
         let mut read = Vec::new();
         for items in [200, 800] {
@@ -216,7 +220,7 @@ async fn it_answers_a_changed_setting_the_cheaper_way() -> Result<()> {
     // Now and then a poll finds out whether the way it takes still is the
     // cheaper. Where one evaluation reads the facts of the few rows alone,
     // the join cannot be, and is not tried.
-    for (text, read_by_each, again) in [(FEW_OF_MANY, 40, 81), (FEW_FIRST, 13, 13)] {
+    for (text, read_by_each, again) in [(FEW_OF_MANY, 31, 64), (FEW_FIRST, 13, 13)] {
         for items in [200, 800] {
             let mut kept = Kept::open(text, items).await?;
             let mut read = Vec::new();

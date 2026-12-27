@@ -4,7 +4,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Applied, ApplyError, Did, apply, check, check_forms, stage};
+use dialog_notation::compiler::{check, check_forms};
+use dialog_notation::{Analyzer, Applied, ApplyError, Did, apply, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;
@@ -15,10 +16,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// The claims and a command whose rule raises a level.
 const CLAIMS: &str = r#"
-    (claim (:k/lvl text) :xyz.k/lvl)
-    (claim (:n/v integer) :xyz.n/v)
-    (claim (:m/tag* text) {:the :xyz.m/tag :cardinality :many})
-    (claim (:k/bump {:subject entity}) :xyz.k/bump)
+    (claim :k/lvl :the xyz.k/lvl :as text)
+    (claim :n/v :the xyz.n/v :as integer)
+    (claim :m/tag* :the xyz.m/tag :as text)
+    (claim :k/bump :the xyz.k/bump :as {:subject entity})
     (induce {:when   #{(_ :k/bump! {:subject ?t})}
              :assert #{(?t :k/lvl "high")}})"#;
 
@@ -203,9 +204,9 @@ async fn it_reports_the_select_a_select_repeats() -> Result<()> {
             let mut document = Document::open().await?;
             let claims = check_forms(
                 &document.analyzer,
-                "(claim (:q/v* integer) :xyz.q/v)
-                 (claim (:o/m integer) :xyz.o/m)
-                 (claim (:o/again integer) :xyz.o/m)",
+                "(claim :q/v* :the xyz.q/v :as integer)
+                 (claim :o/m :the xyz.o/m :as integer)
+                 (claim :o/again :the xyz.o/m :as integer)",
             );
             document.analyzer.applied(&claims);
             let checked = check_forms(&document.analyzer, &forms.join(" "));
@@ -242,7 +243,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
     let document = Document::open().await?;
     let checked = check_forms(
         &document.analyzer,
-        r#"(claim (:q/v* integer) :xyz.q/v)
+        r#"(claim :q/v* :the xyz.q/v :as integer)
            (assert (x:1 :n/v 1))
            (select (?t :m/tag* ?g))
            (induce {:when   #{(?t :n/v 2)}
@@ -449,5 +450,77 @@ async fn it_answers_each_form_apart_so_one_failing_hides_no_other() -> Result<()
         rows.iter().map(ToString::to_string).collect::<Vec<_>>(),
         vec![r#"(x:1 :k/lvl "a")"#]
     );
+    Ok(())
+}
+
+/// Selects are read side by side, more of them here than are read at once,
+/// plain ones and views whose fold is laid while they are read, and the
+/// answers are each form's own, in the order written, with the failure of
+/// the one that fails.
+#[dialog_common::test]
+async fn it_answers_many_forms_each_its_own_in_the_order_written() -> Result<()> {
+    const ASKED: usize = 150;
+    const FAILING: usize = 40;
+    let mut document = Document::open().await?;
+    let mut text = String::from(
+        "(claim :x/line :the xyz.x/line :as {:html any})
+         (view/html (?t :x/line ?line) (?t :m/tag* _) (?t :m/tag* (count ?n)) (?line = [:li ?n]))",
+    );
+    for at in 0..ASKED {
+        text.push_str(&format!(r#" (assert (x:{at} :m/tag* "t{at}"))"#));
+    }
+    for at in 0..ASKED {
+        text.push_str(&match at % 3 {
+            0 => format!(" (select (x:{at} :x/line {{:html ?line}}))"),
+            _ => format!(" (select (x:{at} :m/tag* ?tag))"),
+        });
+    }
+    let mut checked = check(&document.analyzer, &text);
+    assert_eq!(checked.refusals().next(), None);
+    let failing = checked
+        .steps_mut()
+        .iter_mut()
+        .filter_map(|step| match step {
+            dialog_notation::Step::Query(query) => Some(query),
+            _ => None,
+        })
+        .nth(FAILING);
+    let Some(query) = failing else {
+        panic!("fewer queries than {FAILING}");
+    };
+    query.select.terms = dialog_query::Parameters::new();
+    let applied = apply(
+        &mut document.analyzer,
+        &document.branch,
+        &checked,
+        &document.operator,
+    )
+    .await?;
+    let forms: Vec<usize> = applied.answers.forms.iter().map(|form| form.form).collect();
+    assert_eq!(forms, Vec::from_iter(ASKED + 2..2 * ASKED + 2));
+    // Two of every three selects are plain, the second of each three first.
+    let failed = FAILING / 2 * 3 + 1 + FAILING % 2;
+    for (at, form) in applied.answers.forms.iter().enumerate() {
+        if at == failed {
+            assert!(
+                matches!(
+                    &form.answered,
+                    Err(dialog_notation::live::LiveError::Evaluation(_))
+                ),
+                "{at}: {:?}",
+                form.answered
+            );
+            continue;
+        }
+        let Ok(rows) = &form.answered else {
+            panic!("{at}: {:?}", form.answered);
+        };
+        let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        let expected = match at % 3 {
+            0 => format!("(x:{at} :x/line {{:html [:li 1]}})"),
+            _ => format!(r#"(x:{at} :m/tag* "t{at}")"#),
+        };
+        assert_eq!(rows, vec![expected]);
+    }
     Ok(())
 }

@@ -1,4 +1,5 @@
 use super::Plan;
+use super::conclusion::{Conclusion, concluding};
 use super::fit::{PlanChecks, fitting};
 use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
@@ -6,20 +7,20 @@ use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
-use crate::merge_join::{Missing, left_merge_join, multi_merge_join_placed, sorted};
+use crate::merge_join::{Missing, held_merge_join, left_merge_join, multi_merge_join_repeating};
 use crate::optional::OptionalAttributeQuery;
-use crate::selection::{Match, Run, Selection, one_a_place};
+use crate::selection::{Match, Run, Selection};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Binding, Environment, EvaluationError, SortOrder, Term};
-use core::pin::Pin;
+use core::pin::{Pin, pin};
 use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     AtHand, Estimate, Likelihood, Preload, PreloadRequest, Select, Selector, Value,
 };
-use futures_util::future::join_all;
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::future::{self, join_all, try_join, try_join_all};
+use futures_util::{StreamExt, stream};
 use std::collections::HashSet;
 use std::ptr;
 use std::sync::Arc;
@@ -112,11 +113,13 @@ pub struct Conjunction {
     /// are given ([`PlanChecks`]). `None` for most plans, which are then
     /// evaluated as they are.
     pub checks: Option<Arc<PlanChecks>>,
+    /// The fields of the rule the plan is of that a sized number type reads
+    /// from what the steps bind ([`Conclusion`]). `None` for most plans.
+    pub conclusions: Option<Arc<Vec<Conclusion>>>,
     /// Whether two steps or more can answer one binding with several rows,
-    /// once for each place or for each value a blank meets, and so multiply
-    /// each other's rows. Said by the plan, which is evaluated far more
+    /// once for each value a blank meets, and so multiply each other's rows. Said by the plan, which is evaluated far more
     /// often than it is made.
-    pub placed: bool,
+    pub repeats: bool,
 }
 
 impl Conjunction {
@@ -305,11 +308,12 @@ impl Conjunction {
             .checks
             .as_deref()
             .and_then(|checks| checks.conclusion());
+        let conclusions = self.conclusions.clone();
         let rows = match self.merge_variable() {
             Some(variable) => self.evaluate_maybe_merge(selection, env, variable, descent),
             None => self.fold_within(selection, env, descent),
         };
-        fitting(rows, conclusion)
+        concluding(fitting(rows, conclusion), conclusions)
     }
 
     /// The nested-loop fold: each step feeds its output to the next.
@@ -339,7 +343,7 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         let selection = Box::pin(selection) as Pin<Box<dyn Selection + 'a>>;
-        if self.placed || self.steps.len() > SEGMENT {
+        if self.repeats || self.steps.len() > SEGMENT {
             return self.fold_apart(selection, env, descent);
         }
         let Some(checks) = self.checks else {
@@ -360,8 +364,7 @@ impl Conjunction {
     /// all nested in one another as they are. One of more than [`SEGMENT`]
     /// steps is run in [`Segments`]. Where several steps can answer one
     /// binding with several rows, each multiplies the rows of the ones before
-    /// it, so what comes out of it is kept to one row for each binding and
-    /// place.
+    /// it, so what comes out of it is kept to one row for each binding.
     fn fold_apart<'a, Env>(
         self,
         selection: Pin<Box<dyn Selection + 'a>>,
@@ -371,7 +374,7 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
-        let first = match self.placed {
+        let first = match self.repeats {
             true => self.steps.iter().position(Plan::repeats),
             false => None,
         };
@@ -388,12 +391,10 @@ impl Conjunction {
                         None => selection,
                     };
                     let settles = first.is_some_and(|first| index > first) && plan.repeats();
-                    let placed = plan.by_place();
                     let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
-                    match (settles, placed) {
-                        (true, true) => settled(rows),
-                        (true, false) => settled_runs(rows),
-                        (false, _) => rows,
+                    match settles {
+                        true => settled(rows),
+                        false => rows,
                     }
                 })
         };
@@ -443,7 +444,8 @@ impl Conjunction {
                 // An attribute concept read with its entity free yields
                 // its rows sorted on the entity, stored and derived alike
                 // (see `ConceptQuery::evaluate`), so it merges on that
-                // variable like a scan of the attribute would.
+                // variable like a scan of the attribute would. The merge
+                // sorts the few that do not (`relation_unsorted`).
                 Plan::Concept(_, query) => {
                     required = true;
                     MergeInput::relation_variable(query)?
@@ -725,7 +727,7 @@ impl Conjunction {
                 return;
             }
 
-            let placed = self.placed;
+            let repeats = self.repeats;
             let scans: Vec<MergeInput> = self
                 .steps
                 .iter()
@@ -765,6 +767,11 @@ impl Conjunction {
 
             let mut listening = true;
             let mut hinted: HashSet<Selector<Constrained>> = HashSet::new();
+            // Which inputs do not answer in order, the optional sides after the
+            // others.
+            // Asked once, of the first row that merges: the rules are the
+            // same for every row, and so is which variables a row binds.
+            let mut unsorted: Option<Vec<bool>> = None;
             while let Some(first) = selection.next().await {
                 let first = first?;
                 let shape = fingerprint(&first);
@@ -807,14 +814,20 @@ impl Conjunction {
                 }
 
                 // An optional field merges only when the row leaves its
-                // value, cause and layer free: a pinned or Absent-claimed
-                // one is a check of one entity's fact, which the fold makes.
+                // value, cause and layer free: a pinned or Absent-claimed one
+                // is a check of one entity's fact, which the fold makes. So is
+                // an Absent-claimed `deduced`. One the row holds as a value is
+                // half of the facts, and the merge compares it.
                 let free = run.iter().all(|row| {
                     optional.iter().all(|optional| {
                         let query = optional.query();
                         !row.contains(query.is())
                             && !row.contains(&Term::<Any>::from(query.cause()))
                             && !row.contains(&Term::<Any>::from(query.layer()))
+                            && query
+                                .deduced()
+                                .name()
+                                .is_none_or(|name| row.presence(name) != Some(false))
                     })
                 });
 
@@ -860,6 +873,99 @@ impl Conjunction {
                         }
                     }
 
+                    // Each scan seeded from the incoming row so any
+                    // caller-supplied bindings resolve into the scan's
+                    // constants; the shared join variable stays free and
+                    // drives the merge.
+                    let mut inputs: Vec<Pin<Box<dyn Selection + 'a>>> =
+                        Vec::with_capacity(scans.len() + optional.len());
+                    for scan in &scans {
+                        let seeded = base.clone().seed();
+                        inputs.push(match scan {
+                            MergeInput::Scan(scan) => {
+                                (**scan).clone().evaluate_within(env, seeded, descent.clone())
+                            }
+                            MergeInput::Relation(query, narrowing) => {
+                                Box::pin(query.clone().evaluate_proved(
+                                    seeded,
+                                    env,
+                                    None,
+                                    narrowing.clone(),
+                                    descent.clone(),
+                                ))
+                            }
+                        });
+                    }
+                    for optional in &optional {
+                        inputs.push(optional.query().clone().evaluate_within(
+                            env,
+                            base.clone().seed(),
+                            descent.clone(),
+                        ));
+                    }
+                    // Whether a rule derives a relation is itself read from the
+                    // tree. Asked while the inputs open, it is fetched beside
+                    // what they read first, and not in a round trip before it.
+                    if unsorted.is_none() {
+                        let (asked, opened) = asked_beside(
+                            async {
+                                let scans = scans.iter().map(async |scan| match scan {
+                                    MergeInput::Scan(scan) => {
+                                        scan.answers_unsorted(env, &variable, &base).await
+                                    }
+                                    MergeInput::Relation(query, narrowing) => {
+                                        Ok(MergeInput::relation_unsorted(query, narrowing.as_deref()))
+                                    }
+                                });
+                                let optional = optional.iter().map(async |optional| {
+                                    optional.query().answers_unsorted(env, &variable, &base).await
+                                });
+                                let (mut scans, optional) =
+                                    try_join(try_join_all(scans), try_join_all(optional)).await?;
+                                scans.extend(optional);
+                                Ok::<_, EvaluationError>(scans)
+                            },
+                            inputs,
+                        )
+                        .await;
+                        inputs = opened;
+                        unsorted = Some(asked?);
+                    }
+                    let Some(asked) = &unsorted else {
+                        continue;
+                    };
+                    // And a value this row binds may name a range of numbers,
+                    // whose rows are in value order and not in that of the
+                    // entity (#1071, #1320). Another row's may not.
+                    let ranged = scans
+                        .iter()
+                        .map(|scan| match scan {
+                            MergeInput::Scan(scan) => scan.pinned_by(&base),
+                            MergeInput::Relation(..) => false,
+                        })
+                        .chain(optional.iter().map(|optional| optional.query().pinned_by(&base)));
+                    let unsorted: Vec<bool> = asked
+                        .iter()
+                        .zip(ranged)
+                        .map(|(unsorted, ranged)| *unsorted || ranged)
+                        .collect();
+                    // One input out of order leads: it is joined as it
+                    // streams. An optional field cannot lead, since it does
+                    // not say which entities there are, nor can two inputs,
+                    // and the rows of a key are to be together where they
+                    // are kept to one a binding: there each is sorted.
+                    let mut out_of_order =
+                        unsorted.iter().enumerate().filter(|(_, unsorted)| **unsorted);
+                    let leading = match (out_of_order.next(), out_of_order.next()) {
+                        (Some((at, _)), None) if at < scans.len() && !repeats => Some(at),
+                        (None, _) => None,
+                        _ => {
+                            inputs = sorted_on(inputs, &unsorted, &variable).await?;
+                            None
+                        }
+                    };
+                    let sides = inputs.split_off(scans.len());
+
                     let variable = variable.clone();
                     // The key reads a scanned entity in place: ordering rows
                     // by an encoding of a materialized entity built one, and
@@ -870,69 +976,33 @@ impl Conjunction {
                         move |m: &Match| key(m)
                     };
 
-                    // Each scan seeded from the incoming row so any
-                    // caller-supplied bindings resolve into the scan's
-                    // constants; the shared join variable stays free and
-                    // drives the merge.
-                    let mut inputs: Vec<Pin<Box<dyn Selection + 'a>>> =
-                        Vec::with_capacity(scans.len());
-                    for scan in &scans {
-                        let seeded = base.clone().seed();
-                        inputs.push(match scan {
-                            MergeInput::Scan(scan) => {
-                                let rows = (**scan).clone().evaluate_within(
-                                    env,
-                                    seeded,
-                                    descent.clone(),
-                                );
-                                // A value the row binds may name a range of
-                                // numbers, whose rows are in value order and
-                                // not in that of the entity a merge joins on
-                                // (#1071, #1320).
-                                if scan.pinned_by(&base) {
-                                    Box::pin(sorted(rows, key.clone()))
-                                } else {
-                                    rows
-                                }
-                            }
-                            MergeInput::Relation(query, narrowing) => Box::pin(
-                                query.clone().evaluate_proved(
-                                    seeded,
-                                    env,
-                                    None,
-                                    narrowing.clone(),
-                                    descent.clone(),
-                                ),
-                            ),
-                        });
-                    }
-
-                    let merged: Pin<Box<dyn Selection + 'a>> = if optional.is_empty() {
-                        Box::pin(multi_merge_join_placed(inputs, key, placed))
+                    let sides: Vec<_> = optional
+                        .iter()
+                        .zip(sides)
+                        .map(|(optional, side)| {
+                            let query = optional.query();
+                            // The terms the probe's fallback binds Absent
+                            // (see `left_merge_join`).
+                            let absent = Missing {
+                                value: query.is().clone(),
+                                cause: Term::<Any>::from(query.cause()),
+                                layer: Term::<Any>::from(query.layer()),
+                                deduced: Term::<Any>::from(query.deduced()),
+                            };
+                            (side, absent)
+                        })
+                        .collect();
+                    let merged: Pin<Box<dyn Selection + 'a>> = if let Some(at) = leading {
+                        Box::pin(held_merge_join(inputs, at, sides, key))
+                    } else if sides.is_empty() {
+                        Box::pin(multi_merge_join_repeating(inputs, key, repeats))
                     } else {
-                        let sides = optional
-                            .iter()
-                            .map(|optional| {
-                                let query = optional.query();
-                                // The terms the probe's fallback binds
-                                // Absent (see `left_merge_join`).
-                                let absent = Missing {
-                                    value: query.is().clone(),
-                                    cause: Term::<Any>::from(query.cause()),
-                                    layer: Term::<Any>::from(query.layer()),
-                                };
-                                let side: Pin<Box<dyn Selection + 'a>> = query
-                                    .clone()
-                                    .evaluate_within(env, base.clone().seed(), descent.clone());
-                                (side, absent)
-                            })
-                            .collect();
                         let left_key = key.clone();
                         Box::pin(left_merge_join(
-                            multi_merge_join_placed(inputs, key, placed),
+                            multi_merge_join_repeating(inputs, key, repeats),
                             sides,
                             left_key,
-                            placed,
+                            repeats,
                         ))
                     };
                     for await row in merged {
@@ -950,32 +1020,104 @@ impl Conjunction {
     }
 }
 
-/// `rows` once they are all read, one for each binding and place
-/// ([`one_a_place`]).
-fn settled<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a>> {
-    Box::pin(crate::try_stream! {
-        let rows: Vec<Match> = rows.try_collect().await?;
-        for row in one_a_place(rows) {
-            yield row;
-        }
-    })
+/// What `question` answers, and `inputs`, which have read on towards their
+/// first rows meanwhile. It is over when the question is, whatever the inputs
+/// still wait for.
+async fn asked_beside<'a, Answer>(
+    question: impl Future<Output = Answer>,
+    inputs: Vec<Pin<Box<dyn Selection + 'a>>>,
+) -> (Answer, Vec<Pin<Box<dyn Selection + 'a>>>) {
+    let mut inputs: Vec<_> = inputs
+        .into_iter()
+        .map(|input| Box::pin(input.peekable()))
+        .collect();
+    let opening = async {
+        join_all(inputs.iter_mut().map(|input| input.as_mut().peek())).await;
+        future::pending::<()>().await
+    };
+    let answer = match future::select(pin!(question), pin!(opening)).await {
+        future::Either::Left((answer, _)) => answer,
+        future::Either::Right(((), question)) => question.await,
+    };
+    let inputs = inputs
+        .into_iter()
+        .map(|input| -> Pin<Box<dyn Selection + 'a>> { input })
+        .collect();
+    (answer, inputs)
 }
 
-/// `rows`, each run of them that binds the same made one for each place
-/// ([`Run`]), as it ends.
+/// The `inputs` of a merge join on `variable`, those that `unsorted` marks
+/// read whole and put in the order of what each row binds it to, which the
+/// join steps through its inputs in. Rows that bind it alike keep their
+/// order.
+///
+/// The other inputs read on meanwhile and what they answer is held for the
+/// join. Left waiting for it, all but their first read would come after the
+/// last of the sorted ones, and over a cold replica each is a round trip.
+/// Where nothing waits for a remote, the sorted inputs are read before any
+/// other is asked for a row.
+async fn sorted_on<'a>(
+    inputs: Vec<Pin<Box<dyn Selection + 'a>>>,
+    unsorted: &[bool],
+    variable: &str,
+) -> Result<Vec<Pin<Box<dyn Selection + 'a>>>, EvaluationError> {
+    let mut held: Vec<_> = inputs
+        .into_iter()
+        .map(|input| (input.fuse(), Vec::new()))
+        .collect();
+    let mut sorting = Vec::new();
+    let mut waiting = Vec::new();
+    for ((input, rows), unsorted) in held.iter_mut().zip(unsorted) {
+        // An error is the last thing an input answers.
+        let read = async move {
+            while let Some(row) = input.next().await {
+                let failed = row.is_err();
+                rows.push(row);
+                if failed {
+                    break;
+                }
+            }
+        };
+        if *unsorted {
+            sorting.push(read);
+        } else {
+            waiting.push(read);
+        }
+    }
+    // It is over when the sorted ones are, and not when the others are.
+    let waiting = async move {
+        join_all(waiting).await;
+        future::pending::<()>().await
+    };
+    future::select(join_all(sorting), pin!(waiting)).await;
+    let mut inputs: Vec<Pin<Box<dyn Selection + 'a>>> = Vec::with_capacity(held.len());
+    for ((input, rows), unsorted) in held.into_iter().zip(unsorted) {
+        if *unsorted {
+            let mut rows = rows.into_iter().collect::<Result<Vec<Match>, _>>()?;
+            rows.sort_by_cached_key(|row| row.join_key(variable));
+            inputs.push(Box::pin(stream::iter(rows.into_iter().map(Ok))));
+        } else {
+            inputs.push(Box::pin(stream::iter(rows).chain(input)));
+        }
+    }
+    Ok(inputs)
+}
+
+/// `rows`, each run of them that binds the same made one ([`Run`]), as it
+/// ends.
 ///
 /// A step that binds nothing new answers the rows of one binding one after
 /// another, so this is all of them, and no read waits for the rows past the
-/// ones it asks for, as it would for [`settled`].
-fn settled_runs<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a>> {
+/// ones it asks for.
+fn settled<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a>> {
     Box::pin(crate::try_stream! {
         let mut run = Run::default();
         for await row in rows {
-            for row in run.add(row?) {
+            if let Some(row) = run.add(row?) {
                 yield row;
             }
         }
-        for row in run.end() {
+        if let Some(row) = run.end() {
             yield row;
         }
     })
@@ -1008,6 +1150,29 @@ impl MergeInput {
             .map(str::to_string)
     }
 
+    /// Whether an attribute concept read may answer out of the order of its
+    /// entity. It sorts what rules derive, and reads what is stored by a
+    /// scan, which walks the entities in order unless something else
+    /// leads its index: the entry, for a read of a keyed collection at more
+    /// than one key, or the value, where a kind bounds it.
+    fn relation_unsorted(query: &ConceptQuery, narrowing: Option<&ConceptNarrowing>) -> bool {
+        let Some((name, field)) = query.predicate.attribute_field() else {
+            return true;
+        };
+        let bounds = |kind: Option<&Kind>| kind.is_some_and(|kind| kind.refinement().is_some());
+        let one_relation = matches!(field.the(), The::Relation(_))
+            || query
+                .terms
+                .get(&The::key_operand(name))
+                .is_some_and(Term::is_constant);
+        !one_relation
+            || bounds(query.terms.get(name).and_then(Term::kind).as_ref())
+            || bounds(field.content_type().map(Kind::from).as_ref())
+            || narrowing.is_some_and(|narrowing| {
+                narrowing.fields.iter().any(|(_, kind)| bounds(Some(kind)))
+            })
+    }
+
     /// Whether `row` pins what an attribute concept read reads: its value,
     /// or a collection's key, is a constant or a variable the row binds.
     fn relation_pinned(query: &ConceptQuery, row: &Match) -> bool {
@@ -1029,6 +1194,9 @@ impl MergeInput {
         }
     }
 }
+
+#[cfg(test)]
+mod input_order_tests;
 
 /// End-to-end regression tests for the optionality bug family: each
 /// test asserts the *agreed* observable semantics of set-widening
@@ -1053,6 +1221,7 @@ mod tests {
     use crate::optional::OptionalAttributeQuery;
     use crate::planner::{Plan, Planner};
     use crate::query::Application;
+    use crate::rule::DeductiveRuleDescriptor;
     use crate::selection::Match;
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
@@ -1069,6 +1238,7 @@ mod tests {
     use dialog_repository::{Branch, Transaction};
     use dialog_storage::provider::storage::VolatileSpace;
     use futures_util::{TryStreamExt, stream};
+    use std::collections::BTreeSet;
 
     /// A two-attribute conjunction over a shared entity is structurally merge
     /// eligible, and the tree-derived balance check picks merge only when
@@ -2249,6 +2419,106 @@ mod tests {
         Ok(())
     }
 
+    /// Two optional fields that name one variable, for the value, the cause,
+    /// the layer or whether the fact was deduced: whichever is read first, the
+    /// left merge yields what the fold does, for a person who has neither,
+    /// one, the other or both. So it does for a row that holds already whether
+    /// the fact was deduced, or that there is none.
+    #[dialog_common::test]
+    async fn it_left_merges_optional_fields_sharing_a_variable_as_the_fold_does()
+    -> anyhow::Result<()> {
+        let (operator, branch) = fixture(|mut tx| {
+            for (id, nick, alias) in [
+                ("id:neither", None, None),
+                ("id:nick", Some("Al"), None),
+                ("id:alias", None, Some("Al")),
+                ("id:both", Some("Al"), Some("Al")),
+                ("id:differ", Some("Al"), Some("Ali")),
+            ] {
+                let of: Entity = id.parse().expect("an entity");
+                tx = tx.assert(the!("person/name").of(of.clone()).is(id.to_string()));
+                if let Some(nick) = nick {
+                    tx = tx.assert(the!("person/nick").of(of.clone()).is(nick.to_string()));
+                }
+                if let Some(alias) = alias {
+                    tx = tx.assert(the!("person/alias").of(of.clone()).is(alias.to_string()));
+                }
+                if matches!(id, "id:neither" | "id:both") {
+                    tx = tx.assert(the!("person/handle").of(of).is("Alf".to_string()));
+                }
+            }
+            tx
+        })
+        .await?;
+        // A handle is a nickname too, by a rule.
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "is": { "the": "person/nick" } } },
+            "when": [{
+                "assert": { "with": { "is": { "the": "person/handle" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "is": { "?": { "name": "is" } }
+                }
+            }]
+        }))?;
+        let mut rules = RuleRegistry::new();
+        rules.register(rule.compile()?)?;
+        let env = TestEnv::new(&branch, &operator, rules);
+
+        // Which of the four a field shares, by its bit; the others it leaves.
+        let field = |the: Relation, own: &str, shares: u8| {
+            let shared = |bit: u8, name: &str| (shares & bit != 0).then(|| name.to_string());
+            let mut read = OptionalAttributeQuery::new(
+                Term::from(the),
+                Term::<Entity>::var("e"),
+                Term::<Any>::var(shared(1, "x").unwrap_or(own.to_string())),
+                shared(2, "cause").map_or(Term::blank(), Term::var),
+                Some(Cardinality::Many),
+            );
+            if let Some(name) = shared(4, "layer") {
+                read = read.with_layer(Term::var(name));
+            }
+            if let Some(name) = shared(8, "deduced") {
+                read = read.with_deduced(Term::var(name));
+            }
+            read
+        };
+        let names = ["e", "x", "one", "two", "cause", "layer", "deduced"];
+        let mut starts = vec![Match::new(); 4];
+        starts[1].bind(&Term::var("deduced"), Value::Boolean(false))?;
+        starts[2].bind(&Term::var("deduced"), Value::Boolean(true))?;
+        starts[3].bind_absent(&Term::var("deduced"))?;
+        let mut kept = BTreeSet::new();
+        for one in 0..16 {
+            for two in 0..16 {
+                let nick = || field(the!("person/nick"), "one", one);
+                let alias = || field(the!("person/alias"), "two", two);
+                // What a row holds of a variable no field names changes nothing.
+                let starts = &starts[..if (one | two) & 8 == 0 { 1 } else { 4 }];
+                for (sides, start) in [[nick(), alias()], [alias(), nick()]]
+                    .into_iter()
+                    .flat_map(|sides| starts.iter().map(move |start| (sides.clone(), start)))
+                {
+                    let mut premises = vec![required(Term::from(the!("person/name")), "n", "c")];
+                    premises.extend(sides.map(Premise::from));
+                    let outcomes = merge_and_fold(premises, 2, vec![start.clone()], &env).await?;
+                    let told = |rows: &Result<Vec<Match>, EvaluationError>| match rows {
+                        Ok(rows) => shown(rows, &names),
+                        Err(error) => panic!("{one} {two}: {error:?}"),
+                    };
+                    let (merge, fold) = (told(&outcomes.merge), told(&outcomes.fold));
+                    assert_eq!(merge, fold, "{one} {two} from {start:?}");
+                    kept.insert(named(fold).len());
+                }
+            }
+        }
+        // The five people, one of them with a written nick and a deduced one,
+        // also where the read binds the layer; and fewer where a shared
+        // variable leaves some out.
+        assert!(kept.len() > 2 && kept.last() == Some(&6), "{kept:?}");
+        Ok(())
+    }
+
     /// An optional field whose layer is a named variable, `maybe
     /// (person/nick ?e ?k in: ?where)`, beside a required `(person/name ?e
     /// ?n)`. Bob has no nick.
@@ -2256,6 +2526,44 @@ mod tests {
     /// The fold (what `main` evaluates) binds Bob's `?k`, its cause and
     /// `?where` Absent. The left merge binds only `?k` and the cause
     /// Absent and leaves `?where` unbound.
+    /// A row that holds whether the fact of an optional field was deduced has
+    /// the field merged, in a read of each relation: read row by row, it
+    /// took one of each person, and on a cold replica 20 round trips for 5.
+    /// One that holds it missing is read so, as nothing is merged for it.
+    #[dialog_common::test]
+    async fn it_merges_an_optional_field_for_a_row_that_holds_whether_it_was_deduced()
+    -> anyhow::Result<()> {
+        let (operator, branch) = fixture(|tx| tx).await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        for (held, merges) in [(Some(false), true), (Some(true), true), (None, false)] {
+            let mut row = Match::new();
+            match held {
+                Some(held) => row.bind(&Term::var("deduced"), Value::Boolean(held))?,
+                None => row.bind_absent(&Term::var("deduced"))?,
+            }
+            let nick = OptionalAttributeQuery::new(
+                Term::from(the!("person/nick")),
+                Term::<Entity>::var("e"),
+                Term::<Any>::var("nick"),
+                Term::blank(),
+                Some(Cardinality::Many),
+            )
+            .with_deduced(Term::var("deduced"));
+            let premises = vec![
+                required(Term::from(the!("person/name")), "n", "c"),
+                nick.into(),
+            ];
+            let plan = Planner::from(premises).plan(&Environment::new())?;
+            env.reset();
+            plan.evaluate(row.seed(), &env)
+                .try_collect::<Vec<_>>()
+                .await?;
+            let selects = env.selects();
+            assert_eq!(selects < 10, merges, "{held:?}: {selects} selects");
+        }
+        Ok(())
+    }
+
     #[dialog_common::test]
     async fn it_binds_an_absent_fields_layer_absent_under_the_left_merge() -> anyhow::Result<()> {
         let alice: Entity = "id:alice".parse()?;

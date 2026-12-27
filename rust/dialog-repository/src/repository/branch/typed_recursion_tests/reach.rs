@@ -13,13 +13,9 @@
 
 use std::sync::atomic::Ordering;
 
-use dialog_common::Blake3Hash;
-use dialog_corpus::tree::CorpusNode;
-use dialog_search_tree::{NodeBody, nodes};
-
 use super::remote::Shared;
 use super::*;
-use crate::helpers::Counting;
+use crate::helpers::{Counting, levels};
 
 /// `to` from `from`, integers.
 fn link(to: &str, from: &str) -> Result<DeductiveRule> {
@@ -64,24 +60,6 @@ struct Costs {
     any: Fetched,
     read: Fetched,
     then_read: Fetched,
-}
-
-/// How many levels the tree `branch` stands at has.
-async fn height<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Result<u64> {
-    let revision = branch.revision().expect("the branch has a revision");
-    let mut at = Blake3Hash::from(*revision.tree.hash());
-    let mut levels = 1;
-    loop {
-        let node = nodes::Read::<CorpusNode>::new(branch.subject(), at)
-            .perform(operator)
-            .await?
-            .expect("the owner holds its tree");
-        match node.body() {
-            NodeBody::Index(index) if !index.is_empty() => at = index.hash_at(0)?.clone(),
-            _ => return Ok(levels),
-        }
-        levels += 1;
-    }
 }
 
 async fn costs<S: PeerSpace>(
@@ -149,7 +127,7 @@ async fn costs<S: PeerSpace>(
         anyhow::bail!("five replicas");
     };
     Ok(Costs {
-        height: height(&shared.main, &owner).await?,
+        height: levels(&shared.main, &owner).await? as u64,
         fact,
         apart,
         chained,

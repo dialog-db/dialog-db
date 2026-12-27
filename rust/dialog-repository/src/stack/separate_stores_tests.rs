@@ -97,6 +97,7 @@ use crate::{
     SiteAddress, Stack, SyncError, Tracking, TreeReference,
 };
 
+mod nested_value_tests;
 mod rewritten_fact_tests;
 
 /// One replica: a peer with a store of its own, its repository, and the
@@ -2268,7 +2269,7 @@ async fn corruption_held_or_not<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result
         a_reports(&stack)
     );
     assert_eq!(branch.revision(), head, "opening writes nothing");
-    let read = read(&stack, &a.operator).await;
+    let read = read(&stack, &failing).await;
     assert!(
         matches!(
             read.as_ref().map_err(|error| error.downcast_ref::<dialog_query::EvaluationError>()),
@@ -2417,7 +2418,7 @@ async fn own_sole_claim<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         reports(&stack)
     );
     assert_eq!(branch.revision(), head, "opening writes nothing");
-    let read = read(&stack, &a.operator).await;
+    let read = read(&stack, &failing).await;
     assert!(
         under
             .iter()

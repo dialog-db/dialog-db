@@ -153,17 +153,19 @@
         # symbols); neither builds for wasm32, so the web configurations
         # leave them out.
         #
-        # Without a target selection cargo also builds every example, 14
-        # binaries that no test runs. The debug configurations keep doing
-        # that, so an example that stops building for a target still
-        # fails here. The others pass `--tests`: an example that builds in
-        # debug builds in release.
+        # Without a target selection cargo also builds every example,
+        # programs that no test runs. The web debug configuration keeps
+        # doing that, so an example that stops building for wasm still
+        # fails here. The others pass `--tests`. The clippy check
+        # compiles every example for the native target, without making
+        # programs of them (`--all-targets`, `cargoChecks` in
+        # nix/rust.nix).
         testArguments =
           let
             web = "--workspace --exclude wbg-pool --exclude dialog-baseline --target wasm32-unknown-unknown";
           in
           {
-            native-debug = "--features integration-tests";
+            native-debug = "--features integration-tests --tests";
             native-release = "--release --features integration-tests --tests";
             web-debug = web;
             web-release = "${web} --release --tests";
@@ -401,6 +403,13 @@
           tests-native-release = buildTestArchive {
             name = "native-release";
             args = testArguments.native-release;
+            # The library tests of dialog-repository are the largest
+            # compile of the workspace (12 GB) and the longest. Left to
+            # cargo it starts late and meets the next two, the notation
+            # suite and dialog-query's tests, which together want more
+            # memory than a runner has (#1488). So the library tests come
+            # first, without dialog-query's: those wait for the rest.
+            first = "--release --features integration-tests --lib --workspace --exclude dialog-query";
           };
 
           tests-web-debug = buildTestArchive {

@@ -56,6 +56,7 @@ use std::sync::Arc;
 use crate::repository::branch::BranchMetadata;
 use crate::repository::branch::LayerMetadataMemo;
 use crate::repository::branch::dropped::Dropped;
+use crate::repository::branch::induction::Clear;
 use crate::repository::caches::CacheBudget;
 use crate::rules::{RuleCache, RuleContent, SharedRuleCache};
 use crate::schema::Replica;
@@ -260,6 +261,12 @@ impl<'a> View<'a> {
             Live::Branch(branch) => Some(branch),
             Live::Snapshot(snapshot) => snapshot.staged_on(),
         }
+    }
+
+    /// The session overlay of this view's line, read live (see
+    /// [`Live::overlay`]).
+    pub(crate) fn overlay(&self) -> &'a Ephemeral {
+        self.live.overlay()
     }
 
     /// The revision this view names: `None` for a branch with no
@@ -548,6 +555,16 @@ impl Source {
 }
 
 impl Source {
+    /// `branch` pinned at `revision`, a head its reader took, wherever the
+    /// branch stands now, over a handle its owner keeps. `None` reads the
+    /// empty tree.
+    pub(crate) fn at(branch: Arc<Branch>, revision: Option<Revision>) -> Self {
+        Source {
+            held: Held::Branch(branch),
+            revision,
+        }
+    }
+
     /// `snapshot` pinned at `revision`, whatever head it holds: how a
     /// durable layer, a [`Snapshot::detached`] line, is read at the
     /// revision its primary points at. `None` reads the empty tree.
@@ -632,6 +649,9 @@ pub(crate) struct Caches {
     /// [`Branch::layer_metadata`](crate::Branch)), so a branch opened again
     /// does not derive and key it again.
     pub(crate) metadata: LayerMetadataMemo,
+    /// Where nothing is owed the durable layers, so a branch opened again
+    /// commits without reading it.
+    pub(crate) owed: Clear,
     /// The merges the branch dropped, for the next revisions of its line,
     /// and of its durable layers' lines, to carry the records of.
     pub(crate) dropped: Dropped,
@@ -657,6 +677,7 @@ impl Caches {
             rewrites: Cache::with_capacity(entries),
             spine: SpineSlot::new(),
             metadata: LayerMetadataMemo::default(),
+            owed: Clear::default(),
             dropped: Dropped::default(),
             limits,
         }

@@ -136,7 +136,7 @@ impl Write<'_> {
     /// which no claim is written.
     fn unknown(&self, name: &str, concept: &Claim, read: &Read) -> Option<Mistyped> {
         let mut why =
-            "no claim says which members the concept it is read through gives it".to_string();
+            "no claim says which members the relation it is read through gives it".to_string();
         if !self.retracted {
             // Of a record inside the one it concludes, or what a pattern of
             // it leaves, the definitions are not asked.
@@ -167,7 +167,10 @@ impl Write<'_> {
             let claim = known
                 .filter(|_| misfit.is_none())
                 .and_then(|known| written_claim(concept, &known, read))
-                .map(|claim| format!("write a claim for the concept before it, `{claim}`"));
+                .map(|claim| {
+                    let used = super::claim::used_by(&claim);
+                    format!("write a claim for the relation before its rule, `{claim}`{used}")
+                });
             let ways: Vec<String> = way.into_iter().chain(claim).collect();
             if !ways.is_empty() {
                 why = format!("{why}; {}", ways.join(", or "));
@@ -234,10 +237,15 @@ impl Write<'_> {
             .iter()
             .find(|(known, _)| known == name)
             .map_or(&Type::Any, |(_, field)| &field.kind);
+        let kept = match kind.word() {
+            Some(word) => format!(
+                "keep the rows that have it by the premise `({word} ?{variable})` beside the rest"
+            ),
+            None => format!("read ?{variable} without `option`"),
+        };
         format!(
             "writes the member `:{name}` from ?{variable}, which may be missing, and the claim \
-             requires it: type it `:{name} (option {})` in the claim, or read ?{variable} \
-             without `option`",
+             requires it: type it `:{name} (option {})` in the claim, or {kept}",
             kind.form()
         )
     }
@@ -427,6 +435,10 @@ impl Why {
             Why::Never => return String::new(),
             Why::May(_) | Why::Unnamed(_) | Why::Open(..) => {}
         }
+        // A member a written claim says may be missing is read by its mark
+        // ([`super::optional`]), and one of a concept no claim is written for
+        // as any other.
+        let inferred = read.through(name).is_some();
         // What every premise says it may have.
         let known: Vec<(String, Field)> = declared
             .iter()
@@ -440,13 +452,11 @@ impl Why {
                     Some(Bound::Typed(kind)) => kind,
                     _ => Type::Any,
                 };
-                (
-                    name.clone(),
-                    Field {
-                        kind,
-                        optional: false,
-                    },
-                )
+                let missed = records
+                    .iter()
+                    .all(|record| record.get(name).is_some_and(|said| said.optional));
+                let optional = missed && !inferred;
+                (name.clone(), Field { kind, optional })
             })
             .collect();
         read.by_name(name, declared, Some(&known))
@@ -665,6 +675,7 @@ impl<'a> Read<'a> {
         }
         let mut reads = Vec::new();
         let mut writes = Vec::new();
+        let mut kept = Vec::new();
         for (name, field) in declared {
             let held = known.map(|known| known.iter().find(|(known, _)| known == name));
             // One the record never has is left out where the claim lets it,
@@ -675,6 +686,7 @@ impl<'a> Read<'a> {
                     false => return None,
                 }
             }
+            let missed = held.flatten().is_some_and(|(_, field)| field.optional);
             let held = held.flatten().map(|(_, field)| &field.kind);
             let read = match (&field.kind, held) {
                 (Type::Enum(listing), Some(Type::Enum(cases)))
@@ -692,9 +704,15 @@ impl<'a> Read<'a> {
             };
             // An optional member is written under `option` too: a rule that
             // writes it bare leaves out the records without it.
-            let (read, write) = match field.optional {
-                true => (format!("(option {read})"), format!("(option ?{name})")),
-                false => (read, format!("?{name}")),
+            // One the claim requires and the record may lack is read so, and
+            // kept where it is there.
+            let (read, write) = match (field.optional, missed) {
+                (true, _) => (format!("(option {read})"), format!("(option ?{name})")),
+                (false, true) => {
+                    kept.push(format!("`({} ?{name})`", field.kind.word()?));
+                    (format!("(option {read})"), format!("?{name}"))
+                }
+                (false, false) => (read, format!("?{name}")),
             };
             reads.push(format!(":{name} {read}"));
             writes.push(format!(":{name} {write}"));
@@ -702,8 +720,15 @@ impl<'a> Read<'a> {
         if reads.is_empty() {
             return None;
         }
+        let kept = match kept.is_empty() {
+            true => String::new(),
+            false => format!(
+                ", with {} beside it to keep the records that have it",
+                kept.join(" ")
+            ),
+        };
         Some(format!(
-            "read its members by name, `{{{}}}`, and write them so, `{{{}}}`",
+            "read its members by name, `{{{}}}`, and write them so, `{{{}}}`{kept}",
             reads.join(" "),
             writes.join(" ")
         ))

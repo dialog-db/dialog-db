@@ -745,6 +745,23 @@ async fn it_reads_a_window_s_worth_of_a_keyed_collection_under_constant_bounds()
     Ok(())
 }
 
+/// A window of constant bounds over entries that an attribute premise reads
+/// gives its own rows, at 512 entries and at 10,000 alike: the bounds narrow
+/// the scan of the entries whether they are constants or facts.
+#[dialog_common::test]
+async fn it_reads_a_window_s_worth_of_entries_under_constant_bounds() -> Result<()> {
+    for held in [Held::Constant, Held::ConstantAnyList] {
+        let small = window(MODEL, Shape::Entries, held, 512).await?;
+        let large = window(MODEL, Shape::Entries, held, 10_000).await?;
+        assert_eq!(
+            (small.first, large.first),
+            (4 * WIDTH as usize, 4 * WIDTH as usize),
+            "rows read by a constant window of {WIDTH}, {held:?}, over 512 and over 10,000"
+        );
+    }
+    Ok(())
+}
+
 /// A window over the entries of a collection that an inductive rule writes,
 /// one for each message, keyed by the key the message holds. The entries are
 /// stored, so the window reads them as it reads a collection the app writes:

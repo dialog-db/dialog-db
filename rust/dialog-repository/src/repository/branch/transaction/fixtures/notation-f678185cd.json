@@ -1,0 +1,77 @@
+{
+  "rules": {
+    "length-read-as-integer": {
+      "entity": "rule:BZHuWnBar5qQHXSUTqQR8bUiAB47er9chTG9dnkN33rr",
+      "facts": [
+        {
+          "is": {
+            "entity": "concept:AdFQ7SqdJH3GU7RvvNF42f87aU4CEwnUZ5qbqVqCpWmT"
+          },
+          "of": "rule:BZHuWnBar5qQHXSUTqQR8bUiAB47er9chTG9dnkN33rr",
+          "the": "dialog.rule/conclusion"
+        },
+        {
+          "is": {
+            "entity": "on:x/v"
+          },
+          "of": "rule:BZHuWnBar5qQHXSUTqQR8bUiAB47er9chTG9dnkN33rr",
+          "the": "dialog.rule/derives"
+        },
+        {
+          "is": {
+            "entity": "on:x/n"
+          },
+          "of": "rule:BZHuWnBar5qQHXSUTqQR8bUiAB47er9chTG9dnkN33rr",
+          "the": "dialog.rule/reads"
+        },
+        {
+          "is": {
+            "entity": "on:x/t"
+          },
+          "of": "rule:BZHuWnBar5qQHXSUTqQR8bUiAB47er9chTG9dnkN33rr",
+          "the": "dialog.rule/reads"
+        },
+        {
+          "is": {
+            "bytes": "a26472756c65a2647768656e83a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a163696e74a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a63782f6e6b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16475696e74a0626f66a1613fa2646e616d65627e316474797065a16474797065a16474657874a0666173736572746b746578742f6c656e677468a2657768657265a2626973a1613fa2646e616d65627e316474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a63782f746b63617264696e616c697479636f6e6566646564756365a1627e30a26374686563782f766b63617264696e616c697479646d616e7966666f726d617406"
+          },
+          "of": "rule:BZHuWnBar5qQHXSUTqQR8bUiAB47er9chTG9dnkN33rr",
+          "the": "dialog.rule/source"
+        }
+      ]
+    },
+    "three-by-one-and-a-half": {
+      "entity": "rule:23o48u3jEMqUbmMetS7XvypbkzTyww8ioUiEfQgkSYHT",
+      "facts": [
+        {
+          "is": {
+            "entity": "concept:AdFQ7SqdJH3GU7RvvNF42f87aU4CEwnUZ5qbqVqCpWmT"
+          },
+          "of": "rule:23o48u3jEMqUbmMetS7XvypbkzTyww8ioUiEfQgkSYHT",
+          "the": "dialog.rule/conclusion"
+        },
+        {
+          "is": {
+            "entity": "on:x/v"
+          },
+          "of": "rule:23o48u3jEMqUbmMetS7XvypbkzTyww8ioUiEfQgkSYHT",
+          "the": "dialog.rule/derives"
+        },
+        {
+          "is": {
+            "entity": "on:x/n"
+          },
+          "of": "rule:23o48u3jEMqUbmMetS7XvypbkzTyww8ioUiEfQgkSYHT",
+          "the": "dialog.rule/reads"
+        },
+        {
+          "is": {
+            "bytes": "a26472756c65a2647768656e83a2657768657265a2626973a1613fa16474797065a16474797065a16475696e74a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a63782f6e6b63617264696e616c697479636f6e65a2657768657265a3626973a1613fa2646e616d65627e316474797065a16474797065a363696e74a06475696e74a065666c6f6174a0626f66a1686e61747572616c3a016477697468a1686e61747572616c3a0266617373657274686d6174682f73756da2657768657265a3626973a1613fa2646e616d65627e306474797065a16474797065a363696e74a06475696e74a065666c6f6174a0626f66a1613fa2646e616d65627e316474797065a16474797065a363696e74a06475696e74a065666c6f6174a06574696d6573a166666c6f61743afb3ff8000000000000666173736572746c6d6174682f70726f6475637466646564756365a1627e30a26374686563782f766b63617264696e616c697479646d616e7966666f726d617406"
+          },
+          "of": "rule:23o48u3jEMqUbmMetS7XvypbkzTyww8ioUiEfQgkSYHT",
+          "the": "dialog.rule/source"
+        }
+      ]
+    }
+  }
+}

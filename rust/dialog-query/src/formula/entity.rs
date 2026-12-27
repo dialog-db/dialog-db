@@ -20,6 +20,7 @@
 //! a name, `memory:<name>`, where the name is one a layer can be given,
 //! so a rule can create a layer whose name a person typed.
 
+use dialog_corpus::ValueDataType;
 use dialog_effects::branch::invalid_name;
 use merkle_reference::{Reference, Type};
 
@@ -65,8 +66,8 @@ pub fn record(of: &Value) -> Option<Entity> {
         return None;
     }
     if composite
-        .entries()
-        .any(|(key, _)| !matches!(key, Value::String(_)))
+        .key_types()
+        .any(|kind| kind != ValueDataType::String)
     {
         return None;
     }

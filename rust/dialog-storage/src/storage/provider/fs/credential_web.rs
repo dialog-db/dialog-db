@@ -19,9 +19,9 @@ use super::FileSystem;
 use dialog_capability::{Capability, Provider};
 use dialog_credentials::Credential;
 use dialog_effects::credential::prelude::{
-    LoadCredentialExt, RetractCredentialExt, SaveCredentialExt,
+    CreateCredentialExt, LoadCredentialExt, RetractCredentialExt, SaveCredentialExt,
 };
-use dialog_effects::credential::{CredentialError, Load, Retract, Save};
+use dialog_effects::credential::{Create, CredentialError, Load, Retract, Save};
 
 const CREDENTIAL: &str = "credential";
 const KEY: &str = "key";
@@ -40,7 +40,24 @@ impl Provider<Load<Credential>> for FileSystem {
         input: Capability<Load<Credential>>,
     ) -> Result<Credential, CredentialError> {
         let bytes = self.credential_key(input.address())?.read().await?;
+        // A file is there before its contents are: an empty one is a write
+        // that has not finished, or never will, and keeps nothing.
+        if bytes.is_empty() {
+            return Err(CredentialError::NotFound(input.address().to_string()));
+        }
         Credential::identity(&bytes).map_err(|e| CredentialError::Corrupted(e.to_string()))
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<Create<Credential>> for FileSystem {
+    async fn execute(&self, input: Capability<Create<Credential>>) -> Result<(), CredentialError> {
+        let handle = self.credential_key(input.address())?;
+        let bytes = input.credential().to_identity_bytes();
+        if !handle.create_atomic(&bytes).await? {
+            return Err(CredentialError::AlreadyExists(input.address().to_string()));
+        }
+        Ok(())
     }
 }
 

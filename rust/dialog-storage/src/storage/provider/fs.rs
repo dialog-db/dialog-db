@@ -352,6 +352,19 @@ impl FileSystemHandle {
         backend::write_atomic(self, contents).await
     }
 
+    /// Write contents to this location unless a file is there, and say
+    /// whether they were written: looking and writing are one step, so of
+    /// several writers, in this process or others, one writes.
+    ///
+    /// On native the contents are staged and hard-linked into place, so the
+    /// file is absent until it is whole. Where there are no hard links the
+    /// writer waits for a lock the system keeps on the directory, and is
+    /// refused with [`FileSystemError::Held`] when another process does not
+    /// give it up. On the web it takes the location's lock.
+    pub async fn create_atomic(&self, contents: &[u8]) -> Result<bool, FileSystemError> {
+        backend::create_atomic(self, contents).await
+    }
+
     /// Open a streaming reader over the whole file.
     pub async fn reader(&self) -> Result<FileReader, FileSystemError> {
         backend::open_reader(self, 0, None).await

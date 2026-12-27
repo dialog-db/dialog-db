@@ -9,7 +9,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::{Entity, Statement as _, Value};
+use dialog_corpus::{Composite, Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::Output as _;
@@ -488,4 +488,108 @@ async fn it_maintains_a_premise_query_under_a_negated_claim_of_a_joined_entity()
         assert_eq!(subscription.recomputes(), 1, "{what}: maintained");
     }
     Ok(())
+}
+
+/// A read of a keyed collection's entries, at the key `key` or at each key,
+/// and one of a value taken apart by a pattern, are premises the planner
+/// lowers to attribute reads. A live query of one follows each write, as a
+/// fresh one does: it is maintained by what the planner reads, not by the
+/// premise as it is written.
+async fn follows_lowered_reads<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let variable = |name: &str| json!({ "?": { "name": name } });
+    let entry = |key: serde_json::Value| {
+        json!({
+            "assert": {
+                "the": { "domain": "list.entry", "keyed": "dictionary" },
+                "cardinality": "many"
+            },
+            "where": { "of": variable("this"), "is": variable("value"), "key": key }
+        })
+    };
+    let taken_apart = json!({
+        "assert": { "the": { "symbol:": "list/record" }, "cardinality": "many" },
+        "where": {
+            "of": variable("this"),
+            "is": { "match": { "map": [[{ "text:": "at" }, variable("value")]] } }
+        }
+    });
+    let branch = test_repo(operator, peer)
+        .await
+        .branch("main")
+        .open()
+        .perform(operator)
+        .await?;
+    let record = |at: &str| -> Result<Value> {
+        Ok(Value::Composite(Composite::map([(text("at"), text(at))])?))
+    };
+    let (one, two) = (entity("list:1"), entity("list:2"));
+    let writes = [
+        fact("list.entry/a", &one, text("first")),
+        fact("list.entry/b", &one, text("second")),
+        fact("list/record", &one, record("third")?),
+        fact("list.entry/a", &two, text("fourth")),
+        fact("list/record", &two, record("fifth")?),
+        fact("other.entry/a", &two, text("none of them")),
+    ];
+    let mut live = Vec::new();
+    for (premise, answers) in [
+        (entry(json!({ "text:": "a" })), 2),
+        (entry(variable("key")), 3),
+        (taken_apart, 2),
+    ] {
+        let premise = Premise::Assert(serde_json::from_value::<Proposition>(premise)?);
+        let query = PremiseQuery::new(vec![premise], ["value"])?.this("this")?;
+        let mut standing = branch.subscribe(query.clone());
+        standing.poll(operator).await?;
+        live.push((query, standing, answers));
+    }
+    let rows = |rows: &[PremiseRow]| {
+        let mut rows: Vec<String> = rows.iter().map(|row| format!("{row:?}")).collect();
+        rows.sort();
+        rows
+    };
+    for write in writes {
+        let what = format!("{} of {}", write.the, write.of);
+        branch
+            .transaction()
+            .assert(write)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        for (query, standing, _) in &mut live {
+            standing.poll(operator).await?;
+            let fresh = branch
+                .query()
+                .select(query.clone())
+                .perform(operator)
+                .try_vec()
+                .await?;
+            assert_eq!(rows(standing.results()), rows(&fresh), "after {what}");
+        }
+    }
+    for (query, standing, answers) in &live {
+        assert_eq!(standing.results().len(), *answers, "{query:?}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_follows_the_writes_a_lowered_read_answers_on_a_volatile_branch() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    follows_lowered_reads(&operator, &peer).await
+}
+
+/// The same on the filesystem provider, which wasm has none of: there
+/// `it_follows_the_writes_a_lowered_read_answers_on_a_volatile_branch` covers
+/// it.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_follows_the_writes_a_lowered_read_answers_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    follows_lowered_reads(&operator, &peer).await
 }

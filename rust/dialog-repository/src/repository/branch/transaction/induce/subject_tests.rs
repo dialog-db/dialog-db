@@ -129,7 +129,9 @@ fn lines(changes: &Changes) -> Vec<String> {
         .into_instructions()
         .into_iter()
         .filter_map(|instruction| match instruction {
-            Instruction::Assert(fact, _) => Some(format!("{} {} {:?}", fact.the, fact.of, fact.is)),
+            Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _) => {
+                Some(format!("{} {} {:?}", fact.the, fact.of, fact.is))
+            }
             Instruction::Retract(_) => None,
         })
         .collect();

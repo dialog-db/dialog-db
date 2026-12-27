@@ -46,6 +46,11 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
                 let flight = simulation::begin(Traffic::ArchiveGet).await;
                 let result =
                     simulation::serve(Provider::<Get>::execute(&filesystem, capability)).await;
+                #[cfg(feature = "helpers")]
+                let result = match simulation::fails_get() {
+                    true => Err(ArchiveError::Storage("a test fails this GET".into())),
+                    false => result,
+                };
                 let bytes = match &result {
                     Ok(Some(block)) => block.len(),
                     _ => 0,

@@ -14,7 +14,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use dialog_query::Value;
 
 #[path = "support/session.rs"]
@@ -23,23 +24,24 @@ use session::Notebook;
 
 /// A relation of each type word, `any` among them.
 const CLAIMS: &str = r#"
-(claim (:a/any any) :xyz.a/any)
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:a/f float) :xyz.a/f)
-(claim (:a/t text) :xyz.a/t)
-(claim (:a/b boolean) :xyz.a/b)
-(claim (:a/e entity) :xyz.a/e)
-(claim (:a/s symbol) :xyz.a/s)
-(claim (:a/y bytes) :xyz.a/y)
-(claim (:a/n8 natural8) :xyz.a/n8)
-(claim (:a/n64 natural64) :xyz.a/n64)
-(claim (:a/i8 integer8) :xyz.a/i8)
-(claim (:a/f32 float32) :xyz.a/f32)
-(claim (:a/f64 float64) :xyz.a/f64)
-(claim (:a/rec {:k natural :w text}) :xyz.a/rec)
-(claim (:a/opt {:k natural :c (option natural)}) :xyz.a/opt)
-(claim (:a/k keyword) :xyz.a/k)"#;
+(claim :a/any :the xyz.a/any :as any)
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/i :the xyz.a/i :as integer)
+(claim :a/f :the xyz.a/f :as float)
+(claim :a/t :the xyz.a/t :as text)
+(claim :a/b :the xyz.a/b :as boolean)
+(claim :a/e :the xyz.a/e :as entity)
+(claim :a/s :the xyz.a/s :as symbol)
+(claim :a/y :the xyz.a/y :as bytes)
+(claim :a/n8 :the xyz.a/n8 :as natural8)
+(claim :a/n64 :the xyz.a/n64 :as natural64)
+(claim :c/w :the xyz.c/w :as {:v any})
+(claim :a/i8 :the xyz.a/i8 :as integer8)
+(claim :a/f2 :the xyz.a/f2 :as float)
+(claim :a/n16 :the xyz.a/n16 :as natural16)
+(claim :a/rec :the xyz.a/rec :as {:k natural :w text})
+(claim :a/opt :the xyz.a/opt :as {:k natural :c (option natural)})
+(claim :a/k :the xyz.a/k :as keyword)"#;
 
 /// The relations of [`CLAIMS`], each with what its type reads: a base
 /// type its own kind of value, a sized number every number, `any`
@@ -62,8 +64,8 @@ const READS: [(&str, &[&str]); 14] = [
     (":a/n8", &["natural", "integer", "float"]),
     (":a/n64", &["natural", "integer", "float"]),
     (":a/i8", &["natural", "integer", "float"]),
-    (":a/f32", &["natural", "integer", "float"]),
-    (":a/f64", &["natural", "integer", "float"]),
+    (":a/f2", &["float"]),
+    (":a/n16", &["natural", "integer", "float"]),
 ];
 
 /// The refusals of `document`, checked whole after [`CLAIMS`]. A refused
@@ -94,7 +96,7 @@ fn it_accepts_one_value_read_as_two_number_types() -> Result<()> {
         "(select (?p :a/n ?x) (?q :a/i ?x))",
         "(select (?p :a/i ?x) (?q :a/f ?x))",
         "(select (?p :a/n ?x) (?q :a/f ?x))",
-        "(concept (?p :c/w {:v ?x}) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
+        "(assert (?p :c/w {:v ?x}) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
         "(select (?p :a/n ?x :a/t ?y) (?q :a/i ?x))",
         "(select (?p :a/t ?y :a/n ?x) (?q :a/i ?z) (?x = ?z))",
         "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?c))",
@@ -135,7 +137,7 @@ fn it_refuses_one_value_read_as_two_types_no_value_is_at_the_check() -> Result<(
     for document in [
         "(select (?p :a/n ?x) (?q :a/t ?x))",
         "(select (?p :a/t ?x) (?q :a/b ?y) (?x = ?y))",
-        "(select (?p :a/f32 ?x) (?q :a/s ?x))",
+        "(select (?p :a/f2 ?x) (?q :a/s ?x))",
         // A value wrapped in its type, a keyword, which is the entity it
         // names, and a fact's subject, which is an entity.
         "(select (?p :a/any (text ?x)) (?q :a/n ?x))",
@@ -273,7 +275,7 @@ async fn it_answers_or_refuses_at_the_check_every_pair_read_through_one_value() 
 }
 
 /// A notebook holding [`CLAIMS`], the concepts `:c/u` (its member read
-/// from `any`) and `:c/d` (from `float32`), and facts written as a peer's
+/// from `any`) and `:c/d` (from `float`), and facts written as a peer's
 /// arrive, through the engine's own spelling.
 async fn records() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
@@ -284,8 +286,8 @@ async fn records() -> Result<Notebook> {
         ("xyz.a/any", "x:2", Value::Float(0.1)),
         ("xyz.a/any", "x:3", Value::String("0.1".into())),
         ("xyz.a/any", "x:4", Value::Float(0.5)),
-        ("xyz.a/f32", "y:1", Value::Float(0.1)),
-        ("xyz.a/f32", "y:2", Value::Float(0.5)),
+        ("xyz.a/f2", "y:1", Value::Float(0.1)),
+        ("xyz.a/f2", "y:2", Value::Float(0.5)),
     ];
     let mut statements = Vec::new();
     for (the, of, is) in facts {
@@ -318,8 +320,8 @@ async fn records() -> Result<Notebook> {
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     for concept in [
-        "(concept (?p :c/u {:v ?r}) (?p :a/any ?r))",
-        "(concept (?p :c/d {:v ?r}) (?p :a/f32 ?r))",
+        "(claim :c/u :the demo.c/u :as {:v any}) (assert (?p :c/u {:v ?r}) (?p :a/any ?r))",
+        "(claim :c/d :the demo.c/d :as {:v float}) (assert (?p :c/d {:v ?r}) (?p :a/f2 ?r))",
     ] {
         let (_, said) = notebook.submit(concept).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -329,7 +331,7 @@ async fn records() -> Result<Notebook> {
 
 /// A select whose first read takes a record apart reports, beside any
 /// other premise, the record that read holds, as the read alone does:
-/// joined with a `float32` read, with an `any` read, with a read it
+/// joined with a `float` read, with an `any` read, with a read it
 /// shares nothing with, by a pattern holding a constant or a blank, and
 /// with a second read of the same pattern, whose records share the
 /// joined value and differ otherwise. The members its pattern does not
@@ -358,23 +360,23 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
     };
     for (read, expected) in [
         (
-            "(select (?p :c/u {:v ?v}) (?q :a/f32 ?v))",
+            "(select (?p :c/u {:v ?v}) (?q :a/f2 ?v))",
             x(&["x:2", "x:4"]),
         ),
         (
             "(select (?p :c/u {:v ?v}) (?p :a/any ?v))",
             x(&["x:1", "x:2", "x:3", "x:4"]),
         ),
-        ("(select (?p :c/u {:v 0.1}) (?q :a/f32 ?w))", x(&["x:2"])),
+        ("(select (?p :c/u {:v 0.1}) (?q :a/f2 ?w))", x(&["x:2"])),
         ("(select (?p :c/u {:v _}) (?p :a/any 0.5))", x(&["x:4"])),
         (
             "(select (?p :c/u {:v ?v}) (?q :c/u {:v ?v}))",
             x(&["x:1", "x:2", "x:3", "x:4"]),
         ),
         (
-            "(select (?p :c/d {:v ?v}) (?q :a/f32 ?v))",
+            "(select (?p :c/d {:v ?v}) (?q :a/f2 ?v))",
             vec![
-                "(y:1 :c/d {:v 0.10000000149011612})".to_string(),
+                "(y:1 :c/d {:v 0.1})".to_string(),
                 "(y:2 :c/d {:v 0.5})".to_string(),
             ],
         ),
@@ -390,11 +392,8 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
         ),
         // The other order, which answered before.
         (
-            "(select (?q :a/f32 ?v) (?p :c/u {:v ?v}))",
-            vec![
-                "(y:1 :a/f32 0.10000000149011612)".to_string(),
-                "(y:2 :a/f32 0.5)".to_string(),
-            ],
+            "(select (?q :a/f2 ?v) (?p :c/u {:v ?v}))",
+            vec!["(y:1 :a/f2 0.1)".to_string(), "(y:2 :a/f2 0.5)".to_string()],
         ),
     ] {
         match notebook.submit(read).await {
@@ -408,5 +407,58 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A rule that ties a variable to a number that a read of it, or the relation
+/// it is concluded into, does not hold is refused at the check. The first two
+/// were taken and concluded `1`, of what holds `1.5` and of what holds `1`
+/// (#1758).
+#[dialog_common::test]
+fn it_refuses_a_number_written_out_that_a_read_does_not_hold() -> Result<()> {
+    for document in [
+        "(deduce {:when #{(?p :a/any ?x) (?x = 1.5)} :assert #{(?p :a/i ?x)}})",
+        "(deduce {:when #{(?p :a/any ?x) (?x = 1.5) (unless (?p :a/t _))} :assert #{(?p :a/i ?x)}})",
+        "(deduce {:when #{(?p :a/i8 ?x) (?x = 1.5)} :assert #{(?p :a/i ?x)}})",
+    ] {
+        let refused = refusals(document)?;
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [Error::Refused(why)] if why.contains("hold of nothing") || why.contains("holds of nothing")
+            ),
+            "{document}: {refused:?}"
+        );
+    }
+    // Where its `unless` cannot hold the number either, that is said first
+    // (#1849): what the rule concludes is asked once its premises stand.
+    let refused = refusals(
+        "(deduce {:when #{(?p :a/any ?x) (?x = 1.5) (unless (?p :a/i8 ?x))} :assert #{(?p :a/i ?x)}})",
+    )?;
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [Error::Refused(why)] if why.contains("`1.5` is no integer8")
+        ),
+        "{refused:?}"
+    );
+    for document in [
+        "(deduce {:when #{(?p :a/t ?t) (?x = 1.5)} :assert #{(?p :a/n ?x)}})",
+        "(deduce {:when #{(?p :a/t ?t) (?x = -1)} :assert #{(?p :a/n ?x)}})",
+    ] {
+        let refused = refusals(document)?;
+        assert!(
+            matches!(refused.as_slice(), [Error::Mistyped(_)]),
+            "{document}: {refused:?}"
+        );
+    }
+    for document in [
+        "(deduce {:when #{(?p :a/any ?x) (?x = 1)} :assert #{(?p :a/i ?x)}})",
+        "(deduce {:when #{(?p :a/t ?t) (?x = 1)} :assert #{(?p :a/n ?x)}})",
+        "(deduce {:when #{(?p :a/t ?t) (?x = 1.5)} :assert #{(?p :a/f ?x)}})",
+    ] {
+        let refused = refusals(document)?;
+        assert!(refused.is_empty(), "{document}: {refused:?}");
+    }
     Ok(())
 }

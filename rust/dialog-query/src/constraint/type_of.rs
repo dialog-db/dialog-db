@@ -120,20 +120,17 @@ impl TypeOf {
     }
 }
 
-/// Whether `value` inhabits `kind`: the kind admits it as it is, or it is
-/// a natural and the kind admits the integer it is. Every natural is an
-/// integer, and a variable a rule proves non-negative is read as a
-/// natural whatever integer type the rule demands of it
-/// ([`Kind::normalized`]), so the type a number is tagged with does not
-/// decide whether it is an integer.
-fn inhabits(kind: &Kind, value: &Value) -> bool {
-    kind.admits(value)
-        || (matches!(value, Value::UnsignedInt(_))
-            && kind.primitive_part().contains(ValueType::SignedInt)
-            && value
-                .clone()
-                .viewed_as(ValueType::SignedInt)
-                .is_some_and(|integer| kind.admits(&integer)))
+/// Whether `value` inhabits `kind`: the kind admits it, or it is a number the
+/// kind holds, whatever type it is tagged with. Two, `2.0` and `+2` are one
+/// number, and which of them a variable holds is a matter of which of its
+/// reads ran first, so each is a natural, an integer and a float alike. `4.3`
+/// is no natural: a number the kind only reads as another is not in it.
+pub(crate) fn inhabits(kind: &Kind, value: &Value) -> bool {
+    if !value.data_type().is_number() {
+        return kind.admits(value);
+    }
+    kind.view(value.clone())
+        .is_some_and(|read| read.same_number(value))
 }
 
 impl Display for TypeOf {
@@ -246,27 +243,38 @@ mod tests {
         Ok(())
     }
 
-    /// A natural is an integer: it inhabits an integer type, bounded or
-    /// not, as the integer of the same number does, and one past the
-    /// greatest integer inhabits none. A float or a text inhabits none
-    /// either, nor does a negative integer a natural type.
+    /// A number inhabits each type that holds it, however it is tagged: seven
+    /// is a natural, an integer and a float whether it is held as `7`, `+7` or
+    /// `7.0` (#1081). A number the type would only round inhabits none, nor
+    /// does one past the type's range, nor a text.
     #[dialog_common::test]
-    async fn it_counts_a_natural_among_the_integers() -> Result<(), EvaluationError> {
+    async fn it_counts_a_number_in_each_type_that_holds_it() -> Result<(), EvaluationError> {
         let integer = Kind::from(ValueType::SignedInt);
         let bounded = integer
             .clone()
             .with_interval(&Value::UnsignedInt(5), true, true)
             .expect("an integer admits an interval");
         let natural = Kind::from(ValueType::UnsignedInt);
+        let float = Kind::from(ValueType::Float);
+        let byte = Kind::from(ValueType::U8);
         for (kind, value, inhabits) in [
             (&integer, Value::UnsignedInt(7), true),
             (&integer, Value::SignedInt(-7), true),
             (&bounded, Value::UnsignedInt(7), true),
             (&bounded, Value::SignedInt(7), true),
             (&integer, Value::UnsignedInt(u128::MAX), false),
-            (&integer, Value::Float(7.0), false),
+            (&integer, Value::Float(7.0), true),
+            (&integer, Value::Float(7.5), false),
             (&integer, Value::String("7".into()), false),
             (&natural, Value::SignedInt(-7), false),
+            (&natural, Value::SignedInt(7), true),
+            (&natural, Value::Float(7.0), true),
+            (&natural, Value::Float(4.3), false),
+            (&float, Value::UnsignedInt(7), true),
+            (&float, Value::UnsignedInt((1 << 53) + 1), false),
+            (&byte, Value::Float(7.0), true),
+            (&byte, Value::Float(4.3), false),
+            (&byte, Value::UnsignedInt(300), false),
         ] {
             let mut row = Match::new();
             row.bind(&Term::var("x"), value.clone())?;

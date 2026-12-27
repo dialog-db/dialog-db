@@ -101,6 +101,7 @@ static BRANCH_REVISION_ATTR: LazyLock<Relation> =
     LazyLock::new(|| the!("dialog.branch/revision").into());
 static BRANCH_TREE_ATTR: LazyLock<Relation> = LazyLock::new(|| the!("dialog.branch/tree").into());
 
+pub(crate) use dialog_corpus::is_layer;
 pub use dialog_corpus::{MEMORY, memory_layer};
 
 /// The name of the layer every stack mints: in memory, the stack's
@@ -159,12 +160,6 @@ impl Scheme {
             None
         }
     }
-}
-
-/// Whether `layer` names a layer at all: one under [`MEMORY`],
-/// [`SESSION`] or [`CHANNEL`].
-pub(crate) fn is_layer(layer: &Entity) -> bool {
-    Scheme::of(layer).is_some()
 }
 
 /// Whether `layer` names a channel: [`CHANNEL`] or `channel:<name>`.
@@ -818,7 +813,7 @@ pub(crate) fn refuse_layered_declarations(
             let recorded = |value: &Value| stack && *layer == own && is_discovery(of, value);
             match change {
                 Change::Assert(value, _) if recorded(value) => {}
-                Change::Assert(..) => {
+                Change::Assert(..) | Change::AssertThrough(..) => {
                     return Err(CommitError::InvalidPlacement {
                         attribute: format!("dialog.layer/type of {of}"),
                         value: format!(
@@ -836,7 +831,7 @@ pub(crate) fn refuse_layered_declarations(
                         ),
                     });
                 }
-                Change::Retract(_) => {}
+                Change::Retract(_) | Change::RetractThrough(..) => {}
             }
         }
     }
@@ -1048,7 +1043,7 @@ impl Layers {
             if *the != type_attr {
                 continue;
             }
-            let (Change::Assert(value, _) | Change::Retract(value)) = change;
+            let value = change.value();
             let Some(kind) = scheme(entity, value)? else {
                 if let Some(layer) = LegacyLayer::declared(entity, value)
                     && !self.legacy.contains(&layer)
@@ -1058,7 +1053,7 @@ impl Layers {
                 continue;
             };
             match change {
-                Change::Retract(_) => {
+                Change::Retract(_) | Change::RetractThrough(..) => {
                     if self.declared.get(entity) == Some(&kind) {
                         self.declared.remove(entity);
                     }

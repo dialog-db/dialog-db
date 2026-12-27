@@ -43,7 +43,9 @@ use dialog_effects::authority::Attest;
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::Publish;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt as _};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use dialog_corpus::{Entity, Relation, Statement, Value, ValueDataType, memory_layer};
@@ -59,6 +61,8 @@ use dialog_repository::{
 use crate::live::gather;
 use crate::live::{Live, LiveError, Reader};
 use crate::store::{LeftOut, Read, Rows};
+use crate::view::leveled::{CHAINS_AT_ONCE, Leveled};
+use crate::view::shape::Subscription;
 use crate::written::Segment;
 use crate::{Analyzer, Checked, Diagnostic, Error, Step, Syntax};
 
@@ -214,13 +218,16 @@ impl DocumentReport {
     /// transaction [tell](Transaction::tell), and calls this once it has
     /// committed.
     pub fn told(&mut self, retractions: Vec<Retraction>) {
-        let found: HashMap<(Cell, Value), bool> = retractions
+        let found: HashMap<(Cell, Value), Retraction> = retractions
             .into_iter()
             .map(|told| {
-                let cell = (told.layer, told.fact.the, told.fact.of);
-                ((cell, told.fact.is), told.held)
+                let fact = told.fact.clone();
+                let cell = (told.layer.clone(), fact.the, fact.of);
+                ((cell, fact.is), told)
             })
             .collect();
+        // How many retractions of each fact the forms before made.
+        let mut made: HashMap<(Cell, Value), usize> = HashMap::new();
         let mut written = Written::default();
         let layer = |fact: &Attribution| fact.layer.clone().unwrap_or_else(memory_layer);
         for form in &mut self.forms {
@@ -238,10 +245,14 @@ impl DocumentReport {
                         let (stored, absent): (Vec<_>, Vec<_>) =
                             facts.with.into_iter().partition(|fact| {
                                 let layer = layer(fact);
-                                let left = written.retract(&layer, &this, fact);
-                                let cell = (layer, fact.the.clone(), this.clone());
-                                left.or_else(|| found.get(&(cell, fact.is.clone())).copied())
-                                    .unwrap_or(true)
+                                let cell = (layer.clone(), fact.the.clone(), this.clone());
+                                let at = (cell, fact.is.clone());
+                                let told = found.get(&at);
+                                let made = made.entry(at).or_default();
+                                let said = told.and_then(|told| *told.each.get(*made)?);
+                                *made += 1;
+                                let left = written.retract(&layer, &this, fact, said);
+                                left.or_else(|| told.map(|told| told.held)).unwrap_or(true)
                             });
                         let facts = |with| ConceptStatement {
                             this: this.clone(),
@@ -274,15 +285,22 @@ struct Written(HashMap<Cell, Left>);
 struct Left {
     /// Whether each value a form wrote is there.
     values: HashMap<Value, bool>,
-    /// The strata a form gave one value, so that no other of them is there.
-    replaced: HashSet<ValueDataType>,
+    /// The last value a form asserted of each stratum, which a read of one
+    /// value returns and the next assertion of one takes the place of.
+    last: HashMap<ValueDataType, Value>,
 }
 
 impl Left {
-    /// Whether `value` is there, `None` where no form says.
-    fn holds(&self, value: &Value) -> Option<bool> {
-        let replaced = || self.replaced.contains(&value.stratum()).then_some(false);
-        self.values.get(value).copied().or_else(replaced)
+    /// Whether a retraction of `fact` finds what it names, `None` where no
+    /// form says. Of one value that is the last alone.
+    fn holds(&self, fact: &Attribution) -> Option<bool> {
+        let written = |value: &Value| self.values.get(value).copied();
+        match self.last.get(&fact.is.stratum()) {
+            Some(last) if fact.cardinality == Cardinality::One => {
+                Some(last.reads_through(&fact.is, fact.lens) && written(last) == Some(true))
+            }
+            _ => written(&fact.is),
+        }
     }
 }
 
@@ -291,27 +309,39 @@ impl Written {
     fn assert(&mut self, layer: &Entity, this: &Entity, fact: &Attribution) {
         let cell = (layer.clone(), fact.the.clone(), this.clone());
         let left = self.0.entry(cell).or_default();
-        if fact.cardinality == Cardinality::One {
-            // It takes the place of any other of its stratum.
-            let stratum = fact.is.stratum();
-            left.values.retain(|value, _| value.stratum() != stratum);
-            left.replaced.insert(stratum);
+        let last = left.last.insert(fact.is.stratum(), fact.is.clone());
+        if fact.cardinality == Cardinality::One
+            && let Some(last) = last
+        {
+            left.values.insert(last, false);
         }
         left.values.insert(fact.is.clone(), true);
     }
 
     /// `fact` of `this` retracted from `layer`: whether it was there, `None`
-    /// where only the commit knows.
-    fn retract(&mut self, layer: &Entity, this: &Entity, fact: &Attribution) -> Option<bool> {
+    /// where only the commit knows. `said` is what the commit says of this
+    /// very retraction, which goes before what the forms do.
+    fn retract(
+        &mut self,
+        layer: &Entity,
+        this: &Entity,
+        fact: &Attribution,
+        said: Option<bool>,
+    ) -> Option<bool> {
         let cell = (layer.clone(), fact.the.clone(), this.clone());
         let left = self.0.entry(cell).or_default();
-        let held = left.holds(&fact.is);
-        left.values.insert(fact.is.clone(), false);
+        let held = said.or_else(|| left.holds(fact));
+        if held != Some(false) {
+            let last = left.last.get(&fact.is.stratum());
+            let last = last.filter(|_| fact.cardinality == Cardinality::One);
+            let taken = last.unwrap_or(&fact.is).clone();
+            left.values.insert(taken, false);
+        }
         let session = |layer: &Entity| layer.as_str().starts_with(SESSION);
         // One from a session layer hides the fact in the layers beneath.
         let beneath = || {
             let there = self.0.iter().any(|((at, the, of), left)| {
-                !session(at) && *the == fact.the && of == this && left.holds(&fact.is) == Some(true)
+                !session(at) && *the == fact.the && of == this && left.holds(fact) == Some(true)
             });
             there.then_some(true)
         };
@@ -352,7 +382,8 @@ pub enum Did {
     Retracted(ConceptStatement),
     /// Facts retracted that were not stored in the layer the retraction
     /// names, nor, where that is a session layer, read in the primary or a
-    /// durable layer, each with it: nothing was taken for them, which is no
+    /// durable layer, each with it, and of a relation of one value the facts
+    /// that were not its last: nothing was taken for them, which is no
     /// error. A fact a rule derives is one, and still reads: retract what it
     /// is derived from, or the rule. A session layer keeps the retraction of
     /// one no rule derives, and today goes on hiding the fact when it is
@@ -432,6 +463,8 @@ pub enum Installation {
     Deduction,
     /// A rule that writes when its premises come to hold.
     Induction,
+    /// A rule about syntax: what a form of its operator stands for.
+    Syntax,
     /// A concept marked as a command's: its facts hold for one round.
     Transient,
 }
@@ -563,6 +596,11 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             }
             Step::Induce(rule) => {
                 did.push(Did::Installed(Installation::Induction, Some(rule.this())));
+                transaction.assert((**rule).clone())
+            }
+            Step::Syntax(rule) => {
+                let entity = rule.entity().clone();
+                did.push(Did::Installed(Installation::Syntax, Some(entity)));
                 transaction.assert((**rule).clone())
             }
             Step::Transient(concept) => {
@@ -860,11 +898,134 @@ pub struct FormAnswer {
     pub left_out: Vec<LeftOut>,
 }
 
+/// How many of a document's queries, selects and views are read at once: a
+/// document may hold any number.
+///
+/// It multiplies with how many lists of one page are ([`CHAINS_AT_ONCE`]):
+/// 64 pages of 16 lists would be 1,024 reads at once. Where a document's
+/// views have more than [`LISTS_AT_ONCE`] lists, each reads fewer of its own
+/// together ([`chains_at_once`]).
+const READS_AT_ONCE: usize = 64;
+
+/// How many lists of all the views read at once are read together. Over six
+/// connections more were no faster: 64 pages of 16 lists take as long 2
+/// lists of each at once as 16.
+const LISTS_AT_ONCE: usize = 128;
+
+/// How many lists of each of `views` are read at once: as many as a view
+/// read alone, unless they have too many together.
+fn chains_at_once<'a>(views: impl Iterator<Item = &'a Subscription>) -> usize {
+    let (views, lists) = views.fold((0, 0), |(views, lists), view| {
+        (views + 1, lists + view.shaped.count())
+    });
+    match lists <= LISTS_AT_ONCE {
+        true => CHAINS_AT_ONCE,
+        false => (LISTS_AT_ONCE / READS_AT_ONCE.min(views)).min(CHAINS_AT_ONCE),
+    }
+}
+
+/// What one step that asks answers, and what its reads left out.
+type Answered = Result<(Vec<Syntax>, Vec<LeftOut>), LiveError>;
+
+/// What `asked`, the step at `step`, answers, `chains` lists of a view read
+/// at once.
+async fn ask<S: Read<E>, E: Reader>(
+    store: &S,
+    live: &Live,
+    step: usize,
+    asked: &Step,
+    chains: usize,
+    env: &E,
+) -> (usize, Answered) {
+    let answered = match asked {
+        Step::Query(query) => rows(store, query, env)
+            .await
+            .map(|read| (read.rows, read.left_out)),
+        Step::Subscribed(view) => match view.leveled(live) {
+            Ok(mut leveled) => view.answer_from(&mut leveled, env, chains).await,
+            Err(error) => Err(error),
+        },
+        _ => Ok((Vec::new(), Vec::new())),
+    };
+    (step, answered)
+}
+
+/// What `view`, the step at `step`, answers through `leveled`, its levels,
+/// `chains` lists of it read at once.
+async fn poll<E: Reader>(
+    step: usize,
+    view: &Subscription,
+    leveled: &mut Leveled,
+    chains: usize,
+    env: &E,
+) -> (usize, Answered) {
+    (step, view.answer_from(leveled, env, chains).await)
+}
+
+/// Whether `error` is of the store or the network, and so may not come again:
+/// not of what the step asks.
+fn may_pass(error: &LiveError) -> bool {
+    matches!(
+        error,
+        LiveError::Evaluation(EvaluationError::Store(_) | EvaluationError::UnreadLayer { .. })
+    )
+}
+
+/// What each of `asks`, steps that ask, answers. None reads what another
+/// answers, so they are read together, a bounded number at once.
+async fn ask_together<'a, S, E>(
+    store: &S,
+    live: &Live,
+    asks: impl Iterator<Item = (usize, &'a Step)> + Clone,
+    env: &E,
+) -> BTreeMap<usize, Answered>
+where
+    S: Read<E> + dialog_common::ConditionalSync,
+    E: Reader,
+{
+    let chains = chains_at_once(asks.clone().filter_map(|(_, asked)| match asked {
+        Step::Subscribed(view) => Some(&**view),
+        _ => None,
+    }));
+    // Those that lay a fold on the session overlay wait for the others:
+    // laying one moves the session, which a view reads again for.
+    let mut plain = Vec::new();
+    let mut laying = Vec::new();
+    for (step, asked) in asks {
+        match asked {
+            Step::Subscribed(view) if !view.shaped.laid.is_empty() => laying.push((step, view)),
+            _ => plain.push(Box::pin(ask(store, live, step, asked, chains, env))),
+        }
+    }
+    let mut read: BTreeMap<usize, Answered> =
+        stream::iter(plain).buffered(READS_AT_ONCE).collect().await;
+    for together in laying.chunks(READS_AT_ONCE) {
+        // Every fold is laid before any view is read, and taken off once
+        // all have been.
+        let mut views = Vec::with_capacity(together.len());
+        for (step, view) in together {
+            match view.leveled(live) {
+                Ok(leveled) => views.push((*step, view, leveled)),
+                Err(error) => {
+                    read.insert(*step, Err(error));
+                }
+            }
+        }
+        let mut polls = Vec::with_capacity(views.len());
+        for (step, view, leveled) in &mut views {
+            polls.push(Box::pin(poll(*step, view, leveled, chains, env)));
+        }
+        read.extend(join_all(polls).await);
+    }
+    read
+}
+
 /// The answers to the queries, selects and views of `checked`, form by
 /// form, read from `store` as it stands: after the caller committed
 /// what [`stage`] staged, what the whole document left. A form that
 /// cannot be answered says why in its own entry, and the forms after it
-/// are answered still.
+/// are answered still. They are read together, a bounded number at once,
+/// and those that fail on the store or the network once more.
 ///
 /// `store` is a [`Branch`] or a [`Stack`](dialog_repository::Stack) over
 /// one. A document staged through a stack is answered through the same
@@ -877,21 +1038,40 @@ where
     E: Reader,
 {
     let live: Live = store.into();
+    let no_names = BTreeMap::new();
+    let asks = || {
+        checked
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| matches!(step, Step::Query(_) | Step::Subscribed(_)))
+    };
+    let mut read = ask_together(store, &live, asks(), env).await;
+    // Steps read together share the request for a block, and so its failure.
+    // Those it failed are read once more, together, so that one request
+    // dropped fails none of them. Once: a link that is down stays down.
+    let failed: BTreeSet<usize> = read
+        .iter()
+        .filter(|(_, answered)| matches!(answered, Err(error) if may_pass(error)))
+        .map(|(step, _)| *step)
+        .collect();
+    if !failed.is_empty() {
+        let again = asks().filter(|(step, _)| failed.contains(step));
+        read.extend(ask_together(store, &live, again, env).await);
+    }
     let mut answers = Answers::default();
-    for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
-        let no_names = BTreeMap::new();
-        let (answered, left_out, names) = match step {
-            Step::Query(query) => match rows(store, query, env).await {
-                Ok(read) => (Ok(read.rows), read.left_out, &query.names),
-                Err(error) => (Err(error), Vec::new(), &query.names),
-            },
-            Step::Subscribed(subscription) => {
-                match subscription.answer_reported(&live, env).await {
-                    Ok((rows, left_out)) => (Ok(rows), left_out, &no_names),
-                    Err(error) => (Err(error), Vec::new(), &no_names),
-                }
-            }
-            _ => continue,
+    for (step, asked) in asks() {
+        let Some(at) = checked.step_forms.get(step) else {
+            continue;
+        };
+        let (answered, left_out) = match read.remove(&step) {
+            Some(Ok((rows, left_out))) => (Ok(rows), left_out),
+            Some(Err(error)) => (Err(error), Vec::new()),
+            None => continue,
+        };
+        let names = match asked {
+            Step::Query(query) => &query.names,
+            _ => &no_names,
         };
         for left in &left_out {
             let diagnostic = Diagnostic::left_out(

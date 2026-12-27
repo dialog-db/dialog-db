@@ -4,6 +4,8 @@
 //! storage, a block from a peer) and answers `None` for bytes it cannot
 //! read, never panicking and never reading past the end.
 
+use std::ops::Range;
+
 use super::encode::TOKEN_REF;
 use crate::ValueDataType;
 
@@ -213,4 +215,62 @@ fn scalar_terminated(kind: u8) -> bool {
     ]
     .iter()
     .any(|t| t.byte() == kind)
+}
+
+/// A value in a sequence: the place in the table of the scalar it names, or
+/// where the body of the composite nested there starts.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Slot {
+    /// A scalar.
+    Atom(usize),
+    /// A nested composite.
+    Nested(usize),
+}
+
+/// The parts of a sequence of a composite that was checked already, in order:
+/// each its key's place in the table, in a map, and its value.
+pub(super) struct Parts<'a> {
+    bytes: &'a [u8],
+    keyed: bool,
+    span: Range<usize>,
+}
+
+impl<'a> Parts<'a> {
+    /// The parts in `span` of `bytes`, which are entries where they are
+    /// `keyed`.
+    pub fn new(bytes: &'a [u8], keyed: bool, span: Range<usize>) -> Self {
+        Parts { bytes, keyed, span }
+    }
+
+    fn read(&mut self) -> Option<(Option<usize>, Slot)> {
+        let (key, at) = match self.keyed {
+            true => {
+                read_varint(self.bytes, self.span.start).map(|(key, after)| (Some(key), after))?
+            }
+            false => (None, self.span.start),
+        };
+        let (slot, end) = if *self.bytes.get(at)? == ValueDataType::Composite.byte() {
+            (Slot::Nested(at + 1), seq(self.bytes, at + 1)?.end)
+        } else {
+            let (atom, end) = read_varint(self.bytes, at + 1)?;
+            (Slot::Atom(atom), end)
+        };
+        self.span.start = end;
+        Some((key, slot))
+    }
+}
+
+impl Iterator for Parts<'_> {
+    type Item = (Option<usize>, Slot);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.span.is_empty() {
+            return None;
+        }
+        // It was checked when it was read, or written here.
+        Some(
+            self.read()
+                .expect("a composite reads back as it was written"),
+        )
+    }
 }
