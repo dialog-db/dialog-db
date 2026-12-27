@@ -2191,6 +2191,51 @@ rows silently.
 
 - Nothing stored is rewritten, and no rule changes its identity.
 
+### Breaking: the greatest or the least of a listing's cases is refused
+
+[#2153](https://github.com/dialog-db/dialog-db/pull/2153), for [#1195](https://github.com/dialog-db/dialog-db/issues/1195).
+
+`(max ?p)` and `(min ?p)`, where `?p` is one of the cases `[:low :mid :high]`,
+are refused at the check, in a head, a premise, a select, an effect and a view.
+They were taken, and answered by the names: `:mid` was the greatest of the
+three. A listing means the same in any order, so it does not say which of its
+cases is the greatest.
+
+What this changes for you:
+
+- To show the first case that holds, give each case a number. One rule for each
+  case concludes it into a starred relation, and one rule elects by the number:
+
+  ```clj
+  (claim :space/case* :the my.space/case :as {:rank natural :state entity})
+  (claim :space/picked :the my.space/picked :as {:rank natural :state entity})
+  (claim :space/state :the my.space/state :as [:seeding :held :remote])
+  (assert (?s :space/case* {:rank 0 :state :seeding}) (?s :space/seeding true))
+  (assert (?s :space/case* {:rank 1 :state :held}) (?s :space/held true))
+  (assert (?s :space/picked {:rank (min ?r) :state ?c}) (?s :space/case* {:rank ?r :state ?c}))
+  (assert (?s :space/state ?c) (?s :space/picked {:state ([:seeding :held :remote] ?c)}))
+  ```
+
+- The new error is `Error::Unranked`, `unranked` where a check reports its kind.
+- `(max ?item :by ?rank)` is refused where `?rank` is such a case, and taken
+  where it has an order.
+- A pick by the value itself into a claim that lists its cases, `(assert (?t
+  :my/state (max ?p)) …)`, is refused whatever `?p` is read as.
+- What is claimed as `entity` or `keyword` is elected by its name, as before.
+- Nothing is refused through a concept no claim is written for: its cases are
+  not known where it is read.
+
+Why: a program that expects the order of the listing got a wrong answer and no
+error. A ranking by the listing may be written later, and what is refused now
+leaves its meaning open.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A stored rule that elects among a listing's cases
+  runs as it did, by their names, and an older release reads it. Its text is
+  refused when it is submitted again: write it with numbers, and retract the
+  stored one. Nothing reports such a rule yet, one a peer wrote included.
+
 ### A list pattern says the last items of a list
 
 A list pattern (`dialog-query`, `ListPattern`) may name items after its run:
@@ -2278,51 +2323,6 @@ told the next is a round for each.
 #### Compatibility and migration
 
 - Nothing stored or synced changes, and there is nothing to run.
-
-### Breaking: the greatest or the least of a listing's cases is refused
-
-[#2153](https://github.com/dialog-db/dialog-db/pull/2153), for [#1195](https://github.com/dialog-db/dialog-db/issues/1195).
-
-`(max ?p)` and `(min ?p)`, where `?p` is one of the cases `[:low :mid :high]`,
-are refused at the check, in a head, a premise, a select, an effect and a view.
-They were taken, and answered by the names: `:mid` was the greatest of the
-three. A listing means the same in any order, so it does not say which of its
-cases is the greatest.
-
-What this changes for you:
-
-- To show the first case that holds, give each case a number. One rule for each
-  case concludes it into a starred relation, and one rule elects by the number:
-
-  ```clj
-  (claim :space/case* :the my.space/case :as {:rank natural :state entity})
-  (claim :space/picked :the my.space/picked :as {:rank natural :state entity})
-  (claim :space/state :the my.space/state :as [:seeding :held :remote])
-  (assert (?s :space/case* {:rank 0 :state :seeding}) (?s :space/seeding true))
-  (assert (?s :space/case* {:rank 1 :state :held}) (?s :space/held true))
-  (assert (?s :space/picked {:rank (min ?r) :state ?c}) (?s :space/case* {:rank ?r :state ?c}))
-  (assert (?s :space/state ?c) (?s :space/picked {:state ([:seeding :held :remote] ?c)}))
-  ```
-
-- The new error is `Error::Unranked`, `unranked` where a check reports its kind.
-- `(max ?item :by ?rank)` is refused where `?rank` is such a case, and taken
-  where it has an order.
-- A pick by the value itself into a claim that lists its cases, `(assert (?t
-  :my/state (max ?p)) …)`, is refused whatever `?p` is read as.
-- What is claimed as `entity` or `keyword` is elected by its name, as before.
-- Nothing is refused through a concept no claim is written for: its cases are
-  not known where it is read.
-
-Why: a program that expects the order of the listing got a wrong answer and no
-error. A ranking by the listing may be written later, and what is refused now
-leaves its meaning open.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten. A stored rule that elects among a listing's cases
-  runs as it did, by their names, and an older release reads it. Its text is
-  refused when it is submitted again: write it with numbers, and retract the
-  stored one. Nothing reports such a rule yet, one a peer wrote included.
 
 ### A query layer keeps the store its queries read its changes from
 
