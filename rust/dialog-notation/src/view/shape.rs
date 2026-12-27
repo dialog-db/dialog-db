@@ -39,6 +39,7 @@ use super::lower::{Hole, Level, Line};
 use super::mount::{Chain, Edit, Holes, Path, RowKey};
 use super::plan::{Condition, Layer, Layered, Why};
 use crate::Error;
+use crate::primitive::{IN, OPTIONAL};
 use crate::syntax::{Parameters, Syntax};
 
 mod said;
@@ -284,7 +285,7 @@ pub enum ShapeError {
     /// selected or subscribed to. No document is known to reach it: what
     /// an author can write that a level cannot take is refused before a
     /// shape is laid out, by its own variant (a rule's premise asking a
-    /// formula of the notation's, `syntax/read`, is `Error::Unsupported`).
+    /// formula of the notation's, `syntax-read`, is `Error::Unsupported`).
     /// It is the check's last guard that a shape it keeps is kept.
     #[error("the value cannot be kept by the engine's levels: {0}")]
     Unlowered(String),
@@ -314,18 +315,18 @@ pub enum ShapeError {
         /// The relation.
         relation: String,
     },
-    /// A select or a call of a rule kept as a shape that reads it in a
-    /// layer a variable names: a shape's body is read in one layer the
-    /// read names by a constant, or across every layer, and a variable
-    /// would read it in one layer nothing says.
+    /// A select or a call of a rule kept as a shape that reads it in the
+    /// channel: a shape is concluded, and nothing concluded is in a layer.
+    /// Any other layer is refused as the read is resolved,
+    /// [`Error::InNoLayer`].
     #[error(
-        "{relation} is kept as a shape, and is read `:in {layer}`: a shape is read in a layer a \
-         constant names, `:in :session`, or across every layer, `:in _`"
+        "{relation} holds only what a view concludes, which is in no layer, so no read of it \
+         `:in {layer}` finds any: write `:in {layer}` on the premises of its definition"
     )]
-    LayerVariable {
+    InNoLayer {
         /// The shaped rule's relation.
         relation: String,
-        /// The layer variable, as written.
+        /// The layer, as written.
         layer: String,
     },
 }
@@ -365,7 +366,7 @@ impl ShapeError {
             | ShapeError::Unrooted(_)
             | ShapeError::Stored { .. }
             | ShapeError::Redefined { .. }
-            | ShapeError::LayerVariable { .. }) => other,
+            | ShapeError::InNoLayer { .. }) => other,
         }
     }
 }
@@ -399,15 +400,9 @@ fn unplaceable(markup: &Syntax) -> Option<ShapeError> {
         // A vector of rows, the whole of a read placed in markup, is no
         // element: the lay-out refuses it, `Unplaced`, naming what it is.
         Syntax::Tuple(items) if items.first().is_some_and(is_repeat) => None,
-        Syntax::Tuple(items) => items.iter().enumerate().find_map(|(at, item)| match item {
-            Syntax::Reference(name) if name == crate::pattern::REST => {
-                let next = items
-                    .get(at + 1)
-                    .map(ToString::to_string)
-                    .unwrap_or_default();
-                Some(ShapeError::Malformed(
-                    format!("... {next}").trim_end().to_string(),
-                ))
+        Syntax::Tuple(items) => items.iter().find_map(|item| match item {
+            _ if crate::pattern::rest_of(item).is_some() => {
+                Some(ShapeError::Malformed(item.to_string()))
             }
             _ => unplaceable(item),
         }),
@@ -585,12 +580,11 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
         {
             value = shown;
             if let Syntax::Application(_, operand) = &premises[at]
-                && let Some(Syntax::Application(_, wrapper)) = operand.terms.get(&label)
-                && let [inner] = wrapper.items.as_slice()
+                && let Some(required) = operand.terms.get(&label).and_then(required)
             {
                 let mut read = premises[at].clone();
                 if let Syntax::Application(_, operand) = &mut read {
-                    operand.terms.insert(label, filled(inner, &renamed));
+                    operand.terms.insert(label, filled(&required, &renamed));
                 }
                 premises.push(read);
             }
@@ -602,13 +596,35 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
         }
         value = shown;
         if let Syntax::Application(_, operand) = &mut premises[at]
-            && let Some(Syntax::Application(_, wrapper)) = operand.terms.get(&label).cloned()
-            && let [inner] = wrapper.items.as_slice()
+            && let Some(required) = operand.terms.get(&label).and_then(required)
         {
-            operand.terms.insert(label, inner.clone());
+            operand.terms.insert(label, required);
         }
     }
     (value, premises)
+}
+
+/// `term`, a field read optional, read as required: `(:optional …)` taken
+/// off, under the layer the read names where it names one. `None` for any
+/// other term.
+fn required(term: &Syntax) -> Option<Syntax> {
+    let Syntax::Application(operator, wrapper) = term else {
+        return None;
+    };
+    let [inner] = wrapper.items.as_slice() else {
+        return None;
+    };
+    match operator.as_label()? {
+        OPTIONAL => Some(inner.clone()),
+        IN => Some(Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: vec![required(inner)?],
+                terms: wrapper.terms.clone(),
+            },
+        )),
+        _ => None,
+    }
 }
 
 /// The field and the variable of `premise` where it reads one field
@@ -617,17 +633,13 @@ fn optional_read(premise: &Syntax) -> Option<(String, String)> {
     let Syntax::Application(_, operand) = premise else {
         return None;
     };
-    operand.terms.iter().find_map(|(label, term)| match term {
-        Syntax::Application(operator, wrapper)
-            if operator.as_label() == Some("optional") && wrapper.items.len() == 1 =>
-        {
-            match names(&wrapper.items[0]).as_slice() {
-                [variable] => Some((label.clone(), variable.clone())),
-                _ => None,
-            }
-        }
-        _ => None,
-    })
+    operand
+        .terms
+        .iter()
+        .find_map(|(label, term)| match names(&required(term)?).as_slice() {
+            [variable] => Some((label.clone(), variable.clone())),
+            _ => None,
+        })
 }
 
 /// The field, the member and the variable of `premise` where it reads a
@@ -653,11 +665,14 @@ fn optional_member(premise: &Syntax) -> Option<(String, Syntax, String)> {
 }
 
 /// The record a field's term reads, under the wrappers a read puts
-/// around it, `(:one {…})`.
+/// around it, `(:one {…})`, the layer it names among them.
 fn record_of(term: &Syntax) -> Option<&Syntax> {
     match term {
         Syntax::Map(_) => Some(term),
-        Syntax::Application(_, wrapper) if wrapper.items.len() == 1 && wrapper.terms.is_empty() => {
+        Syntax::Application(operator, wrapper)
+            if wrapper.items.len() == 1
+                && (wrapper.terms.is_empty() || operator.as_label() == Some(IN)) =>
+        {
             record_of(&wrapper.items[0])
         }
         _ => None,
@@ -1189,39 +1204,6 @@ impl Shaped {
         })
     }
 
-    /// The same rule read within `layer` ([`within`]): each premise
-    /// naming no layer read in it. Reading it so changes no variable, so
-    /// its parts, levels and chains stand as they are.
-    pub(crate) fn within(&self, layer: &Syntax) -> Self {
-        let mut shaped = self.clone();
-        // Each premise is read within the layer once: a part's premises
-        // and a level's conditions are premises of the rule's, held again.
-        let read: Vec<(Syntax, Syntax)> = self
-            .premises
-            .iter()
-            .map(|premise| (premise.clone(), within(premise, layer)))
-            .collect();
-        let placed = |premise: &Syntax| -> Syntax {
-            read.iter()
-                .find(|(held, _)| held == premise)
-                .map_or_else(|| within(premise, layer), |(_, placed)| placed.clone())
-        };
-        for premise in &mut shaped.premises {
-            *premise = placed(premise);
-        }
-        for part in &mut shaped.parts {
-            for premise in &mut part.premises {
-                *premise = placed(premise);
-            }
-        }
-        for level in &mut shaped.layers {
-            for condition in &mut level.conditions {
-                condition.premise = placed(&condition.premise);
-            }
-        }
-        shaped
-    }
-
     /// What the queries of its levels are made of.
     pub fn layered(&self) -> Layered<'_> {
         Layered {
@@ -1468,6 +1450,9 @@ fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)>
             (crate::primitive::IN, Some(at)) if inner.terms.len() == 1 && layer.is_none() => {
                 layer = Some(at);
             }
+            (crate::primitive::CHANNEL, None) if inner.terms.is_empty() && layer.is_none() => {
+                layer = Some(wrapper);
+            }
             _ if inner.terms.is_empty() => {}
             _ => break,
         }
@@ -1476,90 +1461,35 @@ fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)>
     Some((format!("{domain}/{name}"), subject, term, layer))
 }
 
-/// `premise`, a premise of a rule kept as a shape as the engine reads
-/// one, read within `layer`: a read naming no layer is read in it, and a
-/// read naming one, `(:in … at: :session)` or the channel, keeps it, at
-/// any depth of `(unless …)` (decision A', taken by agents 2026-12-20, to
-/// confirm: a placed shape read `:in` a layer is its body read within
-/// it, as a concept read so is evaluated within it). A gathered read,
-/// `(distinct ?t)`, names no layer as the engine reads it, and is left
-/// as it is; so is any premise that is no read. A blank layer is every
-/// layer, and is said, `(:in … at: _)`: a read left saying none would be
-/// read in the layer its reader is.
-pub(crate) fn within(premise: &Syntax, layer: &Syntax) -> Syntax {
-    let Syntax::Application(operator, operand) = premise else {
-        return premise.clone();
-    };
-    let Syntax::Reference(word) = &**operator else {
-        return premise.clone();
-    };
-    if word == "unless" {
-        return Syntax::Application(
-            operator.clone(),
-            Parameters {
-                items: operand
-                    .items
-                    .iter()
-                    .map(|item| within(item, layer))
-                    .collect(),
-                terms: operand.terms.clone(),
-            },
-        );
-    }
-    let ([_], 1) = (operand.items.as_slice(), operand.terms.len()) else {
-        return premise.clone();
-    };
-    // A formula is written as a read is, `(<= ?lo "": ?k)`: only a read
-    // names a layer. A read's operator is a domain, which holds a `.` and
-    // no `/` (`phase::claim::attribute_shape`); a formula's is a name,
-    // `math/sum`, or a sign, `<=`.
-    if !word.contains('.') || word.contains('/') {
-        return premise.clone();
-    }
-    let mut operand = operand.clone();
-    for term in operand.terms.values_mut() {
-        *term = layered_term(term, layer);
-    }
-    Syntax::Application(operator.clone(), operand)
+/// Whether a read `:in` `layer` finds what is concluded: one of every
+/// layer, or of the primary, which a read naming no layer is.
+fn everywhere(layer: &Syntax) -> bool {
+    *layer == Syntax::Blank || layer.as_label() == Some(crate::primitive::MEMORY)
 }
 
-/// A read's term, as [`within`] reads it in `layer`.
-fn layered_term(term: &Syntax, layer: &Syntax) -> Syntax {
-    let word = match term {
-        Syntax::Application(wrapper, _) => match &**wrapper {
-            Syntax::Constant(Value::Entity(label)) => label.as_str().strip_suffix(':'),
-            _ => None,
-        },
-        _ => None,
-    };
-    match (word, term) {
-        // An entry's key wraps the layer, as the engine reads one.
-        (Some("entry"), Syntax::Application(wrapper, inner)) => Syntax::Application(
-            wrapper.clone(),
-            Parameters {
-                items: inner
-                    .items
-                    .iter()
-                    .map(|item| layered_term(item, layer))
-                    .collect(),
-                terms: inner.terms.clone(),
-            },
-        ),
-        (Some(word), _) if word == crate::primitive::IN || word == crate::primitive::CHANNEL => {
-            term.clone()
-        }
-        (Some("distinct"), _) => term.clone(),
-        _ if crate::phase::wrapped(term, "distinct").is_some() => term.clone(),
-        _ => match crate::syntax::entity(&format!("{}:", crate::primitive::IN)) {
-            Ok(label) => Syntax::Application(
-                Box::new(Syntax::Constant(label)),
-                Parameters {
-                    items: vec![term.clone()],
-                    terms: BTreeMap::from([("at".into(), layer.clone())]),
-                },
-            ),
-            Err(_) => term.clone(),
-        },
+impl Shaped {
+    /// What to write to join on what this value gathers, `(count ?x)`: a
+    /// concept of the values, gathered where a premise reads it. The premise
+    /// the shape gathers in may not say it itself, where what it gathers is
+    /// a subject, a member or a key. `None` where the value itself gathers
+    /// nothing: what a row of it gathers is of the row.
+    pub(crate) fn instead(&self) -> Option<String> {
+        let gathers = self.parts.iter().filter(|part| part.parent == Some(0));
+        let words: BTreeSet<&str> = gathers
+            .filter_map(|part| Some(part.gather?.word()))
+            .collect();
+        let each = |form: &dyn Fn(&str) -> String| {
+            let forms: Vec<String> = words.iter().map(|word| form(word)).collect();
+            forms.join(" or ")
+        };
+        (!words.is_empty()).then(|| {
+            format!(
+                ": to join on what {} gives, have a concept of what it gathers, \
+                 `(concept (?s :name/each* ?x) \u{2026})`, and gather that where it is read, {}",
+                each(&|word| format!("`({word} ?x)`")),
+                each(&|word| format!("`(?s :name/each* ({word} ?n))`")),
+            )
+        })
     }
 }
 
@@ -1757,8 +1687,8 @@ impl Subscription {
     /// `tree`, where it is a select whose one read is of a relation of
     /// `shapes`, as the analyzer writes one: `(rule (report READ) READ)`.
     ///
-    /// A select naming its layer by a variable is refused,
-    /// [`ShapeError::LayerVariable`].
+    /// A select naming a layer other than the primary is refused,
+    /// [`ShapeError::InNoLayer`].
     pub(crate) fn of(
         tree: &Syntax,
         shapes: &BTreeMap<String, Shaped>,
@@ -1781,20 +1711,14 @@ impl Subscription {
         }
         let (relation, subject, value, layer) = read_of(read)?;
         let shaped = shapes.get(&relation)?;
-        if let Some(Syntax::Variable(name)) = layer {
-            return Some(Err(ShapeError::LayerVariable {
+        if let Some(layer) = layer.filter(|layer| !everywhere(layer)) {
+            return Some(Err(ShapeError::InNoLayer {
                 relation,
-                layer: format!("?{name}"),
+                layer: layer.to_string(),
             }));
         }
-        // A select names its layer, `:in :memory` where it names none:
-        // the shape's body is read within it.
-        let shaped = match layer {
-            Some(layer) => shaped.within(layer),
-            None => shaped.clone(),
-        };
         Some(Ok(Self {
-            shaped,
+            shaped: shaped.clone(),
             subject: subject.clone(),
             value: value.clone(),
             said: None,
@@ -1990,10 +1914,10 @@ pub(crate) fn called(
             kept.push(premise.clone());
             continue;
         };
-        if let Some(Syntax::Variable(name)) = layer {
-            return Err(ShapeError::LayerVariable {
+        if let Some(layer) = layer.filter(|layer| !everywhere(layer)) {
+            return Err(ShapeError::InNoLayer {
                 relation: callee.name.clone(),
-                layer: format!("?{name}"),
+                layer: layer.to_string(),
             });
         }
         calls += 1;
@@ -2074,13 +1998,7 @@ pub(crate) fn called(
                 .premises
                 .iter()
                 .filter(|premise| !unasked.contains(premise))
-                .map(|premise| filled(premise, &renamed))
-                // A call read `:in` a layer places the callee's body
-                // read within it.
-                .map(|premise| match layer {
-                    Some(layer) => within(&premise, layer),
-                    None => premise,
-                }),
+                .map(|premise| filled(premise, &renamed)),
         );
     }
     if calls == 0 && !repeats(&value) && !is_view(&value) {
@@ -2264,10 +2182,12 @@ fn one(
 ///   ranges over every subject, and fixes nothing;
 /// - a formula fixes its output, `is:`, once every one of its inputs is
 ///   fixed, whether written as one value or as a record of them;
-/// - `entity/from` fixes its inputs once its output is fixed as well: the
+/// - `entity-from` fixes its inputs once its output is fixed as well: the
 ///   entity it derives is of one record, so the entity gives the record,
 ///   as a subjectless fact's subject gives its value. No other formula
 ///   fixes an input;
+/// - `collection-partition` fixes what it gives, `match:` and `rest:`,
+///   once the collection it is given is fixed;
 /// - an equality, `==`, fixes either side once the other is fixed; a
 ///   comparison fixes nothing;
 /// - nothing else fixes anything.
@@ -2304,11 +2224,26 @@ fn fixes(
             false => Vec::new(),
         };
     }
-    // The entity `entity/from` derives is of the record it derives it
+    // A partition gives the members that fit its pattern and the
+    // others, both of the collection it is given and of nothing else:
+    // the variables of its pattern are its own.
+    if let Syntax::Application(operator, operand) = premise
+        && operator.as_label() == Some(crate::compile::PARTITION)
+    {
+        return match operand.terms.get("of").is_some_and(all_fixed) {
+            true => ["match", "rest"]
+                .iter()
+                .filter_map(|part| operand.terms.get(*part))
+                .flat_map(names)
+                .collect(),
+            false => Vec::new(),
+        };
+    }
+    // The entity `entity-from` derives is of the record it derives it
     // from and of no other: given the entity, the record is given, as a
     // subjectless fact's subject gives its value.
     if let Syntax::Application(operator, operand) = premise
-        && operator.as_label() == Some("entity/from")
+        && operator.as_label() == Some("entity-from")
         && let Some(output) = operand.terms.get("is")
         && all_fixed(output)
     {
@@ -2549,7 +2484,21 @@ fn assign(
             }
         }
     }
-    let given = Ways::new(premises, &read, functional).give(parts, &shown, &subject_names);
+    // What each part writes or introduces, also where a row above it writes
+    // that too. What a row above introduces is that row's entry, which the
+    // row is.
+    let writes: Vec<BTreeSet<String>> = (0..parts.len())
+        .map(|at| {
+            let mut writes: BTreeSet<String> = parts[at].holes.iter().cloned().collect();
+            writes.extend(introduced[at].iter().cloned());
+            for part in (0..at).filter(|part| above(parts, *part, at)) {
+                writes.retain(|name| !introduced[part].contains(name));
+            }
+            writes.retain(|name| !subject_names.contains(name));
+            writes
+        })
+        .collect();
+    let given = Ways::new(premises, &read, functional).give(parts, &shown, &writes, &subject_names);
     if let Some(crossed) = (0..premises.len())
         .find(|premise| !given.iter().any(|reads| reads.premises.contains(premise)))
     {
@@ -3299,7 +3248,7 @@ mod tests {
                 "(board ?b name: (:one _))",
                 "(todo ?t board: (:one ?b))",
                 "(todo ?t done: (:one ?d))",
-                "(:boolean/not ?d is: ?u)",
+                "(:boolean-not ?d is: ?u)",
             ],
         )
         .unwrap();

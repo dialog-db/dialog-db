@@ -57,7 +57,7 @@
 use std::collections::HashSet;
 
 use base58::ToBase58 as _;
-use dialog_corpus::{Change, Changes, Entity, Relation, Update as _, Value};
+use dialog_corpus::{Cardinality, Change, Changes, Entity, Relation, Update as _, Value};
 use serde::{Deserialize, Serialize};
 
 use super::{OpenStack, Stack};
@@ -293,7 +293,21 @@ fn without(rows: &Changes, leave: impl Fn(&Entity, &Relation) -> bool) -> Change
             Change::Assert(is, cardinality) => {
                 kept.associate(the.clone(), of.clone(), is.clone(), *cardinality)
             }
+            Change::AssertThrough(is, lens) => kept.associate_through(
+                the.clone(),
+                of.clone(),
+                is.clone(),
+                Cardinality::One,
+                Some(*lens),
+            ),
             Change::Retract(is) => kept.dissociate(the.clone(), of.clone(), is.clone()),
+            Change::RetractThrough(is, lens) => kept.dissociate_through(
+                the.clone(),
+                of.clone(),
+                is.clone(),
+                Cardinality::One,
+                Some(*lens),
+            ),
         }
     }
     kept

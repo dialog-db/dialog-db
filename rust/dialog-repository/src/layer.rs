@@ -25,17 +25,19 @@
 //!   [`Transaction::retract`](crate::repository::branch::Transaction::retract)
 //!   suppress facts in the underlying branch view.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::future::poll_fn;
 use std::hash::Hash;
 use std::sync::Arc;
-use std::task::Poll;
+use std::task::{Context, Poll};
 
 use dialog_common::ConditionalSend;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    DialogCorpusError, FactStream, FactView, LayerIndex, LayeredStream, Selector, SortKey, sort_key,
+    DialogCorpusError, FactStream, FactView, LayerIndex, LayeredStream, Selector, SortKey,
+    ValueView, sort_key,
 };
 use dialog_search_tree::Manifest;
 use futures_util::{Stream, StreamExt, stream};
@@ -139,7 +141,7 @@ pub(crate) fn merge_grouped<'a>(
             |view, _| view,
             |tail, _| tail,
             newer,
-            before,
+            (before, order),
         )),
         Order::Descending => Box::pin(merged(
             streams,
@@ -148,7 +150,7 @@ pub(crate) fn merge_grouped<'a>(
             |view, _| view,
             |tail, _| tail,
             newer,
-            after,
+            (after, order),
         )),
     }
 }
@@ -209,10 +211,22 @@ pub(crate) fn merge_grouped_in<'a>(
     let first = |_: &FactView, _: &FactView| false;
     match order {
         Order::Ascending => Box::pin(merged(
-            streams, manifest, keys, emit, identify, first, before,
+            streams,
+            manifest,
+            keys,
+            emit,
+            identify,
+            first,
+            (before, order),
         )),
         Order::Descending => Box::pin(merged(
-            streams, manifest, keys, emit, identify, first, after,
+            streams,
+            manifest,
+            keys,
+            emit,
+            identify,
+            first,
+            (after, order),
         )),
     }
 }
@@ -224,8 +238,8 @@ pub(crate) fn merge_grouped_in<'a>(
 /// from the others of its `(the, of)` run; `newer` says whether a copy of a
 /// claim is yielded in place of the copy of an earlier input; and `goes`
 /// says how one head goes beside another: [`before`] for an ascending merge,
-/// [`after`] for a descending one. Generic over them, so each merge compiles to its
-/// own and none pays for another.
+/// [`after`] for a descending one, as `order` has it. Generic over them, so
+/// each merge compiles to its own and none pays for another.
 fn merged<'a, Row, Emit, Claim, Identify, Newer, Goes>(
     mut streams: Vec<FactStream<'a>>,
     manifest: Manifest,
@@ -233,7 +247,7 @@ fn merged<'a, Row, Emit, Claim, Identify, Newer, Goes>(
     emit: Emit,
     identify: Identify,
     newer: Newer,
-    goes: Goes,
+    (goes, order): (Goes, Order),
 ) -> impl Stream<Item = Result<Row, DialogCorpusError>> + ConditionalSend + 'a
 where
     Row: ConditionalSend + 'a,
@@ -252,6 +266,9 @@ where
         // competing stream per yielded item; the peekable-based merge
         // after it still cloned the winning key on every beat).
         let mut heads = first_heads(&mut streams, keys, &manifest).await?;
+        // What each input answered while another was waited for: nothing,
+        // and never allocated, until one is.
+        let mut ahead: Vec<Answered> = Vec::new();
 
         // Fingerprints already yielded within the current (the, of) run.
         // Cleared whenever the run advances to a new group.
@@ -282,14 +299,36 @@ where
             let (key, view) = heads[idx].take().expect("minimum chosen from filled slot");
             // Refill the winner's slot from its stream before yielding, so
             // the next round sees every live head.
-            heads[idx] = match streams[idx].next().await {
-                None => None,
-                Some(row) => {
-                    let next_view = row?;
-                    let next_key = keys.of(&next_view, &manifest)?;
-                    Some((next_key, next_view))
+            // The row goes from its stream into its slot in one move: carried
+            // out of the wait, each row of a warm read would be moved again.
+            poll_fn(|context| {
+                let held = match ahead.is_empty() {
+                    true => None,
+                    false => ahead[idx].pop(),
+                };
+                let polled = match held {
+                    Some(answered) => Poll::Ready(answered),
+                    None => streams[idx].poll_next_unpin(context),
+                };
+                match polled {
+                    Poll::Ready(None) => Poll::Ready(Ok(())),
+                    Poll::Ready(Some(Ok(view))) => {
+                        heads[idx] = Some(match keys.of(&view, &manifest) {
+                            Ok(key) => (key, view),
+                            Err(error) => return Poll::Ready(Err(error)),
+                        });
+                        Poll::Ready(Ok(()))
+                    }
+                    Poll::Ready(Some(Err(error))) => Poll::Ready(Err(error)),
+                    Poll::Pending => {
+                        if order == Order::Ascending {
+                            read_on(&mut streams, &heads, &mut ahead, context);
+                        }
+                        Poll::Pending
+                    }
                 }
-            };
+            })
+            .await?;
 
             let (the, of, tail) = key;
             let group = (the, of);
@@ -305,6 +344,139 @@ where
             }
         }
     }
+}
+
+/// How many rows a merge holds at most of the inputs it reads on while it
+/// waits for another, an even share of each.
+const ROWS_AHEAD: usize = 16_384;
+
+/// How many bytes of keys and values those rows take at most, shared alike.
+/// An input passes its share by one row at most, so that a value larger than
+/// it is still read.
+const BYTES_AHEAD: usize = 8 * 1_024 * 1_024;
+
+/// What an input answered before its turn, in order: rows, and that it ended
+/// or failed, which nothing follows.
+#[derive(Default)]
+struct Answered {
+    rows: VecDeque<Option<Result<FactView, DialogCorpusError>>>,
+    /// The bytes of the rows held, see [`bytes_of`].
+    bytes: usize,
+}
+
+impl Answered {
+    /// Holds `row`, and nothing beside it: a row that shares the keys of its
+    /// leaf would keep them all, uncounted.
+    fn push(&mut self, row: Option<Result<FactView, DialogCorpusError>>) {
+        let row = row.map(|row| row.map(FactView::detached));
+        self.bytes += bytes_of(&row);
+        self.rows.push_back(row);
+    }
+
+    fn pop(&mut self) -> Option<Option<Result<FactView, DialogCorpusError>>> {
+        let row = self.rows.pop_front()?;
+        self.bytes -= bytes_of(&row);
+        Some(row)
+    }
+
+    /// Whether the input is asked for more, where it is one of `inputs`.
+    fn takes_more(&self, inputs: usize) -> bool {
+        self.rows.len() < ROWS_AHEAD / inputs
+            && self.bytes < BYTES_AHEAD / inputs
+            && !matches!(self.rows.back(), Some(None | Some(Err(_))))
+    }
+}
+
+/// The bytes a row holds. A scanned one holds its key, which carries a short
+/// value, and a value stored beside the tree. An owned one, such as every row
+/// of a layer that says which it came from, holds its fact.
+fn bytes_of(row: &Option<Result<FactView, DialogCorpusError>>) -> usize {
+    let Some(Ok(row)) = row else {
+        return 0;
+    };
+    if let Some(key) = row.key() {
+        return key.len() + row.spilled().map_or(0, <[u8]>::len);
+    }
+    let named = |bytes: Result<Cow<'_, [u8]>, _>| bytes.map_or(0, |bytes| bytes.len());
+    let value = match row.value_view() {
+        Ok(ValueView::Bytes(bytes) | ValueView::Record(bytes)) => bytes.len(),
+        Ok(ValueView::String(text) | ValueView::Entity(text) | ValueView::Symbol(text)) => {
+            text.len()
+        }
+        Ok(ValueView::Composite(composite)) => composite.to_bytes().len(),
+        _ => 0,
+    };
+    named(row.the_bytes()) + named(row.of_bytes()) + value
+}
+
+/// The most large rows a merge on this thread held ahead of their turn.
+#[cfg(test)]
+pub(crate) mod held_ahead {
+    use std::cell::Cell;
+
+    use dialog_corpus::Value;
+
+    use super::Answered;
+
+    /// The bytes from which on a text is large.
+    const LARGE: usize = 512 * 1_024;
+
+    thread_local! {
+        static MOST: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Notes what a merge holds of its inputs. Small rows are left out: how
+    /// many of those it holds depends on which input answers first. The text
+    /// is measured here and not by [`bytes_of`](super::bytes_of), which this
+    /// is to check.
+    pub(super) fn note(held: &[Answered]) {
+        let rows = held.iter().flat_map(|input| &input.rows);
+        let large = rows.filter(|row| {
+            let Some(Ok(row)) = row else {
+                return false;
+            };
+            matches!(row.value(), Ok(Value::String(text)) if text.len() >= LARGE)
+        });
+        MOST.set(MOST.get().max(large.count()));
+    }
+
+    /// The most noted since this was asked last.
+    pub(crate) fn take() -> usize {
+        MOST.take()
+    }
+}
+
+/// Reads the inputs of an ascending merge on, while the one without a head in
+/// `heads` is waited for, into `ahead`, for as many rows as [`ROWS_AHEAD`]
+/// and [`BYTES_AHEAD`] allow. The merge reads those rows next whatever the
+/// awaited one brings. A scan asks for the blocks it lacks when it comes to
+/// the first of them, so without this the layers that lack some would be
+/// waited for one after another.
+///
+/// The inputs of a descending merge are left alone. Its reader stops after a
+/// few rows, and its scans read nothing ahead for that reason.
+#[cold]
+#[inline(never)]
+fn read_on(
+    streams: &mut [FactStream<'_>],
+    heads: &[Option<(SortKey, FactView)>],
+    ahead: &mut Vec<Answered>,
+    context: &mut Context<'_>,
+) {
+    let inputs = streams.len();
+    ahead.resize_with(inputs, Answered::default);
+    for ((stream, held), head) in streams.iter_mut().zip(ahead.iter_mut()).zip(heads) {
+        // The input waited for has no head, nor has one that ended. One
+        // that ended or failed ahead of its turn is asked no more.
+        while head.is_some() && held.takes_more(inputs) {
+            match stream.poll_next_unpin(context) {
+                Poll::Ready(row) => held.push(row),
+                Poll::Pending => break,
+            }
+        }
+    }
+    #[cfg(test)]
+    held_ahead::note(ahead);
 }
 
 /// The first row of each of `streams`, with its sort key, `None` for one
@@ -603,6 +775,228 @@ mod tests {
         ]))
         .await?;
         assert_eq!(rows, [of("id:a"), of("id:b"), of("id:c")]);
+        Ok(())
+    }
+
+    /// An input that waits in the middle of its rows does not keep the
+    /// others from being read on to where they wait too. Each is read to its
+    /// end once, and the rows come in the order of a merge that never waits.
+    #[dialog_common::test]
+    async fn it_waits_for_every_input_that_lacks_something_together() -> anyhow::Result<()> {
+        let of = |name: &str| fact(name, "test/name", "Alice");
+        let waiting = Arc::new(AtomicUsize::new(0));
+        // Answers what follows its first rows once all three wait for it.
+        let input = |first: &[&str], rest: &[&str]| -> FactStream<'static> {
+            let named = |names: &[&str]| names.iter().map(|name| of(name)).collect::<Vec<_>>();
+            let mut left = first.len();
+            let mut rows = named(first).into_iter().chain(named(rest));
+            let (waiting, mut polled, mut ended) = (waiting.clone(), 0, false);
+            Box::pin(stream::poll_fn(move |context| {
+                assert!(!ended, "an input is asked for nothing after its end");
+                if left == 0 && (polled == 0 || waiting.load(AtomicOrdering::Relaxed) < 3) {
+                    polled += 1;
+                    assert!(polled < 100, "an input waits alone");
+                    if polled == 1 {
+                        waiting.fetch_add(1, AtomicOrdering::Relaxed);
+                    }
+                    context.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                left = left.wrapping_sub(1);
+                let row = rows.next();
+                ended = row.is_none();
+                Poll::Ready(row.map(|row| Ok(row.into())))
+            }))
+        };
+        let merged = merge_grouped(
+            vec![
+                input(&["id:a", "id:d"], &["id:g"]),
+                input(&["id:b", "id:c", "id:e"], &["id:h", "id:j"]),
+                input(&["id:a", "id:f"], &[]),
+            ],
+            Manifest::default(),
+            MergeKeys::Stored,
+            Order::Ascending,
+        );
+        let rows = collect(merged).await?;
+        let expected = [
+            "id:a", "id:b", "id:c", "id:d", "id:e", "id:f", "id:g", "id:h", "id:j",
+        ];
+        assert_eq!(rows, expected.map(of));
+        Ok(())
+    }
+
+    /// An error an input answers ahead of its turn comes in its turn: after
+    /// the rows that go before it, and not before them.
+    #[dialog_common::test]
+    async fn it_fails_where_an_input_read_ahead_failed() -> anyhow::Result<()> {
+        let of = |name: &str| fact(name, "test/name", "Alice");
+        let mut waits = 3;
+        let rest = stream::poll_fn(move |context| {
+            waits -= 1;
+            if waits > 0 {
+                context.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            Poll::Ready(None::<Result<FactView, DialogCorpusError>>)
+        });
+        let slow = stream_of(vec![of("id:a")]).chain(rest);
+        let broken = stream_of(vec![of("id:b"), of("id:c")]).chain(failing("broken", 0));
+        let mut merged = merge_grouped(
+            vec![Box::pin(slow), Box::pin(broken)],
+            Manifest::default(),
+            MergeKeys::Stored,
+            Order::Ascending,
+        );
+        for name in ["id:a", "id:b"] {
+            let row = merged.next().await.expect("a row")?;
+            assert_eq!(row.to_owned()?, of(name));
+        }
+        let failed = merged.next().await.map(|row| row.map(|_| ()));
+        assert!(
+            matches!(&failed, Some(Err(DialogCorpusError::InvalidValue(reason))) if reason == "broken"),
+            "{failed:?}"
+        );
+        Ok(())
+    }
+
+    /// The rows read ahead are few where they are large: an input stops at
+    /// its share of the bytes, or one row past it, and the rest are read in
+    /// their turn. So for the rows of a scan, and for those that say which
+    /// layer they came from and own their value for it.
+    #[dialog_common::test]
+    async fn it_reads_ahead_no_more_than_its_share_of_bytes() -> anyhow::Result<()> {
+        use dialog_corpus::Selector;
+        use dialog_corpus::tree::{CorpusExt as _, spill_cache};
+
+        // Two inputs, so each may hold half of the bytes: four such rows.
+        const LARGE: usize = BYTES_AHEAD / 2 / 4;
+        let facts = (0..20)
+            .map(|at| fact(&format!("id:{at:02}"), "test/name", &"x".repeat(LARGE)))
+            .collect();
+        let (tree, store) = tree_under(Manifest::default(), facts).await?;
+        for layered in [false, true] {
+            let selector = Selector::new().the("test/name".parse()?);
+            let rows = tree.clone().scan(store.clone(), spill_cache(), selector);
+            let layer: Entity = "memory:notes".parse()?;
+            let mut rows = Box::pin(rows.map(move |row| match layered {
+                true => row.map(|row| row.in_layer(layer.clone())),
+                false => row,
+            }));
+
+            let read = Arc::new(AtomicUsize::new(0));
+            let counted = read.clone();
+            let large: FactStream<'_> = Box::pin(stream::poll_fn(move |context| {
+                let row = rows.poll_next_unpin(context);
+                if let Poll::Ready(Some(_)) = &row {
+                    counted.fetch_add(1, AtomicOrdering::Relaxed);
+                }
+                row
+            }));
+            // Waits for as long as the other takes any more.
+            let (seen, mut most, mut waits) = (read.clone(), 0, 0);
+            let held = Arc::new(AtomicUsize::new(0));
+            let ahead = held.clone();
+            let rest = stream::poll_fn(move |context| {
+                let now = seen.load(AtomicOrdering::Relaxed);
+                waits = if now > most { 0 } else { waits + 1 };
+                most = now;
+                if waits < 1_000 {
+                    context.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                ahead.store(now, AtomicOrdering::Relaxed);
+                Poll::Ready(None::<Result<FactView, DialogCorpusError>>)
+            });
+            let slow = stream_of(vec![fact("id:!", "test/name", "first")]).chain(rest);
+            let merged = merge_grouped(
+                vec![Box::pin(slow), large],
+                Manifest::default(),
+                MergeKeys::Stored,
+                Order::Ascending,
+            );
+            assert_eq!(collect(merged).await?.len(), 21);
+            let held = held.load(AtomicOrdering::Relaxed);
+            assert_eq!(held, 5, "the head of its input and four rows");
+        }
+        Ok(())
+    }
+
+    /// What the inputs wait for changes nothing of what a merge answers:
+    /// inputs of random rows, some ending in an error, give row for row what
+    /// the same ones give that never wait.
+    #[dialog_common::test]
+    async fn it_answers_what_a_merge_that_never_waits_answers() -> anyhow::Result<()> {
+        for seed in 1..=2_000u64 {
+            let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            // A number below `below`, by xorshift.
+            let mut any = move |below: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 16) % below
+            };
+            let manifest = Manifest::default();
+            let order = [Order::Ascending, Order::Descending][any(2) as usize];
+            let keys = [MergeKeys::Stored, MergeKeys::Fields][any(2) as usize];
+            let entities = [2, 5, 40][any(3) as usize];
+            let inputs: Vec<(Vec<FactView>, bool)> = (0..2 + any(5))
+                .map(|_| {
+                    let mut rows: Vec<_> = (0..any(30))
+                        .map(|_| {
+                            let of = format!("id:{:02}", any(entities));
+                            let the = ["test/name", "test/nick"][any(2) as usize];
+                            let row = fact(&of, the, &format!("v{}", any(4)));
+                            (sort_key(&row, &manifest), row)
+                        })
+                        .collect();
+                    rows.sort_by(|(one, _), (other, _)| one.cmp(other));
+                    rows.dedup_by(|(one, _), (other, _)| one == other);
+                    if order == Order::Descending {
+                        rows.reverse();
+                    }
+                    let rows = rows
+                        .into_iter()
+                        .map(|(_, row)| FactView::pending(row, Edition::new(any(3))));
+                    (rows.collect(), any(6) == 0)
+                })
+                .collect();
+            let mut answers = Vec::new();
+            for waits in [false, true] {
+                let streams = inputs.iter().map(|(rows, fails)| -> FactStream<'static> {
+                    let failure = || DialogCorpusError::InvalidValue("broken".into());
+                    let mut rows = rows
+                        .clone()
+                        .into_iter()
+                        .map(Ok)
+                        .chain(fails.then(|| Err(failure())))
+                        .collect::<VecDeque<_>>();
+                    let (mut left, mut ended) = (0, false);
+                    let mut lacks = (0..rows.len() + 1)
+                        .map(|_| if waits { any(12).saturating_sub(6) } else { 0 })
+                        .collect::<VecDeque<_>>();
+                    Box::pin(stream::poll_fn(move |context| {
+                        assert!(!ended, "an input is asked for nothing after its end");
+                        if left == 0 {
+                            left = lacks.pop_front().expect("one a row");
+                        }
+                        if left > 1 {
+                            left -= 1;
+                            context.waker().wake_by_ref();
+                            return Poll::Pending;
+                        }
+                        left = 0;
+                        let row = rows.pop_front();
+                        ended = !matches!(row, Some(Ok(_)));
+                        Poll::Ready(row)
+                    }))
+                });
+                let merged = merge_grouped(streams.collect(), manifest.clone(), keys, order);
+                let rows: Vec<_> = merged.collect().await;
+                answers.push(format!("{rows:?}"));
+            }
+            assert_eq!(answers[0], answers[1], "seed {seed}");
+        }
         Ok(())
     }
 

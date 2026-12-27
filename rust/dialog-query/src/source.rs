@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
-use std::fmt::{self, Display, Formatter};
 
 use dialog_capability::Command;
 
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptRules;
+use crate::corpus::CorpusRelation;
 use crate::error::EvaluationError;
 use crate::rule::statement::Reach;
+use crate::session::Quarantine;
 
 /// Command for acquiring deductive rules for a concept.
 ///
@@ -79,6 +80,56 @@ pub struct MissedCycle {
     pub under: u64,
 }
 
+/// Command telling the environment which rules an evaluation of a recursion
+/// left out because it does not end with them, over the facts it read: none
+/// where it ends with all. What an environment kept of the same recursion
+/// is over. The evaluation answers without them either way; the environment
+/// reports them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsettled {
+    /// The concepts of the recursion, sorted.
+    pub component: Vec<crate::Entity>,
+    /// The rules left out of it, in the order they were installed.
+    pub rules: Vec<Quarantine>,
+    /// What the environment answered to [`Settled`] before the evaluation
+    /// began: over which facts it was.
+    pub over: Option<u64>,
+    /// The relations the recursion and all it rests on read, where rules
+    /// were left out and that can be named in full. While no fact of one
+    /// changes, the same rules are left out.
+    pub reads: Option<BTreeSet<CorpusRelation>>,
+}
+
+/// Command asking the environment which rules it was last told a recursion
+/// is evaluated without ([`Unsettled`]), where the rules and facts it reads are
+/// still those. Which they are follows from those alone, so an evaluation need not
+/// find out again. An environment that keeps nothing, or that has to know all
+/// that a rule reads, answers the default. One that fails ends the evaluation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    /// The concepts of the recursion, sorted.
+    pub component: Vec<crate::Entity>,
+}
+
+/// What an environment kept of a recursion ([`Settled`]).
+#[derive(Debug, Clone, Default)]
+pub struct Verdict {
+    /// Names the rules and facts read now, to hand back with what is found.
+    pub over: Option<u64>,
+    /// The rules left out, where that is known.
+    pub rules: Option<Vec<Quarantine>>,
+}
+
+impl Command for Settled {
+    type Input = Settled;
+    type Output = Result<Verdict, EvaluationError>;
+}
+
+impl Command for Unsettled {
+    type Input = Unsettled;
+    type Output = ();
+}
+
 /// Command asking the environment for the epoch of the rules it has set
 /// aside over cycles its analysis did not see ([`SetAside`]): a count
 /// that moves whenever that set changes, and stands while it does not.
@@ -95,56 +146,6 @@ pub struct AsideEpoch;
 impl Command for AsideEpoch {
     type Input = ();
     type Output = u64;
-}
-
-/// Command telling the environment of the deductions a read left out
-/// because they lie in no one layer ([`Unplaced`]). The read answers its
-/// every other row, and the environment reports what it is told where it
-/// reports what else a read leaves out.
-///
-/// An environment that reports nothing answers at once.
-pub struct LeaveOut;
-
-impl Command for LeaveOut {
-    type Input = BTreeSet<Unplaced>;
-    type Output = ();
-}
-
-/// Deductions a read asking for their layer left out, because each lies
-/// in no one layer: its rule read two or more layers with no order
-/// between them, those it names whether or not they held a fact it used (two session layers, a session layer and a memory layer),
-/// so it holds only where all of them are visible, and no one of them
-/// says where. A read naming no layer, or every one, answers them.
-///
-/// Said once for a rule, a relation and the layers cited, as a rule left
-/// out is said once, however many facts lie so: what a peer wrote makes
-/// it no longer, and it names no fact the order of a read would choose.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Unplaced {
-    /// The rule that made the deductions, where it is a stored one.
-    pub rule: Option<crate::Entity>,
-    /// The relation deduced.
-    pub relation: String,
-    /// The layers each was read from but the primary, in the order of
-    /// their names: of a row of a recursion, those of every derivation of
-    /// it that lies in no one layer.
-    pub layers: Vec<crate::Entity>,
-}
-
-impl Display for Unplaced {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "deductions of {} that read {}, which have no order, lie in no one layer, and \
-             a read asking for their layer leaves them out",
-            self.relation,
-            self.layers
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" and ")
-        )
-    }
 }
 
 #[cfg(test)]
@@ -301,16 +302,21 @@ pub(crate) mod test {
         }
     }
 
-    impl Provider<AsideEpoch> for TestEnv<'_> {
-        fn execute(&self, _: ()) -> Resume<'_, u64> {
-            Resume::now(0)
+    #[dialog_capability::provider]
+    impl Provider<Settled> for TestEnv<'_> {
+        async fn execute(&self, _: Settled) -> Result<Verdict, EvaluationError> {
+            Ok(Verdict::default())
         }
     }
 
-    /// A test environment reports nothing.
-    impl Provider<LeaveOut> for TestEnv<'_> {
-        fn execute(&self, _: BTreeSet<Unplaced>) -> Resume<'_, ()> {
-            Resume::now(())
+    #[dialog_capability::provider]
+    impl Provider<Unsettled> for TestEnv<'_> {
+        async fn execute(&self, _: Unsettled) {}
+    }
+
+    impl Provider<AsideEpoch> for TestEnv<'_> {
+        fn execute(&self, _: ()) -> Resume<'_, u64> {
+            Resume::now(0)
         }
     }
 

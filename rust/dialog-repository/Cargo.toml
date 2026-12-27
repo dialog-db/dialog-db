@@ -55,6 +55,7 @@ tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
 url = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+dialog-query = { workspace = true, features = ["set-limits"] }
 dialog-capability = { workspace = true, features = ["test-features"] }
 dialog-corpus = { workspace = true, features = ["helpers"] }
 dialog-peer = { workspace = true, features = ["helpers"] }

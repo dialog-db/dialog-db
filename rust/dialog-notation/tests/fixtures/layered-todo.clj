@@ -24,7 +24,7 @@
 ; Each is an ordinary starred relation of its members, and each member
 ; holds its place as an attribute of its own, one value a member. A layer
 ; or a todo is placed between its neighbours at a position
-; `dialog/position` makes from the member, so two replicas that create or
+; `position` makes from the member, so two replicas that create or
 ; move different members at once place them apart. A move writes the
 ; member's position and nothing else, so two replicas that move one
 ; member at once leave it at one position, the one the ordinary election
@@ -64,13 +64,13 @@
   (?layer :layer/rank {:at ?at}))
 
 ; The highest valid position any layer has, which a new layer goes after.
-; `dialog/position` between a place and itself is that place, and for a
+; `position` between a place and itself is that place, and for a
 ; text that is no position, as a peer can write, another one: so only
 ; valid positions are ranked, and no text a peer wrote stands in for the
 ; last of them.
 (concept (cfg:sidebar :sidebar/last {:at (max ?at)})
   (?layer :layer/rank {:at ?at})
-  ({:member ?layer :after ?at :before ?at} dialog/position ?at))
+  ({:member ?layer :after ?at :before ?at} position ?at))
 
 ; The layer just below another: of the lower ranks, the highest.
 (concept (?layer :layer/below {:at (max ?at) :layer ?other})
@@ -86,20 +86,20 @@
 ; A new layer is the memory layer of the name typed, `memory:<name>`,
 ; labelled with it, declared, so the engine builds it, and placed on top.
 ; A name that is a layer already creates nothing, and neither does one no
-; layer can have (`layer/memory`): empty, which is Base's, with a space,
+; layer can have (`layer-memory`): empty, which is Base's, with a space,
 ; or shaped like a path.
 (induce {:when   #{(_ :todo/create-layer! {:name ?name})
-                   ({:name ?name} layer/memory ?layer)
+                   ({:name ?name} layer-memory ?layer)
                    (unless (?layer :layer/rank _))
                    (cfg:sidebar :sidebar/last {:at ?last})
-                   ({:member ?layer :after ?last :before ""} dialog/position ?at)}
+                   ({:member ?layer :after ?last :before ""} position ?at)}
          :assert #{(?layer :layer/type :branch :layer/label ?name :layer/position ?at)
                    (cfg:sidebar :sidebar/layer* ?layer)}})
 (induce {:when   #{(_ :todo/create-layer! {:name ?name})
-                   ({:name ?name} layer/memory ?layer)
+                   ({:name ?name} layer-memory ?layer)
                    (unless (?layer :layer/rank _))
                    (unless (cfg:sidebar :sidebar/last _))
-                   ({:member ?layer :after "" :before ""} dialog/position ?at)}
+                   ({:member ?layer :after "" :before ""} position ?at)}
          :assert #{(?layer :layer/type :branch :layer/label ?name :layer/position ?at)
                    (cfg:sidebar :sidebar/layer* ?layer)}})
 
@@ -111,25 +111,25 @@
 (induce {:when   #{(_ :todo/lower-layer! {:layer ?layer})
                    (?layer :layer/below {:layer ?next :at ?hi})
                    (?next :layer/below {:at ?lo})
-                   ({:member ?layer :after ?lo :before ?hi} dialog/position ?at)}
+                   ({:member ?layer :after ?lo :before ?hi} position ?at)}
          :assert #{(?layer :layer/position ?at)}})
 (induce {:when   #{(_ :todo/lower-layer! {:layer ?layer})
                    (?layer :layer/below {:layer ?next :at ?hi})
                    (unless (?next :layer/below _))
-                   ({:member ?layer :after "" :before ?hi} dialog/position ?at)}
+                   ({:member ?layer :after "" :before ?hi} position ?at)}
          :assert #{(?layer :layer/position ?at)}})
 (induce {:when   #{(_ :todo/raise-layer! {:layer ?layer})
                    (?next :layer/below {:layer ?layer})
                    (?next :layer/rank {:at ?lo})
                    (?over :layer/below {:layer ?next})
                    (?over :layer/rank {:at ?hi})
-                   ({:member ?layer :after ?lo :before ?hi} dialog/position ?at)}
+                   ({:member ?layer :after ?lo :before ?hi} position ?at)}
          :assert #{(?layer :layer/position ?at)}})
 (induce {:when   #{(_ :todo/raise-layer! {:layer ?layer})
                    (?next :layer/below {:layer ?layer})
                    (?next :layer/rank {:at ?lo})
                    (unless (?next :layer/covered _))
-                   ({:member ?layer :after ?lo :before ""} dialog/position ?at)}
+                   ({:member ?layer :after ?lo :before ""} position ?at)}
          :assert #{(?layer :layer/position ?at)}})
 
 (induce {:when   #{(_ :todo/hide-layer! {:layer ?layer :hidden ?hidden})}
@@ -183,14 +183,14 @@
                    (unless (?over = ?layer))
                    (?onto :layer/rank {:at ?lo})
                    (?over :layer/rank {:at ?hi})
-                   ({:member ?layer :after ?lo :before ?hi} dialog/position ?at)}
+                   ({:member ?layer :after ?lo :before ?hi} position ?at)}
          :assert #{(?layer :layer/position ?at)}})
 (induce {:when   #{(_ :todo/drop-layer! {:onto ?onto})
                    (cfg:sidebar :sidebar/dragging ?layer :in :session)
                    (unless (?layer = ?onto))
                    (unless (?onto :layer/covered _))
                    (?onto :layer/rank {:at ?lo})
-                   ({:member ?layer :after ?lo :before ""} dialog/position ?at)}
+                   ({:member ?layer :after ?lo :before ""} position ?at)}
          :assert #{(?layer :layer/position ?at)}})
 
 ; The drag's state goes when it ends, lands, or the page begins again.
@@ -253,7 +253,7 @@
 ; todos; its title is written into the layer edits go to, and it is
 ; placed last in the list.
 (induce {:when   #{(_ :todo/add! {:title ?title :at ?at})
-                   ({:title ?title :at ?at} entity/from ?todo)
+                   ({:title ?title :at ?at} entity-from ?todo)
                    (cfg:sidebar :sidebar/editing {:layer ?layer})}
          :assert #{(?todo :todo/title ?title :in ?layer)}})
 
@@ -278,19 +278,19 @@
 (concept (cfg:sidebar :todo/last {:at (max ?at)})
   (?todo :todo/listed _)
   (?todo :todo/placed {:at ?at})
-  ({:member ?todo :after ?at :before ?at} dialog/position ?at))
+  ({:member ?todo :after ?at :before ?at} position ?at))
 
 (induce {:when   #{(_ :todo/add! {:title ?title :at ?at})
-                   ({:title ?title :at ?at} entity/from ?todo)
+                   ({:title ?title :at ?at} entity-from ?todo)
                    (cfg:sidebar :sidebar/editing {:layer ?layer})
                    (cfg:sidebar :todo/last {:at ?last})
-                   ({:member ?todo :after ?last :before ""} dialog/position ?place)}
+                   ({:member ?todo :after ?last :before ""} position ?place)}
          :assert #{(cfg:sidebar :todo/item* ?todo :in ?layer) (?todo :todo/position ?place :in ?layer)}})
 (induce {:when   #{(_ :todo/add! {:title ?title :at ?at})
-                   ({:title ?title :at ?at} entity/from ?todo)
+                   ({:title ?title :at ?at} entity-from ?todo)
                    (cfg:sidebar :sidebar/editing {:layer ?layer})
                    (unless (cfg:sidebar :todo/last _))
-                   ({:member ?todo :after "" :before ""} dialog/position ?place)}
+                   ({:member ?todo :after "" :before ""} position ?place)}
          :assert #{(cfg:sidebar :todo/item* ?todo :in ?layer) (?todo :todo/position ?place :in ?layer)}})
 
 ; Removing a todo takes it off the layer edits go to. A todo another
@@ -330,7 +330,7 @@
                    (?onto :todo/previous {:item ?above :at ?lo})
                    (unless (?above = ?todo))
                    (?onto :todo/placed {:at ?hi})
-                   ({:member ?todo :after ?lo :before ?hi} dialog/position ?at)}
+                   ({:member ?todo :after ?lo :before ?hi} position ?at)}
          :assert #{(?todo :todo/position ?at :in ?layer)}})
 (induce {:when   #{(_ :todo/drop-todo! {:onto ?onto})
                    (cfg:sidebar :sidebar/editing {:layer ?layer})
@@ -338,7 +338,7 @@
                    (unless (?todo = ?onto))
                    (unless (?onto :todo/previous _))
                    (?onto :todo/placed {:at ?hi})
-                   ({:member ?todo :after "" :before ?hi} dialog/position ?at)}
+                   ({:member ?todo :after "" :before ?hi} position ?at)}
          :assert #{(?todo :todo/position ?at :in ?layer)}})
 (induce {:when    #{(_ :todo/drag-todo-end! _)
                     (cfg:sidebar :list/dragging ?todo :in :session)}
@@ -442,7 +442,7 @@
   (?todo :todo/placed {:at ?at})
   (?todo :todo/visible-title {:layer ?layer :title ?title})
   (?todo :todo/status {:done ?done})
-  (?done boolean/not ?undone)
+  (?done boolean-not ?undone)
   (?layer :layer/label ?label)
   (?html = [:section {:class "todos"}
              [:h2 "Todos"]

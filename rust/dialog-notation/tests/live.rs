@@ -19,11 +19,12 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::Resolve;
 use dialog_html::{HtmlMount, StringHost};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step};
 use dialog_repository::RemoteSite;
 use dialog_search_tree::{DialogSearchTreeError, nodes};
 
@@ -264,7 +265,7 @@ async fn it_loses_nothing_of_a_view_when_a_poll_fails() -> Result<()> {
 /// A view's subscription meets no evaluation error from data: what the
 /// check accepted is evaluated over whatever a replica holds, and a value
 /// a premise cannot use answers nothing. A formula given a value it
-/// cannot add, text where `math/sum` takes numbers, and a value stored
+/// cannot add, text where `math-sum` takes numbers, and a value stored
 /// under the attribute in another type than the claim says, leave that
 /// entity's row out, and the other entity's row stands; the poll is no
 /// error. (At d778d09bb this test told an engine error naming a derived
@@ -279,13 +280,13 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
         (
             "(claim (:item/v any) :app.item/v)
              (view/html (?i :item/page ?p)
-               (?i :item/v ?v) ({:of ?v :with 1} math/sum ?w) (?p = [:b ?w]))",
+               (?i :item/v ?v) ({:of ?v :with 1} math-sum ?w) (?p = [:b ?w]))",
             r#"(assert (item:1 :item/v "seven")) (assert (item:2 :item/v 7))"#,
         ),
         (
             "(claim (:item/n integer) :app.item/v)
              (view/html (?i :item/page ?p)
-               (?i :item/n ?v) ({:of ?v :with 1} math/sum ?w) (?p = [:b ?w]))",
+               (?i :item/n ?v) ({:of ?v :with 1} math-sum ?w) (?p = [:b ?w]))",
             r#"(claim (:item/raw text) :app.item/raw)
                (assert (item:2 :item/n 7))"#,
         ),
