@@ -1866,6 +1866,7 @@ mod tests {
             Error::UnstarredPosition(..) => "unstarred-position",
             Error::ElectsOne(..) => "elects-one",
             Error::ClaimLayer(..) => "claim-layer",
+            Error::FormLayer(..) => "form-layer",
             Error::InNoLayer(..) => "in-no-layer",
             Error::BangClaim(..) => "bang-claim",
             Error::Misnamed(..) => "misnamed",

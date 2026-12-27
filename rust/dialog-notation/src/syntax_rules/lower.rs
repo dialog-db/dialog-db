@@ -82,7 +82,7 @@ use crate::pattern::{REST, collected, field_name, rest, rest_of};
 use crate::phase::claim::{APPROVED, Claim};
 use crate::phase::primitive::CONSTRAINTS;
 use crate::phase::{self, Core, Kind};
-use crate::primitive::{QUASIQUOTE, QUOTE};
+use crate::primitive::{MEMORY, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 use crate::{Error, syntax};
 
@@ -724,6 +724,24 @@ fn held(part: &Syntax) -> Option<&Syntax> {
     }
 }
 
+/// `fact` with no layer named, where the one it names is `:memory`: a form
+/// being compiled is there, with all that rules say of it, so the rule is
+/// the one that leaves `:in` out. Any other layer is refused, as nothing of
+/// a form is in it.
+fn in_memory(fact: &Syntax) -> Result<Syntax, Error> {
+    let Some(layer) = phase::applied_layer(fact) else {
+        return Ok(fact.clone());
+    };
+    if layer.as_label() != Some(MEMORY) {
+        return Err(Error::FormLayer(fact.to_string(), layer.to_string()));
+    }
+    let mut fact = fact.clone();
+    if let Some(operand) = fact.operand_mut() {
+        operand.items.truncate(operand.items.len() - 2);
+    }
+    Ok(fact)
+}
+
 /// `node` with what each backtick in it holds as a tree a form is matched
 /// with ([`Syntax::structured`]).
 fn as_parts(node: &Syntax) -> Syntax {
@@ -1195,7 +1213,7 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
         .chain(&mut core.unless)
         .chain(&mut core.assert)
     {
-        member.form = as_parts(&member.form);
+        member.form = as_parts(&in_memory(&member.form)?);
     }
     let mut subjects = (core.when.iter())
         .filter_map(|member| form_premise(&member.form))
@@ -2308,11 +2326,6 @@ impl Lowering {
             .operand()
             .and_then(|operand| operand.items.get(1))
             .expect("a fact has a value");
-        if phase::applied_layer(conclusion).is_some() {
-            return Err(unsupported(format!(
-                "{conclusion}: a conclusion that names a layer"
-            )));
-        }
         let template = held(written);
         if template.is_none() && quoted(written) {
             return Err(unsupported(format!(
