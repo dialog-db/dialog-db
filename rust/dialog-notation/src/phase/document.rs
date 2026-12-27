@@ -477,7 +477,11 @@ fn declare_with(
     let mut refused = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
         for tree in claims(tree, words) {
-            match Claim::read(&tree) {
+            let read = Claim::read(&tree);
+            if let Ok(claim) = &read {
+                relations.claim_here(&claim.name);
+            }
+            match read {
                 Ok(claim) => match relations.supplants(&claim) {
                     Some(error) => refused.push((at, (Vec::new(), error))),
                     None => {
@@ -792,6 +796,9 @@ fn declare_concept(
     let Some(name) = core.key("name").and_then(Syntax::as_label) else {
         return Ok(None);
     };
+    if let Some(error) = relations.contested(name) {
+        return Err(error);
+    }
     let when: Vec<_> = core
         .when
         .iter()
