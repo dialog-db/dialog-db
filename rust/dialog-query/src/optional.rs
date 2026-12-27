@@ -3,7 +3,6 @@ use crate::attribute::query::DynamicAttributeQuery;
 use crate::concept::query::nesting::Descent;
 use crate::environment::Environment;
 use crate::query::Application;
-use crate::rule::deductive::within::LAYER;
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
 use crate::type_system::{Primitive, Type as Kind};
@@ -131,15 +130,6 @@ impl OptionalAttributeQuery {
         let mut schema = self.query.schema();
 
         if let Some(field) = schema.get_mut("of") {
-            field.requirement = Requirement::required();
-        }
-        // Read within a layer ([`LAYER`]), the layer is one a positive
-        // member of the rule binds: run before it, the read would bind
-        // the layer it found the entity's value in, or none, rather than
-        // read the layer the rule is evaluated in.
-        if matches!(self.query.layer(), Term::Variable { name: Some(name), .. } if **name == *LAYER)
-            && let Some(field) = schema.get_mut("in")
-        {
             field.requirement = Requirement::required();
         }
         if let Some(field) = schema.get_mut("is") {
@@ -287,9 +277,10 @@ impl OptionalAttributeQuery {
     /// found: of the type `is` is read as, and of the cause and the `deduced`
     /// this read says, so that a row is held against what this read finds and
     /// not against every fact of the relation. A variable of either stays
-    /// blank: `row` binds it to no value, and may hold it absent. So is a layer
-    /// `row` holds absent, as another read that found nothing leaves it: a value
-    /// in any layer is one this read finds. Of no type,
+    /// blank: `row` binds it to no value, and may hold it absent. A layer `row`
+    /// holds absent, as another read that found nothing leaves it, is a variable
+    /// `row` does not hold: this read finds the values stored in any layer, and
+    /// none that is deduced, which is in no layer. Of no type,
     /// any such fact is one, and none has to be elected: a read elects among
     /// the facts it asks for.
     fn contradiction(&self, is: &Term<Any>, row: &Match) -> DynamicAttributeQuery {
@@ -297,7 +288,7 @@ impl OptionalAttributeQuery {
         let layer = match query.layer() {
             Term::Variable {
                 name: Some(name), ..
-            } if row.absent(name) => Term::blank(),
+            } if row.absent(name) => Term::var(LAYER),
             layer => layer.clone(),
         };
         let (value, cardinality) = match is.kind() {
@@ -322,6 +313,10 @@ impl OptionalAttributeQuery {
         }
     }
 }
+
+/// The variable for the layer of a read made to see whether a claimed absence
+/// holds. No variable an author writes has a `~` in its name.
+const LAYER: &str = "~in";
 
 /// `term` where it is a constant, else a blank.
 fn said<T: Typed + Clone>(term: &Term<T>) -> Term<T> {
@@ -519,24 +514,6 @@ mod tests {
             Binding::Present(Value::Entity(memory))
         );
         Ok(())
-    }
-
-    /// An optional read within a layer ([`LAYER`]) requires the layer
-    /// bound, as it does the entity: a positive member of the rule binds
-    /// it first. Any other optional read leaves its layer optional.
-    #[dialog_common::test]
-    fn it_requires_the_layer_a_rule_is_read_within() {
-        let within = optional_nickname().with_layer(Term::var(LAYER));
-        let schema = within.schema();
-        assert_eq!(
-            schema.get("in").expect("in field").requirement,
-            Requirement::required()
-        );
-        let free = optional_nickname().with_layer(Term::var("where"));
-        assert_eq!(
-            free.schema().get("in").expect("in field").requirement,
-            Requirement::Optional
-        );
     }
 
     /// A pinned Present value with no matching fact is a mismatch,
