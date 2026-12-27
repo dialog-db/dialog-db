@@ -1,0 +1,231 @@
+//! The examples of the guide's chapter on two apps and a rule between
+//! them (`guide/src/adapting.md`): a recipe app's facts read as grocery
+//! items by a rule, the tick that outlives its dinner when an item is the
+//! food, and the tick that does not when an item is a dinner's need of a
+//! food.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Context as _, Result};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// The grocery list: its claims, its line, its toggle, and one item.
+const LIST: &str = r#"
+(claim :grocery/name :the demo.grocery/name :as text)
+(claim :grocery/done :the demo.grocery/done :as boolean)
+(claim :grocery/shop :the demo.grocery/shop :as entity)
+(claim :shop/name :the demo.shop/name :as text)
+(claim :grocery/item :the demo.grocery/item
+  :as {:name text :shop text :done boolean})
+(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+
+(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+  (?item :grocery/name ?name :grocery/shop ?shop)
+  (?shop :shop/name ?where)
+  (?item :grocery/done (option ?ticked))
+  ({:source ?ticked :fallback false} coalesce ?done))
+
+(effect (_ :grocery/toggle! {:item ?item})
+  (?item :grocery/item {:done ?done})
+  (?done boolean-not ?flipped)
+  (assert (?item :grocery/done ?flipped)))
+
+(assert (shop:market :shop/name "Market"))
+(assert (shop:bakery :shop/name "Bakery"))
+(assert (item:3 :grocery/name "Rye bread" :grocery/shop shop:bakery :grocery/done false))
+"#;
+
+/// Alice's recipe app: its claims, two recipes, and Saturday's dinner.
+const RECIPES: &str = r#"
+(claim :recipe/title :the app.recipe/title :as text)
+(claim :recipe/needs* :the app.recipe/needs :as entity)
+(claim :food/name :the app.food/name :as text)
+(claim :dinner/cook :the app.dinner/cook :as entity)
+
+(assert (recipe:pancakes :recipe/title "Pancakes"))
+(assert (recipe:pancakes :recipe/needs* food:flour))
+(assert (recipe:pancakes :recipe/needs* food:eggs))
+(assert (recipe:pancakes :recipe/needs* food:milk))
+(assert (food:flour :food/name "Flour"))
+(assert (food:eggs :food/name "Eggs"))
+(assert (food:milk :food/name "Milk"))
+
+(assert (dinner:1 :dinner/cook recipe:pancakes))
+"#;
+
+/// The first rules: an item is the food.
+const FOOD: &str = r#"
+; What a planned dinner needs is on the grocery list.
+(assert (?food :grocery/name ?name)
+  (_ :dinner/cook ?recipe)
+  (?recipe :recipe/needs* ?food)
+  (?food :food/name ?name))
+
+; It is bought at the market.
+(assert (?food :grocery/shop shop:market)
+  (_ :dinner/cook ?recipe)
+  (?recipe :recipe/needs* ?food))
+"#;
+
+/// The rules Bob keeps: an item is one dinner's need of one food.
+const NEED: &str = r#"
+(claim :grocery/need :the demo.grocery/need :as {:dinner entity :food entity})
+
+; One dinner's need of one food, as a thing of its own.
+(assert (?item :grocery/need {:dinner ?dinner :food ?food})
+  (?dinner :dinner/cook ?recipe)
+  (?recipe :recipe/needs* ?food)
+  ({:relation :demo.grocery/need :payload {:dinner ?dinner :food ?food}}
+   entity-from ?item))
+
+; A need is on the grocery list, under the food's name.
+(assert (?item :grocery/name ?name)
+  (?item :grocery/need {:food ?food})
+  (?food :food/name ?name))
+
+; It is bought at the market.
+(assert (?item :grocery/shop shop:market)
+  (?item :grocery/need _))
+"#;
+
+const LINES: &str = "(select (?item :grocery/item ?line))";
+const BREAD: &str = r#"(item:3 :grocery/item {:done false :name "Rye bread" :shop "Bakery"})"#;
+
+async fn run(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
+    let (rows, said) = notebook.submit(text).await.context(text.to_string())?;
+    assert!(said.is_empty(), "{text}: {said:?}");
+    Ok(rows)
+}
+
+async fn kitchen(rules: &str) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    for text in [LIST, RECIPES, rules] {
+        run(&mut notebook, text).await?;
+    }
+    Ok(notebook)
+}
+
+/// The lines of the list that are not the bread, as name and done.
+async fn needed(notebook: &mut Notebook) -> Result<Vec<(String, bool)>> {
+    let rows = run(notebook, LINES).await?;
+    assert!(rows.iter().any(|row| row == BREAD), "{rows:?}");
+    let mut found = Vec::new();
+    for row in rows.iter().filter(|row| *row != BREAD) {
+        assert!(row.contains(r#":shop "Market""#), "{row}");
+        let name = ["Flour", "Eggs", "Milk"]
+            .into_iter()
+            .find(|name| row.contains(&format!(r#":name "{name}""#)))
+            .with_context(|| row.clone())?;
+        found.push((name.to_string(), row.contains(":done true")));
+    }
+    found.sort();
+    Ok(found)
+}
+
+fn all(done: [bool; 3]) -> Vec<(String, bool)> {
+    let [eggs, flour, milk] = done;
+    vec![
+        ("Eggs".into(), eggs),
+        ("Flour".into(), flour),
+        ("Milk".into(), milk),
+    ]
+}
+
+/// The flour's item: the entity of the line named "Flour".
+async fn flour(notebook: &mut Notebook) -> Result<String> {
+    let rows = run(
+        notebook,
+        r#"(select (?item :grocery/item {:name "Flour"}))"#,
+    )
+    .await?;
+    let [row] = rows.as_slice() else {
+        anyhow::bail!("one flour: {rows:?}");
+    };
+    let item = row.trim_start_matches('(').split(' ').next();
+    Ok(item.context("an entity")?.to_string())
+}
+
+/// One rule between two apps: the dinner's three foods are lines of the
+/// list beside the bread, with nothing of the list changed and nothing
+/// stored for them, and a tap ticks one.
+#[dialog_common::test]
+async fn it_puts_what_a_dinner_needs_on_the_list() -> Result<()> {
+    let mut notebook = kitchen(FOOD).await?;
+    assert_eq!(needed(&mut notebook).await?, all([false, false, false]));
+    assert_eq!(flour(&mut notebook).await?, "food:flour");
+    run(&mut notebook, "(:grocery/toggle! {:item food:flour})").await?;
+    assert_eq!(needed(&mut notebook).await?, all([false, true, false]));
+
+    // The dinner is cooked: its needs leave the list.
+    run(
+        &mut notebook,
+        "(retract (dinner:1 :dinner/cook recipe:pancakes))",
+    )
+    .await?;
+    assert_eq!(run(&mut notebook, LINES).await?, [BREAD]);
+    Ok(())
+}
+
+/// The tick that outlives its dinner: with an item that is the food, next
+/// week's pancakes put the flour on the list already ticked.
+#[dialog_common::test]
+async fn it_leaves_a_stale_tick_when_an_item_is_the_food() -> Result<()> {
+    let mut notebook = kitchen(FOOD).await?;
+    run(&mut notebook, "(:grocery/toggle! {:item food:flour})").await?;
+    run(
+        &mut notebook,
+        "(retract (dinner:1 :dinner/cook recipe:pancakes))",
+    )
+    .await?;
+    assert_eq!(
+        run(&mut notebook, "(select (food:flour :grocery/done ?done))").await?,
+        ["(food:flour :grocery/done true)"]
+    );
+    run(
+        &mut notebook,
+        "(assert (dinner:2 :dinner/cook recipe:pancakes))",
+    )
+    .await?;
+    assert_eq!(needed(&mut notebook).await?, all([false, true, false]));
+    Ok(())
+}
+
+/// The rules Bob keeps: an item is one dinner's need of one food, so the
+/// same three lines are on the list, a tick is the need's, and next
+/// week's pancakes put the flour on the list not done.
+#[dialog_common::test]
+async fn it_ticks_a_dinners_need_and_not_the_food() -> Result<()> {
+    let mut notebook = kitchen(NEED).await?;
+    assert_eq!(needed(&mut notebook).await?, all([false, false, false]));
+    let first = flour(&mut notebook).await?;
+    assert!(first.starts_with("id:"), "{first}");
+    run(
+        &mut notebook,
+        &format!("(:grocery/toggle! {{:item {first}}})"),
+    )
+    .await?;
+    assert_eq!(needed(&mut notebook).await?, all([false, true, false]));
+
+    run(
+        &mut notebook,
+        "(retract (dinner:1 :dinner/cook recipe:pancakes))",
+    )
+    .await?;
+    assert_eq!(run(&mut notebook, LINES).await?, [BREAD]);
+    run(
+        &mut notebook,
+        "(assert (dinner:2 :dinner/cook recipe:pancakes))",
+    )
+    .await?;
+    assert_eq!(needed(&mut notebook).await?, all([false, false, false]));
+    assert_ne!(flour(&mut notebook).await?, first);
+    assert_eq!(
+        run(&mut notebook, "(select (food:flour :grocery/done ?done))").await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}

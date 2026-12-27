@@ -19,6 +19,7 @@
 - [Layers](./layers.md)
 - [Channels](./channels.md)
 - [When Both Change Something](./converging.md)
+- [Two Apps, One Rule](./adapting.md)
 - [Definitions](./definitions.md)
 - [Metaprogramming](./metaprogramming.md)
 

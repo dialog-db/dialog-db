@@ -136,6 +136,8 @@ mod fresh;
 mod gaps;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "guide_adapting.rs"]
+mod guide_adapting;
 #[path = "guide_channels.rs"]
 mod guide_channels;
 #[path = "guide_commands.rs"]
