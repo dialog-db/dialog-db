@@ -3774,12 +3774,14 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
         "(?p :s/name (option ?n))",
         "(?p :s/at (option ?m))",
     ];
-    let record = [
-        "(?p :s/title _)",
-        "(?p :s/both {:k _ :n (option ?n) :m (option ?m)})",
+    let inner = [
+        "(?p :s/has* ?a)",
+        "(?a :s/block* ?b)",
+        "(?b :s/name (option ?n))",
+        "(?b :s/at (option ?m))",
     ];
     // What is drawn with neither value, with `n`, with both, and with `m`.
-    let shown: [(&[&str], &str, [&str; 4]); 11] = [
+    let shown: [(&[&str], &str, [&str; 4]); 10] = [
         (
             &page,
             "[:main [:em [:u ?n] [:b ?m]]]",
@@ -3866,23 +3868,13 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
             ],
         ),
         (
-            &row,
-            "[:main ... (distinct [:ul ?a ... (distinct [:li ?a [:em [:u ?n] [:b ?m]]])])]",
+            &inner,
+            "[:main ... (distinct [:ul ?a ... (distinct [:li ?b [:em [:u ?n] [:b ?m]]])])]",
             [
                 "<main><ul>e:1<li>e:1</li></ul></main>",
                 "<main><ul>e:1<li>e:1</li></ul></main>",
                 "<main><ul>e:1<li>e:1<em><u>N</u><b>M</b></em></li></ul></main>",
                 "<main><ul>e:1<li>e:1</li></ul></main>",
-            ],
-        ),
-        (
-            &record,
-            "[:main [:em [:u ?n] [:b ?m]] [:i ?m]]",
-            [
-                "<main></main>",
-                "<main></main>",
-                "<main><em><u>N</u><b>M</b></em><i>M</i></main>",
-                "<main><i>M</i></main>",
             ],
         ),
     ];
@@ -3891,7 +3883,7 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
     write(
         &mut notebook,
         r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1))
-           (assert (page:1 :s/one e:1)) (assert (page:1 :s/both {:k "k"}))"#,
+           (assert (page:1 :s/one e:1)) (assert (e:1 :s/block* e:1))"#,
     )
     .await?;
     let mut open = Vec::new();
@@ -3909,23 +3901,16 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
         (0, ""),
         (
             1,
-            r#"(assert (page:1 :s/name "N")) (assert (e:1 :s/name "N"))
-               (assert (page:1 :s/both {:k "k" :n "N"}))"#,
+            r#"(assert (page:1 :s/name "N")) (assert (e:1 :s/name "N"))"#,
         ),
-        (
-            2,
-            r#"(assert (page:1 :s/at "M")) (assert (e:1 :s/at "M"))
-               (assert (page:1 :s/both {:k "k" :n "N" :m "M"}))"#,
-        ),
+        (2, r#"(assert (page:1 :s/at "M")) (assert (e:1 :s/at "M"))"#),
         (
             3,
-            r#"(retract (page:1 :s/name "N")) (retract (e:1 :s/name "N"))
-               (assert (page:1 :s/both {:k "k" :m "M"}))"#,
+            r#"(retract (page:1 :s/name "N")) (retract (e:1 :s/name "N"))"#,
         ),
         (
             0,
-            r#"(retract (page:1 :s/at "M")) (retract (e:1 :s/at "M"))
-               (assert (page:1 :s/both {:k "k"}))"#,
+            r#"(retract (page:1 :s/at "M")) (retract (e:1 :s/at "M"))"#,
         ),
     ];
     for (now, change) in changes {

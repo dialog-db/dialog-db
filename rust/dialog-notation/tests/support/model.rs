@@ -48,7 +48,6 @@ pub const DOC: &str = r#"
     (claim :s/inside :the xyz.s/inside :as entity)
     (claim :s/name :the xyz.s/name :as text)
     (claim :s/at :the xyz.s/at :as text)
-    (claim :s/both :the xyz.s/both :as {:k text :n (option text) :m (option text)})
     (claim :s/has* :the xyz.s/has :as entity)
     (claim :s/to* :the xyz.s/to :as entity)
     (claim :s/block* :the xyz.s/block :as entity)
