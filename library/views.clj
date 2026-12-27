@@ -13,7 +13,7 @@
 ; - `; GAP:` marks what has no spelling or draws otherwise.
 ;
 ; GAP: a view holds no `<style>`, `<script>` or `<link>`: refused by the
-; renderer. The styles of seven views and the three scripts, each defining a
+; renderer. The styles of six views and the three scripts, each defining a
 ; custom element, are left out here and are the page's to bring.
 
 ; GAP (#2100, #2101): a type's name is no attribute's, `entity` of `tonk-display` and
