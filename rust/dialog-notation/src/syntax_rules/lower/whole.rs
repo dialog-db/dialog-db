@@ -1691,11 +1691,6 @@ impl Lowering {
             .operand()
             .and_then(|operand| operand.items.get(1))
             .expect("a fact has a value");
-        if phase::applied_layer(conclusion).is_some() {
-            return Err(unsupported(format!(
-                "{conclusion}: a conclusion that names a layer"
-            )));
-        }
         let value = match held(written) {
             Some(template) => self.template(template)?,
             None if quoted(written) => {

@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule about syntax may say `:in :memory`
+
+[#LAYER](https://github.com/dialog-db/dialog-db/pull/LAYER), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+
+A form being compiled is in `:memory`, and so is what a rule about syntax
+concludes of it. A rule that said so was refused.
+
+What this changes for you:
+
+- `(?form :syntax-form ?tree :in :memory)` reads what
+  `(?form :syntax-form ?tree)` reads, and a conclusion may say it too. The two
+  are one rule, stored under one name.
+- Any other layer, a variable and `_` among them, is refused by
+  `Error::FormLayer`, which says why. It was refused as not supported yet.
+
+Why: the layer a conclusion names is the one it is visible in, here as in any
+other rule.
+
 ### A claim names its parts: `(claim :todo/title :the app.todo/title :as text)`
 
 [#1984](https://github.com/dialog-db/dialog-db/pull/1984), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).

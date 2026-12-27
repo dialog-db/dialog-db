@@ -465,6 +465,7 @@ impl Error {
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
+            Error::FormLayer(a, b) => Error::FormLayer(say(&a), b),
             Error::InNoLayer(relation, layer) => Error::InNoLayer(relation, layer),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
@@ -1357,6 +1358,14 @@ pub enum Error {
          into the primary and read there"
     )]
     ClaimLayer(String, String, String),
+    /// A fact in a rule about syntax that names a layer other than
+    /// `:memory`, `(?form :syntax-form ?tree :in :session)`: the fact and
+    /// the layer, as written.
+    #[error(
+        "{0} says `:in {1}`: a form being compiled is in `:memory` only, with all that rules \
+         about syntax say of it. Write `:in :memory`, or leave `:in` out"
+    )]
+    FormLayer(String, String),
     /// A read `:in` a layer of a relation only a view concludes,
     /// `(?t :todo/item ?o :in :session)`: what a view concludes is in the
     /// primary. The relation and the layer, as written.
