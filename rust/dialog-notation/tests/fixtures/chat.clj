@@ -16,67 +16,55 @@
 ; ---- Data ----
 
 ; A channel's name.
-(claim (:channel/name text)
-  {:the :xyz.chat.channel/name :cardinality :one})
+(claim :channel/name :the xyz.chat.channel/name :as text)
 
 ; How many posts a channel has had.
-(claim (:channel/head natural)
-  {:the :xyz.chat.channel/head :cardinality :one})
+(claim :channel/head :the xyz.chat.channel/head :as natural)
 
 ; The key of the newest entry of a channel's log.
-(claim (:channel/last text)
-  {:the :xyz.chat.channel/last :cardinality :one})
+(claim :channel/last :the xyz.chat.channel/last :as text)
 
 ; A channel's log: a message at each key, so a channel's messages sit
 ; side by side in key order. One message per key.
-(claim (:channel/log {text entity})
-  {:the :xyz.chat.channel.log :cardinality :one})
+(claim :channel/log :the xyz.chat.channel.log :as {text entity})
 
 ; The channel a message was posted to.
-(claim (:message/channel entity)
-  {:the :xyz.chat.message/channel :cardinality :one})
+(claim :message/channel :the xyz.chat.message/channel :as entity)
 
 ; Who posted it.
-(claim (:message/author entity)
-  {:the :xyz.chat.message/author :cardinality :one})
+(claim :message/author :the xyz.chat.message/author :as entity)
 
 ; When. Shown, and orders nothing.
-(claim (:message/time natural)
-  {:the :xyz.chat.message/time :cardinality :one})
+(claim :message/time :the xyz.chat.message/time :as natural)
 
 ; What it says.
-(claim (:message/text text)
-  {:the :xyz.chat.message/text :cardinality :one})
+(claim :message/text :the xyz.chat.message/text :as text)
 
 ; A person's name.
-(claim (:person/name text)
-  {:the :xyz.chat.person/name :cardinality :one})
+(claim :person/name :the xyz.chat.person/name :as text)
 
 ; The channel a page shows. Kept in `session:`: never committed, never
 ; synced.
-(claim (:page/channel entity)
-  {:the :xyz.chat.page/channel :cardinality :one})
+(claim :page/channel :the xyz.chat.page/channel :as entity)
 
 ; A page's window: the keys of the log it shows, `from` included, `to`
 ; excluded. Kept in `session:` with the page.
-(claim (:window/from text)
-  {:the :xyz.chat.window/from :cardinality :one})
-(claim (:window/to text)
-  {:the :xyz.chat.window/to :cardinality :one})
+(claim :window/from :the xyz.chat.window/from :as text)
+(claim :window/to :the xyz.chat.window/to :as text)
 
 
 ; ---- Concepts ----
 
-(claim (:chat/channel {:name text :head natural :last text})
-  {:the :xyz.chat/channel})
+(claim :chat/channel :the xyz.chat/channel
+  :as {:name text :head natural :last text})
 ; A channel, as one record.
-(concept (?c :chat/channel {:name ?name :head ?head :last ?last})
+(assert (?c :chat/channel {:name ?name :head ?head :last ?last})
   (?c :channel/name ?name :channel/head ?head :channel/last ?last))
 
-(claim (:chat/message {:channel entity :author entity :time natural :text text})
-  {:the :xyz.chat/message})
+(claim :chat/message :the xyz.chat/message
+  :as {:channel entity :author entity :time natural :text text})
 ; A message, as one record.
-(concept (?m :chat/message {:channel ?c :author ?a :time ?t :text ?x})
+(assert (?m :chat/message {:channel ?c :author ?a :time ?t :text ?x})
   (?m :message/channel ?c :message/author ?a :message/time ?t :message/text ?x))
 
 
@@ -87,28 +75,26 @@
 ; `position`, as the todo list's create does.
 
 ; Creating a channel, with its name.
-(claim (:chat/create {:channel entity      ; The channel.
-                        :name text           ; Its name.
-                        :position text})     ; The key of its first entry.
-  {:the :xyz.chat/create})
+(claim :chat/create :the xyz.chat/create
+  :as {:channel entity                      ; The channel.
+       :name text                           ; Its name.
+       :position text})                     ; The key of its first entry.
 
 ; Posting a message to a channel, from a page.
-(claim (:chat/post {:channel entity        ; The channel.
-                      :text text             ; What it says.
-                      :page entity           ; The page it was posted from.
-                      :nonce text            ; Keeps two posts of one text apart.
-                      :author entity         ; Who posts it.
-                      :time natural          ; When.
-                      :position text})       ; The key of its entry.
-  {:the :xyz.chat/post})
+(claim :chat/post :the xyz.chat/post
+  :as {:channel entity                      ; The channel.
+       :text text                           ; What it says.
+       :page entity                         ; The page it was posted from.
+       :nonce text                          ; Keeps two posts of one text apart.
+       :author entity                       ; Who posts it.
+       :time natural                        ; When.
+       :position text})                     ; The key of its entry.
 
 ; Opening a channel on a page.
-(claim (:chat/open {:page entity :channel entity})
-  {:the :xyz.chat/open})
+(claim :chat/open :the xyz.chat/open :as {:page entity :channel entity})
 
 ; Moving a page's window to new keys.
-(claim (:chat/scroll {:page entity :from text :to text})
-  {:the :xyz.chat/scroll})
+(claim :chat/scroll :the xyz.chat/scroll :as {:page entity :from text :to text})
 
 
 ; ---- Rules ----
@@ -175,8 +161,7 @@
 ; ---- Views ----
 
 ; One message as a line, 20px high, as sapling draws it.
-(claim (:chat/line {:html any})
-  {:the :xyz.chat/line})
+(claim :chat/line :the xyz.chat/line :as {:html any})
 
 (view/html (?m :chat/line ?view)
   (?m :message/author ?a :message/text ?x)
@@ -191,11 +176,11 @@
 ; row a line; here the rows are records, a concept of many a page, and
 ; one page holds them.
 
-(claim (:chat/visible* {:author text :key text :text text}) :xyz.chat/visible)
+(claim :chat/visible* :the xyz.chat/visible :as {:author text :key text :text text})
 ; The entries of the channel a page shows that its window holds: each
 ; key, who posted it and what it says. The window's bounds are facts on
 ; the page, in `session:`, which the premises read.
-(concept (?p :chat/visible* {:key ?k :author ?name :text ?x})
+(assert (?p :chat/visible* {:key ?k :author ?name :text ?x})
   (?p :page/channel ?c :in :session)
   (?p :window/from ?lo :in :session)
   (?p :window/to ?hi :in :session)
@@ -212,8 +197,7 @@
 
 ; The channel a page shows, its name and the lines its window holds, in
 ; key order.
-(claim (:chat/transcript {:html any})
-  {:the :xyz.chat/transcript})
+(claim :chat/transcript :the xyz.chat/transcript :as {:html any})
 
 (view/html (?p :chat/transcript ?view)
   (?p :page/channel ?c :in :session)

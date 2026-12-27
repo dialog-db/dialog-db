@@ -544,7 +544,7 @@ async fn it_dispatches_a_read_in_a_layer_by_that_layer() -> anyhow::Result<()> {
 }
 
 /// A guard written as an attribute premise, in a rule concluding a
-/// write: the shape a notation compiles `(deduce (?f :shown ?x) (?f
+/// write: the shape a notation compiles `(assert (?f :shown ?x) (?f
 /// :kind "a") …)` to, each head split from its rule and read through
 /// the rows its body is remembered to yield.
 #[dialog_common::test]

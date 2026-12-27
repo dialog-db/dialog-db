@@ -2,9 +2,10 @@
 //! it needs, `(?a > _)`: which ones they are, as they are written.
 //!
 //! Dialog-DB decides it ([`dialog_query::Premise::blank_input`]) and knows no
-//! place in the text. What it decides depends on the premise alone, on what
-//! stands in it and whether it must hold, so asking it of each premise as
-//! written finds the ones that are refused.
+//! place in the text. A blank `:fallback` of a `coalesce` is refused by the
+//! notation alone ([`compile::engine_premise`]). What is decided depends on
+//! the premise alone, on what stands in it and whether it must hold, so asking
+//! it of each premise as written finds the ones that are refused.
 
 use crate::Error;
 use crate::syntax::Syntax;
@@ -52,7 +53,14 @@ fn refusal(item: &Syntax, negated: bool) -> Option<Error> {
     if matches!(premise, Premise::Fact(_) | Premise::Resolver { .. }) {
         return None;
     }
-    let read = crate::primitive::premise(&compile::engine_premise(&premise).ok()?).ok()?;
+    let engine = match compile::engine_premise(&premise) {
+        Ok(engine) => engine,
+        // The one a compile refuses itself: Dialog-DB takes a `coalesce` with
+        // a blank fallback, and one that is stored runs.
+        Err(error @ Error::BlankInput(..)) => return Some(error),
+        Err(_) => return None,
+    };
+    let read = crate::primitive::premise(&engine).ok()?;
     let mut bound = Vec::new();
     item.variables(&mut bound);
     let cell = crate::compile::blank_input(&read, bound.into_iter().collect(), negated)?;
