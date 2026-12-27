@@ -865,7 +865,7 @@ impl Claim {
         if let Some((domain, name)) = claim
             .name
             .split_once('/')
-            .filter(|_| attribute_shape(claim.name.trim_end_matches('*')))
+            .filter(|_| attribute_shape(&claim.name))
         {
             let short = format!("{}/{name}", domain.rsplit('.').next().unwrap_or(domain));
             return Err((

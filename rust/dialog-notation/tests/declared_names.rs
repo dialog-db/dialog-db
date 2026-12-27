@@ -299,11 +299,6 @@ async fn it_says_what_is_wrong_with_a_name_in_full() -> Result<()> {
             "{document}: {errors:?}"
         );
     }
-    let starred = refused("(claim :demo.t/to--do* :the demo.t/x :as text)")?;
-    assert!(
-        matches!(starred.as_slice(), [Error::Refused(why)] if why.contains("in full")),
-        "{starred:?}"
-    );
     Ok(())
 }
 
