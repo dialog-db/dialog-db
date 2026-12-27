@@ -540,9 +540,8 @@ fn read_key(query: &ConceptQuery) -> By {
 /// the value fires for a candidate no reader elects, and nothing at
 /// the exit takes its conclusion back.
 ///
-/// One decision is exempt: a rule reading the cell it concludes (its
-/// own relation, of its own entity) is a rewrite. Its conclusion
-/// succeeds the value it read, and the exit ranks the cell's candidates
+/// One decision is exempt: a rule reading the cell it concludes
+/// ([`rewrites`]) is a rewrite. Its conclusion succeeds the value it read, and the exit ranks the cell's candidates
 /// by those successions.
 ///
 /// A premise reading a concept of several fields decides when it
@@ -550,23 +549,53 @@ fn read_key(query: &ConceptQuery) -> By {
 /// cardinality one, or one that declares a selective aggregator. It
 /// has no cell of its own to rewrite.
 fn decides(rule: &DeductiveRule, index: usize, query: &ConceptQuery) -> bool {
-    let named = |term: &Term<Any>| term.name().map(str::to_string);
     let Some((name, _)) = query.predicate.attribute_field() else {
         return query.predicate.with().iter().any(|(name, field)| {
             (field.pick().is_some() || field.cardinality() == Cardinality::One)
                 && decides_on(rule, index, query.terms.get(name))
         });
     };
-    let this = query.terms.get("this").and_then(named);
+    !rewrites(rule, query) && decides_on(rule, index, query.terms.get(name))
+}
+
+/// Whether `query`, a premise of `rule` over an attribute's concept, reads
+/// the cell the rule concludes: its own relation, of its own entity and, in
+/// a keyed collection, at its own key.
+fn rewrites(rule: &DeductiveRule, query: &ConceptQuery) -> bool {
     let node = ProgramAnalysis::node(&query.predicate);
-    let rewrites = this.as_deref() == Some("this")
-        && rule.conclusion().with().iter().any(|(_, field)| {
-            ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)) == node
-        });
-    if rewrites {
+    let own = (rule.conclusion().with().iter())
+        .any(|(_, field)| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)) == node);
+    let Some((name, _)) = query.predicate.attribute_field().filter(|_| own) else {
         return false;
-    }
-    decides_on(rule, index, query.terms.get(name))
+    };
+    // What the rule was split from says what its head writes there: a
+    // constant, or a variable, which the body calls by the first operand it
+    // stands for.
+    let origin = rule.origin();
+    let key = The::key_operand(name);
+    let written = |operand: &str| {
+        origin.and_then(|origin| match operand {
+            "this" => Some(&origin.entity),
+            ConceptDescriptor::VALUE => Some(&origin.value),
+            _ => origin.key.as_ref(),
+        })
+    };
+    let called = |variable: &str| {
+        ["this", ConceptDescriptor::VALUE]
+            .into_iter()
+            .find(|operand| written(operand).and_then(Term::name) == Some(variable))
+    };
+    let same = |operand: &str| match (query.terms.get(operand), written(operand)) {
+        (Some(Term::Constant(read)), Some(Term::Constant(head))) => read.same_number(head),
+        (Some(read), head) => {
+            let head = head.map_or(Some(operand), |head| {
+                head.name().map(|name| called(name).unwrap_or(operand))
+            });
+            read.name().is_some() && read.name() == head
+        }
+        (None, head) => head.is_none(),
+    };
+    same("this") && same(&key)
 }
 
 /// Whether `rule` decides on the value `term` binds in its premise
@@ -662,15 +691,15 @@ fn decides_on(rule: &DeductiveRule, index: usize, term: Option<&Term<Any>>) -> b
 
 /// Whether `rule` only passes along what its premise `index`, an attribute
 /// premise reading `query` under cardinality one, binds: it neither decides
-/// on the value ([`decides_on`]) nor makes another of it
-/// ([`makes_another`]).
+/// on the value ([`decides`], which a rewrite does not) nor makes another of
+/// it ([`makes_another`]).
 fn passes_along(rule: &DeductiveRule, index: usize, query: &ConceptQuery) -> bool {
     let Some((name, _)) = query.predicate.attribute_field() else {
         return false;
     };
     let value = query.terms.get(name);
     let read = [query.terms.get("this"), value];
-    !decides_on(rule, index, value) && !makes_another(rule, index, read.into_iter().flatten())
+    !decides(rule, index, query) && !makes_another(rule, index, read.into_iter().flatten())
 }
 
 /// Whether `rule` makes another value of what its premise `index` binds to

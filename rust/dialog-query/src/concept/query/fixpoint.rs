@@ -1769,7 +1769,8 @@ fn bind_occurrence(
 
 /// Cite for every variable of `terms` that the row of `answer` binds what
 /// its operand stands as, keeping a newer standing the variable already
-/// cites. `matched` stands at least as new as the row.
+/// cites. `matched` stands at least as new as the row, also where the read
+/// binds nothing of it: one of constants alone.
 pub(crate) fn cite(matched: &mut Match, terms: &Parameters, answer: &Answer) {
     let Some(standing) = &answer.standing else {
         return;
@@ -1781,9 +1782,7 @@ pub(crate) fn cite(matched: &mut Match, terms: &Parameters, answer: &Answer) {
             matched.cite_variable_standing(name, standing.clone());
         }
     }
-    if !answer.fields.is_empty() {
-        matched.stand_as_new(standing);
-    }
+    matched.stand_as_new(standing);
 }
 
 /// Add every named term of a read to `scope`.

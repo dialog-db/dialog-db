@@ -1,0 +1,210 @@
+//! A rule that rewrites the one value it reads, `"yes"` where it said
+//! `"open"`, is kept and its value stands: saved alone, beside rules that do
+//! close a cycle, and on a peer that pulled it (`notes/attribute-heads.md`,
+//! "The one decision kept is a rewrite").
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Result, ensure};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+const CLAIMS: &str = "(claim (:n/e text) :xyz.n/e) (claim (:n/r integer) :xyz.n/r)
+    (claim (:n/up entity) :xyz.n/up) (claim (:n/s {text text}) :xyz.n.s)
+    (claim (:c/n any) :xyz.c/n) (claim (:s/p any) :xyz.s/p) (claim (:s/q any) :xyz.s/q)
+    (claim (:rule/quarantined* entity) :dialog.rule/quarantined)";
+
+const FACTS: &str = r#"(assert (a:1 :n/e "open")) (assert (a:2 :n/e "shut"))
+    (assert (a:3 :n/up a:1)) (assert (a:1 :n/r 12)) (assert (a:2 :n/r 3))
+    (assert (a:1 :n/s {"a" "open"})) (assert (a:1 :n/s {"b" "open"})) (assert (a:1 :c/n 7))"#;
+
+/// Two that close a cycle through an `unless`, of which one is set aside.
+const CYCLE: [&str; 2] = [
+    "(assert (?x :s/p ?v) (?x :c/n ?v) (unless (?x :s/q ?v)))",
+    "(assert (?x :s/q ?v) (?x :s/p ?v))",
+];
+
+const OPENED: &str = r#"(assert (?p :n/e "yes") (?p :n/e "open"))"#;
+
+/// How many rules are set aside, and the rows of `pattern`.
+async fn said(notebook: &mut Notebook, pattern: &str) -> Result<(usize, Vec<String>)> {
+    let (aside, _) = notebook
+        .submit("(select (?r :rule/quarantined* ?c))")
+        .await?;
+    let (mut rows, _) = notebook.submit(&format!("(select {pattern})")).await?;
+    rows.sort();
+    Ok((aside.len(), rows))
+}
+
+/// What a notebook that holds `rules` says of `pattern`, one that a peer
+/// pulled from it says too, whether the facts or the rules came first.
+async fn saved(rules: &[&str], pattern: &str) -> Result<(usize, Vec<String>)> {
+    let mut answers = Vec::new();
+    for facts_first in [true, false] {
+        let (mut one, mut other) = Notebook::open_two().await?;
+        one.submit(CLAIMS).await?;
+        if facts_first {
+            one.submit(FACTS).await?;
+        }
+        for rule in rules {
+            one.submit(rule).await?;
+        }
+        if !facts_first {
+            one.submit(FACTS).await?;
+        }
+        answers.push(said(&mut one, pattern).await?);
+        let upstream = other.branch.set_upstream(&one.branch);
+        upstream.perform(&other.operator).await?;
+        let pull = other
+            .branch
+            .pull(dialog_repository::Download::MinimalRanges);
+        pull.perform(&other.operator).await?;
+        other.submit(CLAIMS).await?;
+        answers.push(said(&mut other, pattern).await?);
+    }
+    let first = answers.swap_remove(0);
+    ensure!(
+        answers.iter().all(|answer| *answer == first),
+        "{rules:?}: {first:?}, then {answers:?}"
+    );
+    Ok(first)
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_rule_that_rewrites_the_value_it_reads() -> Result<()> {
+    let kept: [(&[&str], &str, &[&str]); 9] = [
+        // By a constant, by a comparison, and one after the other.
+        (
+            &[OPENED],
+            "(?p :n/e ?v)",
+            &[r#"(a:1 :n/e "yes")"#, r#"(a:2 :n/e "shut")"#],
+        ),
+        (
+            &["(assert (?p :n/r 10) (?p :n/r ?n) (?n > 10))"],
+            "(?p :n/r ?v)",
+            &["(a:1 :n/r 10)", "(a:2 :n/r 3)"],
+        ),
+        (
+            &[OPENED, r#"(assert (?p :n/e "done") (?p :n/e "yes"))"#],
+            "(?p :n/e ?v)",
+            &[r#"(a:1 :n/e "done")"#, r#"(a:2 :n/e "shut")"#],
+        ),
+        // A read of the value it replaced finds nothing.
+        (&[OPENED], r#"(?p :n/e "open")"#, &[]),
+        // Of one entity, named.
+        (
+            &[r#"(assert (a:1 :n/e "yes") (a:1 :n/e "open"))"#],
+            "(?p :n/e ?v)",
+            &[r#"(a:1 :n/e "yes")"#, r#"(a:2 :n/e "shut")"#],
+        ),
+        // Of one entry of a collection, and of each.
+        (
+            &[r#"(assert (?p :n/s {"a" "yes"}) (?p :n/s {"a" "open"}))"#],
+            "(?p :n/s {?k ?v})",
+            &[r#"(a:1 :n/s {"a" "yes"})"#, r#"(a:1 :n/s {"b" "open"})"#],
+        ),
+        (
+            &[r#"(assert (?p :n/s {?k "yes"}) (?p :n/s {?k "open"}))"#],
+            "(?p :n/s {?k ?v})",
+            &[r#"(a:1 :n/s {"a" "yes"})"#, r#"(a:1 :n/s {"b" "yes"})"#],
+        ),
+        // Beside one that passes the value on, which passes on what stands.
+        (
+            &[OPENED, "(assert (?p :n/e ?v) (?p :n/up ?q) (?q :n/e ?v))"],
+            "(?p :n/e ?v)",
+            &[
+                r#"(a:1 :n/e "yes")"#,
+                r#"(a:2 :n/e "shut")"#,
+                r#"(a:3 :n/e "yes")"#,
+            ],
+        ),
+        // Two that rewrite each other's value come to one of the two.
+        (
+            &[OPENED, r#"(assert (?p :n/e "open") (?p :n/e "yes"))"#],
+            "(a:2 :n/e ?v)",
+            &[r#"(a:2 :n/e "shut")"#],
+        ),
+    ];
+    for (rules, pattern, rows) in kept {
+        assert_eq!(
+            saved(rules, pattern).await?,
+            (0, rows.iter().map(|row| row.to_string()).collect()),
+            "{rules:?}"
+        );
+    }
+    Ok(())
+}
+
+/// One rule of the cycle is set aside, and not the rewrite.
+#[dialog_common::test]
+async fn it_keeps_a_rewrite_beside_rules_that_close_a_cycle() -> Result<()> {
+    let yes = r#"(a:1 :n/e "yes")"#;
+    for rules in [[OPENED, CYCLE[0], CYCLE[1]], [CYCLE[0], CYCLE[1], OPENED]] {
+        let (aside, rows) = saved(&rules, "(a:1 :n/e ?v)").await?;
+        assert_eq!((aside, rows), (1, vec![yes.to_string()]), "{rules:?}");
+    }
+    Ok(())
+}
+
+/// What reads another cell of the relation, or makes a value of the one it
+/// read, is no such rewrite, and is set aside as it was.
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_that_decides_on_another_cell() -> Result<()> {
+    let aside: [&[&str]; 5] = [
+        &[r#"(assert (?p :n/e "yes") (?p :n/up ?q) (?q :n/e "open"))"#],
+        &[r#"(assert (a:1 :n/e "yes") (a:2 :n/e "shut"))"#],
+        &["(assert (?p :n/r ?m) (?p :n/r ?n) ({:of ?n :with 1} math-sum ?m))"],
+        &[r#"(assert (?p :n/s {?k "yes"}) (?p :n/s {?k _}) (?p :n/s {?j "open"}))"#],
+        &[
+            r#"(assert (?p :n/s {"a" "no"}) (?p :n/s {"b" "open"}))"#,
+            r#"(assert (?p :n/s {"b" "no"}) (?p :n/s {"a" "open"}))"#,
+        ],
+    ];
+    for rules in aside {
+        let (count, _) = saved(rules, "(?p :n/e ?v)").await?;
+        assert_eq!(count, 1, "{rules:?}");
+    }
+    Ok(())
+}
+
+/// A value written after the one a rule rewrites succeeds it, and is
+/// rewritten in its turn where the rule reads it.
+#[dialog_common::test]
+async fn it_gives_way_to_a_later_write() -> Result<()> {
+    for rule in [OPENED, r#"(assert (a:1 :n/e "yes") (a:1 :n/e "open"))"#] {
+        let mut notebook = Notebook::open().await?;
+        for text in [CLAIMS, FACTS, rule] {
+            notebook.submit(text).await?;
+        }
+        for (written, read) in [("shut", "shut"), ("open", "yes"), ("shut", "shut")] {
+            let write = format!(r#"(assert (a:1 :n/e "{written}"))"#);
+            notebook.submit(&write).await?;
+            let (aside, rows) = said(&mut notebook, "(a:1 :n/e ?v)").await?;
+            assert_eq!(aside, 0, "{rule}");
+            assert_eq!(rows, [format!(r#"(a:1 :n/e "{read}")"#)], "{rule}");
+        }
+    }
+    Ok(())
+}
+
+/// A premise that names all it reads counts for how new the value is, as one
+/// that binds a variable does: in a cycle and out of one.
+#[dialog_common::test]
+async fn it_stands_as_new_as_a_premise_of_constants() -> Result<()> {
+    for passing in ["", "(assert (?p :n/e ?v) (?p :n/up ?q) (?q :n/e ?v))"] {
+        for premise in ["(a:1 :n/r 13)", "(_ :n/r 13)"] {
+            let mut notebook = Notebook::open().await?;
+            let rule = format!(r#"(assert (a:2 :n/e "late") {premise})"#);
+            for text in [CLAIMS, FACTS, passing, &rule, "(assert (a:1 :n/r 13))"] {
+                notebook.submit(text).await?;
+            }
+            let (aside, rows) = said(&mut notebook, "(a:2 :n/e ?v)").await?;
+            assert_eq!(aside, 0, "{passing} {rule}");
+            assert_eq!(rows, [r#"(a:2 :n/e "late")"#], "{passing} {rule}");
+        }
+    }
+    Ok(())
+}
