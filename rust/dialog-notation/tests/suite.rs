@@ -88,6 +88,8 @@ mod default_layer;
 mod definition_built;
 #[path = "definition_layer.rs"]
 mod definition_layer;
+#[path = "definition_syntax.rs"]
+mod definition_syntax;
 #[path = "definition_types.rs"]
 mod definition_types;
 #[path = "derived_age.rs"]

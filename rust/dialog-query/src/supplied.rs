@@ -10,7 +10,7 @@
 //! | the formula `syntax/read` | `text` | each form read: `at`, `tree`, and its range |
 //! | the formula `syntax/expand` | `tree` | the form: `expanded`, the forms it expands to by the prelude's rules about syntax, and `said`, what is refused of it |
 //! | the resolver `syntax/analyze` | `forms` | each thing said of a form of the document: `at`, `severity`, `code`, `message`, `path` |
-//! | the resolver `syntax/stored` | `of`, or nothing | each definition stored: `of`, its entity, and `is`, its form |
+//! | the resolver `syntax/stored` | `of` and `like`, or either, or nothing | each definition stored: `of`, its entity, `is`, its form, and `found`, what stands where `like` names a part |
 //!
 //! Their implementation is supplied by the crate that has it, the
 //! notation, to the environment a query runs in (`supply_read`,
@@ -156,8 +156,14 @@ pub trait SyntaxAnalyze: fmt::Debug + ConditionalSend + ConditionalSync {
 /// revision holds, each of the cells declared for it.
 pub trait SyntaxStored: fmt::Debug + ConditionalSend + ConditionalSync {
     /// The definitions stored, or the one stored under `of` where it is
-    /// given, read through `facts`.
-    fn stored<'s>(&'s self, of: Option<&'s Entity>, facts: &'s dyn Facts) -> Selected<'s>;
+    /// given, read through `facts`: where `like` is given, those alone that
+    /// are like it, one row for each way.
+    fn stored<'s>(
+        &'s self,
+        of: Option<&'s Entity>,
+        like: Option<&'s Value>,
+        facts: &'s dyn Facts,
+    ) -> Selected<'s>;
 }
 
 /// The key the environment holds a reader under.
@@ -368,10 +374,18 @@ pub(crate) static STORED_CELLS: LazyLock<Cells> = LazyLock::new(|| {
             .cell("is", None)
             .the("the form of the definition, as data")
             .output(0);
+        builder
+            .cell("like", None)
+            .the("what the definition is to be like, as the notation says it: any, where left out")
+            .output(0);
+        builder
+            .cell("found", None)
+            .the("what stands in the form for each part `like` names, a map by its name")
+            .output(0);
     })
 });
 
-const STORED_OUTPUTS: [&str; 2] = ["of", "is"];
+const STORED_OUTPUTS: [&str; 3] = ["of", "is", "found"];
 
 /// `rows`, each held to the outputs and the cells declared for
 /// `formula`: a value for a cell not declared as an output, an output
@@ -708,6 +722,11 @@ impl SyntaxStoredQuery {
         self.terms.get("of").unwrap_or(&BLANK)
     }
 
+    /// The term of what the definition is to be like.
+    pub(crate) fn like(&self) -> &Term<Any> {
+        self.terms.get("like").unwrap_or(&BLANK)
+    }
+
     /// Replace each term `terms` names; the others keep theirs.
     pub(crate) fn replace(&mut self, terms: &Parameters) {
         for (cell, term) in terms.iter() {
@@ -733,34 +752,36 @@ impl SyntaxStoredQuery {
                 formula: STORED.into(),
             })?;
             let facts = Through(env);
-            // Every row in that binds no entity is given the same rows.
-            let mut every: Option<Vec<Output>> = None;
+            // Every row in that binds no entity is given the same rows, for
+            // one thing to be like.
+            let mut every: Option<(Option<Value>, Vec<Output>)> = None;
             for await candidate in selection {
                 let base = candidate?;
-                let bound = match self.of() {
+                let value = |term: &Term<Any>| match term {
                     Term::Constant(value) => Some(value.clone()),
                     term => match base.lookup(term) {
                         Ok(Binding::Present(value)) => Some(value),
                         _ => None,
                     },
                 };
+                let (bound, like) = (value(self.of()), value(self.like()));
                 let produced = match (bound, &every) {
                     (Some(Value::Entity(of)), _) => checked(
                         STORED,
                         &STORED_OUTPUTS,
                         &STORED_CELLS,
-                        store.stored(Some(&of), &facts).await?,
+                        store.stored(Some(&of), like.as_ref(), &facts).await?,
                     )?,
                     (Some(_), _) => continue,
-                    (None, Some(rows)) => rows.clone(),
-                    (None, None) => {
+                    (None, Some((given, rows))) if *given == like => rows.clone(),
+                    (None, _) => {
                         let rows = checked(
                             STORED,
                             &STORED_OUTPUTS,
                             &STORED_CELLS,
-                            store.stored(None, &facts).await?,
+                            store.stored(None, like.as_ref(), &facts).await?,
                         )?;
-                        every.insert(rows).clone()
+                        every.insert((like, rows)).1.clone()
                     }
                 };
                 let projected = produced

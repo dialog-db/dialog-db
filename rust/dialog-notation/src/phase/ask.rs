@@ -12,6 +12,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::Error;
+use crate::primitive::{QUASIQUOTE, QUOTE};
+use crate::supplied;
 use crate::syntax::{Parameters, Syntax};
 use crate::written::{Path, Segment};
 
@@ -34,6 +36,11 @@ fn asks_supplied(items: &[Syntax]) -> bool {
     })
 }
 
+/// The variable that holds the form a pattern in a select's head finds.
+fn found_form() -> Syntax {
+    Syntax::Variable(crate::syntax::tagged("matched", "form"))
+}
+
 /// Whether `item` asks for the form of a definition the branch stores,
 /// `(?def :syntax ?form)`.
 fn asks_stored(item: &Syntax) -> bool {
@@ -42,36 +49,90 @@ fn asks_stored(item: &Syntax) -> bool {
 }
 
 /// `(?def :syntax ?form)` as the application the supplied resolver is read
-/// by, `(:syntax-stored {:of ?def :is ?form})`. The form is a variable: what
-/// is written in its place would be compared whole, with the stored form's
-/// own variables, and match nothing its author meant.
+/// by, `(:syntax-stored {:of ?def :is ?form})`.
+///
+/// A form in the place of `?form` says which definitions are asked for.
+/// `` `(effect (_ :todo/toggle! _) ... _) `` is a pattern, read as one of
+/// `:syntax-form` is: `_` and `... _` take anything, and a variable takes
+/// what stands there. `'(effect …)` is the one definition that form is.
 fn stored_definition(tree: &Syntax) -> Result<Syntax, Error> {
-    let of = match super::fact_parts(tree) {
-        _ if super::applied_layer(tree).is_some() => {
-            return Err(Error::Refused(format!(
-                "{tree} names a layer: `:syntax` gives the form of a definition, which is one \
-                 in every layer"
-            )));
-        }
-        Some((Some(of), _, Syntax::Variable(_) | Syntax::Blank)) => of,
-        _ => {
-            return Err(Error::Unsupported(format!(
-                "{tree}: `:syntax` gives a definition's form to a variable, `(?def :syntax \
-                 ?form)`, and matches no pattern yet"
-            )));
-        }
+    if super::applied_layer(tree).is_some() {
+        return Err(Error::Refused(format!(
+            "{tree} names a layer: `:syntax` gives the form of a definition, which is one in \
+             every layer"
+        )));
+    }
+    let shape = || {
+        Error::Refused(format!(
+            "{tree}: `:syntax` gives a definition's form to a variable, `(?def :syntax ?form)`, \
+             or finds those a pattern fits, `` (?def :syntax `(effect (_ :todo/toggle! _) ... \
+             _)) ``, or the one a form is, `(?def :syntax '(effect …))`"
+        ))
     };
-    let is = tree.operand().and_then(|operand| operand.items.get(1));
+    let Some((Some(of), _, asked)) = super::fact_parts(tree) else {
+        return Err(shape());
+    };
+    let mut terms = BTreeMap::from([("of".to_string(), of.clone())]);
+    let quoted = |word| super::wrapped(&asked, word);
+    if let Some(pattern) = quoted(QUASIQUOTE) {
+        left_out(tree, pattern)?;
+        let found = (supplied::parts(pattern).into_iter().enumerate())
+            .map(|(at, name)| (super::keyword(&supplied::part(at)), Syntax::Variable(name)))
+            .collect::<Vec<_>>();
+        terms.insert(
+            "like".into(),
+            Syntax::Constant(supplied::like(pattern, true)?),
+        );
+        if !found.is_empty() {
+            terms.insert("found".into(), Syntax::Map(found));
+        }
+    } else if let Some(form) = quoted(QUOTE) {
+        terms.insert(
+            "like".into(),
+            Syntax::Constant(supplied::like(form, false)?),
+        );
+    } else if matches!(asked, Syntax::Variable(_) | Syntax::Blank) {
+        terms.insert("is".into(), asked.clone());
+    } else {
+        return Err(shape());
+    }
     Ok(Syntax::Application(
         Box::new(super::keyword(crate::supplied::STORED)),
         Parameters {
             items: Vec::new(),
-            terms: BTreeMap::from([
-                ("of".into(), of.clone()),
-                ("is".into(), is.cloned().unwrap_or(Syntax::Blank)),
-            ]),
+            terms,
         },
     ))
+}
+
+/// Refuses a variable of `pattern` under a key that may be left out,
+/// `{:by (option ?by)}`: a row of a `select` holds a value for each variable
+/// it names, and there would be none.
+fn left_out(tree: &Syntax, pattern: &Syntax) -> Result<(), Error> {
+    let under = |value: &Syntax| {
+        let (true, inner) = super::under_key(value) else {
+            return left_out(tree, value);
+        };
+        match supplied::parts(inner).pop_first() {
+            None => Ok(()),
+            Some(name) => Err(Error::Unsupported(format!(
+                "{tree}: ?{name} is under a key a form may leave out, and would have no value; \
+                 write `(option _)`, or the key without `option`"
+            ))),
+        }
+    };
+    let held = |part: &Syntax| left_out(tree, part);
+    match pattern {
+        Syntax::Map(entries) => entries.iter().try_for_each(|(_, value)| under(value)),
+        Syntax::Tuple(items) => items.iter().try_for_each(held),
+        Syntax::Application(operator, operand) => {
+            held(operator)?;
+            operand.items.iter().try_for_each(held)?;
+            operand.terms.values().try_for_each(under)
+        }
+        Syntax::Said(form, _) => held(form),
+        _ => Ok(()),
+    }
 }
 
 /// Lowers an infix supplied formula `({:text ?s} syntax-read {:at ?n :tree ?t})`
@@ -258,11 +319,15 @@ fn lowered(
     // fact head `(?c :cell/form {:at ?n …})` projects the row from what
     // the premises bind.
     let mut projected = if asks_supplied(&operand.items[1..])
-        && let Some((Some(subject), relation, value)) = super::fact_parts(first)
+        && let Some((Some(subject), relation, mut value)) = super::fact_parts(first)
         && let Some(name) = relation.as_label()
         && relations.claims(name).is_empty()
         && relations.contested(name).is_none()
     {
+        // What a pattern finds is reported as the form it is.
+        if asks_itself > 0 && !matches!(value, Syntax::Variable(_) | Syntax::Blank) {
+            value = found_form();
+        }
         Some(Syntax::Application(
             Box::new(Syntax::Reference(crate::select::ROW.into())),
             Parameters {
@@ -319,9 +384,7 @@ fn lowered(
     } else {
         None
     };
-    let taken = row
-        .as_ref()
-        .map_or(asks_itself, |row| row.taken.len());
+    let taken = row.as_ref().map_or(asks_itself, |row| row.taken.len());
     *places = Places::taking(operand.items.len() - asks_itself, taken);
     if let Some(row) = &row {
         operand.items[0] = row.named.clone();
@@ -412,6 +475,15 @@ fn lowered(
     // reads both and reports the name, and writing the report again as a
     // premise reads it once more, which answers the same.
     if let Some(report) = projected {
+        // The head asked, the first of its kind, gives the form reported.
+        let stored = super::keyword(crate::supplied::STORED);
+        let head = read.iter_mut().find_map(|premise| match premise {
+            Syntax::Application(asked, operand) if **asked == stored => Some(&mut operand.terms),
+            _ => None,
+        });
+        if let Some(terms) = head.filter(|_| asks_itself > 0) {
+            terms.entry("is".into()).or_insert_with(found_form);
+        }
         read.insert(0, report);
     } else if let Some(row) = row {
         read.insert(0, row.report);

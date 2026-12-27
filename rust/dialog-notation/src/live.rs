@@ -480,11 +480,7 @@ impl Live {
             crate::supplied::supply_stored(env);
             let read: Rows<PremiseRow> = self.read(asked.query.clone(), &[], env).await?;
             return Ok(Rows {
-                rows: read
-                    .rows
-                    .iter()
-                    .map(|row| query.asked_row(row))
-                    .collect::<Result<Vec<_>, _>>()?,
+                rows: query.asked_rows(&read.rows)?,
                 left_out: read.left_out,
             });
         }
@@ -774,12 +770,7 @@ impl Standing {
         }
         let Kept::Query(query) = &self.kept;
         let answers = match query.asked {
-            Some(_) => self
-                .asked_rows
-                .iter()
-                .flatten()
-                .map(|row| query.asked_row(row))
-                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => query.asked_rows(self.asked_rows.iter().flatten())?,
             None => self
                 .rows
                 .iter()

@@ -1242,11 +1242,7 @@ async fn rows<S: Read<E>, E: Reader>(
         let found: Rows<dialog_query::query::PremiseRow> =
             store.read(asked.query.clone(), &[], env).await?;
         return Ok(Rows {
-            rows: found
-                .rows
-                .iter()
-                .map(|row| query.asked_row(row))
-                .collect::<Result<_, Error>>()?,
+            rows: query.asked_rows(&found.rows)?,
             left_out: found.left_out,
         });
     }

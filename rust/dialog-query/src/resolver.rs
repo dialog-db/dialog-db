@@ -398,6 +398,11 @@ impl ResolverQuery {
         match self {
             // What is stored is enumerable: it is asked last where its
             // entity is not bound yet, so that a join may bind it.
+            Self::SyntaxStored(query)
+                if !query.like().is_blank() && !query.like().is_bound(env) =>
+            {
+                None
+            }
             Self::SyntaxStored(_) if !self.of().is_bound(env) => Some(STORED_COST),
             _ => self.of().is_bound(env).then_some(RESOLVER_COST),
         }

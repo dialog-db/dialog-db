@@ -1080,6 +1080,25 @@ impl Query {
         })
     }
 
+    /// The rows of [`asked`](Self::asked), each once as it is reported
+    /// ([`asked_row`](Self::asked_row)), as a read reports a fact once
+    /// however many ways its premises hold.
+    #[cfg(feature = "repository")]
+    pub(crate) fn asked_rows<'r>(
+        &self,
+        rows: impl IntoIterator<Item = &'r PremiseRow>,
+    ) -> Result<Vec<Syntax>, Error> {
+        let mut seen = BTreeSet::new();
+        let mut reported = Vec::new();
+        for row in rows {
+            let row = self.asked_row(row)?;
+            if seen.insert(row.to_string()) {
+                reported.push(row);
+            }
+        }
+        Ok(reported)
+    }
+
     /// The variable the select binds a field to, by the field's name,
     /// where the field is what a variable was bound to.
     pub fn bound(&self, label: &str) -> Option<&str> {

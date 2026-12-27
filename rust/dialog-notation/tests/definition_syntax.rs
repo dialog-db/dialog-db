@@ -1,0 +1,488 @@
+//! The definitions a database stores, asked by `(?def :syntax ?form)`: each
+//! as the form an author writes, all of them, those a pattern fits, or the
+//! one a form is.
+//!
+//! Every scenario runs on the volatile and the filesystem provider. What a
+//! peer wrote is landed by [`arrive`](dialog_repository::helpers::arrive),
+//! the path a peer's data takes, which refuses nothing.
+
+use anyhow::{Result, anyhow};
+use dialog_corpus::{Cardinality, Changes, Entity, Relation, Update as _, Value};
+use dialog_notation::apply::Writer;
+use dialog_notation::live::Live;
+use dialog_notation::{Analyzer, Error, Step, apply, check_on};
+use dialog_query::Term;
+use dialog_query::attribute::query::all::AttributeQueryAll;
+use dialog_repository::Branch;
+use futures_util::TryStreamExt;
+
+#[path = "support/filesystem.rs"]
+#[cfg(not(target_arch = "wasm32"))]
+mod filesystem;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+const CLAIMS: &str = "
+(claim :item/bought :the grocery.item/bought :as boolean)
+(claim :item/name :the grocery.item/name :as text)
+(claim :item/price :the grocery.item/price :as integer)
+(claim :item/tag* :the grocery.item/tag :as keyword)
+(claim :item/label :the grocery.item/label :as text)
+(claim :item/card :the grocery.item/card :as {:name text :price (option integer)})
+(claim :item/count :the grocery.item/count :as natural)
+(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity :by (option text)})";
+
+/// The effect most of the patterns look for.
+const TOGGLE: &str = "(effect (_ :grocery/toggle! {:item ?item}) \
+     (?item :item/bought ?is) (?is boolean-not ?not) (assert (?item :item/bought ?not)))";
+/// A second one on the same command, which takes no note of the item's state.
+const RENAME: &str = "(effect (_ :grocery/toggle! {:item ?item :by (option ?who)}) (text ?who) \
+     (assert (?item :item/label ?who)))";
+const LABEL: &str = "(assert (?i :item/label ?n) (?i :item/name ?n) (?i :item/price 4))";
+const MARK: &str = "(assert (?f :syntax-expansion* `(assert (?who :item/bought true))) \
+     (?f :syntax-form `(item/mark ?who)))";
+
+/// Definitions of each kind, and of each part a premise may have.
+const DEFINITIONS: [&str; 9] = [
+    TOGGLE,
+    RENAME,
+    LABEL,
+    MARK,
+    "(effect (?i :item/bought true) (?i :item/price ?p) (?p > 3) (unless (?i :item/name \"x\")) \
+     (assert (?i :item/label \"big\" :in :session)) (retract (?i :item/tag* :small)))",
+    "(assert (?i :item/card {:name ?n :price (option ?p)}) (?i :item/name ?n) \
+     (?i :item/price (option ?p)))",
+    "(assert (?s :item/count (count ?i)) (?i :item/label ?n) (?s :item/name ?n))",
+    "(effect (?i :item/price ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
+     (assert (?i :item/price ?b)))",
+    "(deduce {:when #{(?i :item/name ?n :in _) (?i :item/tag* ?t)} \
+     :assert #{(?i :item/label ?n)}})",
+];
+
+struct Desk<'a, E> {
+    branch: &'a Branch,
+    operator: &'a E,
+}
+
+impl<E: Writer> Desk<'_, E> {
+    /// Apply `text` as a host that has just opened the branch does, and give
+    /// the rows of its selects.
+    async fn submit(&self, text: &str) -> Result<Vec<String>> {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check_on(&analyzer, self.branch, text, self.operator).await?;
+        let applied = apply(&mut analyzer, self.branch, &checked, self.operator).await?;
+        let mut rows = Vec::new();
+        for form in applied.answers.forms {
+            let answered = form.answered.map_err(|error| anyhow!("{text}: {error}"))?;
+            rows.extend(answered.iter().map(ToString::to_string));
+        }
+        rows.sort();
+        Ok(rows)
+    }
+
+    /// The entity `definition` is stored under.
+    async fn entity(&self, definition: &str) -> Result<Entity> {
+        let checked = check_on(&Analyzer::new()?, self.branch, definition, self.operator).await?;
+        match checked.steps() {
+            [Step::Deduce(rule)] => Ok(rule.this()),
+            [Step::Induce(rule)] => Ok(rule.this()),
+            other => Err(anyhow!("{definition} is not one rule: {other:?}")),
+        }
+    }
+
+    /// The definitions `asked`, a form in the place of `?form`, finds: each
+    /// one's entity and its form.
+    async fn found(&self, asked: &str) -> Result<Vec<(String, String)>> {
+        let rows = self
+            .submit(&format!("(select (?def :syntax {asked}))"))
+            .await?;
+        rows.iter()
+            .map(|row| {
+                let row = row.strip_prefix('(').and_then(|row| row.strip_suffix(')'));
+                row.and_then(|row| row.split_once(" :syntax '"))
+                    .map(|(def, form)| (def.to_string(), form.to_string()))
+                    .ok_or_else(|| anyhow!("{asked} answered {rows:?}"))
+            })
+            .collect()
+    }
+
+    /// The entities `asked` finds.
+    async fn entities(&self, asked: &str) -> Result<Vec<String>> {
+        Ok((self.found(asked).await?.into_iter())
+            .map(|(def, _)| def)
+            .collect())
+    }
+
+    async fn refused(&self, text: &str) -> Result<Error> {
+        let checked = check_on(&Analyzer::new()?, self.branch, text, self.operator).await?;
+        (checked.refusals().next())
+            .and_then(|refused| refused.refusal.clone())
+            .ok_or_else(|| anyhow!("{text} is not refused"))
+    }
+
+    /// Land a body as a peer's, under `of`.
+    async fn arrive(&self, of: &Entity, body: Value) -> Result<()> {
+        let mut changes = Changes::new();
+        let source = "dialog.rule/source".parse::<Relation>()?;
+        changes.associate(source, of.clone(), body, Cardinality::One);
+        dialog_repository::helpers::arrive(self.branch, self.operator, changes).await?;
+        Ok(())
+    }
+}
+
+/// Run the scenario on the volatile provider and, natively, on the
+/// filesystem provider. In the browser a peer is kept in IndexedDB and
+/// OPFS, and the volatile run covers the scenario there.
+macro_rules! on_both {
+    ($scenario:ident, $volatile:ident, $filesystem:ident) => {
+        #[dialog_common::test]
+        async fn $volatile() -> Result<()> {
+            let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+            let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            $scenario(Desk {
+                branch: &branch,
+                operator: &operator,
+            })
+            .await
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        #[dialog_common::test]
+        async fn $filesystem() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let (operator, branch) = filesystem::branch(root.path()).await?;
+            $scenario(Desk {
+                branch: &branch,
+                operator: &operator,
+            })
+            .await
+        }
+    };
+}
+
+/// Each form given is the definition it is given for: written in a document
+/// it is stored under the entity it came with, and nothing is added.
+async fn gives_each_as_its_form<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    assert_eq!(desk.found("?form").await?, []);
+    desk.submit(CLAIMS).await?;
+    desk.submit(&DEFINITIONS.join("\n")).await?;
+    let all = desk.found("?form").await?;
+    assert_eq!(all.len(), DEFINITIONS.len() + 8, "{all:#?}");
+    for (def, form) in &all {
+        let word = form.split(' ').next();
+        assert!(
+            matches!(word, Some("(effect" | "(assert" | "(claim")),
+            "{def} is given as {form}"
+        );
+        assert_eq!(
+            desk.found(&format!("'{form}")).await?,
+            [(def.clone(), form.clone())],
+            "the form given is the one it finds"
+        );
+        // One known by its entity is read alone.
+        let one = desk
+            .submit(&format!("(select ({def} :syntax ?form))"))
+            .await?;
+        assert_eq!(one, [format!("({def} :syntax '{form})")]);
+    }
+    let again: Vec<_> = all.iter().map(|(_, form)| form.as_str()).collect();
+    desk.submit(&again.join("\n")).await?;
+    assert_eq!(desk.found("?form").await?, all);
+    Ok(())
+}
+
+on_both!(
+    gives_each_as_its_form,
+    it_gives_each_definition_as_a_form_that_says_it_on_a_volatile_branch,
+    it_gives_each_definition_as_a_form_that_says_it_on_a_filesystem_branch
+);
+
+/// A backtick is a pattern: `_` and `... _` take anything, a variable what
+/// stands there, and premises fit in any order.
+async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(CLAIMS).await?;
+    desk.submit(&DEFINITIONS.join("\n")).await?;
+    let toggle = desk.entity(TOGGLE).await?.to_string();
+    let rename = desk.entity(RENAME).await?.to_string();
+    let label = desk.entity(LABEL).await?.to_string();
+    // One that concludes two relations is given in its primitive form, which
+    // names each in full.
+    let two = "(deduce {:when #{(?i :item/name ?n)} \
+         :assert #{(?i :item/label ?n) (?i :item/tag* :named)}})";
+    desk.submit(two).await?;
+    let primitive = desk.entity(two).await?.to_string();
+    let mut both = vec![toggle.clone(), rename.clone()];
+    both.sort();
+    for (pattern, expected) in [
+        ("`(effect (_ :grocery/toggle! _) ... _)", both.clone()),
+        // A relation is called by either of its names.
+        (
+            "`(effect (_ :grocery/toggle! {:item _}) ... _)",
+            vec![toggle.clone()],
+        ),
+        (
+            "`(effect (_ :grocery/toggle! {:item _ :by _}) ... _)",
+            vec![rename.clone()],
+        ),
+        (
+            "`(effect (_ :grocery/toggle! {:item _ :by (option _)}) ... _)",
+            both,
+        ),
+        // The premises come back in an order of their own.
+        (
+            "`(effect (_ :grocery/toggle! _) (_ :item/bought _) ... _)",
+            vec![toggle.clone()],
+        ),
+        (
+            "`(effect (_ :grocery/toggle! _) (assert (_ :item/bought _)) ... _)",
+            vec![toggle.clone()],
+        ),
+        (
+            "`(assert (?i :item/label ?n) (?i :item/price 4) (?i :item/name ?n))",
+            vec![label.clone()],
+        ),
+        (
+            "`(assert (?i :grocery.item/label ?n) (?i :item/price 4) ... _)",
+            vec![label.clone()],
+        ),
+        (
+            "`(deduce {:when _ :assert #{... (_ claim-one {:the :grocery.item/label ... _}) ... _}})",
+            vec![primitive.clone()],
+        ),
+        // Without the dots every premise is said.
+        ("`(assert (?i :item/label ?n) (?i :item/price 4))", vec![]),
+        // One variable is one thing.
+        (
+            "`(assert (?i :item/label ?n) (?i :item/price 4) (?n :item/name ?i))",
+            vec![],
+        ),
+        ("`(refusal _)", vec![]),
+    ] {
+        assert_eq!(desk.entities(pattern).await?, expected, "{pattern}");
+    }
+    let marks = desk
+        .found("`(assert _ (_ :syntax-form `(item/mark ... _)))")
+        .await?;
+    assert_eq!(marks.len(), 1);
+    assert!(marks[0].0.starts_with("deduce:1:"), "{marks:?}");
+    // What a variable takes is joined with the rest of the select.
+    let rows = desk
+        .submit(
+            "(claim :meta/name :the dialog.meta/name :as any)
+             (effect (_ :grocery/toggle! {:item ?item}) @name :grocery/flip
+               (?item :item/bought ?is) (?is boolean-not ?not) (assert (?item :item/bought ?not)))
+             (select (?def :found/by {:name ?name :then ?then})
+               (?def :meta/name ?name)
+               (?def :syntax `(effect ?head (assert ?then) ... _)))",
+        )
+        .await?;
+    let [row] = rows.as_slice() else {
+        panic!("{rows:?}");
+    };
+    assert!(
+        row.contains(":name :grocery/flip") && row.contains(":item/bought"),
+        "{row}"
+    );
+    // A form that fits in several ways gives a row for each.
+    let ways = desk
+        .submit(
+            "(select (?def :found/reads ?relation)
+               (?def :syntax `(effect (_ :grocery/toggle! {:item _}) (_ ?relation _) ... _)))",
+        )
+        .await?;
+    assert_eq!(ways.len(), 2, "{ways:?}");
+    Ok(())
+}
+
+on_both!(
+    finds_by_pattern,
+    it_finds_the_definitions_a_pattern_fits_on_a_volatile_branch,
+    it_finds_the_definitions_a_pattern_fits_on_a_filesystem_branch
+);
+
+/// `'` is the form as it is written, and finds the definition it is,
+/// whatever its variables are called and whatever order its premises are in.
+/// A `_` or a `...` in it is that of the form, and takes nothing.
+async fn finds_the_one_a_form_is<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(CLAIMS).await?;
+    desk.submit(&DEFINITIONS.join("\n")).await?;
+    let label = desk.entity(LABEL).await?.to_string();
+    let toggle = desk.entity(TOGGLE).await?.to_string();
+    for (form, expected) in [
+        (LABEL, vec![label.clone()]),
+        (
+            "(assert (?a :item/label ?b) (?a :item/price 4) (?a :item/name ?b))",
+            vec![label],
+        ),
+        (TOGGLE, vec![toggle]),
+        ("(effect (_ :grocery/toggle! _) ... _)", vec![]),
+        (
+            "(assert (?a :item/label _) (?a :item/price 4) (?a :item/name _))",
+            vec![],
+        ),
+        ("(no such form)", vec![]),
+    ] {
+        assert_eq!(
+            desk.entities(&format!("'{form}")).await?,
+            expected,
+            "{form}"
+        );
+    }
+    assert_eq!(desk.entities(&format!("'{MARK}")).await?.len(), 1);
+    let claim = "'(claim :item/name :the grocery.item/name :as text)";
+    assert_eq!(desk.entities(claim).await?.len(), 1);
+    assert_eq!(
+        desk.entities("'(claim :item/name :the grocery.item/name :as any)")
+            .await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+on_both!(
+    finds_the_one_a_form_is,
+    it_finds_the_definition_a_form_is_on_a_volatile_branch,
+    it_finds_the_definition_a_form_is_on_a_filesystem_branch
+);
+
+/// What a pattern finds can be retracted by its entity and written anew,
+/// the two steps an edit takes.
+async fn replaces_one_found<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(&format!("{CLAIMS} {TOGGLE}")).await?;
+    let pattern = "`(effect (_ :grocery/toggle! _) ... _)";
+    let [old] = &desk.entities(pattern).await?[..] else {
+        panic!("one effect");
+    };
+    desk.submit(&format!("(retract {old}) {RENAME}")).await?;
+    let rename = desk.entity(RENAME).await?.to_string();
+    assert_eq!(desk.entities(pattern).await?, [rename]);
+    Ok(())
+}
+
+on_both!(
+    replaces_one_found,
+    it_finds_a_definition_to_replace_on_a_volatile_branch,
+    it_finds_a_definition_to_replace_on_a_filesystem_branch
+);
+
+/// What a peer stored that is no definition is a row that says why. It
+/// fits no pattern but one of refusals, and the others are given as before.
+async fn says_what_does_not_read<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(&format!("{CLAIMS} {LABEL}")).await?;
+    let label = desk.entity(LABEL).await?;
+    let elsewhere: Entity = "rule:9hS2qTQ5YzR7Vw3x".parse()?;
+    let garbage: Entity = "rule:4mD8kLp1WcXb6Jn2".parse()?;
+    let text: Entity = "deduce:1:7tFq2Rk9".parse()?;
+    let rows = "(claim :rule/source :the dialog.rule/source :as any)
+                (select (?rule :rule/source ?body))";
+    let bodies = desk.submit(rows).await?.len();
+    let before = desk.found("?form").await?;
+    let stored = AttributeQueryAll::new(
+        Term::from("dialog.rule/source".parse::<dialog_query::Relation>()?),
+        Term::from(label.clone()),
+        Term::var("body"),
+        Term::var("cause"),
+    );
+    let read = desk.branch.query();
+    let stored: Vec<_> = read
+        .select(stored)
+        .perform(desk.operator)
+        .try_collect()
+        .await?;
+    let body = stored[0].is.clone();
+    desk.arrive(&elsewhere, body).await?;
+    desk.arrive(&garbage, Value::Bytes(vec![0xff, 0, 7]))
+        .await?;
+    desk.arrive(&text, Value::String("(deduce".into())).await?;
+    assert_eq!(desk.submit(rows).await?.len(), bodies + 3);
+
+    let mut bad = [&elsewhere, &garbage, &text]
+        .map(ToString::to_string)
+        .to_vec();
+    bad.sort();
+    assert_eq!(desk.entities("`(refusal ?why)").await?, bad);
+    let after = desk.found("?form").await?;
+    assert_eq!(after.len(), before.len() + 3);
+    for row in &before {
+        assert!(after.contains(row), "{row:?}");
+    }
+    assert_eq!(
+        desk.entities("`(assert (_ :item/label _) ... _)").await?,
+        [label.to_string()]
+    );
+    assert_eq!(
+        desk.entities(&format!("'{LABEL}")).await?,
+        [label.to_string()]
+    );
+    Ok(())
+}
+
+on_both!(
+    says_what_does_not_read,
+    it_says_what_a_peer_stored_does_not_read_on_a_volatile_branch,
+    it_says_what_a_peer_stored_does_not_read_on_a_filesystem_branch
+);
+
+/// A select kept open gives a definition once it is stored, and drops it
+/// once it is retracted.
+async fn is_kept_current<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(CLAIMS).await?;
+    let select = "(select (?def :syntax `(effect (_ :grocery/toggle! _) ... _)))";
+    let checked = check_on(&Analyzer::new()?, desk.branch, select, desk.operator).await?;
+    let [Step::Query(query)] = checked.steps() else {
+        panic!("{:?}", checked.steps());
+    };
+    let mut standing = Live::new(desk.branch.clone()).standing(&**query)?;
+    let first = standing.poll(desk.operator).await?;
+    assert_eq!(first.map(|rows| rows.len()).unwrap_or_default(), 0);
+    desk.submit(TOGGLE).await?;
+    let toggle = desk.entity(TOGGLE).await?;
+    let rows = standing.poll(desk.operator).await?.unwrap_or_default();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].to_string().contains(&toggle.to_string()));
+    desk.submit(&format!("(retract {toggle})")).await?;
+    assert_eq!(standing.poll(desk.operator).await?, Some(vec![]));
+    Ok(())
+}
+
+on_both!(
+    is_kept_current,
+    it_keeps_a_select_of_definitions_current_on_a_volatile_branch,
+    it_keeps_a_select_of_definitions_current_on_a_filesystem_branch
+);
+
+/// `:syntax` is asked in a `select` alone, and its value is a variable or a
+/// quoted form. What is refused stores nothing.
+async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(CLAIMS).await?;
+    let before = desk.found("?form").await?;
+    for text in [
+        "(assert (?i :item/label \"a\") (?i :syntax ?form))",
+        "(effect (?i :item/name _) (?def :syntax ?form) (assert (?i :item/label \"a\")))",
+        "(select (?def :syntax `(effect (_ :grocery/toggle! {:by (option ?by)}) ... _)))",
+    ] {
+        let refused = desk.refused(text).await?;
+        assert!(
+            matches!(refused, Error::Unsupported(_)),
+            "{text}: {refused:?}"
+        );
+    }
+    for text in [
+        "(select (?def :syntax (effect ?head)))",
+        "(select (?def :syntax \"effect\"))",
+        "(select (?def :syntax ?form :in :session))",
+    ] {
+        let refused = desk.refused(text).await?;
+        assert!(matches!(refused, Error::Refused(_)), "{text}: {refused:?}");
+    }
+    assert_eq!(desk.found("?form").await?, before);
+    Ok(())
+}
+
+on_both!(
+    refuses_elsewhere,
+    it_refuses_syntax_outside_a_select_on_a_volatile_branch,
+    it_refuses_syntax_outside_a_select_on_a_filesystem_branch
+);

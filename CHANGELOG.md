@@ -14,6 +14,46 @@ says how to cut a release.
 
 ## Unreleased
 
+### The definitions a database stores can be asked for by their form
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2147](https://github.com/dialog-db/dialog-db/issues/2147).
+
+```clj
+(select (?def :syntax `(effect (_ :grocery/toggle! _) ... _)))
+```
+
+Finds each effect on `:grocery/toggle!`, and gives its entity and its form as
+an author writes it. The entity is what `(retract rule:…)` takes, so an edit is
+two steps: find the definition, then retract it and write the new one in one
+document.
+
+What this changes for you:
+
+- `(?def :syntax ?form)` in a `select` gives every rule, effect, macro and claim
+  the database holds. It joins with other premises, such as a definition's name.
+- A form after a backtick is a pattern, as in `:syntax-form`: `_` and `... _`
+  take anything and a variable takes what stands there. Premises fit in any
+  order, since a stored body keeps an order of its own.
+- A form after `'` finds the one definition it is, whatever its variables are
+  called.
+- A form given back, written in a document, is stored as the same definition.
+  Its variables are named anew, `?0`, since a stored rule keeps no names. A rule
+  that concludes several relations, or reads one the database holds no claim of,
+  is given as its primitive `deduce` or `induce`.
+- What a peer stored that is no definition is given as `(refusal "why")`, and
+  the others are given as before.
+- `:syntax` in a rule, an effect or a write is refused, and so is a layer on it.
+- A `select` that asks `syntax-read`, `syntax-expand` or `:syntax` reports each
+  row once. It gave one for each way its premises held.
+- New in `dialog_query::supplied`: `STORED`, the trait `SyntaxStored`,
+  `supply_stored` and `SyntaxStoredQuery`; `ResolverQuery` has the variant
+  `SyntaxStored`. An embedder that applies documents with
+  `dialog_notation::apply` or reads with `live` supplies nothing.
+
+Why: a definition is stored under a name made from its content, which says
+nothing to a person or an assistant who wants to change it. What they know is
+what it does.
+
 ### `max` and `min` in a head pick among their own rule's rows
 
 [#2042](https://github.com/dialog-db/dialog-db/pull/2042), for [#1413](https://github.com/dialog-db/dialog-db/issues/1413).
@@ -115,6 +155,9 @@ retraction that named another was the one use that did not.
 
 #### Compatibility and migration
 
+- Asking for definitions by `:syntax` stores nothing and rewrites nothing. It
+  reads the bodies and the claims a replica holds, those 0.5 stored among them;
+  a body this release does not read is given as a refusal.
 - Nothing stored is rewritten. A stored rule that retracts through a relation of
   one value now takes the last value alone, by the count it was stored with. To
   have it take any, submit it again with a star.
