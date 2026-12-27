@@ -44,7 +44,29 @@ const CLAIMS: &str = r#"
 "#;
 
 const WIN: &str = "(w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi)";
+/// The shapes, each with a claim of the record its rule concludes.
 fn shapes() -> Vec<(&'static str, String, String)> {
+    shaped().into_iter().map(|(name, rules, select)| {
+        let Some(at) = rules.find(":o/row* {") else { return (name, rules, select) };
+        let head = &rules[at + 9..];
+        let head = head[..head.find('}').unwrap()].replace("(count ?i)", "?count").replace("(distinct ?b)", "?all").replace("(max ?k)", "?k").replace("(min ?k)", "?k");
+        let words: Vec<&str> = head.split(' ').collect();
+        let members: Vec<String> = words.chunks(2).map(|pair| {
+            let kind = match (pair[0], pair[1]) {
+                (":k", _) if name == "keyed" => "text",
+                (_, "?all") => "any",
+                (":k", _) | (_, "?count") => "natural",
+                (":w", _) => "entity",
+                (":n", _) if name == "outer2" => "natural",
+                (":n", "?n") => "(option text)",
+                _ => "text",
+            };
+            format!("{} {kind}", pair[0])
+        }).collect();
+        (name, format!("(claim :o/row* :the x.o/row :as {{{}}}) {rules}", members.join(" ")), select)
+    }).collect()
+}
+fn shaped() -> Vec<(&'static str, String, String)> {
     let w = WIN;
     let c = |body: &str| format!("(assert (?i :o/row* {{:k ?k :b ?b}}) {body})");
     let sel = "(select (?i :o/row* {:k ?k :b ?b}))".to_string();
