@@ -8,7 +8,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_notation::compiler::check;
+use dialog_notation::live::Live;
 use dialog_notation::{Analyzer, Error};
+use std::collections::BTreeMap;
 
 #[path = "support/session.rs"]
 mod session;
@@ -210,6 +212,71 @@ async fn it_elects_no_case_a_peer_writes_that_is_not_listed() -> Result<()> {
                 ],
                 "{rule}, the rule first: {first}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// Kept standing over writes and retractions, of cases listed and not, and by
+/// either elector, the rule answers what a new read does and what a model
+/// says: of the listed records of each subject, the one of the least or of
+/// the greatest rank.
+#[dialog_common::test]
+async fn it_answers_live_as_it_does_anew() -> Result<()> {
+    for word in ["min", "max"] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook
+            .submitted(&format!(
+                "(assert (?s :s/pick {{:rank ({word} ?r) :state ?c}}) (?s :s/case* {{:rank ?r :state ?c}}))"
+            ))
+            .await?;
+        let live = Live::new(notebook.branch.clone());
+        let mut standing = live.standing(notebook.select(PICK)?)?;
+        let operator = notebook.operator.clone();
+        let mut answers = standing.poll(&operator).await?.unwrap_or_default();
+        let mut stored: BTreeMap<(u32, u32), &str> = BTreeMap::new();
+        for step in 0..40_u32 {
+            // Each record of three subjects and seven ranks comes in an order
+            // of its own, and goes the second time it is met.
+            let at = (step * 11 + step / 21) % 21;
+            let (subject, rank) = (at % 3, at / 3);
+            let state = [":a", ":z", ":b"][(at % 5 % 3) as usize];
+            let write = match stored.remove(&(subject, rank)) {
+                Some(_) => "retract",
+                None => {
+                    stored.insert((subject, rank), state);
+                    "assert"
+                }
+            };
+            let record = format!("(s:{subject} :s/wide* {{:rank {rank} :state {state}}})");
+            notebook.submitted(&format!("({write} {record})")).await?;
+            if let Some(now) = standing.poll(&operator).await? {
+                answers = now;
+            }
+            let mut held: Vec<String> = answers.iter().map(ToString::to_string).collect();
+            held.sort();
+            let model: Vec<String> = (0..3)
+                .filter_map(|subject| {
+                    let mut listed = stored
+                        .iter()
+                        .filter(|((of, _), state)| *of == subject && **state != ":z");
+                    let (key, state) = match word {
+                        "min" => listed.next(),
+                        _ => listed.next_back(),
+                    }?;
+                    Some(format!(
+                        "(s:{subject} :s/pick {{:rank {} :state {state}}})",
+                        key.1
+                    ))
+                })
+                .collect();
+            assert_eq!(
+                notebook.submitted(PICK).await?.0,
+                model,
+                "{word} {step} anew"
+            );
+            assert_eq!(held, model, "{word} {step} live");
         }
     }
     Ok(())

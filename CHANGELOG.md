@@ -1277,6 +1277,29 @@ What this changes for you:
 
 Why: a plain `?nick` skipped whoever had none and did not say so.
 
+### Breaking: a rule whose head elects a field is judged by the claim of what it concludes
+
+[#2133](https://github.com/dialog-db/dialog-db/pull/2133), for [#2096](https://github.com/dialog-db/dialog-db/issues/2096).
+
+`(assert (?s :s/pick {:rank (min ?r) :state ?c}) premise…)` keeps one record
+of a subject, the one of the least `:rank`. What it wrote was not compared
+with the claim of `:s/pick`. Now it is, as for a head that elects nothing.
+
+What this changes for you:
+
+- A field that lists its cases may elect, `:state (min ?c)`, where `?c` is
+  read from one that lists the same or fewer. It was refused, and the message
+  asked for `([:a :b] ?c)`, which was refused with the same message.
+- A record with a case the claim does not list is no candidate. One that a
+  peer wrote, or one read through `any`, could be elected, and the subject
+  then answered nothing though it had a record that is listed.
+- **Refused, and taken before:** a field read from one that lists a case the
+  claim does not (`Error::Unlisted`), and a value of another type, a text
+  where the claim says `natural` (`Error::Mistyped`).
+
+Why: a rule that is accepted has to conclude what its claim says, and what a
+message advises has to be accepted.
+
 ### Breaking: a rule concludes no case that its target does not list
 
 [#1932](https://github.com/dialog-db/dialog-db/pull/1932), for [#1257](https://github.com/dialog-db/dialog-db/issues/1257).
@@ -3509,29 +3532,6 @@ What this changes for you:
 
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
-
-### Breaking: a rule whose head elects a field is judged by the claim of what it concludes
-
-For [#2096](https://github.com/dialog-db/dialog-db/issues/2096).
-
-`(assert (?s :s/pick {:rank (min ?r) :state ?c}) premise…)` keeps one record
-of a subject, the one of the least `:rank`. What it wrote was not compared
-with the claim of `:s/pick`. Now it is, as for a head that elects nothing.
-
-What this changes for you:
-
-- A field that lists its cases may elect, `:state (min ?c)`, where `?c` is
-  read from one that lists the same or fewer. It was refused, and the message
-  asked for `([:a :b] ?c)`, which was refused with the same message.
-- A record with a case the claim does not list is no candidate. One that a
-  peer wrote, or one read through `any`, could be elected, and the subject
-  then answered nothing though it had a record that is listed.
-- **Refused, and taken before:** a field read from one that lists a case the
-  claim does not (`Error::Unlisted`), and a value of another type, a text
-  where the claim says `natural` (`Error::Mistyped`).
-
-Why: a rule that is accepted has to conclude what its claim says, and what a
-message advises has to be accepted.
 
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
