@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::helpers::{Counting, Order};
+use dialog_query::query::Output as _;
+use dialog_query::{Claim, DeductiveRule};
 
 fn layer(at: usize) -> Entity {
     format!("memory:other{at}").parse().expect("an entity")
@@ -139,6 +141,93 @@ async fn it_waits_for_nothing_after_a_sync() -> Result<()> {
     for count in [1, 2] {
         let rounds = waits(count, None).await?;
         assert!(rounds.is_empty(), "{count} layers: {rounds:?}");
+    }
+    Ok(())
+}
+
+/// A rule deducing `doc/r` from `doc/base`, both in `memory:notes`.
+fn rule() -> Result<DeductiveRule> {
+    let concept = |the: &str| {
+        serde_json::json!({
+            "with": { "v": { "the": the, "as": "boolean:", "in": "memory:notes" } }
+        })
+    };
+    Ok(serde_json::from_value(serde_json::json!({
+        "deduce": concept("doc/r"),
+        "when": [{
+            "assert": concept("doc/base"),
+            "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "v" } } }
+        }]
+    }))?)
+}
+
+/// A poll that finds a rule which arrived in a layer the query reads no fact
+/// in waits for no more round trips than the same query asked anew by a
+/// replica that holds the same, however many layers were written into. So
+/// what says that a rule moved costs nothing beside reading the rule.
+#[dialog_common::test]
+async fn it_finds_a_rule_in_the_trips_of_a_new_query() -> Result<()> {
+    for count in [1, 10, 40] {
+        for synced in [false, true] {
+            let seed = Seed::new(1_739_100 + count as u64);
+            let _entropy = seed.entropy();
+            let mut all = apart(&seed, volatile_peers(&seed, 3).await).await?;
+            let (c, b, a) = (all.remove(2), all.remove(1), all.remove(0));
+            let layers: Vec<Entity> = (0..count).map(layer).collect();
+            let mut declared = Changes::new();
+            for layer in &layers {
+                LayerDeclaration::new(layer.clone(), LayerType::Branch).assert(&mut declared);
+            }
+            a.commit(declared).await?;
+            a.stack.repoint(&a.operator).await?;
+            write(&a, &layers, filler()?).await?;
+            let mut base = Changes::new();
+            let holds = Value::Boolean(true);
+            base.associate(
+                "doc/base".parse()?,
+                "doc:1".parse()?,
+                holds,
+                Cardinality::One,
+            );
+            write(&a, &[notes()], base).await?;
+            a.sync(Download::MinimalRanges).await?;
+            let mut live = Vec::new();
+            for at in [&b, &c] {
+                at.pull().await?;
+                let mut subscription = at.stack.subscription(derived()?);
+                subscription.poll(&at.operator).await?;
+                assert!(subscription.results().is_empty());
+                live.push(subscription);
+            }
+
+            write(&a, &layers, more()?).await?;
+            let mut written = Changes::new();
+            rule()?.at(layers[0].clone()).assert(&mut written);
+            let transaction = a.stack.transaction().assert(written);
+            transaction.commit().publish().perform(&a.operator).await?;
+            a.sync(Download::MinimalRanges).await?;
+            for at in [&b, &c] {
+                if synced {
+                    at.sync(Download::MinimalRanges).await?;
+                } else {
+                    let pull = at.stack.primary().pull(Download::MinimalRanges);
+                    pull.perform(&at.operator).await?;
+                }
+            }
+
+            let env = Counting::new(b.operator.clone());
+            let (polled, poll) = env.rounds(Order::Together, live[0].poll(&env)).await;
+            polled?;
+            assert_eq!(live[0].results().len(), 1, "the rule's row");
+            let env = Counting::new(c.operator.clone());
+            let asked = c.stack.query();
+            let read = asked.select(derived()?).perform(&env).try_vec();
+            let (read, query) = env.rounds(Order::Together, read).await;
+            let read: Vec<Claim> = read?;
+            assert_eq!(read.len(), 1);
+            let label = format!("{count} layers, synced {synced}: {poll:?}, anew {query:?}");
+            assert!(poll.len() <= query.len(), "{label}");
+        }
     }
     Ok(())
 }
