@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule applied again unchanged writes nothing
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2146](https://github.com/dialog-db/dialog-db/issues/2146).
+[#2152](https://github.com/dialog-db/dialog-db/pull/2152), for [#2146](https://github.com/dialog-db/dialog-db/issues/2146).
 
 An app that applies its file at each start wrote its stored rules and effects
 again each time. On a replica that had not yet heard that one was retracted, the
