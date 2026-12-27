@@ -273,13 +273,13 @@ async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
     written.sort();
     let mut both = rows(&mut notebook, &select("?d")).await?;
     both.sort();
-    assert_eq!(deduced, [r#"(demo.grocery item:1 label: "milk")"#]);
-    assert_eq!(written, [r#"(demo.grocery item:2 label: "jam")"#]);
+    assert_eq!(deduced, [r#"(demo.grocery {:of item:1 :label "milk"})"#]);
+    assert_eq!(written, [r#"(demo.grocery {:of item:2 :label "jam"})"#]);
     assert_eq!(
         both,
         [
-            r#"(demo.grocery item:1 label: "milk")"#,
-            r#"(demo.grocery item:2 label: "jam")"#
+            r#"(demo.grocery {:of item:1 :label "milk"})"#,
+            r#"(demo.grocery {:of item:2 :label "jam"})"#
         ]
     );
     Ok(())

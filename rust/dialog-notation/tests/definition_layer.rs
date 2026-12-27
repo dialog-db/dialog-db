@@ -34,7 +34,9 @@ async fn answers<E: Writer>(notebook: &mut Notebook<E>, text: &str) -> Result<Ve
 /// `:in _`, and `:c/nested*` reads `:c/wide*`.
 const WIDE: &str = r#"
 (claim (:n/name text) :app.n/name)
+(claim (:c/wide* {:v text}) :demo.c/wide)
 (concept (?t :c/wide* {:v ?v}) (?t :n/name ?v :in _))
+(claim (:c/nested* {:v any}) :demo.c/nested)
 (concept (?t :c/nested* {:v ?v}) (?t :c/wide* {:v ?v}))
 (assert (t:1 :n/name "memory")) (assert (t:2 :n/name "alone"))"#;
 
@@ -94,9 +96,13 @@ const PLACES: &str = r#"
 (claim (:seen/sent* text) :app.seen/sent)
 (claim (:seen/tags* natural) :app.seen/tags)
 (claim (:seen/unnamed* text) :app.seen/unnamed)
+(claim (:c/plain* {:v text}) :demo.c/plain)
 (concept (?t :c/plain* {:v ?v}) (?t :n/name ?v))
+(claim (:c/sent* {:v text}) :demo.c/sent)
 (concept (?t :c/sent* {:v ?v}) (?t :n/name! ?v))
+(claim (:c/tags* {:v natural}) :demo.c/tags)
 (concept (?t :c/tags* {:v ?v}) (?t :n/kind _) (?t :n/tag* (count ?v)))
+(claim (:c/unnamed* {:v text}) :demo.c/unnamed)
 (concept (?t :c/unnamed* {:v ?v}) (?t :n/kind ?v) (unless (?t :n/name _)))
 (induce {:when #{(_ :probe/go! _) (?t :c/plain* {:v ?v})} :assert #{(?t :seen/plain* ?v)}})
 (induce {:when #{(_ :probe/go! _) (?t :c/sent* {:v ?v})} :assert #{(?t :seen/sent* ?v)}})
