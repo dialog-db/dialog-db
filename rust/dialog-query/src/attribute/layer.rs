@@ -1,136 +1,98 @@
-//! What the `in` of an attribute read says where it names no layer.
+//! Which layers a read reads, and whether it finds what rules deduce.
 //!
-//! A read that says nothing of its layer, a [blank](Term::blank), reads
-//! in the layer the rule holding it is read in, and elects across every
-//! layer where the rule is read in none. A read written over
-//! [`every_layer`] elects across every layer wherever its rule is read:
-//! it said which layers it reads, as a read naming one does.
-//!
-//! The two are told apart where a premise is stored by whether it spells
-//! an `in` at all: nothing for the first, `{"?": {}}` for the second.
-//! In a term they are told apart by the kind the blank carries, an entity
-//! or none, which no layer a read names has.
+//! What a rule deduces is in no layer. A read naming no layer finds it
+//! beside the facts of every layer, and a read naming the primary beside
+//! those of the primary. A read naming another layer, or binding the layer
+//! of each fact, finds the facts stored there and nothing deduced.
 
-use std::sync::LazyLock;
+use std::sync::Arc;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use dialog_corpus::{Entity, LayerId, Value, memory_layer};
 
-use crate::corpus::Type as ValueType;
-use crate::negation::Negation;
-use crate::premise::Premise;
-use crate::proposition::Proposition;
-use crate::proposition::shaped::Shaped;
-use crate::type_system::Type;
-use crate::types::Any;
-use crate::{Entity, Term};
+use crate::Term;
+use crate::concept::descriptor::ConceptDescriptor;
+use crate::parameters::Parameters;
 
-/// The layer of a read across every layer, whatever layer the rule
-/// holding it is read in (`:in _`).
-pub fn every_layer() -> Term<Entity> {
-    Term::blank().with_kind(Type::from(ValueType::Entity).optional())
-}
-
-/// The layer of a read across every layer, as [`every_layer`], that
-/// answers what it keeps once for each place it lies in: a fact two
-/// layers hold, once in each, and a value deduced in several ways, once
-/// for each set of layers it was read from. What it keeps is elected
-/// across every layer all the same.
+/// Whether a read in `layer` finds what rules deduce (see the module).
 ///
-/// A read binding each layer rewrites the members of a body to read so
-/// (`Within::Places`), to answer what the body
-/// deduces in every layer it lies in. No rule is written or stored with
-/// one: the blank carries a kind no layer has.
-pub(crate) fn each_place() -> Term<Entity> {
-    EACH_PLACE.clone()
-}
-
-/// [`each_place`], made once: every step of a body is asked for it.
-static EACH_PLACE: LazyLock<Term<Entity>> =
-    LazyLock::new(|| Term::blank().with_kind(Type::from(ValueType::Boolean).optional()));
-
-/// Whether a read in `layer` answers once for each place
-/// ([`each_place`]).
-pub(crate) fn by_place(layer: &Term<Entity>) -> bool {
-    matches!(layer, Term::Variable { name: None, .. }) && *layer == *EACH_PLACE
-}
-
-/// Whether a read in `layer` says nothing of its layer.
-pub(crate) fn unsaid(layer: &Term<Entity>) -> bool {
-    matches!(layer, Term::Variable { name: None, .. }) && *layer == Term::blank()
-}
-
-/// `layer` as a rule spells it once `changed` has renamed it or made it a
-/// blank: a variable nothing else reads says which layers its read reads,
-/// each of them, so the blank in its place is [`every_layer`].
-pub(crate) fn respelled(layer: &Term<Entity>, changed: Term<Entity>) -> Term<Entity> {
-    match layer.is_blank() {
-        true => layer.clone(),
-        false if changed.is_blank() => every_layer(),
-        false => changed,
+/// A variable is one whatever it is bound to as the read runs: were it
+/// not, what a body answers would depend on the order its premises are
+/// planned in.
+pub(crate) fn finds_deduced(layer: &Term<Entity>) -> bool {
+    match layer {
+        Term::Constant(Value::Entity(layer)) => *layer == memory_layer(),
+        Term::Constant(_) => false,
+        Term::Variable { name, .. } => name.is_none(),
     }
 }
 
-/// `premises` with each read across [`every_layer`] one that says
-/// nothing: the one spelling of the two in a rule no read is evaluated
-/// within a layer of, an inductive one, where they read the same.
-pub(crate) fn unlayered(premises: Vec<Premise>) -> Vec<Premise> {
-    premises
-        .into_iter()
-        .map(|premise| match premise {
-            Premise::Assert(proposition) => Premise::Assert(unlayer(proposition)),
-            Premise::Unless(Negation(proposition)) => {
-                Premise::Unless(Negation(unlayer(proposition)))
-            }
-        })
-        .collect()
-}
-
-fn unlayer(proposition: Proposition) -> Proposition {
-    let every = |layer: &Term<Entity>| layer.is_blank() && !unsaid(layer);
-    match proposition {
-        Proposition::Attribute(query) if every(query.layer()) => {
-            Proposition::Attribute(Box::new(query.with_layer(Term::blank())))
+/// Whether a read of `concept` with `terms` finds what rules deduce: every
+/// field of it names the primary or no layer.
+pub(crate) fn finds_deduced_in(concept: &ConceptDescriptor, terms: &Parameters) -> bool {
+    concept.with().iter().all(|(_, field)| {
+        let Some(layer) = field.descriptor().layer() else {
+            return true;
+        };
+        match layer.name().and_then(|slot| terms.get(slot)) {
+            Some(Term::Constant(Value::Entity(layer))) => *layer == memory_layer(),
+            _ => finds_deduced(layer),
         }
-        Proposition::OptionalAttribute(query) if every(query.query().layer()) => {
-            Proposition::OptionalAttribute(Box::new(query.with_layer(Term::blank())))
-        }
-        Proposition::Shaped(shaped) => match *shaped {
-            Shaped::Read(mut read) if every(&read.layer) => {
-                read.layer = Term::blank();
-                Proposition::Shaped(Box::new(Shaped::Read(read)))
-            }
-            shaped => Proposition::Shaped(Box::new(shaped)),
-        },
-        other => other,
-    }
-}
-
-/// `layer` as a stored premise spells it, where it spells one.
-pub(crate) fn spelled(layer: &Term<Entity>) -> Term<Any> {
-    match *layer == every_layer() {
-        true => Term::blank(),
-        false => Term::from(layer),
-    }
-}
-
-/// Writes the `in` of a premise that says one (see the module).
-pub(crate) fn serialize<S: Serializer>(
-    layer: &Term<Entity>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match *layer == every_layer() {
-        true => Term::<Any>::blank().serialize(serializer),
-        false => layer.serialize(serializer),
-    }
-}
-
-/// Reads the `in` of a premise that says one (see the module).
-pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Term<Entity>, D::Error> {
-    let layer = Term::deserialize(deserializer)?;
-    Ok(match unsaid(&layer) {
-        true => every_layer(),
-        false => layer,
     })
+}
+
+/// How one field of a concept reads its layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LayerRead {
+    /// The field names none.
+    Every,
+    /// The one it names.
+    In(LayerId),
+    /// Each, bound to a variable.
+    Each,
+}
+
+/// The layers the fields of a concept are read in, in the order of the
+/// fields: what tells one read of a concept's stored facts from another.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LayersRead(Arc<[LayerRead]>);
+
+impl LayersRead {
+    /// The layers a read of `concept` with `terms` reads its fields in. A
+    /// layer the concept leaves to a variable is the one the caller's term
+    /// for it names.
+    pub(crate) fn of(concept: &ConceptDescriptor, terms: Option<&Parameters>) -> Self {
+        let read = |layer: Option<&Term<Entity>>| {
+            let named = match layer {
+                None => return LayerRead::Every,
+                Some(Term::Constant(layer)) => Some(layer),
+                Some(Term::Variable { name: None, .. }) => return LayerRead::Every,
+                Some(Term::Variable {
+                    name: Some(slot), ..
+                }) => terms
+                    .and_then(|terms| terms.get(slot))
+                    .and_then(Term::as_constant),
+            };
+            match named {
+                Some(Value::Entity(layer)) => LayerRead::In(LayerId::of(layer)),
+                _ => LayerRead::Each,
+            }
+        };
+        let fields = concept.with();
+        Self(
+            fields
+                .iter()
+                .map(|(_, field)| read(field.descriptor().layer()))
+                .collect(),
+        )
+    }
+
+    /// Whether the read finds what rules deduce: every field names the
+    /// primary or no layer.
+    pub(crate) fn find_deduced(&self) -> bool {
+        self.0.iter().all(|read| match read {
+            LayerRead::Every => true,
+            LayerRead::In(layer) => layer.is_primary(),
+            LayerRead::Each => false,
+        })
+    }
 }

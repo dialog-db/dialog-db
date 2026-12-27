@@ -59,10 +59,22 @@ use dialog_search_tree::nodes;
 use futures_util::TryStreamExt as _;
 use futures_util::future::try_join_all;
 
+use crate::repository::fetch::alongside;
 use crate::repository::source::Source;
 use crate::rules::error::{RuleError, judge_definition};
-use crate::rules::{derives_attr, operator_attr, reads_attr, source_selector};
+use crate::rules::{derives_attr, operator_attr, reads_attr, source_attr, stored_source_selector};
 use crate::{Branch, CommitError, Select};
+
+/// What the entity of every definition begins with, whatever its version:
+/// the bodies of the rules about syntax lie together under it. An ordinary
+/// rule stored as bytes is under `rule:`.
+const DEFINITION: &str = "deduce:";
+
+/// How many blocks the bodies of definitions may lie in for a first lookup to
+/// ask for them all. Beyond it a lookup reads only the blocks of the rules it
+/// finds: a rule that is not used is not to be replicated, but by a few blocks
+/// that save every lookup a round trip.
+const BODY_BLOCKS: usize = 4;
 
 /// A place in an index: the attribute and the key.
 type Place = (Relation, Entity);
@@ -88,6 +100,8 @@ pub struct SyntaxRules {
     read: BTreeSet<Entity>,
     /// The operators whose rules are all read.
     whole: BTreeSet<String>,
+    /// The operators a host expands itself ([`except`](Self::except)).
+    kept: BTreeSet<String>,
 }
 
 impl Branch {
@@ -224,7 +238,15 @@ impl SyntaxRules {
             found: BTreeMap::new(),
             read: BTreeSet::new(),
             whole: BTreeSet::new(),
+            kept: BTreeSet::new(),
         }
+    }
+
+    /// These rules, but none for a form of one of `operators`: a host expands
+    /// those itself, and a rule stored for one is for the hosts that do not.
+    pub fn except<'o>(mut self, operators: impl IntoIterator<Item = &'o str>) -> Self {
+        self.kept.extend(operators.into_iter().map(str::to_string));
+        self
     }
 
     /// Reads the rules that take part in expanding a form of one of
@@ -251,7 +273,8 @@ impl SyntaxRules {
             + ConditionalSync,
     {
         let new: BTreeSet<String> = (operators.into_iter())
-            .filter(|operator| !is_dialog_operator(operator) && !self.whole.contains(*operator))
+            .filter(|operator| !is_dialog_operator(operator) && !self.kept.contains(*operator))
+            .filter(|operator| !self.whole.contains(*operator))
             .map(str::to_string)
             .collect();
         if new.is_empty() {
@@ -328,6 +351,7 @@ impl SyntaxRules {
         // What was read before leads on as well: a call that failed may have
         // stopped between a rule and what it leads to.
         let mut seen: BTreeSet<Place> = BTreeSet::new();
+        let mut first = true;
         while !open.is_empty() || !named.is_empty() {
             let asked: Vec<Place> = (open.iter())
                 .filter(|place| !self.found.contains_key(place))
@@ -338,7 +362,14 @@ impl SyntaxRules {
                     .the(the.clone())
                     .is(Value::Entity(key.clone()))
             });
-            let listings = self.select(selectors, env).await?;
+            let looking = self.select(selectors, env);
+            // The rules listed are not known yet. Where all definitions
+            // lie in a few blocks, those are asked for beside the listings,
+            // and the reads below wait for nothing.
+            let listings = match take(&mut first) {
+                true => alongside(looking, || self.bring_bodies(env)).await?,
+                false => looking.await?,
+            };
             let listings: Vec<Vec<Entity>> = (listings.into_iter())
                 .map(|facts| facts.into_iter().map(|(fact, _)| fact.of).collect())
                 .collect();
@@ -348,9 +379,10 @@ impl SyntaxRules {
                 .collect();
             let entities: Vec<Entity> = entities.into_iter().collect();
             let sources = self
-                .select(entities.iter().map(source_selector), env)
+                .select(entities.iter().map(stored_source_selector), env)
                 .await?;
-            for (entity, facts) in entities.into_iter().zip(sources) {
+            for (entity, mut facts) in entities.into_iter().zip(sources) {
+                facts.retain(|(fact, _)| fact.of == entity);
                 self.judge(entity, facts);
             }
             for (place, listing) in asked.into_iter().zip(listings) {
@@ -424,6 +456,7 @@ impl SyntaxRules {
         ordered
             .into_iter()
             .filter_map(|entity| self.rules.get(&entity))
+            .filter(|rule| rule.operators().is_disjoint(&self.kept))
     }
 
     /// What was found and takes no part, with why.
@@ -499,6 +532,24 @@ impl SyntaxRules {
             self.set_aside
                 .entry(entity.clone())
                 .or_insert(RuleError::Absent);
+        }
+    }
+
+    /// Reads the blocks all definitions lie in, where they are few
+    /// ([`Select::read_few`]). One that fails is left to the read that needs
+    /// it.
+    async fn bring_bodies<Env>(&self, env: &Env)
+    where
+        Env: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        if let Some(at) = &self.at {
+            let bodies = Selector::new()
+                .the(source_attr())
+                .of_starting_with(DEFINITION);
+            let bodies = Select::from_view(at.as_view(), bodies);
+            let _ = bodies.read_few(BODY_BLOCKS, env).await;
         }
     }
 

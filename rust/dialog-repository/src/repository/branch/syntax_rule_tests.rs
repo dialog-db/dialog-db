@@ -4,6 +4,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+mod ahead;
 mod sync;
 
 use std::collections::BTreeSet;
@@ -84,7 +85,7 @@ fn rule(when: impl IntoIterator<Item = Value>, assert: Value) -> Result<SyntaxRu
 }
 
 /// A rule that expands `(operator ?x)` to `(made ?x)`.
-fn expands(operator: &str, made: &str) -> Result<SyntaxRule> {
+pub(super) fn expands(operator: &str, made: &str) -> Result<SyntaxRule> {
     rule(
         [reads_form(operator)],
         fact("dialog.syntax/expansion", form(made)),

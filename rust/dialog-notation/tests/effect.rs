@@ -1411,12 +1411,12 @@ async fn it_refuses_a_write_with_premises_a_rule_about_syntax_gives() -> Result<
     let mut analyzer = analyzer()?;
     analyzer.applied(&check(&analyzer, CLAIMS));
     for text in [
-        "(deduce {:when   #{(?f :syntax/form `(app/mark))}
-                  :assert #{(?f :syntax/expansion* `(assert (?todo :todo/seen true)
+        "(deduce {:when   #{(?f :syntax-form `(app/mark))}
+                  :assert #{(?f :syntax-expansion* `(assert (?todo :todo/seen true)
                                       (_ :todo/toggle! {:item ?todo})))}})
          (app/mark)",
-        "(deduce {:when   #{(?f :syntax/form `(app/mark ?todo ?p))}
-                  :assert #{(?f :syntax/expansion* `(assert (?todo :todo/seen true) ?p))}})
+        "(deduce {:when   #{(?f :syntax-form `(app/mark ?todo ?p))}
+                  :assert #{(?f :syntax-expansion* `(assert (?todo :todo/seen true) ?p))}})
          (app/mark ?todo (?c :todo/toggle! {:item ?todo}))",
     ] {
         let checked = driven::check(&analyzer, text).await?;
