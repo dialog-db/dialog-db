@@ -485,7 +485,7 @@ pub(crate) struct Bases {
 }
 
 /// The head of an upstream that a pull could not use and set aside: it does
-/// not decode, or its signature does not hold. The pull took nothing from it,
+/// not decode, its signature does not hold, or nothing tells what it has seen. The pull took nothing from it,
 /// and a push replaces it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeadSetAside {
@@ -493,8 +493,23 @@ pub struct HeadSetAside {
     pub upstream: Target,
     /// The version of it, as the remote names it.
     pub version: Edition,
+    /// What of it is damaged.
+    pub damage: Damage,
     /// What is wrong with it.
     pub reason: String,
+}
+
+/// What of a head that was set aside is damaged, which decides whether a push
+/// may replace it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Damage {
+    /// The head itself, as it was read. A push reads it again: it may have
+    /// been damaged on the way here only, or a later release may read it.
+    Head,
+    /// What the head says it has seen, which is in its tree, though the head
+    /// itself is as its writer signed it. The tree was read by its hash, so
+    /// reading it again says nothing new.
+    Context,
 }
 
 /// One upstream's sync base, the revision whose tree it is, and the head

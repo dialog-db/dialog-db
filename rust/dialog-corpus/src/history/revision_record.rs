@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 use dialog_capability::Did;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::Revision;
@@ -89,6 +92,51 @@ impl RevisionRecord {
     pub fn try_from_bytes(bytes: &[u8]) -> Result<Self, DialogCorpusError> {
         serde_ipld_dagcbor::from_slice(bytes)
             .map_err(|error| DialogCorpusError::InvalidValue(format!("{error}")))
+    }
+
+    /// The record of `version` in the bytes of a [`Value::Record`], verified
+    /// ([`verify`](Self::verify)).
+    ///
+    /// Bytes that do not verify, and are of a later format or have a field
+    /// this release does not know, are another release's
+    /// ([`DialogCorpusError::OtherRelease`]): it may read there what this one
+    /// cannot, so they are not said to be damaged. Nothing vouches for it.
+    pub fn read(bytes: &[u8], version: &Version) -> Result<Self, DialogCorpusError> {
+        Self::try_from_bytes(bytes)
+            .and_then(|record| record.verify(version).map(|()| record))
+            .map_err(|error| match Self::later(bytes) {
+                Some(why) => DialogCorpusError::OtherRelease(format!(
+                    "the record of revision {version} {why}"
+                )),
+                None => error,
+            })
+    }
+
+    /// What in `bytes` this release does not write, if anything.
+    fn later(bytes: &[u8]) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Format {
+            format: u64,
+        }
+        const FIELDS: [&str; 7] = [
+            "format",
+            "branch",
+            "issuer",
+            "authority",
+            "parents",
+            "skips",
+            "signature",
+        ];
+        let fields: BTreeMap<String, IgnoredAny> = serde_ipld_dagcbor::from_slice(bytes).ok()?;
+        if let Ok(Format { format }) = serde_ipld_dagcbor::from_slice(bytes)
+            && format > u64::from(REVISION_RECORD_FORMAT)
+        {
+            return Some(format!("is of format {format}"));
+        }
+        let unknown = fields
+            .keys()
+            .find(|field| !FIELDS.contains(&field.as_str()));
+        unknown.map(|field| format!("carries the unknown field {field:?}"))
     }
 
     /// The canonical signing payload: the record signing domain tag

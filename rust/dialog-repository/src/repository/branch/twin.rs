@@ -112,7 +112,11 @@ impl Side {
         let history = TreeHistory::new(self.tree.clone(), store);
         let (walked, missing) = match walk(&self.head.version(), &history).await {
             Ok(walked) => walked.into_parts(),
-            Err(DialogCorpusError::InvalidSignature(_) | DialogCorpusError::InvalidValue(_)) => {
+            Err(
+                DialogCorpusError::InvalidSignature(_)
+                | DialogCorpusError::InvalidValue(_)
+                | DialogCorpusError::OtherRelease(_),
+            ) => {
                 return Ok(Doubts { lines });
             }
             Err(error) => return Err(error),
@@ -139,9 +143,11 @@ impl Side {
         let history = TreeHistory::new(self.tree.clone(), store);
         match history.revision_record(version).await {
             Ok(record) => Ok(record.is_some()),
-            Err(DialogCorpusError::InvalidSignature(_) | DialogCorpusError::InvalidValue(_)) => {
-                Ok(false)
-            }
+            Err(
+                DialogCorpusError::InvalidSignature(_)
+                | DialogCorpusError::InvalidValue(_)
+                | DialogCorpusError::OtherRelease(_),
+            ) => Ok(false),
             Err(error) => Err(error),
         }
     }
@@ -164,6 +170,7 @@ pub(super) struct Twins {
 /// `None` for a head minted before heads carried a context.
 pub(super) async fn context_of(
     head: &Revision,
+    whose: Whose,
     tree: &Index,
     store: &dyn TreeEnv,
 ) -> Result<Option<Context>, DialogCorpusError> {
@@ -173,7 +180,7 @@ pub(super) async fn context_of(
     if !head.region {
         return Ok(None);
     }
-    let known = region_context(head, Whose::Theirs, tree, &store).await?;
+    let known = region_context(head, whose, tree, &store).await?;
     Ok(Some(Arc::unwrap_or_clone(known.context)))
 }
 

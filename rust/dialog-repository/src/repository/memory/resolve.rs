@@ -3,7 +3,7 @@
 use super::cell::Cache;
 use crate::ResolveError;
 use dialog_capability::{Capability, Fork, Provider, Site, SiteAddress};
-use dialog_common::ConditionalSync;
+use dialog_common::{Blake3Hash, ConditionalSync};
 use dialog_effects::memory;
 use dialog_storage::Encoder;
 use parking_lot::RwLock;
@@ -91,6 +91,8 @@ where
 pub(crate) struct Untaken<E> {
     /// The version of it, for a write that replaces it.
     pub(crate) version: memory::Version,
+    /// The hash of its bytes as they were read, to tell one read from another.
+    pub(crate) bytes: Blake3Hash,
     /// Why it was not taken.
     pub(crate) error: E,
 }
@@ -118,7 +120,11 @@ impl<T, Codec: Clone> Resolve<T, Codec> {
                 request.read(Some(memory::Edition { content, version }));
                 Ok(None)
             }
-            Err(error) => Ok(Some(Untaken { version, error })),
+            Err(error) => Ok(Some(Untaken {
+                version,
+                bytes: Blake3Hash::hash(&edition.content),
+                error,
+            })),
         }
     }
 }

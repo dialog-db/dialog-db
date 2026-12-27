@@ -11,21 +11,28 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::{Context as _, Result};
 use base58::ToBase58 as _;
 use dialog_capability::identity::{Fields, READS_UP_TO};
+use dialog_capability::{Capability, Fork, Provider};
+use dialog_common::ConditionalSync;
 use dialog_corpus::DialogCorpusError;
 use dialog_corpus::history::{Context, EDITION_CEILING, Edition};
 use dialog_effects::authority::Attest;
-use dialog_effects::memory;
+use dialog_effects::memory::{self, MemoryError, Publish, Resolve};
 use dialog_peer::PeerSpace;
 use ipld_core::ipld::Ipld;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::twin_tests::directory;
 use super::twin_tests::{Disk, Replica, World, volatile};
-use crate::{Download, PullError, PushError, Revision, TreeReference};
+use crate::repository::remote::Examined;
+use crate::{
+    Damage, Download, FetchRemoteBranchError, HeadSetAside, PullError, PushError, RemoteSite,
+    Revision, TreeReference, Upstream, UpstreamBranch,
+};
 
 impl<S: PeerSpace> Replica<S> {
     /// What the remote holds as its head.
-    async fn stored(&self) -> Result<memory::Edition<Vec<u8>>> {
+    pub(super) async fn stored(&self) -> Result<memory::Edition<Vec<u8>>> {
         let connection = self.remotes[0].repository().connection(&self.session);
         self.remotes[0]
             .upstream()
@@ -410,5 +417,127 @@ async fn it_puts_back_what_a_damaged_head_took_away() -> Result<()> {
         .await?;
     assert_eq!(fresh.notes().await?, ["base"]);
     assert_eq!(fresh.branch.heads_set_aside(), vec![]);
+    Ok(())
+}
+
+/// A pull whose read was damaged on the way notes the version that the sound
+/// head at the remote has. A push that then reads it whole does not replace
+/// it, however often it is made, and the next pull takes it and clears the
+/// note. So does a release that reads what an older one set aside.
+#[dialog_common::test]
+async fn it_does_not_replace_a_sound_head_after_a_damaged_read() -> Result<()> {
+    for writes in [true, false] {
+        let world = World::new(1).await?;
+        let writer = world.replica("writer", volatile().await?).await?;
+        let us = world.replica("us", volatile().await?).await?;
+        writer.write("base").await?;
+        writer.push(0).await?;
+        us.pull(0).await?;
+        writer.write("theirs").await?;
+        writer.push(0).await?;
+        if writes {
+            us.write("ours").await?;
+        }
+
+        let before = us.stored().await?;
+        let upstream = Upstream::from(UpstreamBranch::from(&us.remotes[0])).target();
+        let aside = HeadSetAside {
+            upstream: upstream.clone(),
+            version: before.version.clone(),
+            damage: Damage::Head,
+            reason: "damaged on the way".into(),
+        };
+        us.branch
+            .record_aside::<_, PullError>(&upstream, Some(aside), &us.session)
+            .await?;
+
+        for _ in 0..3 {
+            let pushed = us.push(0).await;
+            match writes {
+                true => assert!(
+                    matches!(pushed, Err(PushError::NonFastForward { .. })),
+                    "{pushed:?}"
+                ),
+                false => assert!(pushed.is_ok(), "nothing to push: {pushed:?}"),
+            }
+            assert_eq!(us.stored().await?, before, "the sound head stays");
+        }
+        us.pull(0).await?;
+        assert_eq!(us.branch.heads_set_aside(), vec![], "settled");
+        assert!(us.notes().await?.contains(&"theirs".into()));
+    }
+    Ok(())
+}
+
+/// Damages what is read of a remote, under the version it has there.
+struct Garbling<P> {
+    inner: P,
+    reads: AtomicUsize,
+    how: fn(usize, &mut Vec<u8>),
+}
+
+#[dialog_capability::provider]
+impl<P> Provider<Fork<RemoteSite, Resolve>> for Garbling<P>
+where
+    P: Provider<Fork<RemoteSite, Resolve>> + ConditionalSync,
+{
+    async fn execute(
+        &self,
+        fork: Fork<RemoteSite, Resolve>,
+    ) -> Result<Option<memory::Edition<Vec<u8>>>, MemoryError> {
+        let mut edition = fork.perform(&self.inner).await?;
+        if let Some(edition) = &mut edition {
+            (self.how)(self.reads.fetch_add(1, SeqCst), &mut edition.content);
+        }
+        Ok(edition)
+    }
+}
+
+#[dialog_capability::provider]
+impl<P: Provider<Publish> + ConditionalSync> Provider<Publish> for Garbling<P> {
+    async fn execute(&self, effect: Capability<Publish>) -> Result<memory::Version, MemoryError> {
+        effect.perform(&self.inner).await
+    }
+}
+
+/// Two reads that found different bytes say nothing of the head there, in
+/// whatever way each was damaged. Two that found the same say it is
+/// damaged, and one sound read that it is not.
+#[dialog_common::test]
+async fn it_calls_a_head_damaged_only_where_two_reads_agree() -> Result<()> {
+    let world = World::new(1).await?;
+    let writer = world.replica("writer", volatile().await?).await?;
+    writer.write("base").await?;
+    writer.push(0).await?;
+    let examine = async |how| {
+        let env = Garbling {
+            inner: writer.session.clone(),
+            reads: AtomicUsize::new(0),
+            how,
+        };
+        let examined = writer.remotes[0].fetch().examine_twice(&env).await;
+        (examined, env.reads.into_inner())
+    };
+
+    let flipped = examine(|read, bytes| bytes[10 + read] ^= 1).await;
+    let cut = examine(|read, bytes| bytes.truncate(40 + read)).await;
+    for (examined, reads) in [flipped, cut] {
+        assert!(matches!(examined, Err(FetchRemoteBranchError::Fact(_))));
+        assert_eq!(reads, 2);
+    }
+    let (examined, reads) = examine(|_, bytes| bytes.truncate(40)).await;
+    assert!(matches!(examined, Ok(Examined::Damaged { .. })));
+    assert_eq!(reads, 2);
+    let (examined, reads) = examine(|read, bytes| {
+        if read == 0 {
+            bytes.truncate(40)
+        }
+    })
+    .await;
+    assert!(matches!(examined, Ok(Examined::Sound { .. })));
+    assert_eq!(reads, 2);
+    let (examined, reads) = examine(|_, _| ()).await;
+    assert!(matches!(examined, Ok(Examined::Sound { .. })));
+    assert_eq!(reads, 1, "a sound head is read once");
     Ok(())
 }

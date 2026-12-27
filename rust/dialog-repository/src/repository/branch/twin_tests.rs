@@ -132,7 +132,7 @@ impl World {
     }
 }
 
-fn note(of: &str) -> Result<Instruction> {
+pub(super) fn note(of: &str) -> Result<Instruction> {
     let fact = Fact {
         the: "note/body".parse()?,
         of: format!("note:{of}").parse()?,

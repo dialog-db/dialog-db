@@ -29,7 +29,7 @@ use std::ops::RangeInclusive;
 
 use super::context::{full_context, head_observes, rival};
 use super::resolve::resolve;
-use super::upstream::Target;
+use super::upstream::{Damage, Target};
 use crate::RemoteFallback;
 use crate::ResolveEnv;
 use crate::repository::archive::{Served, erased, fill_import};
@@ -462,8 +462,9 @@ where
         let target = upstream_state.target();
         let aside = (branch.based().aside().iter())
             .find(|aside| aside.upstream == target)
-            .map(|aside| aside.version.clone());
-        if Some(&revision.tree) == base.as_ref() && aside.is_none() {
+            .cloned();
+        let idle = Some(&revision.tree) == base.as_ref();
+        if idle && aside.is_none() {
             return Ok(Some(revision));
         }
 
@@ -538,27 +539,30 @@ where
                 // elsewhere, and every gate below (the fast-forward check,
                 // the novelty diff, the upload) acts on it. A forged or
                 // tampered head goes no further than here.
-                let mut examined = if confirm_upstream {
-                    upstream.fetch().examine(env).await?
-                } else {
-                    upstream.recorded()
+                //
+                // A damaged one no release can use, so none can build on it,
+                // and it would keep every push out for good: this push
+                // replaces it, once two reads of the remote found the same
+                // bytes. What is recorded of the remote is no read of it.
+                let examined = match upstream.recorded() {
+                    known if !confirm_upstream && !matches!(known, Examined::Damaged { .. }) => {
+                        known
+                    }
+                    _ => upstream.fetch().examine_twice(env).await?,
                 };
-                // No release can use this head, so none can build on it,
-                // and it would keep every push out for good: this one
-                // replaces it. It is read once more first. Bytes damaged on
-                // their way here look the same, and the head they were of
-                // may be sound, or another replica may have replaced it.
-                if matches!(examined, Examined::Damaged { .. }) {
-                    examined = upstream.fetch().examine(env).await?;
-                }
                 let (theirs, damaged) = match examined {
                     Examined::Empty => (None, None),
                     // A pull found that what this very head says it has seen
                     // cannot be told, so none can build on it either. Its
                     // bytes are those its writer signed, and the pull read
-                    // its tree by hash: there is nothing to read again.
+                    // its tree by hash: there is nothing to read again. A
+                    // head set aside for its own bytes is another matter:
+                    // here they are sound.
                     Examined::Sound { version, .. }
-                        if version.is_some() && version.as_ref() == aside.as_ref() =>
+                        if aside.as_ref().is_some_and(|aside| {
+                            aside.damage == Damage::Context
+                                && Some(&aside.version) == version.as_ref()
+                        }) =>
                     {
                         warn!(
                             upstream = ?upstream_state.target(),
@@ -569,7 +573,7 @@ where
                     }
                     Examined::Sound { revision, .. } => (Some(revision), None),
                     Examined::Refused(error) => return Err(DialogCorpusError::from(error).into()),
-                    Examined::Damaged { version, error } => {
+                    Examined::Damaged { version, error, .. } => {
                         warn!(
                             upstream = ?upstream_state.target(),
                             ?version,
@@ -579,6 +583,11 @@ where
                         (None, Some(version))
                     }
                 };
+                // A sound head is there after all, or none, and this branch
+                // has nothing to send.
+                if idle && damaged.is_none() {
+                    return Ok(Some(revision));
+                }
                 refuse_rival(branch, &revision, theirs.as_ref())?;
 
                 let current = theirs.as_ref().map(|head| head.tree.clone());

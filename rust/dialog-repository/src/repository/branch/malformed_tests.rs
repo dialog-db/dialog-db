@@ -11,22 +11,27 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::{Context as _, Result};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{
-    Edition, History as _, Origin, Region, TreeHistory, Version, Watermark, region_in,
+    Edition, History as _, Origin, RECORD_SIGNING_DOMAIN, Region, TreeHistory, Version, Watermark,
+    region_in,
 };
 use dialog_corpus::{
-    ArchiveDelta, CONTEXT_KEY_TAG, Datum, Fact, Instruction, Key, State, Value, context_entry,
-    context_key,
+    ArchiveDelta, CONTEXT_KEY_TAG, Datum, DialogCorpusError, Fact, Instruction, Key, State, Value,
+    context_entry, context_key, fact_index_keys,
 };
 use dialog_effects::authority::Attest;
 use dialog_peer::PeerSpace;
 use futures_util::stream;
+use ipld_core::ipld::Ipld;
+use std::collections::BTreeMap;
 
 use super::context::region_agrees;
 #[cfg(not(target_arch = "wasm32"))]
 use super::twin_tests::directory;
-use super::twin_tests::{Disk, Replica, World, volatile};
+use super::twin_tests::{Disk, Replica, World, note, volatile};
 use crate::repository::archive::{erased, persist};
-use crate::{Index, Revision, TreeReference};
+use crate::{
+    Download, Index, PullError, PushError, RepositoryMemoryExt as _, Revision, TreeReference,
+};
 
 /// What is wrong with the context a head keeps.
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +132,30 @@ impl<S: PeerSpace> Replica<S> {
                 planted.extend(other.entries(&manifest)?.entries);
                 planted
             }
+            Forged::LaterField | Forged::LaterFormat => {
+                let mut fields: BTreeMap<String, Ipld> =
+                    serde_ipld_dagcbor::from_slice(&record.to_bytes()?)?;
+                match how {
+                    Forged::LaterField => fields.insert("later".into(), Ipld::Integer(1)),
+                    _ => {
+                        fields.remove("skips");
+                        fields.insert("format".into(), Ipld::Integer(1))
+                    }
+                };
+                // Signed as every record is, over all it holds.
+                fields.insert("signature".into(), Ipld::Bytes(vec![]));
+                let mut payload = RECORD_SIGNING_DOMAIN.to_vec();
+                payload.extend(serde_ipld_dagcbor::to_vec(&fields)?);
+                let signature = Attest::new(payload).perform(&self.session).await?;
+                fields.insert("signature".into(), Ipld::Bytes(signature));
+                let mut fact = record.to_fact(&version)?;
+                fact.is = Value::Record(serde_ipld_dagcbor::to_vec(&fields)?);
+                let (entity, attribute, _) = fact_index_keys(&fact, &manifest);
+                let mut datum = Datum::for_fact(&fact);
+                datum.version = Some(version);
+                let added = State::Added(datum);
+                vec![(entity, added.clone()), (attribute, added)]
+            }
         };
         self.replant(planted, gone).await
     }
@@ -145,6 +174,13 @@ impl<S: PeerSpace> Replica<S> {
             .commit(stream::iter(vec![Instruction::Retract(fact)]))
             .perform(&self.session)
             .await?;
+        Ok(())
+    }
+
+    /// This replica's head keeps nothing malformed.
+    async fn is_sound_to_read(&self, case: &str) -> Result<()> {
+        let malformed = self.region().await?.malformed;
+        assert!(malformed.is_empty(), "{case}: {malformed:?}");
         Ok(())
     }
 
@@ -168,9 +204,18 @@ enum Forged {
     /// The newest one names a parent whose writer has a key of a kind this
     /// release cannot check.
     OtherKey,
+    /// Another release wrote it, with a field this one does not know.
+    LaterField,
+    /// Another release wrote it, in a later format without a field this one
+    /// needs.
+    LaterFormat,
 }
 
-const FORGED: [Forged; 3] = [Forged::Gone, Forged::Unsigned, Forged::OtherKey];
+/// Records that are damaged.
+const DAMAGED: [Forged; 2] = [Forged::Gone, Forged::Unsigned];
+
+/// Records that another release may read.
+const LATER: [Forged; 3] = [Forged::OtherKey, Forged::LaterField, Forged::LaterFormat];
 
 /// Which side of the merge retracted what both held.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -287,7 +332,7 @@ async fn it_goes_on_from_a_malformed_head_it_adopted() -> Result<()> {
 async fn it_sets_a_head_aside_that_nothing_tells_the_context_of() -> Result<()> {
     for (how, forged) in EVERY
         .into_iter()
-        .flat_map(|how| FORGED.map(|forged| (how, forged)))
+        .flat_map(|how| DAMAGED.map(|forged| (how, forged)))
     {
         let case = format!("{how:?}, {forged:?}");
         let world = World::new(1).await?;
@@ -326,7 +371,7 @@ async fn it_sets_a_head_aside_that_nothing_tells_the_context_of() -> Result<()> 
 #[dialog_common::test]
 async fn it_goes_on_from_an_adopted_head_nothing_tells_the_context_of() -> Result<()> {
     for how in EVERY {
-        for forged in FORGED {
+        for forged in DAMAGED.into_iter().chain(LATER) {
             let case = format!("{how:?}, {forged:?}");
             let world = World::new(2).await?;
             let peer = world.replica("peer", volatile().await?).await?;
@@ -354,6 +399,160 @@ async fn it_goes_on_from_an_adopted_head_nothing_tells_the_context_of() -> Resul
                 let all = ["base", "more", "ours", "sound", "theirs"];
                 assert_eq!(replica.notes().await?, all, "{case}");
             }
+        }
+    }
+    Ok(())
+}
+
+/// Two replicas that adopted one malformed head, whose records do not say
+/// what it has seen either, read what the other writes after a few syncs:
+/// neither goes on setting the other's head aside.
+async fn adopters_meet<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(disk: F) -> Result<()> {
+    for how in EVERY {
+        for forged in DAMAGED {
+            let case = format!("{how:?}, {forged:?}");
+            let world = World::new(1).await?;
+            let peer = world.replica("peer", disk().await?).await?;
+            let one = world.replica("one", disk().await?).await?;
+            let two = world.replica("two", disk().await?).await?;
+            peer.write("base").await?;
+            let base = peer.head()?.version();
+            peer.write("theirs").await?;
+            peer.forget(base, forged).await?;
+            peer.malform(how).await?;
+            peer.push(0).await?;
+            one.pull(0).await?;
+            two.pull(0).await?;
+            one.write("one").await?;
+            two.write("two").await?;
+            for _ in 0..3 {
+                one.sync(0).await?;
+                two.sync(0).await?;
+            }
+            for replica in [&one, &two] {
+                let notes = replica.notes().await?;
+                assert_eq!(notes, ["base", "one", "theirs", "two"], "{case}");
+                assert_eq!(replica.branch.heads_set_aside(), vec![], "{case}");
+                assert!(replica.region().await?.malformed.is_empty(), "{case}");
+            }
+            let head = one.head()?;
+            one.sync(0).await?;
+            two.sync(0).await?;
+            assert_eq!(one.head()?, head, "{case}: they come to rest");
+            assert_eq!(two.head()?, head, "{case}: at one head");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_what_another_adopter_of_a_malformed_head_writes() -> Result<()> {
+    adopters_meet(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_reads_what_another_adopter_of_a_malformed_head_writes`
+/// pins the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_what_another_adopter_writes_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    adopters_meet(async || directory(&root).await).await
+}
+
+/// A branch pulls from another of the same replica that adopted a malformed
+/// head, and pushes to it, also where the records do not say what the head has
+/// seen: this replica goes on from that head on every branch.
+#[dialog_common::test]
+async fn it_pulls_from_a_branch_of_its_own_that_adopted_a_malformed_head() -> Result<()> {
+    for how in EVERY {
+        for forged in [None, Some(Forged::Gone), Some(Forged::Unsigned)] {
+            for writes in [false, true] {
+                let case = format!("{how:?}, {forged:?}, written on: {writes}");
+                let world = World::new(1).await?;
+                let peer = world.replica("peer", volatile().await?).await?;
+                let us = world.replica("us", volatile().await?).await?;
+                peer.write("base").await?;
+                let base = peer.head()?.version();
+                peer.push(0).await?;
+                us.pull(0).await?;
+                let main = &us.branch;
+                let subject = main.subject();
+                let draft = subject.branch("draft").open().perform(&us.session).await?;
+                let pull = draft.pull(Download::MinimalRanges).from(main);
+                pull.perform(&us.session).await?;
+                let commit = draft.commit(stream::iter(vec![note("draft")?]));
+                commit.perform(&us.session).await?;
+
+                peer.write("theirs").await?;
+                if let Some(forged) = forged {
+                    peer.forget(base, forged).await?;
+                }
+                peer.malform(how).await?;
+                peer.push(0).await?;
+                us.pull(0).await?;
+                let mut all = vec!["base", "draft", "theirs"];
+                if writes {
+                    us.write("main").await?;
+                    all.insert(2, "main");
+                }
+
+                let pull = draft.pull(Download::MinimalRanges).from(main);
+                let pulled = pull.perform(&us.session).await;
+                assert!(matches!(pulled, Ok(Some(_))), "{case}: {pulled:?}");
+                let pushed = draft.push().to(main).perform(&us.session).await;
+                assert!(pushed.is_ok(), "{case}: {pushed:?}");
+                main.refresh(&us.session).await?;
+                assert_eq!(us.notes().await?, all, "{case}");
+                us.is_sound_to_read(&case).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A head whose context is malformed and whose records another release may
+/// read is not damaged: a pull and a push are refused until this release
+/// reads them too, and neither sets it aside, replaces it or changes this
+/// replica.
+#[dialog_common::test]
+async fn it_never_replaces_a_head_whose_records_another_release_wrote() -> Result<()> {
+    for how in EVERY {
+        for forged in LATER {
+            let case = format!("{how:?}, {forged:?}");
+            let world = World::new(1).await?;
+            let peer = world.replica("peer", volatile().await?).await?;
+            let us = world.replica("us", volatile().await?).await?;
+            peer.write("base").await?;
+            let base = peer.head()?.version();
+            peer.push(0).await?;
+            us.pull(0).await?;
+            us.write("ours").await?;
+            let head = us.head()?;
+            peer.write("theirs").await?;
+            peer.forget(base, forged).await?;
+            peer.malform(how).await?;
+            peer.push(0).await?;
+            let stored = us.stored().await?;
+
+            for _ in 0..2 {
+                let pulled = us.pull(0).await;
+                assert!(
+                    matches!(
+                        pulled,
+                        Err(PullError::Fact(DialogCorpusError::OtherRelease(_)))
+                    ),
+                    "{case}: {pulled:?}"
+                );
+                let pushed = us.push(0).await;
+                assert!(
+                    matches!(pushed, Err(PushError::NonFastForward { .. })),
+                    "{case}: {pushed:?}"
+                );
+            }
+            assert_eq!(us.branch.heads_set_aside(), vec![], "{case}");
+            assert_eq!(us.head()?, head, "{case}: the head stays");
+            assert_eq!(us.stored().await?, stored, "{case}: the remote stays");
         }
     }
     Ok(())

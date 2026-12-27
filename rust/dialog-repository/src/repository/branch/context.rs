@@ -26,7 +26,7 @@ use dialog_search_tree::Cache;
 use tracing::warn;
 
 use crate::repository::branch::dropped::Dropped;
-use crate::{Index, Revision};
+use crate::{Index, Revision, Upstream};
 
 #[cfg(test)]
 use crate::repository::source::Live;
@@ -48,11 +48,23 @@ pub(crate) struct Known {
 /// Whose head a context is read of.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Whose {
-    /// This branch's. It may be one another replica minted, adopted by its
+    /// This replica's. It may be one another replica minted, adopted by its
     /// root with its context unread, and the branch must go on from it.
     Ours,
-    /// An upstream's, which can be set aside.
+    /// A remote's, which can be set aside.
     Theirs,
+}
+
+impl Whose {
+    /// Whose head `upstream` has. A branch of this replica is not set aside:
+    /// it goes on from its head as this one does from its own, by the same
+    /// records.
+    pub(crate) fn of(upstream: &Upstream) -> Self {
+        match upstream {
+            Upstream::Local { .. } => Self::Ours,
+            _ => Self::Theirs,
+        }
+    }
 }
 
 /// The full context `head` publishes, or `None` for a head minted before
@@ -121,7 +133,9 @@ where
 /// Where the ancestry cannot be followed to its end, the records say less
 /// than the head has seen, and a merge by them could bring back what was
 /// retracted. `Whose::Theirs` is then refused as
-/// [`DialogCorpusError::MalformedContext`]. `Whose::Ours` cannot be refused,
+/// [`DialogCorpusError::MalformedContext`], or as
+/// [`DialogCorpusError::OtherRelease`] where one of the records is another
+/// release's, which may tell. `Whose::Ours` cannot be refused,
 /// or the branch would never merge again: it goes by the records there are,
 /// and the entries of the region that read.
 pub(crate) async fn region_context<S>(
@@ -174,6 +188,11 @@ where
                 true => (Context::new(), true),
                 false => (context, !missing.is_empty()),
             }
+        }
+        // The release that wrote the record may tell what the head has seen.
+        // It is refused until this one can, not set aside as damaged.
+        Err(error @ DialogCorpusError::OtherRelease(_)) if whose == Whose::Theirs => {
+            return Err(error);
         }
         Err(
             DialogCorpusError::InvalidSignature(_)

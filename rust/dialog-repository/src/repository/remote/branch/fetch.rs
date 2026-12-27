@@ -3,7 +3,7 @@
 use crate::{ConnectedBranch, FetchRemoteBranchError, RemoteSite, Revision};
 use dialog_capability::history::HistoryError;
 use dialog_capability::{Fork, Provider};
-use dialog_common::ConditionalSync;
+use dialog_common::{Blake3Hash, ConditionalSync};
 use dialog_corpus::DialogCorpusError;
 use dialog_effects::memory::{Publish, Resolve, Version};
 
@@ -45,6 +45,33 @@ impl<'a> FetchRemoteBranch<'a> {
         }
     }
 
+    /// [`examine`](Self::examine), for a caller that replaces a damaged head:
+    /// it is one only where a second read finds the same bytes. Bytes damaged
+    /// on their way here look the same as a damaged head, and the head they
+    /// were of may be sound. Where the two differ, nothing is known of it, and
+    /// that fails ([`FetchRemoteBranchError::Fact`]).
+    pub(crate) async fn examine_twice<Env>(
+        self,
+        env: &Env,
+    ) -> Result<Examined, FetchRemoteBranchError>
+    where
+        Env: Provider<Fork<RemoteSite, Resolve>> + Provider<Publish> + ConditionalSync,
+    {
+        let branch = self.branch;
+        let (version, read) = match self.examine(env).await? {
+            Examined::Damaged { version, read, .. } => (version, read),
+            examined => return Ok(examined),
+        };
+        match Self::new(branch).examine(env).await? {
+            Examined::Damaged {
+                version: again,
+                read: reread,
+                error,
+            } if again != version || reread != read => Err(DialogCorpusError::from(error).into()),
+            examined => Ok(examined),
+        }
+    }
+
     /// Fetch, and say what the remote's head is: a head this release cannot
     /// use is an answer here, not a failure. Only a sound head is recorded.
     pub(crate) async fn examine<Env>(self, env: &Env) -> Result<Examined, FetchRemoteBranchError>
@@ -59,7 +86,8 @@ impl<'a> FetchRemoteBranch<'a> {
             .perform_reading(&remote, Revision::read)
             .await?;
         if let Some(untaken) = untaken {
-            return Ok(Examined::untaken(untaken.version, untaken.error));
+            let read = Some(untaken.bytes);
+            return Ok(Examined::untaken(untaken.version, read, untaken.error));
         }
 
         // Persist the new remote edition if the remote has one.
@@ -93,6 +121,9 @@ pub(crate) enum Examined {
     Damaged {
         /// The version of it, for a write that replaces it.
         version: Version,
+        /// The hash of its bytes, where they were read from the remote and not
+        /// from what is recorded of it.
+        read: Option<Blake3Hash>,
         /// What is wrong with it.
         error: HistoryError,
     },
@@ -100,11 +131,15 @@ pub(crate) enum Examined {
 
 impl Examined {
     /// What the head at `version` is, that reading it refused with `error`.
-    pub(crate) fn untaken(version: Version, error: HistoryError) -> Self {
+    pub(crate) fn untaken(version: Version, read: Option<Blake3Hash>, error: HistoryError) -> Self {
         if error.is_other_release() {
             Self::Refused(error)
         } else {
-            Self::Damaged { version, error }
+            Self::Damaged {
+                version,
+                read,
+                error,
+            }
         }
     }
 }

@@ -36,7 +36,7 @@ use super::migrate::aligned;
 use super::repair::repaired;
 use super::resolve::resolve;
 use super::twin::{self, Doubted, Doubts, Side, Twins};
-use super::upstream::{HeadSetAside, Target};
+use super::upstream::{Damage, HeadSetAside, Target};
 use crate::repository::archive::persist;
 use crate::repository::archive::routes;
 use crate::repository::archive::{TreeEnv, erased};
@@ -553,7 +553,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         // No release can use the head. Anyone who may write to the remote can
         // put such a head there, so it must not stop this branch: the
         // pull goes on as if the upstream had not moved, and says so.
-        let set_aside = |upstream: Target, version, reason: String| {
+        let set_aside = |upstream: Target, version, damage, reason: String| {
             warn!(
                 ?upstream,
                 ?version,
@@ -566,8 +566,10 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 aside: Some(HeadSetAside {
                     upstream,
                     version,
+                    damage,
                     reason,
                 }),
+                mended: None,
             }))
         };
         let (upstream_revision, version) = match examined {
@@ -578,8 +580,9 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             // Surfaced as a fact error, the shape callers (and the
             // forged-head test) match on.
             Examined::Refused(error) => return Err(DialogCorpusError::from(error).into()),
-            Examined::Damaged { version, error } => {
-                return Ok(set_aside(upstream.target(), version, error.to_string()));
+            Examined::Damaged { version, error, .. } => {
+                let reason = error.to_string();
+                return Ok(set_aside(upstream.target(), version, Damage::Head, reason));
             }
         };
 
@@ -591,7 +594,11 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         if let (Err(PullError::Fact(DialogCorpusError::MalformedContext(reason))), Some(version)) =
             (&prepared, version)
         {
-            return Ok(set_aside(target, version, reason.clone()));
+            let mut aside = set_aside(target, version, Damage::Context, reason.clone());
+            if let PreparedPull::Aside(aside) = &mut aside {
+                aside.mended = Box::pin(mended(branch, env)).await?;
+            }
+            return Ok(aside);
         }
         let prepared = prepared?;
         // A sound head stands where one was set aside, and brings nothing.
@@ -608,10 +615,59 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 branch,
                 upstream: target,
                 aside: None,
+                mended: None,
             })));
         }
         Ok(prepared)
     }
+}
+
+/// This branch's head with a sound context, minted on top of it, where the
+/// one it has is malformed.
+///
+/// Two replicas may both have adopted the malformed head that one of them now
+/// sets aside of the other. Each would go on under a head the other sets
+/// aside, and replace it at the remote, and neither would ever read what the
+/// other writes. The head this mints is one the other can merge.
+async fn mended<Env: ResolveEnv>(branch: &Branch, env: &Env) -> Result<Option<Mended>, PullError> {
+    let head = branch.revision.checkpoint();
+    let Some(local) = branch.revision() else {
+        return Ok(None);
+    };
+    let store = erased(env);
+    let (subject, contexts) = (branch.subject(), branch.contexts());
+    let history = branch.history(env);
+    let known = full_context(&local, &contexts, &subject, &store, &history).await?;
+    if known.sound {
+        return Ok(None);
+    }
+    let tree = Index::at(subject.clone(), NodeHash::from(*local.tree.hash()));
+    let mut tree = repaired(&subject, tree, &local, &known.context, store, env).await?;
+    let authority = Identify.perform(env).await?;
+    let line = crate::branch_of(branch.of(), authority.profile(), branch.name());
+    let root = TreeReference::from(*tree.root().as_bytes());
+    let revision = local
+        .advance(root, line, authority.did())
+        .map_err(DialogCorpusError::from)?;
+    let mut context = Context::clone(&known.context);
+    let carried = branch.dropped().advance(&mut context, revision.version());
+    let mut delta = ArchiveDelta::zero();
+    let revision = record_merge::<_, PullError>(
+        revision,
+        (authority.profile(), vec![local.version()], &carried),
+        &context,
+        &[held(&local, &known.context)],
+        (&mut tree, &mut delta),
+        store,
+        env,
+    )
+    .await?;
+    persist(&subject, &mut delta, env).await?;
+    Ok(Some(Mended {
+        head,
+        revision,
+        context: Arc::new(context),
+    }))
 }
 
 /// [`reconcile`] of two heads that `doubted` is not to be believed of. What
@@ -735,6 +791,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // subject's branches track.
         let store = erased(env);
         let subject = branch.subject();
+        let whose = Whose::of(&upstream);
 
         // The three trees: last-sync base, the upstream revision we're
         // merging in, and the local tree the merge integrates onto — an
@@ -874,7 +931,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             if doubts.is_none()
                 && current.tree != upstream_revision.tree
                 && let (Some(theirs), _) = try_join(
-                    twin::context_of(&upstream_revision, &upstream_tree, store),
+                    twin::context_of(&upstream_revision, whose, &upstream_tree, store),
                     async { Ok(local_index.manifest(&store).await?) },
                 )
                 .await?
@@ -912,8 +969,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // minted before heads carried a context, for which the paths that
         // compare contexts are skipped.
         let upstream_context = || async {
-            let (theirs, whose) = (&upstream_revision, Whose::Theirs);
-            published_context(theirs, whose, &contexts, &subject, &store).await
+            published_context(&upstream_revision, whose, &contexts, &subject, &store).await
         };
 
         // Fast-forward adoption: we have no novelty of our own (our tree is
@@ -2176,7 +2232,8 @@ pub enum PreparedPull<'a> {
     Merged(Box<Merged<'a>>),
     /// The upstream's head is one this release cannot use, so nothing is
     /// pulled: `commit` notes it on the branch
-    /// ([`Branch::heads_set_aside`]) and returns `Ok(None)`. Or a sound head
+    /// ([`Branch::heads_set_aside`]) and returns `Ok(None)`, or this branch's
+    /// head where that had to be mended. Or a sound head
     /// that brings nothing stands where one was set aside, and `commit`
     /// clears the note.
     Aside(Box<Aside<'a>>),
@@ -2188,6 +2245,16 @@ pub struct Aside<'a> {
     branch: &'a Branch,
     upstream: Target,
     aside: Option<HeadSetAside>,
+    /// The head this branch goes on under, where its own was no sounder than
+    /// the one set aside.
+    mended: Option<Mended>,
+}
+
+/// A head minted on top of one whose context is malformed, with a sound one.
+struct Mended {
+    head: Checkpoint<Revision>,
+    revision: Revision,
+    context: Arc<Context>,
 }
 
 /// One revision a pull brings in, as [`PreparedPull::novelty`] lists it.
@@ -2295,7 +2362,8 @@ impl PreparedPull<'_> {
     /// cells, so the branch never points at blocks the store lacks.
     pub fn revision(&self) -> Option<&Revision> {
         match self {
-            PreparedPull::NoOp | PreparedPull::Aside(_) => None,
+            PreparedPull::NoOp => None,
+            PreparedPull::Aside(aside) => aside.mended.as_ref().map(|mended| &mended.revision),
             PreparedPull::Merged(merged) => Some(&merged.new_revision),
         }
     }
@@ -2390,13 +2458,14 @@ impl PreparedPull<'_> {
     where
         Env: Provider<Publish> + Provider<Resolve> + ConditionalSync + 'static,
     {
-        let merged = match self {
-            PreparedPull::Merged(merged) => merged,
-            nothing => return nothing.advance(env).await,
+        let branch = match &self {
+            PreparedPull::Merged(merged) => merged.branch,
+            PreparedPull::Aside(aside) if aside.mended.is_some() => aside.branch,
+            _ => return self.advance(env).await,
         };
-        let writer = merged.branch.writer();
+        let writer = branch.writer();
         let _landing = writer.lock().await;
-        PreparedPull::Merged(merged).advance(env).await
+        self.advance(env).await
     }
 
     /// The cell advance of [`commit`](Self::commit), for a caller already
@@ -2419,10 +2488,26 @@ impl PreparedPull<'_> {
         } = match self {
             PreparedPull::NoOp => return Ok(None),
             PreparedPull::Aside(note) => {
-                note.branch
-                    .record_aside::<_, PullError>(&note.upstream, note.aside, env)
+                let Aside {
+                    branch,
+                    upstream,
+                    aside,
+                    mended,
+                } = *note;
+                branch
+                    .record_aside::<_, PullError>(&upstream, aside, env)
                     .await?;
-                return Ok(None);
+                let Some(Mended {
+                    head,
+                    revision,
+                    context,
+                }) = mended
+                else {
+                    return Ok(None);
+                };
+                move_head(branch, head, &revision, env).await?;
+                branch.contexts().insert(revision.version(), context);
+                return Ok(Some(revision));
             }
             PreparedPull::Merged(merged) => *merged,
         };
@@ -2454,20 +2539,7 @@ impl PreparedPull<'_> {
             Box::pin(doubting).await?;
         }
         if branch.revision().as_ref() != Some(&new_revision) {
-            let owed = branch.owed();
-            let stood = branch.revision();
-            try_join(branch.save_dropped::<_, PullError>(env), async {
-                let settled = owed.settle(branch.induction_cell(), stood.as_ref(), env);
-                settled.await.map_err(PullError::from)
-            })
-            .await?;
-            head.publish(new_revision.clone(), env).await?;
-            owed.pass(&new_revision);
-            // Remembered for this writer's commits: a fast-forward adopts
-            // a head another writer issued, and a merging commit through
-            // another handle must still know it moved by this writer's
-            // own doing (see `Commit::merge`).
-            branch.writer().adopt(new_revision.version());
+            move_head(branch, head, &new_revision, env).await?;
         }
         if let Some(context) = context {
             branch.contexts().insert(new_revision.version(), context);
@@ -2526,6 +2598,32 @@ impl PreparedPull<'_> {
 
         Ok(Some(new_revision))
     }
+}
+
+/// Move `branch` from the head `head` was taken at to `revision`.
+async fn move_head<Env>(
+    branch: &Branch,
+    head: Checkpoint<Revision>,
+    revision: &Revision,
+    env: &Env,
+) -> Result<(), PullError>
+where
+    Env: Provider<Publish> + Provider<Resolve> + ConditionalSync + 'static,
+{
+    let owed = branch.owed();
+    let stood = branch.revision();
+    try_join(branch.save_dropped::<_, PullError>(env), async {
+        let settled = owed.settle(branch.induction_cell(), stood.as_ref(), env);
+        settled.await.map_err(PullError::from)
+    })
+    .await?;
+    head.publish(revision.clone(), env).await?;
+    owed.pass(revision);
+    // Remembered for this writer's commits: a fast-forward adopts a head
+    // another writer issued, and a merging commit through another handle must
+    // still know it moved by this writer's own doing (see `Commit::merge`).
+    branch.writer().adopt(revision.version());
+    Ok(())
 }
 
 #[cfg(test)]

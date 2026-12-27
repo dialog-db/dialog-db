@@ -128,7 +128,7 @@ impl ConnectedBranch {
                     revision: edition.content,
                     version: Some(edition.version),
                 },
-                Err(error) => Examined::untaken(edition.version, error),
+                Err(error) => Examined::untaken(edition.version, None, error),
             },
         }
     }

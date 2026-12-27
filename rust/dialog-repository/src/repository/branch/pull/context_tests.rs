@@ -684,10 +684,11 @@ async fn it_pulls_and_commits_across_heads_minted_before_the_region() -> Result<
 /// Validly signed heads whose tree's region no head could have minted are
 /// merged by what their records say, and the entry is gone from the merge:
 /// one holding an entry at the edition ceiling, and one counting more
-/// revisions than its edition leaves room for. A head whose records do not
-/// say either (its region is without its own origin, and so is its history)
-/// is refused with the specific error, and the puller's head stays. Pulled
-/// through a fresh session, so the region is read.
+/// revisions than its edition leaves room for. A branch of this replica whose
+/// records do not say either (its region is without its own origin, and so is
+/// its history) is merged too, by what there is: this replica goes on from
+/// that head. A remote's is set aside (`malformed_tests`). Pulled through a
+/// fresh session, so the region is read.
 #[dialog_common::test]
 async fn it_reads_the_records_of_a_head_whose_region_no_head_minted() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -745,22 +746,19 @@ async fn it_reads_the_records_of_a_head_whose_region_no_head_minted() -> Result<
     let repo = profile.space(name).open().perform(&cold).await?;
     let puller = repo.branch("puller").open().perform(&cold).await?;
     commit!(puller, &cold, "post:ours");
-    let ours = puller.revision();
 
     let upstream = repo.branch("missing").open().perform(&cold).await?;
-    let pulled = puller
+    let other = repo.branch("other").open().perform(&cold).await?;
+    commit!(other, &cold, "post:other");
+    let pulled = other
         .pull(crate::Download::MinimalRanges)
         .from(&upstream)
         .perform(&cold)
         .await;
     assert!(
-        matches!(
-            pulled,
-            Err(PullError::Fact(DialogCorpusError::MalformedContext(_)))
-        ),
-        "a head nothing tells the context of is refused; got {pulled:?}"
+        matches!(pulled, Ok(Some(_))),
+        "a branch of our own is merged by the records there are; got {pulled:?}"
     );
-    assert_eq!(puller.revision(), ours, "the head stays");
 
     for (why, from) in cases {
         let upstream = repo.branch(from).open().perform(&cold).await?;
