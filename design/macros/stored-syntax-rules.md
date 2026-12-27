@@ -311,8 +311,10 @@ are refused together, and with no part in it, take part as before.
 ## Not done
 
 - **A written number's lens** (call 4), until the grammar has the term.
-- **A claim of a type other than `any`**, a premise in a named layer, a key such
-  as `:doc` beside the body. Each is refused by name when the rule is stored.
+- **A claim of a type other than `any`**, and a key such as `:doc` beside the
+  body. Each is refused by name when the rule is stored. A layer other than
+  `:memory` is refused where the rule is read (`Error::FormLayer`): a form being
+  compiled is in no other.
 - **A comparison with a tree after `'`**, or with a whole map or set. Refused by
   name.
 - **A value after `'` in a relation of the author's own**, `(?f :my/n* '[4 5])`,

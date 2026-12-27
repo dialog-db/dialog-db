@@ -45,7 +45,7 @@
 //! What the stored form has no words for is refused by name, before
 //! anything is stored: a claim of a type other than `any`, a variable key
 //! in a map's pattern, a key written as text where a name can stand, a
-//! premise in a named layer, a test of what kind of node a part is
+//! test of what kind of node a part is
 //! (`(list ?x)`, `(keyword ?x)`), and what is said of a rule beside its body.
 //! The rule's `@name` is no part of the rule and is left out: two rules that
 //! differ in it alone are one, and it is a fact about that rule's entity.

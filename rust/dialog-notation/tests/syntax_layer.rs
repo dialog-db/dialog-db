@@ -26,8 +26,8 @@ async fn it_reads_a_rule_in_memory_as_one_that_names_no_layer() -> Result<()> {
     assert_eq!(named.forms.len(), 1);
     let stored = |text: &str| dialog_notation::syntax_rules::stored(&driven::one(text), &[]);
     assert_eq!(
-        stored(&rule(" :in :memory"))?.this(),
-        stored(&rule(""))?.this()
+        stored(&rule(" :in :memory"))?.entity(),
+        stored(&rule(""))?.entity()
     );
     Ok(())
 }
