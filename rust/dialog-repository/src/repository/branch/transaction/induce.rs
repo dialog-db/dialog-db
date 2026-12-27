@@ -896,12 +896,18 @@ where
             };
             let installable = 0..stimulus.installable;
             let installable = stimulus.placed(&installable);
-            for (at, (layer, instruction)) in installable.enumerate() {
-                if let Instruction::Retract(fact) = instruction
-                    && fact.the == *SOURCE
-                {
-                    gone.note(&fact.of);
+            // A merge that dates a rule's body anew says it left and came, and
+            // one may move to another layer: neither withdraws it.
+            let bodies = installable.clone().map(|(_, row)| row);
+            let bodies = bodies.filter(|row| row.fact().the == *SOURCE);
+            let (came, left): (Vec<_>, Vec<_>) = bodies.partition(|row| row.asserted().is_some());
+            let came: BTreeSet<&Entity> = came.into_iter().map(|row| &row.fact().of).collect();
+            for row in left {
+                if !came.contains(&row.fact().of) {
+                    gone.note(&row.fact().of);
                 }
+            }
+            for (at, (layer, instruction)) in installable.enumerate() {
                 match instruction {
                     Instruction::Assert(a, _) if a.the == on => {
                         if round == 1 && !pass.installs(at, layer, &a.of) {

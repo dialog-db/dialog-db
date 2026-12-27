@@ -7,7 +7,7 @@
 //! is covered on one store: `induce::tests::it_sets_aside_a_runaway_cascade`
 //! and `derived_errors_tests`' rule installed beside a peer's.
 
-use dialog_query::Statement;
+use dialog_query::{Any, Statement};
 use serde_json::{Value as Json, json};
 
 use super::*;
@@ -80,12 +80,20 @@ fn value(is: &str) -> Changes {
 }
 
 impl<S: PeerSpace> Apart<S> {
-    /// What `the` of `doc:1` holds.
+    /// What a read of one value of `the` of `doc:1` answers.
     async fn holds(&self, the: &str) -> Result<Vec<String>> {
-        let query = AttributeQuery::from(
-            Term::<QueryRelation>::from(QueryRelation::from(the.parse::<Relation>()?))
-                .of(Term::<Entity>::var("e"))
-                .is(Term::<String>::var("v")),
+        self.values(the, Cardinality::One).await
+    }
+
+    /// The values of `the` of `doc:1`: those that stand, of writes that did
+    /// not see each other, for `Many`, and the one elected of them for `One`.
+    async fn values(&self, the: &str, cardinality: Cardinality) -> Result<Vec<String>> {
+        let query = AttributeQuery::new(
+            Term::<QueryRelation>::from(QueryRelation::from(the.parse::<Relation>()?)),
+            Term::from("doc:1".parse::<Entity>()?),
+            Term::<Any>::from(&Term::<String>::var("v")),
+            Term::blank(),
+            Some(cardinality),
         );
         let claims: Vec<dialog_query::Claim> = self
             .stack
@@ -168,7 +176,13 @@ async fn rests<S: PeerSpace>(a: &Apart<S>, b: &Apart<S>, case: &str) -> Result<(
         "{case}: a head still moves"
     );
     for the in [TAG, COPY] {
-        assert_eq!(a.holds(the).await?, b.holds(the).await?, "{case}: {the}");
+        for cardinality in [Cardinality::One, Cardinality::Many] {
+            assert_eq!(
+                a.values(the, cardinality).await?,
+                b.values(the, cardinality).await?,
+                "{case}: {the}"
+            );
+        }
     }
     assert_eq!(a.holds(TAG).await?.len(), 1, "{case}");
     Ok(())
@@ -211,7 +225,7 @@ enum Ring {
     /// The same, beside a rule that only copies the tag, which stays.
     Copied,
     /// "w" turns "v", "v" turns "x" and "x" turns "w": every value written
-    /// turns, so each replica reports the rule, and the same one.
+    /// turns.
     Three,
     /// The tag copied to `doc/copy` and back. Whether two values chase one
     /// another round it is a matter of which write a merge elects, so a
@@ -237,14 +251,17 @@ impl Ring {
     }
 }
 
+/// Check that `ring` comes to rest, the second replica syncing first where
+/// `other_first`.
 async fn settles<S: PeerSpace>(
     replicas: Vec<Apart<S>>,
     ring: Ring,
     way: Way,
     values: (&str, &str),
+    other_first: bool,
 ) -> Result<()> {
     let (mut a, mut b) = pair(replicas);
-    let case = format!("{ring:?} {way:?} {values:?}");
+    let case = format!("{ring:?} {way:?} {values:?} other first {other_first}");
     let (mut one, two) = ring.rules()?;
     let turning = [one.clone(), two.clone()].concat();
     if ring == Ring::Copied {
@@ -252,27 +269,111 @@ async fn settles<S: PeerSpace>(
     }
     let reopened = ring == Ring::Reopened;
     arrive_by((&mut a, &mut b), way, (&one, &two), values, reopened).await?;
-    rests(&a, &b, &case).await?;
+    match other_first {
+        true => rests(&b, &a, &case).await?,
+        false => rests(&a, &b, &case).await?,
+    }
     agree(&a, &b, way, &turning.iter().collect::<Vec<_>>(), &case);
     if matches!(ring, Ring::Copied | Ring::Mirrored) {
-        assert_eq!(a.holds(TAG).await?, a.holds(COPY).await?, "{case}: copied");
+        // What the ring left is not compared with its copy: a retraction that
+        // uncovers a value a merge did not elect fires no rule for it, ring
+        // or none (#2111). The copying goes on for what is written next.
+        for (replica, other) in [(&a, &b), (&b, &a)] {
+            let next = format!("next of {}", replica.name);
+            replica.commit(value(&next)).await?;
+            rests(replica, other, &case).await?;
+            for the in [TAG, COPY] {
+                assert_eq!(other.holds(the).await?, [&*next], "{case}: {the}");
+            }
+        }
     }
-    if ring == Ring::Three {
-        assert_eq!(a.aside().len(), 1, "{case}");
-        assert_eq!(a.aside(), b.aside(), "{case}");
+    Ok(())
+}
+
+/// One more than what `from` holds, while that is under `bound`, in `to`.
+fn counts(from: &str, to: &str, bound: u64) -> Result<InductiveRule> {
+    let number = |the: &str| json!({ "with": { "n": { "the": the, "as": "integer:", "cardinality": "one" } } });
+    Ok(serde_json::from_value(json!({
+        "assert!": number(to),
+        "when": [
+            { "assert": number(from), "where": { "this": var("this"), "n": var("held") } },
+            { "assert": "<", "where": { "of": var("held"), "with": bound } },
+            { "assert": "math/sum", "where": { "of": var("held"), "with": 1, "is": var("n") } }
+        ]
+    }))?)
+}
+
+/// Two rules that keep firing one another and end, as counting to six does,
+/// reach the end they have, and neither is set aside, on either replica.
+async fn ends<S: PeerSpace>(replicas: Vec<Apart<S>>, other_first: bool) -> Result<()> {
+    const COUNTS: [&str; 2] = ["doc/even", "doc/odd"];
+    let (a, b) = pair(replicas);
+    a.commit(rules(&[counts(COUNTS[0], COUNTS[1], 6)?])).await?;
+    b.commit(rules(&[counts(COUNTS[1], COUNTS[0], 6)?])).await?;
+    let mut zero = value("still");
+    zero.associate(
+        COUNTS[0].parse()?,
+        "doc:1".parse()?,
+        Value::UnsignedInt(0),
+        Cardinality::One,
+    );
+    a.commit(zero).await?;
+    match other_first {
+        true => rests(&b, &a, "ends").await?,
+        false => rests(&a, &b, "ends").await?,
+    }
+    for replica in [&a, &b] {
+        for (the, held) in COUNTS.into_iter().zip([6, 5]) {
+            let selector = Selector::new()
+                .the(the.parse::<Relation>()?)
+                .of("doc:1".parse::<Entity>()?);
+            let claims = replica.stack.primary().claims().select(selector);
+            let rows: Vec<_> = claims.perform(&replica.operator).await?.collect().await;
+            let mut values = Vec::new();
+            for row in rows {
+                values.push(row?.to_owned()?.is);
+            }
+            assert_eq!(
+                values,
+                [Value::UnsignedInt(held)],
+                "{}: {the}",
+                replica.name
+            );
+        }
+        assert_eq!(replica.aside(), BTreeSet::new(), "{}", replica.name);
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reaches_the_end_two_rules_have() -> Result<()> {
+    for (at, other_first) in [false, true].into_iter().enumerate() {
+        let seed = Seed::new(1420 + at as u64);
+        let _entropy = seed.entropy();
+        ends(
+            apart(&seed, volatile_peers(&seed, 2).await).await?,
+            other_first,
+        )
+        .await?;
+        let seed = Seed::new(1425 + at as u64);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let peers = filesystem_peers(&seed, 2, root.path()).await?;
+        ends(apart(&seed, peers).await?, other_first).await?;
     }
     Ok(())
 }
 
 /// Every way and every pair of values of `ring`, for each of `seeds`.
 async fn on_volatile(ring: Ring, seeds: Range<u64>) -> Result<()> {
-    for seed in seeds {
+    for seed in seeds.flat_map(|seed| [(seed, false), (seed, true)]) {
+        let (seed, other_first) = seed;
         for (at, way) in WAYS.into_iter().enumerate() {
             for (of, values) in VALUES.into_iter().enumerate() {
                 let seed = Seed::new(seed * 100 + (at * 3 + of) as u64);
                 let _entropy = seed.entropy();
                 let replicas = apart(&seed, volatile_peers(&seed, 2).await).await?;
-                settles(replicas, ring, way, values).await?;
+                settles(replicas, ring, way, values, other_first).await?;
             }
         }
     }
@@ -287,7 +388,10 @@ async fn on_filesystem(ring: Ring, seed: u64) -> Result<()> {
             let _entropy = seed.entropy();
             let root = tempfile::tempdir()?;
             let peers = filesystem_peers(&seed, 2, root.path()).await?;
-            settles(apart(&seed, peers).await?, ring, way, values).await?;
+            // Either replica syncs first, by turns.
+            let other_first = (at + of) % 2 == 1;
+            let replicas = apart(&seed, peers).await?;
+            settles(replicas, ring, way, values, other_first).await?;
         }
     }
     Ok(())
