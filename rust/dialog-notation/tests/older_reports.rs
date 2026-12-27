@@ -399,3 +399,105 @@ fn it_checks_a_long_chain_of_concepts_that_hold_the_one_before_twice() -> Result
     }
     Ok(())
 }
+
+/// A number written into a read of a float that a rule derives is compared
+/// with what is derived, in the read, tied to its variable and under
+/// `unless`: it was ignored there, and every subject was found (#1110).
+#[dialog_common::test]
+async fn it_compares_a_written_number_with_a_derived_float() -> Result<()> {
+    let mut replicas = Replicas::open(
+        &[
+            "(claim :n/w* :the xyz.n/w :as float) (claim :h/r* :the xyz.h/r :as float)
+             (claim :o/read* :the xyz.o/read :as text) (claim :o/tied* :the xyz.o/tied :as text)
+             (claim :o/none* :the xyz.o/none :as text) (claim :o/not* :the xyz.o/not :as text)
+             (claim :k/read* :the xyz.k/read :as {:v text})",
+            "(deduce {:when #{(?t :n/w* ?x)} :assert #{(?t :h/r* ?x)}})",
+            r#"(deduce {:when #{(?t :h/r* 1.5)} :assert #{(?t :o/read* "y")}})"#,
+            r#"(deduce {:when #{(?t :h/r* ?v) (?v = 1.5)} :assert #{(?t :o/tied* "y")}})"#,
+            r#"(deduce {:when #{(?t :h/r* 0.5)} :assert #{(?t :o/none* "y")}})"#,
+            r#"(deduce {:when #{(?t :n/w* _) (unless (?t :h/r* 1.5))} :assert #{(?t :o/not* "y")}})"#,
+            r#"(assert (?t :k/read* {:v "y"}) (?t :h/r* 1.5))"#,
+        ],
+        &[
+            ("xyz.n/w", "n:1", Value::Float(1.0)),
+            ("xyz.n/w", "n:2", Value::Float(1.5)),
+            ("xyz.n/w", "n:3", Value::Float(0.1)),
+        ],
+    )
+    .await?;
+    for (relation, found) in [
+        (":h/r* ?v", set(&["n:1", "n:2", "n:3"])),
+        (":h/r* 1.5", set(&["n:2"])),
+        (":h/r* 0.5", set(&[])),
+        (":o/read* ?v", set(&["n:2"])),
+        (":o/tied* ?v", set(&["n:2"])),
+        (":o/none* ?v", set(&[])),
+        (":o/not* ?v", set(&["n:1", "n:3"])),
+        (":k/read* {:v ?v}", set(&["n:2"])),
+    ] {
+        let select = format!("(select (?t {relation}))");
+        assert_eq!(replicas.read(&select).await?, found, "{select}");
+    }
+    Ok(())
+}
+
+/// A value read as a natural by its claim and by `claim-one`, which names no
+/// type, meets by its exact value, as two reads of facts do: a 4 does not
+/// meet a 4.3. An optional read of another number type is refused at the
+/// check, in either order (#1135).
+#[dialog_common::test]
+async fn it_reads_one_value_by_claim_one_as_the_facts_do() -> Result<()> {
+    let float = |value: &str| format!("(_ claim-one {{:the :xyz.a/f :of ?q :is {value}}})");
+    let mut replicas = Replicas::open(
+        &[
+            "(claim :a/n :the xyz.a/n :as natural) (claim :a/f :the xyz.a/f :as float)
+           (claim :o/plain* :the xyz.o/plain :as any) (claim :o/option* :the xyz.o/option :as any)
+           (claim :o/float* :the xyz.o/float :as any) (claim :o/fact* :the xyz.o/fact :as any)
+           (claim :out/any* :the xyz.out/any :as any)
+           (claim :k/plain* :the xyz.k/plain :as {:v any})
+           (claim :k/option* :the xyz.k/option :as {:v any})
+           (claim :k/float* :the xyz.k/float :as {:v any})
+           (claim :k/fact* :the xyz.k/fact :as {:v any})",
+        ],
+        &[
+            ("xyz.a/n", "x:1", Value::UnsignedInt(4)),
+            ("xyz.a/f", "x:1", Value::Float(4.3)),
+            ("xyz.a/n", "x:2", Value::UnsignedInt(4)),
+            ("xyz.a/f", "x:2", Value::Float(4.0)),
+            ("xyz.a/n", "x:5", Value::UnsignedInt(3)),
+            ("xyz.a/f", "x:5", Value::Float(3.0)),
+        ],
+    )
+    .await?;
+    for (name, premise) in [
+        ("plain", float("?y")),
+        ("option", float("(option ?y)")),
+        ("float", float("(float ?y)")),
+        ("fact", "(?q :a/f ?y)".to_string()),
+    ] {
+        let body = format!("(?q :a/n ?y) {premise}");
+        replicas
+            .write(&format!(
+                "(deduce {{:when #{{{body}}} :assert #{{(?q :o/{name}* ?y)}}}})
+                 (assert (?q :k/{name}* {{:v ?y}}) {body})"
+            ))
+            .await?;
+        for select in [
+            format!("(select {body})"),
+            format!("(select (?q :o/{name}* ?y))"),
+            format!("(select (?q :k/{name}* {{:v ?y}}))"),
+        ] {
+            assert_eq!(
+                replicas.read(&select).await?,
+                set(&["x:2", "x:5"]),
+                "{select}"
+            );
+        }
+    }
+
+    replicas.refused(&[
+        "(?p :a/n ?y)",
+        "(_ claim-one {:the :xyz.a/f :of ?p :is (option (float ?y))})",
+    ])?;
+    Ok(())
+}
