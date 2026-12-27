@@ -89,8 +89,8 @@
   (assert (?task :command/status! :done)))
 
 ; Mark a todo done.
-(claim (:todo/complete {:todo entity})   ; The todo.
-  {:the :app.todo/complete})
+(claim :todo/complete :the app.todo/complete
+  :as {:todo entity})                       ; The todo.
 
 ; No receipt is wanted, so the rule does not bind the invocation.
 (effect (_ :todo/complete! {:todo ?todo})

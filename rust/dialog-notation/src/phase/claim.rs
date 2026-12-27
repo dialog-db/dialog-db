@@ -1223,6 +1223,12 @@ impl Claim {
         head.operand()?.items.last()
     }
 
+    /// The claim as an author writes it, its parts named: `(claim :a/b :the
+    /// x.a/b :as text)`. Its [`form`](Self::form) is what it is known by.
+    pub fn spelled(&self) -> Syntax {
+        spelled(&self.form)
+    }
+
     /// Whether its name ends in `*`: it holds many values a subject.
     pub fn starred(&self) -> bool {
         self.name.ends_with('*')
@@ -1617,13 +1623,7 @@ fn named_parts(tree: &Syntax) -> Result<Option<(Syntax, Places)>, Refusal> {
             ),
         );
     };
-    let head = Syntax::Application(
-        Box::new(name.clone()),
-        crate::syntax::Parameters {
-            items: vec![value],
-            terms: Default::default(),
-        },
-    );
+    let head = Syntax::Application(Box::new(name.clone()), applied(value));
     // Where a comment's description is put, so that one claim is one form
     // in either spelling.
     let mut items = vec![head];
@@ -1635,6 +1635,30 @@ fn named_parts(tree: &Syntax) -> Result<Option<(Syntax, Places)>, Refusal> {
         rest: places,
     };
     Ok(Some((super::apply("claim", items), places)))
+}
+
+/// What a name applied to the type `value` is applied to, as the reader
+/// reads it: of a record with a member called `of`, that member is the part
+/// with no name, `(:app/drop {:of entity})` being `(:app/drop entity)`. A
+/// fact is read so too, `(:app/drop! {:of ?x})`, so a claim has to be, in
+/// either spelling, for the two to agree.
+fn applied(value: Syntax) -> crate::syntax::Parameters {
+    let is_of = |(key, _): &(Syntax, Syntax)| member(key) == Some("of");
+    match value {
+        Syntax::Map(members) if members.iter().any(is_of) => {
+            let (of, named): (Vec<_>, Vec<_>) = members.into_iter().partition(is_of);
+            crate::syntax::Parameters {
+                items: of.into_iter().map(|(_, kind)| kind).collect(),
+                terms: (named.into_iter())
+                    .filter_map(|(key, kind)| Some((member(&key)?.to_string(), kind)))
+                    .collect(),
+            }
+        }
+        value => crate::syntax::Parameters {
+            items: vec![value],
+            terms: Default::default(),
+        },
+    }
 }
 
 /// The claim `tree` as it is read, its name applied to its type, whichever
@@ -1672,6 +1696,9 @@ pub(crate) fn spelled(form: &Syntax) -> Syntax {
         };
         let of = |word: &str| (said.iter()).find(|(key, _)| member(key) == Some(word));
         let mut items = vec![(**name).clone()];
+        // Its description stands where a comment above it is read.
+        let described = rest.iter().enumerate().filter(|(at, _)| *at != map);
+        items.extend(described.map(|(_, part)| part.clone()));
         if let Some((_, the)) = of("the") {
             let the = match the.as_label() {
                 Some(attribute) => Syntax::Reference(attribute.to_string()),
@@ -1689,8 +1716,6 @@ pub(crate) fn spelled(form: &Syntax) -> Syntax {
                 None => items.extend([key.clone(), value.clone()]),
             }
         }
-        let described = rest.iter().enumerate().filter(|(at, _)| *at != map);
-        items.extend(described.map(|(_, part)| part.clone()));
         Some(super::apply("claim", items))
     };
     parts().unwrap_or_else(|| form.clone())
@@ -2519,7 +2544,7 @@ impl Relations {
                         None,
                         Error::Several(
                             written,
-                            listed(meant, &|claim| claim.form.to_string()),
+                            listed(meant, &|claim| claim.spelled().to_string()),
                             "claim the attribute meant under a name of its own, and use that name"
                                 .into(),
                         ),

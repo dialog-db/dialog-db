@@ -425,7 +425,9 @@ async fn a_standing_recursion_over_numbers_of_several_types_holds_what_is_read_a
 (claim :raw/v* :the app.n/v :as any)"
     );
     for name in ["h/i*", "h/r*", "h/one"] {
-        let (natural, integer) = (format!("(:{name} natural)"), format!("(:{name} integer)"));
+        let the = name.trim_end_matches('*');
+        let as_type = |kind: &str| format!(":{name} :the demo.{the} :as {kind})");
+        let (natural, integer) = (as_type("natural"), as_type("integer"));
         assert!(claims.contains(&natural), "{name}");
         claims = claims.replace(&natural, &integer);
     }

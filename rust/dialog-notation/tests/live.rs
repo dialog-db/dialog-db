@@ -294,7 +294,7 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
         // Arithmetic of an `any` read is no one number type, refused at
         // the check (the maintainer, 2026-12-16, "Approve narrowing"): the
         // integer case below asks the same of one type.
-        if definitions.contains(":item/v any") {
+        if definitions.contains(":as any") {
             let checked = check(
                 &Analyzer::new()?.with_policies(dialog_html::policies()),
                 &format!("{page}\n{definitions}"),

@@ -654,8 +654,9 @@ fn it_refuses_a_write_of_an_open_record() -> Result<()> {
 }
 
 /// Every claim a fixture writes, read and shown back
-/// ([`phase::Claim::form`]), is the form written, compared whole: its
-/// name, type, attribute, cardinality, layer and description.
+/// ([`phase::Claim::spelled`]), is the form written, compared whole: its
+/// name, type, attribute and description. The form it is known by
+/// ([`phase::Claim::form`]) reads as the same claim.
 #[dialog_common::test]
 fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
     for (name, text, claims) in [
@@ -674,7 +675,7 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
         {
             let claim =
                 phase::Claim::read(tree).map_err(|(_, error)| anyhow!("{name}: {error}"))?;
-            let back = claim.form.to_string();
+            let back = claim.spelled().to_string();
             ensure!(!back.contains("(entity"), "{name}: {back}");
             let reparsed = |form: &Syntax| -> Result<Syntax> {
                 let text = form.to_string();
@@ -685,9 +686,12 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
             };
             let written = reparsed(tree)?;
             ensure!(
-                !same(&written, &reparsed(&claim.form)?, Renaming::default()).is_empty(),
+                !same(&written, &reparsed(&claim.spelled())?, Renaming::default()).is_empty(),
                 "{name}: the claim is not shown as written:\n    written {written}\n    shown   {back}"
             );
+            let again = phase::Claim::read(&reparsed(&claim.form)?)
+                .map_err(|(_, error)| anyhow!("{name}: {error}"))?;
+            assert_eq!(again, claim, "{name}");
             shown += 1;
         }
         assert_eq!(shown, claims, "{name}");

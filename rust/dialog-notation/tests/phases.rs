@@ -151,8 +151,8 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     let [claim, deduce] = full.forms().try_into().expect("two forms");
     assert_eq!(
         claim,
-        one("(claim :demo.grocery/entry :the demo.grocery/entry
-               :as {:name ?name})")
+        one("(claim (:demo.grocery/entry {:name ?name})
+               {:the :demo.grocery/entry :cardinality :one})")
     );
     assert_eq!(
         deduce,
@@ -297,8 +297,8 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
         [step(
             "concept",
             vec![],
-            r#"[(claim :demo.grocery/open :the demo.grocery/open
-                  :as {:name ?name})
+            r#"[(claim (:demo.grocery/open {:name ?name})
+                               {:the :demo.grocery/open :cardinality :one})
                         (deduce {:when   #{(?item :grocery/name ?name)
                                            (unless (?item :grocery/done true))
                                            (unless (?name = "milk"))}
@@ -1162,11 +1162,11 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
     };
     assert_eq!(
         shown(&record)?,
-        "(claim :doc/meta :the demo.doc/meta :as {:text text})"
+        "(claim (:doc/meta {:text text}) {:the :demo.doc/meta})"
     );
     assert_eq!(
         shown(&dictionary)?,
-        "(claim :doc/index :the demo.doc.index :as {text entity})"
+        "(claim (:doc/index {text entity}) {:the :demo.doc.index})"
     );
     let typed = |claim: &Syntax| -> Result<phase::Type> {
         Ok(phase::Claim::read(claim).map_err(|(_, e)| e)?.value)

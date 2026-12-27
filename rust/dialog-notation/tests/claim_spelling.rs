@@ -60,6 +60,12 @@ fn it_reads_one_claim_in_either_spelling() -> Result<()> {
             "(claim :todo/due :the app.todo/due :as (option text))",
             "(claim (:todo/due (option text)) :app.todo/due)",
         ),
+        // The reader takes a member called `of` for the part with no name,
+        // here as in the fact it is a claim of, `(:todo/drop! {:of ?t})`.
+        (
+            "(claim :todo/drop :the app.todo/drop :as {:of entity})",
+            "(claim (:todo/drop {:of entity}) :app.todo/drop)",
+        ),
         (
             "(claim :todo/status :the app.todo/status :as [:todo :done])",
             "(claim (:todo/status [:todo :done]) :app.todo/status)",

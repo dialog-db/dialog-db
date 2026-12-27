@@ -667,7 +667,7 @@ fn no_rule_an_author_writes_names_a_relation_of_the_drivers_own() -> Result<()> 
         ),
         // Another name for the driver's relation, by a claim.
         (
-            ":syntax.rule/origin",
+            "syntax.rule/origin",
             r#"(claim :app/sneak* :the syntax.rule/origin :as any)
 (deduce (?f :app/sneak* {:concluded "forged" :kind "error" :rule "5ewXUf"})
   (?f :syntax-form `(app/other ?t)))"#
