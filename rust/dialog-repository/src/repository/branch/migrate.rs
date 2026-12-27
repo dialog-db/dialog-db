@@ -64,10 +64,6 @@ use dialog_query::attribute::The;
 use dialog_query::rule::statement::name_attr;
 use dialog_search_tree::Manifest;
 use dialog_search_tree::nodes;
-#[cfg(not(target_arch = "wasm32"))]
-use futures_util::future::BoxFuture;
-#[cfg(target_arch = "wasm32")]
-use futures_util::future::LocalBoxFuture;
 use futures_util::future::{try_join_all, try_join3};
 use futures_util::{TryStreamExt as _, stream};
 use std::collections::BTreeMap;
@@ -83,19 +79,11 @@ use crate::repository::branch::upgrade::{Decoded, Read, convert};
 use crate::repository::secrets::{LEGACY_PERSONA, PERSONA, SecretError, renamed_root};
 use crate::rules::{is_rule_attribute, source_attr};
 use crate::stack::durable::{claims, facts_of, on_entity, tree_named};
+use crate::untyped::Untyped;
 use crate::{
     Branch, CommitError, Entry, Index, RemoteSite, Report, Revision, RulesUpgraded,
     TransactionBatch, TreeReference,
 };
-
-/// A step of a migration, its type erased, so that a host which spawns one has
-/// its own calls left within the compiler's recursion limit: see
-/// `tests/spawned_depth.rs`.
-#[cfg(not(target_arch = "wasm32"))]
-type Step<'a, T> = BoxFuture<'a, Result<T, CommitError>>;
-/// A step of a migration, its type erased.
-#[cfg(target_arch = "wasm32")]
-type Step<'a, T> = LocalBoxFuture<'a, Result<T, CommitError>>;
 
 /// What a migration runs with: every capability a commit needs.
 pub trait MigrateEnv:
@@ -466,7 +454,7 @@ impl BeginMigration<'_> {
         self,
         env: &Env,
     ) -> Result<Option<Migration>, CommitError> {
-        let step: Step<'_, _> = Box::pin(self.begin(env));
+        let step: Untyped<'_, _> = Box::pin(self.begin(env));
         step.await
     }
 
@@ -678,7 +666,7 @@ impl EndMigration {
     /// Convert the rules that are left, run the rules once over what had
     /// arrived before the migration, and publish the chain.
     pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
-        let step: Step<'_, _> = Box::pin(self.end(env));
+        let step: Untyped<'_, _> = Box::pin(self.end(env));
         step.await
     }
 
