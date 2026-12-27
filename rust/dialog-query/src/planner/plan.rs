@@ -787,7 +787,7 @@ fn tied_kind(term: &Term<Any>, tied: &Kind) -> Option<Kind> {
     };
     let membership = own.primitive_part();
     let kept = membership.intersect(tied.primitive_part())?;
-    (kept != membership).then(|| Kind::from(kept).bounded_as(own))
+    (kept != membership).then(|| Kind::from(kept).bounded_as(&own))
 }
 
 /// `constraint` with each number written out on one side of a comparison

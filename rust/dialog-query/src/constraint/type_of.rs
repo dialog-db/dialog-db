@@ -23,7 +23,7 @@ use std::ops::Not;
 
 use crate::corpus::{Type as ValueType, Value};
 use crate::error::EvaluationError;
-use crate::selection::Selection;
+use crate::selection::{Match, Selection};
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -232,7 +232,6 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::selection::Match;
     use futures_util::TryStreamExt;
 
     /// Present values filter by kind membership.
