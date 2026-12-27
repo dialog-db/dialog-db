@@ -365,7 +365,7 @@ async fn it_refuses_a_laid_conclusion_on_a_stack_and_beside_a_valid_rule_on_a_fi
 /// A peer's rule whose head concludes `mail/subject` beside the report:
 /// a read of `mail/subject` answers without it and its report says so,
 /// `Entry::RuleSkipped` with `RuleError::Reserved`, as it says of the
-/// same head with `session:x` in place of the report (`Placed`). The
+/// same head with a field in what is no layer (`Placed`). The
 /// same head beside `mail/body` answers.
 async fn two_headed_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,

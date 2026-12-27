@@ -351,18 +351,25 @@ where
         edition: Option<memory::Edition<Vec<u8>>>,
         check: fn(&T) -> Result<(), ResolveError>,
     ) -> Result<(), ResolveError> {
-        request.read(match edition {
-            None => None,
-            Some(raw) => {
-                let content = self.decode(&raw.content).await?;
-                check(&content)?;
-                Some(memory::Edition {
-                    content,
-                    version: raw.version,
-                })
-            }
-        });
+        request.read(self.accept(edition, check).await?);
         Ok(())
+    }
+
+    /// `edition` decoded, where `check` accepts its content.
+    pub(super) async fn accept(
+        &self,
+        edition: Option<memory::Edition<Vec<u8>>>,
+        check: fn(&T) -> Result<(), ResolveError>,
+    ) -> Result<Option<Edition<T>>, ResolveError> {
+        let Some(raw) = edition else {
+            return Ok(None);
+        };
+        let content = self.decode(&raw.content).await?;
+        check(&content)?;
+        Ok(Some(memory::Edition {
+            content,
+            version: raw.version,
+        }))
     }
 }
 
@@ -621,6 +628,22 @@ where
     where
         Env: dialog_capability::Provider<memory::Publish>,
     {
+        self.publish_as(content, env, |landed| landed()).await
+    }
+
+    /// [`publish`](Self::publish), with `show` called once the store has
+    /// taken the content, and not at all where it refuses it. What it is
+    /// given moves the shared cache, and it must call that: it decides what
+    /// else changes beside it, before any other reader looks.
+    pub(crate) async fn publish_as<Env, R>(
+        self,
+        content: T,
+        env: &Env,
+        show: impl FnOnce(&mut dyn FnMut()) -> R,
+    ) -> Result<R, PublishError>
+    where
+        Env: dialog_capability::Provider<memory::Publish>,
+    {
         let bytes = self.cell.cache.encode(&content).await?;
         let request = self.cell.cache.request();
         let version = self
@@ -629,8 +652,12 @@ where
             .publish(bytes, self.expected.clone())
             .perform(env)
             .await?;
-        request.landed(self.expected, Some(Edition { content, version }));
-        Ok(())
+        let mut landed = Some((request, self.expected, Edition { content, version }));
+        Ok(show(&mut || {
+            if let Some((request, expected, edition)) = landed.take() {
+                request.landed(expected, Some(edition));
+            }
+        }))
     }
 }
 

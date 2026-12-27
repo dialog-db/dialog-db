@@ -1,0 +1,1957 @@
+{
+  "scenario": "syncs",
+  "network": "none",
+  "latency_ms": 0.0,
+  "auth_ms": 0.0,
+  "bandwidth_mbps": 0.0,
+  "connections": null,
+  "fanout_n": 8,
+  "max_segment": 65536,
+  "entities": 8000,
+  "facts": 24000,
+  "commits": 8,
+  "vault_files": 642,
+  "vault_bytes": 19636047,
+  "seed": 6840353898566254593,
+  "seeded_root": "a20aaf9b9a184e28c71b4430be0199f4ada19ce191f7ca0672abf233692e6c37",
+  "phases": [
+    {
+      "name": "theirs-1",
+      "virtual_ms": 12,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 8,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            8,
+            97232
+          ],
+          [
+            "memory.resolve",
+            4,
+            1235
+          ]
+        ],
+        "requests": 12,
+        "bytes": 98467
+      }
+    },
+    {
+      "name": "theirs-1#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-1#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-1#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-1#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-2",
+      "virtual_ms": 16,
+      "rounds": 0.0,
+      "round_trips": 16,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 15,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            15,
+            131620
+          ],
+          [
+            "memory.resolve",
+            4,
+            1233
+          ]
+        ],
+        "requests": 19,
+        "bytes": 132853
+      }
+    },
+    {
+      "name": "theirs-2#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-2#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-2#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-2#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-3",
+      "virtual_ms": 12,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 8,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            8,
+            139580
+          ],
+          [
+            "memory.resolve",
+            4,
+            1240
+          ]
+        ],
+        "requests": 12,
+        "bytes": 140820
+      }
+    },
+    {
+      "name": "theirs-3#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-3#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-3#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-3#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-1-ahead",
+      "virtual_ms": 12,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 8,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            8,
+            163092
+          ],
+          [
+            "memory.resolve",
+            4,
+            1242
+          ]
+        ],
+        "requests": 12,
+        "bytes": 164334
+      }
+    },
+    {
+      "name": "theirs-1-ahead#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-1-ahead#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-1-ahead#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-1-ahead#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-2-ahead",
+      "virtual_ms": 16,
+      "rounds": 0.0,
+      "round_trips": 16,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 13,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            13,
+            193180
+          ],
+          [
+            "memory.resolve",
+            4,
+            1241
+          ]
+        ],
+        "requests": 17,
+        "bytes": 194421
+      }
+    },
+    {
+      "name": "theirs-2-ahead#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-2-ahead#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-2-ahead#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-2-ahead#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-3-ahead",
+      "virtual_ms": 14,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 10,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            10,
+            213276
+          ],
+          [
+            "memory.resolve",
+            4,
+            1241
+          ]
+        ],
+        "requests": 14,
+        "bytes": 214517
+      }
+    },
+    {
+      "name": "theirs-3-ahead#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-3-ahead#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-3-ahead#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "theirs-3-ahead#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-1",
+      "virtual_ms": 58,
+      "rounds": 0.0,
+      "round_trips": 58,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 223,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            223,
+            6331220
+          ],
+          [
+            "archive.put",
+            50,
+            1842216
+          ],
+          [
+            "memory.resolve",
+            8,
+            2484
+          ],
+          [
+            "memory.publish",
+            4,
+            1236
+          ]
+        ],
+        "requests": 285,
+        "bytes": 8177156
+      }
+    },
+    {
+      "name": "both-1#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-1#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-1#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 15,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-1#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 15,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-2",
+      "virtual_ms": 40,
+      "rounds": 0.0,
+      "round_trips": 40,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 16,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            16,
+            414684
+          ],
+          [
+            "archive.put",
+            55,
+            1710420
+          ],
+          [
+            "memory.resolve",
+            8,
+            2468
+          ],
+          [
+            "memory.publish",
+            4,
+            1235
+          ]
+        ],
+        "requests": 83,
+        "bytes": 2128807
+      }
+    },
+    {
+      "name": "both-2#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-2#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-2#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-2#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-3",
+      "virtual_ms": 40,
+      "rounds": 0.0,
+      "round_trips": 40,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 16,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            16,
+            493112
+          ],
+          [
+            "archive.put",
+            54,
+            2078112
+          ],
+          [
+            "memory.resolve",
+            8,
+            2480
+          ],
+          [
+            "memory.publish",
+            4,
+            1244
+          ]
+        ],
+        "requests": 82,
+        "bytes": 2574948
+      }
+    },
+    {
+      "name": "both-3#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-3#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-3#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-3#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-1-ahead",
+      "virtual_ms": 66,
+      "rounds": 0.0,
+      "round_trips": 66,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 225,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            225,
+            6242516
+          ],
+          [
+            "archive.put",
+            55,
+            1826852
+          ],
+          [
+            "memory.resolve",
+            8,
+            2480
+          ],
+          [
+            "memory.publish",
+            4,
+            1242
+          ]
+        ],
+        "requests": 292,
+        "bytes": 8073090
+      }
+    },
+    {
+      "name": "both-1-ahead#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 16,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-1-ahead#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 16,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-1-ahead#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 17,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-1-ahead#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 17,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-2-ahead",
+      "virtual_ms": 40,
+      "rounds": 0.0,
+      "round_trips": 40,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 16,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            16,
+            426600
+          ],
+          [
+            "archive.put",
+            56,
+            1672208
+          ],
+          [
+            "memory.resolve",
+            8,
+            2484
+          ],
+          [
+            "memory.publish",
+            4,
+            1239
+          ]
+        ],
+        "requests": 84,
+        "bytes": 2102531
+      }
+    },
+    {
+      "name": "both-2-ahead#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-2-ahead#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-2-ahead#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-2-ahead#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-3-ahead",
+      "virtual_ms": 40,
+      "rounds": 0.0,
+      "round_trips": 40,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 16,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            16,
+            576420
+          ],
+          [
+            "archive.put",
+            56,
+            2017232
+          ],
+          [
+            "memory.resolve",
+            8,
+            2486
+          ],
+          [
+            "memory.publish",
+            4,
+            1242
+          ]
+        ],
+        "requests": 84,
+        "bytes": 2597380
+      }
+    },
+    {
+      "name": "both-3-ahead#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-3-ahead#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-3-ahead#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-3-ahead#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-1",
+      "virtual_ms": 76,
+      "rounds": 0.0,
+      "round_trips": 76,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 252,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            252,
+            7856592
+          ],
+          [
+            "archive.put",
+            153,
+            4872656
+          ],
+          [
+            "memory.resolve",
+            8,
+            2490
+          ],
+          [
+            "memory.publish",
+            4,
+            1249
+          ]
+        ],
+        "requests": 417,
+        "bytes": 12732987
+      }
+    },
+    {
+      "name": "both-20-1#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 19,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-1#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 19,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-1#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 19,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-1#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 19,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-2",
+      "virtual_ms": 56,
+      "rounds": 0.0,
+      "round_trips": 56,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 76,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            76,
+            3404868
+          ],
+          [
+            "archive.put",
+            136,
+            4617256
+          ],
+          [
+            "memory.resolve",
+            8,
+            2488
+          ],
+          [
+            "memory.publish",
+            4,
+            1241
+          ]
+        ],
+        "requests": 224,
+        "bytes": 8025853
+      }
+    },
+    {
+      "name": "both-20-2#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-2#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-2#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-2#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-3",
+      "virtual_ms": 56,
+      "rounds": 0.0,
+      "round_trips": 56,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 72,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            72,
+            3693512
+          ],
+          [
+            "archive.put",
+            129,
+            4606684
+          ],
+          [
+            "memory.resolve",
+            8,
+            2488
+          ],
+          [
+            "memory.publish",
+            4,
+            1246
+          ]
+        ],
+        "requests": 213,
+        "bytes": 8303930
+      }
+    },
+    {
+      "name": "both-20-3#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-3#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-3#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-3#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-1-ahead",
+      "virtual_ms": 75,
+      "rounds": 0.0,
+      "round_trips": 75,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 260,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            260,
+            7999604
+          ],
+          [
+            "archive.put",
+            116,
+            4032404
+          ],
+          [
+            "memory.resolve",
+            8,
+            2482
+          ],
+          [
+            "memory.publish",
+            4,
+            1239
+          ]
+        ],
+        "requests": 388,
+        "bytes": 12035729
+      }
+    },
+    {
+      "name": "both-20-1-ahead#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 19,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-1-ahead#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 19,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-1-ahead#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 19,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-1-ahead#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 18,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-2-ahead",
+      "virtual_ms": 56,
+      "rounds": 0.0,
+      "round_trips": 56,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 89,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            89,
+            3380956
+          ],
+          [
+            "archive.put",
+            135,
+            4917184
+          ],
+          [
+            "memory.resolve",
+            8,
+            2494
+          ],
+          [
+            "memory.publish",
+            4,
+            1248
+          ]
+        ],
+        "requests": 236,
+        "bytes": 8301882
+      }
+    },
+    {
+      "name": "both-20-2-ahead#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-2-ahead#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-2-ahead#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-2-ahead#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-3-ahead",
+      "virtual_ms": 57,
+      "rounds": 0.0,
+      "round_trips": 57,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 76,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            76,
+            3479864
+          ],
+          [
+            "archive.put",
+            130,
+            5002776
+          ],
+          [
+            "memory.resolve",
+            8,
+            2490
+          ],
+          [
+            "memory.publish",
+            4,
+            1244
+          ]
+        ],
+        "requests": 218,
+        "bytes": 8486374
+      }
+    },
+    {
+      "name": "both-20-3-ahead#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-3-ahead#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-3-ahead#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 15,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "both-20-3-ahead#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    }
+  ]
+}

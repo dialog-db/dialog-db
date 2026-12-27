@@ -2048,6 +2048,112 @@ async fn it_refuses_forged_revision_records_in_the_tree() -> Result<()> {
     Ok(())
 }
 
+/// Anyone can plant a second record at a revision's slot. One whose value
+/// spilled to a block nobody holds is passed over there: the genuine record
+/// beside it is read, and alone it reads as no record.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn it_passes_over_a_revision_record_whose_value_is_held_nowhere() -> Result<()> {
+    use base58::ToBase58 as _;
+    use dialog_search_tree::Manifest;
+    use ed25519_dalek::Signer as _;
+
+    let key = signing_key(7);
+    let did_key = {
+        let mut bytes = vec![0xed, 0x01];
+        bytes.extend_from_slice(key.verifying_key().as_bytes());
+        format!("did:key:z{}", bytes.to_base58())
+    };
+    let mut genuine = RevisionRecord {
+        format: super::REVISION_RECORD_FORMAT,
+        branch: Entity::new()?,
+        issuer: did_key,
+        authority: "did:web:example.com".to_string(),
+        parents: Vec::new(),
+        skips: Vec::new(),
+        signature: Vec::new(),
+    };
+    let version = genuine.version();
+    for (beside, before) in [(false, false), (true, false), (true, true)] {
+        // Its order beside the genuine one is the order of their bytes.
+        let planted = RevisionRecord {
+            authority: if before { "a" } else { "z" }.repeat(20_000),
+            ..genuine.clone()
+        };
+        let mut planted = planted.entries(&Manifest::default())?;
+        assert!(planted.spill.take().is_some(), "the planted record spills");
+        genuine.signature = Vec::new();
+        genuine.signature = key.sign(&genuine.payload()?).to_bytes().to_vec();
+
+        let store = Blocks::new();
+        let mut tree = Corpus::empty_in(test_subject());
+        let mut delta = ArchiveDelta::zero();
+        tree.record(&store, &mut delta, planted).await?;
+        if beside {
+            let entries = genuine.entries(&Manifest::default())?;
+            tree.record(&store, &mut delta, entries).await?;
+        }
+        delta.flush_into(&store);
+        let history = TreeHistory::new(tree, store);
+        assert_eq!(
+            history.revision_record(&version).await?,
+            beside.then(|| genuine.clone())
+        );
+        if !beside {
+            assert!(extend_skips(&history, &version).await?.is_empty());
+        }
+        assert_eq!(
+            context_of(&version, &history).await?.missing().is_empty(),
+            beside
+        );
+    }
+    Ok(())
+}
+
+/// A history whose every read of a record fails.
+struct FailingHistory(fn() -> DialogCorpusError);
+
+impl History for FailingHistory {
+    async fn claims_at(
+        &self,
+        _: &Version,
+        _: &Entity,
+        _: &Relation,
+    ) -> Result<Vec<Claim>, DialogCorpusError> {
+        Err(self.0())
+    }
+
+    async fn revision_record(
+        &self,
+        _: &Version,
+    ) -> Result<Option<RevisionRecord>, DialogCorpusError> {
+        Err(self.0())
+    }
+}
+
+/// A record that cannot be trusted or decoded leaves out the skip links. A
+/// store that fails to answer says nothing of the record, and is an error.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn it_carries_no_skips_from_a_record_it_cannot_read() -> Result<()> {
+    let version = Version::new(Origin::from([7; 32]), Edition::new(2));
+    for of_the_record in [
+        (|| DialogCorpusError::InvalidSignature("forged".into())) as fn() -> DialogCorpusError,
+        || DialogCorpusError::InvalidValue("garbage".into()),
+    ] {
+        let skips = extend_skips(&FailingHistory(of_the_record), &version).await?;
+        assert!(skips.is_empty());
+    }
+    for of_the_store in [
+        (|| DialogCorpusError::Storage("offline".into())) as fn() -> DialogCorpusError,
+        || DialogCorpusError::Tree("offline".into()),
+    ] {
+        let failed = extend_skips(&FailingHistory(of_the_store), &version).await;
+        assert_eq!(failed, Err(of_the_store()));
+    }
+    Ok(())
+}
+
 /// A tree a release before the `revision:` scheme wrote holds a
 /// revision's record under `did:key:z6Mk…`. The history reader finds it
 /// there, and verifies it as any other.

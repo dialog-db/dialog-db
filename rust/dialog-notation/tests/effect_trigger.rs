@@ -18,12 +18,15 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_corpus::Statement as _;
+use dialog_corpus::{Entity, Relation, Statement as _};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, ApplyError, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, ApplyError, Step};
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::InductiveRule;
-use dialog_repository::CommitError;
+use dialog_query::attribute::Relation as AttributeRelation;
+use dialog_query::query::Output as _;
+use dialog_query::{Any, AttributeQuery, InductiveRule, Term};
+use dialog_repository::{Branch, CommitError, Download};
 
 #[path = "support/session.rs"]
 mod session;
@@ -38,15 +41,17 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 type Repository = dialog_repository::Repository<dialog_credentials::Credential>;
 
-const CLAIMS: &str = r#"(claim (:c/done text) :app.c/done)
-(claim (:c/note text) :app.c/note)
-(claim (:o/v* text) :app.o/v)
-(claim (:o/hold boolean) :app.o/hold)
-(claim (:o/tag* text) :app.o/tag)
-(claim (:o/out* text) :app.o/out)
-(claim (:o/count integer) :app.o/count)
-(concept (?t :c/ready {:done ?d :note ?n}) (?t :c/done ?d) (?t :c/note ?n))
-(concept (?t :o/open* ?v) (?t :o/v* ?v) (unless (?t :o/hold true)))"#;
+const CLAIMS: &str = r#"(claim :c/done :the app.c/done :as text)
+(claim :c/note :the app.c/note :as text)
+(claim :o/v* :the app.o/v :as text)
+(claim :o/hold :the app.o/hold :as boolean)
+(claim :o/tag* :the app.o/tag :as text)
+(claim :o/out* :the app.o/out :as text)
+(claim :o/count :the app.o/count :as integer)
+(claim :c/ready :the app.c/ready :as {:done text :note text})
+(assert (?t :c/ready {:done ?d :note ?n}) (?t :c/done ?d) (?t :c/note ?n))
+(claim :o/open* :the app.o/open :as text)
+(assert (?t :o/open* ?v) (?t :o/v* ?v) (unless (?t :o/hold true)))"#;
 
 /// The effect of #1339: what is done is taken out of `:o/v`.
 const TAKES: &str = r#"(effect (?x :c/done ?v) @name :app/e
@@ -431,9 +436,9 @@ where
     Peer<S, Session>: Writer,
 {
     let counts = r#"(effect (?x :c/done _) @name :app/count
-        (?x :o/count ?n) ({:of ?n :with 1} math/sum ?m) (assert (?x :o/count ?m)))"#;
+        (?x :o/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?x :o/count ?m)))"#;
     let ring = r#"(effect (?x :o/count ?n) @name :app/ring
-        ({:of ?n :with 1} math/sum ?m) (assert (?x :o/count ?m)))"#;
+        ({:of ?n :with 1} math-sum ?m) (assert (?x :o/count ?m)))"#;
     let facts = r#"(assert (x:1 :o/count 0)) (assert (x:1 :c/done "d"))"#;
     let count = "(select (?x :o/count ?n))";
 
@@ -467,21 +472,22 @@ async fn fires_when_the_second_of_two_comes<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let claims = "(claim (:order/paid boolean) :app.order/paid)
-        (claim (:order/address text) :app.order/address)
-        (claim (:order/shipping text) :app.order/shipping)
-        (claim (:order/shipped integer) :app.order/shipped)";
+    let claims = "(claim :order/paid :the app.order/paid :as boolean)
+        (claim :order/address :the app.order/address :as text)
+        (claim :order/shipping :the app.order/shipping :as text)
+        (claim :order/shipped :the app.order/shipped :as integer)";
     let on_paid = "(effect (?x :order/paid true) @name :app/ship
   (?x :order/address ?a)
   (assert (?x :order/shipping ?a)))";
-    let on_ready = "(concept (?x :order/ready {:address ?a})
+    let on_ready = "(claim :order/ready :the app.order/ready :as {:address text})
+                    (assert (?x :order/ready {:address ?a})
   (?x :order/paid true)
   (?x :order/address ?a))
 (effect (?x :order/ready {:address ?a}) @name :app/ship
   (assert (?x :order/shipping ?a)))";
     // Counts each firing.
     let counts = "(effect (?x :order/ready {:address ?a}) @name :app/count
-        (?x :order/shipped ?n) ({:of ?n :with 1} math/sum ?m)
+        (?x :order/shipped ?n) ({:of ?n :with 1} math-sum ?m)
         (assert (?x :order/shipped ?m)))";
     let ready = format!("{on_ready}\n{counts}");
     let paid = |x: &str| format!("(assert ({x} :order/paid true))");
@@ -636,7 +642,7 @@ where
         ("(?x :o/any* ?k :in _)", "app.o/tag"),
     ];
     let derives =
-        "(claim (:o/any* text) :app.o/any)\n(deduce (?t :o/any* ?v) (?t :o/tag* ?v :in _))";
+        "(claim :o/any* :the app.o/any :as text)\n(assert (?t :o/any* ?v) (?t :o/tag* ?v :in _))";
     for (head, the) in heads {
         for ours in ["none", "before", "after", "both"] {
             let case = format!("{head}, this replica writes the layer: {ours}");
@@ -736,9 +742,9 @@ where
 {
     use dialog_corpus::{Cardinality, Update as _, Value};
     use dialog_repository::{LayerDeclaration, LayerType};
-    let claims = "(claim (:m/text text) :app.m/v)
-        (claim (:o/any text) :app.o/any)
-        (deduce (?t :o/any ?v) (?t :m/text ?v :in _))";
+    let claims = "(claim :m/text :the app.m/v :as text)
+        (claim :o/any :the app.o/any :as text)
+        (assert (?t :o/any ?v) (?t :m/text ?v :in _))";
     let written = |is: &str| Value::String(is.into());
     for head in ["(?x :m/text ?k :in _)", "(?x :o/any ?k :in _)"] {
         for layer in [None, Some("memory:a"), Some("session:"), Some("session:s")] {
@@ -823,10 +829,11 @@ async fn fires_as_a_pull_retracts_a_rule<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let claims = "(claim (:o/blocked text) :app.o/blocked)";
-    let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
-    let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
-    let free = r#"(concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
+    let claims = "(claim :o/blocked :the app.o/blocked :as text)";
+    let noted = "(assert (?t :o/blocked ?v) (?t :c/note ?v))";
+    let done = "(assert (?t :o/blocked ?v) (?t :c/done ?v))";
+    let free = r#"(claim :o/free* :the app.o/free :as text)
+                  (assert (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
         (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     for into in ["", done] {
         let rules = format!("{claims}\n{noted}\n{free}");
@@ -874,10 +881,10 @@ async fn fires_as_a_pull_installs_a_rule<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let claims = "(claim (:o/blocked text) :app.o/blocked)";
+    let claims = "(claim :o/blocked :the app.o/blocked :as text)";
     let effect = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";
-    let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
-    let both = "(deduce (?t :o/blocked ?v) (?t :c/note ?v) (?t :o/v* ?v))";
+    let noted = "(assert (?t :o/blocked ?v) (?t :c/note ?v))";
+    let both = "(assert (?t :o/blocked ?v) (?t :c/note ?v) (?t :o/v* ?v))";
     // The second rule concludes what the first one did: nothing is new.
     for (held, arrives, fired) in [("", noted, true), ("", both, true), (noted, both, false)] {
         let rules = format!("{claims}\n{held}\n{effect}");
@@ -1064,10 +1071,11 @@ async fn answers_with_a_rule_the_commit_retracts<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let claims = "(claim (:o/blocked text) :app.o/blocked)";
-    let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
-    let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
-    let free = r#"(concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
+    let claims = "(claim :o/blocked :the app.o/blocked :as text)";
+    let noted = "(assert (?t :o/blocked ?v) (?t :c/note ?v))";
+    let done = "(assert (?t :o/blocked ?v) (?t :c/done ?v))";
+    let free = r#"(claim :o/free* :the app.o/free :as text)
+                  (assert (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
         (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     let blocked = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";
     let commits = async |n: &mut Notebook<Peer<S, Session>>, changes| -> Result<()> {
@@ -1145,7 +1153,107 @@ macro_rules! on_both_providers {
     )*};
 }
 
+/// A layer that two replicas moved is read on its newer side alone until the
+/// two are merged, by a select through the stack as by the body of an effect
+/// (#1445). [`Branch::pull`](dialog_repository::Branch::pull) merges no layer
+/// and `Stack::set_aside` names the one that waits;
+/// [`Stack::sync`](dialog_repository::Stack::sync) merges it, and so does a
+/// commit that writes into it, but not one that writes elsewhere.
+async fn reads_the_newer_side_until_they_merge<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let derived =
+        "(claim :o/any* :the app.o/any :as text)\n(assert (?t :o/any* ?v) (?t :c/done ?v))";
+    for head in ["(?x :c/done ?k :in _)", "(?x :o/any* ?k :in _)"] {
+        // Either replica's side of the layer the newer. The side with more
+        // commits is, by far enough: with about as many on each, the hash of
+        // the versions decides, which differs from run to run.
+        for (ours, theirs) in [(1, 4), (4, 1)] {
+            for merges in [false, true] {
+                let case = format!("{head}, {ours} here, {theirs} there, merges: {merges}");
+                let rule = format!(
+                    "{derived}\n(effect {head} @name :app/copy (?x :o/v* ?v :in _)
+                        (assert (?x :o/out* ?v)))"
+                );
+                let [main, mut two] = replicas(&operator, &repository, &rule).await?;
+                for at in 0..ours {
+                    let note = text(Some("memory:a"), "app.c/note", "x:7", &at.to_string())?;
+                    stacked(&operator, &two.branch, note).await?;
+                }
+                for at in 1..theirs {
+                    let note = text(Some("memory:a"), "app.c/note", "x:6", &at.to_string())?;
+                    stacked(&operator, &main.branch, note).await?;
+                }
+                let v = text(Some("memory:a"), "app.o/v", "x:1", "theirs")?;
+                stacked(&operator, &main.branch, v).await?;
+                two.branch.refresh(&operator).await?;
+                if merges {
+                    let stack = two.branch.stack().perform(&operator).await?;
+                    let sync = stack.sync(Download::MinimalRanges);
+                    sync.perform(&operator).await?;
+                } else {
+                    let pull = two.branch.pull(Download::MinimalRanges);
+                    pull.perform(&operator).await?;
+                }
+                two.branch.refresh(&operator).await?;
+
+                // What the layer shows, and that it waits for a merge or not.
+                let shows =
+                    async |branch: &Branch, read: bool, merged: bool, after: &str| -> Result<()> {
+                        let stack = branch.stack().perform(&operator).await?;
+                        let the = AttributeRelation::from("app.o/v".parse::<Relation>()?);
+                        let query = AttributeQuery::new(
+                            Term::from(the),
+                            Term::<Entity>::var("of"),
+                            Term::<Any>::var("is"),
+                            Term::<Vec<u8>>::blank(),
+                            None,
+                        );
+                        let reader = stack.query();
+                        let rows = reader.select(query).perform(&operator).try_vec().await?;
+                        assert_eq!(rows.len(), usize::from(read), "{case}, after {after}");
+                        let waits: Vec<String> = stack
+                            .set_aside()
+                            .iter()
+                            .map(|aside| aside.layer.to_string())
+                            .collect();
+                        let waiting: &[&str] = if merged { &[] } else { &["memory:a"] };
+                        assert_eq!(waits, waiting, "{case}, after {after}");
+                        Ok(())
+                    };
+                let read = merges || theirs > ours;
+                shows(&two.branch, read, merges, "it").await?;
+                let elsewhere = text(None, "app.c/note", "x:8", "i")?;
+                stacked(&operator, &two.branch, elsewhere).await?;
+                shows(&two.branch, read, merges, "a commit into the primary").await?;
+                let done = text(None, "app.c/done", "x:1", "go")?;
+                stacked(&operator, &two.branch, done).await?;
+                let theirs = [r#"(x:1 :o/out* "theirs")"#];
+                let wrote = if read { &theirs[..] } else { &[] };
+                assert_eq!(out(&mut two).await?, wrote, "{case}");
+
+                let into = text(Some("memory:a"), "app.c/note", "x:9", "i")?;
+                stacked(&operator, &two.branch, into).await?;
+                shows(&two.branch, true, true, "a commit into the layer").await?;
+                // The effect that missed the row does not fire again for it.
+                assert_eq!(out(&mut two).await?, wrote, "{case}, merged");
+                let done = text(None, "app.c/done", "x:1", "again")?;
+                stacked(&operator, &two.branch, done).await?;
+                assert_eq!(out(&mut two).await?, theirs, "{case}, triggered again");
+            }
+        }
+    }
+    Ok(())
+}
+
 on_both_providers! {
+    reads_the_newer_side_until_they_merge:
+        it_reads_the_newer_side_of_a_layer_until_they_merge_on_a_volatile_branch,
+        it_reads_the_newer_side_of_a_layer_until_they_merge_on_a_filesystem_branch;
     fires_after_a_commit_on_the_branch:
         it_fires_after_a_commit_on_the_branch_on_a_volatile_branch,
         it_fires_after_a_commit_on_the_branch_on_a_filesystem_branch;

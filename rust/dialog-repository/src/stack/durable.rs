@@ -125,7 +125,7 @@ use dialog_effects::memory::Resolve;
 use dialog_search_tree::{DialogSearchTreeError, NodeBody, NoveltyOp, nodes};
 use dialog_storage::DialogStorageError;
 use futures_util::StreamExt as _;
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all, try_join};
 use parking_lot::RwLock;
 
 use dialog_capability::Fork;
@@ -280,6 +280,16 @@ pub(crate) fn standing(versions: &[Version]) -> Option<(Edition, [u8; 32])> {
         .max()
 }
 
+/// Since when a row of `versions` has held, as
+/// [`FactView::first_standing`](dialog_corpus::FactView::first_standing)
+/// computes it.
+pub(crate) fn first_standing(versions: &[Version]) -> Option<(Edition, [u8; 32])> {
+    versions
+        .iter()
+        .map(|version| (version.edition, make_reference(version.key_bytes())))
+        .min()
+}
+
 /// Every pointer claim `root`, a primary's tree, holds of `layer`: each
 /// `dialog.branch/revision` claim paired with the `dialog.branch/tree`
 /// claim the same commit wrote. A claim of one cell with no partner in
@@ -290,8 +300,14 @@ pub(crate) async fn pointed(
     layer: &Entity,
     store: &dyn TreeEnv,
 ) -> Result<Vec<Pointed>, DialogCorpusError> {
-    let revisions = cell(archive, root, &branch_revision_attr(), layer, store).await?;
-    let trees = cell(archive, root, &branch_tree_attr(), layer, store).await?;
+    // Neither depends on the other, and what else the tree holds may put
+    // them in different blocks, so they are asked for together.
+    let (the_revision, the_tree) = (branch_revision_attr(), branch_tree_attr());
+    let (revisions, trees) = try_join(
+        cell(archive, root, &the_revision, layer, store),
+        cell(archive, root, &the_tree, layer, store),
+    )
+    .await?;
     let mut pointed = Vec::new();
     for (value, versions) in revisions {
         let Value::Entity(revision) = value else {
@@ -313,6 +329,32 @@ pub(crate) async fn pointed(
         }
     }
     Ok(pointed)
+}
+
+/// Read the first of the pointers `root` holds, of whatever layer, so that
+/// the block they lie in is held when [`pointed`] asks for a layer's. For a
+/// read that has to learn the layers from the same tree first: what else
+/// the tree holds may put the two in different blocks, and one would then
+/// wait for the other. A failure is left for [`pointed`] to say.
+pub(crate) async fn begin_pointed(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    store: &dyn TreeEnv,
+) {
+    let tree = Index::at(
+        Subject::from(archive.subject().clone()),
+        NodeHash::from(*root.hash()),
+    );
+    let (the_revision, the_tree) = (branch_revision_attr(), branch_tree_attr());
+    let first = |the| {
+        let (tree, store) = (&tree, &store);
+        async move {
+            let entries = tree.stream_range(AttributeKey::claims(the, None), store);
+            futures_util::pin_mut!(entries);
+            let _ = entries.next().await;
+        }
+    };
+    join(first(&the_revision), first(&the_tree)).await;
 }
 
 /// The range of the attribute index every `dialog.branch/tree` claim of
@@ -527,23 +569,14 @@ pub(crate) fn corrupt(error: &CommitError) -> bool {
 /// that is not here from a storage that failed ([`judge`]).
 pub(crate) struct Local<'a>(pub(crate) &'a dyn TreeEnv);
 
-/// What the nodes of a tree are read through.
-pub(crate) trait Nodes:
-    Provider<nodes::Read<CorpusNode>> + Provider<nodes::Preload<CorpusNode>> + ConditionalSync
-{
-}
-
-impl<T> Nodes for T where
-    T: Provider<nodes::Read<CorpusNode>>
-        + Provider<nodes::Preload<CorpusNode>>
-        + ConditionalSync
-        + ?Sized
-{
-}
-
 /// A store that notes a tree node no store holds, the local archive and
 /// what the replica tracks both having answered: one that could not be
 /// asked now is not noted.
+///
+/// A whole [`TreeEnv`], though a difference reads nodes alone through it: the
+/// tree code is then compiled for that one object. A second copy, for an
+/// object of its own, costs every read of a tree the calls that a sole caller
+/// has inlined.
 pub(crate) struct Noting<'a> {
     pub(crate) store: &'a dyn TreeEnv,
     pub(crate) gone: &'a AtomicBool,
@@ -567,6 +600,47 @@ impl Provider<nodes::Read<CorpusNode>> for Noting<'_> {
 impl Provider<nodes::Preload<CorpusNode>> for Noting<'_> {
     fn execute(&self, preload: nodes::Preload<CorpusNode>) -> Resume<'_, ()> {
         Provider::<nodes::Preload<CorpusNode>>::execute(self.store, preload)
+    }
+}
+
+impl Provider<nodes::Write<CorpusNode>> for Noting<'_> {
+    fn execute(
+        &self,
+        write: <nodes::Write<CorpusNode> as Command>::Input,
+    ) -> Resume<'_, <nodes::Write<CorpusNode> as Command>::Output> {
+        Provider::<nodes::Write<CorpusNode>>::execute(self.store, write)
+    }
+}
+
+impl Provider<Get> for Noting<'_> {
+    fn execute(&self, get: <Get as Command>::Input) -> Resume<'_, <Get as Command>::Output> {
+        Provider::<Get>::execute(self.store, get)
+    }
+}
+
+impl Provider<ArchiveLoad> for Noting<'_> {
+    fn execute(&self, load: ArchiveLoad) -> Resume<'_, <ArchiveLoad as Command>::Output> {
+        Provider::<ArchiveLoad>::execute(self.store, load)
+    }
+}
+
+impl Provider<BlobLoad> for Noting<'_> {
+    fn execute(&self, load: BlobLoad) -> Resume<'_, <BlobLoad as Command>::Output> {
+        Provider::<BlobLoad>::execute(self.store, load)
+    }
+}
+
+impl dialog_common::Holds for Noting<'_> {
+    fn held(&self, key: &str) -> Option<dialog_common::Held> {
+        self.store.held(key)
+    }
+
+    fn hold(&self, key: String, handle: dialog_common::Held) {
+        self.store.hold(key, handle)
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
+        self.store.held_or(key, make)
     }
 }
 
@@ -810,6 +884,33 @@ impl Pinned {
             unread: vec![Vec::new(); count],
             blocked: vec![None; count],
         }
+    }
+
+    /// Whether every layer stands here where it stands in `other`: at a
+    /// revision of the same version, over the same tree.
+    ///
+    /// Not a comparison of the revisions as a whole. The one a write
+    /// through this stack left is the head it minted, and the same one
+    /// read back through its pointer lacks what a head alone carries: its
+    /// count, its format and its signature ([`revision_of`]).
+    ///
+    /// The version alone would not do. Two writers of one key can mint two
+    /// revisions of one version (dialog-db/dialog-db#705), and the tree
+    /// tells them apart: it is named by its content, which holds the
+    /// revision's own signed record and what it wrote.
+    pub(crate) fn stands_as(&self, other: &Self) -> bool {
+        self.revisions.len() == other.revisions.len()
+            && self
+                .revisions
+                .iter()
+                .zip(&other.revisions)
+                .all(|pair| match pair {
+                    (Some(here), Some(there)) => {
+                        here.tree == there.tree && here.version() == there.version()
+                    }
+                    (None, None) => true,
+                    _ => false,
+                })
     }
 
     /// Hold the layer at `index`, named `layer`, as `claims` read it: at
@@ -1114,6 +1215,10 @@ pub(crate) struct Durables {
     /// ([`fault`](Self::fault)): a claim naming one is an unread claim
     /// until the next sync forgets them or the stack is opened again.
     faults: RwLock<HashMap<TreeReference, Unread>>,
+    /// Of those, the trees whose declarations were not held here when they
+    /// were asked for. Their blocks may be on their way, so they are asked
+    /// for again ([`mended`](Self::mended)) before the next sync.
+    early: RwLock<HashSet<TreeReference>>,
 }
 
 /// The trees one write into a layer finds not to read through, kept beside
@@ -1200,6 +1305,7 @@ impl Durables {
             pinned: RwLock::new(Pinned::default()),
             held: RwLock::new(HashMap::new()),
             faults: RwLock::new(HashMap::new()),
+            early: RwLock::new(HashSet::new()),
         }
     }
 
@@ -1209,6 +1315,7 @@ impl Durables {
     pub(crate) fn carrying(self, earlier: &Durables) -> Self {
         *self.held.write() = earlier.held.read().clone();
         *self.faults.write() = earlier.faults.read().clone();
+        *self.early.write() = earlier.early.read().clone();
         self
     }
 
@@ -1219,6 +1326,7 @@ impl Durables {
     /// and never built on; the layer is blocked when it is its newest.
     pub(crate) fn fault(&self, tree: &TreeReference, why: Unread) {
         self.faults.write().insert(tree.clone(), why);
+        self.early.write().remove(tree);
     }
 
     /// Why `tree` is held as one that does not read through, when it is.
@@ -1240,6 +1348,7 @@ impl Durables {
         let mut faults = self.faults.write();
         let held = !faults.is_empty();
         faults.clear();
+        self.early.write().clear();
         held
     }
 
@@ -1447,6 +1556,7 @@ impl Durables {
                     Ok(held) => held,
                     Err(why) => {
                         self.fault(&tree, why);
+                        self.early.write().insert(tree);
                         self.held.write().remove(layer);
                         let claims = match &pinned.at {
                             Some(primary) => {
@@ -1520,6 +1630,11 @@ impl Durables {
         !self.layers.is_empty() && self.pinned.read().at != primary.map(|head| head.tree.clone())
     }
 
+    /// Whether a layer is held as one that does not read.
+    pub(crate) fn is_blocked(&self) -> bool {
+        self.pinned.read().blocked.iter().any(Option::is_some)
+    }
+
     /// The archive the layers' trees live in.
     pub(crate) fn archive(&self) -> ArchiveScope {
         ArchiveScope::new(self.subject.clone())
@@ -1591,14 +1706,6 @@ impl Durables {
                     line: self.line(index),
                 }
             })
-            .collect()
-    }
-
-    /// Each layer as a read sees it now, with its name.
-    pub(crate) fn sources(&self) -> Vec<(Entity, Source)> {
-        self.lines(&self.pinned())
-            .into_iter()
-            .map(|line| (line.layer.clone(), line.source()))
             .collect()
     }
 
@@ -1676,22 +1783,75 @@ impl Durables {
         Ok(moved)
     }
 
+    /// Whether what a layer of `pinned` held as blocked stands at is in the
+    /// local archive by now, which is all that is asked: its revision, and
+    /// the declarations [`read_held`](Self::read_held) goes on to read. A
+    /// layer's blocks arrive one at a time, and one read before they are all
+    /// there is not to be held as one that does not read. A tree held as not
+    /// reading through ([`fault`](Self::fault)) waits for the next sync.
+    async fn arrived(&self, pinned: &Pinned, store: &dyn TreeEnv) -> bool {
+        let archive = &self.archive();
+        let local = &Local(store);
+        let blocked = pinned.blocked.iter().flatten();
+        let asked = blocked.filter(|(claim, _)| !self.is_faulted(&claim.tree));
+        let read = join_all(asked.map(async |(claim, _)| {
+            revision_of(archive, claim, local).await.is_ok()
+                && self.declares_here(&claim.tree, local).await
+        }));
+        read.await.contains(&true)
+    }
+
+    /// Whether the declarations the tree of a layer holds read from `local`.
+    async fn declares_here(&self, tree: &TreeReference, local: &Local<'_>) -> bool {
+        let declares = layer_type_attr();
+        let archive = self.archive();
+        let read = claims(&archive, tree, &declares, None, local).await;
+        read.is_ok()
+    }
+
+    /// Forget the trees held as ones whose declarations were not here, where
+    /// they are in the local archive by now. Answers whether one was.
+    async fn mended(&self, store: &dyn TreeEnv) -> bool {
+        let early: Vec<_> = self.early.read().iter().cloned().collect();
+        let local = &Local(store);
+        let read = early.iter().map(|tree| self.declares_here(tree, local));
+        let read = join_all(read).await;
+        let mut mended = false;
+        for (tree, _) in early.iter().zip(read).filter(|(_, read)| *read) {
+            // Another reader may have found meanwhile that it does not read
+            // further down, which stays held.
+            if self.early.write().remove(tree) {
+                self.faults.write().remove(tree);
+                mended = true;
+            }
+        }
+        mended
+    }
+
     /// Where `primary` points the layers: as held, when they were read
     /// at `primary`; read again otherwise, and held unless another
     /// reader or a dispatch held them somewhere else meanwhile. Answers
     /// it with whether holding it moved a layer. A read of the layers
     /// at the head they were read at costs a comparison of two trees and
     /// a copy of the revisions; only a head that moved under the stack,
-    /// through another stack or another handle, reads a pointer.
+    /// through another stack or another handle, reads a pointer. A layer
+    /// held as blocked is asked for again in the local archive alone, and
+    /// read again once what it stands at is held there, by whatever way it
+    /// came: no remote is asked while it is not.
     pub(crate) async fn at(
         &self,
         primary: Option<&Revision>,
         store: &dyn TreeEnv,
     ) -> Result<(Pinned, bool), CommitError> {
         let at = primary.map(|head| head.tree.clone());
+        let mended = self.mended(store).await;
         let current = {
             let held = self.pinned.read();
             (self.layers.is_empty() || held.at == at).then(|| held.clone())
+        };
+        let current = match current {
+            Some(held) if mended || self.arrived(&held, store).await => None,
+            current => current,
         };
         if let Some(mut held) = current {
             // A dispatch of this stack's own may have moved a layer since
@@ -1863,6 +2023,7 @@ impl DurableLayer {
             amend: None,
             told,
             rebuild: None,
+            entry: None,
         }
         .perform(env, |_, issuer| {
             let origin = origin_of(&lineage, issuer);
@@ -1959,6 +2120,7 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
         (&base, &upstream, local),
         ours_context.clone(),
         strangers,
+        None,
         durables.archive(),
         store,
     )

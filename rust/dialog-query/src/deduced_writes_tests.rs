@@ -6,6 +6,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::attribute::AttributeStatement;
+use crate::concept::query::{ConceptRules, PlanCache};
 use crate::query::Output as _;
 use crate::recall::evaluations;
 use crate::rule::body::{WRITES_FORMAT, format_of};
@@ -13,8 +14,8 @@ use crate::rule::{DeduceDescriptor, DeductiveRule, DeductiveRuleDescriptor};
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
 use crate::{
-    ConceptDescriptor, ConceptQuery, Entity, Environment, Match, Parameters, Planner, Premise,
-    Proposition, Term, Value, the,
+    Cardinality, ConceptDescriptor, ConceptQuery, Entity, Environment, Match,
+    OptionalAttributeQuery, Parameters, Planner, Premise, Proposition, Term, Value, the,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
@@ -270,5 +271,198 @@ async fn it_evaluates_a_rule_of_two_entities_once_per_query() -> anyhow::Result<
     .await?;
     assert_eq!(rows.len(), 2, "each report is among their manager's");
     assert_eq!(evaluations, 1, "the body is evaluated once for both writes");
+    Ok(())
+}
+
+/// How many people report to each manager: a write folded by `count`.
+fn reports() -> anyhow::Result<DeductiveRule> {
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "when": [{
+            "assert": { "with": { "manager": { "the": "org/manager", "as": "entity:" } } },
+            "where": { "this": variable("employee"), "manager": variable("manager") }
+        }],
+        "deduce": [{
+            "attribute": { "the": "org/reports", "cardinality": "one" },
+            "of": variable("manager"),
+            "is": variable("employee"),
+            "fold": { "apply": "count" }
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// A fold reads every row of a group whatever its reader binds, so a
+/// premise that reads a folded relation once a row, as an optional read
+/// naming a layer does, has the rule folded once for the query and not
+/// once a row.
+#[dialog_common::test]
+async fn it_folds_a_rule_once_for_a_read_of_each_row() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let [ada, grace, linus] = people(&branch, &operator).await?;
+    let mut registry = RuleRegistry::new();
+    registry.register(reports()?)?;
+    let source = TestEnv::new(&branch, &operator, registry);
+
+    let counted: Premise = OptionalAttributeQuery::new(
+        Term::from(the!("org/reports")),
+        Term::<Entity>::var("who"),
+        Term::var("reports"),
+        Term::blank(),
+        Some(Cardinality::One),
+    )
+    .with_layer(Term::from("memory:".parse::<Entity>()?))
+    .into();
+    evaluations::take_folds();
+    evaluations::take_folded_rows();
+    let rows = Planner::from(vec![read("org/name", "text:", "who", "name")?, counted])
+        .plan(&Environment::new())?
+        .evaluate(Match::new().seed(), &source)
+        .try_vec()
+        .await?;
+    let folds = evaluations::take_folds();
+    let looked_at = evaluations::take_folded_rows();
+
+    let mut found: Vec<(Entity, Option<Value>)> = rows
+        .iter()
+        .map(|row| {
+            Ok((
+                Entity::try_from(row.lookup(&Term::var("who"))?.content()?)?,
+                row.lookup(&Term::var("reports"))?.as_value().cloned(),
+            ))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    found.sort_by_key(|row| row.0.to_string());
+    let mut expected = vec![
+        (ada, Some(Value::UnsignedInt(1))),
+        (grace, Some(Value::UnsignedInt(1))),
+        (linus, None),
+    ];
+    expected.sort_by_key(|row| row.0.to_string());
+    assert_eq!(found, expected);
+    assert_eq!(folds, 1, "three rows read the count, folded once");
+    assert_eq!(
+        looked_at, 2,
+        "each row reads the folded rows of its own entity, not every manager's"
+    );
+    Ok(())
+}
+
+/// The body of a fold is planned once for each set of grouping fields a
+/// query binds, and kept with the plans of its rule set: asked again it
+/// is the plan it was, the plan of one set of bound fields is never
+/// served for another, and each is the plan the rule gives when asked
+/// directly.
+#[dialog_common::test]
+fn it_keeps_the_plan_of_a_folds_body() -> anyhow::Result<()> {
+    let heads = reports()?.heads()?;
+    let rule = heads
+        .iter()
+        .map(|head| &head.rule)
+        .find(|rule| !rule.reduce().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("a head that folds"))?;
+    let cache = PlanCache::default();
+    let mut rules = ConceptRules::with_plan_cache(rule.conclusion(), cache.clone());
+    rules.install(rule.clone());
+
+    let nothing = Environment::new();
+    let first = rules.plan_fold(rule, &nothing);
+    assert_eq!(first, rule.plan(&nothing));
+    assert_eq!(cache.len(), 1, "the plan is kept");
+    assert_eq!(rules.plan_fold(rule, &nothing), first);
+    assert_eq!(cache.len(), 1, "asked again, nothing more is planned");
+
+    let mut grouped = Environment::new();
+    grouped.add("this");
+    assert_eq!(rules.plan_fold(rule, &grouped), rule.plan(&grouped));
+    assert_eq!(cache.len(), 2, "a group bound is another plan");
+    assert_eq!(
+        rules.plan_fold(rule, &nothing),
+        first,
+        "the plan with nothing bound is still the one kept for it"
+    );
+    assert_eq!(rules.plan_fold(rule, &grouped), rule.plan(&grouped));
+
+    // A name that is no operand of the rule's conclusion is no key of a
+    // plan kept: planned as asked, and nothing is kept for it.
+    let mut other = Environment::new();
+    other.add("this");
+    other.add("employee");
+    assert_eq!(rules.plan_fold(rule, &other), rule.plan(&other));
+    assert_eq!(cache.len(), 2);
+    assert_eq!(rules.plan_fold(rule, &grouped), rule.plan(&grouped));
+    Ok(())
+}
+
+/// A fold asked a second and a third time through one rule set, whose
+/// body's plan is then the one kept, counts what it counted the first
+/// time, with nothing bound and with its group bound.
+#[dialog_common::test]
+async fn it_answers_a_fold_asked_again_as_it_did() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let [ada, grace, linus] = people(&branch, &operator).await?;
+    let mut registry = RuleRegistry::new();
+    registry.register(reports()?)?;
+    let source = TestEnv::new(&branch, &operator, registry);
+
+    let counted = |who: Term<Entity>| -> Premise {
+        OptionalAttributeQuery::new(
+            Term::from(the!("org/reports")),
+            who,
+            Term::var("reports"),
+            Term::blank(),
+            Some(Cardinality::One),
+        )
+        .into()
+    };
+    let mut every = Vec::new();
+    let mut one = Vec::new();
+    for _ in 0..3 {
+        let rows = Planner::from(vec![
+            read("org/name", "text:", "who", "name")?,
+            counted(Term::var("who")),
+        ])
+        .plan(&Environment::new())?
+        .evaluate(Match::new().seed(), &source)
+        .try_vec()
+        .await?;
+        let mut found: Vec<(String, Option<Value>)> = rows
+            .iter()
+            .map(|row| {
+                Ok((
+                    Entity::try_from(row.lookup(&Term::var("who"))?.content()?)?.to_string(),
+                    row.lookup(&Term::var("reports"))?.as_value().cloned(),
+                ))
+            })
+            .collect::<anyhow::Result<_>>()?;
+        found.sort_by(|left, right| left.0.cmp(&right.0));
+        every.push(found);
+
+        let rows = Planner::from(vec![counted(Term::from(grace.clone()))])
+            .plan(&Environment::new())?
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        let counts: Vec<Option<Value>> = rows
+            .iter()
+            .map(|row| Ok(row.lookup(&Term::var("reports"))?.as_value().cloned()))
+            .collect::<anyhow::Result<_>>()?;
+        one.push(counts);
+    }
+    let mut expected = vec![
+        (ada.to_string(), Some(Value::UnsignedInt(1))),
+        (grace.to_string(), Some(Value::UnsignedInt(1))),
+        (linus.to_string(), None),
+    ];
+    expected.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(every[0], expected);
+    assert_eq!(every[1], every[0]);
+    assert_eq!(every[2], every[0]);
+    assert_eq!(one[0], vec![Some(Value::UnsignedInt(1))]);
+    assert_eq!(one[1], one[0]);
+    assert_eq!(one[2], one[0]);
     Ok(())
 }

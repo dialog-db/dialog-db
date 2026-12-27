@@ -358,6 +358,13 @@ pub fn changes_of(instructions: impl IntoIterator<Item = Instruction>) -> Change
             Instruction::Assert(fact, policy) => {
                 changes.associate(fact.the, fact.of, fact.is, policy)
             }
+            Instruction::AssertThrough(fact, lens) => changes.associate_through(
+                fact.the,
+                fact.of,
+                fact.is,
+                dialog_corpus::Cardinality::One,
+                Some(lens),
+            ),
             Instruction::Retract(fact) => changes.dissociate(fact.the, fact.of, fact.is),
         }
     }

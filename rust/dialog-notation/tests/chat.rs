@@ -19,8 +19,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow, bail, ensure};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::phase::{self, Core, Definition, Kind, Relations, engine};
-use dialog_notation::{Analyzer, Error, Step, apply, check, check_forms, stage};
+use dialog_notation::{Analyzer, Error, Step, apply, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_repository::{Branch, Stack};
@@ -79,7 +80,7 @@ async fn it_accepts_and_stores_every_form_of_the_chat() -> Result<()> {
         "{:?}",
         checked.diagnostics()
     );
-    assert_eq!(phase::read(CHAT)?.len(), 30);
+    assert_eq!(phase::read(CHAT)?.len(), 31);
     chat().await?;
     Ok(())
 }
@@ -456,7 +457,7 @@ async fn sends_into_the_primary_through_a_stack<E: Writer>(
         .form()
         .to_string();
     assert!(
-        written.contains("(:channel claim/one {:the :xyz.chat/post"),
+        written.contains("(:channel claim-one {:the :xyz.chat/post"),
         "{written}"
     );
 
@@ -647,7 +648,7 @@ async fn it_refuses_what_the_chat_does_not_say() -> Result<()> {
             |error| matches!(error, Error::Undeclared(name) if name == ":chat/delete!"),
         ),
         (
-            r#"(induce {:assert #{(_ claim/one {:the :xyz.chat.message/text :of message:1 :is "hi"})}})"#,
+            r#"(induce {:assert #{(_ claim-one {:the :xyz.chat.message/text :of message:1 :is "hi"})}})"#,
             |error| matches!(error, Error::Unplaced(_)),
         ),
     ] {
@@ -684,7 +685,7 @@ async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()>
     let mut notebook = chat().await?;
     notebook
         .submit(
-            "(claim (:chat/say {:text text}) {:the :xyz.chat/say})
+            "(claim :chat/say :the xyz.chat/say :as {:text text})
              (induce {:when   #{(_ :chat/say! {:text ?text})}
                       :assert #{(person:ada :person/name ?text)}})",
         )
@@ -700,7 +701,7 @@ async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()>
 /// Every word a claim types a value by: a member may be named as any of
 /// them, `:text`, and the word written bare as a key, `{text entity}`, is
 /// a keyed collection's key type.
-const TYPE_WORDS: [&str; 22] = [
+const TYPE_WORDS: [&str; 20] = [
     "text",
     "natural",
     "integer",
@@ -719,8 +720,6 @@ const TYPE_WORDS: [&str; 22] = [
     "integer32",
     "integer64",
     "integer128",
-    "float32",
-    "float64",
     "keyword",
     "any",
 ];
@@ -734,24 +733,24 @@ const TYPE_WORDS: [&str; 22] = [
 /// macro puts under `:html`.
 fn named_as(word: &str) -> String {
     format!(
-        r#"(claim (:doc/meta {{:{word} text :title text}})
-  {{:the :demo.doc/meta :cardinality :one}})
-(claim (:doc/say {{:{word} text}}) {{:the :demo.doc/say}})
+        r#"(claim :doc/meta :the demo.doc/meta :as {{:{word} text :title text}})
+(claim :doc/say :the demo.doc/say :as {{:{word} text}})
 (effect (_ :doc/say! {{:{word} ?t}})
   @name :doc/said
-  ({{:{word} ?t}} entity/from ?d)
+  ({{:{word} ?t}} entity-from ?d)
   (assert (?d :doc/meta {{:{word} ?t :title "said"}})))
-(claim (:doc/card {{:{word} text}}) {{:the :demo.doc/card}})
-(concept (?d :doc/card {{:{word} ?t}})
+(claim :doc/card :the demo.doc/card :as {{:{word} text}})
+(assert (?d :doc/card {{:{word} ?t}})
   (?d :doc/meta {{:{word} ?t}}))
-(claim (:doc/row {{:html any}}) {{:the :demo.doc/row}})
+(claim :doc/row :the demo.doc/row :as {{:html any}})
 (view/html (?d :doc/row ?view)
   (?d :doc/meta {{:{word} ?t}})
   (?view = [:button {{:onclick (:doc/say! {{:{word} ?t}})}} ?t]))
-(concept (?d :doc/seen {{:{word} ?t}})
+(claim :doc/seen :the demo.doc/seen :as {{:{word} text}})
+(assert (?d :doc/seen {{:{word} ?t}})
   (?d :doc/card {{:{word} ?t}}))
-(claim (:doc/panel {{:{word} text :html any}}) {{:the :demo.doc/panel}})
-(concept (?d :doc/panel {{:{word} ?t :html ?view}})
+(claim :doc/panel :the demo.doc/panel :as {{:{word} text :html any}})
+(assert (?d :doc/panel {{:{word} ?t :html ?view}})
   (?d :doc/meta {{:{word} ?t}})
   (?view = [:p ?t]))"#
     )
@@ -861,10 +860,12 @@ async fn it_reads_a_concept_whose_member_a_comparison_bounds() -> Result<()> {
     notebook
         .submit(&format!(
             "{}
-             (concept (?c :chat/entry* {{:key ?k :text ?x}})
+             (claim :chat/entry* :the xyz.chat/entry :as {{:key text :text text}})
+             (assert (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))
-             (concept (?c :chat/after* {{:key ?k :text ?x}})
+             (claim :chat/after* :the xyz.chat/after :as {{:key any :text any}})
+             (assert (?c :chat/after* {{:key ?k :text ?x}})
                (?c :chat/entry* {{:key ?k :text ?x}})
                (?k > \"a\"))",
             post("hello", "1", "person:ada", "b")
@@ -898,10 +899,12 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
              {}
              (:chat/open! {{:page page:1 :channel channel:general}})
              (:chat/scroll! {{:page page:1 :from \"b\" :to \"c\"}})
-             (concept (?c :chat/entry* {{:key ?k :text ?x}})
+             (claim :chat/entry* :the xyz.chat/entry :as {{:key text :text text}})
+             (assert (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))
-             (concept (?m :chat/stamp {{:time ?t}})
+             (claim :chat/stamp :the xyz.chat/stamp :as {{:time natural}})
+             (assert (?m :chat/stamp {{:time ?t}})
                (?m :message/time ?t))",
             post("hello", "1", "person:ada", "b"),
             post("bye", "2", "person:bob", "c")
@@ -951,7 +954,8 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(concept ({subject} :chat/bounded-{at}* {{:key ?k}}) {premises})"
+                "(claim :chat/bounded-{at}* :the xyz.chat/bounded-{at} :as {{:key any}})
+                 (assert ({subject} :chat/bounded-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
         assert!(said.is_empty(), "{premises}: {said:?}");
@@ -969,7 +973,7 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
     }
     notebook
         .submit(
-            "(concept (?m :chat/late {:time ?t})
+            "(claim :chat/late :the xyz.chat/late :as {:time any}) (assert (?m :chat/late {:time ?t})
                (?m :chat/stamp {:time ?t})
                (?t > 5))",
         )
@@ -999,7 +1003,8 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
              {}
              {}
              (:chat/open! {{:page page:1 :channel channel:general}})
-             (concept (?c :chat/entry* {{:key ?k :text ?x}})
+             (claim :chat/entry* :the xyz.chat/entry :as {{:key text :text text}})
+             (assert (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))",
             post("hello", "1", "person:ada", "b"),
@@ -1037,7 +1042,8 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(concept (?c :chat/unequal-{at}* {{:key ?k}}) {premises})"
+                "(claim :chat/unequal-{at}* :the xyz.chat/unequal-{at} :as {{:key any}})
+                 (assert (?c :chat/unequal-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
         assert!(said.is_empty(), "{premises}: {said:?}");
@@ -1056,7 +1062,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
     Ok(())
 }
 
-/// A formula computing from what a concept it reads binds, `math/sum` of
+/// A formula computing from what a concept it reads binds, `math-sum` of
 /// a member of another concept's answer, is accepted and answers: the
 /// concept reading it is a rule like any other, its premises one
 /// conjunction. (A `query` refused it, "computes from ?k, which only a
@@ -1066,11 +1072,13 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
     let mut notebook = chat().await?;
     let (_, said) = notebook
         .submit(
-            "(claim (:seat/number integer) :xyz.seat/number)
-             (concept (?s :seat/entry {:n ?n}) (?s :seat/number ?n))
-             (concept (?s :seat/next {:n ?more})
+            "(claim :seat/number :the xyz.seat/number :as integer)
+             (claim :seat/entry :the xyz.seat/entry :as {:n integer})
+             (assert (?s :seat/entry {:n ?n}) (?s :seat/number ?n))
+             (claim :seat/next :the xyz.seat/next :as {:n any})
+             (assert (?s :seat/next {:n ?more})
                (?s :seat/entry {:n (integer ?n)})
-               ({:of ?n :with 1} math/sum ?more))
+               ({:of ?n :with 1} math-sum ?more))
              (assert (seat:1 :seat/number 1))
              (assert (seat:2 :seat/number 41))",
         )
