@@ -1568,12 +1568,14 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
     use dialog_effects::credential::prelude::*;
     use dialog_effects::storage::{Directory, Location};
     use dialog_peer::helpers::unique_name;
-    use dialog_remote_fs::FsAddress;
+    use dialog_remote_fs::{FsAddress, simulation};
     use dialog_repository::helpers::Order;
     use dialog_repository::{Download, RepositoryExt as _, SiteAddress, contact};
     use dialog_storage::provider::FileSystem;
     use dialog_storage::resource::Resource as _;
 
+    // No other test counts the requests of this one as its own.
+    let _uncounted = simulation::uncounted().await;
     const NAMES: &str = "(claim (:k/n text) :BY/n) (claim (:k/i natural) :BY/i) \
                          (claim (:k/end {:item entity}) :BY/end)";
     const TREES: usize = 3;
