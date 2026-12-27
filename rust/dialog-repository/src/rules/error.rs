@@ -48,7 +48,7 @@ pub enum RuleError {
     /// no rule here as it stands: it does not decode, or it decodes to a
     /// rule whose identity is not the entity it is stored under (a rule
     /// of format 4 or 5, whose identity moved when this release began
-    /// hashing a rule's writes). `Branch::upgrade_rules` rewrites it.
+    /// hashing a rule's writes). `Branch::migrate` rewrites it.
     Older {
         /// The format the body names.
         format: u64,
@@ -584,7 +584,7 @@ impl Display for RuleError {
         match self {
             RuleError::Older { format } => write!(
                 f,
-                "the body is in format {format}, which `upgrade_rules` rewrites to {FORMAT}"
+                "the body is in format {format}, which `migrate` rewrites to {FORMAT}"
             ),
             RuleError::Newer { format } => write!(
                 f,
@@ -822,7 +822,7 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         // A body in an earlier format that decodes but is not stored
         // under its identity is, on a replica the previous release
         // wrote, a rule whose identity moved when this release began
-        // hashing its writes: `upgrade_rules` reinstalls it under its
+        // hashing its writes: `migrate` reinstalls it under its
         // identity. Only a body in the current format, whose identity is
         // the one this release gives it, is forged.
         (Ok(_), _) | (_, Ok(_)) => match format.filter(|format| *format < FORMAT) {
@@ -1666,7 +1666,7 @@ mod tests {
     /// A body the previous release wrote (format 4, or 5 holding a
     /// pattern) that decodes, stored under an entity that is not its
     /// identity on this release, is older, not forged: on a replica that
-    /// release wrote, that is every rule until `upgrade_rules` reinstalls
+    /// release wrote, that is every rule until `migrate` reinstalls
     /// it. The same body under its identity is the rule, and a body in
     /// the current format under another entity is forged.
     #[dialog_common::test]

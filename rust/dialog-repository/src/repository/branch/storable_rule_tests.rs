@@ -297,9 +297,9 @@ async fn it_stores_a_concepts_own_rule_on_a_filesystem_branch() -> Result<()> {
 /// Every rule body an earlier build stored, as the transaction fixtures
 /// captured them, that compiles here is stored by this one: under its
 /// identity, with a body that decodes to the rule stored there. A body
-/// in an earlier format is rewritten first, as `upgrade_rules` reads it.
+/// in an earlier format is rewritten first, as `migrate` reads it.
 /// A body that is no rule here is named apart: a read through a chain
-/// of relations, which `upgrade_rules` reports unmapped, and a head
+/// of relations, which `migrate` reports unmapped, and a head
 /// typed past what its body binds (`head_type_tests`).
 #[dialog_common::test]
 fn it_stores_every_rule_the_fixtures_hold_that_compiles() {
@@ -402,7 +402,7 @@ fn fixture_bodies() -> Vec<(String, Vec<u8>)> {
     bodies
 }
 
-/// `body` as `upgrade_rules` reads it: an earlier format rewritten first.
+/// `body` as `migrate` reads it: an earlier format rewritten first.
 fn as_upgrade_reads(body: Vec<u8>) -> Vec<u8> {
     if format_of(&body).is_some_and(|format| format >= TERMS_FORMAT) {
         return body;
@@ -436,7 +436,7 @@ fn asserted_objects(node: &Ipld, found: &mut Vec<Vec<String>>) {
 
 /// A premise is read as an attribute read when its `assert` object holds
 /// `the` at its top. No body a release stored holds one: every `assert`
-/// object in the fixtures, as stored and as `upgrade_rules` rewrites it,
+/// object in the fixtures, as stored and as `migrate` rewrites it,
 /// is a concept descriptor, whose keys are `with` and, when it has one,
 /// `description`. Every fixture body that decodes reads no premise as an
 /// attribute read, so each reads the concept applications it read

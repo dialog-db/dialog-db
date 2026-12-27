@@ -41,7 +41,7 @@ use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::induction::{
-    Alone, Asleep, Before, CellBeside, Inherited, NameHead, Outstanding, OwedCell,
+    Alone, Asleep, Before, CellBeside, NameHead, Outstanding, OwedCell,
 };
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
@@ -921,9 +921,7 @@ impl BatchPublish {
             let stands = induction.read(|mark| mark.tree.clone());
             if stood == stands || stands.as_ref() != Some(&tip.tree) {
                 let edition = standing.map(|(edition, _)| edition);
-                let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
-                owed.record(edition, &tip, owing, false, inherited, env)
-                    .await?;
+                owed.record(edition, &tip, owing, false, env).await?;
             }
             owed.note(alone, env).await?;
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
@@ -963,11 +961,10 @@ impl BatchPublish {
         // once one is installed. A commit published at once wrote both beside
         // its blocks, and writes nothing here.
         let mark = induction.content();
-        let inherited = Inherited::before(mark.as_ref(), root.as_ref());
         let standing = mark.map(|mark| mark.edition);
         try_join3(
             dropped.save::<_, CommitError>(&bases, env),
-            owed.record(standing, &tip, owing, woke, inherited, env)
+            owed.record(standing, &tip, owing, woke, env)
                 .map_err(CommitError::from),
             owed.note(Alone::installing(alone.installed.clone()), env),
         )
@@ -1215,7 +1212,6 @@ impl TransactionPublish<&Branch> {
         let names = CellBeside {
             owed: branch.owed(),
             mark: branch.induction_cell(),
-            base: branch.revision().map(|head| head.tree),
             env,
         };
         let batch = Box::pin(self.commit.stage(Some(&names), env)).await?;

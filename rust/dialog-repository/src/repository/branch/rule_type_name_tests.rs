@@ -6,7 +6,7 @@
 //! `{"primitive": {"bits": 2}}`, and stored the toggle under the entity
 //! computed from that spelling. Here a branch holds the toggle as that
 //! release stored it: inert, since its entity is not its identity now,
-//! until `Branch::upgrade_rules` reinstalls it under its identity, after
+//! until `Branch::migrate` reinstalls it under its identity, after
 //! which it fires. Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
@@ -49,7 +49,7 @@ fn unhex(hex: &str) -> Vec<u8> {
 }
 
 /// The toggle as the release before stored it lands on a branch, inert;
-/// `upgrade_rules` reinstalls it under the identity its named types give
+/// `migrate` reinstalls it under the identity its named types give
 /// it, the loopback it reads renamed `channel:`, with the body this release writes, withdraws every rule fact from
 /// the entity it was under, and a command flips the item. A second
 /// upgrade finds nothing.
@@ -120,7 +120,7 @@ async fn upgraded_scenario<S: PeerSpace>(
         "no command flips the item before the upgrade"
     );
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.reinstalled,
         vec![(before.clone(), rule.this())],
@@ -146,7 +146,7 @@ async fn upgraded_scenario<S: PeerSpace>(
     );
 
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
     Ok(())
@@ -177,7 +177,7 @@ fn demanding(is: serde_json::Value) -> Result<DeductiveRule> {
 }
 
 /// A body the release before stored, whose type is bounded past 64 bits,
-/// lands under an entity that is not its identity; `upgrade_rules`
+/// lands under an entity that is not its identity; `migrate`
 /// reinstalls it under the identity of the bounded rule, not the
 /// unbounded one, with the body this release writes for the bounded
 /// rule, so the bound survives the upgrade.
@@ -205,7 +205,7 @@ async fn wide_bound_scenario<S: PeerSpace>(
     arrive(&branch, session, changes).await?;
     branch.refresh(session).await?;
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.reinstalled,
         vec![(earlier.clone(), bounded.this())],
@@ -228,7 +228,7 @@ async fn wide_bound_scenario<S: PeerSpace>(
         "the stored body reads back bounded"
     );
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         again,
         RulesUpgraded::default(),
@@ -238,17 +238,17 @@ async fn wide_bound_scenario<S: PeerSpace>(
 }
 
 #[dialog_common::test]
-async fn it_keeps_a_bound_past_64_bits_through_upgrade_rules_on_a_volatile_branch() -> Result<()> {
+async fn it_keeps_a_bound_past_64_bits_through_a_migration_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     wide_bound_scenario(&session, &peer).await
 }
 
 /// Native only, as below; the web run of
-/// `it_keeps_a_bound_past_64_bits_through_upgrade_rules_on_a_volatile_branch`
+/// `it_keeps_a_bound_past_64_bits_through_a_migration_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_keeps_a_bound_past_64_bits_through_upgrade_rules_on_a_filesystem_branch() -> Result<()>
+async fn it_keeps_a_bound_past_64_bits_through_a_migration_on_a_filesystem_branch() -> Result<()>
 {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
@@ -294,7 +294,7 @@ async fn it_upgrades_a_rule_beside_a_peers_dialog_rule_x_on_a_filesystem_branch(
 
 /// A rule that types a variable lands as the release before stored it:
 /// its body with the bit masks, under the entity computed from them, with
-/// its indexes. On this release, before `upgrade_rules` runs, the rule is
+/// its indexes. On this release, before `migrate` runs, the rule is
 /// retracted: the earlier body is found through the index of what the
 /// rule concludes and withdrawn with every index, so the upgrade finds
 /// nothing to install again and the rule stays retracted. Run for the
@@ -366,7 +366,7 @@ async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
         "the retraction withdraws the earlier body and its indexes"
     );
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded,
         RulesUpgraded::default(),
@@ -463,7 +463,7 @@ const BOUND_SPELLINGS: [(&str, i64, Value); 3] = [
 /// A bound written as a whole number and as the float of that number is
 /// one bound: the two spellings are one rule, with one identity and one
 /// body, so installing both stores one body, which fires, and
-/// `upgrade_rules` finds nothing to do.
+/// `migrate` finds nothing to do.
 async fn bound_spelling_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -508,7 +508,7 @@ async fn bound_spelling_scenario<S: PeerSpace>(
             "{member}: the rule fires, once"
         );
         let branch = repo.branch("main").load().perform(session).await?;
-        let upgraded = branch.upgrade_rules().perform(session).await?;
+        let upgraded = branch.migrate().perform(session).await?.rules;
         assert_eq!(
             upgraded,
             RulesUpgraded::default(),
@@ -562,7 +562,7 @@ fn keeping_where_other_is(other: serde_json::Value) -> Result<DeductiveRule> {
 /// A constant in a premise written as a whole number and as its float
 /// (#1006) is one rule with two bodies, so installing both stores two
 /// bodies under one entity. Retracting either withdraws both, with every
-/// index, so the rule derives nothing and `upgrade_rules` finds nothing
+/// index, so the rule derives nothing and `migrate` finds nothing
 /// to reinstall.
 async fn two_constant_spellings_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
@@ -632,7 +632,7 @@ async fn two_constant_spellings_scenario<S: PeerSpace>(
         Vec::new(),
         "the rule derives nothing"
     );
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(upgraded, RulesUpgraded::default(), "nothing to upgrade");
     Ok(())
 }
@@ -696,7 +696,7 @@ fn respelled_bound(body: &[u8]) -> Result<Vec<u8>> {
 /// A branch holding one rule under one identity with both spellings of
 /// its bound, as a build that wrote `>= 5` and `>= 5.0` apart stored it
 /// when both were installed: two bodies under one entity.
-/// `upgrade_rules` rewrites the body in the other spelling into the one
+/// `migrate` rewrites the body in the other spelling into the one
 /// this build writes, after which the entity holds one body, the rule
 /// fires once, and a second upgrade finds nothing.
 async fn two_bound_spellings_scenario<S: PeerSpace>(
@@ -748,7 +748,7 @@ async fn two_bound_spellings_scenario<S: PeerSpace>(
         assert_eq!(stored, both, "{member}: two bodies under one entity");
 
         let branch = repo.branch("main").load().perform(session).await?;
-        let upgraded = branch.upgrade_rules().perform(session).await?;
+        let upgraded = branch.migrate().perform(session).await?.rules;
         assert_eq!(
             upgraded.rewritten,
             vec![rule.this()],
@@ -767,7 +767,7 @@ async fn two_bound_spellings_scenario<S: PeerSpace>(
             "{member}: the rule fires, once"
         );
         let branch = repo.branch("main").load().perform(session).await?;
-        let again = branch.upgrade_rules().perform(session).await?;
+        let again = branch.migrate().perform(session).await?.rules;
         assert_eq!(again, RulesUpgraded::default(), "{member}: nothing again");
     }
     Ok(())
@@ -822,7 +822,7 @@ fn bounded_before(bits: u16, slot: &str, value: &Value) -> Result<Vec<u8>> {
 /// A body the release before stored whose type this release refuses (a
 /// float at least `inf`, which admits that infinity alone and which no
 /// body spells, or naturals at most -1) lands on a branch;
-/// `upgrade_rules` lists its entity under `undecodable`, leaves the body
+/// `migrate` lists its entity under `undecodable`, leaves the body
 /// where it is and installs nothing, and a second upgrade lists it again
 /// and writes nothing. The rule is answered under `dialog.rule/error` as
 /// `ill-typed`, and under `dialog.rule/invalid` with the same reason.
@@ -851,7 +851,7 @@ async fn refused_bound_scenario<S: PeerSpace>(
         let before = branch.revision();
         assert!(before.is_some(), "{value:?}: the body was committed");
 
-        let upgraded = branch.upgrade_rules().perform(session).await?;
+        let upgraded = branch.migrate().perform(session).await?.rules;
         assert_eq!(
             upgraded,
             RulesUpgraded {
@@ -871,7 +871,7 @@ async fn refused_bound_scenario<S: PeerSpace>(
             before,
             "{value:?}: the branch stands where it stood"
         );
-        let again = branch.upgrade_rules().perform(session).await?;
+        let again = branch.migrate().perform(session).await?.rules;
         assert_eq!(again, upgraded, "{value:?}: the same again");
         let branch = repo.branch("main").load().perform(session).await?;
         assert_eq!(
@@ -1030,7 +1030,7 @@ async fn derived<S: PeerSpace>(
 
 /// A body the release before this one stored with an integer type bounded
 /// by the infinity at the end of a side (`<= inf`, `>= -inf`) is the rule
-/// `{int}`: `upgrade_rules` reinstalls it under `{int}`'s identity, in
+/// `{int}`: `migrate` reinstalls it under `{int}`'s identity, in
 /// `{int}`'s body, and it derives what `{int}` derives. Beside it:
 ///
 /// - the body that release stored for `{int}` itself, under another
@@ -1069,7 +1069,7 @@ async fn infinite_bound_scenario<S: PeerSpace>(
     ] {
         let repo = landed(session, peer, &bodies, installed).await?;
         let branch = repo.branch("main").load().perform(session).await?;
-        let upgraded = branch.upgrade_rules().perform(session).await?;
+        let upgraded = branch.migrate().perform(session).await?.rules;
         let mut reinstalled = upgraded.reinstalled.clone();
         reinstalled.sort_by_key(|(from, _)| from.to_string());
         let mut expected: Vec<(Entity, Entity)> = bodies
@@ -1101,7 +1101,7 @@ async fn infinite_bound_scenario<S: PeerSpace>(
             "{label}: {{int}}'s rows"
         );
         let before = branch.revision();
-        let again = branch.upgrade_rules().perform(session).await?;
+        let again = branch.migrate().perform(session).await?.rules;
         assert_eq!(again, RulesUpgraded::default(), "{label}: nothing again");
         let branch = repo.branch("main").load().perform(session).await?;
         assert_eq!(branch.revision(), before, "{label}: and nothing written");
@@ -1148,7 +1148,7 @@ const NATURAL_BELOW_ZERO_BEFORE: (&str, &str) = (
 
 /// A branch holds, as the release before this one stored them with their
 /// indexes, a rule demanding an integer and one demanding a natural below
-/// the integer 0, which this release refuses. `upgrade_rules` re-homes the
+/// the integer 0, which this release refuses. `migrate` re-homes the
 /// first, which fires, lists the second under `undecodable` and leaves its
 /// body and indexes where they are; a second upgrade writes nothing.
 async fn one_refused_body_scenario<S: PeerSpace>(
@@ -1209,7 +1209,7 @@ async fn one_refused_body_scenario<S: PeerSpace>(
     let refused_facts = rule_facts(&branch, session, &refused).await?;
     assert_eq!(refused_facts.len(), 4, "a body and three indexes");
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.reinstalled,
         vec![(INTEGER_BEFORE.0.parse()?, integer.this())],
@@ -1239,7 +1239,7 @@ async fn one_refused_body_scenario<S: PeerSpace>(
     );
 
     let before = branch.revision();
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         again,
         RulesUpgraded {
@@ -1357,7 +1357,7 @@ async fn held<S: PeerSpace>(
 /// they read one entity, so one entity may hold a body the upgrade moves
 /// beside one it leaves where it is. Here one entity holds, each with its
 /// indexes, the body the release before this one stored for the rule
-/// demanding an integer, which moves, and the body `left`. `upgrade_rules`
+/// demanding an integer, which moves, and the body `left`. `migrate`
 /// reinstalls the first under its identity, where it fires, lists the
 /// entity under the field `left` belongs in, and withdraws from the
 /// entity the moved body alone: the body left and every index stay. A
@@ -1419,7 +1419,7 @@ async fn shared_entity_scenario<S: PeerSpace>(
         .cloned()
         .collect();
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.reinstalled,
         vec![(shared.clone(), integer.this())],
@@ -1467,7 +1467,7 @@ async fn shared_entity_scenario<S: PeerSpace>(
     );
 
     let revision = branch.revision();
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         again,
         RulesUpgraded {

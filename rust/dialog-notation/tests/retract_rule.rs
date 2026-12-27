@@ -478,7 +478,7 @@ fn in_format_4(rule: &dialog_query::DeductiveRule) -> Result<Vec<u8>> {
 /// and still the engine's retraction of the rule withdraws every body
 /// stored for it, the earlier one too, so nothing is left behind, as
 /// this pins. An earlier body that arrives again alone, `(retract
-/// rule:…)` retracts as it is stored, so `Branch::upgrade_rules` finds
+/// rule:…)` retracts as it is stored, so `Branch::migrate` finds
 /// nothing of the rule to install again.
 async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
     branch: &Branch,
@@ -571,7 +571,7 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
     );
     // Nothing is left for the upgrade to find: it rewrites and installs
     // nothing, and the rule derives nothing after it.
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     assert!(
         upgraded.rewritten.is_empty() && upgraded.reinstalled.is_empty(),
         "{upgraded:?}"

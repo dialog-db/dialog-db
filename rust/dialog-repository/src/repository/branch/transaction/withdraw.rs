@@ -1,15 +1,13 @@
-//! Retracting a rule withdraws every body stored for it, wherever an
-//! earlier release stored it, and the index facts no body left needs.
+//! Retracting a rule withdraws every body stored for it under its entity,
+//! and the index facts no body left needs.
 //!
 //! A rule is retracted by the body this release writes for it and by its
-//! indexes (see [`dialog_query::rule::statement`]). An earlier release may
-//! have stored the same rule in other bytes (an earlier format, or another
-//! spelling of one rule that this release writes in one), under the same
-//! entity or under the one its identity was then: a rule naming a layer,
-//! or typing a variable, has another identity now than it had. Left
-//! behind, such a body is what
-//! [`Branch::upgrade_rules`](crate::Branch::upgrade_rules) reads and
-//! installs again, so a rule a user retracted would come back.
+//! indexes (see [`dialog_query::rule::statement`]). The same rule may be
+//! stored in other bytes under its entity, which a peer wrote. Under any
+//! other entity a body is no rule here: a branch an earlier release wrote is
+//! migrated before the first commit on it ([`Branch::migrate`]).
+//!
+//! [`Branch::migrate`]: crate::Branch::migrate
 //!
 //! What a commit promises, once every write is in, its rules' firings
 //! too: at each entity where it, or a rule's firing in it, retracts a
@@ -24,18 +22,8 @@
 //!
 //! A retraction of a body that reads as the rule belonging under its
 //! entity withdraws every body stored for that rule, unless the commit
-//! writes a body of the rule there again. Such a body is looked for under
-//! the rule's entity and under every entity indexed as concluding what
-//! the rule concludes (`dialog.rule/conclusion`, or `dialog.rule/induces`
-//! for an inductive rule), which is where an earlier release stored it
-//! with its indexes. A body that arrived without them (a sync cut short)
-//! is indexed nowhere and is not found: it stays, and `upgrade_rules`
-//! installs the retracted rule again from it. That is a known limit;
-//! finding such a body would mean reading every body stored on each
-//! commit that retracts a rule. A body that reads as another rule is
-//! left, with the index facts it writes: an earlier release stored rules
-//! that differ only in a layer under one entity, and the upgrade moves
-//! such a body under its own identity.
+//! writes a body of the rule there again. A body that reads as another rule
+//! is left, with the index facts it writes.
 //!
 //! Bodies are withdrawn twice: before the rules run, so a rule the
 //! commit retracts does not fire in it, and once they have run, for a
@@ -43,7 +31,7 @@
 //! both, from what every write leaves under each entity: nothing a pass
 //! decides before a firing is undone by it. Only writes to the primary
 //! are read: a rule a layer holds is retracted with its indexes there,
-//! and a body left beside it is inert, as nothing upgrades a layer.
+//! and a body left beside it is inert, as nothing migrates a layer.
 //!
 //! A commit that retracts no rule body pays for two passes over its
 //! writes, one before the rules run and one after, and allocates nothing
@@ -57,7 +45,7 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::rule::source::names_attr;
-use dialog_query::rule::statement::{conclusion_attr, induces_attr, source_attr};
+use dialog_query::rule::statement::source_attr;
 use futures_util::TryStreamExt as _;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -129,8 +117,7 @@ async fn stored(
 
 /// Withdraw, beside the rule `changes` retracts from each of `entities`
 /// (see [`retracted_rules`]), every other body stored for that rule in
-/// `source`, under its entity or under the entity an earlier release
-/// stored it under. An entity whose retracted bodies read as no rule
+/// `source` under its entity. An entity whose retracted bodies read as no rule
 /// belonging there, or whose rule the commit installs again, keeps its
 /// bodies. Only bodies: the index facts are settled once every write is
 /// in (see [`settle_retracted_rules`]). Only the writes bound for the
@@ -143,52 +130,28 @@ pub(crate) async fn withdraw_retracted_rules(
 ) -> Result<(), CommitError> {
     for entity in entities {
         let (retracted, asserted) = written_bodies(changes, entity);
-        let belongs = |bytes: &[u8]| match Decoded::read(bytes) {
-            Read::Rule(rule) if rule.identity() == *entity => Some(rule),
-            _ => None,
-        };
+        let belongs = |bytes: &[u8]| matches!(Decoded::read(bytes), Read::Rule(rule) if rule.identity() == *entity);
         // Only a retraction of the rule that belongs here withdraws it:
         // moving another rule's body off the entity leaves this one, and
         // a commit writing a body of the rule here installs it again.
-        let Some(rule) = retracted.iter().find_map(|bytes| belongs(bytes)) else {
-            continue;
-        };
-        if asserted.iter().any(|bytes| belongs(bytes).is_some()) {
+        if !retracted.iter().any(|bytes| belongs(bytes)) {
             continue;
         }
-        // Where the rule may be stored: its entity, and each entity
-        // indexed as concluding what it concludes.
-        let mut places = vec![entity.clone()];
-        let mut facts = Changes::new();
-        rule.assert_into(&mut facts);
-        let (conclusion, induces) = (conclusion_attr(), induces_attr());
-        let probes: Vec<(Relation, Value)> = facts
-            .iter()
-            .filter(|(_, the, _)| **the == conclusion || **the == induces)
-            .map(|(_, the, change)| (the.clone(), change.value().clone()))
-            .collect();
-        for (the, is) in probes {
-            for (_, of, _) in stored(source, env, Selector::new().the(the).is(is)).await? {
-                if !places.contains(&of) {
-                    places.push(of);
-                }
-            }
+        if asserted.iter().any(|bytes| belongs(bytes)) {
+            continue;
         }
-        for place in places {
-            withdraw_at(source, env, changes, &place, entity).await?;
-        }
+        withdraw_at(source, env, changes, entity).await?;
     }
     Ok(())
 }
 
 /// Withdraw every body stored under `place` that reads as the rule whose
-/// identity is `rule` and that `changes` does not retract already.
+/// identity it is and that `changes` does not retract already.
 async fn withdraw_at(
     source: &Source,
     env: &Erased,
     changes: &mut Changes,
     place: &Entity,
-    rule: &Entity,
 ) -> Result<(), CommitError> {
     let body: &Relation = &SOURCE;
     let (retracted, _) = written_bodies(changes, place);
@@ -207,7 +170,7 @@ async fn withdraw_at(
             continue;
         }
         if let Read::Rule(decoded) = Decoded::read(&bytes)
-            && decoded.identity() == *rule
+            && decoded.identity() == *place
         {
             withdraw.push(Change::Retract(Value::Bytes(bytes)));
         }
@@ -344,7 +307,7 @@ async fn settle_at(
     let mut written: Vec<((Relation, Value), bool)> = Vec::new();
     // A fact under `dialog.rule/` that is no rule's storage, a peer's
     // `dialog.rule/x`, is no index of a rule: a commit does not withdraw
-    // it. What retires the entity whole, `Branch::upgrade_rules`,
+    // it. What retires the entity whole, a migration,
     // withdraws it as machinery.
     let index = |the: &Relation| is_rule_storage(the.as_str());
     for (of, the, change) in changes.iter() {

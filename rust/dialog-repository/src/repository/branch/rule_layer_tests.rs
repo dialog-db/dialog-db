@@ -7,7 +7,7 @@
 //! three spellings shared one entity, so installing the `channel:` and
 //! the `memory:` reader on one branch stored two bodies under it, and a
 //! command flipped nothing. Here each is its own rule, the `channel:`
-//! reader fires beside the other, and `Branch::upgrade_rules` splits two
+//! reader fires beside the other, and `Branch::migrate` splits two
 //! bodies an earlier release stored under one entity into their own.
 //! Run on the volatile and the filesystem providers.
 
@@ -259,7 +259,7 @@ async fn two_readers_scenario<S: PeerSpace>(
 /// reader of any layer is stored there too, where it belongs. Landed as a
 /// replica on that release holds them, they are bodies under one entity,
 /// and without the reader of any layer a command flips nothing.
-/// `upgrade_rules` stores each layered reader under its own identity,
+/// `migrate` stores each layered reader under its own identity,
 /// leaves the reader of any layer where it is and withdraws every other
 /// rule fact from the shared entity, and a command flips the item. A
 /// second upgrade finds nothing.
@@ -318,7 +318,7 @@ async fn upgraded_scenario<S: PeerSpace>(
         );
     }
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     for rule in [&channel, &memory] {
         assert!(
             upgraded
@@ -358,7 +358,7 @@ async fn upgraded_scenario<S: PeerSpace>(
     );
 
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
     Ok(())
@@ -370,7 +370,7 @@ async fn upgraded_scenario<S: PeerSpace>(
 /// wrote it in (captured at 2667910a; relabelling a format 6 body as an
 /// earlier format gives bytes no release reads), which the upgrade
 /// renames, as a replica on the release before this one could hold
-/// them. One `upgrade_rules` run withdraws both bodies of the
+/// them. One `migrate` run withdraws both bodies of the
 /// `channel:` reader from the entity and stores it under its identity,
 /// so the entity holds the reader of any layer alone and it fires; a
 /// second run finds nothing.
@@ -410,7 +410,7 @@ async fn two_bodies_beside_a_kept_rule_scenario<S: PeerSpace>(
     branch.refresh(session).await?;
     assert_eq!(sources(&repo, session, &shared).await?.len(), 3);
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.reinstalled,
         vec![(shared.clone(), channel.this())],
@@ -433,7 +433,7 @@ async fn two_bodies_beside_a_kept_rule_scenario<S: PeerSpace>(
     );
 
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
     Ok(())

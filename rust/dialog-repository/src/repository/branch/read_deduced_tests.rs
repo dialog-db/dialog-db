@@ -937,7 +937,7 @@ async fn it_reads_what_a_rule_installed_after_a_read_derives_on_a_filesystem_bra
 
 /// A rule an earlier release stored under an entity that is not its
 /// identity, without the `derives` index, is inert, so a read of the
-/// relation it concludes reads the written facts alone; `upgrade_rules`
+/// relation it concludes reads the written facts alone; `migrate`
 /// reinstalls it under its identity, which writes the index, and the
 /// same read on the same branch then sees what the rule deduces.
 async fn upgrade_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
@@ -988,7 +988,7 @@ async fn upgrade_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         "a rule with no `derives` index derives nothing"
     );
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.reinstalled,
         vec![(earlier, rule.this())],

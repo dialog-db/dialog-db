@@ -249,7 +249,7 @@ async fn upgrade_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     record("dialog.meta/name", &held[0], keyword("app/spin"))?;
     arrive(&branch, session, changes).await?;
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     let mut moved = upgraded.reinstalled;
     moved.sort();
     let to = flip.this();
@@ -286,7 +286,7 @@ async fn upgrade_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         vec![Value::Bytes(flip.encode())]
     );
 
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert!(again.reinstalled.is_empty(), "{:?}", again.reinstalled);
     assert_eq!(again.revision, None);
     Ok(())
@@ -336,7 +336,7 @@ async fn misnamed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     }
     arrive(&branch, session, changes).await?;
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     let to = flip.this();
     assert_eq!(upgraded.reinstalled, [(from.clone(), to.clone())]);
     assert_eq!(upgraded.misnamed.len(), misnamed.len());
@@ -355,7 +355,7 @@ async fn misnamed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
             .await?
             .is_empty()
     );
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert_eq!((again.misnamed, again.revision), (vec![], None));
     Ok(())
 }
@@ -455,7 +455,7 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         invalid(&branch, session).await?.contains(&forged),
         "the rule is reported as invalid"
     );
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert!(
         upgraded.undecodable.contains(&forged),
         "{:?}",

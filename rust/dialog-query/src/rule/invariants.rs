@@ -50,7 +50,7 @@ fn friend_rule(when: Vec<Value>) -> DeductiveRule {
 
 /// A rule the previous release stored sits under the hash of its bytes,
 /// not under its identity. It is not live there: no permanent
-/// compatibility path reads it, and `Branch::upgrade_rules` re-installs
+/// compatibility path reads it, and `Branch::migrate` re-installs
 /// it under its identity. The bytes spell every field as the previous
 /// release did, with its `cardinality` and an empty `description`; the
 /// repository's migration tests replay bytes captured from `main`.

@@ -185,7 +185,7 @@ async fn invalid(branch: &Branch, operator: &Operator) -> Result<BTreeSet<Entity
 }
 
 /// Every rule 0.5.0 stored under a sized float is inert until
-/// `upgrade_rules` is run after it arrived, which moves it, and
+/// `migrate` is run after it arrived, which moves it, and
 /// `dialog.rule/invalid` lists it until then. Then a rule of `float:64` answers what it
 /// answered on 0.5.0, and one of `float:32` what 0.5.0 answered with
 /// `float:64` in its place: each number as it is stored, not rounded to the
@@ -202,7 +202,7 @@ async fn it_reads_the_rules_of_a_sized_float_as_rules_of_a_float() -> Result<()>
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
         // The branch is upgraded already when a peer's rule arrives.
-        branch.upgrade_rules().perform(&operator).await?;
+        branch.migrate().perform(&operator).await?.rules;
         land(&branch, &operator, &case["installed"], Cardinality::Many).await?;
         land(&branch, &operator, &case["facts"], Cardinality::One).await?;
         let asked = case["ask"].as_array().expect("queries");
@@ -216,7 +216,7 @@ async fn it_reads_the_rules_of_a_sized_float_as_rules_of_a_float() -> Result<()>
             "{name}: each is reported"
         );
 
-        let upgraded = branch.upgrade_rules().perform(&operator).await?;
+        let upgraded = branch.migrate().perform(&operator).await?.rules;
         branch.refresh(&operator).await?;
         assert_eq!(
             Some(upgraded.reinstalled.len() as u64),
@@ -253,7 +253,7 @@ async fn it_reads_the_rules_of_a_sized_float_as_rules_of_a_float() -> Result<()>
             );
         }
 
-        let again = branch.upgrade_rules().perform(&operator).await?;
+        let again = branch.migrate().perform(&operator).await?.rules;
         assert!(again.reinstalled.is_empty(), "{name}: {again:?}");
         assert!(again.sized_floats.is_empty(), "{name}: {again:?}");
     }

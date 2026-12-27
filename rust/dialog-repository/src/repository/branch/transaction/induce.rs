@@ -127,7 +127,7 @@ use crate::stack::effect::invoked;
 use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
-use lag::{Arrivals, Install, Turn, upgraded};
+use lag::{Arrivals, Install, Turn};
 pub(crate) use lag::{arrivals, stored_before};
 use std::fmt::Display;
 use std::iter::once;
@@ -213,10 +213,6 @@ struct Pass {
     arrived: Range<usize>,
     /// The installs that left with it, as [`Arrivals::dated`].
     dated: Vec<Install>,
-    /// The rules an upgrade moved that this pass runs: in a turn, over what
-    /// came since they last ran, or with the others, where they ran here
-    /// before. Their own rows install nothing anew.
-    moved: BTreeSet<Entity>,
 }
 
 impl Pass {
@@ -233,18 +229,7 @@ impl Pass {
         }
         let holders: Vec<Option<&Entity>> = dispatch.lines().map(|(holder, _)| holder).collect();
         let mut runs = BTreeMap::new();
-        let primary = memory_layer();
         for (rule, named) in filed {
-            // A rule an upgrade moved runs in the turn of its own, unless a
-            // layer holds it too, whose rules had it run.
-            let moved = self.owns(&primary, &rule);
-            if moved || self.skips(&primary, &rule) {
-                let mut holders = named.iter().filter_map(|at| holders.get(*at)).flatten();
-                if holders.any(|layer| !self.skips(layer, &rule)) != moved {
-                    runs.insert(rule, named);
-                }
-                continue;
-            }
             let held = [&dispatch.held, overlay];
             let mut elsewhere =
                 named.is_empty() || held.iter().any(|slice| slice.sources.contains_key(&rule));
@@ -300,21 +285,10 @@ impl Pass {
         self.own.as_ref().is_some_and(|own| own.holds(layer, rule))
     }
 
-    /// Whether the rows of `rule` are those of one this pass knows was moved,
-    /// under the entity it was moved to or the one it left.
-    fn settled(&self, rule: &Entity) -> bool {
-        self.moved.contains(rule)
-    }
-
     /// Whether this pass runs `rule`, which the row at `at` of its stimulus
     /// installs in `layer`.
     fn installs(&self, at: usize, layer: &Entity, rule: &Entity) -> bool {
-        if self.moved.contains(rule) {
-            return false;
-        }
-        // One of the primary's that is skipped is one an upgrade moved, and
-        // the commit that moves it stages it.
-        let arrived = self.arrived.contains(&at) || *layer == memory_layer();
+        let arrived = self.arrived.contains(&at);
         match self.own {
             Some(_) => arrived && self.owns(layer, rule),
             None => !arrived || !self.skips(layer, rule),
@@ -417,21 +391,14 @@ where
         beside,
         rules,
         turns,
-        settled,
         mut owing,
         dated,
-    } = {
-        match reads.firing {
-            Firing::Over(rows) => Arrivals {
-                rows: vec![(memory_layer(), rows.to_vec())],
-                ..Arrivals::default()
-            },
-            _ => {
-                let mut arrivals = arrivals(view, reads, changes, false, env).await?;
-                upgraded(view, reads, changes, &mut arrivals, env).await?;
-                arrivals
-            }
-        }
+    } = match reads.firing {
+        Firing::Over(rows) => Arrivals {
+            rows: vec![(memory_layer(), rows.to_vec())],
+            ..Arrivals::default()
+        },
+        _ => arrivals(view, reads, changes, false, env).await?,
     };
     if let Some((branch, head)) = view.branch().zip(view.revision()) {
         owing.woke |= branch.owed().goes_on(branch.induction_cell(), head);
@@ -445,12 +412,7 @@ where
     skip.extend(turns.iter().map(|turn| turn.own.clone()));
     let mut behind: Vec<Pass> = Vec::new();
     for (at, turn) in turns.into_iter().enumerate() {
-        let Turn {
-            own,
-            rows,
-            dated,
-            moved,
-        } = turn;
+        let Turn { own, rows, dated } = turn;
         let mut stimulus = stimulus.clone();
         for (layer, rows) in rows {
             stimulus.land_in(layer, rows);
@@ -469,7 +431,6 @@ where
             stimulus,
             arrived,
             dated,
-            moved,
         });
     }
     for (layer, rows) in rows {
@@ -500,7 +461,6 @@ where
         stimulus,
         arrived,
         dated,
-        moved: settled,
     };
     if every.stimulus.is_empty() && behind.is_empty() {
         return Ok((induced, ticks, 0, aside, asserted, owing));
@@ -811,8 +771,6 @@ where
                             under.entry(a.of.clone()).or_default().insert(layer.clone());
                         }
                     }
-                    Instruction::Assert(a, _) | Instruction::Retract(a)
-                        if round == 1 && pass.settled(&a.of) => {}
                     Instruction::Assert(
                         Fact {
                             the,
@@ -1221,7 +1179,6 @@ where
             stimulus: next,
             arrived: 0..0,
             dated: Vec::new(),
-            moved: BTreeSet::new(),
         };
         behind.clear();
         let shares = novelty.take_shares();
@@ -1361,7 +1318,7 @@ fn holder(layer: &Entity) -> Option<Holder> {
 /// content-addressed, the overlay never head-cached. What the session
 /// layers and the lines' session overlays hold is scanned once per run,
 /// in memory, as [`held`](Self::held).
-struct Dispatch<'a> {
+pub(crate) struct Dispatch<'a> {
     view: View<'a>,
     footprint: TriggerFootprint,
     /// Each durable layer's committed tree, by the layer's name,
@@ -6287,6 +6244,7 @@ mod tests {
                 asleep: &[],
                 restates: false,
                 report: None,
+                firing: super::Firing::Lag,
                 declarations: &super::Declarations::none(),
             },
             &mut changes,

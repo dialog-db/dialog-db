@@ -813,7 +813,7 @@ fn every_object_of_every_body_refuses_a_key_this_release_does_not_know() {
     }
     // A fixture body that reads in no format this release writes, as it
     // stands, has no variant to try: a body spelling a read under a pick
-    // (v0.4.0), which `upgrade_rules` rewrites before it reads; a head
+    // (v0.4.0), which `migrate` rewrites before it reads; a head
     // typed past its body (`text-into-integer`), refused as it compiles;
     // and a body binding a field its concept lacks (the 0.5.0 blank
     // ones), which a format 4 or 5 body may not.

@@ -1,4 +1,4 @@
-//! `Branch::upgrade_rules` moves every rule, one whose firings do not
+//! `Branch::migrate` moves every rule, one whose firings do not
 //! settle among them (#1734). Such a rule was the branch's before the
 //! upgrade, so it is set aside as one a branch holds is: it is moved, what
 //! it derived does not land, and the upgrade names it. What an author
@@ -206,7 +206,7 @@ async fn moves_every_rule<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     ];
     for (case, (held, stored)) in cases.into_iter().enumerate() {
         let branch = branch_of(session, peer, &held, &stored).await?;
-        let upgraded = branch.upgrade_rules().perform(session).await?;
+        let upgraded = branch.migrate().perform(session).await?.rules;
         branch.refresh(session).await?;
 
         let mut moved = upgraded.reinstalled.clone();
@@ -238,7 +238,7 @@ async fn moves_every_rule<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
             "case {case}: nothing the rule set aside derived lands"
         );
 
-        let again = branch.upgrade_rules().perform(session).await?;
+        let again = branch.migrate().perform(session).await?.rules;
         assert_eq!(again, RulesUpgraded::default(), "case {case}");
 
         names(&branch, session, "id:dan", "Dan").await?;
@@ -265,7 +265,7 @@ async fn refuses_an_authors_own<S: PeerSpace>(
 ) -> Result<()> {
     let alone = counts("count/a", "count/a")?;
     let branch = branch_of(session, peer, &[], &[(FIRST, &alone)]).await?;
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(upgraded.unsettled, vec![alone.this()], "{upgraded:?}");
     branch.refresh(session).await?;
 

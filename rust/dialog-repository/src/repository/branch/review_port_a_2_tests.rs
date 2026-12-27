@@ -499,7 +499,7 @@ async fn upgrade_moved_scenario<S: PeerSpace>(
             "{said}: before the upgrade"
         );
 
-        let upgraded = branch.upgrade_rules().perform(operator).await?;
+        let upgraded = branch.migrate().perform(operator).await?.rules;
         assert_eq!(
             upgraded.reinstalled,
             vec![(before.clone(), rule.this())],

@@ -39,7 +39,7 @@ async fn indexes_of<S: PeerSpace>(
 /// retracts `alike` and installs the `channel:` reader. `alike`'s body
 /// goes; the `channel:` reader's `main` body stays under the entity with
 /// the indexes it writes, and the reader is installed under its
-/// identity. `alike` derives nothing. `upgrade_rules` moves the body
+/// identity. `alike` derives nothing. `migrate` moves the body
 /// left under the entity to the reader's identity, which already holds
 /// exactly its install, and leaves nothing under the entity; a second
 /// upgrade finds nothing.
@@ -107,7 +107,7 @@ async fn retracted_beside_an_installed_reader_scenario<S: PeerSpace>(
         "{case}: the retracted rule derives nothing"
     );
 
-    branch.upgrade_rules().perform(session).await?;
+    branch.migrate().perform(session).await?.rules;
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         rule_facts(&branch, session, &entity).await?,
@@ -119,7 +119,7 @@ async fn retracted_beside_an_installed_reader_scenario<S: PeerSpace>(
         reader,
         "{case}: and exactly the reader's install under its identity"
     );
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         again.revision, None,
         "{case}: a second upgrade finds nothing: {again:?}"
@@ -286,7 +286,7 @@ async fn it_settles_an_entity_whose_last_body_this_release_cannot_read_on_a_file
 /// writes, as a release that gave the reader that entity stored it.
 /// Retracting the reader, on the branch or, when `stacked`, through a
 /// stack, withdraws its body there: the rule keeps exactly what
-/// installing it writes and fires, and `upgrade_rules` finds nothing.
+/// installing it writes and fires, and `migrate` finds nothing.
 async fn beside_a_moved_body_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -338,7 +338,7 @@ async fn beside_a_moved_body_scenario<S: PeerSpace>(
         "stacked {stacked}: the rule fires"
     );
     let branch = repo.branch("main").load().perform(session).await?;
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.revision, None,
         "stacked {stacked}: the upgrade finds nothing: {upgraded:?}"

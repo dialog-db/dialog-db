@@ -791,7 +791,7 @@ impl DeductiveRule {
     /// `entity` is its identity. Bytes stored under any other entity
     /// are forged, corrupt, or a rule an earlier release stored under
     /// the hash of its bytes, which stays inert until
-    /// `Branch::upgrade_rules` re-installs it under its identity.
+    /// `Branch::migrate` re-installs it under its identity.
     pub fn stored_as(&self, entity: &Entity) -> bool {
         self.this() == *entity
     }

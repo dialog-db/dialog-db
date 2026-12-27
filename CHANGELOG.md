@@ -14,6 +14,50 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a branch 0.5.0 wrote is migrated once, before the first commit on it
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2036](https://github.com/dialog-db/dialog-db/issues/2036).
+
+A rule 0.5.0 stored and the same rule written for this release are two rules,
+and the new one fired over everything stored: what a person had changed since
+went back to the rule's own value. Now an application replaces its rules in a
+migration, in which no rule fires for what was there before.
+
+```rust
+if branch.needs_migration(&env).await? {
+    let migration = branch.migration().perform(&env).await?;
+    // Withdraw the rules your application stored on 0.5.0, found by your own
+    // record or in `migration.rules`, and install those that take their place.
+    let batch = migration.batch.transaction()/* … */.commit().perform(&env).await?;
+    batch.migrate().perform(&env).await?;
+}
+```
+
+What this changes for you:
+
+- Until a branch 0.5.0 wrote is migrated, a commit on it is refused with
+  `CommitError::NeedsMigration`. Reads and pulls go on. Its rules answer
+  nothing and fire for nothing meanwhile.
+- `Branch::upgrade_rules` is gone. `Branch::migrate` does what it did, and is
+  enough for a branch whose application stores no rules.
+- `Branch::migration` begins one your application adds its own commits to. All
+  of it is published as one move of the head, or none of it.
+- The rules you withdraw are gone, and those you leave are converted: a
+  person's own goes on as it was.
+- A rule fires once for what 0.5.0 had pulled and not yet run its rules over,
+  and for nothing older. That holds of a rule you install in the migration as
+  well: one that is to fire over what is stored is installed in a commit after.
+- A fact that names a concept a converted rule concludes names it as this
+  release does afterwards. Where you replace the rule, say so with
+  `TransactionBatch::rename(old, new)`.
+- A rule stored in a durable layer is not converted. `Migrated::layers` and
+  `Migration::layers` report it, by the layer and what it concludes.
+- `RulesUpgraded::layered` (new) lists the deductions whose head names a layer:
+  0.5.0 answered them in every layer, this release in that one.
+
+Why: a device is updated once, and everything that let old and new rules live
+side by side was paid for by every commit and every pull after it.
+
 ### A rule about syntax may say `:in :memory`
 
 [#2029](https://github.com/dialog-db/dialog-db/pull/2029), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
@@ -3642,7 +3686,7 @@ own; until then it is refused.
   inductive rules left side by side both fire. Retract the old one by its
   entity, `(retract rule:…)`: the entities a submission reports as
   installed, `Did::Installed`, are the document's rules.
-  `Branch::upgrade_rules` does not do it.
+  `Branch::migrate` does not do it.
 - Nothing a replica stores changes, and nothing is rewritten. Claims
   are the checking session's; a stored rule keeps deriving into the
   attribute it names. A document of the refused kind that an earlier
@@ -3987,7 +4031,7 @@ value out.
   a replica written with a build between releases can hold one.
 - There, the stored rule goes on as it was, and the same source written again
   is a second rule beside it: both answer, and of an effect both fire, so
-  values the claim does not hold are still stored. `Branch::upgrade_rules`
+  values the claim does not hold are still stored. `Branch::migrate`
   does not join them, as nothing says that one is the other. Retract the
   stored one first, an effect by its name, `(retract (effect :do/copy! @name
   :app.do/run))`, a deduction by its entity, `(retract rule:…)`.
@@ -4176,7 +4220,7 @@ and not in another.
 - **Claims and descriptors** of 0.5.0 that declare `float:32` or `float:64`
   open, and read as `float:`. One of `float:64` answers as before. One of
   `float:32` answers the numbers as they are stored, unrounded.
-- **Rules** of 0.5.0 move with every other rule, by `Branch::upgrade_rules`,
+- **Rules** of 0.5.0 move with every other rule, by `Branch::migrate`,
   and nothing more is to be run. One that joined or compared through
   `float:32` does so by the number stored.
   It is moved, and not set aside as a rule this release cannot read is, so
@@ -4184,12 +4228,12 @@ and not in another.
   each in the new `RulesUpgraded::sized_floats`, beside `ordered_layers`, for
   a person to look at. One that a peer of
   0.5.0 writes after the upgrade answers nothing, and `dialog.rule/invalid`
-  lists it, until `Branch::upgrade_rules` is run again.
+  lists it, until `Branch::migrate` is run again.
 - An attribute declared `float:64` has the identity of one declared `float:`.
   To find a concept by the identity 0.5.0 gave it, where a field was sized,
   use `concept_identity_v1_of` with the sizes, `SizedFloats`.
 - A rule a development build of 0.6 stored under a sized float answers nothing
-  until `Branch::upgrade_rules` is run.
+  until `Branch::migrate` is run.
 
 ### A head and an older snapshot, read in turn, keep a rule set each
 
@@ -4926,7 +4970,7 @@ different layers in different documents (R46 to R48 agreed claims lose
   its entity, `(retract rule:…)`. Failing that, `(claim (:rule/source
   any) :dialog.rule/source) (select (?r :rule/source _ :in _))` lists
   every rule the branch stores, deductions included, each as its encoded
-  body, not by the document that wrote it. `Branch::upgrade_rules`
+  body, not by the document that wrote it. `Branch::migrate`
   does not do it: a blank premise is a rule an author may still mean, and
   nothing stored says which document wrote it. A helper that retracts the
   rules a document replaces is open.
@@ -4938,7 +4982,7 @@ different layers in different documents (R46 to R48 agreed claims lose
   rule's premise meant the value elected across every layer. A fact of
   several relations takes no `:in`: split it into one fact a relation.
   An embedder calls nothing: no stored fact moves, and no
-  `Branch::upgrade_rules` is needed.
+  `Branch::migrate` is needed.
 
 ### A row that says a field is missing is held to the facts the read asks for
 
@@ -5145,12 +5189,12 @@ Why: a key is who its holder is, and nobody chose to share it.
   same user. A key it left readable by everyone is narrowed the first time its
   owner opens it with this one; there is nothing to run.
 
-### Breaking: `upgrade_rules` moves every rule, one that does not settle among them
+### Breaking: `migrate` moves every rule, one that does not settle among them
 
 [#1898](https://github.com/dialog-db/dialog-db/pull/1898), for [#1734](https://github.com/dialog-db/dialog-db/issues/1734).
 
 A stored rule that feeds itself, or two that feed each other, made
-`Branch::upgrade_rules` fail with "Inductive rules did not settle within 16
+`Branch::migrate` fail with "Inductive rules did not settle within 16
 rounds". None of the branch's rules moved, so none answered or fired. The
 upgrade's commit was judged as one whose author installs the rules it moves.
 
@@ -5178,7 +5222,7 @@ other from moving.
 #### Compatibility and migration
 
 - Nothing is stored in another form. A store whose upgrade failed so is
-  upgraded by running `Branch::upgrade_rules` again.
+  upgraded by running `Branch::migrate` again.
 
 ### Breaking: a read of a record by its members `:in ?layer` answers each layer's value
 
@@ -5443,7 +5487,7 @@ What this changes for you:
 - An older replica holds no declarations. Opening it with this release
   reads as before; `Branch::attributes` answers only what was declared
   since. The declarations of the rules it already holds are written by
-  the one-off upgrade C5-4 lands (`Branch::upgrade_rules`); until then an
+  the one-off upgrade C5-4 lands (`Branch::migrate`); until then an
   embedder can declare them with `Transaction::declare`.
 - An older release reading what this one writes ignores
   `dialog.attribute/*`: the names are reserved machinery, read by no
@@ -5521,7 +5565,7 @@ disagree the rule is a mistake, and its author is told of it.
 - Nothing stored is rewritten, no rule's identity moves, and there is nothing
   to run. A stored rule that ties a variable so is set aside on read:
   `dialog.rule/invalid` and `dialog.rule/error` say why, and every other rule
-  answers as before. `Branch::upgrade_rules` leaves it as it is and lists it
+  answers as before. `Branch::migrate` leaves it as it is and lists it
   in `RulesUpgraded::undecodable`. An older release still reads it and answers
   with the rounded number. To replace it, retract it and write the number or
   the type that was meant.
@@ -5723,7 +5767,7 @@ What this changes for you:
   spelling.
 - A rule with no map, one decoded from its stored body or stored by an
   earlier release, is said in its stored names, `?~1`, as before.
-  `Branch::upgrade_rules` writes no map.
+  `Branch::migrate` writes no map.
 - New: `dialog.source/invalid`, answered like `dialog.rule/invalid`: one
   row per map the branch holds and does not read (its names do not
   decode, or are none, it names a variable the rule's body does not hold,
@@ -6192,52 +6236,6 @@ Why: a value a person wrote after an effect fired went back to the effect's own,
 and a count grew by one for each replica. The same for an effect received again
 is [#1804](https://github.com/dialog-db/dialog-db/pull/1804).
 
-### An upgrade fires no rule for moving it
-
-[#1684](https://github.com/dialog-db/dialog-db/pull/1684), for [#1676](https://github.com/dialog-db/dialog-db/issues/1676).
-
-`Branch::upgrade_rules` moves the rules an earlier release stored. A moved
-rule counted as one just installed, so an inductive one fired over all that
-was stored: a value it had written, and a person had then changed, went back
-to the rule's own.
-
-What this changes for you:
-
-- What a person wrote after a rule fired is as they left it after the upgrade.
-- A fact that arrived since the replica last ran its rules, by a pull just
-  before the upgrade, still fires a moved rule, once.
-- A rule you install that the store did not hold still fires over what holds.
-- Call `Branch::upgrade_rules` before your application installs its rules. After
-  it, installing them again at each start fires nothing. A rule installed before
-  it still counts as new and fires over what holds, so an edit made to what it
-  had written is lost
-  ([#1859](https://github.com/dialog-db/dialog-db/issues/1859)). A moved rule that is withdrawn and then comes back is new,
-  and fires over what holds.
-- A peer that pulls an upgraded branch does not fire the moved rules over what
-  it holds either, nor do two replicas that each upgrade and then sync. A rule
-  that was edited after the upgrade is another rule, and fires as one.
-- What is written between opening the store on this release and the upgrade
-  fires a moved rule at the upgrade, once. The rule does nothing until then.
-  So does what a durable layer received meanwhile: at the next commit through
-  a stack that reads the layer.
-- An old rule that a peer on an earlier release installs again after your
-  upgrade is moved again, and does not fire over everything.
-- A rule that came by a pull in its old form after this replica first ran its
-  rules is new here when it is moved, and fires over what holds.
-- A rule an earlier release stored in a durable layer is still not moved, nor
-  reported: one that derives answers nothing until it is written again
-  ([#1702](https://github.com/dialog-db/dialog-db/issues/1702)).
-
-Why: an upgrade moves rules, and nobody asked it to run them.
-
-Compatibility: nothing new is synced. A replica records once for each branch, at
-its first commit, where the rules of an earlier release stopped: one write of a
-local cell, and no round trip. The same cell keeps what a moved rule has yet to
-run over of a durable layer. A store that a build before this one has already
-committed to has no such record, and there a moved rule goes on from the last
-commit. A peer on an older release that pulls an upgraded branch still fires the
-moved rules. What an earlier upgrade wrote back is not undone.
-
 ### Breaking: a rule reading through a constant that names nothing is refused, an integer type takes a natural for an integer, and a rule keeps what it needs written out
 
 [#1244](https://github.com/dialog-db/dialog-db/pull/1244) (fixes #1005,
@@ -6255,7 +6253,7 @@ Three faults of the rule engine:
   not negative, `{"type": {"int": {}}, ">=": 5}`, admitted nothing.
 - A rule that needs a relation derived (`needing`) lost the need when it
   was written as JSON or as its descriptor, and came back as another rule.
-  `Branch::upgrade_rules` renames a rule's layer that way.
+  `Branch::migrate` renames a rule's layer that way.
 
 What this changes for you:
 
@@ -6322,7 +6320,7 @@ writing it out and reading it back may not change it.
   its identity and answers as above. A rule keeps the body and the
   identity it had, one that needs a relation derived among them, so an
   older release reads of them what it read before. Nothing to run.
-- `Branch::upgrade_rules` renames a rule that needs a relation to the
+- `Branch::migrate` renames a rule that needs a relation to the
   identity of the rule with its need; a build before this one renamed it to
   the identity of the rule without. Two replicas that upgrade the same rule
   with the two builds hold two rules, one of them needing nothing.
@@ -7585,10 +7583,10 @@ both fired.
 - A branch written by an unreleased build holds each named effect under
   another entity than it has now. Until it is upgraded such an effect does
   not fire, is reported under `dialog.rule/invalid`, and is still found by its
-  name to retract it. `Branch::upgrade_rules` moves it, and its name with it.
+  name to retract it. `Branch::migrate` moves it, and its name with it.
   A stored name that no keyword spells, which only a peer can have written, is
   left out and listed in `RulesUpgraded::misnamed`; the rule moves without it.
-- `Branch::upgrade_rules` moves what is said of a rule under `dialog.meta/`
+- `Branch::migrate` moves what is said of a rule under `dialog.meta/`
   with any rule it moves. A fact of a relation of your own about the rule,
   `@my/tag`, stays on the entity it was written on.
 
@@ -8080,7 +8078,7 @@ What this changes for you:
   once-used layer variable was a blank, so a rule stored from `(max ?l)
   :in ?layer` decodes as the rule `(max ?l) :in _` compiles to now, under
   the same identity, and goes on electing across every layer. It needs
-  no `Branch::upgrade_rules`. Submitting the document again compiles the
+  no `Branch::migrate`. Submitting the document again compiles the
   per-layer rule, under a new identity, beside the stored one until that
   one is withdrawn. A rule built through the Rust API reading so is the
   same case: its body holds the blank, and it keeps its identity and its
@@ -9446,7 +9444,7 @@ What this changes for you:
 
 - `dialog_query::notation` (new) names every relation the notation names for itself under `dialog.n` (`REPORTED`, `ROW`, `DERIVED`, `FOLDED`, …), and the notation names none of its own, and it lists their families: `STORED`, the ones a stored rule concludes (`c`, a concept's derived fields; `f`, a fold's count), and `LAID`, the ones only a laid rule concludes or no rule does (a select's report and row, a view layer's rows, what `Live` writes on the overlay, the words of its expansions). `is_laid_only(attribute)` tells them apart; a family not in `STORED` is laid.
 - A commit writing a deductive rule that concludes a laid-only relation is refused, `CommitError::InvalidRule` with `RuleError::Reserved`, and nothing is written. One a peer stored is set aside and reported under `dialog.rule/invalid` and `dialog.rule/error` (`reserved`) and answers nothing; every other rule answers as before. A read that reaches such a rule says it left it out (`Entry::RuleSkipped`, `reserved`), a read of the laid-only relation itself included.
-- `Branch::upgrade_rules` sets such a rule aside as it does a deduction into a layer: moved or rewritten as machinery, listed in `RulesUpgraded::set_aside`, reported, and retractable. It no longer fails the upgrade of every other rule.
+- `Branch::migrate` sets such a rule aside as it does a deduction into a layer: moved or rewritten as machinery, listed in `RulesUpgraded::set_aside`, reported, and retractable. It no longer fails the upgrade of every other rule.
 - A notation read that leaves out such a rule says so in its author's terms: `LeftOut::Rule` has a new field, `laid`, true when the rule was left out because it concludes a relation the notation keeps for itself, and the warning then names the relation the read asked for and says the rule also concludes one the notation keeps. No warning the notation gives names a relation under `dialog.n`. Code that builds `LeftOut::Rule` or matches it without `..` must add the field.
 - No stored fact answers a query's read of a laid-only relation either: a read through a branch, a stack or a query, the relation named or not (an entity's every fact, a prefix, a range), answers none. `Branch::claims()`, the raw index, still returns what is stored there, a peer's fact included. A commit writing one, into the primary, a durable or session layer or a channel, through a branch or a stack, is refused, `CommitError::Fact(ReservedRelation)`, and writes nothing; so is an inductive rule whose head writes one into any layer, and a firing that would land one is set aside. A read of a laid-only relation answers what the rules laid over it derive and no stored fact, so one a peer wrote changes nothing a select answers.
 - A rule laid over a query (`query().with(rule)`) or on a session overlay may conclude one, as the notation's own report rules do.
@@ -9455,7 +9453,7 @@ Why: no stored data, a rule or a fact, a writer's or a peer's, may change what a
 
 #### Compatibility and migration
 
-- A rule an earlier replica stored concluding a relation under `dialog.n` other than a concept's derived field or a fold's count is set aside on upgrade to this release and reported, and every other rule answers as before; `Branch::upgrade_rules` moves it as it moves any rule and lists it in `RulesUpgraded::set_aside`. A fact a replica holds under such a relation is kept, and no read answers it. No release stored such a rule of its own: the notation lays its report rules and never commits them. An older release reads what this one writes as before.
+- A rule an earlier replica stored concluding a relation under `dialog.n` other than a concept's derived field or a fold's count is set aside on upgrade to this release and reported, and every other rule answers as before; `Branch::migrate` moves it as it moves any rule and lists it in `RulesUpgraded::set_aside`. A fact a replica holds under such a relation is kept, and no read answers it. No release stored such a rule of its own: the notation lays its report rules and never commits them. An older release reads what this one writes as before.
 
 ### A host names the commands it serves, and a send only the host reads is not warned of
 
@@ -9543,13 +9541,13 @@ What this changes for you:
 - A deduction whose head names a layer, `:in session:draft`, `:in :session`, `:in :memory` or `:in ?l`, or concludes a claim declared in a layer other than the channel, is refused at the check, `Error::Placed` (new), nothing installed. One concluding into a channel stays `Error::Concluded`. Write `(assert …)`, an inductive rule, where a write goes into a layer; an inductive rule's `:in`, `channel:outbox` included, is accepted as before.
 - Dialog-DB refuses the same deductions past the notation: a deductive rule whose head names a layer other than a channel, a constant (`session:x`, `memory:`) or a variable a premise binds, is no rule, `RuleError::Placed` (new, kind `placed`); one naming a channel stays `RuleError::ChannelConclusion`. A refusal names a variable layer as its author wrote it, `?layer`, read from the source map kept beside the rule. A local commit writing one is refused, `CommitError::InvalidRule`, and nothing is written; one a peer wrote is set aside and reported under `dialog.rule/invalid` and `dialog.rule/error`, and answers nothing, while every other rule answers as before.
 - A rule laid over a query by its caller, `query().with(rule)`, that is no rule here because it concludes into a layer (a channel or any other) or concludes an attribute Dialog-DB keeps, fails the query, `EvaluationError::RefusedRule` (new), where it answered rows or none. A rule a peer synced is set aside and reported, never refused.
-- `RulesUpgraded::set_aside` (new) lists the rules `Branch::upgrade_rules` renamed and wrote that the branch sets aside.
+- `RulesUpgraded::set_aside` (new) lists the rules `Branch::migrate` renamed and wrote that the branch sets aside.
 
 Why: what is accepted runs; a deduction into a layer was accepted and then answered nothing, or answered as though the fact were stored.
 
 #### Compatibility and migration
 
-- v0.5.0 let a deductive rule conclude into its loopback, `control:`, and stored it. `Branch::upgrade_rules` renames `control:` to `channel:` in every rule, so such a deduction now concludes into the channel, which a deduction may not. The upgrade still renames it and writes the renamed rule under its identity (as machinery, past the commit's check), retracting the old body as for every renamed rule; the branch sets it aside, reports it under `dialog.rule/invalid` and `dialog.rule/error` (`channel-conclusion`), and every other rule answers as before. It is listed in `RulesUpgraded::set_aside`. An embedder that wants what it derived writes it again as an inductive rule, `(assert … :in channel:)`, and may retract the set-aside rule. A deduction a v0.5.0 replica stored concluding into another layer, `session:`, `memory:` or one a variable binds, is no rule on this release either: the branch sets it aside and reports it (`placed`), and every other rule answers as before. The upgrade does not rewrite it unless it also names `control:`, in which case it is renamed, written and set aside as above, and listed in `RulesUpgraded::set_aside`. An older release reads what this one writes as before; this one writes no such rule.
+- v0.5.0 let a deductive rule conclude into its loopback, `control:`, and stored it. `Branch::migrate` renames `control:` to `channel:` in every rule, so such a deduction now concludes into the channel, which a deduction may not. The upgrade still renames it and writes the renamed rule under its identity (as machinery, past the commit's check), retracting the old body as for every renamed rule; the branch sets it aside, reports it under `dialog.rule/invalid` and `dialog.rule/error` (`channel-conclusion`), and every other rule answers as before. It is listed in `RulesUpgraded::set_aside`. An embedder that wants what it derived writes it again as an inductive rule, `(assert … :in channel:)`, and may retract the set-aside rule. A deduction a v0.5.0 replica stored concluding into another layer, `session:`, `memory:` or one a variable binds, is no rule on this release either: the branch sets it aside and reports it (`placed`), and every other rule answers as before. The upgrade does not rewrite it unless it also names `control:`, in which case it is renamed, written and set aside as above, and listed in `RulesUpgraded::set_aside`. An older release reads what this one writes as before; this one writes no such rule.
 
 ### Breaking: "no rule reads this command" is said only where it is known; a refusal says what was written; a printed record orders its keys by name
 
@@ -9631,7 +9629,7 @@ Why: what is accepted runs, and data never breaks a working system (`.claude/rul
 
 #### Compatibility and migration
 
-- Nothing stored changes shape and nothing is rewritten. v0.5.0 admitted the whole of `dialog.rule/` from an application, so a replica may hold `dialog.rule/x` or a stored report under `dialog.rule/` that an application or a peer wrote (v0.5.0 itself stored only `source`, `conclusion`, `derives`, `reads`, `induces` and `on`). It keeps it; it arrives by sync past the gate, is read as a fact, and breaks no rule. Only a local commit writing one is refused. `Branch::upgrade_rules` withdraws one under an entity it retires, as machinery; a v0.5.0 replica that stored a deductive rule concluding a reserved attribute finds it reported as invalid and answering nothing.
+- Nothing stored changes shape and nothing is rewritten. v0.5.0 admitted the whole of `dialog.rule/` from an application, so a replica may hold `dialog.rule/x` or a stored report under `dialog.rule/` that an application or a peer wrote (v0.5.0 itself stored only `source`, `conclusion`, `derives`, `reads`, `induces` and `on`). It keeps it; it arrives by sync past the gate, is read as a fact, and breaks no rule. Only a local commit writing one is refused. `Branch::migrate` withdraws one under an entity it retires, as machinery; a v0.5.0 replica that stored a deductive rule concluding a reserved attribute finds it reported as invalid and answering nothing.
 - A premise-less write written again in its place runs again: `(assert X) (retract X) (assert X)` in one document leaves `X` (90a316421). The check had kept one of two equal premise-less writes, so the last assert was lost.
 
 ### What a handler sends is typed by whatever binds it, a list may not hold the variable it is equated to, and `view` is no word of the notation
@@ -10629,7 +10627,7 @@ What this changes for you:
 - `control:` is now `channel:`, with no alias: `CONTROL` is `CHANNEL`,
   and `control_layer()` is `channel_layer()`. Rename `in: "control:"` in
   rule descriptors and `.at(control_layer())` in writes. A rule already
-  stored naming `control:` is renamed by `Branch::upgrade_rules` (see
+  stored naming `control:` is renamed by `Branch::migrate` (see
   Compatibility and migration).
 - A channel is named `channel:<name>`. `Stack::channel` refuses any other
   name with `CommitError::InvalidPlacement`, and `Stack::arrivals` and
@@ -10729,7 +10727,7 @@ What this changes for you:
   `session:<name>`, and a channel `session:` declares or records the
   revision of under a name other than `channel:<name>`, the earlier
   loopback `control:` among them.
-- `Branch::upgrade_rules` renames `control:` to `channel:`, and
+- `Branch::migrate` renames `control:` to `channel:`, and
   `control:<name>` to `channel:<name>`, in every stored rule naming one
   as a layer, in each of the places above, and in a `starts-with`
   prefix testing a layer variable. It lists each in the new
@@ -10744,7 +10742,7 @@ What this changes for you:
   or the other way. Each comes as an `OrderedLayer { bound, was, is,
   held }`: the bound, a constant or one an equality, a `coalesce` or
   `dialog/revision-slot` sets the bound's variable to, both names, and
-  whether it held of the old one. `Branch::upgrade_rules` renames no
+  whether it held of the old one. `Branch::migrate` renames no
   bound. A comparison whose truth does not change (`?at <= control:`
   holds of `channel:` too) is not listed. The loopback is weighed for
   every rule, so a rule written on this release ordering a layer against
@@ -10755,7 +10753,7 @@ What this changes for you:
   rule can hold, by name, with its schema. New `holds(of, with)` on
   `LessThan`, `AtMost`, `GreaterThan` and `AtLeast`: whether the
   comparison holds of two values, as it judges a row.
-- New `RulesUpgraded::unknown_layers`: `Branch::upgrade_rules` leaves a
+- New `RulesUpgraded::unknown_layers`: `Branch::migrate` leaves a
   rule naming any other layer under no scheme (`mail:box`) as it is, and
   lists it with the layer it names, rather than failing the whole
   upgrade. Where it shares its entity with bodies that move, the entity
@@ -10789,7 +10787,7 @@ the layer itself.
   or a premise's term, in any body format, written there or arrived by
   sync. Until the upgrade runs, such a rule reads nothing from the
   loopback and writes nothing into it, and committing it again is
-  refused with `CommitError::UnknownLayer`. Run `Branch::upgrade_rules`:
+  refused with `CommitError::UnknownLayer`. Run `Branch::migrate`:
   it retracts each such body and asserts the rule naming `channel:` or
   `channel:<name>`, lists it in `RulesUpgraded::renamed`, and the rule
   reads and writes the loopback again. The layers a rule names are part
@@ -10806,7 +10804,7 @@ the layer itself.
   differently: `?at >= control:` held of the loopback and does not now,
   `?at < control:` did not and does now, and so for a bound between the
   two names (`?at >= cm:`), and for a bound a tie sets (`?b == control:`
-  beside `?at >= ?b`). `Branch::upgrade_rules` lists each such rule in
+  beside `?at >= ?b`). `Branch::migrate` lists each such rule in
   `RulesUpgraded::ordered_layers`, which way each comparison held, and
   its author rewrites the bound. `?at <= control:` holds of both names
   and is not listed.
@@ -10820,7 +10818,7 @@ the layer itself.
   another name (`mail:box`) stays stored. It reads nothing from that
   layer and writes nothing into it until its author replaces it:
   committing it again is refused with `CommitError::UnknownLayer`, and
-  `Branch::upgrade_rules` leaves it as it is and lists it in
+  `Branch::migrate` leaves it as it is and lists it in
   `RulesUpgraded::unknown_layers`, every run. An earlier release stored
   rules that differ only in the layer they name under one entity; where
   such a rule shares its entity with one the upgrade moves (naming
@@ -11488,7 +11486,7 @@ Why: a computed 0.1 + 0.2 should find the same fact as a literal 0.3.
   before holds the set without decimals: it reads back as it was, keeps
   its identity and reads no decimal. Resubmitting it stores it a second
   time, and the two run side by side, the old one answering no decimal,
-  until the old one is retracted. `Branch::upgrade_rules` does not merge
+  until the old one is retracted. `Branch::migrate` does not merge
   them: the old body is stored under its own identity. Nothing is
   rewritten.
 - A number with more than 271,291 places after the point that a replica
@@ -13989,7 +13987,7 @@ with its own identity, evaluated apart. The design has two forms,
   This release reads such a body as the set of writes of its fields,
   and it means what it meant, but under an entity that is not its
   identity now, so the rule is inert (it neither derives nor fires)
-  until `Branch::upgrade_rules` runs, and `dialog.rule/error` and
+  until `Branch::migrate` runs, and `dialog.rule/error` and
   `dialog.rule/invalid` answer it as `older` (`RuleError::Older`, with
   the format it is stored in), not `forged`: only a body in format 6
   under an entity that is not its identity is forged. The upgrade reinstalls
@@ -13999,7 +13997,7 @@ with its own identity, evaluated apart. The design has two forms,
   release wrote.
 - A stored rule of a concept whose head has two fields over one
   cardinality-one attribute no longer compiles: it is refused as
-  `ConflictingWrites` when read, stays inert, and `upgrade_rules` leaves
+  `ConflictingWrites` when read, stays inert, and `migrate` leaves
   it where it is, listed under `RulesUpgraded::undecodable`. Nothing is
   rewritten; its author writes the rule again with one value per cell.
 - The previous release does not read a format 6 body: it refuses it as
@@ -14141,7 +14139,7 @@ What this changes for you:
   in it does.
 - A rule the previous release stored with one of those refused types
   derived rows there, and derives none here: its body no longer
-  decodes, so the rule is inert, and `Branch::upgrade_rules` lists it
+  decodes, so the rule is inert, and `Branch::migrate` lists it
   under `undecodable`. The shapes are a type bounded past an infinity,
   or at it (see above), integer bounds out of order
   (`{int} >= 5 <= 3`), and a type of naturals bounded below zero
@@ -14168,12 +14166,12 @@ What this changes for you:
   `dialog.rule/error` with a diagnostic that begins `ill-typed:` and
   says which bounds are refused, and under `dialog.rule/invalid` with
   the same reason, begun `undecodable:`.
-- `Branch::upgrade_rules` never fails a branch over one body. A body
+- `Branch::migrate` never fails a branch over one body. A body
   that decodes as a rule whose body, as this release writes it, a
   commit would refuse is listed under `undecodable` and left in place,
   with its indexes, and every other rule is upgraded. Before, such a
   body made the upgrade fail and nothing on the branch was upgraded.
-- `Branch::upgrade_rules` also keeps a body it does not move, with
+- `Branch::migrate` also keeps a body it does not move, with
   every index under its entity, where that entity holds other bodies
   that do move: bytes that decode as no rule or as a refused rule
   (listed under `undecodable`), or a body no rewriting reads with its
@@ -14192,12 +14190,12 @@ reordered or extended, and a rule's identity must not depend on them.
   that spelling. This release reads such a body as the rule it was, but
   its identity is now computed from the names, so it is not the entity
   the body is under, and the rule is inert (no read finds it, no commit
-  fires it) until `Branch::upgrade_rules` runs. The upgrade reinstalls
+  fires it) until `Branch::migrate` runs. The upgrade reinstalls
   it under its identity, in the bytes this release writes, every bound
   included (one past 64 bits as its digits), and withdraws its rule
   facts from the earlier entity. The body format
   number does not change (4, or 5 for a rule holding a pattern). An
-  embedder runs `Branch::upgrade_rules` on each branch after upgrading,
+  embedder runs `Branch::migrate` on each branch after upgrading,
   and again after pulling rules a replica on the previous release
   wrote. A rule retracted on this release before the upgrade runs stays
   retracted: the retraction withdraws the earlier body, found through
@@ -14208,7 +14206,7 @@ reordered or extended, and a rule's identity must not depend on them.
   inert there.
 - A body the previous release stored whose type is bounded by the
   infinity at the end of its side (`<= inf`, `< inf`, which it wrote)
-  is read as the rule without that bound. `Branch::upgrade_rules`
+  is read as the rule without that bound. `Branch::migrate`
   reinstalls it under that rule's identity, in that rule's body, lists
   it under `reinstalled`, and it derives the rows it derived there. The
   identity of `{int} <= inf` is now the identity of `{int}`, so a branch
@@ -14219,7 +14217,7 @@ reordered or extended, and a rule's identity must not depend on them.
 - A body the previous release stored whose type is bounded at or past
   an infinity (`>= inf`, `> inf`, which it wrote) no longer decodes:
   the rule it holds is refused when it compiles, as above.
-  `Branch::upgrade_rules` lists its entity under `undecodable` and
+  `Branch::migrate` lists its entity under `undecodable` and
   leaves the body and its indexes in place, and upgrades every other
   rule. On the previous release the rule derived by where its type
   sat, as above (`{float} >= inf`
@@ -14228,7 +14226,7 @@ reordered or extended, and a rule's identity must not depend on them.
   derives none here: its rows vanish on upgrade. Its author drops the
   bound.
 - A body the previous release stored with a bounded type is reinstalled
-  by `Branch::upgrade_rules` as every other body it stored is, in the
+  by `Branch::migrate` as every other body it stored is, in the
   one spelling of its bounds this release writes, whatever integer type
   the previous release recorded for a bound. No release stored a named
   bound in another spelling: only a build of this change before its
@@ -14236,13 +14234,13 @@ reordered or extended, and a rule's identity must not depend on them.
   another integer type than its value takes, a whole bound as a float
   on a type with an integer member, or an integer bound on a type whose
   only number is the float. Such a body is under the rule's identity
-  already, and `Branch::upgrade_rules` rewrites it in place, listing its
+  already, and `Branch::migrate` rewrites it in place, listing its
   entity under `rewritten`.
 - A body the previous release stored whose type is refused as above
   (integer bounds out of order, or naturals bounded below zero, whole
   or as a float, with no member but numbers and no absence) no longer
   decodes: the rule it holds is refused when it compiles.
-  `Branch::upgrade_rules` lists its entity under `undecodable` and
+  `Branch::migrate` lists its entity under `undecodable` and
   leaves the body and its indexes in place, inert, and upgrades every
   other rule. Under the previous release it derived by where its type
   sat, as above (`{uint} < 0` in a `type` constraint every natural,
@@ -14256,7 +14254,7 @@ reordered or extended, and a rule's identity must not depend on them.
   rules that differ only in the layer they read shared there) beside
   one that does not: bytes that decode as no
   rule, a body this release refuses, or one no rewriting reads.
-  `Branch::upgrade_rules` installs each body that moves under its own
+  `Branch::migrate` installs each body that moves under its own
   identity and withdraws it, alone, from that entity; the other body
   stays there with every index under the entity, listed under
   `undecodable` or `unmapped`, and a second upgrade writes nothing.
@@ -14598,7 +14596,7 @@ apart (C5-2b), a cycle takes one.
   left say, or is not found, so another rule of its cycle may be the one
   set aside. No read or save fails for it, and replicas holding the same
   facts answer alike. Asserting the rule again counts it from then.
-- `Branch::upgrade_rules` and `Branch::migrate` run on such a replica as
+- `Branch::migrate` and `Branch::migrate` run on such a replica as
   on any other, and move every rule. Run one of them where an older
   release stored the rules under another identity, as after any such
   change: until then those rules are inert, and count toward no cycle.
@@ -14618,7 +14616,7 @@ apart (C5-2b), a cycle takes one.
   relation in one read, a typed read dropping the values its type does
   not read.
 - Embedders: this change adds nothing to run beside
-  `Branch::upgrade_rules`. Match no longer on `QuarantineReason::Unlike` or `RuleError::Unlike`; match
+  `Branch::migrate`. Match no longer on `QuarantineReason::Unlike` or `RuleError::Unlike`; match
   `TypedRecursion` where a quarantine reason or a rule error is matched
   exhaustively, and `RuleError::NeedsUnread` and
   `RuleError::NeedsUnlisted` where a rule error is.
@@ -14881,7 +14879,7 @@ What this changes for you:
 - An attribute premise's `in` was already part of its rule's identity;
   nothing changes for it.
 - An attribute's and a concept's identities do not change.
-- `Branch::upgrade_rules` reinstalls each body stored under an entity
+- `Branch::migrate` reinstalls each body stored under an entity
   that is not its identity under its own, and no longer drops a second
   body stored under the same entity. It withdraws every rule fact it
   moves before it installs anything, so a rule moved onto an entity the
@@ -14901,7 +14899,7 @@ What this changes for you:
   of the commit is in: retracting any one body of a rule leaves nothing
   of it, and retracting the last body under an entity leaves no index
   there. A body there that reads as another rule (one the release
-  before stored under that entity, which `Branch::upgrade_rules` moves)
+  before stored under that entity, which `Branch::migrate` moves)
   is left, with the index facts it writes, which rules that conclude
   alike share, whatever the commit retracts. Under an entity that also
   holds a body this release cannot read, only the index facts the
@@ -14916,7 +14914,7 @@ their body is stored under, or one replaces the other and neither fires.
 
 - A rule naming a layer that an earlier release stored is under its
   previous entity, which is not its identity now, so it is inert (no
-  read finds it, no commit fires it) until `Branch::upgrade_rules` runs.
+  read finds it, no commit fires it) until `Branch::migrate` runs.
   The upgrade retracts its rule facts from the previous entity and
   asserts it under its identity. Two or more bodies under one entity are
   each moved; where one of them is the rule reading in any layer, which
@@ -14942,10 +14940,10 @@ their body is stored under, or one replaces the other and neither fires.
   with a body it did not write (58 naming no layer, 2 naming constant
   layers alone and 4 naming a variable one). (Before rules named their
   types, above, it was 70: six more now have another entity, which the
-  names of their types give them, and `Branch::upgrade_rules`
+  names of their types give them, and `Branch::migrate`
   reinstalls them there.) An older replica holds the
   earlier body under that entity, and this release reads it as the
-  rule, which fires. `Branch::upgrade_rules` lists such an entity under
+  rule, which fires. `Branch::migrate` lists such an entity under
   `rewritten`, withdraws the earlier body and leaves the one this
   release writes, with its indexes; a second run finds nothing.
   Installing the rule again before the upgrade adds this release's body
@@ -14958,7 +14956,7 @@ their body is stored under, or one replaces the other and neither fires.
   with them, and the upgrade does not install it again. A body that
   arrived without its indexes (a sync cut short) is indexed nowhere, so
   a retraction made before the upgrade does not find it, and the
-  upgrade installs the retracted rule again. Run `Branch::upgrade_rules`
+  upgrade installs the retracted rule again. Run `Branch::migrate`
   before retracting a rule whose identity moved, or retract it again
   after the upgrade. A rule retracted on the earlier release
   left that release's body of any rule stored beside it under its
@@ -14968,19 +14966,19 @@ their body is stored under, or one replaces the other and neither fires.
 - A rule naming no layer whose premise reads two fields of one
   attribute, or whose labelling the earlier release cut off, may be
   under an entity that is not its identity now: it is inert in the same
-  way until `Branch::upgrade_rules` moves it, in its new canonical body.
+  way until `Branch::migrate` moves it, in its new canonical body.
   So may a rule with a premise written more than once, including two
   premises that differ only in variables each uses once, in the names
   they give their concept's fields or layer slots, or in their
   descriptions. Run
-  `Branch::upgrade_rules` after upgrading whether or not your rules name
+  `Branch::migrate` after upgrading whether or not your rules name
   a layer. Other rules naming no layer are left as they are; tests pin
   the entities and body bytes of rules naming no layer, or only
   constant ones.
 - A stored rule whose head writes into a variable layer its body binds
   nowhere no longer compiles, nor does a stored inductive rule whose
   head writes into a blank layer or a variable its body binds to no
-  entity (39 of a review's corpus of 3000 rules): `Branch::upgrade_rules` lists it under
+  entity (39 of a review's corpus of 3000 rules): `Branch::migrate` lists it under
   `undecodable` and leaves it in place, where it stays inert. So does a
   stored rule too symmetric to name within the labelling's bound
   (`TypeError::Unlabellable`), such as one of four or more alike parts
@@ -14992,7 +14990,7 @@ their body is stored under, or one replaces the other and neither fires.
   a rule naming a layer, and a rule naming none that moved (a premise
   reading two fields of one attribute, a labelling the earlier release
   cut off, a premise written more than once).
-- A replica on the earlier release must not run `Branch::upgrade_rules`
+- A replica on the earlier release must not run `Branch::migrate`
   once a replica on this release has written a rule that moved, whether
   it names a layer or not. The earlier release decodes those bodies,
   finds them under an entity that is not the identity it computes, and
@@ -15001,7 +14999,7 @@ their body is stored under, or one replaces the other and neither fires.
   only in their layer are again two bodies under one entity and neither
   fires; for a rule naming none, the entity it gave the rule, where this
   release does not look. Sync carries that state to replicas on this
-  release, where `Branch::upgrade_rules` has to run again.
+  release, where `Branch::migrate` has to run again.
 
 ### A commit's writes on one force-split run of the tree re-shape it once
 
@@ -15274,7 +15272,7 @@ premise it refuses and why.
 
 - Nothing is rewritten, and no format or identity moves: an older
   release reads what this one writes. The entries are written when a
-  rule is asserted and never recomputed, and `Branch::upgrade_rules`
+  rule is asserted and never recomputed, and `Branch::migrate`
   leaves a current-format body as it is. A rule an earlier release
   stored with a constant direct read therefore still has no entry for
   that relation after the upgrade, and still does not wake on it. To fix
@@ -15508,12 +15506,12 @@ Why: what is written differently and means one thing has one identity.
 
 - A stored rule whose identity moves is under an entity that is not its
   identity now, so it answers nothing on this release and is reported under
-  `dialog.rule/error` until `Branch::upgrade_rules` is run, which installs it
+  `dialog.rule/error` until `Branch::migrate` is run, which installs it
   again under its identity, once where both spellings were stored. One that
   arrives later from a peer that has not upgraded is set aside the same way
   and changes no answer. The format of a body is as it was.
   Opening a branch does not run the upgrade: an embedder calls
-  `Branch::upgrade_rules`, or `Branch::migrate`, which includes it. A replica
+  `Branch::migrate`, or `Branch::migrate`, which includes it. A replica
   that never does loses what such a rule concludes or writes until the rule is
   submitted again.
 - An effect whose identity moves does not fire until the upgrade. The upgrade
@@ -16057,7 +16055,7 @@ rule.
 #### Compatibility and migration
 
 - 0.5.0 stored such rules with the field's binding, under entities this
-  release does not give them. `Branch::upgrade_rules` reinstalls each
+  release does not give them. `Branch::migrate` reinstalls each
   as the rule with the field left out, under its identity here.
 
 ### A comparison with a constant narrows the scan of a concept's field
@@ -16210,7 +16208,7 @@ and the body stores that spelling. A concept premise drops an optional
 field it binds to a blank, so a premise binding an optional field to a
 variable nothing else reads was stored as a body that decoded to another
 rule: the rule without the field, under another identity. A commit
-refused such a rule as forged (#903), and `Branch::upgrade_rules`
+refused such a rule as forged (#903), and `Branch::migrate`
 refused to reinstall one an earlier release stored. Such a variable now
 keeps its name in the identity and the body, as it did before #893, so
 the body decodes to the rule it was stored as.
@@ -16218,7 +16216,7 @@ the body decodes to the rule it was stored as.
 What this changes for you:
 
 - A rule whose premise binds an optional field to a variable used once
-  can be asserted in a transaction again, and `upgrade_rules`
+  can be asserted in a transaction again, and `migrate`
   reinstalls the 0.5.0 bodies of such rules instead of failing.
 - Such a rule has the identity it had before #893, and moves from the
   one #893 gave it. A variable used once on a required field, or on no
@@ -16234,7 +16232,7 @@ On an optional field a blank drops the field from the premise.
 #### Compatibility and migration
 
 - 0.5.0 stored such a rule with the variable named, under an entity
-  this release does not give it. `Branch::upgrade_rules` reinstalls it
+  this release does not give it. `Branch::migrate` reinstalls it
   under its identity here; before this fix that upgrade failed, refused
   as forged.
 
@@ -17518,7 +17516,7 @@ release's (`attribute_uri_v2`, `concept_identity_v2`,
 `rule_identity_v2`). 0.2.0 computed identities of its own, which nothing
 reproduces; no embedder is known to hold them. Rule identities of
 generations 0 and 1 are not exported: no fact holds a rule's identity as
-a value, and `Branch::upgrade_rules` finds an earlier rule by the entity
+a value, and `Branch::migrate` finds an earlier rule by the entity
 it is stored under.
 
 What this changes for you:
@@ -18228,7 +18226,7 @@ dropping that scope.
   Nothing is rewritten automatically. An embedder runs nothing.
 - Rule body format 5: what a replica holds is unchanged. A rule that
   holds no pattern is written in format 4 as before, under the entity it
-  had, so nothing is rewritten on upgrade, and `Branch::upgrade_rules`
+  had, so nothing is rewritten on upgrade, and `Branch::migrate`
   leaves a format 4 or format 5 body as it is (it still rewrites a body
   below format 4, into format 4). A rule that holds a pattern is written in
   format 5. A release that reads up to format 4, which is every build of
@@ -18309,7 +18307,7 @@ does not read, of the rule's entity, valued with the reason. The reason
 begins with its kind:
 
 - `older:` the body is in a format before this release's, which
-  `Branch::upgrade_rules` rewrites;
+  `Branch::migrate` rewrites;
 - `newer:` the body is in a format after this release's, which a newer
   release reads;
 - `undecodable:` the bytes do not decode as a rule, followed by what
@@ -18440,7 +18438,7 @@ An attribute spelled with a ranking pick, `select`, the entity spelling
 0.3 to 0.5 wrote (`"pick": "top:"`), or a list of relations under
 `the` is refused by name, so a definition in the format those releases
 wrote is never read with another meaning. A rule
-those releases stored is inert until `Branch::upgrade_rules` rewrites
+those releases stored is inert until `Branch::migrate` rewrites
 it (see Compatibility and migration).
 
 What this changes for you:
@@ -18637,7 +18635,7 @@ and names the rule.
   written by an unreleased build may hold folds under names of the earlier
   kind: each is set aside with the definitions that read it, and
   `dialog.rule/error` lists both. Store those definitions again and they
-  answer; `Branch::upgrade_rules` does not rename them, and the folds set
+  answer; `Branch::migrate` does not rename them, and the folds set
   aside can be retracted. An earlier unreleased build reads the new names,
   since it checks none.
 - A rule that writes a narrower listing, or one in another order, into a claim's is stored as any rule is. Nothing is rewritten, an older release reads and runs such a rule, and there is nothing to run.
@@ -18690,10 +18688,10 @@ and names the rule.
   release reads such a fact as any other, and refuses to write one.
 - A rule body in format 4 or 5 read strictly: one holding a key this
   release does not know is `Undecodable`. 0.5.0 wrote format 3, which
-  reads as it did, and `Branch::upgrade_rules` migrates it. Unreleased
+  reads as it did, and `Branch::migrate` migrates it. Unreleased
   builds between 0.5.0 and #932 wrote, for a premise leaving an optional
   field blank, a format 4 or 5 body that still binds the field: it is
-  refused as `Undecodable`, `upgrade_rules` reports it undecodable, and
+  refused as `Undecodable`, `migrate` reports it undecodable, and
   its rule has to be installed again.
 - A credential, site secret or certificate save on the filesystem:
   nothing stored is rewritten and the layout is unchanged. Each file
@@ -18755,13 +18753,13 @@ and names the rule.
   `forged`, is answered under `dialog.rule/error` and
   `dialog.rule/invalid` and listed in the report of a query that reaches
   it, and derives nothing and fires at no commit until
-  `Branch::upgrade_rules` reinstalls it under its new entity. A body
+  `Branch::migrate` reinstalls it under its new entity. A body
   0.5.0 or earlier stored, holding such a rule, is judged `older` and is
   reinstalled by the same upgrade, as other older bodies are. A rule
   with no such variable is not touched. A build of `main` from before
   this change reads what this one writes: the body spells the variable
   as a blank, which both releases hash alike. 0.5.0 reads neither
-  format. Run `Branch::upgrade_rules`.
+  format. Run `Branch::migrate`.
 - A claim this replica cannot read yet: nothing stored is rewritten on
   upgrade, and no identity moves. A replica that holds one reads its cell
   as if it were absent; the first cardinality-one write to the cell
@@ -18791,7 +18789,7 @@ and names the rule.
   says `list` for a tuple, in a pattern, in the type of a variable (one that
   lists every type among them) or in the type of an attribute, reads as a rule
   over lists, which its entity does not name: it is set aside, reported under
-  `dialog.rule/invalid`, and left so by `Branch::upgrade_rules`, which reports
+  `dialog.rule/invalid`, and left so by `Branch::migrate`, which reports
   it as undecodable. Save it again. A stored declaration of an attribute typed
   `composite:list` is no longer the attribute its entity names either. A
   stored rule that folds with `list` keeps its entity and concludes what it
@@ -18800,7 +18798,7 @@ and names the rule.
 - A rule reading by key or by a pattern with a constant `deduced`, or with a
   field conforming to a concept, as a build of 0.6 stored it: where its entity
   moved, the body is set aside and reported under `dialog.rule/invalid`, and
-  answers nothing until `Branch::upgrade_rules` installs it under its own
+  answers nothing until `Branch::migrate` installs it under its own
   entity. 0.5.0 has neither `deduced` nor reads by key or pattern; its rules
   over a conformed concept move on the upgrade as every rule of it does.
   Nothing is rewritten without the upgrade, and a build from before sets such
@@ -18868,7 +18866,7 @@ and names the rule.
   it, so until every replica upgrades a mixed fleet differs in what the
   rule derives. The author re-authors the rule (reads the body field as
   the head's type, or declares the head as the body's), which gives it
-  a new identity. `Branch::upgrade_rules` leaves it as it is and lists
+  a new identity. `Branch::migrate` leaves it as it is and lists
   it in `RulesUpgraded::undecodable`.
 - A claim one round of induction both retracts and asserts: nothing
   stored changes shape, no identity moves and nothing is rewritten on
@@ -18899,7 +18897,7 @@ and names the rule.
   own format and only under the identity it gives it now,
   so every such rule is inert: it derives nothing, fires at no commit,
   and no read fails over it. Nothing is rewritten on upgrade.
-  `Branch::upgrade_rules` (or `Branch::migrate`) is what an embedder
+  `Branch::migrate` (or `Branch::migrate`) is what an embedder
   runs: it rewrites each rule whose attributes read under `last` or
   `all` (spelled, or implied by a plain attribute) into cardinality one
   or many, asserts it in format 4 under its identity now, and retracts

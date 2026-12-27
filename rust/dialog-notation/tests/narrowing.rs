@@ -865,9 +865,10 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
             if upgrade {
                 let upgraded = notebook
                     .branch
-                    .upgrade_rules()
+                    .migrate()
                     .perform(&notebook.operator)
-                    .await?;
+                    .await?
+                    .rules;
                 assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
             }
             if retract {

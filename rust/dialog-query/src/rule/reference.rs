@@ -2277,7 +2277,7 @@ mod tests {
     /// release cannot spell a rule's earlier identity: it decodes an
     /// earlier body but encodes in format 6 only, and the canonical
     /// spelling the earlier identity hashed (a concept's head) is gone.
-    /// It needs no such spelling: `Branch::upgrade_rules` finds an earlier
+    /// It needs no such spelling: `Branch::migrate` finds an earlier
     /// rule by reading every stored body under the entity it is stored
     /// under, decoding it and comparing that entity with the identity the
     /// rule has now, and reinstalls each that differs. The earlier values

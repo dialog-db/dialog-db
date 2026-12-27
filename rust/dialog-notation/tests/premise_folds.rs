@@ -2047,8 +2047,8 @@ async fn it_sets_aside_a_fold_under_another_name_until_it_is_stored_again() -> R
             .any(|row| row.contains("needs:") && row.contains(earlier)),
         "{errors:?}"
     );
-    // `Branch::upgrade_rules` renames no fold.
-    here.branch.upgrade_rules().perform(&here.operator).await?;
+    // `Branch::migrate` renames no fold.
+    here.branch.migrate().perform(&here.operator).await?.rules;
     assert_eq!(here.rows(select).await?, Vec::<String>::new());
     here.write(text).await?;
     assert_eq!(here.rows(select).await?, TALLIES);

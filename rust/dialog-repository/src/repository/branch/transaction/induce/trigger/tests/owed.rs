@@ -1044,7 +1044,7 @@ async fn fired_also<S: PeerSpace>(
     Ok(rows.iter().map(|row| row.entity().to_string()).collect())
 }
 
-/// What a layer receives before `Branch::upgrade_rules` moves the rule that
+/// What a layer receives before `Branch::migrate` moves the rule that
 /// reads it fires the moved rule, once, whatever commits were made between:
 /// none, one on the branch alone, one through a stack, or both, and whether
 /// the layer reads then or only later. What the layer held when the earlier
@@ -1091,7 +1091,7 @@ async fn upgraded<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
             }
             ran.extend(fired_also(&branch, &operator).await?);
         }
-        let moved = branch.upgrade_rules().perform(&failing).await?;
+        let moved = branch.migrate().perform(&failing).await?.rules;
         assert_eq!(moved.reinstalled.len(), 1, "{name}: {moved:?}");
         stacked!(branch, &failing, note("doc:7")?);
         if away {

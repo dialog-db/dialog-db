@@ -8,22 +8,15 @@
 //! it. There is no permanent compatibility path, which no read would
 //! otherwise stop paying for.
 //!
-//! [`Branch::upgrade_rules`] is the migration. The upgrade fires no rule
-//! for moving it: what a rule had met before, it has met. A peer that
-//! pulls the upgrade sees one body leave and a rule arrive, and asks this
-//! module where the body would have moved ([`moved_to`]); it reads the
-//! earlier formats in no other case, and keeps nothing of them.
+//! [`Branch::migrate`] is the migration, and this module is the part of it
+//! that converts the rules its application does not take away. It reads the
+//! earlier formats, and nothing else here does.
 //!
-//! Run it when a store an earlier release wrote is first opened on this one,
-//! before the application installs its rules. A rule installed before it is
-//! new under its identity here, and fires over all that holds, also over what
-//! its earlier body had met: a value it had written, and a person had then
-//! changed, goes back to the rule's own.
-//!
-//! The migration reads every rule body the branch holds, and each one stored under an entity that is not
-//! its identity is retracted from that entity and asserted again, which
-//! writes it under its identity with every index a current install
-//! writes.
+//! It reads every rule body the branch holds, and each one stored under an
+//! entity that is not its identity is retracted from that entity and asserted
+//! again, which writes it under its identity with every index a current
+//! install writes. No rule fires for being moved: see
+//! [`migrate`](super::migrate).
 //!
 //! It also rewrites every body still in an earlier format, under its
 //! identity or not, into the format this release writes for it (see
@@ -205,13 +198,14 @@ use futures_util::stream;
 use serde_json::Value as Json;
 
 use crate::CHANNEL;
+use crate::placement::memory_layer;
 
 /// The loopback of the releases before layers were named by scheme, and
 /// the scheme of the channels they named after it, which this release
 /// names [`CHANNEL`].
 const LEGACY_LOOPBACK: &str = "control:";
 
-/// What [`Branch::upgrade_rules`] did.
+/// What [`Branch::migrate`] did.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RulesUpgraded {
@@ -314,6 +308,15 @@ pub struct RulesUpgraded {
     /// Each concept a converted rule concludes, by an identity an earlier
     /// release gave it, and the one it has now.
     pub concepts: Vec<(Entity, Entity)>,
+    /// Each deduction an earlier release stored whose head names a layer, by
+    /// the entity it was stored under, and the layer. That release answered it
+    /// in every layer, and this one does in the layer named alone, as its
+    /// author wrote it: a read of another layer no longer finds what it
+    /// concludes. It is moved as any other. One whose head names a layer by a
+    /// variable is under [`undecodable`](Self::undecodable): the body such a
+    /// release stored does not say what the variable is, so its author has to
+    /// write the rule again.
+    pub layered: Vec<(Entity, Entity)>,
     /// The rules whose firings the upgrade set aside, by their identity now:
     /// each rule that still derived in the last of the rounds a commit runs.
     /// One feeds itself, or is of several that feed each other. One only
@@ -450,6 +453,17 @@ impl Decoded {
         }
     }
 
+    /// The layer a deduction's head names, other than the primary.
+    fn concludes_in(&self) -> Option<Entity> {
+        let Decoded::Deductive(rule) = self else {
+            return None;
+        };
+        let head = rule.conclusion().with();
+        let layers = head.iter().map(|(_, field)| field.constant_layer());
+        let mut layers = layers.flatten();
+        layers.find(|layer| *layer != memory_layer())
+    }
+
     fn conclusion(&self) -> &ConceptDescriptor {
         match self {
             Decoded::Deductive(rule) => rule.conclusion(),
@@ -477,16 +491,6 @@ impl Decoded {
             Decoded::Deductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Deductive),
             Decoded::Inductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Inductive),
         }
-    }
-}
-
-/// The entity [`Branch::upgrade_rules`] moves the rule `body` holds to, or
-/// `None` where it leaves it. What a commit asks of a body a pull withdrew,
-/// to tell a rule a peer's upgrade moved from one installed anew.
-pub(crate) fn moved_to(body: &[u8]) -> Option<Entity> {
-    match Decoded::read(body) {
-        Read::Rule(rule) => Some(rule.renamed().unwrap_or(rule).identity()),
-        Read::Unmapped(_) | Read::Undecodable => None,
     }
 }
 
@@ -721,6 +725,12 @@ pub(super) async fn convert<Env: MigrateEnv>(
             }
             left.push(stored.of);
             continue;
+        }
+        if judged.is_ok()
+            && rule.identity() != stored.of
+            && let Some(layer) = rule.concludes_in()
+        {
+            upgraded.layered.push((stored.of.clone(), layer));
         }
         if renamed && !upgraded.renamed.contains(&stored.of) {
             upgraded.renamed.push(stored.of.clone());

@@ -1074,7 +1074,7 @@ async fn undeclared_memory_scenario<S: PeerSpace>(
 /// L0, "No selection": there is no `active:`. A rule naming it that a
 /// peer stored (an earlier release's alias) never fails a commit: what
 /// its head writes there lands nowhere, unrelated writes land, and
-/// [`Branch::upgrade_rules`] reports it under `unknown_layers` rather
+/// [`Branch::migrate`] reports it under `unknown_layers` rather
 /// than failing. A document naming `:active` is refused at check,
 /// `Error::UnknownLayer` (`dialog-notation` `tests/layers.rs`
 /// `it_refuses_a_layer_of_no_scheme`); a rule naming it written here is
@@ -1120,7 +1120,7 @@ async fn no_active_scenario<S: PeerSpace>(
             .is_empty(),
         "its head lands nowhere"
     );
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     assert!(
         upgraded
             .unknown_layers

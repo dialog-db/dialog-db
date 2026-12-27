@@ -3061,7 +3061,7 @@ impl<'a> Provider<nodes::Write<CorpusNode>> for QueryEnv<'a> {
 /// rule's `conclusion` fact is kept for tooling and is not read here:
 /// every install writes the `derives` index, and a rule an earlier
 /// release installed without it is inert until
-/// [`Branch::upgrade_rules`](crate::Branch::upgrade_rules).
+/// [`Branch::migrate`](crate::Branch::migrate).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Index {
     Deriving,
@@ -3296,7 +3296,7 @@ impl<'a> QueryEnv<'a> {
     /// ([`own_body`]), whatever a peer stored beside it. A body under an
     /// entity it does not hash to is
     /// forged, corrupt, or stored by an earlier release (which
-    /// `Branch::upgrade_rules` re-installs), and is inert, as at commit.
+    /// `Branch::migrate` re-installs), and is inert, as at commit.
     /// So is a body this release does not decode: one spelling the picks
     /// 0.3 and 0.4 wrote, which the upgrade rewrites where it can, or one
     /// in a later format. No read fails over it.

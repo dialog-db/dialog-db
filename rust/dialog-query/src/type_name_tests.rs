@@ -1037,7 +1037,7 @@ fn reading_constant(other: Json) -> DeductiveRule {
 /// the number 5. On a branch, asserting both rules stores two bodies
 /// under the one entity and the rule still derives; retracting either
 /// leaves the other body with no indexes, and the rule derives nothing.
-/// `Branch::upgrade_rules` never cleans that up. A comparison against a
+/// `Branch::migrate` never cleans that up. A comparison against a
 /// constant has the same gap: a `>=` premise `with` 5 and `with` 5.0
 /// share an identity but not a body (a type's bound no longer does, see
 /// `it_writes_a_bound_written_whole_or_as_a_float_in_one_spelling`). Writing one

@@ -202,7 +202,7 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
     answers(&loaded, session, 2, "committed").await?;
 
     // The upgrade of its rules keeps the one, and leaves and lists the other.
-    let upgraded = loaded.upgrade_rules().perform(session).await?;
+    let upgraded = loaded.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.undecodable,
         vec![entity("three-by-one-and-a-half")],
@@ -298,7 +298,7 @@ async fn committed_and_reopened<S: PeerSpace>(
             .await?;
         holds(&pulling, &format!("{how} pulled")).await?;
 
-        let upgraded = opened.upgrade_rules().perform(session).await?;
+        let upgraded = opened.migrate().perform(session).await?.rules;
         assert!(upgraded.undecodable.is_empty(), "{how}: {upgraded:?}");
         holds(&opened, &format!("{how} upgraded")).await?;
     }

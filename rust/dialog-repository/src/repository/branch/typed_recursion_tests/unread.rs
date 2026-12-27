@@ -72,7 +72,7 @@ async fn tolerated_scenario<S: PeerSpace>(
 
     let deriving = copy(Order::Written, "q/d", None, "x/m", None)?;
     install(&branch, operator, &[&deriving]).await?;
-    branch.upgrade_rules().perform(operator).await?;
+    branch.migrate().perform(operator).await?.rules;
     branch.refresh(operator).await?;
     let (aside, errors) = set_aside(&branch, operator).await?;
     assert_eq!(aside, Vec::<Entity>::new(), "{errors:?}");
@@ -365,7 +365,7 @@ async fn half_listed_scenario<S: PeerSpace>(
             for commit in rules.chunks(if together { 3 } else { 1 }) {
                 install(&branch, operator, commit).await?;
             }
-            branch.upgrade_rules().perform(operator).await?;
+            branch.migrate().perform(operator).await?.rules;
             let aside = set_aside(&branch, operator).await?;
             let mut answers = Vec::new();
             for the in ["x/v", "y/w", "z/h"] {

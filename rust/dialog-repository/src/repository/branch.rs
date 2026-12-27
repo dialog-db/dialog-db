@@ -330,8 +330,10 @@ mod unparsed_key_tests;
 mod unread_record_tests;
 #[cfg(test)]
 mod untriggered_effect_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod migrate_once_tests;
 #[cfg(test)]
-mod upgrade_firing_tests;
+mod rule_arrival_tests;
 #[cfg(test)]
 mod upgrade_unsettled_tests;
 #[cfg(test)]

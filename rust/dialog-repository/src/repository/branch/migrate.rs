@@ -17,9 +17,27 @@
 //! versions and a history record its claim, and neither depends on the
 //! band.
 //!
-//! [`Branch::migrate`] is the whole move for a branch an earlier release
-//! wrote: the storage rewrite, then [`Branch::upgrade_rules`], which
-//! re-installs rules under the identities this release gives them.
+//! # Once, from an earlier release
+//!
+//! A rule an earlier release stored is inert here: its body, or the entity it
+//! is under, is not what this release gives it. [`Branch::migrate`] is the
+//! whole move for a branch such a release wrote, and until it ran a commit on
+//! the branch is refused with [`CommitError::NeedsMigration`], while reads and
+//! pulls go on. Whether it has to run is said by this replica's own record of
+//! where its rules last ran, not by the head, which a peer may push.
+//!
+//! An application that brings rules of its own begins it with
+//! [`Branch::migration`] and adds its commits: it withdraws the rules it
+//! stored on the earlier release and installs those that take their place. The
+//! rules left are a person's, and are converted. Then every rule runs once,
+//! over what had arrived since the earlier release last ran its rules, and all
+//! of it is published as one move of the head. A rule fires for nothing that
+//! was there before, one the application installs in the migration included, so
+//! what a person wrote since stands. A rule that is to fire over what holds is
+//! installed in a commit after it.
+//!
+//! What is stored in a durable layer is another tree, and stays as it is:
+//! [`Migrated::layers`] reports the rules there that are inert.
 
 use dialog_capability::{Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
@@ -117,13 +135,24 @@ impl<Env> MigrateEnv for Env where
 /// [`TransactionBatch::migrate`].
 #[derive(Debug, Clone, Default)]
 pub struct Migrated {
-    /// What became of the rules.
+    /// What became of the rules, each by the entity it was stored under.
     pub rules: RulesUpgraded,
+    /// The rules an earlier release stored on the branch, with their names:
+    /// empty where the application began the migration itself, which
+    /// [`Migration::rules`] told.
+    pub stored: Vec<StoredRule>,
     /// The rules an earlier release stored in durable layers, which a
     /// migration of the branch does not move.
     pub layers: Vec<LayerRules>,
     /// The head the migration published, or `None` where it wrote nothing.
     pub revision: Option<Revision>,
+}
+
+impl Migrated {
+    /// Whether it wrote nothing.
+    pub fn is_empty(&self) -> bool {
+        self.revision.is_none()
+    }
 }
 
 /// A migration that has begun: a chain of commits no one else sees, and what
@@ -352,11 +381,20 @@ impl Migrate<'_> {
     /// where another writer moved the head meanwhile, with nothing written.
     pub async fn perform<Env: MigrateEnv>(self, env: &Env) -> Result<Migrated, CommitError> {
         let begun = Box::pin(self.branch.migration().perform(env)).await?;
-        let Some(Migration { batch, layers, .. }) = begun else {
+        let Some(Migration {
+            batch,
+            rules,
+            layers,
+        }) = begun
+        else {
             return Ok(Migrated::default());
         };
         let migrated = Box::pin(batch.migrate().perform(env)).await?;
-        Ok(Migrated { layers, ..migrated })
+        Ok(Migrated {
+            stored: rules,
+            layers,
+            ..migrated
+        })
     }
 }
 
@@ -562,6 +600,7 @@ impl EndMigration {
             .collect();
         Ok(Migrated {
             rules,
+            stored: Vec::new(),
             layers: Vec::new(),
             revision,
         })
@@ -932,7 +971,7 @@ mod tests {
 
         let migrated = branch.migrate().perform(&operator).await?;
         branch.refresh(&operator).await?;
-        assert!(migrated.storage.is_some(), "the storage is rewritten");
+        assert!(migrated.revision.is_some(), "the storage is rewritten");
         assert!(!branch.needs_migration(&operator).await?);
         assert_eq!(branch.storage_encoding(&operator).await?, Some(NUMBER_BAND));
         assert_eq!(
@@ -942,7 +981,7 @@ mod tests {
         );
         assert_eq!(
             branch.revision().map(|revision| revision.version()),
-            migrated.storage.map(|revision| revision.version()),
+            migrated.revision.map(|revision| revision.version()),
             "the migration is the head"
         );
 

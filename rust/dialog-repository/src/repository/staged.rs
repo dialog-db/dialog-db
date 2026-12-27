@@ -484,7 +484,7 @@ impl Staged {
     }
 
     /// Whether the rules written are ones the line holds already, rewritten
-    /// by [`Branch::upgrade_rules`](crate::Branch::upgrade_rules): what they
+    /// by [`Branch::migrate`](crate::Branch::migrate): what they
     /// amount to together was there before the commit, which is not judged
     /// for it.
     pub(crate) fn restates(&self) -> bool {

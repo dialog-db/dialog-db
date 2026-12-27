@@ -23,7 +23,7 @@
 //! indexes with it. One commit writes it all, on the branch, through a
 //! stack, as the second link of a staged batch, or on a snapshot. The
 //! facts the entity holds afterwards are compared with the promise, and,
-//! but on the snapshot, `upgrade_rules` then installs each rule a body of
+//! but on the snapshot, `migrate` then installs each rule a body of
 //! which is left under its identity, and nothing else: the rule this
 //! release gives the entity fires exactly when a body of it is left,
 //! beside bytes that are no rule too (the upgrade leaves those, and they
@@ -578,7 +578,7 @@ async fn run<S: PeerSpace>(
     }
 
     let branch = repo.branch("main").load().perform(session).await?;
-    branch.upgrade_rules().perform(session).await?;
+    branch.migrate().perform(session).await?.rules;
     let [alike_left, channel_left, archive_left] = expected.left;
     let bodies = |left: bool, body: &Body| {
         if left {
@@ -650,7 +650,7 @@ async fn run<S: PeerSpace>(
     if rules.alike.rule.fires(&repo, &branch, session).await? != alike_left {
         differs.push(format!("upgraded: alike fires is not {alike_left}"));
     }
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     if again.revision.is_some() {
         differs.push(format!("a second upgrade wrote: {again:?}"));
     }

@@ -18,7 +18,6 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dialog_capability::Subject;
@@ -43,9 +42,8 @@ use crate::repository::archive::erased;
 use crate::repository::branch::induction::{
     Asleep, Behind, Debt, Lagging, Outstanding, Owes, Owing, Stand,
 };
-use crate::repository::branch::upgrade::moved_to;
 use crate::repository::source::{Source, View};
-use crate::rules::{derives_attr, on_attr, reads_attr, source_attr};
+use crate::rules::{derives_attr, on_attr, source_attr};
 use crate::stack::durable::{
     Local, Noting, Pointed, Unread, cell, claims as indexed, first_standing, judge, on_entity,
     read_claim, read_failure, tree_named, unreadable_claim,
@@ -70,10 +68,6 @@ pub(crate) struct Arrivals<'a> {
     /// What each layer that was behind the others and reads again is to
     /// run its rules over, the one least behind first.
     pub(crate) turns: Vec<Turn>,
-    /// The rules an upgrade moved again that run here already, and the
-    /// entities whose bodies it moved to them: their rows install and
-    /// withdraw nothing.
-    pub(crate) settled: BTreeSet<Entity>,
     /// What the rules do not run over in this commit.
     pub(crate) owing: Outstanding,
 }
@@ -102,9 +96,6 @@ pub(crate) struct Turn {
     pub(super) own: Asleep,
     pub(super) rows: Vec<(Entity, Vec<Instruction>)>,
     pub(super) dated: Vec<Install>,
-    /// Where the turn is of rules an upgrade moved: those, and the entities
-    /// they left.
-    pub(super) moved: BTreeSet<Entity>,
 }
 
 /// What entered or left the durable layers.
@@ -249,7 +240,6 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
     let Owes {
         layers: owed,
         behind,
-        moved,
     } = owes;
     let archive = ArchiveScope::new(branch.subject());
     let store = erased(env);
@@ -284,15 +274,6 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
             owing: Outstanding {
                 layers: owing.await?,
                 behind: behind.into_iter().map(left).collect(),
-                moved: moved
-                    .into_iter()
-                    .map(|late| {
-                        (
-                            late.rules,
-                            late.owed.into_iter().map(Owing::still).collect(),
-                        )
-                    })
-                    .collect(),
                 ..Outstanding::default()
             },
             ..Arrivals::default()
@@ -314,48 +295,11 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
         rules: entered.rules,
         dated: entered.dated,
         turns: Vec::new(),
-        settled: BTreeSet::new(),
         owing: Outstanding {
             layers: entered.owing,
             ..Outstanding::default()
         },
     };
-    let own = memory_layer();
-    for late in moved {
-        let stand = Stand {
-            at: watermark.clone(),
-            owed: late.with(&owed),
-        };
-        let turned = turn(
-            view,
-            reads,
-            changes,
-            &late.rules,
-            &stand,
-            &own,
-            head,
-            &archive,
-            env,
-        );
-        // Boxed, as few commits have one.
-        match Box::pin(turned).await? {
-            Turned::Joins => {}
-            Turned::Waits => {
-                let owing = late.owed.into_iter().map(Owing::still).collect();
-                arrivals.owing.moved.push((late.rules, owing));
-            }
-            Turned::Runs {
-                mut turn,
-                owing,
-                beside,
-            } => {
-                turn.moved = late.rules.clone();
-                arrivals.owing.moved.push((late.rules, owing));
-                arrivals.reads_beside(beside);
-                arrivals.turns.push(turn);
-            }
-        }
-    }
     if behind.is_empty() && entered.passed.is_empty() && !reads.durables.iter().any(in_part) {
         return Ok(arrivals);
     }
@@ -685,274 +629,10 @@ async fn turn<Env: RuleEnv>(
         rules: Some(rules.clone()),
     };
     Ok(Turned::Runs {
-        turn: Turn {
-            own,
-            rows,
-            dated,
-            moved: BTreeSet::new(),
-        },
+        turn: Turn { own, rows, dated },
         owing: entered.owing,
         beside,
     })
-}
-
-/// Give the rules an upgrade moved a turn of their own, over what came since
-/// the release that stored them last ran them here.
-///
-/// A rule that arrives, by this commit where it is an upgrade's or by a pull,
-/// was moved where the replica held a body the upgrade moves to it
-/// ([`moved_to`]) when the earlier release stopped. Meanwhile that body was
-/// inert here, whatever commits moved the mark. Whether it leaves as the rule
-/// arrives does not tell: a peer still on the earlier release installs it
-/// again. One the replica did not hold there was never run here: it is left to
-/// be installed, as any rule that arrives.
-///
-/// A rule the replica held at the mark has run here, and is moved again where
-/// such a peer brought its old body back. It has no turn, and runs with the
-/// others ([`Arrivals::settled`]).
-pub(super) async fn upgraded<Env: RuleEnv>(
-    view: &View<'_>,
-    reads: Reads<'_>,
-    changes: &Changes,
-    arrivals: &mut Arrivals<'_>,
-    env: &Env,
-) -> Result<(), CommitError> {
-    let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
-        return Ok(());
-    };
-    let (primary, on, index) = (memory_layer(), on_attr(), reads_attr());
-    let source = source_attr();
-    let indexes = |fact: &Fact| fact.the == on || fact.the == index;
-    let mut left: Vec<&Fact> = Vec::new();
-    let mut entered: BTreeSet<&Entity> = BTreeSet::new();
-    // Those whose index rows left as they arrived: held at the mark.
-    let mut again: BTreeSet<&Entity> = BTreeSet::new();
-    let arrived = arrivals.rows.iter().filter(|(layer, _)| *layer == primary);
-    for row in arrived.flat_map(|(_, rows)| rows) {
-        match row {
-            Instruction::Retract(fact) if fact.the == source => left.push(fact),
-            Instruction::Retract(fact) if indexes(fact) => {
-                again.insert(&fact.of);
-            }
-            Instruction::Assert(fact, _) if indexes(fact) => {
-                entered.insert(&fact.of);
-            }
-            _ => {}
-        }
-    }
-    entered.retain(|rule| !again.contains(rule));
-    let staged = reads.restates.then(|| changes.clone().into_instructions());
-    let staged: Vec<Instruction> = staged.into_iter().flatten().collect();
-    let mut restated: BTreeSet<&Entity> = BTreeSet::new();
-    for row in &staged {
-        match row {
-            Instruction::Retract(fact) if fact.the == source => left.push(fact),
-            Instruction::Assert(fact, _) if indexes(fact) => {
-                restated.insert(&fact.of);
-            }
-            _ => {}
-        }
-    }
-    if entered.is_empty() && restated.is_empty() {
-        return Ok(());
-    }
-    // The bodies that leave, by the rule each moves to. One written again
-    // under its own entity is dated anew, not moved.
-    let mut leaves: BTreeMap<Entity, BTreeSet<Entity>> = BTreeMap::new();
-    for fact in left {
-        if let Value::Bytes(body) = &fact.is
-            && let Some(to) = moved_to(body).filter(|to| *to != fact.of)
-        {
-            leaves.entry(to).or_default().insert(fact.of.clone());
-        }
-    }
-
-    let archive = ArchiveScope::new(branch.subject());
-    let store = erased(env);
-    let local = Local(store);
-    // The rules ran up to a head the cell names, wherever the mark stands.
-    let named = branch.owed().goes_on(branch.induction_cell(), head);
-    let mark = branch.induction_cell().content().filter(|_| !named);
-    let ran = mark.map_or_else(|| head.tree.clone(), |mark| mark.tree);
-    let mut settled = BTreeSet::new();
-    let mut settle = |rule: &Entity| {
-        settled.extend(leaves.get(rule).into_iter().flatten().cloned());
-    };
-    again.iter().for_each(|rule| settle(rule));
-    let held = restated.iter().map(async |rule| {
-        let held = on_entity(&archive, &ran, &source, rule, store).await;
-        held.map(|held| (*rule, !held.is_empty()))
-    });
-    let mut runs = Vec::new();
-    for (rule, held) in try_join_all(held).await? {
-        match held {
-            true => {
-                settle(rule);
-                runs.push(rule.clone());
-            }
-            false => {
-                entered.insert(rule);
-            }
-        }
-    }
-    settled.extend(runs);
-    let entered: BTreeSet<Entity> = entered.into_iter().cloned().collect();
-    arrivals.settled = settled;
-    if entered.is_empty() {
-        return Ok(());
-    }
-
-    let then = match branch.owed().inherited(env).await? {
-        Some(inherited) => inherited.at,
-        None => Some(ran.clone()),
-    };
-    let Some(at) = &then else {
-        return Ok(());
-    };
-    let known = branch.owed().clear().moves(at);
-    let mut told = true;
-    let held = match known {
-        Some(known) => known,
-        None => {
-            let read = match indexed(&archive, at, &source, None, store).await {
-                Ok(read) => Ok(read),
-                Err(error) => {
-                    let locally = async { Ok(indexed(&archive, at, &source, None, &local).await?) };
-                    judge(error.into(), locally).await?
-                }
-            };
-            match read {
-                Ok(bodies) => {
-                    let mut held: BTreeMap<Entity, BTreeSet<Entity>> = BTreeMap::new();
-                    for (of, is, _) in bodies {
-                        if let Value::Bytes(body) = &is
-                            && let Some(to) = moved_to(body).filter(|to| *to != of)
-                        {
-                            held.entry(to).or_default().insert(of);
-                        }
-                    }
-                    let held = Arc::new(held);
-                    branch.owed().clear().set_moves(at.clone(), held.clone());
-                    held
-                }
-                // What was held there is not to be told: a rule whose old
-                // body leaves as it arrives was moved.
-                Err(why) => {
-                    tracing::warn!(
-                        reason = %why.reason,
-                        "the rules an earlier release left do not read, and one an upgrade moved is told by what it leaves"
-                    );
-                    told = false;
-                    Arc::new(leaves)
-                }
-            }
-        }
-    };
-    let mut rules = BTreeSet::new();
-    let mut entities = BTreeSet::new();
-    // Where the rules last ran with no body of one, it was withdrawn since,
-    // and is new here.
-    let ran = (*at != ran).then_some(&ran);
-    let moved = entered.into_iter().filter_map(|rule| {
-        let olds = held.get(&rule)?;
-        Some((rule, olds))
-    });
-    let moved = moved.map(async |(rule, olds)| {
-        let Some(ran) = ran else {
-            return Ok((rule, olds, true));
-        };
-        let bodies = olds
-            .iter()
-            .map(|old| on_entity(&archive, ran, &source, old, store));
-        let bodies = try_join_all(bodies).await?;
-        Ok::<_, CommitError>((rule, olds, bodies.iter().any(|held| !held.is_empty())))
-    });
-    for (rule, olds, runs) in try_join_all(moved).await? {
-        if runs {
-            entities.extend(olds.iter().cloned());
-            entities.insert(rule.clone());
-            rules.insert(rule);
-        }
-    }
-    if rules.is_empty() {
-        return Ok(());
-    }
-
-    let still = then.as_ref() == Some(&head.tree);
-    let since = match still || !told {
-        true => Difference::default(),
-        false => {
-            let read = difference(&archive, then.as_ref(), &head.tree, &store, store).await;
-            let read = match read {
-                Ok(read) => Ok(read),
-                Err(error) => {
-                    let locally = difference(&archive, then.as_ref(), &head.tree, &local, &local);
-                    judge(error, locally).await?
-                }
-            };
-            match read {
-                Ok(read) => read,
-                // What came since is not to be told: the rules go on from
-                // here, rather than run over everything again.
-                Err(why) => {
-                    tracing::warn!(
-                        reason = %why.reason,
-                        "what came since an earlier release ran its rules does not read, and fires none an upgrade moved"
-                    );
-                    Difference::default()
-                }
-            }
-        }
-    };
-    let mut dated: Vec<Install> = within(&primary, installs(from_ref(&since))).collect();
-    let mut rows = vec![(primary.clone(), since.rows)];
-    // A rule moved again starts anew.
-    for (late, _) in &mut arrivals.owing.moved {
-        late.retain(|rule| !rules.contains(rule));
-    }
-    for turn in &mut arrivals.turns {
-        if let Some(late) = turn
-            .own
-            .rules
-            .as_mut()
-            .filter(|_| turn.own.layer == primary)
-        {
-            late.retain(|rule| !rules.contains(rule));
-        }
-    }
-    let owing = if reads.stacked {
-        let since = Since {
-            watermark: then.as_ref().filter(|_| !still),
-            owed: &[],
-        };
-        let layers = Box::pin(layers(view, reads, changes, since, &archive, env)).await?;
-        dated.extend(layers.dated);
-        rows.extend(layers.rows);
-        layers.owing
-    } else if let Some(at) = then.as_ref() {
-        let trees = (at, &head.tree);
-        Box::pin(left_owed(
-            Vec::new(),
-            since.repointed,
-            trees,
-            &archive,
-            store,
-        ))
-        .await?
-    } else {
-        Vec::new()
-    };
-    arrivals.owing.moved.push((rules.clone(), owing));
-    arrivals.turns.push(Turn {
-        own: Asleep {
-            layer: primary,
-            rules: Some(rules),
-        },
-        rows,
-        dated,
-        moved: entities,
-    });
-    Ok(())
 }
 
 /// Where the rules last ran over the durable layers.

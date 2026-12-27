@@ -893,7 +893,7 @@ where
     assert!(desk.stored(&was, "source").await?.is_empty());
 
     dialog_repository::helpers::arrive(&desk.branch, &desk.operator, store()?).await?;
-    let upgraded = desk.branch.upgrade_rules().perform(&desk.operator).await?;
+    let upgraded = desk.branch.migrate().perform(&desk.operator).await?.rules;
     assert_eq!(upgraded.reinstalled, vec![(was.clone(), flip.this())]);
     desk.branch.refresh(&desk.operator).await?;
     assert!(desk.stored(&was, "source").await?.is_empty());

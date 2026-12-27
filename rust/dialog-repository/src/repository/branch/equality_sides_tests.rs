@@ -1,6 +1,6 @@
 //! A rule whose equality has its constant first is the rule that has it
 //! second (#1435), so one stored before that was so is under an entity
-//! that is not its identity: inert, until `Branch::upgrade_rules`
+//! that is not its identity: inert, until `Branch::migrate`
 //! reinstalls it. Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
@@ -150,7 +150,7 @@ async fn upgraded_scenario<S: PeerSpace>(
     assert_eq!(kept(&repo, session, &rule).await?, shown, "before");
     set_aside(&branch, session, &earlier).await?;
 
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.reinstalled,
         vec![(earlier.clone(), rule.this())],
@@ -167,7 +167,7 @@ async fn upgraded_scenario<S: PeerSpace>(
     );
     assert_eq!(kept(&repo, session, &rule).await?, answer, "after");
     let branch = repo.branch("main").load().perform(session).await?;
-    let again = branch.upgrade_rules().perform(session).await?;
+    let again = branch.migrate().perform(session).await?.rules;
     assert_eq!(again, RulesUpgraded::default(), "a second finds nothing");
 
     let late = Entity::new()?;
