@@ -17,6 +17,7 @@
 - [The View](./view.md)
 - [Sharing the List](./sharing.md)
 - [Layers](./layers.md)
+- [Channels](./channels.md)
 - [Definitions](./definitions.md)
 - [Metaprogramming](./metaprogramming.md)
 

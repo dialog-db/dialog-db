@@ -37,7 +37,7 @@ Here is everything Bob writes for his grocery list:
 
 A **claim** gives a relation a short name and says what it holds. `:the` names the relation and `:as` the type of its value: `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. An entity has one value of it. A name that ends in a star, as in `(claim :grocery/tag* :the demo.grocery/tag :as text)`, holds many. A claim says nothing of a layer.
 
-The third claim is of a **command**, which nothing in the claim shows. A command is any relation written into the channel, with a `!` after its name (see [Layers and Commands](./layers.md)).
+The third claim is of a **command**, which nothing in the claim shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
 
 The **concept** reads an item's name and done flag and derives one record holding both. The fourth claim is the concept's: a concept concludes a relation, and a claim has to say what that relation is, before the concept or after it. Without one the concept is refused, and the message gives the claim to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
 

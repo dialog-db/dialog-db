@@ -26,7 +26,7 @@ A fact written this way is a **command**, and writing it is **invoking** the com
 (select (?tap :grocery/toggle ?what))
 ```
 
-answers nothing. ([Layers and Commands](./layers.md) says where such a fact lives while it does.)
+answers nothing. ([Channels](./channels.md) says where such a fact lives while it does.)
 
 A command is written without an entity, and at the top level without an `assert`.
 
