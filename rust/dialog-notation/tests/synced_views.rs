@@ -4,17 +4,36 @@
 //! page's policy takes its markup. Every other view a branch holds is
 //! answered whole, and a warning says why it is not drawn.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, bail};
+use dialog_common::{Held, Holds as _};
 use dialog_corpus::{Entity, Value};
+use dialog_credentials::{Credential, SignerCredential};
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::policy::{Policies, Policy};
+use dialog_notation::view::shape::Subscription;
 use dialog_notation::{
     Analyzer, Attribute, Checked, Error, Meta, Step, Syntax, answer, apply, check, read,
 };
-use dialog_peer::helpers::{test_repo, test_session_with_peer};
-use dialog_repository::Branch;
+use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
+use dialog_peer::{Peer, Session};
+use dialog_remote_fs::{FsAddress, simulation};
+use dialog_repository::{
+    Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
+};
+use dialog_storage::provider::FileSystem;
+use dialog_storage::provider::storage::VolatileSpace;
+use dialog_storage::resource::Resource as _;
+use dialog_varsig::Did as Principal;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "support/filesystem.rs"]
+mod filesystem;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -70,6 +89,14 @@ impl<'a, E: Writer> Program<'a, E> {
             bail!("{text}: {}", refused.message);
         }
         Ok(checked)
+    }
+
+    /// The subscription `text`, a select of a view, is.
+    async fn subscribed(&self, text: &str) -> Result<Subscription> {
+        match self.check(text).await?.steps() {
+            [Step::Subscribed(subscription)] => Ok((**subscription).clone()),
+            _ => bail!("{text}: no view"),
+        }
     }
 
     async fn write(&mut self, text: &str) -> Result<Checked> {
@@ -131,16 +158,96 @@ fn beside(rule: &Entity, is: &Value) -> Result<Meta> {
     })
 }
 
-#[dialog_common::test]
-async fn it_draws_a_view_another_program_stored() -> Result<()> {
-    let (env, peer) = test_session_with_peer().await;
-    let branch = test_repo(&env, &peer).await;
-    let branch = branch.branch("main").open().perform(&env).await?;
-    let mut author = Program::open(&branch, &env).await?;
+/// The replica of `subject` that the peer at `address` serves, which is neither
+/// of the two that sync through it.
+async fn connect(
+    address: &SiteAddress,
+    subject: Principal,
+    session: &Peer<VolatileSpace, Session>,
+) -> Result<ConnectedReplica> {
+    let did: Principal = "did:web:origin.test".parse()?;
+    (contact(&did).add_address(address.clone()).name("origin"))
+        .perform(session)
+        .await?;
+    let replica = contact(&did).connect().repository(subject).open();
+    Ok(replica.perform(session).await?)
+}
+
+type Env = Peer<VolatileSpace, Session>;
+
+/// A branch that a second replica can follow through a folder.
+struct Origin {
+    /// Held by both replicas for as long as either is: no other test counts
+    /// the requests of this one as its own.
+    uncounted: Held,
+    writer: Env,
+    repository: Repository<SignerCredential>,
+    address: SiteAddress,
+    branch: Branch,
+}
+
+impl Origin {
+    async fn new() -> Result<Origin> {
+        let uncounted: Held = Arc::new(simulation::uncounted().await);
+        let (writer, profile) = test_session_with_peer().await;
+        writer.hold("uncounted".into(), uncounted.clone());
+        let repository = (profile.space(unique_name("synced-views")).create())
+            .perform(&writer)
+            .await?;
+        let location = Location::new(Directory::Temp, unique_name("synced-views"));
+        let site = FileSystem::open(&location).await?;
+        (repository.did().credential().key("self"))
+            .save(Credential::Signer(repository.credential().clone()))
+            .perform(&site)
+            .await?;
+        let address = SiteAddress::Fs(FsAddress::new(location));
+        let remote = connect(&address, repository.did(), &writer).await?;
+        let branch = repository.branch("main").open().perform(&writer).await?;
+        let served = remote.branch("main").open().perform(&writer).await?;
+        branch.set_upstream(served).perform(&writer).await?;
+        Ok(Origin {
+            uncounted,
+            writer,
+            repository,
+            address,
+            branch,
+        })
+    }
+
+    /// A replica at the head of the branch, holding none of its blocks.
+    async fn replica(&self) -> Result<(Env, Branch)> {
+        let writer = &self.writer;
+        (self.branch.push().perform(writer).await?).context("push")?;
+        let (reader, peer) = test_session_with_peer().await;
+        reader.hold("uncounted".into(), self.uncounted.clone());
+        let access = self.repository.access();
+        let granted = access.claim(&self.repository).delegate(peer.did());
+        peer.access()
+            .save(granted.perform(writer).await?)
+            .perform(&reader)
+            .await?;
+        let replica = (peer.space(unique_name("replica")).open())
+            .perform(&reader)
+            .await?;
+        let origin = connect(&self.address, self.repository.did(), &reader).await?;
+        let branch = replica.branch("main").open().perform(&reader).await?;
+        let tracked = origin.branch("main").open().perform(&reader).await?;
+        branch.set_upstream(tracked).perform(&reader).await?;
+        (branch.pull(Download::MinimalRanges).perform(&reader))
+            .await?
+            .context("the replica adopts the head")?;
+        Ok((reader, branch))
+    }
+}
+
+/// A view `author` stores on `branch`, drawn by a program that opens it
+/// later, which one changed item changes by one edit.
+async fn draws_a_stored_view<E: Writer>(branch: &Branch, env: &E) -> Result<()> {
+    let mut author = Program::open(branch, env).await?;
     author.write(VIEWS).await?;
     author.write(FACTS).await?;
 
-    let reader = Program::open(&branch, &env).await?;
+    let reader = Program::open(branch, env).await?;
     let (rows, drawn, said) = reader.ask(SHOWN).await?;
     assert!(drawn, "{said:?}");
     assert!(said.is_empty(), "{said:?}");
@@ -151,17 +258,60 @@ async fn it_draws_a_view_another_program_stored() -> Result<()> {
         "{rows:?}"
     );
 
-    // One changed item is one edit of the page, not the page again.
-    let checked = reader.check(SHOWN).await?;
-    let [Step::Subscribed(subscription)] = checked.steps() else {
-        bail!("the view is subscribed to");
-    };
-    let mut leveled = Live::from(&branch).watch(subscription)?;
+    let mut leveled = Live::from(branch).watch(&reader.subscribed(SHOWN).await?)?;
+    let mut mount = Mount::new(leveled.chains().to_vec())?;
+    mount.apply(leveled.poll(env).await?)?;
+    author
+        .write(r#"(assert (i:1 :item/title "Oat milk"))"#)
+        .await?;
+    let edits = mount.apply(leveled.poll(env).await?)?;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_draws_a_view_another_program_stored() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    draws_a_stored_view(&branch, &env).await
+}
+
+/// On the filesystem provider; see the volatile one for the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_draws_a_view_another_program_stored_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (env, branch) = filesystem::branch(root.path()).await?;
+    draws_a_stored_view(&branch, &env).await
+}
+
+/// A second replica, which holds nothing but the head it pulled, draws the
+/// view, and what the author changes and pushes reaches the page as one
+/// edit.
+#[dialog_common::test]
+async fn it_draws_a_view_that_came_by_a_sync() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut author = Program::open(&origin.branch, &origin.writer).await?;
+    author.write(VIEWS).await?;
+    author.write(FACTS).await?;
+
+    let (env, branch) = origin.replica().await?;
+    let reader = Program::open(&branch, &env).await?;
+    let (rows, drawn, said) = reader.ask(SHOWN).await?;
+    assert!(drawn && said.is_empty(), "{said:?}");
+    assert_eq!(rows, author.ask(SHOWN).await?.0);
+
+    let mut leveled = Live::from(&branch).watch(&reader.subscribed(SHOWN).await?)?;
     let mut mount = Mount::new(leveled.chains().to_vec())?;
     mount.apply(leveled.poll(&env).await?)?;
     author
         .write(r#"(assert (i:1 :item/title "Oat milk"))"#)
         .await?;
+    let pushed = origin.branch.push().perform(&origin.writer).await?;
+    pushed.context("the author pushes")?;
+    let pulled = branch.pull(Download::MinimalRanges).perform(&env).await?;
+    pulled.context("the reader pulls")?;
     let edits = mount.apply(leveled.poll(&env).await?)?;
     assert_eq!(edits.len(), 1, "{edits:?}");
     Ok(())
