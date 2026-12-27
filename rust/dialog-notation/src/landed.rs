@@ -220,11 +220,7 @@ pub async fn landed<E: Reader>(
     let parsed: Vec<Parsed> = texts.iter().map(|text| parse_document(text)).collect();
     // What the forms of no author's word come to waits for no rule about
     // syntax, so the branch is asked of it beside those.
-    let wordless = parsed
-        .iter()
-        .map(|one| Document::wordless(&before, one))
-        .collect();
-    let ahead = Ahead::of(&before, branch, texts, &parsed, wordless, env);
+    let ahead = Ahead::of(&before, branch, texts, &parsed, env);
     let store = |error: Error| EvaluationError::Store(error.to_string());
     let made = async {
         let made = documents(&before, parsed.clone(), StoredRules::Of(branch), env).await;
@@ -311,39 +307,51 @@ struct Ahead {
 }
 
 impl Ahead {
-    /// Read `wordless`, those of `parsed` with a form of an author's word
-    /// without it, and ask the branch what is first asked of any document: of
-    /// those that say the same with the rest it is asked no more.
+    /// `texts`, read as `parsed`, without their forms of an author's word, and
+    /// which of them have none. `None` where no form is of one.
+    fn wordless<'t>(
+        before: &Analyzer,
+        texts: &[&'t str],
+        parsed: &[Parsed],
+    ) -> Option<(Vec<Text<'t>>, Vec<bool>)> {
+        let wordless = parsed.iter().map(|one| Document::wordless(before, one));
+        let wordless: Vec<Option<Document>> = wordless.collect();
+        let same: Vec<bool> = wordless.iter().map(Option::is_none).collect();
+        if same.iter().all(|same| *same) {
+            return None;
+        }
+        let documents = texts.iter().zip(parsed).zip(wordless);
+        let texts = documents.map(|((text, parsed), wordless)| {
+            let plain = || Document::plain(parsed.clone());
+            Text::of(text, wordless.unwrap_or_else(plain))
+        });
+        Some((texts.collect(), same))
+    }
+
+    /// Read the forms of `texts` of no author's word, and ask the branch what is
+    /// first asked of any document: of those with no other form it is asked no
+    /// more.
     async fn of<E: Reader>(
         before: &Analyzer,
         branch: &Branch,
         texts: &[&str],
         parsed: &[Parsed],
-        wordless: Vec<Option<Document>>,
         env: &E,
     ) -> Result<Ahead, EvaluationError> {
         let mut told = Asked::default();
-        if wordless.iter().all(Option::is_none) {
+        let Some((texts, same)) = Ahead::wordless(before, texts, parsed) else {
             return Ok(Ahead {
                 told,
                 earlier: None,
             });
-        }
-        let whole = wordless.iter().map(Option::is_none).collect();
-        let documents = texts.iter().zip(parsed).zip(wordless);
-        let texts: Vec<Text<'_>> = documents
-            .map(|((text, parsed), wordless)| {
-                let whole = || Document::plain(parsed.clone());
-                Text::of(text, wordless.unwrap_or_else(whole))
-            })
-            .collect();
+        };
         let mut readings = Readings::new(before, Vec::new(), &texts);
         let mut aside = vec![Aside::new(); texts.len()];
         let settled = settle(&mut readings, &mut aside, &BTreeSet::new(), None);
         asked_first(&mut readings, &settled, branch, &mut told, true, env).await?;
         Ok(Ahead {
             told,
-            earlier: Some(readings.earlier(whole)),
+            earlier: Some(readings.earlier(same)),
         })
     }
 }
@@ -3111,12 +3119,21 @@ mod tests {
     async fn told(texts: &[&str], whole: bool) -> anyhow::Result<(Analyzer, Said)> {
         let before = Analyzer::new()?;
         let (env, _) = test_session_with_peer().await;
-        let (made, marked) = documents(&before, texts, StoredRules::None, &env).await?;
+        let parsed: Vec<Parsed> = texts.iter().map(|text| parse_document(text)).collect();
+        let made = documents(&before, parsed.clone(), StoredRules::None, &env).await?;
+        let (made, marked) = made.made();
         let made = texts.iter().zip(made);
         let read: Vec<_> = made.map(|(text, made)| Text::of(text, made)).collect();
         let mut readings = Readings::new(&before, marked, &read);
         readings.whole = whole;
         let mut aside = vec![Aside::new(); texts.len()];
+        // As `landed` does, go on from the forms of no author's word.
+        let ahead = Ahead::wordless(&before, texts, &parsed).filter(|_| !whole);
+        if let Some((ahead, same)) = ahead {
+            let mut ahead = Readings::new(&before, Vec::new(), &ahead);
+            settle(&mut ahead, &mut aside.clone(), &BTreeSet::new(), None);
+            readings.after(Some(ahead.earlier(same)));
+        }
         let settled = settle(&mut readings, &mut aside, &BTreeSet::new(), None);
         let mut said: Said = texts
             .iter()
