@@ -100,6 +100,8 @@ mod election;
 mod engine_rules;
 #[path = "equalities.rs"]
 mod equalities;
+#[path = "every_problem.rs"]
+mod every_problem;
 #[path = "fallback_types.rs"]
 mod fallback_types;
 #[path = "fired_numbers.rs"]
@@ -214,6 +216,8 @@ mod live;
 mod live_equal_rows;
 #[path = "live_in_layers.rs"]
 mod live_in_layers;
+#[path = "lone_of_member.rs"]
+mod lone_of_member;
 #[path = "lower.rs"]
 mod lower;
 #[path = "many_negated.rs"]
