@@ -1,0 +1,406 @@
+//! One rule is one rule however it is written: every spelling of it is
+//! stored under one entity, so two replicas whose authors wrote it
+//! differently hold one rule and not two (#1526, #1541).
+//!
+//! Each case here is written with a constant in place and tied by `=`,
+//! either side first, its premises in every order and its variables
+//! renamed, in each form a rule is written in. What is still several rules
+//! is listed in [`APART`], and a case that becomes one fails until it is
+//! taken off that list.
+//!
+//! This is not every spelling. Left out: a premise that names a layer
+//! (`:in`), folds, arithmetic (an exchanged sum, `{:of ?n :with 1}` and
+//! `{:of 1 :with ?n}`, among it), `coalesce`, `(option …)`, a constant
+//! under a key or in a list, views and macros, a rule asserting several
+//! facts, a `retract`, a number read as two types, the name of an effect,
+//! a head field named in digits, and a body that arrives already stored,
+//! which nothing here lifts.
+
+use std::collections::BTreeSet;
+
+use anyhow::{Result, anyhow};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+#[path = "support/spellings.rs"]
+mod spellings;
+use spellings::spellings;
+
+const CLAIMS: &str = "(claim (:c/b text) :xyz.c/b)
+    (claim (:c/other* any) :xyz.c/other)
+    (claim (:c/s text) :xyz.c/s)
+    (claim (:c/k keyword) :xyz.c/k)
+    (claim (:c/n integer) :xyz.c/n)
+    (claim (:c/m integer) :xyz.c/m)
+    (claim (:c/r {:x text}) {:the :xyz.c/r})
+    (claim (:c/page entity) :xyz.c/page)
+    (claim (:k/v* {:v text}) :xyz.k/v)
+    (claim (:out/v* any) :xyz.out/v)";
+
+/// What a rule is written as, what it concludes at `VALUE` and its
+/// premises at `%`.
+const FORMS: [(&str, &str); 5] = [
+    ("deduce", "(deduce (?t :out/v* VALUE) %)"),
+    ("concept", "(concept (?t :k/any* {:v VALUE}) %)"),
+    (
+        "deduce, core",
+        "(deduce {:when #{%} :assert #{(?t :out/v* VALUE)}})",
+    ),
+    (
+        "effect",
+        "(effect (?t :c/other* ?o) @name :app/e % (assert (?t :out/v* VALUE)))",
+    ),
+    (
+        "induce, core",
+        "(induce {:when #{%} :assert #{(?t :out/v* VALUE)}})",
+    ),
+];
+
+/// A rule: what it is called, and the ways it is written, each what it
+/// concludes and its premises.
+type Case = (
+    &'static str,
+    &'static [(&'static str, &'static [&'static str])],
+);
+
+const B: &str = "(?t :c/b ?b)";
+
+const CASES: &[Case] = &[
+    (
+        "a keyword concluded",
+        &[
+            (":tui", &[B]),
+            ("?v", &[B, "(?v = :tui)"]),
+            ("?v", &[B, "(:tui = ?v)"]),
+            ("?v", &[B, "(?v = ?w)", "(?w = :tui)"]),
+        ],
+    ),
+    (
+        "a text concluded",
+        &[
+            ("\"a\"", &[B]),
+            ("?v", &[B, "(?v = \"a\")"]),
+            ("?v", &[B, "(\"a\" = ?v)"]),
+        ],
+    ),
+    (
+        "a boolean concluded",
+        &[
+            ("true", &[B]),
+            ("?v", &[B, "(?v = true)"]),
+            ("?v", &[B, "(true = ?v)"]),
+        ],
+    ),
+    (
+        "an entity concluded",
+        &[
+            ("n:1", &[B]),
+            ("?v", &[B, "(?v = n:1)"]),
+            ("?v", &[B, "(n:1 = ?v)"]),
+        ],
+    ),
+    (
+        "a keyword read",
+        &[
+            ("?b", &[B, "(?t :c/k :tui)"]),
+            ("?b", &[B, "(?t :c/k ?k)", "(?k = :tui)"]),
+            ("?b", &[B, "(?t :c/k ?k)", "(:tui = ?k)"]),
+        ],
+    ),
+    (
+        "a text read under `unless`",
+        &[
+            ("?b", &[B, "(unless (?t :c/s \"a\"))"]),
+            ("?b", &[B, "(unless (?t :c/s ?s))", "(?s = \"a\")"]),
+        ],
+    ),
+    (
+        "a text in a pattern",
+        &[
+            ("?b", &[B, "(?t :c/r {:x \"a\"})"]),
+            ("?b", &[B, "(?t :c/r {:x ?x})", "(?x = \"a\")"]),
+        ],
+    ),
+    (
+        "two variables tied",
+        &[
+            ("?b", &[B, "(?t :c/s ?b)"]),
+            ("?b", &[B, "(?t :c/s ?s)", "(?b = ?s)"]),
+            ("?b", &[B, "(?t :c/s ?s)", "(?s = ?b)"]),
+            ("?s", &[B, "(?t :c/s ?s)", "(?s = ?b)"]),
+        ],
+    ),
+    (
+        "an order turned",
+        &[
+            ("?b", &[B, "(?t :c/n ?n)", "(?n > 3)"]),
+            ("?b", &[B, "(?t :c/n ?n)", "(3 < ?n)"]),
+        ],
+    ),
+    (
+        "an order of two reads turned",
+        &[
+            ("?b", &[B, "(?t :c/n ?n)", "(?t :c/m ?m)", "(?n >= ?m)"]),
+            ("?b", &[B, "(?t :c/n ?n)", "(?t :c/m ?m)", "(?m <= ?n)"]),
+        ],
+    ),
+    (
+        "a number concluded",
+        &[("3", &[B]), ("?v", &[B, "(?v = 3)"])],
+    ),
+    (
+        "a number read",
+        &[
+            ("?b", &[B, "(?t :c/n 3)"]),
+            ("?b", &[B, "(?t :c/n ?n)", "(?n = 3)"]),
+        ],
+    ),
+];
+
+/// Every form.
+const EVERY: &[&str] = &[
+    "deduce",
+    "concept",
+    "deduce, core",
+    "effect",
+    "induce, core",
+];
+
+/// Every form but `concept`, the one that lifts a number tied in its body.
+const NUMBERS: &[&str] = &["deduce", "deduce, core", "effect", "induce, core"];
+
+/// What is several rules, by case and form. The number rows wait for
+/// #1592, with which a number written in a read is seen through the
+/// claim's type as a stored one is: until then a number written in a read
+/// and a variable tied to it answer differently, so they are two rules.
+/// That a `concept` makes them one already is #1281.
+const APART: &[(&str, &[&str])] = &[
+    ("an order turned", EVERY),
+    ("an order of two reads turned", EVERY),
+    ("a number concluded", NUMBERS),
+    ("a number read", NUMBERS),
+];
+
+/// The rule each `text` is, beside [`CLAIMS`].
+fn rule(text: &str) -> Result<String> {
+    let checked = check(&Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
+    if let Some(refused) = checked.refusals().next() {
+        return Err(anyhow!("{text}: {}", refused.message));
+    }
+    let rules: Vec<String> = checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this().to_string()),
+            Step::Induce(rule) => Some(rule.this().to_string()),
+            _ => None,
+        })
+        .collect();
+    match rules.as_slice() {
+        [rule] => Ok(rule.clone()),
+        rules => Err(anyhow!("{text}: {} rules", rules.len())),
+    }
+}
+
+/// Rules of the forms that a rule about layers, a named rule and a partial
+/// record take, each a list of spellings of one rule, a whole form with its
+/// premises at `%`. The row and the map of a rule are among them, and so are
+/// a `concept` and an `effect` with the primitive form each stands for.
+const WHOLE: &[(&str, &[(&str, &[&str])])] = &[
+    (
+        "a layer read",
+        &[
+            ("(deduce (?t :out/v* ?b) %)", &["(?t :c/b ?b :in :session)"]),
+            (
+                "(deduce (?t :out/v* ?b) %)",
+                &["(?t :c/b ?b :in ?l)", "(?l = :session)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* ?b)}})",
+                &["(?t :c/b ?b :in :session)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* ?b)}})",
+                &["(?t :c/b ?b :in ?l)", "(:session = ?l)"],
+            ),
+        ],
+    ),
+    (
+        "a layer concluded in",
+        &[
+            ("(deduce (?t :out/v* ?b :in :session) %)", &[B]),
+            ("(deduce (?t :out/v* ?b :in ?l) %)", &[B, "(?l = :session)"]),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* ?b :in :session)}})",
+                &[B],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* ?b :in ?l)}})",
+                &[B, "(:session = ?l)"],
+            ),
+        ],
+    ),
+    (
+        "a layer an effect writes in",
+        &[
+            (
+                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?b :in :session)))",
+                &["(?t :c/k _)"],
+            ),
+            (
+                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?b :in ?l)))",
+                &["(?t :c/k _)", "(?l = :session)"],
+            ),
+        ],
+    ),
+    (
+        "a layer said to be memory",
+        &[
+            ("(deduce (?t :out/v* ?b :in :memory) %)", &[B]),
+            ("(deduce (?t :out/v* ?b) %)", &[B]),
+            ("(deduce (?t :out/v* ?b) %)", &["(?t :c/b ?b :in :memory)"]),
+        ],
+    ),
+    (
+        "a name said of it",
+        &[
+            ("(deduce (?t :out/v* :tui) @name :app/r %)", &[B]),
+            ("(deduce (?t :out/v* ?v) %)", &[B, "(?v = :tui)"]),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* ?v)}} @name :app/s)",
+                &[B, "(?v = :tui)"],
+            ),
+        ],
+    ),
+    (
+        "a concept and the map it stands for",
+        &[
+            ("(concept (?t :k/v* {:v \"a\"}) %)", &[B]),
+            ("(concept (?t :k/v* {:v ?v}) %)", &[B, "(?v = \"a\")"]),
+            ("(deduce (?t :k/v* {:v \"a\"}) %)", &[B]),
+            (
+                "(deduce {:when #{%} :assert #{(?t :k/v* {:v \"a\"})}})",
+                &[B],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :k/v* {:v ?v})}})",
+                &[B, "(?v = \"a\")"],
+            ),
+        ],
+    ),
+    (
+        "an effect and the map it stands for",
+        &[
+            (
+                "(effect (?t :c/b ?b) % (assert (?t :out/v* :tui)))",
+                &["(?t :c/k _)"],
+            ),
+            (
+                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?v)))",
+                &["(?t :c/k _)", "(?v = :tui)"],
+            ),
+            (
+                "(induce {:when #{%} :assert #{(?t :out/v* ?v)} :on :c/b})",
+                &[B, "(?t :c/k _)", "(:tui = ?v)"],
+            ),
+        ],
+    ),
+    (
+        "what an effect retracts",
+        &[
+            (
+                "(effect (?t :c/b ?b) % (retract (?t :c/s \"a\")))",
+                &["(?t :c/k _)"],
+            ),
+            (
+                "(effect (?t :c/b ?b) % (retract (?t :c/s ?s)))",
+                &["(?t :c/k _)", "(?s = \"a\")"],
+            ),
+        ],
+    ),
+    (
+        "a record read with more in it",
+        &[
+            (
+                "(deduce (?t :out/v* ?b) %)",
+                &[B, "(?t :c/r {:x \"a\" ... _})"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* ?b)}})",
+                &[B, "(?t :c/r {:x ?x ... _})", "(?x = \"a\")"],
+            ),
+        ],
+    ),
+    (
+        "a view",
+        &[
+            ("(view/html (?t :c/page [:h1 \"a\" ?b]) %)", &[B]),
+            (
+                "(view/html (?t :c/page [:h1 ?v ?b]) %)",
+                &[B, "(?v = \"a\")"],
+            ),
+        ],
+    ),
+];
+
+/// The rules of [`WHOLE`] are one each, in whichever form.
+#[dialog_common::test]
+fn it_stores_a_rule_as_one_in_the_row_and_the_map() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (case, ways) in WHOLE {
+        let mut entities = BTreeSet::new();
+        for (form, premises) in *ways {
+            let mut own = BTreeSet::new();
+            for (text, _) in spellings(form, premises) {
+                match rule(&text) {
+                    Ok(rule) => {
+                        own.insert(rule);
+                    }
+                    Err(error) => wrong.push(format!("{case}: {error}")),
+                }
+            }
+            println!("{case}: {form} {premises:?} {own:?}");
+            entities.extend(own);
+        }
+        if entities.len() != 1 {
+            wrong.push(format!("{case}: {} entities", entities.len()));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Every spelling of a rule is one entity in every form, but where
+/// [`APART`] says that it is several.
+#[dialog_common::test]
+fn it_stores_every_spelling_of_a_rule_as_one() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (case, ways) in CASES {
+        for (form, written) in FORMS {
+            let mut entities = BTreeSet::new();
+            for (value, premises) in *ways {
+                for (text, _) in spellings(&written.replace("VALUE", value), premises) {
+                    match rule(&text) {
+                        Ok(rule) => {
+                            entities.insert(rule);
+                        }
+                        Err(error) => wrong.push(format!("{case}, {form}: {error}")),
+                    }
+                }
+            }
+            let apart = APART
+                .iter()
+                .any(|(listed, forms)| listed == case && forms.contains(&form));
+            match (entities.len(), apart) {
+                (1, false) | (2.., true) => {}
+                (1, true) => wrong.push(format!("{case}, {form}: one now, take it off the list")),
+                (count, _) => wrong.push(format!("{case}, {form}: {count} entities")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}

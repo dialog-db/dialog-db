@@ -256,6 +256,8 @@ mod numbers;
 mod older_reports;
 #[path = "one_name.rs"]
 mod one_name;
+#[path = "one_rule.rs"]
+mod one_rule;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]
