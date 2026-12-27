@@ -465,10 +465,7 @@ fn it_builds_every_constraint() {
     );
     // The notation stores a rule of two variables tied as the rule of one.
     let tied = "(?made dialog/= ?out)";
-    beside_form(
-        vec![Pattern::from(var("made")).is(text("out")).into()],
-        tied,
-    );
+    beside_form(vec![Pattern::from(var("made")).is(text("out"))], tied);
     let tied = format!("(deduce {{:when #{{{NAMED} {tied}}} :assert {OUT}}})");
     agree(deduced(out(), vec![named()]), &[written(&tied)]);
 }

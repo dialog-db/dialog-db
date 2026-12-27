@@ -64,7 +64,7 @@ const FORMS: [(&str, &str); 5] = [
 ];
 
 /// A rule: what it is called, and the ways it is written, each what it
-/// concludes and its premises.
+/// concludes, or the whole form in [`WHOLE`], and its premises.
 type Case = (
     &'static str,
     &'static [(&'static str, &'static [&'static str])],
@@ -213,7 +213,7 @@ fn rule(text: &str) -> Result<String> {
 /// record take, each a list of spellings of one rule, a whole form with its
 /// premises at `%`. The row and the map of a rule are among them, and so are
 /// a `concept` and an `effect` with the primitive form each stands for.
-const WHOLE: &[(&str, &[(&str, &[&str])])] = &[
+const WHOLE: &[Case] = &[
     (
         "a layer read",
         &[
