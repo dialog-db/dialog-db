@@ -60,6 +60,16 @@ Only two spellings read across layers. Both say so:
 
 With a variable, the answer has one row for each layer that holds a value, and `?layer` says which. With `_`, a relation that holds one value gives one: an election between the layers picks it. A relation that holds many gives them all.
 
+The value `_` picks is not always the one written last. Layers share no clock. Each counts its own commits, and the election takes the value whose layer had counted higher when it was written. Say the quantity of the eggs, `:grocery/quantity`, is `2` in `:memory`, and Alice then writes `12` in `memory:holiday`:
+
+```clj
+(select (item:2 :grocery/quantity ?quantity :in _))
+```
+
+If `memory:holiday` has seen few commits, the answer is still `2`. If it has seen more, it is `12`, even where every one of them was about milk. A program that cares which layer wins names it, `:in memory:holiday`, or reads each with `:in ?layer` and chooses.
+
+One more thing to know about `:in _`, for a relation that takes `any` type of value. Where one layer holds a text and another a number, a value written in the read, such as `"Eggs"`, is looked for among the texts alone, and is found. The same value in a variable that another premise binds is looked for among all of them, and is not found where the number is the one picked.
+
 Both include the channel. A read with neither never sees a command.
 
 ## Commands
@@ -140,14 +150,6 @@ What a rule only derives, and does not write, is never in a channel, and a rule 
 ## Rules and layers
 
 Dialog runs the rules it finds in the session and memory layers. A rule written into a channel is data that passes through, and is not run.
-
-<div class="aside">
-
-**What is still open.** What should `:in _` call the newest value, when layers do not share a clock? ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
-
-Two things on this page are how it works now and are still to be confirmed ([#1351](https://github.com/dialog-db/dialog-db/issues/1351)): that `:in :memory` finds what a rule derives while any other named layer does not, and that a read of a concept or a view in another layer is refused.
-
-</div>
 
 <div class="aside">
 
