@@ -1,0 +1,916 @@
+/* The styles of the views in profile-views.clj, taken out of tonk's profile.yaml
+   at 1d7b904, for the app to load once. */
+
+/* :tonk/space style look, profile.yaml 359 */
+/* INCLUDE ./gooey/tonk-look.css: that file, as it is */
+
+/* :tonk/space style hub, profile.yaml 359 */
+/* INCLUDE ./gooey/in-browser/hub.css: that file, as it is */
+
+/* :tonk/space style ui, profile.yaml 359 */
+/* The hub chrome: the space directory at `/` and the /settings route.
+   Both views render it (logo, column, two-cell bar, account view,
+   spaces stack), so it is declared once here and embedded by both —
+   `/settings` reads it as `ui@space`, which is why a change lands on
+   both pages or neither.
+
+   Self-contained on purpose: the tokens below are literal, so this
+   travels with the view rather than depending on a stylesheet the
+   host injects. */
+
+:root{
+  --page:#dedbd8; --ink:#38182a; --on-ink:#f7f6f5; --soft:#5b4953;
+  /* the current role — a place you are in, split from the CTA register
+     (Aug 20): near-ink, one step toward the page, so a tab never
+     outshouts an action. Filled by the colour pass — same hue as the ink,
+     +10 points of lightness and a little less saturation. */
+  --cur:#552e44;
+  --ring:rgba(56,24,42,0.85); --sep:rgba(56,24,42,.28); --frost:rgba(253,252,252,0.72);
+  --frost-solid:#f7f6f5; /* frost pre-composited over the flat page — same look, no filter */
+  --name-field:#faf9f9; --collection:#e9e6e3; --panel:#d0ccc8; --card:#f7f6f5; --card-hover:#eeedec;
+  --wash:rgba(56,24,42,.06); --wash-2:rgba(56,24,42,.12);
+  /* wash-p is the hover for SOLID-INK surfaces, so it must be a wash of
+     on-ink, not of ink — a 16% ink wash over ink composites to exactly
+     the resting color (the generator derived the light twin from the
+     wrong end; the dark twin already derives from on-ink). rose-white,
+     the scheme's own light, not the old cream. */
+  --wash-p:rgba(247,246,245,.16);
+  --canvas:#e4e2e0; --stub-ink:#9f968e;
+  --veil:rgba(232,230,228,.9); --dim:rgba(56,24,42,.32); --track:rgba(56,24,42,.22);
+  --cond:"IBM Plex Sans Condensed","Bahnschrift","Arial Narrow",sans-serif;
+  --sans:"IBM Plex Sans",Helvetica,Arial,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+  --ease:cubic-bezier(.25,.46,.45,.94);
+}
+@font-face { font-family:Gestalte; font-weight:300; font-display:swap;
+  src:url('/fonts/gestalte-300.otf') format('opentype'); }
+@media (prefers-color-scheme: dark){
+  :root{
+    --page:#161313; --ink:#e2dfdd; --on-ink:#221c1d; --soft:#c8c3bf;
+    --cur:#cdc9c5; /* the same step toward the page, inverted */
+    --ring:rgba(226,223,221,0.55); --sep:rgba(226,223,221,.28); --frost:rgba(29,24,25,0.78);
+    --frost-solid:#1b1718;
+    --name-field:#181416; --collection:#1c171a; --panel:#3c3335; --card:#261f23; --card-hover:#322a2b;
+    --wash:rgba(226,223,221,.09); --wash-2:rgba(226,223,221,.15); --wash-p:rgba(34,28,29,.14);
+    --canvas:#1c1718; --stub-ink:#736265;
+    /* in the dark the veil is the page itself — bone rings and labels punch
+       through any translucency and ghost false edges into the panel's seams,
+       so the spaces step back fully. the light twin keeps its .9 whisper. */
+    --veil:#161313; --dim:rgba(0,0,0,.45); --track:rgba(226,223,221,.25);
+  }
+}
+
+/* ── The Hub — the space directory at `/`.
+   Named `.hub-page`, not `.hub`: `tonk-ui/styles.css` still carries a
+   `.hub` block from an earlier launcher (a 56rem centred column),
+   which clipped this page to a band down the middle of the viewport.
+   That CSS is dead — nothing renders `.hub-card` / `.hub-route` any
+   more — but it is not this change's to delete.
+   Chrome, and it runs on the same material as the FAB: a neutral
+   page, 36px frost blocks with ink rings, lowercase condensed words
+   seated bottom-right, ink only.
+
+   COLORS LIVE ABOVE: the token block at the top of this style,
+   taken from the fabb wireframes as literal values rather than
+   aliases over a component library's theme. That is what lets this
+   page stand on its own — nothing has to be injected into the guest
+   for the hub to have its colors, and the dark twin is the media
+   query above, not a class someone else stamps. ── */
+/* The page itself is `.tonk-hub` (hub.css): its ground, its column and
+   its type. What follows draws only the parts of the page that the
+   mocks have not reached yet, on the older tokens above. */
+.hub-page { position:relative; }
+.hub-page *, .hub-page *::before, .hub-page *::after { box-sizing:border-box; }
+.hub-help-q .hub-help-toggle { justify-content:flex-start; }
+.hub-help-a code { background:transparent; padding:0; }
+/* selection is chrome too — ink, never the browser's blue */
+.hub-page ::selection { background:var(--ink); color:var(--on-ink); }
+.hub-page :is(.settings,
+    .mobile-nav, .account-email-notice, tonk-dialog) :focus-visible { outline:none;
+  box-shadow:inset 0 0 0 2px var(--on-ink), inset 0 0 0 4px var(--ink); }
+/* A real reset, not a token one. Web Awesome skins NATIVE controls
+   inside `@layer wa-native` — `button` gets `display:inline-flex`,
+   padding, a min-height, a radius and a border — so a cell built on
+   a <button> and one built on an <a> laid their words out
+   differently, and the mode cap came out a rounded slab instead of
+   an 18px pill. Unlayered author rules outrank layered ones, so this
+   wins without `!important`. */
+/* `:where()` so the reset contributes NO specificity: a plain
+   `.hub-page button` is (0,1,1) and silently outranks every (0,1,0)
+   cell rule below — which stripped `.hcell`'s padding and left "new
+   space" flush against the corner while the anchor cell next to it
+   sat correctly. A reset must lose every tie it takes part in, so
+   the `:where()` takes the whole selector: `.hub-page :where(button)`
+   still counted the class, tied hub.css's `.hub-btn` and, loaded
+   after it, won. */
+:where(.hub-page button) {
+  font:inherit; letter-spacing:inherit; color:inherit; text-align:inherit;
+  background:none; border:0; border-radius:0; margin:0; padding:0;
+  min-width:0; min-height:0; block-size:auto; inline-size:auto;
+  box-shadow:none; appearance:none; -webkit-appearance:none;
+  cursor:pointer; }
+:where(.hub-page a) { color:inherit; text-decoration:none; }
+
+/* the block: 36px, frost + ink ring. every cell derives from it. */
+.blk { height:36px; background:var(--frost);
+  -webkit-backdrop-filter:blur(12px) saturate(1.5); backdrop-filter:blur(12px) saturate(1.5);
+  box-shadow:0 0 0 1px var(--ring); }
+.chrome { font-family:var(--cond); font-weight:600; font-size:13px;
+  line-height:1; letter-spacing:.02em; text-transform:lowercase; }
+
+
+/* ── the account view — the second tab's page: it REPLACES the
+   spaces list under the bar. The current account is the tab itself,
+   so the rows are only ways onward: settings first, one row per
+   other account carrying its switch verb, then the add door — the
+   page's one CTA, solid ink. ── */
+/* your name, at the top: the link to the account until the account
+   is a sheet of its own */
+.hub-top .hub-me { color:inherit; text-decoration:none; text-transform:none; }
+/* The menu's own `open` attribute drives its visibility, rather
+   than a `hidden` attribute script has to remember to toggle. */
+.account-trigger { overflow:hidden; }
+.account-trigger [data-account-label] { overflow:hidden; text-overflow:ellipsis;
+  white-space:nowrap; text-transform:none; }
+.account-menu { position:absolute; z-index:20; top:calc(100% + 8px); right:0;
+  display:flex; flex-direction:column; gap:7px; width:min(320px, calc(100vw - 32px));
+  color:var(--ink); }
+.account-menu[hidden] { display:none; }
+.account-menu__profiles { display:flex; flex-direction:column; gap:7px; }
+.account-menu__profiles:empty { display:none; }
+/* the account page's rows hang from the bar as bar-sized cells with
+   the stack's 7px gaps of page between them */
+.account-menu__profiles-seat { display:flex; flex-direction:column; gap:7px; }
+.account-menu__profiles-seat > span[data-when-linked] { display:contents; }
+.account-menu__profiles-seat tonk-display { display:flex; flex-direction:column; gap:7px; }
+.account-menu__profiles-seat tonk-display:not(:has(.account-menu__row:not([data-active]))) { display:none; }
+/* the account you are on is the bar; the list holds the others */
+.account-menu__row[data-active] { display:none; }
+.account-menu__row { display:flex; align-items:flex-end; justify-content:flex-end;
+  gap:8px; width:100%; min-height:36px; padding:0 10px 9px 16px; text-align:left;
+  background:var(--frost-solid); font:inherit; color:inherit; cursor:pointer;
+  box-shadow:0 0 0 1px var(--ring); }
+.account-menu__row:hover { background:linear-gradient(var(--wash),var(--wash)), var(--frost-solid); }
+.account-menu__row:active { background:linear-gradient(var(--wash-2),var(--wash-2)), var(--frost-solid); }
+/* the name holds the left end; user words ride untouched */
+.account-menu__row .an { margin-right:auto; text-transform:none;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  padding-bottom:4px; margin-bottom:-4px; }
+.account-menu__row .g { font-size:14px; font-weight:500; }
+/* the add door — the page's one CTA */
+.account-menu__row--ink { background:var(--ink); color:var(--on-ink);
+  box-shadow:0 0 0 1px var(--ink); }
+.account-menu__row--ink:hover, .account-menu__row--ink:active {
+  background:linear-gradient(var(--wash-p),var(--wash-p)), var(--ink); }
+.account-menu__error { padding:10px 12px; background:var(--frost-solid);
+  color:var(--ink); font-family:var(--sans); font-size:12px; line-height:1.45;
+  text-wrap:pretty; overflow-wrap:anywhere; box-shadow:0 0 0 1px var(--ring); }
+.account-menu__error[hidden] { display:none; }
+
+/* ── settings — a page of the account tab (the wireframe's reading):
+   the stack steps aside and the section hangs from the same bar.
+   The panel's own styling (body and rows) is scoped to
+   `<account-settings>` in `tonk-ui/styles.css`; only the hub
+   seat's geometry lives here. ── */
+.settings { display:flex; flex-direction:column; align-items:stretch;
+  margin-top:24px; }
+.settings[hidden] { display:none; }
+hub-discover { display:block; }
+space-create[data-inline] { display:contents; }
+space-create[data-inline]:has(form:not([hidden])) [data-new-space] { display:none; }
+/* Your spaces, loading: five rows hold the place, shown only past
+   400ms so a quick list never flashes them. The widths vary the
+   way names do. */
+/* Not `.hub-rows`: that names the list of spaces, which tests and
+   readers look for; these rows only hold its place. */
+.hub-wait { list-style:none; margin:0; padding:0; animation:hub-wait-in 400ms step-end; }
+.hub-wait-row + .hub-wait-row { border-top:1px solid var(--tonk-rule-soft); }
+@keyframes hub-wait-in { from, to { visibility:hidden; } }
+.hub-wait > li:nth-child(1) { --w:46%; }
+.hub-wait > li:nth-child(2) { --w:62%; }
+.hub-wait > li:nth-child(3) { --w:38%; }
+.hub-wait > li:nth-child(4) { --w:54%; }
+.hub-wait > li:nth-child(5) { --w:42%; }
+/* The list didn't load: said only while no row shows, since a
+   dropped stream keeps the rows it already drew. */
+tonk-display:has(.space-card) > .hub-failed { display:none; }
+.settings-title { margin:0 0 34px; font:300 clamp(38px,4.5vw,60px)/1.08 Gestalte,Georgia,serif;
+  letter-spacing:-.02em; text-transform:none; }
+.settings-back { position:absolute; right:42px; top:28px;
+  display:flex; align-items:center; min-height:44px; padding:0 18px;
+  font:600 14px/1.2 var(--cond); }
+.settings-back:hover { background:var(--wash); }
+.settings-back:active { background:var(--wash-2); }
+.hub-page:has(hub-bar[path="/account"]) :is(.settings-title,.settings-back) { display:none; }
+.hub-page:has(account-settings[data-pane="agent"]) :is(.settings-title,.settings-back) { display:none; }
+/* The account sheet names itself in its line and closes from there. */
+.hub-page:has(account-settings[data-pane="account"]) :is(.settings-title,.settings-back) { display:none; }
+.hub-page main { display:flex; flex-direction:column; }
+.hub-page main > [data-settings-view] { order:-1; }
+.hub-page main > [data-settings-view]:has(account-settings[data-pane="account"][data-linked="true"]) {
+  position:fixed; inset:0; z-index:20; margin:0; padding:clamp(12px,6vh,60px) 12px;
+  overflow-y:auto; background:#24102152; overscroll-behavior:contain; }
+.hub-page account-settings[data-pane="account"] { width:100%; max-width:740px; flex:none; margin:auto; }
+.hub-page [data-account-sheet] { overflow:clip; }
+.hub-page [data-account-sheet] .hub-sections { margin:0; }
+.hub-page [data-hosted-agents] { padding:14px; }
+.agent-browser:not([hidden]) { display:grid; grid-template-columns:minmax(160px,1fr) minmax(0,2fr); gap:18px; }
+.agent-browser [data-agent-index] { margin-top:8px; overflow:auto; max-height:48dvh; }
+.agent-browser [data-agent-index] button { display:grid; width:100%; height:auto; text-align:left; justify-content:stretch;
+  padding:8px 10px; white-space:normal; overflow-wrap:anywhere; gap:1px; }
+.agent-browser [aria-pressed=true] { background:var(--tonk-wash-strong); }
+.agent-browser .agent-space-name { flex:1; min-width:0; color:var(--tonk-text); }
+.agent-browser .hub-note { margin:0; }
+.agent-browser .agent-detail { overflow-wrap:anywhere; }
+.agent-browser strong { color:var(--tonk-text); }
+.agent-browser .agent-grant { display:grid; gap:12px; min-width:0; margin:0; }
+.agent-grant fieldset { margin:0; padding:0; min-width:0; border:0; }
+.agent-grant legend { padding:0; font-weight:600; }
+.agent-grant label { display:flex; align-items:center; gap:9px; min-height:38px; cursor:pointer; }
+.agent-grant input[type=radio] { appearance:auto; width:16px; height:16px; margin:0; accent-color:var(--tonk-text); }
+.agent-grant .hub-search { margin-top:6px; }
+.agent-grant .hub-start-acts { justify-content:flex-end; gap:8px; }
+.agent-grant .hub-start-acts .hub-btn { margin:0; }
+.agent-browser .hub-directory .access-row { flex-wrap:wrap; }
+.agent-browser .contact-access { white-space:normal; }
+[data-contacts-status]:not(:empty) { margin-bottom:12px; }
+@media (max-width:560px) {
+  .agent-browser:not([hidden]) { grid-template-columns:minmax(0,1fr); gap:12px; }
+  .agent-browser [data-agent-index] { max-height:150px; }
+}
+.hub-page account-settings [data-account-sheet] tonk-display { display:contents; }
+.hub-page account-settings [data-account-sheet] [data-account-registered] { display:contents; }
+/* The account sheet is a hub sheet: its type, its 16px gutter, a rule
+   between sections, and no gap above it. Each section renders
+   through its own display, so the rule goes on every section but
+   the first rather than on a sibling. */
+.hub-page .settings:has(account-settings[data-pane="account"]) { margin-top:0; }
+.hub-page account-settings [data-account-sheet] { color:var(--tonk-text); text-transform:none;
+  letter-spacing:normal; font:400 var(--tonk-size-label)/var(--tonk-leading-label) var(--tonk-font-label); }
+.hub-page [data-account-sheet] .hub-account .hub-sec { border-top:1px solid var(--tonk-rule-soft); }
+.hub-page [data-account-sheet] .hub-account .hub-sec[aria-labelledby="sec-details"] { border-top:0; }
+.hub-page [data-account-sheet] .hub-item-name { font-weight:600; }
+.hub-page account-settings { display:block; }
+.hub-page account-settings .s-body { min-width:0; min-height:0; max-height:none;
+  overflow:visible; padding:0; background:transparent; border:0; color:var(--ink); }
+.hub-page account-settings .pane[hidden] { display:none; }
+.hub-page account-settings .account-panels { display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; align-items:stretch; }
+.hub-page account-settings tonk-display[model="tonk:account/registered"],
+.hub-page account-settings tonk-display[model="tonk:account/registered"] > tonk-view,
+.hub-page account-settings [data-account-registered] { display:contents; }
+.hub-page account-settings .account-panels tonk-dialog { display:contents; }
+/* The recovery phrase takes a row of its own, so the panels after
+   it keep their places: sign out on the left, delete beside it. */
+.hub-page account-settings .recovery-panel { grid-column:1 / -1; }
+.hub-page account-settings .settings-panel { min-width:0; margin:0; padding:28px;
+  background:var(--card); font-family:var(--sans); text-transform:none; }
+.hub-page account-settings .settings-panel h2 { margin:0 0 24px;
+  font:300 30px/1.15 Gestalte,Georgia,serif; text-transform:none; }
+.hub-page account-settings .details-form { display:grid; gap:8px; }
+.hub-page account-settings .details-form label,
+.hub-page account-settings .settings-field > span { font:600 15px/1.4 var(--cond); }
+.hub-page account-settings .sname { width:100%; min-height:48px; margin:0;
+  padding:13px 16px; border:0; background:var(--name-field); color:var(--ink);
+  font:400 16px/1.4 var(--sans); text-align:left; }
+.hub-page account-settings .sname:focus-visible { box-shadow:inset 0 0 0 2px var(--ink); }
+.hub-page account-settings .details-form .primary-action { justify-self:end;
+  width:auto; min-height:48px; margin-top:16px; padding:12px 18px;
+  border:0; text-decoration:none; font:600 16px/1.2 var(--cond); }
+.hub-page account-settings .form-error { margin:0; color:var(--ink);
+  font:400 13px/1.45 var(--sans); }
+.hub-page account-settings .form-error[hidden] { display:none; }
+.hub-page account-settings .settings-field { display:grid; gap:8px; margin-top:12px; }
+.hub-page account-settings .settings-field b { min-height:48px; padding:13px 16px;
+  background:var(--wash); font:400 16px/1.4 var(--sans); overflow-wrap:anywhere; }
+.hub-page account-settings .passkey-list tonk-display { display:grid; gap:8px; }
+.hub-page account-settings .passkey-card { display:flex; align-items:center; gap:12px;
+  min-height:64px; padding:16px; background:var(--wash); }
+.hub-page account-settings .passkey-mark { width:28px; height:28px; padding:5px; flex:none; }
+.hub-page account-settings .passkey-card b { display:block; font:600 16px/1.4 var(--cond); }
+.hub-page account-settings .passkey-created { display:block; margin-top:2px;
+  color:var(--soft); font:400 13px/1.5 var(--sans); }
+.hub-page account-settings .expl { max-width:60ch; margin:14px 0 0;
+  font:400 15px/1.6 var(--sans); }
+/* The setup's template names no field, so its display draws it
+   even with no active account to render: key on the display's
+   own state instead. Setup only for an active account with no
+   phrase; the activation note only while the account is not
+   active. */
+.hub-page account-settings .recovery-panel .recovery-inactive,
+.hub-page account-settings .recovery-panel tonk-display[view="recovery-setup"]:not([data-state="ready"]),
+.hub-page account-settings .recovery-panel:has([data-recovery-phrase-row]) tonk-display[view="recovery-setup"] { display:none; }
+.hub-page account-settings .recovery-panel:has(tonk-display[view="recovery-setup"][data-state="empty"]):not(:has([data-recovery-phrase-row])) .recovery-inactive { display:block; }
+.hub-page account-settings .recovery-ack { display:flex; align-items:flex-start; gap:10px;
+  width:fit-content; max-width:100%; margin:14px 0 0; cursor:pointer;
+  font:400 15px/1.6 var(--sans); }
+.hub-page account-settings .recovery-ack input { appearance:auto; width:18px; height:18px;
+  margin:3px 0 0; flex:none; accent-color:var(--tonk-text); cursor:pointer; }
+.hub-page account-settings .recovery-ack input:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+.hub-page account-settings [data-add-recovery-phrase] { margin-block-start:8px; margin-inline-start:-10px; }
+.hub-page account-settings [data-add-recovery-phrase]:disabled { opacity:.5; cursor:default; }
+.hub-page account-settings .panel-action,
+.hub-page account-settings .switch-account { display:flex; align-items:center;
+  justify-content:space-between; gap:16px; width:100%; min-height:48px;
+  margin-top:20px; padding:12px 16px; border:0; background:var(--wash);
+  color:var(--ink); font:600 16px/1.25 var(--cond); text-align:left;
+  text-decoration:none; text-transform:none; }
+.hub-page account-settings .switch-account { min-height:64px; margin:0 0 8px;
+  padding:16px; font:500 16px/1.4 var(--cond); }
+.hub-page account-settings .switch-account:disabled { opacity:1; cursor:default; }
+.hub-page account-settings .switch-state { margin-left:auto; font:400 14px/1.4 var(--cond); }
+.hub-page account-settings .switch-account:not(:disabled) .switch-state::after { content:" ↗"; }
+.hub-page account-settings .signout-panel .panel-action { width:fit-content; }
+.hub-page account-settings .primary-action { background:var(--ink); color:var(--on-ink);
+  justify-content:center; }
+.hub-page account-settings .settings-heading { display:flex; align-items:center;
+  justify-content:space-between; gap:16px; }
+.hub-page account-settings .settings-heading h2 { margin:0; }
+.hub-page account-settings .agent-access-panel { grid-column:1 / -1; }
+.hub-page account-settings .agent-access-panel .srowd h2 { margin:0; }
+/* A plain bordered verb, sized by its word: the bare `.cta` here
+   picked up the panel's 44px square and its text spilled out. */
+.hub-page account-settings .connection-refresh { flex:none; width:auto; height:auto;
+  min-width:0; min-height:36px; padding:8px 14px; border:1px solid var(--sep);
+  background:var(--card); color:var(--ink); white-space:nowrap; box-shadow:none;
+  font:600 14px/1.2 var(--cond); }
+.hub-page account-settings .connection-refresh:hover:not(:disabled) { background:var(--wash); }
+.hub-page account-settings .connection-refresh:disabled { opacity:.5; cursor:default; }
+.hub-page account-settings .connection-refresh:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
+.hub-page account-settings .danger-panel p,
+.hub-page account-settings .signout-panel p { margin:0; font:400 15px/1.55 var(--sans); }
+.hub-page account-settings .danger-panel .panel-action { width:fit-content; }
+.hub-page account-settings .connection-record { margin:0; padding:20px;
+  background:var(--wash); box-shadow:none; }
+.hub-page account-settings .agent-access-panel [data-connections-list] { gap:24px; margin-top:24px; }
+.hub-page account-settings .connection-space { gap:12px; }
+.hub-page account-settings .connection-space__name { font-size:20px; }
+
+/* The account cell while its name is still replicating: a <wa-skeleton>
+   standing in for the name that has not arrived. A name is a fact; until
+   one arrives the cell shows the SHAPE of one rather than a guess (the
+   profile handle) or a word about the machinery.
+
+   `--color` is overridden so the bar is the page's own ink at low alpha
+   rather than the neutral fill: the wireframes' rule is that waiting
+   never takes a color. The sheen carries the motion, so nothing here
+   animates by hand. */
+hub-bar [data-account-skeleton] {
+  display:block; width:88px; height:0.7em; align-self:center;
+  flex:0 0 auto; border-radius:2px;
+  /* A travelling highlight over a dim base -- the sheen, done in two
+     stops of the cell's OWN ink so waiting never takes a color. The
+     band is 400% wide and slides, which is what reads as motion; the
+     base stays put. */
+  background:linear-gradient(90deg,
+    color-mix(in srgb, currentColor 12%, transparent) 0%,
+    color-mix(in srgb, currentColor 12%, transparent) 35%,
+    color-mix(in srgb, currentColor 30%, transparent) 50%,
+    color-mix(in srgb, currentColor 12%, transparent) 65%,
+    color-mix(in srgb, currentColor 12%, transparent) 100%);
+  background-size:400% 100%;
+  animation:tonk-sheen 2.2s ease-in-out infinite; }
+hub-bar [data-account-skeleton][hidden] { display:none; }
+@keyframes tonk-sheen {
+  from { background-position:200% 0; }
+  to { background-position:-200% 0; } }
+.srow-wrap { position:relative; display:flex; flex-direction:column; min-width:0; border:1px solid var(--ink);
+  background:var(--card); --fr-r:0px; --fr-b:0px; --fr-fb:1;
+  --fr-l:0px; --fr-fl:0; }
+.srow-wrap:nth-of-type(3n+2) { top:7px; }
+.srow-wrap::before { content:""; position:absolute; z-index:0; pointer-events:none;
+  top:-1px; right:calc(-1px - var(--fr-r)); bottom:calc(-1px - var(--fr-b));
+  left:calc(-1px - var(--fr-l));
+  background:linear-gradient(var(--ink),var(--ink)) right top/var(--fr-r) calc(100% - var(--fr-b)) no-repeat,
+    linear-gradient(var(--ink),var(--ink)) left bottom/calc(var(--fr-l) + var(--fr-fb)*(100% - var(--fr-l) - var(--fr-r))) var(--fr-b) no-repeat,
+    linear-gradient(var(--ink),var(--ink)) left bottom/var(--fr-l) calc(var(--fr-b) + var(--fr-fl)*(100% - var(--fr-b))) no-repeat; }
+.srow { position:relative; z-index:1; display:flex; flex-direction:column;
+  flex:1; min-height:0; cursor:pointer; text-decoration:none; color:var(--ink);
+  background:var(--card); }
+.srow:hover .n { text-decoration:underline; text-underline-offset:4px; }
+.space-preview { position:relative; height:150px; overflow:hidden;
+  flex:none; border-bottom:1px solid var(--ink); background:var(--panel); }
+.space-preview img { position:absolute; inset:-8px; width:calc(100% + 16px);
+  height:calc(100% + 16px); object-fit:cover; object-position:top; filter:blur(6px); pointer-events:none; }
+.space-preview img[data-preview-pending] { opacity:0; }
+.space-preview:has(img:not([data-preview-pending]))::before,
+.space-preview:has(img:not([data-preview-pending]))::after { display:none; }
+.space-preview::before, .space-preview::after { content:""; position:absolute;
+  background:color-mix(in srgb, var(--ink) 13%, var(--card)); filter:blur(7px); }
+.space-preview::before { width:72%; height:58%; inset:10% auto auto -8%; }
+.space-preview::after { width:55%; height:80%; inset:auto -12% -22% auto;
+  background:color-mix(in srgb, var(--ink) 7%, var(--page)); }
+.space-caption { display:flex; flex:1; min-height:60px; padding:16px 19px 22px;
+  flex-direction:column; align-items:flex-start; justify-content:flex-start; gap:9px; }
+.srow .n { letter-spacing:-.02em; min-width:0; max-width:100%; overflow-wrap:anywhere;
+  text-transform:none; font:300 27px/1.1 Gestalte,Georgia,serif; }
+.space-description { max-width:225px; overflow-wrap:anywhere; line-height:1.5;
+  color:var(--soft); font-family:var(--cond); font-size:12px; font-weight:400;
+  text-transform:none; }
+.space-description:empty { display:none; }
+/* a space still seeding, and one this device has not replicated:
+   quieter, but still openable — visiting replicates it */
+.hub-row[data-presence="case:seeding"] .hub-name,
+.hub-row[data-presence="case:remote"] .hub-name { color:var(--tonk-text-soft); }
+.tonk-hub [data-spaces-sheet] .hub-line {
+  display:grid; grid-template-columns:minmax(72px,max-content) minmax(0,1fr) auto auto;
+  align-items:center; gap:10px 12px; padding-block:12px;
+}
+.tonk-hub [data-spaces-line] { white-space:nowrap; }
+.tonk-hub .hub-line hub-preferences { display:flex; align-items:center; }
+.tonk-hub .hub-line [data-space-sort]:disabled { opacity:.65; cursor:default; }
+.tonk-hub .hub-line [data-new-space] { grid-column:4; grid-row:1; justify-self:end; }
+.tonk-hub .hub-line select[data-space-sort] { margin:0; width:auto; max-width:100%; height:36px; min-height:36px;
+  padding:0 4px; background:transparent; border:0; color:var(--tonk-text-soft);
+  font:500 var(--tonk-size-label)/var(--tonk-leading-label) var(--tonk-font-label); }
+.hub-row [data-space-group] { margin:0; padding:10px 16px 2px; color:var(--tonk-text-soft);
+  font:600 var(--tonk-size-hint)/var(--tonk-leading-label) var(--tonk-font-label); }
+.hub-row:has(> [data-space-group]:not([hidden])) { border-top:0; }
+.hub-row [data-space-opened]:empty { display:none; }
+space-actions > :is(space-create, space-remove) { display:contents; }
+space-actions hub-row-task:not([hidden]) { display:block; flex:1 1 100%; }
+space-actions hub-row-task[hidden],
+space-actions:has(hub-row-task:not([hidden])) :is([data-space-pin],[data-space-rename-open],[data-space-duplicate-open],[data-space-remove-open]) { display:none; }
+space-actions hub-row-task { text-align:right; }
+space-actions hub-row-task :is(form,[role=alert]) { text-align:left; }
+space-actions hub-row-task .space-create-field { display:grid; gap:6px; }
+/* creation is the action in Tonk's line */
+space-create { display:block; }
+.snew { display:flex; align-items:center; justify-content:center; gap:8px;
+  width:100%; height:100%; padding:20px; background:var(--ink);
+  color:var(--on-ink); box-shadow:0 0 0 1px var(--ink); cursor:pointer; }
+.snew:hover { background:linear-gradient(var(--wash-p),var(--wash-p)), var(--ink); }.remove-form { margin:0; font-family:var(--sans); font-weight:600;
+  font-size:13.5px; line-height:1.6; text-transform:none; }
+.space-create-form { display:grid; gap:19px; width:100%; min-width:0;
+  margin:0; font-family:var(--sans); text-transform:none; }
+.space-create-field { display:grid; gap:7px; }
+.space-create-field span { font:500 13px/1.2 var(--cond); text-transform:lowercase; }
+.space-create-field input, .space-create-field textarea { width:100%; min-height:48px;
+  padding:10px; border:1px solid var(--ring); border-radius:0;
+  background:var(--card); color:var(--ink); font:400 16px/1.4 var(--sans); }
+.space-create-field textarea { min-height:84px; resize:vertical; }
+.space-create-field input:focus-visible, .space-create-field textarea:focus-visible {
+  outline:none; border-color:var(--ink); box-shadow:0 0 0 2px var(--ink); }
+.space-create-help, .space-create-error { margin:0; color:var(--soft);
+  font:400 13px/1.45 var(--sans); }
+.space-create-error { color:var(--ink); min-height:1.45em; }
+.space-create-error:empty { min-height:0; }
+.hub-page tonk-dialog[appearance="hub"] {
+  --fabb-panel:var(--card); --fabb-ink:var(--ink);
+  --fabb-ink-soft:var(--soft); --fabb-on-ink:var(--on-ink);
+  --fabb-ring:var(--ring); --fabb-dim:var(--dim); }
+.hub-page tonk-dialog[appearance="hub"] .m-cancel,
+.hub-page tonk-dialog[appearance="hub"] .m-go {
+  min-width:0; min-height:44px; height:auto; padding:10px 18px;
+  align-items:center; justify-content:center; box-shadow:none;
+  font:600 15px/1.2 var(--cond); }
+.m-cancel { display:flex; align-items:flex-end; justify-content:flex-end;
+  min-width:144px; height:36px; padding:0 10px 9px 24px; border:0;
+  background:var(--card); color:var(--ink); font:inherit; font-size:13px;
+  cursor:pointer; }
+.m-cancel:hover { background:linear-gradient(var(--wash),var(--wash)), var(--card); }
+.m-go { height:36px; display:flex; align-items:flex-end; justify-content:flex-end;
+  min-width:144px; padding:0 10px 9px 24px; border:0; background:var(--ink);
+  color:var(--on-ink); box-shadow:0 0 0 1px var(--ink); font-size:13px;
+  cursor:pointer; white-space:nowrap; }
+/* brightness on near-black reads as nothing — wash it instead */
+.m-go:hover { background:linear-gradient(var(--wash-p),var(--wash-p)), var(--ink); }
+/* The hub waits for its stylesheets (`hub-discover` styled); should
+   that never say so, it shows anyway after 2s. */
+.hub-page[data-styling] { animation:hub-styled 0s linear 2s forwards; }
+@keyframes hub-styled { to { visibility:visible; } }
+/* Inside the hub, its dialogs wear the hub's look: sentence type,
+   its fields and its buttons (a quiet text button, a rounded main). */
+.tonk-hub tonk-dialog[appearance="hub"] :is(.space-create-form, .remove-form) {
+  gap:16px; color:var(--tonk-text);
+  font:400 var(--tonk-size-sentence)/var(--tonk-leading-sentence) var(--tonk-font-sentence); }
+.tonk-hub tonk-dialog[appearance="hub"] .space-create-field { gap:6px; }
+.tonk-hub tonk-dialog[appearance="hub"] .space-create-field span {
+  color:var(--tonk-text); text-transform:none;
+  font:600 var(--tonk-size-label)/var(--tonk-leading-label) var(--tonk-font-label); }
+.tonk-hub tonk-dialog[appearance="hub"] .space-create-field small {
+  color:var(--tonk-text-soft); font-weight:400; }
+.tonk-hub tonk-dialog[appearance="hub"] .space-create-field :is(input, textarea) {
+  max-width:none; height:var(--tonk-height-field); min-height:0; padding:0 12px;
+  border:1px solid var(--tonk-control-edge); border-radius:var(--tonk-radius-control);
+  background:var(--tonk-field); color:var(--tonk-text);
+  font:400 var(--tonk-size-field)/var(--tonk-leading-sentence) var(--tonk-font-sentence); }
+.tonk-hub tonk-dialog[appearance="hub"] .space-create-field textarea {
+  height:auto; min-height:84px; padding:10px 12px; }
+.tonk-hub tonk-dialog[appearance="hub"] .space-create-field :is(input, textarea):focus-visible {
+  outline:none; border-color:var(--tonk-control-edge); box-shadow:none;
+  background:linear-gradient(var(--tonk-wash-strong),var(--tonk-wash-strong)), var(--tonk-field); }
+.tonk-hub tonk-dialog[appearance="hub"] :is(.space-create-help, .space-create-error) {
+  color:var(--tonk-text-soft);
+  font:400 var(--tonk-size-hint)/var(--tonk-leading-sentence) var(--tonk-font-sentence); }
+.tonk-hub tonk-dialog[appearance="hub"] .space-create-error {
+  color:var(--tonk-text); font:600 var(--tonk-size-label)/var(--tonk-leading-label) var(--tonk-font-label); }
+.tonk-hub tonk-dialog[appearance="hub"] :is(.m-cancel, .m-go) {
+  display:inline-flex; align-items:center; justify-content:center;
+  min-width:0; height:var(--tonk-height-control); min-height:0; padding:0 12px;
+  border:0; border-radius:var(--tonk-radius-control); box-shadow:none;
+  font:600 var(--tonk-size-label)/var(--tonk-leading-label) var(--tonk-font-label);
+  letter-spacing:.02em; transition:background-color var(--tonk-change); }
+.tonk-hub tonk-dialog[appearance="hub"] .m-cancel { background:transparent; color:var(--tonk-text); }
+.tonk-hub tonk-dialog[appearance="hub"] .m-cancel:hover { background:var(--tonk-wash); }
+.tonk-hub tonk-dialog[appearance="hub"] .m-cancel:focus-visible { outline:none; background:var(--tonk-wash-strong); }
+.tonk-hub tonk-dialog[appearance="hub"] .m-go { background:var(--tonk-main); color:var(--tonk-main-text); }
+.tonk-hub tonk-dialog[appearance="hub"] .m-go:is(:hover, :focus-visible) { outline:none; background:var(--tonk-main-hover); }
+.tonk-hub tonk-dialog[appearance="hub"] :is(.m-cancel, .m-go):active { scale:.96; }
+/* The links sit on the name column, as the row's details do; the
+   open row has no address or note above them, so the first link
+   takes no rule under the row line. */
+[data-start-feedback]:empty { display:none; }
+[data-transferred][hidden] { display:none; }
+space-links, space-access { display:block; }
+space-access:not(:empty) { border-top:1px solid var(--tonk-rule-soft); margin-top:8px; padding-top:8px; }
+.access-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:0 8px; min-height:36px; color:var(--tonk-text-soft); font:400 14px/1.4 var(--tonk-font-label); overflow-wrap:anywhere; }
+.access-row > div { display:flex; flex-wrap:wrap; margin-left:auto; margin-right:-10px; }
+.tonk-hub input.hub-search { min-width:0; width:100%; height:38px; margin:0; padding:6px 10px;
+  font:400 16px/1.3 var(--tonk-font-label); background:var(--tonk-sheet); color:var(--tonk-text);
+  border:1px solid color-mix(in srgb,var(--tonk-text) 32%,transparent); border-radius:var(--tonk-radius-control); }
+.tonk-hub input.hub-search:focus-visible { outline:2px solid var(--tonk-text); outline-offset:1px; }
+personal-link:not([hidden]) { display:block; margin:6px 0; padding:8px 0 12px; border-block:1px solid var(--tonk-rule-soft); }
+personal-link .hub-note { margin:4px 0 0; }
+personal-link .hub-note:empty { display:none; }
+personal-link .access-row { flex-wrap:wrap; }
+personal-link .access-row div { display:flex; flex-wrap:wrap; gap:4px; }
+.tonk-hub input[data-space-search] { min-width:0; }
+.tonk-hub [data-space-count] { font-weight:400; }
+.tonk-hub [data-agent-home] { display:none; }
+.tonk-hub .hub-row-line { align-items:center; min-height:54px; }
+.tonk-hub .hub-row-line .hub-toggle { width:auto; margin-right:8px; padding:0 9px; }
+.tonk-hub .hub-open { align-self:stretch; }
+.tonk-hub .hub-open:hover .hub-name { text-decoration:underline; text-underline-offset:3px; }
+/* The card's margins must expose the page, including after search hides earlier rows. */
+.tonk-hub [data-spaces-sheet]:has(.space-card[data-open]:not([hidden],[data-agent-home])) {
+  background:transparent;
+  box-shadow:none;
+  & :is(.hub-new,.space-card) { background:var(--tonk-sheet); }
+  & :is(.hub-line,.hub-new) { box-shadow:var(--tonk-shadow); }
+  & .hub-line:has(+ form[hidden]),
+  & .hub-new { border-bottom:0; border-radius:var(--tonk-radius-sheet); }
+  & .hub-new { border-start-start-radius:0; border-start-end-radius:0; }
+  & :nth-child(1 of .space-card:not([hidden],[data-agent-home])):not([data-open]) { margin-top:12px; }
+  & .space-card:not([data-open]) { box-shadow:0 0 0 1px var(--tonk-rule-soft); }
+  & :nth-child(1 of .space-card:not([hidden],[data-agent-home],[data-open])),
+  & :nth-child(1 of [data-open] ~ .space-card:not([hidden],[data-agent-home])) {
+    border-top:0;
+    border-start-start-radius:var(--tonk-radius-sheet);
+    border-start-end-radius:var(--tonk-radius-sheet);
+  }
+  & :nth-last-child(1 of .space-card:not([hidden],[data-agent-home]):has(~ [data-open])),
+  & :nth-last-child(1 of .space-card:not([hidden],[data-agent-home])) {
+    border-end-start-radius:var(--tonk-radius-sheet);
+    border-end-end-radius:var(--tonk-radius-sheet);
+  }
+  & .space-card:not([data-open]) > .hub-row-line { border-radius:inherit; }
+}
+.tonk-hub .hub-row { transition:margin 200ms var(--tonk-ease-open), box-shadow 200ms ease; }
+.tonk-hub .hub-row[data-open] { position:relative; margin-block:12px; border-radius:var(--tonk-radius-sheet);
+  border-color:transparent; background:var(--tonk-sheet); box-shadow:0 0 0 1px var(--tonk-rule-soft),0 4px 16px #240d2017; }
+.tonk-hub .hub-row[data-open] .hub-row-line { background:var(--tonk-wash); border-radius:12px 12px 0 0; }
+.tonk-hub .hub-body { padding:0 14px 12px; }
+.hub-sections { display:flex; gap:6px; margin:0 -14px 10px; padding:0 10px; border-bottom:1px solid var(--tonk-rule-soft); }
+.tonk-hub .hub-sections button { height:42px; color:var(--tonk-text-soft); border-radius:0; }
+.tonk-hub .hub-sections [aria-pressed=true] { color:var(--tonk-text); box-shadow:inset 0 -2px currentColor; }
+.tonk-hub .hub-body :is(space-access, .hub-own) { border:0; padding:0; margin:0; }
+.tonk-hub .hub-own { justify-content:flex-start; }
+.tonk-hub .hub-own [data-space-remove-open] { margin-left:auto; }
+.tonk-hub :is([data-space-action^="delete"] button:not([data-row-cancel]), .hub-danger) { color:light-dark(#a32627,#ff9797); }
+.tonk-hub .hub-segments { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin-bottom:10px; }
+.hub-segments .hub-btn[aria-pressed=true] { background:var(--tonk-wash-strong); }
+.hub-segments [data-access="invite"] { margin-left:auto; }
+.hub-directory { margin-top:6px; overflow:auto; max-height:min(46dvh,430px); }
+.hub-directory .access-row { min-height:46px; padding:5px 0; }
+.hub-directory .access-row + .access-row { border-top:1px solid var(--tonk-rule-soft); }
+.hub-directory .access-row > span:first-child { flex:1; min-width:0; color:var(--tonk-text); display:flex; align-items:center; gap:9px; font-weight:600; }
+.hub-initial { display:grid; place-items:center; flex:none; width:28px; height:28px; border-radius:100%; background:var(--tonk-wash-strong); }
+.tonk-hub .hub-body space-links { padding-top:10px; }
+.tonk-hub space-links .hub-links, .hub-ask .hub-directory { display:block; max-height:42dvh; overflow:auto; }
+.hub-ask .hub-directory { margin-top:10px; font-weight:600; }
+@media (max-width:560px) {
+  .tonk-hub [data-spaces-sheet] .hub-line { grid-template-columns:1fr auto auto; gap:8px; }
+  .tonk-hub .hub-line [data-space-search] { grid-column:1 / -1; grid-row:2; }
+  .tonk-hub .hub-line [data-new-space] { grid-column:3; }
+  .tonk-hub .hub-line hub-preferences { grid-column:2; grid-row:1; }
+  .tonk-hub .hub-line select[data-space-sort] { padding-inline:0; }
+  .tonk-hub .hub-segments .hub-btn, .tonk-hub .hub-sections button { padding-inline:7px; }
+  .tonk-hub .hub-row-line .hub-meta { display:none; }
+}
+@media (max-width:360px) {
+  .tonk-hub [data-spaces-sheet] .hub-line { padding-inline:10px; }
+  .tonk-hub .hub-line [data-new-space] { padding-inline:7px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .tonk-hub .hub-row, .tonk-hub .hub-fold, .tonk-hub .hub-fold-in { transition:none; }
+}
+/* While a question about a link is open, `new space` steps back to a
+   plain button, so the question's answer is the one solid button. */
+[data-spaces-sheet]:has(:is(space-links,space-access) .hub-ask) .hub-line .hub-btn--main[data-new-space] {
+  background:transparent; color:var(--tonk-text); }
+/* A list rule in the guest gives each <li> a start margin (1.125em);
+   the links sit on the body's edge, as the note under them does. */
+space-links .hub-links { margin:0; padding:0; }
+space-links .hub-lf-row select { margin:0; }
+space-links .hub-opt input[type="radio"] { padding:0; border:0; }
+space-links .hub-link { margin:0; }
+space-links .hub-link:first-child { border-top:0; padding-top:0; }
+/* hub.css holds the copy column open on a row with one button by
+   a hidden word after it; ours is `remove` or `reset`, so the word
+   goes before it and the button stays under the other removes. */
+space-links .hub-link-acts:has(> [data-link-ask]:only-child)::after { order:-1; }
+/* Until the list has answered, the line says `spaces loading` and
+   offers no `new space`; a list that didn't load shows no count. */
+[data-spaces-sheet]:not([data-list="ready"]) .hub-line [data-new-space] { display:none; }
+[data-spaces-sheet]:not([data-list]) [data-space-count]::before { content:"loading"; }
+[data-spaces-sheet][data-list="failed"] [data-space-count] { display:none; }
+[data-start-sheet], [data-start-sheet] > .hub-line { display:none; }
+[data-start-toggle] { justify-content:space-between; border-radius:inherit; }
+[data-start-toggle][aria-expanded="true"] { border-radius:var(--tonk-radius-sheet) var(--tonk-radius-sheet) 0 0; }
+[data-start-toggle][aria-expanded="true"] .hub-ic { transform:rotate(180deg); }
+[data-start-toggle][aria-expanded="true"] + [data-start-sheet] { display:block; border-top:1px solid var(--tonk-rule-soft); }
+.tonk-hub .hub-line .hub-result { grid-column:1 / -1; }
+.hub-result:has([data-hub-receipt][hidden]) { display:none; }
+[data-start-feedback]:empty { display:none; }
+.hub-page:has([data-account-link][data-state="empty"]):has([data-spaces-sheet][data-list="ready"][data-empty]):not(:has([data-inline] form:not([hidden]))) {
+  --hub-width:480px;
+  [data-start-sheet] { display:block; border:0; }
+  [data-start-sheet] > .hub-line { display:flex; }
+  [data-start-toggle], [data-spaces-sheet], .hub-me .hub-ic, .mobile-nav { display:none; }
+}
+/* an empty list is one quiet line in the sheet */
+.hub-empty:not(.hub-failed) p { color:var(--tonk-text-soft); }
+
+@media (prefers-reduced-motion: reduce) {
+  .verbs, .account-menu__row { transition:none; }
+}
+
+.mobile-nav { display:none; }
+.account-email-notice { display:none; flex-wrap:wrap; align-items:center; gap:4px 12px;
+  margin:0 0 16px; padding:6px 6px 6px 16px; border-radius:var(--tonk-radius-sheet);
+  background:var(--tonk-sheet); color:var(--tonk-text); box-shadow:var(--tonk-shadow);
+  font:400 var(--tonk-size-label)/var(--tonk-leading-label) var(--tonk-font-label); }
+.account-email-notice[data-account-status="case:registered"] { display:flex; }
+.hub-page:has(hub-bar[path="/account"]) .account-email-notice,
+.hub-page:has(hub-bar[path="/settings/link"]) .account-email-notice { display:none; }
+.account-email-notice button { min-height:var(--tonk-height-control); padding:0 10px;
+  border-radius:var(--tonk-radius-control); color:inherit; letter-spacing:.02em;
+  font:600 var(--tonk-size-label)/var(--tonk-leading-label) var(--tonk-font-label); white-space:nowrap; }
+.account-email-notice button:hover { background:var(--tonk-wash); }
+.account-email-notice button:disabled { opacity:.6; cursor:default; }
+.account-email-notice resend-activation { display:flex; flex-direction:column;
+  align-items:flex-start; gap:2px; margin-left:auto; }
+.account-email-notice .resend-status { max-width:32ch; padding:0 10px; color:var(--tonk-text-soft);
+  font:400 var(--tonk-size-hint)/var(--tonk-leading-sentence) var(--tonk-font-sentence); }
+.account-email-notice .resend-status:empty { display:none; }
+/* Signing in on a browser new to the account: the account's spaces
+   are still on their way, so say so, and do not claim there are none. */
+.account-linking-notice { display:none; align-items:center; gap:12px;
+  margin:0 0 16px; padding:10px 16px; border-radius:var(--tonk-radius-sheet);
+  background:var(--tonk-sheet); color:var(--tonk-text); box-shadow:var(--tonk-shadow);
+  font:400 var(--tonk-size-label)/var(--tonk-leading-label) var(--tonk-font-label); }
+/* A view keeps its last render when its rows go, so the display's
+   own state says whether the link is still running. */
+tonk-display[model="tonk:account/linking"][data-state="ready"] .account-linking-notice { display:flex; }
+.hub-page:has(tonk-display[model="tonk:account/linking"][data-state="ready"]) [data-spaces-sheet] .hub-empty:not(.hub-failed) { display:none; }
+.visually-hidden { position:absolute; width:1px; height:1px; padding:0; margin:-1px;
+  overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+@media (max-width:600px) {
+  /* room for the bar at the bottom */
+  .hub-page.tonk-hub:has(hub-bar[path^="/settings/"]) { padding-bottom:calc(96px + env(safe-area-inset-bottom,0px)); }
+  .srow-wrap:nth-of-type(3n+2) { top:0; }
+  .srow-wrap { display:grid; grid-template-columns:minmax(0,1fr) 67px; --fr-r:var(--fr-r-mobile,0px); --fr-b:var(--fr-b-mobile,0px);
+    --fr-l:var(--fr-l-mobile,0px); }
+  .srow { min-height:64px; display:grid; grid-template-columns:64px minmax(0,1fr); }
+  .space-preview { height:100%; min-height:64px; border-bottom:0; border-right:1px solid var(--ink); }
+  .space-preview::before, .space-preview::after { filter:blur(4px); }
+  .space-caption { min-height:64px; padding:8px 10px; gap:5px; justify-content:center; }
+  .srow .n { font:500 16px/1.2 var(--sans); }
+  .space-description { min-width:0; max-width:100%; font:400 11px/1.4 var(--sans);
+    display:-webkit-box; -webkit-line-clamp:1; -webkit-box-orient:vertical; overflow:hidden; }
+  .space-description:empty { display:none; }
+  .mobile-nav { position:fixed; z-index:30; inset:auto 0 0; display:grid;
+    grid-template-columns:1fr 1.25fr 1fr; gap:7px; padding:7px 12px
+    calc(7px + env(safe-area-inset-bottom,0px)); background:var(--frost-solid);
+    border-top:1px solid var(--ring); }
+  /* The hub and account sheet already expose these actions in their header.
+     Nested settings still use the bar to get back to spaces. */
+  .hub-page:not(:has(hub-bar[path^="/settings/"])) .mobile-nav { display:none; }
+  .mobile-nav > a, .mobile-nav > space-create { min-width:0; min-height:54px; }
+  /* The nav's own controls only: its new-space dialog's buttons
+     are a dialog's, not the nav's. */
+  .mobile-nav > a, .mobile-nav .mobile-create { display:flex; width:100%; min-height:54px;
+    flex-direction:column; align-items:center; justify-content:center; gap:3px; padding:8px;
+    font:500 13px/1 var(--cond); }
+  .nav-mark { display:grid; place-items:center; width:20px; height:20px; font:20px/1 var(--sans); }
+  .nav-square::before { content:""; width:10px; height:10px; background:currentColor; }
+  .nav-person::before { content:""; width:12px; height:12px; border-radius:50%; background:currentColor; }
+  .mobile-nav [aria-current="page"] { background:var(--wash); }
+  .mobile-nav .mobile-create { background:var(--ink); color:var(--on-ink); }
+  .account-email-notice { right:16px; bottom:calc(82px + env(safe-area-inset-bottom,0px));
+    left:16px; max-width:none; flex-wrap:wrap; gap:6px 16px; }
+  .account-email-notice button { margin-left:auto; white-space:normal; }
+  .account-menu__row { min-height:44px; }
+  .settings-title { font-size:40px; }
+  .settings-back { position:static; align-self:flex-end; margin-bottom:12px; }
+  .settings { margin-top:0; }
+  .hub-page account-settings .account-panels { grid-template-columns:1fr; gap:16px; }
+  .hub-page account-settings .settings-panel { padding:22px 20px; }
+  .m-cancel, .m-go { min-height:44px; }
+}
+/* One page: the bar's path says whether the stack or the account
+   section shows, and the section says whether its rows are for a
+   browser with an account here or without one. */
+.hub-page:has(hub-bar[path^="/settings"]):not(:has(hub-bar[path="/settings"]):has(account-settings[data-pane="account"][data-linked="true"])) [data-spaces-view],
+.hub-page:has(hub-bar[path="/account"]):has(account-settings[data-linked="true"]):not(:has(account-settings[data-linking="true"])) [data-spaces-view] { display:none; }
+.hub-page:not(:has(hub-bar[path^="/settings"])):not(:has(hub-bar[path="/account"])) [data-settings-view] { display:none; }
+account-settings:not([data-linked="true"]) [data-when-linked] { display:none; }
+/* An unlinked account opens its ceremony over the spaces collection. */
+.hub-page:has(hub-bar[path="/account"]) [data-settings-view]:has(account-settings:not([data-linked="true"])) { display:none; }
+.hub-page:has(account-settings[data-linking="true"]) [data-settings-view] { display:none; }
+
+/* :join-failure-view/ui, profile.yaml 1711 */
+.join-closed[data-kind="expired"] [data-link-closed],
+.join-closed:not([data-kind="expired"]) [data-link-expired] { display:none; }
+
+/* :hub-view/ui, profile.yaml 3913 */
+    account-settings .pane.fabb-page:not([hidden]) {
+      position:fixed; inset:0; z-index:1000; overflow:auto; }
+    account-settings .pane.fabb-page[hidden] { display:none; }
+    account-settings .pane.fabb-page [data-waiting] { pointer-events:none; }
+    /* the hub's lowercase and tracking stay out of a task page */
+    account-settings .fabb-page { text-transform:none; letter-spacing:normal; }
+    account-settings :is([data-link-account-cell], [data-agent-account-cell]):has([data-account-name]) [data-link-account-email] { display:none; }
+  
+  .signed-out-wall { display:none; }
+  account-settings[data-signed-out="true"]:not([data-linking="true"]) .signed-out-wall {
+    display:grid; position:fixed; inset:0; z-index:1000; overflow:auto;
+    /* the hub's lowercase and tracking stay out of a task page */
+    text-transform:none; letter-spacing:normal; }
+
+/* :join-route-view/ui, profile.yaml 4386 */
+/* A task page (gooey in-browser/PAGES.md): the look is
+ fabb-pages.css; this only lays the view's own elements out
+ as the page's rows and says which of its tasks shows. */
+.join-view :is(page-mount, .join-status-slot, join-paste) { display:contents; }
+.join-view:not([data-path="/join"]):has(.join-status-slot[data-state="ready"]):not(:has(.join-closed))
+.fabb-top { visibility:hidden; }
+/* The paste form is the bare /join page's; a carried link's
+ page shows only the join's own surfaces. */
+.join-view:not([data-path="/join"]) .join-paste-task { display:none; }
+/* Match the destination-neutral boot shell: only the shared pulse
+ is visible, centred over the whole route. Keep the status text
+ in the live region for assistive technology. */
+.join-opening { position:fixed; inset:0; z-index:3;
+display:flex; align-items:center; justify-content:center;
+color:var(--tonk-text); background:var(--tonk-ground); }
+.join-opening-status { position:absolute; width:1px; height:1px;
+margin:-1px; padding:0; overflow:hidden; clip:rect(0,0,0,0);
+white-space:nowrap; border:0; }
+.join-status:has(tonk-display[data-state="ready"]) .join-opening { display:none; }
+/* A reconnect keeps the last good failure view mounted while its
+ display returns to loading. Prefer the rendered terminal state
+ over that transient lifecycle attribute, or both rows appear. */
+.join-status:has(.join-closed) .join-opening { display:none; }
+
+/* :seed-route-view/ui, profile.yaml 4527 */
+.seed-page .hub-top > a { display:flex; color:inherit; }
+.seed-page .seed-body { display:grid; gap:8px; padding:12px 16px 16px; }
+.seed-page .seed-body p { margin:0; }
+.seed-source { overflow-wrap:anywhere; font-family:var(--tonk-font-code); font-size:var(--tonk-size-code); }
+.seed-page .hub-note a { color:inherit; text-decoration:underline; }
+
+/* :space-chrome-view/ui, profile.yaml 4744 */
+/* The absent-space state is profile chrome, not space content. It uses
+the same edge wall, palette, typography, and compact geometry as the
+`/join` ceremony instead of inheriting Web Awesome's pill skin. */
+.space-unknown {
+--edge-page:#e8e6e4; --edge-ink:#38182a; --edge-on:#f7f6f5;
+--edge-soft:#5b4953; --edge-card:#f7f6f5;
+--edge-ring:rgba(56,24,42,.85); --edge-wash:rgba(56,24,42,.12);
+position:fixed; inset:0;
+overflow:auto; padding:48px 16px 80px; box-sizing:border-box;
+background:var(--edge-page);
+color:var(--edge-ink); font-family:'IBM Plex Sans Condensed',
+'Bahnschrift','Arial Narrow',system-ui,sans-serif;
+font-weight:600; letter-spacing:.02em; -webkit-font-smoothing:antialiased; }
+:root.wa-dark .space-unknown {
+--edge-page:#161313; --edge-ink:#e2dfdd; --edge-on:#221c1d;
+--edge-soft:#c8c3bf; --edge-card:#1b1718;
+--edge-ring:rgba(226,223,221,.55); --edge-wash:rgba(226,223,221,.15); }
+.space-unknown *, .space-unknown *::before, .space-unknown *::after {
+box-sizing:border-box; }
+.space-unknown ::selection { background:var(--edge-ink); color:var(--edge-on); }
+.space-unknown :focus-visible { outline:none;
+box-shadow:inset 0 0 0 2px var(--edge-on),
+inset 0 0 0 4px var(--edge-ink); }
+.space-unknown-mast { position:relative; display:block; width:132px;
+margin:0 auto 56px; color:var(--edge-ink); z-index:2; }
+.space-unknown-mast img { display:block; width:100%; height:auto; }
+:root.wa-dark .space-unknown-mast img { filter:invert(1); }
+.space-unknown-wall { width:min(576px, 100%); margin:0 auto;
+display:flex; flex-direction:column; gap:7px; }
+.space-unknown-statement, .space-unknown-narrator,
+.branch-missing-narrator { min-height:36px;
+margin:0; background:var(--edge-card);
+box-shadow:0 0 0 1px var(--edge-ring); }
+.space-unknown-statement { padding:10px 14px; display:flex; align-items:flex-end;
+color:var(--edge-ink);
+font-family:'IBM Plex Sans',system-ui,sans-serif; font-size:13.5px;
+font-weight:600; line-height:1.55; text-wrap:balance; }
+.space-unknown-narrator, .branch-missing-narrator { padding:10px 14px; color:var(--edge-soft);
+font-family:'IBM Plex Sans',system-ui,sans-serif; font-size:13px;
+font-weight:400; line-height:1.55; text-wrap:pretty; }
+.space-unknown-run { display:flex; }
+.space-unknown-run space-login { display:block; width:100%; }
+.space-unknown-back { align-self:flex-start; min-height:44px;
+display:flex; align-items:center; color:var(--edge-ink);
+text-underline-offset:3px; }
+.space-unknown-home { width:100%; min-height:44px; padding:8px 10px;
+border:0; border-radius:0; font:inherit; letter-spacing:inherit;
+display:flex; align-items:flex-end; justify-content:flex-end; gap:8px;
+background:var(--edge-ink); color:var(--edge-on); text-decoration:none;
+text-transform:lowercase; cursor:pointer; transition-property:scale;
+transition-duration:150ms; transition-timing-function:ease-out; }
+.space-unknown-home:hover {
+background:linear-gradient(var(--edge-wash),var(--edge-wash)), var(--edge-ink); }
+.space-unknown-home:active { scale:.96; }
+/* The page mounts the join here: a ticket link (`/space/{did}#{seed}`)
+redeems, and a bare address opens a published space. While it
+runs (or once a ticket link fails) its status replaces the wall. The join's own surfaces, the
+opening pulse and the failure wall, are styled as on `/join`. */
+.space-unknown:has(.join-status) .space-unknown-wall { display:none; }
+.space-unknown:has(.join-status) .space-private { display:none; }
+/* The private wall is a task page (fabb-pages.css): it brings its
+own ground and padding, takes none of this panel's type, and
+its focus is the press wash, not this panel's ring. */
+.space-unknown:has(:not([hidden]) > .space-private) { padding:0; }
+.space-unknown .space-private { letter-spacing:normal; }
+.space-unknown .space-private :focus-visible { box-shadow:none; }
+.space-unknown .space-private:has([data-account-linked]) [data-signed-out-only] { display:none; }
+/* The join's task page shows only while a join runs or has
+failed; its parts are the page's rows, as on /join. */
+.space-unknown .space-join:not(:has(.join-status)) { display:none; }
+.space-unknown:has(.space-join .join-status) { padding:0; }
+.space-unknown .space-join { letter-spacing:normal; }
+.space-unknown .space-join :focus-visible { box-shadow:none; }
+/* Down to the sheet, every wrapper is a pass-through, so the sheet
+is the page's own row and centres as the logotype does. That
+includes each display's `tonk-view`: inline by default, it would
+put the sheet in a full-width anonymous box at the left. */
+.space-unknown .space-join :is(tonk-display, tonk-view, .join-card-wrap, .join-status) { display:contents; }
+.space-unknown .join-opening { position:fixed; inset:0; z-index:3;
+display:flex; align-items:center; justify-content:center;
+color:var(--edge-ink); background:var(--edge-page); }
+.space-unknown .join-opening-status { position:absolute; width:1px; height:1px;
+margin:-1px; padding:0; overflow:hidden; clip:rect(0,0,0,0);
+white-space:nowrap; border:0; }
+.space-unknown .join-status:has(.join-closed) .join-opening { display:none; }
+.space-unknown .edge-wall { width:min(576px, 100%); margin:0 auto;
+display:flex; flex-direction:column; gap:7px; }
+.space-unknown .edge-statement, .space-unknown .edge-narrator { min-height:36px;
+margin:0; padding:10px 14px; background:var(--edge-card);
+box-shadow:0 0 0 1px var(--edge-ring);
+font-family:'IBM Plex Sans',system-ui,sans-serif; line-height:1.55; }
+.space-unknown .edge-statement { color:var(--edge-ink); font-size:13.5px; }
+.space-unknown .edge-narrator { color:var(--edge-soft); font-size:13px;
+font-weight:400; }
+.space-unknown .edge-run { display:flex; }
+.space-unknown .ebtn { width:100%; min-height:44px; padding:8px 10px;
+display:flex; align-items:flex-end; justify-content:flex-end;
+background:var(--edge-ink); color:var(--edge-on); text-decoration:none;
+text-transform:lowercase; }
+@media (max-width:680px) {
+.space-unknown { padding-top:20px; }
+.space-unknown-mast { width:98px; min-height:44px; margin-bottom:40px;
+display:flex; align-items:center; }
+.space-unknown-home { min-height:44px; }
+}
+@media (prefers-reduced-motion:reduce) {
+.space-unknown-home { transition:none; }
+.space-unknown-home:active { scale:none; }
+}
+@media (forced-colors:active) {
+.space-unknown :focus-visible { outline:2px solid Highlight; }
+}
+/* Keyed off the display's own state, NOT a wrapper element: wrapping
+these siblings in a container changed which element the template
+engine picks as the repeat node (the outermost subject-referencing
+element), so `<tonk-site>` became the repeat node and its
+sibling was dropped from the output entirely. `:has()` reaches
+the sibling display without adding an element. */
+/* A branch the space lacks carries no library either, so the
+repository display below lands in its absent-space panel and
+says the space is still arriving. It is here; the branch is not.
+The branch panel tells that, so it hides the other one. */
+body:has(.branch-missing) .space-unknown:not(.branch-missing) { display: none; }
+tonk-view:has(> tonk-display[data-state="no-model"]) > tonk-site,
+tonk-view:has(> tonk-display[data-state="no-model"]) > space-line,
+body:has(.branch-missing) space-line { display: none; }
+/* Tonk's line is under the space, never over it: the space's frame
+ends where the line starts. The line reports its own height,
+and none while it is hidden. */
+tonk-site[data-space-preview] > iframe {
+height: calc(100dvh - var(--tonk-space-line, 0px)) !important; }

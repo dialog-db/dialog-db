@@ -1,7 +1,10 @@
 """Writes one set of facts for every concept of the library, as YAML and as notation."""
 import re,sys,json,io,contextlib,os
 D=os.path.dirname(os.path.abspath(__file__))+'/'
-names=json.load(open(D+'names.json')); index,HEADOF=names['index'],names['heads']
+g={}
+src=open(D+'draft.py').read()
+with contextlib.redirect_stdout(io.StringIO()): exec(src,g)
+index,HEADOF=g['index'],g['HEADOF']
 def val(ty,n):
     return {'text':f'"w{n}"','entity':f'v:{n}','boolean':'true','natural':str(n),'float':f'{n}.5','any':f'"w{n}"'}[ty]
 attrs={}   # the -> (claim, type, many)

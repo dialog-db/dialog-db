@@ -54,3 +54,15 @@ element with the YAML's, text by text. `compare/gen.py` writes one list of
 `table` and `notebook` commands both ways. The YAML's have to be sent a document
 at a time: in one document they are one commit, and a rule sees none of the
 others.
+
+## profile
+
+`profile.clj` (concepts, commands, rules, routes), `profile-views.clj` with
+`profile-views.css`, and `profile-elements.clj` with one file for each text of an
+element under `profile/`. `core-elements.clj` and `core/` hold core's five
+elements in the same form. An include, `"@include ./…"`, stands for the file's
+text (`compare/embed.py`).
+
+`compare/draftp.py` and `handp.py` drafted the first, `viewp.py` the views and
+`elemp.py` the elements; `cmpp.py`, `cmpp2.py` and `drawp.py` compare rows and
+pages with tonk's own CLI. They are how this was made, not a converter to keep.
