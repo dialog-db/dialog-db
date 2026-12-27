@@ -877,10 +877,7 @@ fn unclaimed_write(
                     Some((member.written(&[]), error))
                 })
         });
-        match misfit {
-            Some(misfit) => refused.push(misfit),
-            None => return None,
-        }
+        refused.push(misfit?);
     }
     if refused.len() > 1 {
         let listed = claims.iter().map(|(claim, _)| claim.signature()).collect();
