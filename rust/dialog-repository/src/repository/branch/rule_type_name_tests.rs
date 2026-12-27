@@ -2021,8 +2021,8 @@ async fn it_sets_aside_a_peers_rule_concluding_a_reserved_attribute_on_a_filesys
 }
 
 /// A deduction concluding into a channel, `channel:` or a named one: a
-/// deduced fact is in no layer, so a deduction says nowhere its
-/// conclusion goes. Written by this replica it is refused at the commit,
+/// channel fact lasts one invocation, and a deduction holds while its
+/// premises hold. Written by this replica it is refused at the commit,
 /// `CommitError::InvalidRule` with `RuleError::ChannelConclusion`, and
 /// nothing is written. A peer's arrives already written: pulled, the
 /// replica opens, reports the rule's own error under `dialog.rule/invalid`
