@@ -53,7 +53,8 @@ fi
 
 # Since #1420 a check takes the analyzer by shared reference and defines
 # nothing until `applied`. A test written before that still compiles, and fails.
-old=$(git diff "origin/$base" "$tried" -- 'rust/*.rs' | grep -cE '^\+.*\bcheck(_forms|_trees)?\(&mut ') || true
+# (`fn check(&mut self` is a helper's own signature, and no such call.)
+old=$(git diff "origin/$base" "$tried" -- 'rust/*.rs' | grep -cP '^\+.*\bcheck(_forms|_trees)?\(&mut (?!self\b)') || true
 [[ "$old" == 0 ]] || fail "$old added lines check with \`&mut\`, as before #1420; the analyzer has to be told what landed"
 
 if [[ "$(gh api "$repo/pulls/$number" --jq .draft)" == true ]]; then
