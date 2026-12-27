@@ -4612,8 +4612,17 @@ What this changes for you:
 - `Report::entries` has `Entry::RowsLeftOut { rule, limit }`, once for each rule
   and limit however many rows are missing. `rule` is `None` where the query's
   own premises or fold would have made the value. It names neither the value
-  nor the thing it is of. A subscription says it in its report for as long as it
-  holds the rows, and a standing fold in the new `FoldSubscription::leaves_out`.
+  nor the thing it is of. A standing fold says it in the new
+  `FoldSubscription::leaves_out`.
+- Saying so costs a read nothing it waits for. Whether every other premise takes
+  the row is asked of what the replica holds, once the last row is given, and
+  what it does not hold is not reported.
+- A subscription says it too, and no poll evaluates anything whole for it. A
+  rule is reported until each thing it left a row out of has been derived again
+  without it. Where a poll cannot tell which thing that is (a rule read through
+  another thing, a group, a cycle, a rule that writes about several things, or
+  more than 256 of them), it is reported until the query is next evaluated
+  whole.
 - The notation warns of it beside the answer, as it does of a rule left out.
 - No read fails for it, a select no more than a subscription: the value may be a
   peer's, and the other rows are answered. A rule or a query that gathers values

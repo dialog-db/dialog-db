@@ -84,6 +84,11 @@ pub enum Entry {
     /// Said once for each rule and limit, whatever the number of rows, once
     /// the query has given its last row, and it names neither the value nor
     /// what it was made of.
+    ///
+    /// Nothing is fetched to find it out: a row that another premise may
+    /// leave out as well, where that is not to be told from what this replica
+    /// holds, is not reported. A subscription finds it of what a poll derives
+    /// again (see [`Subscription::report`](crate::Subscription::report)).
     RowsLeftOut {
         /// The rule that would have made the value, as the store holds it;
         /// `None` where the query itself would have.
