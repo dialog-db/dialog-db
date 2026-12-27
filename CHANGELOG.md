@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a view, and a rule with a count, a set or a list in its value, are stored and synced
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for [#2041](https://github.com/dialog-db/dialog-db/issues/2041).
+[#2138](https://github.com/dialog-db/dialog-db/pull/2138), for [#2041](https://github.com/dialog-db/dialog-db/issues/2041).
 
 ```clj
 (assert (?list :list/card {:name ?name :many (count ?item)})
