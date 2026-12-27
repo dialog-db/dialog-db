@@ -1889,6 +1889,9 @@ the lookups that could run it took the one listed first, which goes by the name
 of its relation. It now takes one that only leaves rows out, then one that goes
 on from what was found last, then one of what is stored of a thing before one
 of what names it, and tells the rest apart by where they stand in the rule.
+Where a lookup has to wait for a remote, it asks at the same time for what it
+reads of its other things, and for the ends of what the other lookups that
+could run would read.
 
 What this changes for you:
 
@@ -1897,10 +1900,13 @@ What this changes for you:
   three it joined the first step of both ways, and where that was too many rows
   to keep, it joined the body again from its start.
 - Renaming relations that hold the same facts changes what such a rule reads
-  only in rare bodies: 4 of 500 random ones, 118 before.
-- Most rules read less and wait less on a replica that holds nothing, and some
-  read more: of 500 random bodies 123 read fewer rows and 59 more, and of 720
-  reads of a cold replica 65 wait for one round trip less and 9 for one more.
+  only in rare bodies: 5 of 500 random ones, 118 before.
+- Most rules read fewer rows, and some read more: of 500 random bodies 123 read
+  fewer and 59 more.
+- On a replica that holds nothing they wait less: of 720 reads 211 take one to
+  three round trips less and 2 take one more. All together fetch as many blocks
+  as before. An environment that fetches on demand only is asked for nothing on
+  a guess.
 - Answers are the same, and so is what is stored.
 
 Why: the name of a relation says nothing of what reading it costs.
