@@ -301,13 +301,9 @@ fn without(rows: &Changes, leave: impl Fn(&Entity, &Relation) -> bool) -> Change
                 Some(*lens),
             ),
             Change::Retract(is) => kept.dissociate(the.clone(), of.clone(), is.clone()),
-            Change::RetractThrough(is, lens) => kept.dissociate_through(
-                the.clone(),
-                of.clone(),
-                is.clone(),
-                Cardinality::One,
-                Some(*lens),
-            ),
+            Change::RetractThrough(is, cardinality, lens) => {
+                kept.dissociate_through(the.clone(), of.clone(), is.clone(), *cardinality, *lens)
+            }
         }
     }
     kept
