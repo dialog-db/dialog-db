@@ -236,10 +236,11 @@ fn it_passes_over_only_what_holds_nothing() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Review: a value that goes on past a zero byte begins as the one before
-/// the zero does.
+/// A text that goes on past a zero byte begins, in its key, as the one that
+/// ends there does, and is another value: a subtree from the one to the other
+/// holds what lies between.
 #[dialog_common::test]
-async fn review_a_text_with_a_zero_in_it_is_found() -> anyhow::Result<()> {
+async fn it_finds_a_text_that_goes_on_past_a_zero() -> anyhow::Result<()> {
     let mut facts = Vec::new();
     for number in 0..4_000 {
         facts.push(fact("n/n", number, Value::String("ab".into()))?);
@@ -257,7 +258,9 @@ async fn review_a_text_with_a_zero_in_it_is_found() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Numbers that look random, the same for one seed.
 struct Random(u64);
+
 impl Random {
     fn below(&mut self, most: usize) -> usize {
         self.0 ^= self.0 << 13;
@@ -267,12 +270,13 @@ impl Random {
     }
 }
 
-/// Review: random trees and ranges, each asked with the attribute named, and
-/// without it and sorted out after, which passes over nothing.
+/// Over random trees of texts, bytes and numbers, a range read under an
+/// attribute answers what the range read under every attribute, which passes
+/// over nothing, holds of it.
 #[dialog_common::test]
-async fn review_random_ranges() -> anyhow::Result<()> {
+async fn it_answers_as_a_read_that_passes_over_nothing() -> anyhow::Result<()> {
     let attributes = ["a/a", "m/l", "m/m", "m/ma", "m/n", "z/z"];
-    let (mut wrong, mut asked, mut found) = (std::collections::BTreeMap::new(), 0, 0);
+    let mut found = 0;
     for seed in 1..=24u64 {
         let mut random = Random(seed * 7_919);
         let kind = seed as usize % 4;
@@ -354,16 +358,15 @@ async fn review_random_ranges() -> anyhow::Result<()> {
                 .into_iter()
                 .filter(|fact| fact.the.to_string() == the)
                 .collect();
-            asked += 1;
             found += all.len();
-            if rows != all {
-                let (bad, short) = wrong.entry(kind).or_insert((0, 0));
-                *bad += 1;
-                *short += all.len() - rows.len();
-            }
+            assert!(
+                rows == all,
+                "seed {seed}, {the}, form {form} of {low:?} and {high:?}: {} of {} rows",
+                rows.len(),
+                all.len()
+            );
         }
     }
-    eprintln!("ZZ asked {asked} found {found} wrong (kind: (reads, rows lost)) {wrong:?}");
-    assert!(wrong.is_empty());
+    assert!(found > 100_000, "the ranges hold rows: {found}");
     Ok(())
 }
