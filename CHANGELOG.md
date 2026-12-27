@@ -19041,9 +19041,12 @@ and names the rule.
   identity, and answers only what lies within the bound; nothing is rewritten,
   and `Branch::upgrade_rules` has nothing to do for it. The release before
   reads the same body and ignores the bound, so two replicas on different
-  releases answer such a rule apart. One that states a bound no match can be
-  asked (on a value its head folds, leaves blank or may lack) is set aside,
-  reported under `dialog.rule/invalid`, and answers nothing.
+  releases answer such a rule apart. Under `unless` it answers more rows: 0.5
+  ignored the bound there too, so "unless its size is an integer at least 5"
+  left out a thing of size 3, and here it is concluded. One that states a
+  bound no match can be asked (on a value its head folds, leaves blank or may
+  lack) is set aside, reported under `dialog.rule/invalid`, and answers
+  nothing.
 - A form that holds `...` among the parts of a list, a set or a call, with
   or without a backtick before it, has another value, and so another
   entity, when this release reads its text. No release before this one
