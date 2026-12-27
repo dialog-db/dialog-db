@@ -89,12 +89,13 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Select,
-    Selector, Statement, Undo, Value, ValueDataType,
+    Selector, Standing, Statement, Undo, Value, ValueDataType,
 };
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
 use dialog_effects::memory::Resolve;
 use dialog_query::attribute::The;
+use dialog_query::concept::query::Installed;
 use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
@@ -129,6 +130,8 @@ use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
+pub(crate) use ring::Withdrawn;
+use ring::{Broken, Firings, Link, broken, concluded};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
@@ -141,8 +144,8 @@ use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, trigge
 /// round's writes into layers (its tick), how many rounds ran, and what
 /// a rule derived that was set aside rather than written, each the rule
 /// and why ([`set_aside_derived`]), and what the rules asserted into the
-/// durable layers ([`Held::durable`]), and the layers they did not run
-/// over.
+/// durable layers ([`Held::durable`]), the layers they did not run over, and
+/// the rules that were withdrawn.
 pub(crate) type Induced = (
     Changes,
     Vec<Vec<(Entity, Changes)>>,
@@ -150,14 +153,17 @@ pub(crate) type Induced = (
     Vec<(Entity, String)>,
     Vec<Derived>,
     Outstanding,
+    Withdrawn,
 );
 
 /// Round bound for the induction loop: a cascade still emitting
-/// transients or novelty after this many rounds does not diverge. The
-/// rules still deriving are set aside and the rounds run again without
-/// them; a rule the commit installs itself fails the commit instead (the
-/// posture SQL databases take with recursive trigger depth, for the
-/// writer who can act on it).
+/// transients or novelty after this many rounds is taken not to settle, or
+/// after twice as many as there are rules deriving, where that is more
+/// ([`Firings::bound`]). One rule of each cycle that kept firing itself is set
+/// aside, the one installed last, and the rounds run again without it; a rule
+/// the commit installs itself fails the commit instead (the posture SQL
+/// databases take with recursive trigger depth, for the writer who can act on
+/// it).
 pub(crate) const MAX_ROUNDS: u32 = 16;
 
 /// What an induction reads beside the writes it reacts to.
@@ -545,7 +551,8 @@ where
         upgraded,
     };
     if every.stimulus.is_empty() && behind.is_empty() {
-        return Ok((induced, ticks, 0, aside, asserted, owing));
+        let gone = Withdrawn::default();
+        return Ok((induced, ticks, 0, aside, asserted, owing, gone));
     }
     // What a run that does not settle starts again from: the first
     // round's stimulus and transients, kept once a first round derived
@@ -601,13 +608,11 @@ where
     let mut transient_overlay = transients;
 
     let mut round: u32 = 0;
-    // The rules whose firing derived something in the round that ran
-    // last: what the next round's stimulus came from.
-    let mut contributed: BTreeSet<Entity> = BTreeSet::new();
-    // The rules whose firing derived something in a round of the last
-    // half of the bound: what a cycle that does not settle is made of,
-    // whatever its period. Noted only once a run is that long.
-    let mut late: BTreeSet<Entity> = BTreeSet::new();
+    // The rules whose firing derived something in this run, each with the
+    // round it last did: what a cycle that does not settle is made of.
+    let mut firings = Firings::default();
+    // The rules the commit, or what arrived before it, withdraws.
+    let mut gone = Withdrawn::default();
     // What the round before this one read, and how many of its staged
     // layers after the first two are writes that land: the state before
     // this round is it without that round's transients. `None` in the
@@ -649,59 +654,61 @@ where
 
     'rounds: while !every.stimulus.is_empty() || !behind.is_empty() {
         round += 1;
-        if round > MAX_ROUNDS || rerun {
+        if round > firings.bound() || rerun {
             // What a rule derives never fails the commit that fires it
             // (the rule may be one a peer wrote): a run that does not
-            // settle sets aside the rules that still derived in the last
-            // round, whole, and starts again without them, so what the
+            // settle sets aside one rule of each cycle that kept firing
+            // itself, whole, and starts again without them, so what the
             // other rules derive lands and nothing the set-aside rules
             // derived in any round does. Each start again sets aside at
-            // least one more rule, so it ends. A rule this commit installs
-            // itself is its writer's, and is refused instead.
+            // least one more rule, so it ends. Which rule goes is the same on
+            // every replica that holds the cycle ([`ring`]). A rule this
+            // commit installs itself is the last installed, and its writer is
+            // there to act: it is refused instead.
             let Some(start) = &first else {
                 return Err(CommitError::InductionDivergence(MAX_ROUNDS));
             };
-            changes.undo(take(&mut folded));
             if !take(&mut rerun) {
-                // The rules this commit installs itself, its writer's: one of
-                // them that does not settle by itself is refused, where its
-                // author can act. One that still derives beside rules it does
-                // not install (a rule a peer wrote, ping-ponging with it) does
-                // not fail the commit for them: the others that derived in the
-                // last half of the rounds, the cycle's whatever its period, are
-                // set aside first, and the rounds run again. Only rules this
-                // commit installs left deriving fail it.
-                //
-                // An upgrade's commit installs none in that sense: a rule it
-                // moves was the line's before it, whoever wrote it, and is set
-                // aside as one held is. Refusing would leave every other rule
-                // of the line unmoved.
+                let ran = round - 1;
+                let overlay = OverlayTriggers::scan(changes);
+                let turning = firings.turning().into_iter();
+                let links = try_join_all(
+                    turning.map(|(rule, named)| dispatch.link(rule, named, &overlay, env)),
+                );
+                let mut broken = broken(links.await?.into_iter().flatten().collect());
+                changes.undo(take(&mut folded));
+                if broken.is_empty() {
+                    // Nothing says why they go on, so what derived last goes.
+                    let ended = firings.ended_in(ran).into_iter();
+                    broken.extend(ended.map(|rule| Broken {
+                        rule,
+                        installed: Installed::Pending,
+                        beside: Vec::new(),
+                    }));
+                }
+                // An upgrade's commit installs no rule in that sense: one it
+                // moves was the line's before it, whoever wrote it, and is
+                // set aside as one held is. Refusing would leave every other
+                // rule of the line unmoved. Nor does saving a rule again that
+                // is held.
                 let installing = match reads.restates {
                     true => BTreeSet::new(),
                     false => installed_rules(changes),
                 };
-                let mut unsettling: BTreeSet<Entity> = take(&mut contributed);
-                if unsettling.iter().any(|rule| installing.contains(rule)) {
-                    unsettling.extend(take(&mut late));
-                    unsettling.retain(|rule| !installing.contains(rule));
+                let own = |it: &Broken| {
+                    it.installed == Installed::Pending && installing.contains(&it.rule)
+                };
+                if broken.is_empty() || broken.iter().any(own) {
+                    return Err(CommitError::InductionDivergence(ran));
                 }
-                late.clear();
-                if unsettling.is_empty() {
-                    return Err(CommitError::InductionDivergence(MAX_ROUNDS));
-                }
-                for rule in unsettling {
-                    unsettled_reasons.push((
-                        rule.clone(),
-                        format!(
-                            "rule {rule}'s firings did not settle within {MAX_ROUNDS} rounds of \
-                         induction, and were set aside: it still derived in the last round"
-                        ),
-                    ));
+                for Broken { rule, beside, .. } in broken {
+                    unsettled_reasons.push((rule.clone(), ring::reason(&rule, &beside, ran)));
                     unsettled.insert(rule);
                 }
+            } else {
+                changes.undo(take(&mut folded));
             }
-            contributed.clear();
-            late.clear();
+            firings.clear();
             every = start.every.clone();
             behind = start.behind.clone();
             previous = None;
@@ -713,7 +720,6 @@ where
             round = 0;
             continue;
         }
-        contributed.clear();
 
         // The overlay's trigger slice: rules, markers, and support
         // edges staged in this transaction (including novelty from
@@ -891,6 +897,11 @@ where
             let installable = 0..stimulus.installable;
             let installable = stimulus.placed(&installable);
             for (at, (layer, instruction)) in installable.enumerate() {
+                if let Instruction::Retract(fact) = instruction
+                    && fact.the == *SOURCE
+                {
+                    gone.note(&fact.of);
+                }
                 match instruction {
                     Instruction::Assert(a, _) if a.the == on => {
                         if round == 1 && !pass.installs(at, layer, &a.of) {
@@ -1345,7 +1356,7 @@ where
                 or_later!('rounds, fired, entity, postponable);
                 aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
                 if !derived.is_empty() || !emitted.is_empty() {
-                    contributed.insert(entity.clone());
+                    firings.note(&entity, round, &named);
                 }
                 if let Some(held) = layers
                     && !held.durable.is_empty()
@@ -1368,9 +1379,6 @@ where
                 held_claims.absorb(held);
                 absorb(&mut emitted_transients, emitted);
             }
-        }
-        if round > MAX_ROUNDS / 2 {
-            late.extend(contributed.iter().cloned());
         }
 
         // A round is one instant: its rules fire in no order the outcome
@@ -1458,7 +1466,7 @@ where
             owing.postpone(layer, rule, stand, moved);
         }
     }
-    Ok((induced, ticks, round, aside, asserted, owing))
+    Ok((induced, ticks, round, aside, asserted, owing, gone))
 }
 
 /// How a rule whose firing met a layer that does not read waits for it.
@@ -2400,6 +2408,69 @@ impl<'a> Dispatch<'a> {
             .iter()
             .map(|(_, line)| line.committed_bodies(entity, env));
         Ok(together(read).await?.into_iter().find_map(own))
+    }
+
+    /// `rule`, which derived, by what of it can wake another rule, and when
+    /// it was installed. `None` where it is a rule no longer.
+    async fn link<Env: RuleEnv>(
+        &self,
+        rule: &Entity,
+        named: &Named,
+        overlay: &OverlayTriggers,
+        env: &Env,
+    ) -> Result<Option<Link>, CommitError> {
+        let Some(body) = self.load(rule, named, overlay, env).await? else {
+            return Ok(None);
+        };
+        let mut moves = concluded(&body);
+        let mut derived = BTreeSet::new();
+        self.expand_through_deduction(&mut moves, &mut derived, overlay, env)
+            .await?;
+        let installed = self.installed(rule, named, env).await?;
+        Ok(Some(Link::new(rule.clone(), installed, &body, moves)))
+    }
+
+    /// When `rule` was installed: since when the lines `named` have held its
+    /// body, the first of them, as replicas holding the same claims agree on.
+    /// One no line holds, that memory holds or this commit saves, is newer
+    /// than every one that is committed.
+    ///
+    /// The body is what every firing of the rule read, so nothing is fetched.
+    async fn installed<Env: RuleEnv>(
+        &self,
+        rule: &Entity,
+        named: &Named,
+        env: &Env,
+    ) -> Result<Installed, CommitError> {
+        fn probed(error: impl Display) -> CommitError {
+            CommitError::Induction(format!("committed probe: {error}"))
+        }
+        let mut first: Option<Installed> = None;
+        for (at, (_, line)) in self.lines().enumerate() {
+            if !named.contains(&at) {
+                continue;
+            }
+            let bodies = line.view.rule_cache().bodies_of(rule);
+            let rows = crate::Select::from_view(line.view.clone(), bodies)
+                .perform(env)
+                .await
+                .map_err(probed)?;
+            let mut rows = Box::pin(rows);
+            while let Some(row) = rows.try_next().await.map_err(probed)? {
+                let standing = Standing::new(row.first_standing());
+                let Fact { of, is, .. } = row.to_owned().map_err(probed)?;
+                let Value::Bytes(body) = is else { continue };
+                if of != *rule || judge_body(rule, &body).is_err() {
+                    continue;
+                }
+                let here = Installed::Committed(standing);
+                first = Some(match first {
+                    Some(first) => first.min(here),
+                    None => here,
+                });
+            }
+        }
+        Ok(first.unwrap_or(Installed::Pending))
     }
 
     /// Whether the concept at `concept` carries the
@@ -4232,6 +4303,7 @@ mod oracle {
 mod dormancy;
 pub(crate) mod held;
 mod lag;
+mod ring;
 mod trigger;
 
 #[cfg(test)]
@@ -5139,10 +5211,14 @@ mod tests {
                     .of(rule.clone()),
             )
         };
-        // Round 16 is pong's: ping fires in the odd rounds, pong in the
-        // even ones, and the last round to run sets its rule aside.
-        assert!(reasons(&ping_rule).is_empty());
-        let said = reasons(&pong_rule);
+        // One commit installed both, so the greater identity goes, whichever
+        // fired last.
+        let (kept, gone) = match ping_rule < pong_rule {
+            true => (ping_rule, pong_rule),
+            false => (pong_rule, ping_rule),
+        };
+        assert!(reasons(&kept).is_empty());
+        let said = reasons(&gone);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
             matches!(&said[0].is, Value::String(reason) if reason.contains("did not settle")),

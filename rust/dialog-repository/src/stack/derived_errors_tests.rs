@@ -1171,12 +1171,14 @@ fn stepping(from: &str, to: &str) -> Result<InductiveRule> {
 }
 
 /// A rule this commit installs ping-ponging with a peer's: each alone
-/// settles, together they count up past the round bound, both deriving
-/// every round from the two counters the commit stages. The commit is
-/// not refused for the peer's rule: the peer's is set aside and reported,
-/// and the commit lands with the rule it installs, which derives. A
-/// commit installing a rule that does not settle by itself is still
-/// refused (`self_feeding_tests.rs`).
+/// settles, together they count up past the round bound, from the two counters
+/// the commit stages. Of a cycle the rule installed last is set aside (#1363),
+/// and here that is the commit's own: every commit after it would set it aside,
+/// so its writer is told, and nothing is written. The peer's rule keeps
+/// running, and the same counters without the new rule land.
+///
+/// (Before #1363 the peer's was set aside for this commit, and the next one to
+/// turn the cycle set aside whichever derived last.)
 async fn ping_pong_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1196,6 +1198,7 @@ async fn ping_pong_scenario<S: PeerSpace>(
             Cardinality::One,
         );
     }
+    let again = zero.clone();
     let committed = branch
         .transaction()
         .assert(ours)
@@ -1204,23 +1207,35 @@ async fn ping_pong_scenario<S: PeerSpace>(
         .publish()
         .perform(session)
         .await;
-    assert!(committed.is_ok(), "{committed:?}");
-    assert_eq!(
-        stored(&branch, session, "cmd.step/b").await?,
-        vec![format!("n:1 {:?}", Value::UnsignedInt(1))],
-        "the rule this commit installs derives"
+    assert!(
+        matches!(committed, Err(CommitError::InductionDivergence(_))),
+        "{committed:?}"
     );
+    for the in ["cmd.step/a", "cmd.step/b"] {
+        assert_eq!(stored(&branch, session, the).await?, Vec::<String>::new());
+    }
     let bodies = stored(&branch, session, &source_attr().to_string()).await?;
     assert!(
-        bodies
+        !bodies
             .iter()
             .any(|body| body.starts_with(&installed.to_string())),
-        "the rule is installed"
+        "the rule is not installed"
     );
-    let said = reasons(branch.overlay(), &theirs.this());
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("did not settle"), "{said:?}");
+    assert!(reasons(branch.overlay(), &theirs.this()).is_empty());
     assert!(reasons(branch.overlay(), &installed).is_empty());
+
+    branch
+        .transaction()
+        .assert(again)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        stored(&branch, session, "cmd.step/a").await?,
+        vec![format!("n:1 {:?}", Value::UnsignedInt(1))],
+        "the peer's rule derives"
+    );
     Ok(())
 }
 
@@ -1364,7 +1379,7 @@ macro_rules! cases {
             }
 
             #[dialog_common::test]
-            async fn it_sets_aside_a_peers_rule_ping_ponging_with_one_being_installed()
+            async fn it_refuses_installing_a_rule_ping_ponging_with_a_peers()
             -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;

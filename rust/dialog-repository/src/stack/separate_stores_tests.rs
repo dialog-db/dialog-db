@@ -100,6 +100,7 @@ use crate::{
 
 mod nested_value_tests;
 mod rewritten_fact_tests;
+mod ring_tests;
 
 /// One replica: a peer with a store of its own, its repository, and the
 /// stack on the branch it syncs with the remote.

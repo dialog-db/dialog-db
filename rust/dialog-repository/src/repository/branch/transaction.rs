@@ -18,7 +18,7 @@ mod quarantine;
 mod refuse_tests;
 #[cfg(test)]
 mod sized_float_migration;
-pub(crate) use induce::{induction_ignores, probe_lines};
+pub(crate) use induce::{Withdrawn, induction_ignores, probe_lines};
 mod query;
 mod retractions;
 mod succession;

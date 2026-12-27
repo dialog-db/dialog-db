@@ -2296,7 +2296,7 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    let (induced, rounds, ran, mut aside, asserted, owing) = induce(
+    let (induced, rounds, ran, mut aside, asserted, owing, withdrawn) = induce(
         &view,
         Reads {
             composite: &composite,
@@ -2404,14 +2404,15 @@ where
     // `dialog.rule/set-aside` of the rule, why, replacing what an earlier
     // commit said of the rule: the stack's own layer, or a branch alone's
     // overlay. It lands with the commit, a query sees it once the commit
-    // lands, and it is read by no rule of this commit.
-    if !aside.is_empty() {
+    // lands, and it is read by no rule of this commit. What an earlier commit
+    // said of a cycle a rule of which is withdrawn is taken back.
+    if !aside.is_empty() || !withdrawn.is_empty() {
         let source = view.to_source();
         let session = match stack {
             Some(stack) => &stack.own,
             None => source.overlay(),
         };
-        let report = set_aside_report(aside, session);
+        let report = set_aside_report(aside, &withdrawn, session);
         if !report.is_empty() {
             ticks.push(vec![(session_layer(), report)]);
         }
