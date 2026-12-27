@@ -257,11 +257,11 @@ const OPTIONAL: [&str; 5] = [
 /// and what each concludes.
 const CONCLUDING: [(&str, &str); 4] = [
     (
-        "(concept (?t :concept.c/read {:x ?x :top (max ?y)}) BODY)",
+        "(assert (?t :concept.c/read {:x ?x :top (max ?y)}) BODY)",
         ":concept.c/read",
     ),
-    ("(concept (?t :concept.c/read ?y) BODY)", ":concept.c/read"),
-    ("(deduce (?t :todo/copy ?y) BODY)", ":todo/copy"),
+    ("(assert (?t :concept.c/read ?y) BODY)", ":concept.c/read"),
+    ("(assert (?t :todo/copy ?y) BODY)", ":todo/copy"),
     (
         "(effect (?t :todo/go _) BODY (assert (?t :todo/copy ?y)))",
         ":todo/copy",
@@ -270,9 +270,9 @@ const CONCLUDING: [(&str, &str); 4] = [
 
 /// The claims of the rules above, over [`DEFINED`] and [`TODOS`].
 const CONCLUDED: &str = r#"
-    (claim (:todo/raw any) :app.todo/raw)
-    (claim (:todo/copy text) :app.todo/copy)
-    (claim (:todo/go text) :app.todo/go)
+    (claim :todo/raw :the app.todo/raw :as any)
+    (claim :todo/copy :the app.todo/copy :as text)
+    (claim :todo/go :the app.todo/go :as text)
     (assert (t:1 :todo/raw {:y "f"})) (assert (t:2 :todo/raw {:x "without"}))"#;
 
 /// A rule whose head says a variable itself concludes nothing where the
@@ -570,13 +570,13 @@ async fn it_concludes_of_a_record_without_a_member_it_does_not_say() -> Result<(
             let read = format!("(?x {relation} {members})");
             notebook
                 .submit(&format!(
-                    "(claim (:c/a any) :xyz.c/a)
-                     (claim (:c/a* any) {{:the :xyz.c/many :cardinality :many}})
-                     (claim (:o/v* any) {{:the :xyz.o/v :cardinality :many}})
+                    "(claim :c/a :the xyz.c/a :as any)
+                     (claim :c/a* :the xyz.c/many :as any)
+                     (claim :o/v* :the xyz.o/v :as any)
                      (assert (c:1 {relation} {{:n 2}}))
                      (assert (c:2 {relation} {{:n 3 :m \"t\"}}))
                      (assert (c:3 {relation} {{:n 4 :m :k}}))
-                     (deduce (?x :o/v* ?v) {read})"
+                     (assert (?x :o/v* ?v) {read})"
                 ))
                 .await?;
             let another = members.contains("(option ?w)");
