@@ -25,8 +25,8 @@ use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, connect};
-use crate::{Download, RepositoryExt as _, SiteAddress};
+use crate::helpers::{Counting, Order, connect};
+use crate::{Branch, Download, RepositoryExt as _, SiteAddress};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -66,16 +66,12 @@ fn effect(at: usize, on: &str) -> Result<InductiveRule> {
     })?)
 }
 
-/// What each of three commits of one plain fact read, as blocks read from
-/// the replica's own store and blocks fetched from upstream, once a first
-/// commit was made: on a replica that held none of the tree when it pulled
-/// a branch of `holds`. Each starts with no node of the tree in memory, so
-/// what it looks at is counted, and with what the branch has learned of its
-/// triggers, as a commit does whose nodes made room for others.
-async fn reads_of_commits<S: PeerSpace>(
+/// A branch of `holds` on a replica that held none of its tree when it
+/// pulled it, and the env the pull was counted in.
+async fn cold<S: PeerSpace>(
     holds: Holds,
     (session, peer): (Peer<S, Session>, Peer<S>),
-) -> Result<Vec<(u64, u64)>> {
+) -> Result<(Branch, Counting<Peer<S, Session>>)> {
     let seed = Seed::new(1313);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -141,7 +137,21 @@ async fn reads_of_commits<S: PeerSpace>(
         .perform(&env)
         .await?
         .context("the replica adopts the head")?;
+    Ok((branch, env))
+}
 
+/// What each of three commits of one plain fact read, as blocks read from
+/// the replica's own store and blocks fetched from upstream, once a first
+/// commit was made: on a replica that held none of the tree when it pulled
+/// a branch of `holds`. Each starts with no node of the tree in memory, so
+/// what it looks at is counted, and with what the branch has learned of its
+/// triggers, as a commit does whose nodes made room for others.
+async fn reads_of_commits<S: PeerSpace>(
+    holds: Holds,
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<Vec<(u64, u64)>> {
+    let (branch, env) = cold(holds, peers).await?;
+    let (Holds::OneTrigger(count) | Holds::OwnTriggers(count)) = holds;
     let commit = async |the: &str, of: &str| -> Result<(u64, u64)> {
         env.reset();
         branch
@@ -212,4 +222,44 @@ async fn it_reads_nothing_for_effects_nobody_triggers_on_a_volatile_replica() ->
 async fn it_reads_nothing_for_effects_nobody_triggers_on_a_filesystem_replica() -> Result<()> {
     let root = tempfile::tempdir()?;
     assert_pays_nothing(|| filesystem_session_with_peer(root.path())).await
+}
+
+/// Saving an effect waits for no more round trips to the remote than any
+/// commit does there, however many effects share its trigger and whether the
+/// branch holds it already: the look at whether it does reads the effect's
+/// own rows, where the commit writes them.
+#[dialog_common::test]
+async fn it_saves_an_effect_in_no_more_round_trips_than_a_fact() -> Result<()> {
+    for holds in [
+        Holds::OneTrigger(3),
+        Holds::OneTrigger(300),
+        Holds::OwnTriggers(300),
+    ] {
+        for order in Order::ALL {
+            let trips = async |saved: Option<usize>| -> Result<usize> {
+                let (branch, env) = cold(holds, test_session_with_peer().await).await?;
+                let commit = branch.transaction();
+                let commit = match saved {
+                    Some(at) => commit.assert(effect(at, "cmd.effect/n0")?),
+                    None => {
+                        let fact = [text("plain/name", "id:first", "ours")?];
+                        commit.integrate(fact.into_iter().collect::<Changes>())
+                    }
+                };
+                let commit = commit.commit().publish();
+                let (done, rounds) = env.rounds(order, commit.perform(&env)).await;
+                done?;
+                Ok(rounds.len())
+            };
+            let fact = trips(None).await?;
+            for (case, at) in [("again", 0), ("new", 9_999)] {
+                let effect = trips(Some(at)).await?;
+                assert!(
+                    effect <= fact,
+                    "{holds:?}, {order:?}: saved {case} in {effect} round trips, a fact in {fact}"
+                );
+            }
+        }
+    }
+    Ok(())
 }

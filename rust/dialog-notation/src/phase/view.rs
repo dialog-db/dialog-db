@@ -81,7 +81,7 @@ impl Macro for Html {
             return Err((vec![Segment::Item(at)], error));
         }
         // The markup stays where it is written: a concept puts a list an
-        // `=` binds a field of its head to in the head (`syntax/bound`),
+        // `=` binds a field of its head to in the head (`syntax-bound`),
         // a concept written by hand as much as this.
         Ok(Syntax::Application(
             Box::new(Syntax::Reference("concept".into())),
@@ -149,7 +149,7 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
                 from += 2;
             }
             let premises = operand.items.get(from..).unwrap_or_default();
-            if let Ok(None) = super::expand::formula::bound_at(variable, premises) {
+            if let Ok(None) = super::expand::word::concept::bound_at(variable, premises) {
                 return Err((
                     at_value,
                     Error::Unmarked(
@@ -230,14 +230,14 @@ fn html_of(value: &Syntax) -> Option<&str> {
 /// `:html` of the head's record `value` to markup is, `(?html = [:ul
 /// …])`; `None` where none does, or the field is no variable. A second
 /// binding of it is refused as a concept's is, [`Error::BoundTwice`]
-/// (`super::expand::formula::bound_at`): the view expands to that
+/// (`super::expand::word::concept::bound_at`): the view expands to that
 /// concept.
 pub(crate) fn markup_at(
     value: &Syntax,
     premises: &[Syntax],
 ) -> Result<Option<usize>, (usize, Error)> {
     match html_of(value) {
-        Some(html) => super::expand::formula::bound_at(html, premises),
+        Some(html) => super::expand::word::concept::bound_at(html, premises),
         None => Ok(None),
     }
 }
@@ -553,16 +553,11 @@ pub(crate) enum Bound {
     /// an operand read as `any`: a field of a number type or of `any`
     /// holds it, and no other.
     Number,
-    /// A float whose size no type declares, so it takes the size of
-    /// the float field it flows into, which keeps its nearest value:
-    /// what a quotient makes of operands of no float type, `?n / 2`
-    /// (the maintainer, 2026-12-15: "it probably should be inferred as
-    /// float even if it's / 2"), and arithmetic of such floats and
-    /// numbers written out. A field of a float type of any size, or of
-    /// `any`, holds it. A float read through a claim is of the claim's
-    /// type, its size declared, and no narrower field holds it (the
-    /// maintainer, 2026-12-14: "wider type can't flow int narrower
-    /// one").
+    /// A float no claim reads: what a quotient makes of operands of no
+    /// float type, `?n / 2` (the maintainer, 2026-12-15: "it probably
+    /// should be inferred as float even if it's / 2"), and arithmetic of
+    /// such floats and numbers written out. A field of `float` or of `any`
+    /// holds it.
     Float,
     /// A value of each of the types, two or more: what a variable read
     /// by facts of claims of different types holds, `(?p :src/any ?x)
@@ -792,10 +787,26 @@ pub(crate) fn values_made(
         .collect()
 }
 
+/// The number type `premise`, a formula that is no arithmetic, makes its
+/// variable of, a length a natural: Dialog-DB types it so before any row,
+/// where what arithmetic makes follows what it is read beside.
+pub(crate) fn number_made(premise: &Syntax) -> Option<(&str, String)> {
+    let (input, formula, Syntax::Variable(name)) = formula_parts(premise)? else {
+        return None;
+    };
+    if is_arithmetic(formula) || matches!(formula, "=" | "coalesce") {
+        return None;
+    }
+    match formula_results(formula, input, &BTreeMap::new(), true)? {
+        Bound::Typed(kind) => Some((name, number(&kind)?.to_string())),
+        _ => None,
+    }
+}
+
 /// The type of what Dialog-DB's formula `name` gives, `is`, from
 /// `input`, as the engine declares it (`dialog_query::formula`): every
 /// formula a rule of the notation may name, [`crate::compile::ENGINE_FORMULAS`]
-/// and `entity/from`, has one; `None` for a name that is no formula,
+/// and `entity-from`, has one; `None` for a name that is no formula,
 /// which the compile refuses, and for arithmetic whose inputs are not
 /// typed yet ([`arithmetic`]) unless `settled`, once nothing else will
 /// type them.
@@ -810,37 +821,37 @@ fn formula_result(
         // A quotient is a float whatever it divides (the maintainer,
         // 2026-12-15: "it probably should be inferred as float even if
         // it's / 2"): `3 / 2` is `1.5`. The compile divides the operands
-        // read as floats ([`crate::compile`]). Its size is the widest
-        // float type an operand is read as, and of no float operand
-        // takes the size of where it flows ([`Bound::Float`]).
-        "math/quotient" => {
-            Some(floats(input, types).map_or(Bound::Float, |word| Bound::Typed(Type::Word(word))))
-        }
-        "math/sum" | "math/product" | "math/modulo" | "math/difference" => {
+        // read as floats ([`crate::compile`]).
+        "math-quotient" => match reads_float(input, types) {
+            true => word("float"),
+            false => Some(Bound::Float),
+        },
+        "math-sum" | "math-product" | "math-modulo" | "math-difference" => {
             Some(match arithmetic(name, input, types, settled)? {
                 // The difference is its inputs' kind read as a number
                 // that may be below zero: of two naturals an integer, `3
                 // - 5` being `-2` (`dialog_query::formula::math::Difference`).
                 Arithmetic::Kind(kind)
-                    if name == "math/difference" && number_kind(&kind) == "natural" =>
+                    if name == "math-difference" && number_kind(&kind) == "natural" =>
                 {
                     Bound::Typed(Type::Word("integer".into()))
                 }
                 Arithmetic::Kind(kind) => Bound::Typed(Type::Word(kind)),
-                Arithmetic::Float(Some(word)) => Bound::Typed(Type::Word(word)),
-                Arithmetic::Float(None) => Bound::Float,
+                Arithmetic::Float => Bound::Float,
                 Arithmetic::Computed(value) => Bound::Written(Syntax::Constant(value)),
                 Arithmetic::Number => Bound::Number,
             })
         }
-        "math/floor" | "math/round" | "math/truncate" => word("integer"),
-        // `text/like` gives the text it matched, not whether it did.
-        "text/concatenate" | "text/upper-case" | "text/lower-case" | "text/like" | "text/from"
-        | "dialog/position" => word("text"),
-        "text/length" => word("natural"),
-        "boolean/and" | "boolean/or" | "boolean/not" => word("boolean"),
-        "float/parse" => word("float"),
-        "entity/from" | "layer/memory" => word("entity"),
+        "math-floor" | "math-round" | "math-truncate" => word("integer"),
+        // `text-like` gives the text it matched, not whether it did.
+        "text-concatenate" | "text-upper-case" | "text-lower-case" | "text-like" | "text-from"
+        | "position" => word("text"),
+        "text-length" => word("natural"),
+        "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
+        "float-parse" => word("float"),
+        "entity-from" | "layer-memory" => word("entity"),
+        // A member of a collection is whatever the collection holds.
+        "collection-member" => Some(Bound::Typed(Type::Any)),
         _ => None,
     }
 }
@@ -849,13 +860,11 @@ fn formula_result(
 /// types it ([`arithmetic`]).
 enum Arithmetic {
     /// A number of the type of the operands read from a claim, `natural8`
-    /// of `natural8` reads, or of their kind, `natural` or `integer`,
-    /// where they are read as several sizes of it.
+    /// of `natural8` reads, or of their kind, `natural`, `integer` or
+    /// `float`, where they are read as several sizes of it.
     Kind(String),
-    /// A float, of the widest float type an operand is read as
-    /// ([`floats`]), or of a size no type declares where none is
-    /// ([`Bound::Float`]).
-    Float(Option<String>),
+    /// A float no operand is read from a claim as ([`Bound::Float`]).
+    Float,
     /// Of numbers written out alone, the number the engine computes of
     /// them: a literal, which fits where it flows as a number written
     /// there would.
@@ -887,9 +896,10 @@ fn number_kind(word: &str) -> &'static str {
     }
 }
 
-/// Whether a number type word is the `float` of full size, by either name.
-fn is_full_float(word: &str) -> bool {
-    matches!(word, "float" | "float64")
+/// Whether `value` is a whole number that is an integer and no natural, `-1`.
+fn below(value: &dialog_corpus::Value) -> bool {
+    super::claim::as_number("natural", value).is_none()
+        && super::claim::as_number("integer", value).is_some()
 }
 
 /// Whether `value` is a number.
@@ -902,7 +912,8 @@ fn numeric(value: &dialog_corpus::Value) -> bool {
 }
 
 /// What Dialog-DB's arithmetic `name` gives of `input`, its operands
-/// ([`Arithmetic`]). The operands read from a claim share one kind, and
+/// ([`Arithmetic`]). The operands read from a claim share one kind, a
+/// natural beside an integer being one too ([`computed_as`]), and
 /// the result is of it, unsized, whatever size the operands were read
 /// as: a number written out among them is that kind's, the engine
 /// adapting it to the kind exactly (the maintainer, 2026-12-14: "We
@@ -931,12 +942,20 @@ fn arithmetic(
                 None => return None,
                 Some(bound) if number_words(bound).is_some() => {
                     for read in number_words(bound).unwrap_or_default() {
-                        let this = number_kind(read);
-                        // Two kinds are refused at the formula; what it
-                        // makes is no kind the check tells.
-                        untold |= kind.is_some_and(|before| before != this);
+                        let mut this = number_kind(read);
+                        let mut read = read.to_string();
+                        if let Some(Some(before)) = &word
+                            && let Some(both) = computed_as(before, &read)
+                        {
+                            this = number_kind(&both);
+                            word = Some(Some(both.clone()));
+                            read = both;
+                        } else {
+                            // Two kinds are refused at the formula; what it
+                            // makes is no kind the check tells.
+                            untold |= kind.is_some_and(|before| before != this);
+                        }
                         kind = Some(this);
-                        let read = one_word(read);
                         word = match word {
                             None => Some(Some(read)),
                             Some(Some(before)) if before == read => Some(Some(before)),
@@ -960,15 +979,19 @@ fn arithmetic(
     if untold {
         return Some(Arithmetic::Number);
     }
-    if kind == Some("float") {
-        return Some(Arithmetic::Float(floats(input, types)));
+    if kind == Some("float") && !reads_float(input, types) {
+        return Some(Arithmetic::Float);
     }
     if let Some(kind) = kind {
         // Of one sized type, the sum is of that type, and a number written
-        // out among the operands is read as it.
-        return Some(Arithmetic::Kind(
-            word.flatten().unwrap_or_else(|| kind.to_string()),
-        ));
+        // out among the operands is read as it. `-1` beside a natural makes
+        // it a sum of integers.
+        let word = word.flatten().unwrap_or_else(|| kind.to_string());
+        let negative = word == "natural" && written.iter().any(|(_, value)| below(value));
+        return Some(Arithmetic::Kind(match negative {
+            true => "integer".to_string(),
+            false => word,
+        }));
     }
     Some(computed(name, &written).map_or(Arithmetic::Number, Arithmetic::Computed))
 }
@@ -1028,32 +1051,19 @@ fn layers(premises: &[Syntax]) -> BTreeSet<&str> {
     layers
 }
 
-/// The widest float type an operand of an arithmetic formula's `input`
-/// is read as, a declared size: `float` (and `float64`) wider than
-/// `float32`, an unsized `float` the widest. `None` where no operand is
-/// read as a float type: a float of numbers written out, of naturals or
-/// integers divided, or of such floats, whose size is where it flows
-/// ([`Bound::Float`]).
-fn floats(input: &Syntax, types: &BTreeMap<String, Bound>) -> Option<String> {
-    let mut widest: Option<&str> = None;
-    for (_, operand) in operands(input) {
+/// Whether an operand of an arithmetic formula's `input` is read as a
+/// `float`. A float of numbers written out, of naturals or integers
+/// divided, or of such floats is not ([`Bound::Float`]).
+fn reads_float(input: &Syntax, types: &BTreeMap<String, Bound>) -> bool {
+    operands(input).into_iter().any(|(_, operand)| {
         let Syntax::Variable(variable) = operand else {
-            continue;
+            return false;
         };
-        let Some(words) = types.get(variable).and_then(number_words) else {
-            continue;
-        };
-        for word in words {
-            if number_kind(word) != "float" {
-                continue;
-            }
-            widest = match widest {
-                Some(before) if super::claim::number_holds(before, word) => Some(before),
-                _ => Some(word),
-            };
-        }
-    }
-    widest.map(str::to_string)
+        types
+            .get(variable)
+            .and_then(number_words)
+            .is_some_and(|words| words.contains(&"float"))
+    })
 }
 
 /// The number Dialog-DB's arithmetic `name` computes of the numbers
@@ -1074,10 +1084,10 @@ fn computed(
     };
     let of = slot("of")?;
     let result = match name {
-        "math/sum" => of.add(slot("with")?),
-        "math/difference" => of.subtract_signed(slot("subtract")?),
-        "math/product" => of.multiply(slot("times")?),
-        "math/modulo" => of.remainder(slot("by")?),
+        "math-sum" => of.add(slot("with")?),
+        "math-difference" => of.subtract_signed(slot("subtract")?),
+        "math-product" => of.multiply(slot("times")?),
+        "math-modulo" => of.remainder(slot("by")?),
         _ => None,
     }?;
     Some(result.into())
@@ -1087,19 +1097,19 @@ fn computed(
 fn is_arithmetic(name: &str) -> bool {
     matches!(
         name,
-        "math/sum"
-            | "math/difference"
-            | "math/product"
-            | "math/modulo"
-            | "math/quotient"
-            | "math/floor"
-            | "math/round"
-            | "math/truncate"
+        "math-sum"
+            | "math-difference"
+            | "math-product"
+            | "math-modulo"
+            | "math-quotient"
+            | "math-floor"
+            | "math-round"
+            | "math-truncate"
     )
 }
 
 /// Each arithmetic application `tree` holds, in the named-record relation
-/// form `({:of ?x :with 1} math/sum ?r)`, into `into` (or `negations`
+/// form `({:of ?x :with 1} math-sum ?r)`, into `into` (or `negations`
 /// when under `unless`).
 fn applications(tree: &Syntax, negated: bool, into: &mut Vec<Syntax>, negations: &mut Vec<Syntax>) {
     fn walk(tree: &Syntax, negated: bool, into: &mut Vec<Syntax>, negations: &mut Vec<Syntax>) {
@@ -1169,11 +1179,12 @@ fn spelled_arithmetic(premises: &[Syntax]) -> (Vec<Spelled<'_>>, Vec<Spelled<'_>
 /// The refusal of arithmetic among `premises`, and among `unless`, what
 /// must not hold beside them, whose operands are no one kind of number,
 /// as the check reads them: two operands read
-/// from claims of two kinds, `?n + ?i` with `?n` a natural and `?i` an
-/// integer, or a number written out that the operands' kind cannot hold
-/// exactly, `?n + 1.5` or `?n + -1`, written in the formula or reaching
+/// from claims of two kinds, `?n + ?f` with `?n` a natural and `?f` a
+/// float, or a number written out that the operands' kind cannot hold
+/// exactly, `?n + 1.5`, written in the formula or reaching
 /// it through a variable, `(?k = 1.5) (?n + ?k)`, and an operand that
-/// holds no number. The engine adapts a number written
+/// holds no number. A natural and an integer are one kind here, the
+/// integers, as every natural is an integer (#1079). The engine adapts a number written
 /// out to the kind of the others where it is that kind exactly, `?n +
 /// 1.0` adding 1 (the maintainer, 2026-12-14: "We share one number band
 /// but if two type annotations disagree that should be a compile
@@ -1362,20 +1373,19 @@ enum Read {
 
 /// The refusal of the first of `formulas`, the engine's arithmetic each
 /// with the premise it was written in, whose operands and result are not
-/// read as one number type, `natural`, `integer`, `float` or `float32`,
+/// read as one number type, `natural`, `integer` or `float`,
 /// or are not numbers written out that fit it (the maintainer,
 /// 2026-12-16, "Approve narrowing"): in milestone 1 Dialog-DB computes
 /// arithmetic exactly only within one number type, and exactness across
 /// number types is milestone 1.2's (`design/notation-requirements.md`).
-/// A term read as `any`, or as two number types (`(?p :a/any ?x) (?p
-/// :a/f32 ?x)`), is no one type, so it is refused too. Two exceptions
+/// A term read as `any`, or as two number types (`(?p :a/n ?x) (?p
+/// :a/f ?x)`), is no one type, so it is refused too. Two exceptions
 /// are what the formula is: a quotient is a float whatever it divides
 /// (the maintainer, 2026-12-15), so its operands are of one type and
-/// its result a `float32` of `float32` operands and a `float` of any
-/// other; and a floor, a rounding or a truncation is the way from a
+/// its result a `float`; and a floor, a rounding or a truncation is the way from a
 /// number to an integer (`dialog_query::formula::math::Floor`), so its
 /// operand is of one type and its result an `integer`. What arithmetic
-/// makes and no claim reads, `?r` of `({:of ?x :with 1} math/sum ?r)` or
+/// makes and no claim reads, `?r` of `({:of ?x :with 1} math-sum ?r)` or
 /// the term of infix inside infix, is of the type the arithmetic makes,
 /// and is read so by the arithmetic it flows into. `premises` and
 /// `types` are what must hold and the types they give.
@@ -1398,17 +1408,14 @@ fn mixed(
     // member or a concept's field, or that `unless` reads too, which
     // Dialog-DB does not narrow, keeps `any` beside its other types.
     let plain = super::resolve::plain_holes(premises, relations);
-    // Only a sized float, `float32` or `float64`, narrows a hole for
-    // arithmetic, as only one narrows a number tied to it
-    // (`super::resolve::tied_across_number_types`): through `integer`,
-    // `natural` or an unsized `float` a stored fraction is not read as the
-    // number the arithmetic compares, so `0` would equal `0.1`. Beside
-    // one such type the hole keeps `any` and is refused; beside two
-    // declared types `any` adds nothing, and the two are refused as such.
+    // Only `float` narrows a hole for arithmetic, as it does a number tied
+    // to one (`super::resolve::tied_across_number_types`). Beside another
+    // type the hole keeps `any` and is refused; beside two declared types
+    // `any` adds nothing, and the two are refused as such.
     let narrowed = |kinds: Vec<Type>| -> Option<Vec<Type>> {
         let held = super::resolve::held(kinds);
         match held.as_slice() {
-            [Type::Word(word)] if !super::resolve::sized_float(word) => None,
+            [Type::Word(word)] if word != "float" => None,
             _ => Some(held),
         }
     };
@@ -1423,9 +1430,9 @@ fn mixed(
         );
     }
     // Variables a positive `=` ties, directly or along a chain, are one
-    // value, read by every read of each: `(?p :r/f ?a) (?p :r/f32 ?b)
-    // (?a = ?b)` reads `?a` as `float` and `float32`, as `(?p :r/f ?a)
-    // (?p :r/f32 ?a)` does, so arithmetic of it is refused alike. Each
+    // value, read by every read of each: `(?p :r/f ?a) (?p :r/n ?b)
+    // (?a = ?b)` reads `?a` as `float` and `natural`, as `(?p :r/f ?a)
+    // (?p :r/n ?a)` does, so arithmetic of it is refused alike. Each
     // class of them is read at once, so the order the ties and the reads
     // are written in changes nothing.
     let root = tied_classes(premises);
@@ -1475,7 +1482,7 @@ fn mixed(
     let read = |variable: &str, inferred: &BTreeMap<String, Made>| -> Vec<Read> {
         if let Some(kinds) = reads.get(variable) {
             return vec![match kinds.as_slice() {
-                [Type::Word(word)] => Read::One(one_word(word)),
+                [Type::Word(word)] => Read::One(word.clone()),
                 kinds => Read::Many(kinds.iter().map(|kind| kind.form().to_string()).collect()),
             }];
         }
@@ -1483,14 +1490,21 @@ fn mixed(
             return made.words.iter().cloned().map(Read::One).collect();
         }
         if made.contains(variable) {
-            return vec![Read::Open];
+            // Numbers written out alone make a number: that of `1 - 10` is no
+            // natural.
+            return vec![match types.get(variable) {
+                Some(Bound::Written(Syntax::Constant(value))) if below(value) => {
+                    Read::Written(vec![value.clone()])
+                }
+                _ => Read::Open,
+            }];
         }
         let each = types.get(variable).map(taken).unwrap_or_default();
         let mut each: Vec<Read> = each
             .iter()
             .map(|bound| match bound {
                 Bound::Typed(Type::Word(word)) if super::claim::number(word) => {
-                    Read::One(one_word(word))
+                    Read::One(word.clone())
                 }
                 Bound::Typed(Type::Any) | Bound::Number => Read::Many(vec!["any".into()]),
                 Bound::All(kinds) if kinds.iter().any(|kind| number(kind).is_some()) => {
@@ -1542,7 +1556,7 @@ fn mixed(
         let mut words = said.into_iter().flatten();
         match (words.next(), words.next()) {
             (Some(word), None) if super::claim::number(word) && read == any => {
-                Read::One(one_word(word))
+                Read::One(word.clone())
             }
             (Some(word), None) if !super::claim::number(word) => Read::Many(vec![word.clone()]),
             (Some(_), _) => read,
@@ -1553,8 +1567,32 @@ fn mixed(
     // the arithmetic making it is, learned until nothing more is. A pass
     // over the formulas reads what the passes before it learned, and what
     // several give a variable in one is each, so no formula is asked
-    // before another.
+    // before another. One of what arithmetic makes waits for its type: a
+    // natural and what turns out an integer make an integer. What is made
+    // of numbers written out alone gets none, and is not waited for; what
+    // is left waiting once nothing more is learned is asked as it is.
+    let ties: BTreeSet<String> = made.iter().map(|made| class_of(&root, made)).collect();
+    let mut constant: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let before = constant.len();
+        for (formula, _) in formulas {
+            if let Some((input, name, Syntax::Variable(made))) = formula_parts(formula)
+                && is_arithmetic(name)
+                && operands(input).iter().all(|(_, operand)| match operand {
+                    Syntax::Constant(_) => true,
+                    Syntax::Variable(of) => constant.contains(&class_of(&root, of)),
+                    _ => false,
+                })
+            {
+                constant.insert(class_of(&root, made));
+            }
+        }
+        if constant.len() == before {
+            break;
+        }
+    }
     let mut inferred: BTreeMap<String, Made> = BTreeMap::new();
+    let mut waits = true;
     loop {
         let mut found = Vec::new();
         let mut learned: BTreeMap<String, Made> = BTreeMap::new();
@@ -1567,23 +1605,35 @@ fn mixed(
                 .map(|(_, operand)| operand)
                 .collect();
             terms.push(is);
+            let of = &terms[..terms.len() - 1];
             for reads in choices(&terms, |variable| {
                 let mut each = read(variable, &inferred);
-                if name == "math/quotient" {
+                if name == "math-quotient" {
                     each.iter_mut()
                         .filter(|read| **read != Read::Open)
                         .for_each(|read| *read = divided(variable, read.clone()));
                 }
                 each
             }) {
+                let waiting = of.iter().any(|term| match term {
+                    Syntax::Variable(of) => {
+                        let class = class_of(&root, of);
+                        reads.get(of) == Some(&Read::Open)
+                            && ties.contains(&class)
+                            && !constant.contains(&class)
+                    }
+                    _ => false,
+                });
+                if waits && waiting {
+                    continue;
+                }
                 match shape(formula, &reads) {
                     Err(mismatch) => found.push(((*written).clone(), mismatch)),
-                    Ok(Some((Syntax::Variable(made), word, sized))) => {
-                        learned.entry(made.clone()).or_default().add(
-                            [word],
-                            sized,
-                            [(*written).clone()],
-                        );
+                    Ok(Some((Syntax::Variable(made), word))) => {
+                        learned
+                            .entry(made.clone())
+                            .or_default()
+                            .add([word], [(*written).clone()]);
                     }
                     Ok(_) => {}
                 }
@@ -1610,25 +1660,25 @@ fn mixed(
                     continue;
                 }
                 if let Some(made) = inferred.get(from) {
-                    learned.entry(to.clone()).or_default().add(
-                        made.words.iter().cloned(),
-                        made.flows,
-                        made.written.iter().cloned(),
-                    );
+                    learned
+                        .entry(to.clone())
+                        .or_default()
+                        .add(made.words.iter().cloned(), made.written.iter().cloned());
                 }
             }
         }
         changed |= !learned.is_empty();
         inferred.append(&mut learned);
-        if !changed {
+        if !changed && !waits {
             break;
         }
+        waits = changed;
     }
     // What makes an operand is known now, so one still open is of what the
     // premises say or of nothing.
     let mut found = Vec::new();
     for (formula, written) in formulas {
-        let Some((input, "math/quotient", _)) = formula_parts(formula) else {
+        let Some((input, "math-quotient", _)) = formula_parts(formula) else {
             continue;
         };
         let terms: Vec<&Syntax> = operands(input)
@@ -1692,9 +1742,7 @@ fn mixed(
             let Type::Word(word) = kind else {
                 continue;
             };
-            let word = one_word(word);
-            let floats = made.flows && crate::primitive::sized(&word).0 == "float";
-            for makes in made.held().filter(|made| *made != word && !floats) {
+            for makes in made.held().filter(|made| made != word) {
                 let write = Unwritten {
                     unnamed: unnamed.clone(),
                     write: write.clone(),
@@ -1750,9 +1798,6 @@ struct Made {
     /// The type each formula making it is of, each once: one, or several
     /// where several formulas or ties give it, and then it is of each.
     words: BTreeSet<String>,
-    /// Whether every one is a float that takes the size of the float it
-    /// flows into ([`shape`]).
-    flows: bool,
     /// The premises it is made in, where a refusal of a send is said.
     written: Vec<Syntax>,
 }
@@ -1770,10 +1815,8 @@ impl Made {
     fn add(
         &mut self,
         words: impl IntoIterator<Item = String>,
-        flows: bool,
         written: impl IntoIterator<Item = Syntax>,
     ) {
-        self.flows = flows && (self.flows || self.words.is_empty());
         self.words.extend(words);
         for premise in written {
             if !self.written.contains(&premise) {
@@ -1803,8 +1846,8 @@ impl Unwritten {
             crate::primitive::sized(made).0,
             crate::primitive::sized(word).0,
         ) {
-            ("float", "integer") => "Convert the float into an integer with math/floor, \
-                                     math/round or math/truncate"
+            ("float", "integer") => "Convert the float into an integer with math-floor, \
+                                     math-round or math-truncate"
                 .to_string(),
             _ => format!("No formula converts between {made} and {word} yet (#1064)"),
         };
@@ -1852,31 +1895,33 @@ impl Mismatch {
         Error::Unsupported(format!(
             "{written} {said}: in milestone 1 arithmetic is computed \
              exactly only where every operand and its result are read as one number type, \
-             natural, integer, float or float32 (a sized type its own), or are numbers \
-             written out that fit it; a quotient's result is a float, a difference of \
-             naturals an integer, and a floor's, a rounding's or a truncation's an integer. \
+              natural, integer or float (a sized type its own), or are numbers \
+              written out that fit it; a natural and an integer make an integer, a \
+              quotient's result is a float, a difference of naturals an integer, and a \
+              floor's, a rounding's or a truncation's an integer. \
              {convert}"
         ))
     }
 }
 
-/// The word of the number type `word` is, one word for each type:
-/// `float64` is `float`.
-fn one_word(word: &str) -> String {
-    match crate::primitive::sized(word) {
-        ("float", Some("64")) => "float".to_string(),
-        _ => word.to_string(),
+/// The number type arithmetic of an operand read as `a` and one read as `b`
+/// is computed in: the one both are, or the integers for a natural and an
+/// integer, as every natural is an integer (#1079). A sized type is its own.
+fn computed_as(a: &str, b: &str) -> Option<String> {
+    match (a, b) {
+        (a, b) if a == b => Some(a.to_string()),
+        ("natural", "integer") | ("integer", "natural") => Some("integer".to_string()),
+        _ => None,
     }
 }
 
 /// Of `formula`, arithmetic whose variables are read as `reads` says
 /// ([`mixed`]): why it is refused where its terms are not of one number
-/// type, or else its result, the type it is of, where that is told, and
-/// whether it takes the size of the float it flows into.
+/// type, or else its result and the type it is of, where that is told.
 fn shape<'a>(
     formula: &'a Syntax,
     reads: &BTreeMap<String, Read>,
-) -> Result<Option<(&'a Syntax, String, bool)>, Mismatch> {
+) -> Result<Option<(&'a Syntax, String)>, Mismatch> {
     let Some((input, name, is)) = formula_parts(formula) else {
         return Ok(None);
     };
@@ -1900,8 +1945,8 @@ fn shape<'a>(
         };
         match (types.is_empty(), base("float"), base("integer")) {
             (true, _, _) => "Write a number the type holds".to_string(),
-            (false, true, true) => "Convert the float into an integer with math/floor, \
-                                    math/round or math/truncate"
+            (false, true, true) => "Convert the float into an integer with math-floor, \
+                                    math-round or math-truncate"
                 .to_string(),
             (false, _, _) => format!(
                 "No formula converts between {} yet (#1064)",
@@ -1915,13 +1960,21 @@ fn shape<'a>(
         .into_iter()
         .map(|(_, operand)| (operand, read(operand)))
         .collect();
-    let same = matches!(name, "math/sum" | "math/product" | "math/modulo");
+    let same = matches!(name, "math-sum" | "math-product" | "math-modulo");
     let result = read(is);
+    // How many are what the formula is computed of.
+    let of = operands.len();
     if same {
         operands.push((is, result.clone()));
     }
+    // A whole number written among the operands that is no natural, `-1`,
+    // makes the arithmetic of a natural one of integers.
+    let negative = operands[..of].iter().any(|(_, read)| match read {
+        Read::Written(values) => values.iter().any(below),
+        _ => false,
+    });
     let mut kind: Option<(String, &Syntax)> = None;
-    for (operand, read) in &operands {
+    for (at, (operand, read)) in operands.iter().enumerate() {
         match read {
             Read::Many(kinds) => {
                 let types: Vec<&str> = kinds.iter().map(String::as_str).collect();
@@ -1936,22 +1989,40 @@ fn shape<'a>(
                     convert(&types),
                 ));
             }
-            Read::One(word) => match &kind {
-                Some((before, at)) if before != word => {
-                    return Err(Mismatch::new(
-                        |term| {
-                            format!(
-                                "reads {} as {before} and {} as {word}",
-                                term(at),
-                                term(operand)
-                            )
-                        },
-                        convert(&[before, word]),
-                    ));
+            Read::One(word) => {
+                let word = match word.as_str() {
+                    "natural" if at < of && negative => "integer",
+                    word => word,
+                };
+                let Some((before, first)) = &kind else {
+                    kind = Some((word.to_string(), operand));
+                    continue;
+                };
+                // The result is of the type the operands are computed in.
+                match computed_as(before, word).filter(|_| at < of || before == word) {
+                    Some(both) if both == *before => {}
+                    Some(both) => kind = Some((both, first)),
+                    None => {
+                        return Err(Mismatch::new(
+                            |term| {
+                                format!(
+                                    "reads {} as {before} and {} as {word}",
+                                    term(first),
+                                    term(operand)
+                                )
+                            },
+                            // What a floor makes is an integer, which
+                            // computes with a natural too.
+                            match (number_kind(before), number_kind(word)) {
+                                ("natural", "float") | ("float", "natural") if at < of => {
+                                    convert(&["integer", "float"])
+                                }
+                                _ => convert(&[before, word]),
+                            },
+                        ));
+                    }
                 }
-                Some(_) => {}
-                None => kind = Some((word.clone(), operand)),
-            },
+            }
             Read::Written(_) | Read::Open => {}
         }
     }
@@ -1961,19 +2032,12 @@ fn shape<'a>(
         // A difference is of its operands' type read as a number that may
         // be below zero (`dialog_query::formula::math::Difference`): of
         // naturals an integer, `3 - 5` being `-2`.
-        "math/difference" => kind.as_deref().map(|word| match number_kind(word) {
+        "math-difference" => kind.as_deref().map(|word| match number_kind(word) {
             "natural" => "integer".to_string(),
             _ => word.to_string(),
         }),
-        "math/quotient" => Some(match kind.as_deref() {
-            Some("float32") => "float32".to_string(),
-            Some(_) => "float".to_string(),
-            None => match &result {
-                Read::One(word) if number_kind(word) == "float" => word.clone(),
-                _ => "float".to_string(),
-            },
-        }),
-        "math/floor" | "math/round" | "math/truncate" => Some("integer".to_string()),
+        "math-quotient" => Some("float".to_string()),
+        "math-floor" | "math-round" | "math-truncate" => Some("integer".to_string()),
         _ => None,
     };
     if let Some(makes) = &makes {
@@ -1993,8 +2057,8 @@ fn shape<'a>(
             }
             Read::One(word) if word != makes => {
                 let what = match name {
-                    "math/quotient" => "a quotient",
-                    "math/difference" => "a difference",
+                    "math-quotient" => "a quotient",
+                    "math-difference" => "a difference",
                     _ => "what it makes",
                 };
                 return Err(Mismatch::new(
@@ -2016,7 +2080,7 @@ fn shape<'a>(
     // A quotient reads its operands as floats ([`crate::compile`]), so a
     // number written among them fits where it is a float's: `?n / 0.5`.
     let read_as = match name {
-        "math/quotient" => kind.as_ref().map(|_| "float"),
+        "math-quotient" => kind.as_ref().map(|_| "float"),
         _ => kind.as_deref(),
     };
     let mut written_out: Vec<(&Syntax, &str, &dialog_corpus::Value)> = Vec::new();
@@ -2041,15 +2105,9 @@ fn shape<'a>(
             ));
         }
     }
-    // A quotient of no float takes the size of the float it flows into
-    // (the maintainer, 2026-12-15).
-    let sized_where_it_flows = name == "math/quotient"
-        && kind
-            .as_deref()
-            .is_none_or(|word| number_kind(word) != "float");
     Ok(match (makes, kind) {
-        (Some(makes), _) => Some((is, makes, sized_where_it_flows)),
-        (None, Some(kind)) => Some((is, kind, false)),
+        (Some(makes), _) => Some((is, makes)),
+        (None, Some(kind)) => Some((is, kind)),
         (None, None) => None,
     })
 }
@@ -2097,7 +2155,7 @@ fn misfit(
     // refuses its operand; the engine refuses one of any other
     // arithmetic only where a claim types it. An operand read as a
     // number of any kind, or as `any`, is no misfit.
-    let declared = if name == "math/quotient" {
+    let declared = if name == "math-quotient" {
         "float"
     } else {
         "number"
@@ -2129,17 +2187,17 @@ fn misfit(
     }
     if !matches!(
         name,
-        "math/sum" | "math/difference" | "math/product" | "math/modulo"
+        "math-sum" | "math-difference" | "math-product" | "math-modulo"
     ) {
         return None;
     }
-    let mut kind: Option<(String, &str)> = None;
+    let mut kind: Option<String> = None;
     for (_, operand) in operands(input) {
         let Syntax::Variable(variable) = operand else {
             continue;
         };
         let words: Vec<String> = match types.get(variable) {
-            // A float of no size declared is a float among them.
+            // A float no claim reads is a float among them.
             Some(Bound::Float) => vec!["float".to_string()],
             Some(bound) => match number_words(bound) {
                 Some(words) => words.into_iter().map(str::to_string).collect(),
@@ -2147,17 +2205,26 @@ fn misfit(
             },
             None => continue,
         };
+        // One operand is read as one kind, and two of a natural and an
+        // integer compute as integers.
+        if let Some(other) = words
+            .iter()
+            .find(|word| number_kind(word) != number_kind(&words[0]))
+        {
+            return refused(operand, &words[0], other.clone());
+        }
         for word in words {
-            match kind {
-                Some((ref before, _)) if number_kind(before) != number_kind(&word) => {
-                    return refused(operand, before, word);
-                }
-                Some(_) => {}
-                None => kind = Some((word, variable)),
-            }
+            kind = Some(match kind {
+                None => word,
+                Some(before) => match computed_as(&before, &word) {
+                    Some(both) => both,
+                    None if number_kind(&before) == number_kind(&word) => before,
+                    None => return refused(operand, &before, word),
+                },
+            });
         }
     }
-    let (word, _) = kind?;
+    let word = kind?;
     let kind = number_kind(&word);
     for (_, operand) in operands(input) {
         // A number written in the formula, or each one a variable
@@ -2184,7 +2251,8 @@ fn misfit(
             let Syntax::Constant(value) = constant else {
                 continue;
             };
-            if numeric(value) && super::claim::as_number(kind, value).is_none() {
+            let integer = word == "natural" && below(value);
+            if numeric(value) && !integer && super::claim::as_number(kind, value).is_none() {
                 return refused(operand, kind, Bound::Written(constant.clone()).said());
             }
         }
@@ -2197,7 +2265,7 @@ fn misfit(
 /// equated to, `(?k = 1.5)` or `(1.5 = ?k)`, those that reach a variable
 /// it is equated to, `(?j = ?k)`, through as many renamings as there are,
 /// and those that reach the operands of an arithmetic formula making it,
-/// `({:of 0.5 :with 0.5} math/sum ?k)`: the engine types such a formula
+/// `({:of 0.5 :with 0.5} math-sum ?k)`: the engine types such a formula
 /// by its operands, not by the number it computes, so `0.5 + 0.5` is a
 /// float, as `1.5` is. `seen` are the variables already followed.
 fn written_into<'a>(
@@ -2227,7 +2295,7 @@ fn written_into<'a>(
             }
             // A quotient is a float, no number written out reaching
             // what it divides into.
-            (input, "math/sum" | "math/difference" | "math/product" | "math/modulo", term)
+            (input, "math-sum" | "math-difference" | "math-product" | "math-modulo", term)
                 if reaching(term) =>
             {
                 for (_, operand) in operands(input) {
@@ -2246,8 +2314,8 @@ fn written_into<'a>(
 }
 
 /// `premise`, a comparison of a variable `types` reads as a float to a
-/// number written out, `(?v <= 0.1)` with `?v` read from a `float32`
-/// field, with the number as the value of that float type nearest it
+/// number written out, `(?v <= 9007199254740993)` with `?v` read from a
+/// `float` field, with the number as the float nearest it
 /// (`super::resolve::nearest`): the number flows into the variable's
 /// type as one written into the field does (the maintainer, 2026-12-15:
 /// a literal flowing into a float type takes the nearest value of that
@@ -2255,7 +2323,7 @@ fn written_into<'a>(
 /// such a read, whatever form compares it, `!=` and under `unless`
 /// included (`dialog_query`'s planning reads a literal through the
 /// variable's type): this is only the rule's spelling, so a rule written
-/// with `0.1` is the rule written with its nearest `float32`, one rule
+/// with `9007199254740993` is the rule written with its nearest float, one rule
 /// by identity. `None` where it is no such comparison, or the type holds
 /// the number as written.
 pub(crate) fn compared_nearest(
@@ -2409,9 +2477,11 @@ fn unmet(
 
 /// What the check of a write asks of each variable: all that `=` ties it to
 /// ([`meet_ties`]), a relation typed by `typed_by`, and of a number every
-/// float type it is read as too. [`met`] leaves those out where another read
-/// is of a whole number type, as what a rule compiles to rests on that, but
-/// the number is a float all the same and a float field holds it ([`unfit`]).
+/// float type it is read as and every type a premise makes it of too.
+/// [`met`] leaves the floats out where another read is of a whole number
+/// type, and what is made where any read types the variable, as what a rule
+/// compiles to rests on that. But the number is of each all the same, and a
+/// field of any holds it ([`unfit`]): a count read as an integer is a natural.
 ///
 /// A refusal is by [`Claim::written`], and a warning may be by
 /// [`Claim::reads`].
@@ -2425,9 +2495,9 @@ pub(crate) fn types_checked(
     let mut types = nearest.clone();
     meet_ties(premises, &mut types);
     let root = tied_classes(premises);
-    let mut floats: BTreeMap<String, Vec<Bound>> = BTreeMap::new();
+    let mut numbers: BTreeMap<String, Vec<Bound>> = BTreeMap::new();
     let mut read = |name: &str, bound: Bound| {
-        let held = floats.entry(class_of(&root, name)).or_default();
+        let held = numbers.entry(class_of(&root, name)).or_default();
         if !held.contains(&bound) {
             held.push(bound);
         }
@@ -2441,7 +2511,15 @@ pub(crate) fn types_checked(
     {
         read(&name, Bound::Typed(kind));
     }
-    // What a formula or a fold makes, which no claim types.
+    // What a formula or a fold makes, beside a read of the variable.
+    for premise in premises {
+        for (name, bound) in made(premise, relations, &nearest) {
+            if number_words(&bound).is_some() && nearest.get(&name) != Some(&bound) {
+                read(&name, bound);
+            }
+        }
+    }
+    // And where no claim types it.
     for (name, bound) in nearest {
         let is_float = match &bound {
             Bound::Typed(kind) => number(kind).is_some_and(|word| number_kind(word) == "float"),
@@ -2452,7 +2530,7 @@ pub(crate) fn types_checked(
         }
     }
     for (name, bound) in &mut types {
-        let Some(floats) = floats.get(&class_of(&root, name)) else {
+        let Some(numbers) = numbers.get(&class_of(&root, name)) else {
             continue;
         };
         let mut each: Vec<Bound> = match bound.clone() {
@@ -2461,9 +2539,9 @@ pub(crate) fn types_checked(
             bound => vec![bound],
         };
         let before = each.len();
-        for float in floats {
-            if !each.contains(float) {
-                each.push(float.clone());
+        for number in numbers {
+            if !each.contains(number) {
+                each.push(number.clone());
             }
         }
         if each.len() > before {
@@ -2471,6 +2549,41 @@ pub(crate) fn types_checked(
         }
     }
     types
+}
+
+/// The variables `premise` makes a value of, each with what it makes it,
+/// whatever else binds the variable: what a fold in it makes, and what a
+/// formula does of operands of `types`.
+fn made(
+    premise: &Syntax,
+    relations: &Relations,
+    types: &BTreeMap<String, Bound>,
+) -> Vec<(String, Bound)> {
+    match formula_parts(premise) {
+        None => folded(premise, relations),
+        Some((_, "=", _)) => Vec::new(),
+        Some((input, "coalesce", Syntax::Variable(name))) => coalesced(input, types)
+            .map(|bound| vec![(name.clone(), bound.clone())])
+            .unwrap_or_default(),
+        Some((input, formula, Syntax::Variable(name))) => {
+            formula_results(formula, input, types, true)
+                .map(|bound| vec![(name.clone(), bound)])
+                .unwrap_or_default()
+        }
+        Some(_) => Vec::new(),
+    }
+}
+
+/// What a fold in a premise is read through holds, its value or its
+/// identity over an empty group (`super::fold`): what its `:source` does.
+fn coalesced<'a>(input: &Syntax, types: &'a BTreeMap<String, Bound>) -> Option<&'a Bound> {
+    let Syntax::Map(input) = input else {
+        return None;
+    };
+    input.iter().find_map(|(key, value)| match value {
+        Syntax::Variable(source) if member(key) == Some("source") => types.get(source),
+        _ => None,
+    })
 }
 
 /// [`bound_types`] for the warning on a write, with a value read of a
@@ -2608,17 +2721,8 @@ fn types_with(
                         learned.push((name.clone(), Bound::Written(value.clone())));
                     }
                 }
-                // What a fold in a premise is read through, its value or
-                // its identity over an empty group (`super::fold`): of
-                // what the fold makes.
-                (Syntax::Map(input), "coalesce", Syntax::Variable(name)) => {
-                    let source = input.iter().find_map(|(key, value)| match value {
-                        Syntax::Variable(source) if member(key) == Some("source") => {
-                            types.get(source)
-                        }
-                        _ => None,
-                    });
-                    if let Some(kind) = source {
+                (input, "coalesce", Syntax::Variable(name)) => {
+                    if let Some(kind) = coalesced(input, &types) {
                         learned.push((name.clone(), kind.clone()));
                     }
                 }
@@ -3158,9 +3262,6 @@ pub(crate) fn fits(field: &Type, bound: &Bound) -> bool {
             matches!(field, Type::Any)
                 || number(field).is_some_and(|word| number_kind(word) == "float")
         }
-        // A list is no value of a type word, which `misfit` does not
-        // say of a list written out.
-        Bound::Written(Syntax::Tuple(_)) => matches!(field, Type::Any),
         Bound::Written(value) => field.misfit(value).is_none(),
     }
 }
@@ -3172,8 +3273,8 @@ pub(crate) fn fits(field: &Type, bound: &Bound) -> bool {
 /// A number read as several number types is one number that each of them
 /// holds, so a field that holds any one of them holds it: one read as a
 /// `natural` and a `natural8` fits either, and one read as an `integer` and
-/// a `float` fits either. A quotient is a `float` of no size, so it says a
-/// field holds the number only where that is a full `float`.
+/// a `float` fits either. A quotient is a `float`, so it says a
+/// field holds the number only where that is a `float`.
 pub(crate) fn unfit(field: &Type, bound: &Bound) -> Option<String> {
     let each: Vec<Bound> = match bound {
         Bound::All(kinds) => kinds.iter().cloned().map(Bound::Typed).collect(),
@@ -3186,7 +3287,7 @@ pub(crate) fn unfit(field: &Type, bound: &Bound) -> Option<String> {
             bound => **bound == Bound::Float,
         });
     let held = numbers.iter().any(|bound| match bound {
-        Bound::Float => number(field).is_some_and(is_full_float),
+        Bound::Float => number(field) == Some("float"),
         bound => fits(field, bound),
     });
     numbers
@@ -3196,24 +3297,17 @@ pub(crate) fn unfit(field: &Type, bound: &Bound) -> Option<String> {
         .find_map(|bound| unfit(field, bound))
 }
 
-/// [`unfit`] of what a rule concludes. A number read as a `float32`, or made
-/// by a quotient, and as another number type has to fit as each of them
-/// there: the engine concludes a whole number, or a `float`, joined with a
-/// `float32` as the `float32` nearest it, so 16777217 as 16777216, where a
-/// select and a page match exactly (#1080, #1142).
+/// [`unfit`] of what a rule concludes. A number made by a quotient, and
+/// read as another number type, has to fit as each of them there: the
+/// engine concludes a whole number joined with a quotient as the float the
+/// quotient made, where a select and a page match exactly (#1080).
 pub(crate) fn unfit_concluded(field: &Type, bound: &Bound) -> Option<String> {
     let each: Vec<Bound> = match bound {
         Bound::All(kinds) => kinds.iter().cloned().map(Bound::Typed).collect(),
         Bound::Tied(each) => each.clone(),
         bound => return unfit(field, bound),
     };
-    let rounds = |bound: &Bound| match bound {
-        Bound::Typed(kind) => {
-            number(kind).is_some_and(|word| number_kind(word) == "float" && !is_full_float(word))
-        }
-        bound => *bound == Bound::Float,
-    };
-    match each.iter().any(rounds) {
+    match each.contains(&Bound::Float) {
         true => each.iter().find_map(|bound| unfit(field, bound)),
         false => unfit(field, bound),
     }
@@ -3504,6 +3598,12 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
     };
     if !operand.items.is_empty() {
         return Err(refused());
+    }
+    // What a page posts is read later, with the claims of the document it is
+    // posted to, so a name only a macro's author claims would be lost.
+    #[cfg(feature = "repository")]
+    if crate::syntax_rules::is_marked(command) {
+        return Err(Error::Posted(format!(":{command}"), String::new()));
     }
     for (label, term) in &operand.terms {
         match term {

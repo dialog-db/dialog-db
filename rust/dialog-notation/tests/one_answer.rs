@@ -39,12 +39,12 @@ const BODIES: [&[&str]; 14] = [
     &["(?p :a/f ?v)", "(?p :a/i ?v)"],
     &[
         "(?p :a/f ?x)",
-        "({:of ?x :with 1} math/sum ?v)",
+        "({:of ?x :with 1} math-sum ?v)",
         "(?v >= 2)",
         "(?v <= 2)",
     ],
-    &["(?p :a/f ?x)", "({:of ?x :with 1} math/sum ?v)", "(?v = 2)"],
-    &["(?p :a/i ?x)", "({:of ?x :with 1} math/sum ?v)", "(?v = 1)"],
+    &["(?p :a/f ?x)", "({:of ?x :with 1} math-sum ?v)", "(?v = 2)"],
+    &["(?p :a/i ?x)", "({:of ?x :with 1} math-sum ?v)", "(?v = 1)"],
     &["(?p :a/f ?v)", "(?v = 1)", "(unless (?p :a/any ?v))"],
     &["(?p :a/f ?v)", "(?v = 0)", "(?p :a/any ?w)", "(?w = 1)"],
     &[

@@ -349,3 +349,56 @@ async fn it_reports_a_rule_set_aside_as_it_is_stored_on_a_filesystem_branch() ->
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     identity_scenario(&session, &peer).await
 }
+
+/// A rule a peer stored that ties a variable to a number its read does not
+/// hold, `1.5` to a natural, is set aside as one that does not type, and
+/// concludes nothing (#1758): it concluded `1` of every subject that holds
+/// `1` or `1.5`. A sound rule of the same relation answers beside it.
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let alice: Entity = "id:alice".parse()?;
+    branch
+        .transaction()
+        .assert(the!("x/n").of(alice.clone()).is(1.5))
+        .assert(the!("x/a").of(alice.clone()).is("one".to_string()))
+        .assert(relay(
+            json!({ "the": "z/a", "as": "text:" }),
+            "x/a",
+            "text:",
+        )?)
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    let body = json!({
+        "deduce": { "with": { "a": { "the": "z/a", "as": "natural:" } } },
+        "when": [
+            premise("x/n", "natural:", var("a")),
+            { "assert": "==", "where": { "this": var("a"), "is": 1.5 } }
+        ]
+    });
+    assert!(
+        compile(body.clone()).is_err(),
+        "it is refused where it is made"
+    );
+    let rule: Entity = "rule:fraction".parse()?;
+    let stored = serde_ipld_dagcbor::to_vec(&json!({ "format": 4, "rule": body }))?;
+    plant_body(&branch, &session, &rule, stored, 1).await?;
+
+    let (whole, left_out) = read::<_, u64>(&branch, &session, ("z/a", "natural:"), None).await?;
+    assert_eq!(whole, []);
+    assert_eq!(left_out, [(rule.clone(), "ill-typed")]);
+    let (text, _) = read::<_, String>(&branch, &session, ("z/a", "text:"), None).await?;
+    assert_eq!(text, [(alice, "one".to_string())]);
+    let why = ("dialog.rule/invalid", "text:");
+    let (invalid, _) = read::<_, String>(&branch, &session, why, Some(&rule)).await?;
+    assert_eq!(invalid.len(), 1, "{invalid:?}");
+    assert!(invalid[0].1.contains("holds no 1.5"), "{invalid:?}");
+    // An upgrade leaves it as it is, and lists it.
+    let upgraded = branch.upgrade_rules().perform(&session).await?;
+    assert_eq!(upgraded.undecodable, [rule]);
+    Ok(())
+}
