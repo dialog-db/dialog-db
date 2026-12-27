@@ -114,6 +114,28 @@ A number inside the range is viewed at the precision of the type. A relation hol
 
 A rule's result goes through the lens of the field it is written into. A result outside the field's type is not concluded and not written, so no reader of the relation sees it, through any lens. If `?x` is a `natural8` read of `200`, then `(deduce {:when #{(?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r)} :assert #{(?p :total/n8 ?r)}})`, where `:total/n8` is a `natural8` field, concludes nothing for that row: `300` is no `natural8`. Nothing wraps around to `44`, and nothing is clipped to `255`. The rule simply has no result for that row, as a division by zero has none.
 
+Every natural is an integer, so arithmetic of a `natural:` and an `integer:` is arithmetic of integers, and so is that of a `natural:` and a negative number written out. What it makes is an integer, which a `natural:` field does not take. With `?n`, a `natural:`, at `7`, and `?i`, an `integer:`, at `-3`:
+
+| formula | result |
+|---|--:|
+| `({:of ?n :with ?i} math-sum ?r)` | `4` |
+| `({:of ?n :subtract ?i} math-difference ?r)` | `10` |
+| `({:of ?i :subtract ?n} math-difference ?r)` | `-10` |
+| `({:of ?n :times ?i} math-product ?r)` | `-21` |
+| `({:of ?n :by ?i} math-modulo ?r)` | `1` |
+| `({:of ?i :by ?n} math-modulo ?r)` | `-3` |
+
+The remainder `math-modulo` gives has the sign of the number that is divided:
+
+| | by `3` | by `-3` |
+|---|--:|--:|
+| `7` | `1` | `1` |
+| `-7` | `-1` | `-1` |
+
+An integer has 128 bits and a sign, so it ends at 2^127 - 1. A result past either end is no result for that row, and neither is one of a natural above that end and an integer.
+
+Sized types do not mix this way yet: a `natural:8` and an `integer:` in one formula are refused when the rule is checked.
+
 Each read of a variable sees a number through its own attribute's lens, and two reads of one variable meet where what they see is one number. An attribute whose type is not declared, read as `any`, has no lens: it gives each number as it is stored, whatever else reads the variable. So where `:a/any` holds `4.3` and `:a/n`, a `natural:`, holds `4`, `(?p :a/any ?v) (?p :a/n ?v)` does not hold: `4.3` is not `4`. Where `:a/any` holds `4.0` it does. The type the other read gives still says which kinds of value `?v` can be: a text in `:a/any` matches nothing there. Two variables tied by `=` meet as one variable does. The order the premises are written in does not matter. Arithmetic of such a variable, and a number written out tied to it, are accepted beside a `float:`; beside an `integer:` or a `natural:` they are refused when the rule is checked, for now. A variable that nothing gives a lens reads values as they are stored. Uses that cannot share a lens, such as a variable read through `float:` and through `integer:` in one arithmetic formula, or `0.5` added to a variable read as an `integer:`, are refused when the rule is checked, before anything is stored.
 
 The type belongs to the variable, not to the premise it is written in. It chooses among the values an attribute holds before one of them is elected, wherever the rule reads the variable, except on the other side of an `unless`. Say `:c/one`, a one-valued attribute typed `any`, was given `"x"` and then `5`. `(?t :c/one ?v)` alone reads `5`. In `(deduce {:when #{(?t :c/any (text ?v)) (?t :c/one ?v)} :assert #{(?t :out/v* ?v)}})` the variable is text, so `:c/one` is read as text too and answers `"x"`, whichever premise comes first. Another variable tied by `(?v = ?w)` is the same value, so it is text as well. A premise within `unless` asks about facts of its own: a type written outside it does not reach inside, and one written inside does not reach out. A value does reach inside: `(?v = :a)` says which value `?v` is, so with it `(unless (?t :c/one ?v))` asks what `(unless (?t :c/one :a))` asks. To ask whether the current value is text, read the current value in a rule of its own, where nothing gives it a type, and read what that rule concludes: with `(deduce {:when #{(?t :c/one ?v)} :assert #{(?t :out/current* ?v)}})`, the premises `(?t :c/any (text ?v)) (?t :out/current* ?v)` answer nothing for `t`.
@@ -166,14 +188,14 @@ The price comes to `0.67`. With `"floor"` it would come to `0.66`. The differenc
 | `"floor"`, down | `0.12` | `-0.13` |
 | `"truncate"`, toward zero | `0.12` | `-0.12` |
 
-A rule can also say where to round an intermediate result by putting `"places": 2` alongside `"round": "nearest"`. The same choice comes up with `decimal/sum`, `decimal/difference` and `decimal/product` whenever the result might have more places than the field allows. Each formula takes its first number as `of`, its second under its own name, and gives its result as `is`:
+A rule can also say where to round an intermediate result by putting `"places": 2` alongside `"round": "nearest"`. The same choice comes up with `decimal-sum`, `decimal-difference` and `decimal-product` whenever the result might have more places than the field allows. Each formula takes its first number as `of`, its second under its own name, and gives its result as `is`:
 
 | Formula | Computes | Second number |
 |---|---|---|
-| `decimal/sum` | `of` + `with` | `with` |
-| `decimal/difference` | `of` − `subtract` | `subtract` |
-| `decimal/product` | `of` × `times` | `times` |
-| `decimal/quotient` | `of` ÷ `by` | `by` |
+| `decimal-sum` | `of` + `with` | `with` |
+| `decimal-difference` | `of` − `subtract` | `subtract` |
+| `decimal-product` | `of` × `times` | `times` |
+| `decimal-quotient` | `of` ÷ `by` | `by` |
 
 Where Dialog can prove the exact result fits, the rule needs no rounding. Adding two `decimal:2` prices fits `decimal:2`, and their product fits `decimal:4`. Where the field is plain `decimal:`, it says nothing about where to round, so a rule that rounds into it gives `"places"` as well as `"round"`.
 
