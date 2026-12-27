@@ -1,6 +1,7 @@
 //! What a read of one entry of a collection costs a replica that holds none
 //! of the database (#1949): what the read of the relation of that entry's
-//! name costs, however many entries the entity has.
+//! name costs, however many entries the entity has. And what the entry of a
+//! name costs of every entity: no more than the whole collection.
 //!
 //! Native only: the trips are counted on the paused clock of the simulated
 //! remote, which the browser has none of. What the reads answer is held on
@@ -85,16 +86,29 @@ fn layer(at: usize) -> Result<Entity> {
     })
 }
 
+/// What a site holds: `entries` entries of `big:0`, and as many between
+/// entities that `database` names, so that each has blocks of its own.
+#[derive(Clone, Copy)]
+struct Held {
+    entries: usize,
+    database: usize,
+}
+
 /// The facts that the layer `at` of `layers` holds.
-fn facts(changes: &mut Changes, at: usize, layers: usize) -> Result<()> {
+fn facts(changes: &mut Changes, at: usize, layers: usize, site: Held) -> Result<()> {
+    let Held { entries, database } = site;
     let mut held = Vec::new();
-    for (of, entries) in [("big:0", ENTRIES), ("few:0", 20)] {
+    for (of, many) in [("big:0", entries), ("few:0", 20)] {
         held.push(("xyz.m/b".to_string(), of.to_string(), 1));
-        held.extend((0..entries).map(|key| (format!("xyz.m.e/k{key}"), of.to_string(), key)));
+        held.extend((0..many).map(|key| (format!("xyz.m.e/k{key}"), of.to_string(), key)));
     }
-    held.extend(
-        (0..ENTRIES).map(|of| (format!("xyz.m.e/k{}", of % 20), format!("other:{of}"), of)),
-    );
+    held.extend((0..entries).map(|of| {
+        (
+            format!("xyz.m.e/k{}", of % 20),
+            format!("other{database}:{of}"),
+            of,
+        )
+    }));
     // What a rule of two premises joins lies in one layer.
     let joined = |the: &str| ["xyz.m/b", "xyz.m.e/k7"].contains(&the);
     for (place, (the, of, is)) in held.into_iter().enumerate() {
@@ -114,8 +128,8 @@ fn facts(changes: &mut Changes, at: usize, layers: usize) -> Result<()> {
 }
 
 /// A served repository of `layers` layers, which hold the facts between them.
-async fn site(layers: usize) -> Result<Site> {
-    let seed = Seed::new(1_949 + layers as u64);
+async fn site(layers: usize, held: Held) -> Result<Site> {
+    let seed = Seed::new((1_949 + layers + 10 * held.database) as u64);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
     let repository = profile
@@ -162,7 +176,7 @@ async fn site(layers: usize) -> Result<Site> {
     for at in 1..layers {
         LayerDeclaration::new(layer(at)?, LayerType::Branch).assert(&mut own);
     }
-    facts(&mut own, 0, layers)?;
+    facts(&mut own, 0, layers, held)?;
     upstream
         .transact(async |transaction| {
             Ok::<_, dialog_repository::CommitError>(transaction.integrate(own.clone()))
@@ -174,7 +188,7 @@ async fn site(layers: usize) -> Result<Site> {
     if layers > 1 {
         let mut changes = Changes::new();
         for at in 1..layers {
-            facts(&mut changes, at, layers)?;
+            facts(&mut changes, at, layers, held)?;
         }
         stack.assert(changes).perform(&operator).await?;
     }
@@ -296,7 +310,11 @@ async fn it_reads_the_one_entry_a_key_names() -> Result<()> {
     let _counted = simulation::counting().await;
     let mut over = Vec::new();
     for layers in [1, 3] {
-        let site = site(layers).await?;
+        let held = Held {
+            entries: ENTRIES,
+            database: 0,
+        };
+        let site = site(layers, held).await?;
         for of in ["few:0", "big:0"] {
             for (keyed, named, rows) in READS {
                 for ahead in [false, true] {
@@ -312,6 +330,46 @@ async fn it_reads_the_one_entry_a_key_names() -> Result<()> {
                         over.push(format!(
                             "{layers} layers, {keyed}, ahead {ahead}: {cold:?}, then {warm:?}, \
                              and {as_relation:?} by its relation"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(over.is_empty(), "{over:#?}");
+    Ok(())
+}
+
+/// How many entries each of the databases of the test below holds.
+const EACH: usize = 5_000;
+
+/// A read of one entry of every entity waits no longer and asks for no more
+/// than a read of the whole collection, in each of a few databases: where the
+/// blocks begin differs, and the entry's range begins at a block that is held
+/// in one and has yet to be fetched in another (#1996).
+#[tokio::test(start_paused = true)]
+async fn it_reads_the_entry_a_key_names_of_every_entity() -> Result<()> {
+    let _counted = simulation::counting().await;
+    let mut over = Vec::new();
+    for database in 0..4 {
+        for layers in [1, 3] {
+            let held = Held {
+                entries: EACH,
+                database,
+            };
+            let site = site(layers, held).await?;
+            let within = if layers > 1 { " :in _" } else { "" };
+            for ahead in [false, true] {
+                let whole = format!("(?x :m/e* {{?k ?v}}{within})");
+                let [whole, _] = cost(&site, layers, &whole, 2 * EACH + 20, ahead).await?;
+                for (key, rows) in [("k7", 2 + EACH / 20), ("k19", 2 + EACH / 20), ("none", 0)] {
+                    let read = format!("(?x :m/e* {{:{key} ?v}}{within})");
+                    let [cold, warm] = cost(&site, layers, &read, rows, ahead).await?;
+                    if cold.trips > whole.trips || cold.requests >= whole.requests || warm.trips > 0
+                    {
+                        over.push(format!(
+                            "database {database}, {layers} layers, {read}, ahead {ahead}: \
+                             {cold:?}, then {warm:?}, and {whole:?} for the whole collection"
                         ));
                     }
                 }

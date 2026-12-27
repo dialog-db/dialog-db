@@ -36,8 +36,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector};
-use futures_util::future::join;
+use dialog_corpus::{
+    FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector, memory_layer,
+};
+use futures_util::future::{join, join_all};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
 
@@ -191,6 +193,19 @@ where
             let selector = Arc::new(selector);
             let walked = selector.clone();
             let future = async move {
+                // A range asked for whole, just before it is read: from each
+                // line beside the others, as the read takes them, or from the
+                // primary's alone where it reads no other.
+                if walked.spans_one_attribute() {
+                    let primary = walked.layer() == Some(&memory_layer());
+                    let lines = if primary { 1 } else { sources.len() };
+                    let walks = sources
+                        .into_iter()
+                        .take(lines)
+                        .map(|source| warm_source(source, &routes, env, &walked, likelihood));
+                    let _ = join_all(walks).await;
+                    return likelihood;
+                }
                 for source in sources {
                     // Warming is advisory: an error ends this source's
                     // walk silently, and the demand read that actually

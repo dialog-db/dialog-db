@@ -3666,10 +3666,14 @@ does under a claim of the relation of that name.
 What this changes for you:
 
 - A select, an `unless` and a concept or view that writes an entry's key out
-  take on a cold replica the round trips and the requests of the relation of
-  that name, over one layer and over several, whether the entry is there or
-  not. With 20,000 entries a select took 5 round trips and 83 requests, and
-  takes 3 and 4.
+  no longer fetch the other entries on a cold replica, over one layer and over
+  several, whether the entry is there or not. With 20,000 entries a select of
+  one entity took 5 round trips and 83 requests, and takes 3 and 4.
+- The same read of every entity, `(?x :m/e* {:a ?v})`, fetches that key's
+  entries alone, all at once.
+- Neither takes a round trip more than before. An entry can still cost a round
+  trip more than the relation of its name, `(?x :m/a* ?v)`: the collection has
+  rules of its own to look up.
 - A subscription to one entry no longer wakes when another entry of the
   collection is written.
 - What the reads answer is the same.

@@ -24,6 +24,7 @@ use dialog_corpus::{
     CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn, ValueDataType,
     memory_layer,
 };
+use dialog_corpus::{Holding, Lookahead, Preload, PreloadRequest};
 use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -1005,6 +1006,19 @@ impl AttributeQueryAll {
                 }
                 let input = selector.selecting(&resolved, &base)?;
                 let reading = selector.reading(&resolved, &base);
+                // Such a scan reads the first block of its range before it
+                // knows of the others: where that block is not held, it
+                // waits once more than a scan of a wider range that begins
+                // at one that is. Asked for before it is read, the range
+                // comes at once.
+                if input.spans_one_attribute() {
+                    let outlook = Provider::<Lookahead>::execute(env, Holding::default()).await;
+                    if let Some(likelihood) = outlook.likelihood {
+                        let selector = input.clone();
+                        let request = PreloadRequest { selector, likelihood };
+                        Provider::<Preload>::execute(env, request).await;
+                    }
+                }
 
                 // A scan still binding each row's layer, `in` a variable
                 // the row leaves unbound, reads each row with where it
