@@ -7,6 +7,8 @@
 //! `stack::separate_stores_tests` do. The check itself runs on wasm in the
 //! other cases of this suite; what differs here is where blocks come from.
 
+use std::fs;
+
 use super::caused::refused_for;
 use super::remote::Shared;
 use super::*;
@@ -223,11 +225,11 @@ async fn it_tells_a_failing_store_of_this_device_from_a_silent_remote() -> Resul
     while let Some(at) = found.pop() {
         if at.ends_with("archive/index") {
             broken.push(at.with_extension("kept"));
-            std::fs::rename(&at, at.with_extension("kept"))?;
-            std::fs::write(&at, "no directory")?;
+            fs::rename(&at, at.with_extension("kept"))?;
+            fs::write(&at, "no directory")?;
             continue;
         }
-        for entry in std::fs::read_dir(&at)? {
+        for entry in fs::read_dir(&at)? {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
                 found.push(entry.path());
@@ -249,8 +251,8 @@ async fn it_tells_a_failing_store_of_this_device_from_a_silent_remote() -> Resul
 
     for kept in broken {
         let at = kept.with_extension("");
-        std::fs::remove_file(&at)?;
-        std::fs::rename(kept, at)?;
+        fs::remove_file(&at)?;
+        fs::rename(kept, at)?;
     }
     commit().await??;
     Ok(())
