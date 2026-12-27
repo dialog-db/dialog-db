@@ -8,9 +8,10 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result, bail};
+use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::phase::{Macro, Refusal};
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Checked, Error, Step, Syntax, check, check_forms};
+use dialog_notation::{Analyzer, Checked, Error, Step, Syntax};
 
 #[path = "support/session.rs"]
 mod session;

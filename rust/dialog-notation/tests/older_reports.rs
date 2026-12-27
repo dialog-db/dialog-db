@@ -9,8 +9,9 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Update as _};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::{Analyzer, Error, Step};
 use dialog_query::Value;
 use dialog_repository::Download;
 use dialog_repository::helpers::arrive;
