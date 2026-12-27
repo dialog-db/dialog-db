@@ -463,10 +463,11 @@ fn it_builds_every_constraint() {
         vec![text("out").starts_with("a")],
         "(?out dialog/starts-with \"a\")",
     );
-    beside(
-        Pattern::from(var("made")).is(text("out")),
-        "(?made dialog/= ?out)",
-    );
+    // The notation stores a rule of two variables tied as the rule of one.
+    let tied = "(?made dialog/= ?out)";
+    beside_form(vec![Pattern::from(var("made")).is(text("out"))], tied);
+    let tied = format!("(deduce {{:when #{{{NAMED} {tied}}} :assert {OUT}}})");
+    agree(deduced(out(), vec![named()]), &[written(&tied)]);
 }
 
 #[dialog_common::test]
@@ -1100,7 +1101,7 @@ fn it_builds_a_resolver() {
 fn it_refuses_a_rule_the_grammar_does_not_have() {
     let layered = Write::new(
         attribute(the!("demo.probe/out"), Cardinality::One, Some(Type::String))
-            .in_layer(Term::Constant(Value::Entity("memory:".parse().unwrap()))),
+            .in_layer(Term::Constant(Value::Entity("channel:".parse().unwrap()))),
         var("this"),
         var("out"),
     );
@@ -1109,7 +1110,7 @@ fn it_refuses_a_rule_the_grammar_does_not_have() {
         Definition::try_from(&rule),
         Err(BuildError::Write {
             the: "demo.probe/out".into(),
-            why: Unsayable::LayeredConclusion,
+            why: Unsayable::ChannelConclusion,
         })
     );
     let rule = DeductiveRule::new(out(), vec![named()])
