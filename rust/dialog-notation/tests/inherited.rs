@@ -315,8 +315,8 @@ async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
 /// no value and decides on none: it is kept, and answers.
 #[dialog_common::test]
 async fn it_keeps_a_rule_that_writes_the_record_it_reads() -> Result<()> {
-    let base = "(concept (?t :k/n {:left ?n}) (?t :k/o ?n))";
-    let again = "(concept (?t :k/n {:left ?n}) (?t :k/n {:left ?n}))";
+    let base = "(concept (?t :app.k/n {:left ?n}) (?t :k/o ?n))";
+    let again = "(concept (?t :app.k/n {:left ?n}) (?t :app.k/n {:left ?n}))";
     let claims = "(claim (:k/o integer) :app.k/o) (claim (:rule/error text) :dialog.rule/error)";
     for rules in [[base, again], [again, base]] {
         let together = rules.join("\n");
@@ -329,8 +329,8 @@ async fn it_keeps_a_rule_that_writes_the_record_it_reads() -> Result<()> {
             for document in &documents {
                 notebook.submit(document).await?;
             }
-            let (rows, _) = notebook.submit("(select (?t :k/n ?v))").await?;
-            assert_eq!(rows, ["(t:1 :k/n {:left 4})"], "{documents:?}");
+            let (rows, _) = notebook.submit("(select (?t :app.k/n ?v))").await?;
+            assert_eq!(rows, ["(t:1 :app.k/n {:left 4})"], "{documents:?}");
             let (errors, _) = notebook.submit(ERRORS).await?;
             assert!(errors.is_empty(), "{documents:?}: {errors:?}");
         }

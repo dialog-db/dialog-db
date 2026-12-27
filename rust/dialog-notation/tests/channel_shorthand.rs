@@ -266,7 +266,8 @@ fn it_refuses_a_misplaced_fact_with_no_subject() -> Result<()> {
             matches!(e, Error::Bare(_))
         }),
         (
-            "(concept (?t :demo/k {:html [:p {:onclick (:demo/ping {:n ?n} :in channel:outbox)} ?n]})
+            "(claim (:demo/k {:html any}) :demo.demo/k)
+             (concept (?t :demo/k {:html [:p {:onclick (:demo/ping {:n ?n} :in channel:outbox)} ?n]})
                (?t :demo/m ?n))",
             |e| matches!(e, Error::Handler(..)),
         ),
@@ -363,9 +364,9 @@ fn it_reads_no_bang_of_a_concept() -> Result<()> {
     let checked = check(
         &Analyzer::new()?,
         "(claim (:demo/n text) :demo.n/n)
-         (concept (?t :demo/named {:n ?n}) (?t :demo/n ?n))
+         (concept (?t :app.demo/named {:n ?n}) (?t :demo/n ?n))
          (claim (:demo/seen* text) :demo.seen/seen)
-         (induce {:when   #{(?t :demo/named! {:n ?n})}
+         (induce {:when   #{(?t :app.demo/named! {:n ?n})}
                   :assert #{(?t :demo/seen* ?n)}})",
     );
     let errors: Vec<Error> = checked

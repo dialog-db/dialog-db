@@ -187,7 +187,8 @@ const SHAPES: &[Shape] = &[
     ),
     (
         "a concept of an inferred claim",
-        &["(concept (?t :n/fresh {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y))"],
+        &["(claim (:n/fresh {:x text :y text}) :concept.n/fresh)
+           (concept (?t :n/fresh {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y))"],
         &["deduce rule:B7PVMBG8F2RSgr2E6YsvqCR6yH9XZXRJHfBqFz8649ga"],
     ),
     (
@@ -197,7 +198,8 @@ const SHAPES: &[Shape] = &[
     ),
     (
         "a concept whose field is bound to a list",
-        &["(concept (?t :n/listed {:x ?l}) (?t :n/a ?x) (?t :n/b ?y) (?l = [?x ?y]))"],
+        &["(claim (:n/listed {:x any}) :concept.n/listed)
+           (concept (?t :n/listed {:x ?l}) (?t :n/a ?x) (?t :n/b ?y) (?l = [?x ?y]))"],
         &["deduce rule:5MyVi2HuDRPZnNEnuNbyNp4rqEMbrr29Uuce7boU6x4x"],
     ),
     (
