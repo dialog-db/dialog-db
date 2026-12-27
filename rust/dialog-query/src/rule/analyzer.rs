@@ -675,6 +675,35 @@ fn head_operands(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec
     }
 }
 
+/// The key of each entry of a collection a head asserts: the operand it is,
+/// what the head gives for it, and the collection. A concept's key is the
+/// variable named as the operand, and a write says its own, whatever its
+/// value is, a constant too. A retraction derives nothing: at such a key it
+/// takes nothing back.
+fn head_keys(
+    conclusion: &ConceptDescriptor,
+    writes: Option<&Writes>,
+) -> Vec<(String, Term<Any>, The)> {
+    match writes {
+        None => conclusion
+            .collections()
+            .map(|(name, field)| {
+                let key = The::key_operand(name);
+                (key.clone(), Term::var(key), field.the().clone())
+            })
+            .collect(),
+        Some(writes) => writes
+            .assert
+            .iter()
+            .filter_map(|write| {
+                let name = write.value().name().unwrap_or(ConceptDescriptor::VALUE);
+                let key = write.key.clone()?;
+                Some((The::key_operand(name), key, write.the().clone()))
+            })
+            .collect(),
+    }
+}
+
 /// The concept `conclusion` and `writes` conclude that one of `premises`
 /// tests the absence of, if one does.
 ///
@@ -1002,9 +1031,11 @@ pub(crate) fn analyze_head(
     // type names no entry, so the rule would conclude nothing; it is
     // refused here, where the type is known, rather than dropped at run
     // time.
-    for (name, field) in conclusion.collections() {
-        let key = The::key_operand(name);
-        let Some(inferred) = types.get(&key) else {
+    for (field, term, the) in head_keys(&conclusion, writes) {
+        let Some(inferred) = (match term.name() {
+            Some(name) => types.get(name).cloned(),
+            None => term.kind(),
+        }) else {
             continue;
         };
         let declared = Kind::from(ValueType::String);
@@ -1015,16 +1046,18 @@ pub(crate) fn analyze_head(
         let bound_by = types
             .narrowings()
             .iter()
-            .find(|step| step.variable == key && step.to.primitive_part().contains(offending))
+            .find(|step| {
+                Some(step.variable.as_str()) == term.name()
+                    && step.to.primitive_part().contains(offending)
+            })
             .map(|step| step.premise.clone());
         return Err(AnalysisError::HeadField {
-            field: key.clone(),
+            variable: term.name().unwrap_or(&field).to_string(),
+            field,
             declared: Box::new(declared),
-            variable: key,
-            inferred: Box::new(inferred.clone()),
+            inferred: Box::new(inferred),
             reason: format!(
-                "the key of {} names the attribute an entry is written under, and a name is text; bind the key from text",
-                field.the()
+                "the key of {the} names the attribute an entry is written under, and a name is text; bind the key from text",
             ),
             bound_by,
         });
@@ -1101,6 +1134,8 @@ pub(crate) fn analyze_head(
 
 #[cfg(test)]
 mod band;
+#[cfg(test)]
+mod entry_keys;
 
 #[cfg(test)]
 mod tests {
