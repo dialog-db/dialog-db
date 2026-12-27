@@ -3093,6 +3093,10 @@ mod tests {
             ),
             (
                 "(claim :a/b :the syntax.rule/origin :as any)",
+                Some("syntax.rule/origin"),
+            ),
+            (
+                "(claim :a/b :the :syntax.rule/origin :as any)",
                 Some(":syntax.rule/origin"),
             ),
             (
