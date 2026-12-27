@@ -2564,6 +2564,20 @@ Why: how many rows there are is not part of the question.
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
 
+### A commit that installs a rule no longer makes the next one read every rule's index
+
+([#2064](https://github.com/dialog-db/dialog-db/pull/2064)) A commit asks which
+relations any rule watches before it looks for rules to run. A commit that installs a
+rule now carries the answer to the head it mints, with the rule's own relations added,
+where the next commit read both rule indexes again. One that withdraws a rule still
+leaves it to be read, as another rule may watch the same relation.
+
+What this changes for you: a commit after one that installs a rule costs about a third of what
+it did where the branch holds 1,000 rules. No result changes, and nothing stored does.
+
+Why: an application that installs its rules one by one, or a rule that installs another,
+paid for every rule held at each of them.
+
 ### A rule costs the same to run however it is written and whatever it is called
 
 [#1704](https://github.com/dialog-db/dialog-db/pull/1704), for [#1560](https://github.com/dialog-db/dialog-db/issues/1560), [#1190](https://github.com/dialog-db/dialog-db/issues/1190) and [#1227](https://github.com/dialog-db/dialog-db/issues/1227).
@@ -2671,20 +2685,6 @@ What this changes for you:
 
 Why: over a network the time of a commit is its round trips, and these reads
 do not depend on one another.
-
-### A commit that installs a rule no longer makes the next one read every rule's index
-
-([#2064](https://github.com/dialog-db/dialog-db/pull/2064)) A commit asks which
-relations any rule watches before it looks for rules to run. A commit that installs a
-rule now carries the answer to the head it mints, with the rule's own relations added,
-where the next commit read both rule indexes again. One that withdraws a rule still
-leaves it to be read, as another rule may watch the same relation.
-
-What this changes for you: a commit after one that installs a rule costs about a third of what
-it did where the branch holds 1,000 rules. No result changes, and nothing stored does.
-
-Why: an application that installs its rules one by one, or a rule that installs another,
-paid for every rule held at each of them.
 
 ### A write reads the nodes its buffered writes go to together
 
