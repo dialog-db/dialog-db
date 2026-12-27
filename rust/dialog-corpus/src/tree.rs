@@ -312,6 +312,33 @@ where
     Ok(Some(blob.into_vec()))
 }
 
+/// The fact stored at `key`, or why this replica cannot read it: its value
+/// spilled to a block that is held nowhere or is another one than the key
+/// names, or it does not decode. A store that fails to answer is an error.
+async fn stored_record<S>(
+    store: &S,
+    archive: &ArchiveScope,
+    key: &Key,
+    datum: &Datum,
+) -> Result<Result<Fact, String>, DialogCorpusError>
+where
+    S: Provider<blob::Load> + ConditionalSync,
+{
+    let read = match fetch_spilled(store, archive, key).await {
+        Ok(spilled) => Fact::from_key_datum_with_value(key, datum, spilled),
+        Err(error) => Err(error),
+    };
+    match read {
+        Ok(fact) => Ok(Ok(fact)),
+        Err(
+            DialogCorpusError::CorruptEntry(reason)
+            | DialogCorpusError::InvalidKey(reason)
+            | DialogCorpusError::InvalidValue(reason),
+        ) => Ok(Err(reason)),
+        Err(error) => Err(error),
+    }
+}
+
 /// Like [`fetch_spilled`], but serves and populates a [`SpillCache`]: a hit
 /// returns the cached bytes without touching `store`; a miss fetches from
 /// `store` and inserts. Because spilled blocks are content-addressed the cache
@@ -718,6 +745,10 @@ pub trait CorpusExt {
 
     /// Look up data at `(the, of)` through the attribute-ordered index,
     /// the ordering revision records are stored in.
+    ///
+    /// One this replica cannot read, such as one whose value spilled to a
+    /// block that is held nowhere, is passed over
+    /// ([`pass_over`](crate::pass_over)).
     async fn select_record<S>(
         &self,
         store: S,
@@ -1027,17 +1058,17 @@ impl CorpusExt for Corpus {
         // key carries only its reference and the bytes live as an archive
         // block. Reconstruct through the same path a fact scan uses so both
         // the inline and spilled cases resolve.
+        let archive = ArchiveScope::new(self.subject().clone());
         let mut records = Vec::new();
         while let Some(entry) = stream.next().await {
             let entry = entry?;
             if let State::Added(datum) = &entry.value {
-                let spilled = fetch_spilled(
-                    &storage,
-                    &ArchiveScope::new(self.subject().clone()),
-                    &entry.key,
-                )
-                .await?;
-                records.push(Fact::from_key_datum_with_value(&entry.key, datum, spilled)?);
+                match stored_record(&storage, &archive, &entry.key, datum).await? {
+                    Ok(record) => records.push(record),
+                    Err(reason) => {
+                        crate::pass_over(Some(entry.key.as_ref()), reason);
+                    }
+                }
             }
         }
         Ok(records)
