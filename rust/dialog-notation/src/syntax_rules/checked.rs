@@ -280,7 +280,7 @@ pub async fn check_trees<'a, E: Reader>(
     check_whole(analyzer, stored.into(), parsed, env).await
 }
 
-pub(crate) async fn check_whole<E: Reader>(
+async fn check_whole<E: Reader>(
     analyzer: &Analyzer,
     from_branch: StoredRules<'_>,
     parsed: Parsed,

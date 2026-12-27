@@ -5,7 +5,7 @@
 //! with that added. Where a name is looked for:
 //!
 //! - The document's own claim comes first, and a name it claims is not
-//!   asked for. A document that claims every name it uses reads nothing.
+//!   asked for. For a document that claims every name it uses none is.
 //! - Every other name is asked for, all of them together, whether or not
 //!   the analyzer was told a claim of it by an earlier document: what a
 //!   document means does not turn on which documents a session read before.
