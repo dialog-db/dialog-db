@@ -29,7 +29,7 @@ What this changes for you:
   `=` at any depth, as in `([1 _] = [_ 2])`, in a type test such as
   `(natural _)`, as either term of `starts-with`, as the source of a `coalesce`
   and as the `:of` of a `collection-partition`, asserted or under `unless`. It is
-  `Error::Refused` in the notation. In the Rust API it is
+  `Error::BlankInput` in the notation. In the Rust API it is
   `TypeError::BlankInput`, from the compile of a rule and from
   `PremiseQuery::new`.
 - `(?a = _)`, `(?l = [_ 1])`, and a `coalesce` whose fallback or result is a
@@ -2569,6 +2569,28 @@ What this changes for you:
 Why: a pull with a small change on each side is the common one, and what it
 fetched followed the shape of the tree and not the change.
 
+### A premise refused for a blank is named as it was written
+
+[#1966](https://github.com/dialog-db/dialog-db/pull/1966), for [#1942](https://github.com/dialog-db/dialog-db/issues/1942).
+
+`(?a > _)` was refused in the engine's words, as `?c0<Value> > _` with no value
+for `with`, at the start of the form that holds it. The refusal now shows the
+premise as it is written, says which part of it needs a value, and is placed at
+the premise.
+
+What this changes for you:
+
+- The refusal is `Error::BlankInput`, with the premise and the part, where it
+  was `Error::Refused`. Each such premise of a form is said, not the first.
+- A blank input of a formula, `({:of _ :with 1} math-sum _)`, is said the same
+  way.
+- A `select` holding a pattern that is set equal to `_`, `({:k ?a} = _)`, answers
+  as a rule with that premise does. It was refused.
+- `Premise::blank_input` in dialog-query says which slot of a premise needs a
+  value and holds a blank.
+
+Why: a refusal has to name what its author wrote, or they cannot act on it.
+
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
 [#1248](https://github.com/dialog-db/dialog-db/pull/1248). The milestone "Macros as data", task
@@ -4546,6 +4568,41 @@ Why: a key is who its holder is, and nobody chose to share it.
   same user. A key it left readable by everyone is narrowed the first time its
   owner opens it with this one; there is nothing to run.
 
+### Breaking: `upgrade_rules` moves every rule, one that does not settle among them
+
+[#1898](https://github.com/dialog-db/dialog-db/pull/1898), for [#1734](https://github.com/dialog-db/dialog-db/issues/1734).
+
+A stored rule that feeds itself, or two that feed each other, made
+`Branch::upgrade_rules` fail with "Inductive rules did not settle within 16
+rounds". None of the branch's rules moved, so none answered or fired. The
+upgrade's commit was judged as one whose author installs the rules it moves.
+
+What this changes for you:
+
+- The upgrade moves every rule. Each that still derives in the last of the 16
+  rounds is set aside, as in any commit: nothing it derived in the upgrade
+  lands, and `session:` says why under `dialog.rule/set-aside` of the rule.
+- `RulesUpgraded::unsettled` names each rule set aside so, by its identity
+  now. A rule named need not be at fault: one that only reads what a loop
+  writes is named too, and so is the 16th link of a chain that would settle.
+  It can be a rule the upgrade did not move.
+- Withdrawing the rule at fault does not bring back what the others missed: a
+  second upgrade finds nothing to do, and they fire for new facts only.
+- `RulesUpgraded` is `#[non_exhaustive]`: read its fields, and match it with
+  `..`. A list added to it later breaks no caller.
+- A commit handed a report (`Transaction::reporting`) names there each rule it
+  set aside so, `Entry::Unsettled`.
+- A commit whose author installs a rule that does not settle is still refused
+  with `CommitError::InductionDivergence`, and writes nothing.
+
+Why: a branch may hold a rule a peer wrote, and one rule must not keep every
+other from moving.
+
+#### Compatibility and migration
+
+- Nothing is stored in another form. A store whose upgrade failed so is
+  upgraded by running `Branch::upgrade_rules` again.
+
 ### Breaking: a read of a record by its members `:in ?layer` answers each layer's value
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1139).
@@ -5383,6 +5440,37 @@ lacks.
 Compatibility: nothing stored is rewritten, and what replicas exchange is the
 same. A replica that is in this state when it is upgraded pulls once more, as
 it had to.
+
+### A rule saved over a keyed collection sets no older rule aside in place of itself
+
+[#1882](https://github.com/dialog-db/dialog-db/pull/1882), for [#1825](https://github.com/dialog-db/dialog-db/issues/1825).
+
+Of the rules that do not stand together the last installed goes. Where they
+met in a keyed collection an older one could go instead, without a word: the
+older rules were judged with the collection taken as one relation, which only
+the new rule made it.
+
+What this changes for you:
+
+- With `best.y` derived from `best.x` unless `r/c`, and `r/c` from `best.z`,
+  saving a rule that derives any entry of `best` from `r/c` sets that rule
+  aside. The rule for `best.y` stays and answers. It was set aside before.
+- The same goes for rules that read the greatest or least value of an entry,
+  and for rules that type a relation of their cycle twice.
+- Rules of one commit have no order between them. Which of them goes follows
+  from what each reads and then from its identity, so one of them may go that
+  would stand with those of its commit that stay.
+- That any of the rules goes is as before: a collection on a cycle is still
+  judged as one relation ([#1084](https://github.com/dialog-db/dialog-db/issues/1084)).
+
+Why: an accepted commit takes no working rule out of force.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A branch that holds
+  such rules sets the last installed of them aside once this release opens it,
+  and the older one answers again. An older release goes on setting the older
+  one aside, so the two answer differently until both are upgraded.
 
 ### Breaking: a tuple and a list are two values
 
