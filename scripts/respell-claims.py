@@ -213,8 +213,9 @@ def respell(text, rust, named=True):
     def plain(match):
         nonlocal count
         name, star, the, colon = match.groups()
-        # A name whose domain has a dot is read as one in full without a star.
-        kept = star if "." in name.split("/")[0] else ""
+        # A name whose domain has a dot is read as one in full without a star,
+        # and a claim of a `!` name is refused as it is written.
+        kept = star if "." in name.split("/")[0] or name.endswith("!") else ""
         count += star != kept or bool(colon)
         return name + kept + the
 
