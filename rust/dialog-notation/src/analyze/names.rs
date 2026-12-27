@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::Syntax;
 use crate::phase::Words;
 use crate::phase::expand::several;
+use crate::syntax::Parameters;
 
 /// The forms of a document by the names they write and define, themselves or
 /// in what they expand to: a use of a macro names neither what its expansion
@@ -104,10 +105,18 @@ fn defined_by(form: &Syntax) -> BTreeSet<String> {
         (Some("concept" | "deduce"), head) => {
             written_in(head.into_iter().chain(operand.terms.values()))
         }
-        // A claim defines what it names, and a macro's form may define
-        // whatever it writes.
+        (Some("claim"), _) => written_in(claimed(operand)),
+        // A macro's form may define whatever it writes.
         _ => written_in(operand.items.iter().chain(operand.terms.values())),
     }
+}
+
+/// What a claim writes, without the words its parts are named by: `:the` and
+/// `:as` stand in every claim, and name nothing.
+fn claimed(operand: &Parameters) -> impl Iterator<Item = &Syntax> {
+    (operand.items.iter())
+        .filter(|item| !matches!(item.as_label(), Some("the" | "as" | "description")))
+        .chain(operand.terms.values())
 }
 
 /// The names written in `parts`, each by its last part.
@@ -127,6 +136,9 @@ fn written_in<'a>(parts: impl IntoIterator<Item = &'a Syntax>) -> BTreeSet<Strin
                     item => vec![item],
                 }));
                 open.extend(operand.terms.values());
+            }
+            Syntax::Application(_, operand) if part.applies() == Some("claim") => {
+                open.extend(claimed(operand));
             }
             Syntax::Application(operator, operand) => {
                 open.push(operator);
@@ -171,7 +183,7 @@ fn last(name: &str) -> String {
 mod tests {
     use super::*;
 
-    const DOCUMENT: &str = "(claim (:c/base text) :xyz.c/base)
+    const DOCUMENT: &str = "(claim :c/base :the xyz.c/base :as text)
         (concept (?x :c/one ?v) (?x :c/base ?v))
         (concept (?x :c/two* ?v) (?x :c/one ?v))
         (assert (x:1 :c/two* 1))
@@ -194,7 +206,7 @@ mod tests {
         // A refusal of a relation called `name` touches its readers alone.
         let named = Names::of(
             &crate::parse(
-                "(claim (:c/name text) :xyz.c/name) (claim (:c/age natural) :xyz.c/age)
+                "(claim :c/name :the xyz.c/name :as text) (claim :c/age :the xyz.c/age :as natural)
                  (concept (?x :c/one ?v) (?x :c/age ?v))
                  (concept (?x :c/two ?v) (?x :c/name ?v))",
             )

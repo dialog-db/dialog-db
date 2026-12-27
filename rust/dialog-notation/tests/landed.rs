@@ -308,8 +308,8 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
         let both = refusals(&check(&kept.analyzer, "(select (?t :task/both ?n))"));
         assert!(
             matches!(both.as_slice(), [Error::Several(_, claims, _)]
-                if claims.iter().any(|claim| claim.contains(":app.first/both"))
-                    && claims.iter().any(|claim| claim.contains(":app.second/both"))),
+                if claims.iter().any(|claim| claim.contains(":the app.first/both "))
+                    && claims.iter().any(|claim| claim.contains(":the app.second/both "))),
             "{order:?}: {both:?}"
         );
         let mut said = Vec::new();

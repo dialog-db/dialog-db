@@ -21,22 +21,12 @@ use crate::check::{self as compiler, check_forms_parsed, check_parsed};
 use crate::declare::{Declaration, DeclarationSource};
 use crate::live::Reader;
 use crate::phase;
-use crate::phase::claim::{APPROVED, Claim, Relations};
+use crate::phase::claim::{APPROVED, Claim, Relations, claimed};
 use crate::view::shape::ShapeError;
 use crate::{
     Analyzer, Checked, Diagnostic, Error, Parsed, Query, Segment, Severity, Step, Syntax, Written,
     parse_document,
 };
-
-/// The relation a `claim` claims, as a rule names it: `app.do/assert*`
-/// of `(claim (:app.do/assert* any) :app.do.form/assert)`.
-fn claimed(claim: &Syntax) -> Option<&str> {
-    let head = claim.operand()?.items.first()?;
-    match head {
-        Syntax::Application(operator, _) => operator.as_label(),
-        other => other.as_label(),
-    }
-}
 
 /// Parse and check `text`, which may define rules about syntax as the
 /// engine evaluates them and use them, with the definitions `analyzer`
@@ -1223,7 +1213,7 @@ fn as_one_rule(analyzer: &Analyzer, made: &[Syntax], parted: &[Either]) -> Vec<D
     let mut trees: Vec<Syntax> = others.map(|(_, form)| form.clone()).collect();
     let from = trees.len();
     trees.extend(asked.iter().map(|one| one.read.clone()));
-    let claim = format!("(claim (:{EITHER_PREMISE}* any) :syntax.{EITHER_PREMISE})");
+    let claim = format!("(claim :{EITHER_PREMISE}* :the syntax.{EITHER_PREMISE} :as any)");
     trees.extend(crate::parse(&claim).into_iter().flatten());
     // Each form is checked by itself, so one that is refused hides nothing of
     // another.

@@ -44,6 +44,8 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "claim_spelling.rs"]
+mod claim_spelling;
 #[path = "claim_takes.rs"]
 mod claim_takes;
 #[path = "closure.rs"]

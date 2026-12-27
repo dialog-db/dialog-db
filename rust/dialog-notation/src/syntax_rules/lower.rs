@@ -3092,6 +3092,14 @@ mod tests {
                 Some(":syntax-match/p1-fits*"),
             ),
             (
+                "(claim :a/b :the syntax.rule/origin :as any)",
+                Some("syntax.rule/origin"),
+            ),
+            (
+                "(claim :a/b :the :syntax.rule/origin :as any)",
+                Some(":syntax.rule/origin"),
+            ),
+            (
                 "(claim (:a/b any) :syntax.rule/origin)",
                 Some(":syntax.rule/origin"),
             ),

@@ -14,6 +14,43 @@ says how to cut a release.
 
 ## Unreleased
 
+### A claim names its parts: `(claim :todo/title :the app.todo/title :as text)`
+
+[#1984](https://github.com/dialog-db/dialog-db/pull/1984), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+```clj
+(claim :todo/title :the app.todo/title :as text)
+(claim :todo/tag* :the app.todo/tag :as text)
+(claim :todo/create :the app.todo/create :as {:title text :due (option text)})
+(claim :list/item* :the app.list.item :as {position entity})
+```
+
+A claim says a short name, the attribute its facts are kept under and the
+type of its value, each under its own word. The older spelling, `(claim
+(:todo/title text) :app.todo/title)`, looked like a fact.
+
+What this changes for you:
+
+- Write claims this way. `:the` and `:as` come in any order, and `:the` may
+  also be the keyword the attribute is elsewhere, `:app.todo/title`.
+- The older spelling is still read, and is the same claim. Two documents may
+  declare one relation in the two spellings.
+- `:cardinality` is no part of the new spelling: the star of the name says it.
+- A refusal that shows a claim shows it in the new spelling, whichever it was
+  written in.
+- `scripts/respell-claims.py PATH…` rewrites text in the older spelling, and
+  lists what it leaves for you. `--check` only counts.
+
+Why: only a name, an attribute and a type are left for a claim to say, and
+labelled they cannot be taken for a fact or for each other.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A claim has one form and one reference in both
+  spellings, and what a macro stores of its author's claims is the same.
+- An older release does not read a document in the new spelling. It reads and
+  syncs what such a document stored.
+
 ### A check ends where a rule about syntax writes a view of a host's own
 
 [#2014](https://github.com/dialog-db/dialog-db/pull/2014).

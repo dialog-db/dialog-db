@@ -377,7 +377,7 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
                 if message.contains("names the relation :demo.grocery/done in full")
                     && message.contains("a claim names a short relation")
                     && message.contains("`:the`")
-                    && message.contains("(claim (:grocery/done boolean)")
+                    && message.contains("(claim :grocery/done :the demo.grocery/done :as boolean)")
                     && !message.contains("(entity")),
             "{refused:?}"
         );

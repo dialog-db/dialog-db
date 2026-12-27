@@ -219,7 +219,7 @@ async fn it_refuses_the_entity_claim_head() -> Result<()> {
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
-                if why.starts_with(&format!("{case} is of {word}: a claim's head is its short name"))),
+                if why.starts_with(&format!("{case} is of {word}: a claim says its short name"))),
             "{case}: {refusal:?}"
         );
     }

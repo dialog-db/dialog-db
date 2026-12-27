@@ -1172,7 +1172,7 @@ async fn it_suggests_a_claim_of_one_value_for_a_views_relation() -> Result<()> {
         .await?;
         assert!(
             matches!(refusals.as_slice(), [(Error::Refused(why), _)]
-                if why.contains("(claim (:app/strip") && !why.contains(":cardinality :many")),
+                if why.contains("(claim :app/strip :the ") && !why.contains(":cardinality :many")),
             "{definition}: {refusals:?}"
         );
     }

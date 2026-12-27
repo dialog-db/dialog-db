@@ -711,8 +711,8 @@ fn it_refuses_a_record_elected_by_two_fields() -> Result<()> {
 /// written again, are not refused.
 #[dialog_common::test]
 async fn it_refuses_a_second_claim_of_an_attribute_with_the_other_cardinality() -> Result<()> {
-    let one = "(claim (:todo/tag text) :app.todo/tag)";
-    let many = "(claim (:todo/tags* text) :app.todo/tag)";
+    let one = "(claim :todo/tag :the app.todo/tag :as text)";
+    let many = "(claim :todo/tags* :the app.todo/tag :as text)";
     for (first, second) in [(one, many), (many, one)] {
         let refused = refusals(&format!("{first}\n{second}"))?;
         assert!(

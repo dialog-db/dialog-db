@@ -339,7 +339,7 @@ async fn it_needs_the_claim_of_what_a_page_posts() -> Result<()> {
             .await?;
         assert!(
             matches!(&error, Error::Posted(name, claim)
-                if name == ":app/post!" && claim.contains(":demo.app/post")),
+                if name == ":app/post!" && claim.contains(" demo.app/post ")),
             "{error:?}"
         );
         assert!(!message.contains('<'), "{message}");
@@ -597,7 +597,10 @@ async fn it_refuses_a_page_that_posts_a_command_its_author_does_not_claim() -> R
         let refused = space.check(&rule).await?;
         assert_eq!(unclaimed(&refused), [":app/lost!"], "{markup}");
         let said = &refused.diagnostics()[0].message;
-        assert!(said.contains("(claim (:app/lost {:field text}) "), "{said}");
+        assert!(
+            said.contains("(claim :app/lost :the domain.name/name :as {:field text})"),
+            "{said}"
+        );
         let claimed = format!("{rule}\n(claim (:app/lost {{:of entity}}) :demo.app/lost)");
         assert_eq!(space.check(&claimed).await?.diagnostics(), &[], "{markup}");
     }

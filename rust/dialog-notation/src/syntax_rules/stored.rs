@@ -10,7 +10,7 @@
 //! or by a spelling of it.
 //!
 //! ```clj
-//! (claim (:app.do/part* any) :app.do.form/part)
+//! (claim :app.do/part* :the app.do.form/part :as any)
 //! (deduce {:when   #{(?f :syntax-form `(app/do ?part))}
 //!          :assert #{(?f :app.do/part* ?part)}})
 //! ; is stored as
@@ -24,7 +24,7 @@
 //! template means is stored beside them, by the claim of the rule's author:
 //!
 //! ```clj
-//! (claim (:app/greeting text) :demo.app/greeting)
+//! (claim :app/greeting :the demo.app/greeting :as text)
 //! (deduce {:when   #{(?f :syntax-form `(app/greet ?who ?text))}
 //!          :assert #{(?f :syntax-expansion*
 //!                        `(assert (?who :app/greeting ?text)))}})
@@ -71,9 +71,9 @@ use crate::form::{Form, Part};
 use crate::live::Reader;
 use crate::pattern::REST;
 use crate::pattern::optional::WRITTEN;
-use crate::phase;
-use crate::phase::claim::{Claim, Relations};
+use crate::phase::claim::{Claim, Relations, in_head};
 use crate::phase::expand::SHAPES;
+use crate::phase::{self, member};
 use crate::primitive::{QUASIQUOTE, QUOTE, TYPES};
 use crate::syntax::{Syntax, number};
 use crate::{Error, read};
@@ -660,7 +660,8 @@ pub(super) type Kept = BTreeMap<String, Result<String, Error>>;
 pub(super) fn attributes(claims: &[Syntax]) -> Kept {
     let mut kept = Kept::new();
     for claim in claims {
-        let parts = claim.operand().filter(|_| claim.applies() == Some("claim"));
+        let read = in_head(claim);
+        let parts = read.operand().filter(|_| claim.applies() == Some("claim"));
         let Some([head, attribute]) = parts.map(|parts| parts.items.as_slice()) else {
             continue;
         };
@@ -675,7 +676,14 @@ pub(super) fn attributes(claims: &[Syntax]) -> Kept {
             kind.terms.is_empty()
                 && matches!(kind.items.as_slice(), [Syntax::Reference(word)] if word == "any")
         });
-        let attribute = match (attribute.as_label(), any) {
+        let said = match attribute {
+            Syntax::Map(said) => match said.as_slice() {
+                [(key, the)] if member(key) == Some("the") => the,
+                _ => attribute,
+            },
+            the => the,
+        };
+        let attribute = match (said.as_label(), any) {
             (Some(attribute), true) => Ok(attribute.to_string()),
             _ => Err(unsupported(claim, "a claim of a type other than `any`")),
         };

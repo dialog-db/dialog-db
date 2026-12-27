@@ -472,7 +472,10 @@ fn declare_with(
                         at,
                         (
                             Vec::new(),
-                            Error::Uncardinal(claim.form.to_string(), known.form.to_string()),
+                            Error::Uncardinal(
+                                super::claim::spelled(&claim.form).to_string(),
+                                super::claim::spelled(&known.form).to_string(),
+                            ),
                         ),
                     )),
                     None => match relations.supplants(&claim) {
@@ -830,11 +833,11 @@ fn declare_concept(
             }
             Err(crate::Error::Refused(format!(
                 "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
-                 declared: declare a claim for it, `(claim (:{name} {}) \
-                 :domain.name/{})`, or write the relation in full in its head, \
+                 declared: declare a claim for it, `(claim :{name} :the \
+                 domain.name/{} :as {})`, or write the relation in full in its head, \
                  `:domain.name/{}`",
-                value.form(),
                 name.rsplit('/').next().unwrap_or(name),
+                value.form(),
                 name.rsplit('/').next().unwrap_or(name)
             )))
         }
