@@ -768,19 +768,22 @@ pub(crate) fn analyze_head(
         }
     })?;
 
-    // An induction writes the constant it says, which a read of another type
-    // may find. A deduction's is read through the relation alone.
+    // A rule concludes no value its relation's type does not have, as a
+    // variable it concludes has none. An induction is not a conclusion: it
+    // stores the constant as a fact, whatever a claim of the relation says,
+    // and a retraction names a fact that is stored. Of two mistakes the one
+    // that reads first is named, whichever conclusion is written first.
     if kind == RuleKind::Deductive {
-        for (_, write) in writes.into_iter().flat_map(Writes::iter) {
+        let misfits = writes.into_iter().flat_map(Writes::iter);
+        let misfits = misfits.filter_map(|(_, write)| {
             let Pattern::Term(Term::Constant(value)) = &write.is else {
-                continue;
+                return None;
             };
-            let declared = write.attribute.content_type().map(Kind::from);
-            if let Some(reason) =
-                declared.and_then(|declared| TypeEnv::misfit(write.the(), value, &declared))
-            {
-                return Err(AnalysisError::Inference { reason });
-            }
+            let declared = write.attribute.content_type().map(Kind::from)?;
+            TypeEnv::misfit(write.the(), value, &declared)
+        });
+        if let Some(reason) = misfits.min() {
+            return Err(AnalysisError::Inference { reason });
         }
     }
 

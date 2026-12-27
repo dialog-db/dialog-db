@@ -9,6 +9,7 @@ use crate::attribute::{AttributeStatement, Relation};
 use crate::constraint::Equality;
 use crate::corpus::{CorpusRelation, Type};
 use crate::query::Application as _;
+use crate::rule::write::DeduceDescriptor;
 use crate::rule::{DeductiveRule, DeductiveRuleDescriptor};
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
@@ -562,5 +563,134 @@ fn it_takes_a_constant_that_no_read_is_of_another_kind_than() {
             .expect("a rule that is well formed")
             .compile();
         assert!(rule.is_ok(), "{spelling}: {rule:?}");
+    }
+}
+
+/// Every order of `items`.
+fn orders(items: &[Json]) -> Vec<Vec<Json>> {
+    if items.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut every = Vec::new();
+    for (at, first) in items.iter().enumerate() {
+        let rest = [&items[..at], &items[at + 1..]].concat();
+        for mut order in orders(&rest) {
+            order.insert(0, first.clone());
+            every.push(order);
+        }
+    }
+    every
+}
+
+/// A rule with two such mistakes is refused for the same one in every order
+/// of its premises and of its conclusions, the one that reads first.
+#[dialog_common::test]
+fn it_names_one_of_two_constants_that_do_not_fit_in_every_order() {
+    let writes = |the: &str, kind: &str, is: Json| {
+        let attribute = json!({"the": the, "as": kind});
+        json!({"attribute": attribute, "of": variable("this", "entity"), "is": is})
+    };
+    let holds = |name: &str| variable(name, "any");
+    let tie =
+        |name: &str, is: Json| json!({"assert": "==", "where": {"this": holds(name), "is": is}});
+    let id = || json!({"entity:": "id:x"});
+    for (what, writes, when, says) in [
+        (
+            "two written in the conclusions",
+            vec![
+                writes("m/a", "symbol:", id()),
+                writes("m/b", "float:", json!({"symbol:": "a/b"})),
+            ],
+            vec![],
+            "it concludes a/b into m/b,",
+        ),
+        (
+            "two tied",
+            vec![
+                writes("m/a", "natural:", holds("a")),
+                writes("m/b", "text:", holds("b")),
+            ],
+            vec![tie("a", json!("four")), tie("b", json!(true))],
+            "?a",
+        ),
+        (
+            "two numbers tied",
+            vec![
+                writes("m/a", "natural:", holds("a")),
+                writes("m/b", "natural:8", holds("b")),
+            ],
+            vec![tie("a", json!(-4)), tie("b", json!(300))],
+            "?a",
+        ),
+        (
+            "a number and a text",
+            vec![
+                writes("m/a", "natural:", holds("a")),
+                writes("m/b", "natural:", holds("b")),
+            ],
+            vec![tie("a", json!(-4)), tie("b", json!("four"))],
+            "?b",
+        ),
+        (
+            "one tied and one written",
+            vec![
+                writes("m/a", "natural:", json!("four")),
+                writes("m/b", "text:", holds("b")),
+            ],
+            vec![tie("b", json!(4))],
+            "it equals 4",
+        ),
+        (
+            "one variable concluded as two types",
+            vec![
+                writes("m/a", "entity:", holds("a")),
+                writes("m/b", "text:", holds("a")),
+            ],
+            vec![tie("a", json!(4))],
+            "read as Entity",
+        ),
+        (
+            "one variable of which one type holds it",
+            vec![
+                writes("m/a", "entity:", holds("a")),
+                writes("m/b", "natural:", holds("a")),
+            ],
+            vec![tie("a", json!(4))],
+            "read as Entity",
+        ),
+        (
+            "one variable tied to two that are read as two types",
+            vec![writes("m/a", "any", holds("a"))],
+            vec![
+                tie("a", json!(true)),
+                equal("a", "b"),
+                equal("a", "c"),
+                field("m/b", "b", "text:"),
+                field("m/c", "c", "entity:"),
+            ],
+            "read as Entity",
+        ),
+    ] {
+        let when = [vec![field("m/t", "t", "text:")], when].concat();
+        let mut said = BTreeMap::<String, usize>::new();
+        for when in orders(&when) {
+            for deduce in orders(&writes) {
+                let spelling = json!({"deduce": deduce, "when": when});
+                let rule = serde_json::from_value::<DeduceDescriptor>(spelling)
+                    .expect("a rule that is well formed")
+                    .compile();
+                let reason = match rule {
+                    Err(TypeError::TypeInference { reason }) => reason,
+                    other => format!("{other:?}"),
+                };
+                *said.entry(reason).or_default() += 1;
+            }
+        }
+        assert_eq!(said.len(), 1, "{what}: {said:#?}");
+        assert!(
+            said.keys()
+                .all(|reason| reason.contains(says) && reason.contains("holds no")),
+            "{what}: {said:#?}"
+        );
     }
 }

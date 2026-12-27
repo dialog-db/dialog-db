@@ -544,7 +544,7 @@ impl TypeEnv {
         // its own: a constant narrows what the types leave open, and
         // conflicts with none.
         if !constants.is_empty() {
-            Self::check_constants(&ctx, premises)?;
+            Self::check_constants(&ctx, premises, head, &equalities.both)?;
             Self::settle_constants(&mut ctx, &constants);
             Self::settle_equalities(
                 &mut ctx,
@@ -1581,13 +1581,11 @@ impl TypeEnv {
             return Ok(());
         }
         let reads = Self::number_reads(premises, head);
-        for (name, value) in written {
+        least(written.into_iter().flat_map(|(name, value)| {
             let ways = reads.get(name).into_iter().flatten();
-            if let Some(way) = ways.clone().find(|way| way.holds_written(value).is_none()) {
-                return Err(unheld(name, value, way));
-            }
-        }
-        Ok(())
+            ways.filter(|way| way.holds_written(value).is_none())
+                .map(move |way| unheld(name, value, way))
+        }))
     }
 
     /// Each variable a positive equality of `premises` ties to a constant,
@@ -1631,24 +1629,53 @@ impl TypeEnv {
     /// body holds of nothing, as with a number its type does not hold
     /// ([`Self::check_written`]).
     ///
-    /// Asked before a constant narrows its variable
-    /// ([`Self::settle_constants`]), so the type is what the reads and the
-    /// head say, whichever order the equalities are written in.
-    fn check_constants(ctx: &Context, premises: &[Premise]) -> Result<(), InferenceError> {
+    /// Every type the variable is read as counts, and that of each variable
+    /// `ties` ties it to: the premises that read them and the fields of `head`
+    /// they are concluded into. A variable concluded into two relations is
+    /// settled to the type of the first, so its own type would say another
+    /// thing for another order. Asked before a constant narrows its variable
+    /// ([`Self::settle_constants`]).
+    fn check_constants(
+        ctx: &Context,
+        premises: &[Premise],
+        head: &[(String, Kind)],
+        ties: &[(VarId, VarId)],
+    ) -> Result<(), InferenceError> {
         let named: HashMap<&str, VarId> = ctx
             .named_vars()
             .map(|(name, var)| (name.as_str(), *var))
             .collect();
-        for (name, value) in Self::constants(premises) {
-            let Some(var) = named.get(name) else {
-                continue;
-            };
-            let kind = Self::held(ctx, *var);
-            if kind.primitive_part().intersect(Self::kin(value)).is_none() {
-                return Err(unheld(name, value, &kind));
-            }
-        }
-        Ok(())
+        least(
+            Self::constants(premises)
+                .filter_map(|(name, value)| Some((name, value, *named.get(name)?)))
+                .flat_map(|(name, value, var)| {
+                    let mut tied = vec![var];
+                    let mut at = 0;
+                    while let Some(from) = tied.get(at).copied() {
+                        at += 1;
+                        for &(a, b) in ties {
+                            for (one, other) in [(a, b), (b, a)] {
+                                if one == from && !tied.contains(&other) {
+                                    tied.push(other);
+                                }
+                            }
+                        }
+                    }
+                    let concluded = head
+                        .iter()
+                        .filter(|(field, _)| {
+                            let var = named.get(field.as_str());
+                            var.is_some_and(|var| tied.contains(var))
+                        })
+                        .map(|(_, declared)| declared.clone().required());
+                    let read = tied.iter().map(|var| Self::held(ctx, *var));
+                    let kinds: Vec<Kind> = read.chain(concluded).collect();
+                    kinds
+                        .into_iter()
+                        .filter(|kind| kind.primitive_part().intersect(Self::kin(value)).is_none())
+                        .map(move |kind| unheld(name, value, &kind))
+                }),
+        )
     }
 
     /// The variables a premise of `premises` binds in a slot whose
@@ -2136,6 +2163,16 @@ impl TypeEnv {
     /// `true` if no variables were inferred.
     pub fn is_empty(&self) -> bool {
         self.by_name.is_empty()
+    }
+}
+
+/// The one of `conflicts` that says the least, by its words: a rule with two
+/// mistakes is refused for the same one whichever order its premises and
+/// conclusions are written in.
+fn least(conflicts: impl Iterator<Item = InferenceError>) -> Result<(), InferenceError> {
+    match conflicts.min_by_key(ToString::to_string) {
+        Some(conflict) => Err(conflict),
+        None => Ok(()),
     }
 }
 

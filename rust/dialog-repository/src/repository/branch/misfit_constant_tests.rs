@@ -1,9 +1,10 @@
 //! A rule that concludes a constant its relation cannot hold (#1934).
 //!
-//! `"four"` into a natural, `4` into a text: such a rule concludes nothing.
-//! It is refused where it is compiled and where its body is committed, by a
-//! reason that names the constant and the type. One a peer stored is set
-//! aside with that reason, and every other rule and fact answers as before.
+//! `"four"` into a natural, `4` into a text: no read by the relation's type
+//! finds what such a rule concludes. It is refused where it is compiled and
+//! where its body is committed, by a reason that names the constant and the
+//! type. One a peer stored is set aside whole with that reason, and every other
+//! rule and fact answers as before.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -54,7 +55,26 @@ fn concluding(kind: &str, is: &Json) -> [Json; 2] {
     ]
 }
 
-/// The values of `the` read as `kind`, by the entity each is of.
+/// The body `rule` as a writer that does not refuse it stores it, a rule
+/// `named` that concludes into each of `derives`.
+fn stored(named: &Entity, rule: &Json, derives: &[&str]) -> Result<Changes> {
+    let body = json!({ "format": WRITES_FORMAT, "rule": rule });
+    let mut changes = Changes::new();
+    let source = Value::Bytes(serde_ipld_dagcbor::to_vec(&body)?);
+    let mut say = |the: &str, is: Value| -> Result<()> {
+        changes.associate(the.parse()?, named.clone(), is, Cardinality::Many);
+        Ok(())
+    };
+    say("dialog.rule/source", source)?;
+    for the in derives {
+        let on = format!("on:{the}").parse()?;
+        say("dialog.rule/derives", Value::Entity(on))?;
+    }
+    Ok(changes)
+}
+
+/// The values of `the` read as `kind`, or as whatever they are where that is
+/// `any`, by the entity each is of.
 async fn answers<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
@@ -62,7 +82,10 @@ async fn answers<S: PeerSpace>(
     kind: &str,
 ) -> Result<Vec<(Entity, Value)>> {
     let predicate: ConceptDescriptor =
-        serde_json::from_value(json!({ "with": { "is": { "the": the, "as": kind } } }))?;
+        serde_json::from_value(json!({ "with": { "is": match kind {
+            "any" => json!({ "the": the }),
+            kind => json!({ "the": the, "as": kind }),
+        } } }))?;
     let mut terms = Parameters::new();
     for name in ["this", "is"] {
         terms.insert(name.to_string(), Term::<Any>::var(name));
@@ -101,17 +124,7 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
 
         // Its body as a writer that does not refuse it stores it.
         let rule: Entity = format!("rule:misfit-{at}").parse()?;
-        let body = json!({ "format": WRITES_FORMAT, "rule": misfit });
-        let mut changes = Changes::new();
-        for (the, is) in [
-            (
-                "dialog.rule/source",
-                Value::Bytes(serde_ipld_dagcbor::to_vec(&body)?),
-            ),
-            ("dialog.rule/derives", Value::Entity("on:out/k".parse()?)),
-        ] {
-            changes.associate(the.parse()?, rule.clone(), is, Cardinality::Many);
-        }
+        let changes = stored(&rule, &misfit, &["out/k"])?;
 
         // Beside it, a title, a rule that relays it into the same relation,
         // and one of the relation's own kind stored there.
@@ -156,11 +169,13 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
             .await?;
         let local = repo.branch(main.as_str()).open().perform(session).await?;
         let hello = vec![("doc:1".parse()?, Value::String("hello".into()))];
-        for the in ["out/k", "doc/title"] {
+        // A read of the relation that names no type would find the constant
+        // too, were the rule not set aside.
+        for (the, kind) in [("out/k", "text:"), ("out/k", "any"), ("doc/title", "text:")] {
             assert_eq!(
-                answers(&local, session, the, "text:").await?,
+                answers(&local, session, the, kind).await?,
                 hello,
-                "{the}"
+                "{misfit}: {the} as {kind}"
             );
         }
         if kind != "text:" {
@@ -178,6 +193,91 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
                 ),
                 "{misfit}, {the}: {said:?}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// A peer's rule of two conclusions, one of which holds its constant, is set
+/// aside whole: a read of neither relation finds an answer of it, whether or
+/// not it names a type. The part that fits, stored by itself, answers.
+#[dialog_common::test]
+async fn it_sets_aside_whole_a_rule_of_one_conclusion_that_fits() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let concludes = |the: &str, kind: &str, is: Json| json!({ "attribute": { "the": the, "as": kind }, "of": var("this"), "is": is });
+    let tie =
+        |name: &str, is: Json| json!({ "assert": "==", "where": { "this": var(name), "is": is } });
+    let fits = concludes("out/fits", "natural:", json!(300));
+    let whole = [
+        json!({
+            "deduce": [fits, concludes("out/k", "text:", json!(-4))],
+            "when": [titled()]
+        }),
+        json!({
+            "deduce": [
+                concludes("out/fits", "natural:", var("y")),
+                concludes("out/k", "text:", var("z"))
+            ],
+            "when": [titled(), tie("y", json!(300)), tie("z", json!(-4))]
+        }),
+    ];
+    let split = json!({ "deduce": [fits], "when": [titled()] });
+    let rule: Entity = "rule:theirs".parse()?;
+    for (at, (theirs, answered)) in whole
+        .iter()
+        .map(|whole| (whole, false))
+        .chain([(&split, true)])
+        .enumerate()
+    {
+        let main = format!("main-{at}");
+        let local = repo.branch(main.as_str()).open().perform(&session).await?;
+        let title = dialog_query::the!("doc/title")
+            .of("doc:1".parse::<Entity>()?)
+            .is("hello".to_owned());
+        let transaction = local.transaction().assert(title);
+        transaction.commit().publish().perform(&session).await?;
+
+        let derives: &[&str] = match answered {
+            true => &["out/fits"],
+            false => &["out/fits", "out/k"],
+        };
+        let remote = format!("remote-{at}");
+        let remote = repo
+            .branch(remote.as_str())
+            .open()
+            .perform(&session)
+            .await?;
+        arrive(&remote, &session, stored(&rule, theirs, derives)?).await?;
+        local
+            .pull(crate::Download::MinimalRanges)
+            .from(&remote)
+            .perform(&session)
+            .await?;
+        let local = repo.branch(main.as_str()).open().perform(&session).await?;
+
+        let found = match answered {
+            true => vec![("doc:1".parse()?, Value::UnsignedInt(300))],
+            false => vec![],
+        };
+        for kind in ["natural:", "any"] {
+            let read = answers(&local, &session, "out/fits", kind).await?;
+            assert_eq!(read, found, "{theirs}, as {kind}");
+        }
+        for kind in ["text:", "integer:", "any"] {
+            let read = answers(&local, &session, "out/k", kind).await?;
+            assert_eq!(read, [], "{theirs}, as {kind}");
+        }
+        let said = answers(&local, &session, "dialog.rule/invalid", "text:").await?;
+        match answered {
+            true => assert_eq!(said, [], "{theirs}"),
+            false => assert!(
+                matches!(
+                    said.as_slice(),
+                    [(of, Value::String(said))] if *of == rule && said.contains("holds no -4")
+                ),
+                "{theirs}: {said:?}"
+            ),
         }
     }
     Ok(())
@@ -201,10 +301,11 @@ async fn it_sets_aside_a_rule_of_a_constant_its_relation_cannot_hold_on_a_filesy
     scenario(&session, &peer).await
 }
 
-/// An effect that writes such a constant out is no such rule: it stores the
-/// fact, which a read of the constant's own type finds, and one that retracts
-/// it takes that fact out. One that ties a variable to it wrote and retracted
-/// nothing, and is refused as a deduction is.
+/// An effect that writes such a constant out is no such rule: what it writes
+/// is a stored fact, as an author's own write of it is. A read of the
+/// constant's own type finds it, and an effect that retracts it takes it out.
+/// One that ties a variable to it wrote and retracted nothing, and is refused
+/// as a deduction is.
 #[dialog_common::test]
 async fn it_writes_and_retracts_a_constant_of_another_kind_by_an_effect() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;

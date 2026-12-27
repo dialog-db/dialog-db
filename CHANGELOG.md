@@ -2574,9 +2574,10 @@ fetched followed the shape of the tree and not the change.
 [#1964](https://github.com/dialog-db/dialog-db/pull/1964), for [#1934](https://github.com/dialog-db/dialog-db/issues/1934).
 
 A rule that concluded `"four"` into a natural, `4` into a text or `"four"` into
-an entity compiled, was committed, and never concluded anything. Only a variable
-tied to a number its type does not hold, `-4` into a natural, was refused. Now
-each is, tied to a variable or written in the conclusion.
+an entity compiled and was committed, and no read by the relation's type found
+what it concluded. Only a variable tied to a number its type does not hold, `-4`
+into a natural, was refused. Now each is, tied to a variable or written in the
+conclusion.
 
 What this changes for you:
 
@@ -2590,16 +2591,26 @@ What this changes for you:
   nothing.
 - An effect that writes such a constant out stores the fact as before. One that
   ties a variable to it wrote nothing, and is refused.
+- A rule of several conclusions is refused where one of them has such a constant,
+  whatever the others conclude.
+- Of two such constants in a rule the same one is named whichever order its
+  premises and conclusions are written in.
 
-Why: what is accepted has to run. A rule that can never conclude anything is a
+Why: what is accepted has to run. A constant its relation cannot hold is a
 mistake, and its author can only mend it where it is refused.
 
 #### Compatibility and migration
 
-- A stored rule of this kind concluded nothing, and is now set aside:
-  `dialog.rule/error` says `ill-typed` and `dialog.rule/invalid` why. No answer
-  changes and nothing is rewritten. `Branch::upgrade_rules` lists it as
-  undecodable. An older release still takes it, and concludes nothing by it.
+- A stored rule of this kind is set aside whole: `dialog.rule/error` says
+  `ill-typed` and `dialog.rule/invalid` why. Nothing is rewritten, and
+  `Branch::upgrade_rules` lists it as undecodable. An older release still takes
+  it.
+- Two such rules did answer something, and no longer do. A constant written in
+  the conclusion answered a read of the relation that names no type. A rule of
+  several conclusions answered by those that fit.
+- To keep the answers, write a constant of the relation's type or declare the
+  relation of the constant's, or store the conclusions that fit as a rule of
+  their own. Then retract the rule set aside.
 
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
