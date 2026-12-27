@@ -32,6 +32,12 @@ What this changes for you:
   `?card` in its markup is still refused. The message names the premise and
   `?card` and says to read `{:html ?card}`, where it printed the other view's
   whole template with the compiler's variables in it.
+- A handler that sends such a `?card`, `:onclick (:todo/pick! {:card ?card})`, is
+  still refused too, and its message names the same premise and the member to
+  read, `{:title ?card}`, where it printed the other view's template.
+- Every refusal of a premise that reads a view quotes it as it is written,
+  `(?t :todo/card ?card)`, and not as Dialog-DB reads it. In Rust,
+  `ShapeError::WholeSent` is new.
 
 Why: the names of types are read as keywords, since a bare `text` is the key
 type of a keyed collection, and an element's map took none of them.

@@ -901,8 +901,10 @@ async fn it_says_which_whole_record_markup_places() -> Result<()> {
         assert!(
             matches!(
                 refused.downcast_ref::<Error>(),
-                Some(Error::Shape(ShapeError::WholeInMarkup { variable, member, .. }))
-                    if variable == "part" && member == "{:html ?part}"
+                Some(Error::Shape(ShapeError::WholeInMarkup { premise, variable, member }))
+                    if *premise == format!("(?page :page/part {read})")
+                        && variable == "part"
+                        && member == "{:html ?part}"
             ),
             "{read}: {refused:?}"
         );
@@ -922,6 +924,55 @@ async fn it_says_which_whole_record_markup_places() -> Result<()> {
         page.html.host().html(),
         "<div>Home<p title=\"Home\">Home</p></div>"
     );
+    Ok(())
+}
+
+/// A handler that sends another view's whole record or its markup is told
+/// which premise and variable, and the member to read in its place, in the
+/// author's words and with none of the other view's template (#2103); what
+/// it is told to write is accepted, and so is a member of one value.
+#[dialog_common::test]
+async fn it_says_which_whole_record_a_handler_sends() -> Result<()> {
+    let caller = |read: &str| {
+        format!(
+            "(view/html (?page :page/whole ?whole)
+               (?page :page/part {read})
+               (?whole = [:button {{:onclick (:page/pick! {{:part ?part}})}} \"Pick\"]))"
+        )
+    };
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim :page/title :the xyz.page/title :as text)
+             (claim :page/pick :the xyz.page/pick :as {:part any})
+             (claim :page/part :the xyz.page/part :as {:html any :title text})
+             (claim :page/whole :the xyz.page/whole :as {:html any})",
+        )
+        .await?;
+    notebook
+        .submit(
+            "(assert (?page :page/part {:html [:p {:title ?title} ?title] :title ?title})
+               (?page :page/title ?title))",
+        )
+        .await?;
+    for (read, instead) in [("?part", Some("{:title ?part}")), ("{:html ?part}", None)] {
+        let Err(refused) = notebook.submit(&caller(read)).await else {
+            anyhow::bail!("{read} is accepted");
+        };
+        assert!(
+            matches!(
+                refused.downcast_ref::<Error>(),
+                Some(Error::Shape(ShapeError::WholeSent { premise, variable, member }))
+                    if *premise == format!("(?page :page/part {read})")
+                        && variable == "part"
+                        && member.as_deref() == instead
+            ),
+            "{read}: {refused:?}"
+        );
+        let said = refused.to_string();
+        assert!(!said.contains("[:p"), "{said}");
+    }
+    notebook.submit(&caller("{:title ?part}")).await?;
     Ok(())
 }
 

@@ -253,6 +253,20 @@ pub enum ShapeError {
         /// The record that reads the member to place, `{:html ?card}`.
         member: String,
     },
+    /// A premise that binds a variable to a record or the markup of a rule
+    /// kept as a shape, `(?t :todo/card ?card)`, where a handler sends the
+    /// variable, `:onclick (:todo/pick! {:card ?card})`: a handler sends
+    /// single values.
+    #[error("{premise} binds ?{variable} to {}", sent(variable, member))]
+    WholeSent {
+        /// The read.
+        premise: String,
+        /// The variable the handler sends.
+        variable: String,
+        /// The record that reads a member to send, `{:title ?card}`, where
+        /// the variable is bound to a record that holds a value.
+        member: Option<String>,
+    },
     /// A premise that reads the value of a rule kept as a shape without
     /// placing it in the value, to filter by.
     #[error(
@@ -340,6 +354,21 @@ pub enum ShapeError {
     },
 }
 
+/// What a handler that sends `variable` is told where it is no single
+/// value: the `member` to read in its place, or that there is none.
+fn sent(variable: &str, member: &Option<String>) -> String {
+    match member {
+        Some(member) => format!(
+            "the whole record of a rule, and a handler sends ?{variable}: a handler sends single \
+             values, so read the member to send, `{member}`, in its place"
+        ),
+        None => format!(
+            "what its rule puts together, markup or a list, and a handler sends ?{variable}: a \
+             handler sends single values, so send what that rule reads"
+        ),
+    }
+}
+
 impl ShapeError {
     /// The same refusal with every form it quotes passed through `say`.
     pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Self {
@@ -361,6 +390,15 @@ impl ShapeError {
                 variable,
                 member,
             } => ShapeError::WholeInMarkup {
+                premise: say(&premise),
+                variable,
+                member,
+            },
+            ShapeError::WholeSent {
+                premise,
+                variable,
+                member,
+            } => ShapeError::WholeSent {
                 premise: say(&premise),
                 variable,
                 member,
@@ -1504,6 +1542,40 @@ fn everywhere(layer: &Syntax) -> bool {
     *layer == Syntax::Blank || layer.as_label() == Some(crate::primitive::MEMORY)
 }
 
+/// `premise` as an author writes it, `(?t :todo/card ?card)`, and not as
+/// the engine reads it: its relation by its attribute, `:app.todo/card`,
+/// which the checker says by the name the document calls it. One that
+/// reads no relation is said as it is.
+fn spoken(premise: &Syntax) -> String {
+    let Some((relation, subject, term, layer)) = read_of(premise) else {
+        return premise.to_string();
+    };
+    let whole = premise
+        .operand()
+        .and_then(|read| read.terms.values().next());
+    let term = match whole.is_some_and(|whole| within(whole, term, crate::primitive::OPTIONAL)) {
+        true => format!("(option {})", closed(term)),
+        false => closed(term).to_string(),
+    };
+    match layer.filter(|layer| layer.as_label() != Some(crate::primitive::MEMORY)) {
+        Some(layer) => format!("({subject} :{relation} {term} :in {layer})"),
+        None => format!("({subject} :{relation} {term})"),
+    }
+}
+
+/// Whether `term` stands in `tree` under the wrapper `word`, `(optional:
+/// …)`, one in the other.
+fn within(tree: &Syntax, term: &Syntax, word: &str) -> bool {
+    match tree {
+        Syntax::Application(wrapper, inner) if tree != term => {
+            matches!(&**wrapper, Syntax::Constant(Value::Entity(label))
+                if label.as_str().strip_suffix(':') == Some(word))
+                || inner.items.iter().any(|item| within(item, term, word))
+        }
+        _ => false,
+    }
+}
+
 impl Shaped {
     /// What to write to join on what this value gathers, `(count ?x)`: a
     /// concept of the values, gathered where a premise reads it. The premise
@@ -1587,7 +1659,7 @@ pub(crate) fn recursive(relation: &str, premises: &[Syntax]) -> Result<(), Shape
         .find(|premise| relation_in(premise, &own).is_some())
     {
         Some(premise) => Err(ShapeError::Recursive {
-            premise: premise.to_string(),
+            premise: spoken(premise),
             relation: relation.to_string(),
         }),
         None => Ok(()),
@@ -1973,7 +2045,7 @@ pub(crate) fn called(
         }
         calls += 1;
         let refused = || ShapeError::Called {
-            premise: premise.to_string(),
+            premise: spoken(premise),
         };
         // The callee's variables renamed apart, each tagged with the call,
         // `?title[call1]`, which no author can write, its subject the
@@ -2013,6 +2085,17 @@ pub(crate) fn called(
             return Err(refused());
         }
         for (name, held) in &bound {
+            if matches!(held, Syntax::Map(_) | Syntax::Tuple(_))
+                && !crate::select::is_set(held)
+                && sends(&value, name)
+                && !marks(&value, name)
+            {
+                return Err(ShapeError::WholeSent {
+                    premise: spoken(premise),
+                    variable: name.clone(),
+                    member: sendable(held).map(|member| format!("{{:{member} ?{name}}}")),
+                });
+            }
             if let Syntax::Map(members) = held
                 && !crate::select::is_set(held)
                 && marks(&value, name)
@@ -2027,7 +2110,7 @@ pub(crate) fn called(
                     false => first().unwrap_or("member"),
                 };
                 return Err(ShapeError::WholeInMarkup {
-                    premise: premise.to_string(),
+                    premise: spoken(premise),
                     variable: name.clone(),
                     member: format!("{{:{member} ?{name}}}"),
                 });
@@ -2082,12 +2165,26 @@ pub(crate) fn called(
     for premise in &kept {
         if let Some(relation) = reads(premise, shapes) {
             return Err(ShapeError::Filtered {
-                premise: premise.to_string(),
+                premise: spoken(premise),
                 relation: relation.to_string(),
             });
         }
     }
     Ok(Some((value, kept)))
+}
+
+/// The first member of `held`, a record, that is one value, which a
+/// handler can send.
+fn sendable(held: &Syntax) -> Option<&str> {
+    let Syntax::Map(members) = held else {
+        return None;
+    };
+    members.iter().find_map(|(key, held)| {
+        let held = crate::phase::typed(held).map_or(held, |(_, term)| term);
+        matches!(held, Syntax::Variable(_) | Syntax::Constant(_))
+            .then(|| crate::phase::member(key))
+            .flatten()
+    })
 }
 
 /// Whether the markup of `value`, a view's record `{:html [:p ?title]}`,
@@ -2610,7 +2707,7 @@ fn assign(
             });
             if crossed {
                 return Err(ShapeError::Crossed {
-                    premise: premise.to_string(),
+                    premise: spoken(premise),
                 });
             }
         }
@@ -3310,7 +3407,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(&refused, ShapeError::Crossed { premise } if premise == "(item {:of ?i :tag (:one ?g)})"),
+            matches!(&refused, ShapeError::Crossed { premise } if premise == "(?i :item/tag ?g)"),
             "{refused}"
         );
     }
