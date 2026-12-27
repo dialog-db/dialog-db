@@ -4,9 +4,10 @@
 
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Fact, Instruction, Statement as _, Value};
+use dialog_query::constraint::LessThan;
 use dialog_query::query::{Output as _, PremiseQuery};
 use dialog_query::rule::DeduceDescriptor;
-use dialog_query::{Premise, Proposition};
+use dialog_query::{Constraint, Premise, Proposition, Term};
 use serde_json::{Value as Json, json};
 
 use super::cold_listing_tests::Upstream;
@@ -197,6 +198,59 @@ async fn it_asks_ahead_in_the_layer_it_reads_alone() -> Result<()> {
             blocks.push(rounds.iter().sum::<usize>());
         }
         assert_eq!(blocks[0], blocks[1], "{the}: blocks ahead and on demand");
+    }
+    Ok(())
+}
+
+/// A range of a relation of one value to an entity, joined with a read of
+/// more of each entity it finds: it goes on past its first rows as soon as
+/// that read has asked for them, whether a rule derives what is read or it is
+/// stored. A premise said to hold rows it had not found would keep the range
+/// from it for a round trip.
+#[dialog_common::test]
+async fn it_goes_on_with_a_range_before_a_read_that_looks_ahead() -> Result<()> {
+    const HELD: usize = 2_000;
+    const BELOW: usize = 200;
+    let entity = |at: usize| format!("p:{}", 1_000_000 + at).parse::<Entity>();
+    let mut written = Vec::new();
+    for at in 0..HELD {
+        for (the, is) in [
+            ("card/k", Value::UnsignedInt(at as u128)),
+            ("card/a", Value::UnsignedInt(at as u128 % 7)),
+            ("card/b", Value::UnsignedInt(at as u128 % 7)),
+            ("card/far", Value::Entity(entity(at * 7_919 % HELD)?)),
+            ("card/next", Value::Entity(entity(at + 1)?)),
+        ] {
+            let (the, of) = (the.parse()?, entity(at)?);
+            written.push(Instruction::Assert(Fact { the, of, is }, Cardinality::Many));
+        }
+    }
+    let mut commits = vec![Changes::from_iter(written)];
+    derives("made/a", &[reads("card/a", "a")])?
+        .compile()?
+        .assert(&mut commits[0]);
+    let upstream = Upstream::new(commits, &[]).await?;
+
+    let mut range = reads("card/k", "k");
+    range["assert"]["cardinality"] = json!("one");
+    let below = Term::Constant(Value::UnsignedInt(BELOW as u128));
+    let below = Constraint::LessThan(LessThan::new(Term::var("k"), below));
+    for the in ["made/a", "card/a"] {
+        for (ahead, limit) in [(false, 5), (true, 5)] {
+            let (branch, env) = upstream.replica().await?;
+            let env = if ahead { env } else { env.on_demand() };
+            let premises = vec![
+                Premise::Assert(serde_json::from_value(range.clone())?),
+                Premise::Assert(Proposition::Constraint(below.clone())),
+                Premise::Assert(serde_json::from_value(reads(the, "a"))?),
+            ];
+            let query = PremiseQuery::new(premises, ["x", "a"])?;
+            let session = branch.query();
+            let rows = session.select(query).perform(&env).try_vec();
+            let (rows, rounds) = env.rounds(Order::Together, rows).await;
+            assert_eq!(rows?.len(), BELOW, "{the}");
+            assert!(rounds.len() <= limit, "{the}, ahead {ahead}: {rounds:?}");
+        }
     }
     Ok(())
 }

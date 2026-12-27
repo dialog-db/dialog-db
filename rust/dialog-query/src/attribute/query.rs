@@ -192,9 +192,8 @@ where
                     .await
                     .held
                     .saturating_sub(self.held.rows);
-                let hold = held_ahead(self.taken, others);
-                self.held.hold(hold).await;
-                hold
+                self.held.hold(self.window.len()).await;
+                held_ahead(self.taken, others)
             }
             Some(_) => PROBE_LOOKAHEAD - 1,
         };
@@ -247,14 +246,17 @@ where
         while let Some(likelihood) = self.offered
             && self.looks_ahead()
         {
+            // Said before the row is taken, since the premise it is taken from
+            // goes by it, and no sooner: one that says it holds rows it has
+            // not found keeps the others from looking further ahead.
+            if likelihood == Likelihood::Needed {
+                self.held.hold(self.window.len() + 1).await;
+            }
             let candidate = match self.selection.next().await {
                 Some(Ok(candidate)) => candidate,
-                Some(Err(error)) => {
-                    self.ended = Some(Err(error));
-                    return;
-                }
-                None => {
-                    self.ended = Some(Ok(()));
+                ended => {
+                    self.ended = Some(ended.map_or(Ok(()), |row| row.map(|_| ())));
+                    self.held.hold(self.window.len()).await;
                     return;
                 }
             };
@@ -413,6 +415,19 @@ mod tests {
         );
         while read.next().await.transpose()?.is_some() {}
         assert_eq!(*env.held.lock().expect("no panic"), 16, "it holds none now");
+        Ok(())
+    }
+
+    /// A premise says how many rows it holds, and not how many it would: one
+    /// that reads a single row holds none ahead of it.
+    #[dialog_common::test]
+    async fn it_says_how_many_rows_it_found() -> anyhow::Result<()> {
+        for (found, held) in [(1, 0), (5, 4), (1000, 16)] {
+            let env = Listening::to(Some(Likelihood::Needed));
+            let mut read = Box::pin(pipelined(rows(found), &env, probe));
+            read.next().await.expect("a row")?;
+            assert_eq!(*env.held.lock().expect("no panic"), held, "of {found}");
+        }
         Ok(())
     }
 
