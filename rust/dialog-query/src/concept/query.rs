@@ -29,7 +29,8 @@ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::matching;
 use crate::pattern::{self, Pattern};
-use crate::planner::{Disjunction, Plan, Ranges, RelativeBound};
+use crate::planner::{Conjunction, Disjunction, Plan, Ranges, RelativeBound};
+use crate::recall::Recall;
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::analyzer::disjoint;
@@ -51,6 +52,7 @@ use crate::{
 };
 use dialog_capability::Provider;
 use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
+use futures_util::future::join;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
@@ -1082,6 +1084,10 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         let app = self;
+        // An entry of a collection others of which are on a cycle evaluates
+        // as any relation, by the rules of the type it is read under. Taken
+        // here, so that the stream holds the rules once.
+        let rules = app.off_every_cycle(rules);
 
         try_stream! {
             let mut selection = selection;
@@ -1095,9 +1101,6 @@ impl ConceptQuery {
             // is computed once and the caller's bindings join against the
             // rows.
             let widen = app.widens();
-            // An entry of a collection others of which are on one evaluates
-            // as any relation, by the rules of the type it is read under.
-            let rules = app.off_every_cycle(rules);
             if rules.recursion().is_some() {
                 // The component yields its candidates as a set; a read
                 // under cardinality one elects one of them at the exit,
@@ -2014,7 +2017,17 @@ impl ConceptQuery {
                         // (a body reading each layer), which are elected among
                         // before they are left out.
                         let mut nowhere: Vec<(Candidate, Unplaced)> = Vec::new();
-                        for (index, conjunction) in conjunctions.into_iter().enumerate() {
+                        let read = Box::pin(app.alternatives(
+                            &conjunctions,
+                            stored_first,
+                            &input,
+                            entity.as_ref(),
+                            asked_key.as_ref(),
+                            env,
+                            &descent,
+                        ))
+                        .await?;
+                        for (index, (conjunction, read)) in conjunctions.into_iter().zip(read).enumerate() {
                             // The installed head this conjunction evaluates, if it
                             // is not the stored scan's.
                             let head = match (stored_first, index) {
@@ -2023,18 +2036,10 @@ impl ConceptQuery {
                                 (false, at) => Some(at),
                             };
                             let unbound = head.is_some_and(|at| planned.unbound(at));
-                            match conjunction.steps.as_slice() {
-                                [Plan::Recall(_, recall)] => {
-                                    if let (Some(Term::Constant(key)), Some(asked)) = (&recall.key, &asked_key)
-                                        && !key.same_number(asked)
-                                    {
-                                        continue;
-                                    }
-                                    // A head whose entity is a constant reads the
-                                    // free run, and keeps the rows of the entity
-                                    // asked for.
-                                    let seeded = entity.as_ref().filter(|_| recall.entity.name().is_some());
-                                    let shared = recall.rows_for_within(seeded, env, &descent).await?;
+                            match (conjunction.steps.as_slice(), read) {
+                                (_, Alternative::Another) => continue,
+                                ([Plan::Recall(_, recall)], Alternative::Shared(shared)) => {
+                                    let seeded = seeded_by(recall, entity.as_ref());
                                     for (index, row) in shared.iter().enumerate() {
                                         let read = |term: &Term<Any>| match row.lookup(term) {
                                             Ok(Binding::Present(value)) => Some(value),
@@ -2105,18 +2110,11 @@ impl ConceptQuery {
                                         }
                                     }
                                 }
-                                _ => {
-                                    // Seeded with the caller's entity only: its
-                                    // value is tested after the election.
-                                    let seed = app.seeds(true);
-                                    let mut scoped = extract_parameters(&input, &seed)
-                                        .map_err(|e| EvaluationError::Store(e.to_string()))?;
-                                    scoped.share();
-                                    let results: Vec<Match> = conjunction
-                                        .clone()
-                                        .evaluate_within(scoped.seed(), env, descent.clone())
-                                        .try_collect()
-                                        .await?;
+                                (_, read) => {
+                                    let results = match read {
+                                        Alternative::Owned(rows) => rows,
+                                        _ => Vec::new(),
+                                    };
                                     // The layer an installed head's write spells,
                                     // looked up once for all its rows.
                                     let write_layer = head
@@ -2464,6 +2462,69 @@ impl ConceptQuery {
                     }
                 }
             }
+        }
+    }
+
+    /// What each of the `conjunctions` of a relation's plan finds for `input`,
+    /// in their order. What is stored, which the first reads where
+    /// `stored_first`, is read beside what the rules derive: each waits on a
+    /// remote, and neither for what the other finds. The rules are evaluated
+    /// one after the other, since each remembers rows for the next.
+    #[allow(clippy::too_many_arguments)]
+    async fn alternatives<'a, Env>(
+        &self,
+        conjunctions: &[&Conjunction],
+        stored_first: bool,
+        input: &Match,
+        entity: Option<&Value>,
+        asked_key: Option<&Value>,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<Vec<Alternative>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let read = async |conjunction: &Conjunction| match conjunction.steps.as_slice() {
+            [Plan::Recall(_, recall)] => match (&recall.key, asked_key) {
+                (Some(Term::Constant(key)), Some(asked)) if !key.same_number(asked) => {
+                    Ok(Alternative::Another)
+                }
+                _ => {
+                    let seeded = seeded_by(recall, entity);
+                    let rows = recall.rows_for_within(seeded, env, descent).await?;
+                    Ok::<_, EvaluationError>(Alternative::Shared(rows))
+                }
+            },
+            _ => {
+                // Seeded with the caller's entity only: its value is tested
+                // after the election.
+                let mut scoped = extract_parameters(input, &self.seeds(true))
+                    .map_err(|e| EvaluationError::Store(e.to_string()))?;
+                scoped.share();
+                let rows = conjunction
+                    .clone()
+                    .evaluate_within(scoped.seed(), env, descent.clone())
+                    .try_collect()
+                    .await?;
+                Ok(Alternative::Owned(rows))
+            }
+        };
+        let in_turn = async |rules: &[&Conjunction]| {
+            let mut found = Vec::with_capacity(conjunctions.len());
+            for rule in rules {
+                found.push(read(rule).await?);
+            }
+            Ok::<_, EvaluationError>(found)
+        };
+        match conjunctions {
+            [stored, rules @ ..] if stored_first && !rules.is_empty() => {
+                let (stored, derived) = join(read(stored), in_turn(rules)).await;
+                let stored = stored?;
+                let mut found = derived?;
+                found.insert(0, stored);
+                Ok(found)
+            }
+            _ => in_turn(conjunctions).await,
         }
     }
 
@@ -3973,6 +4034,23 @@ impl Folded {
             rule: rule.clone(),
         })
     }
+}
+
+/// What one conjunction of a relation's plan finds for an input.
+enum Alternative {
+    /// Nothing, as its head concludes an entry at another key.
+    Another,
+    /// The remembered rows of a rule's body.
+    Shared(Arc<Vec<Match>>),
+    /// The rows a body gave for this input alone.
+    Owned(Vec<Match>),
+}
+
+/// The entity a rule's body is evaluated for where `entity` is asked for. A
+/// head whose entity is a constant reads the free run, and keeps the rows of
+/// the entity asked for.
+fn seeded_by<'a>(recall: &Recall, entity: Option<&'a Value>) -> Option<&'a Value> {
+    entity.filter(|_| recall.entity.name().is_some())
 }
 
 /// Where a candidate's citations live.
