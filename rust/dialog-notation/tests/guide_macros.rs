@@ -26,7 +26,7 @@ const LIST: &str = r#"
 
 /// The effect Bob has, and the copy he makes of it.
 const COPIED: &str = r#"
-(effect (_ :grocery/toggle! {:item ?item})
+(effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
   (?item :grocery/done ?done)
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
@@ -68,11 +68,11 @@ const TOGGLED: &str = r#"
 "#;
 
 /// Alice's flag, written with Bob's word.
-const URGENT: &str = r#"
-(claim :grocery/urgent :the demo.grocery/urgent :as boolean)
-(claim :grocery/toggle-urgent :the demo.grocery/toggle-urgent :as {:item entity})
+const LOW: &str = r#"
+(claim :grocery/low :the demo.grocery/low :as boolean)
+(claim :grocery/toggle-low :the demo.grocery/toggle-low :as {:item entity})
 
-(app/toggle :grocery/toggle-urgent! :grocery/urgent)
+(app/toggle :grocery/toggle-low! :grocery/low)
 "#;
 
 /// The error of a use with the wrong number of parts, and of a flag that is
@@ -98,6 +98,19 @@ const MENDED: &str = r#"
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
 const MENDED_IS: &str = "deduce:1:6hyeJNkyaHBGaAgASBxRx2Y2BW3LDJZSYqAkTgnQZfUe";
+
+/// The effect Bob's rule made of the weekly line, by the name the chapter
+/// retracts it by.
+const OLD_EFFECT: &str = "rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742";
+
+/// A rule for the word whose effect differs visibly from Bob's: it sets the
+/// flag of an item that has a name.
+const SETS: &str = r#"
+(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
+                                     (?item :grocery/name _)
+                                     (assert (?item ?flag true))))
+  (?form :syntax-form `(app/toggle ?command ?flag)))
+"#;
 
 /// Bob's second rule for the word: who flipped the flag.
 const BY: &str = r#"
@@ -245,16 +258,16 @@ async fn it_expands_a_line_by_a_rule_that_was_pulled() -> Result<()> {
     let (mut bob, mut alice) = Notebook::open_two().await?;
     run(&mut bob, &format!("{LIST} {TOGGLE} {TOGGLED}")).await?;
     // Without the rule nothing says what her line is.
-    assert!(run(&mut alice, URGENT).await.is_err());
+    assert!(run(&mut alice, LOW).await.is_err());
     pull(&mut alice, &bob).await?;
-    assert_eq!(run(&mut alice, URGENT).await?.1, 0);
-    run(&mut alice, "(assert (item:2 :grocery/urgent false))").await?;
-    run(&mut alice, "(:grocery/toggle-urgent! {:item item:2})").await?;
+    assert_eq!(run(&mut alice, LOW).await?.1, 0);
+    run(&mut alice, "(assert (item:2 :grocery/low false))").await?;
+    run(&mut alice, "(:grocery/toggle-low! {:item item:2})").await?;
     assert_eq!(
-        run(&mut alice, "(select (?item :grocery/urgent ?urgent))")
+        run(&mut alice, "(select (?item :grocery/low ?low))")
             .await?
             .0,
-        ["(item:2 :grocery/urgent true)"]
+        ["(item:2 :grocery/low true)"]
     );
     Ok(())
 }
@@ -264,7 +277,7 @@ async fn it_expands_a_line_by_a_rule_that_was_pulled() -> Result<()> {
 /// or at the part, and a use that fits is not.
 #[dialog_common::test]
 async fn it_refuses_a_use_that_does_not_fit_in_the_authors_words() -> Result<()> {
-    let short = "(app/toggle :grocery/toggle-urgent!)";
+    let short = "(app/toggle :grocery/toggle-low!)";
     let (refused, _) = said(&format!("{LIST} {TOGGLE} {short}")).await?;
     assert!(
         matches!(refused.as_slice(), [Error::Unknown(..)]),
@@ -298,6 +311,12 @@ async fn it_refuses_a_use_that_does_not_fit_in_the_authors_words() -> Result<()>
         said(&format!("{rules} {TOGGLED}")).await?,
         (Vec::new(), Vec::new())
     );
+
+    // A command without its `!` passes the rules, and makes an effect.
+    let plain = "(app/toggle :grocery/toggle-weekly :grocery/weekly)";
+    let (effects, _) = defined(&format!("{rules} {plain}")).await?;
+    assert_eq!(effects.len(), 1);
+    assert_ne!(effects, [OLD_EFFECT]);
     Ok(())
 }
 
@@ -351,6 +370,46 @@ async fn it_mends_the_rule_by_a_new_one_and_a_retraction() -> Result<()> {
     assert_eq!(
         weekly(&mut bob, &["item:2"]).await?,
         ["(item:2 :grocery/weekly false)"]
+    );
+
+    // The effect the old rule made is retracted by its name, and the
+    // mended one goes on alone.
+    run(&mut alice, &format!("(retract {OLD_EFFECT})")).await?;
+    assert_eq!(
+        weekly(&mut alice, &["item:2"]).await?,
+        ["(item:2 :grocery/weekly false)"]
+    );
+    assert_eq!(weekly(&mut alice, &["item:2"]).await?, marked);
+    Ok(())
+}
+
+/// The effect a rule made of a line stays when the rule is retracted: it
+/// is the weekly effect Bob copied by hand, and a tap still runs it beside
+/// what the line means now, until it is retracted by its name.
+#[dialog_common::test]
+async fn it_keeps_an_effect_that_a_retracted_rule_made() -> Result<()> {
+    let (by_hand, _) = defined(&format!("{LIST} {COPIED}")).await?;
+    assert!(by_hand.iter().any(|effect| effect == OLD_EFFECT));
+
+    let mut notebook = Notebook::open().await?;
+    run(&mut notebook, &format!("{LIST} {TOGGLE} {LINE}")).await?;
+    run(
+        &mut notebook,
+        r#"(assert (item:1 :grocery/name "Oat milk" :grocery/weekly true))"#,
+    )
+    .await?;
+    run(&mut notebook, &format!("{LIST} {SETS}")).await?;
+    run(&mut notebook, &format!("(retract {TOGGLE_IS})")).await?;
+    assert_eq!(run(&mut notebook, &format!("{LIST} {LINE}")).await?.1, 0);
+    // The line means "set" now, and the old effect still flips.
+    assert_eq!(
+        weekly(&mut notebook, &["item:1"]).await?,
+        ["(item:1 :grocery/weekly false)"]
+    );
+    run(&mut notebook, &format!("(retract {OLD_EFFECT})")).await?;
+    assert_eq!(
+        weekly(&mut notebook, &["item:1", "item:1"]).await?,
+        ["(item:1 :grocery/weekly true)"]
     );
     Ok(())
 }

@@ -8,11 +8,11 @@ The chapter follows one line:
 (app/toggle :grocery/toggle-weekly! :grocery/weekly)
 ```
 
-At the start, nothing can compile it. By the end it is an effect on Bob's phone, and Alice's laptop makes the same effect of the same line.
+At the start, nothing can compile it. By the end it is an effect on Bob's phone, and Alice's laptop expands lines of her own by the rule that made it.
 
 ## One idea, written twice
 
-Some things Alice and Bob buy every week. Bob wants a second checkbox on each item, to mark those, so that on Monday they can go back on the list. That takes a flag, and a command that asks for it to be flipped:
+Some things Alice and Bob buy every week. Bob wants a second checkbox on each item, to mark those. That takes a flag, and a command that asks for it to be flipped:
 
 ```clj
 (claim :grocery/weekly :the demo.grocery/weekly :as boolean)
@@ -22,7 +22,7 @@ Some things Alice and Bob buy every week. Bob wants a second checkbox on each it
 It also takes an effect. Bob has one that flips `:grocery/done`. He copies it and changes two names:
 
 ```clj
-(effect (_ :grocery/toggle! {:item ?item})
+(effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
   (?item :grocery/done ?done)
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
@@ -33,7 +33,7 @@ It also takes an effect. Bob has one that flips `:grocery/done`. He copies it an
   (assert (?item :grocery/weekly ?flipped)))
 ```
 
-Both work. But one idea is now written down twice: *when this command arrives, flip that flag*. Only the command and the flag differ. The next checkbox will be a third copy, and a mistake in the idea will have to be found and mended in every one.
+Both pass every tap Bob tries. But one idea is now written down twice: *when this command arrives, flip that flag*. Only the command and the flag differ. The next checkbox will be a third copy, and a mistake in the idea will have to be found and mended in every one.
 
 Bob would rather write only what differs:
 
@@ -45,7 +45,7 @@ Dialog refuses this. *Nothing says what `(app/toggle :grocery/toggle-weekly! :gr
 
 ## A form is a value
 
-[Reading](./definitions.md#reading) turned Bob's text into **forms**. A form is data. The line above is a list of three things: the word `app/toggle` and two keywords.
+[Reading](./definitions.md#reading) turned Bob's text into **forms**. A form is data. The line above is a list: the word `app/toggle`, and two parts after it, both keywords.
 
 Normally Dialog carries a form out. A backtick before it says to leave it alone and take it as the value it is. So a form can be the value of a fact, like a text or a number. Bob tries it with a relation made up for the purpose:
 
@@ -65,7 +65,7 @@ A fact that holds a form is read like any other fact. In a pattern, a form after
 (note:1 :note/form '(app/toggle :grocery/toggle-weekly! :grocery/weekly))
 ```
 
-The answer is written with a quote, `'`, which is a form with nothing in it left to fill.
+The answer is written with a quote, `'`. After a quote nothing is filled in or taken apart: the form is the value exactly as written.
 
 Since a rule's premises are patterns, a rule can take a form apart. And since a rule's conclusion is a fact, it can put the parts into another form:
 
@@ -96,7 +96,7 @@ The entity is a hash of the form, so the same form written in two places is one 
 
 Then the compiler asks the rules one question of each form: what is its `:syntax-expansion*`? A form that has one is compiled as that form instead.
 
-Those two relations are the whole interface. `:syntax-form` is what the compiler gives, and `:syntax-expansion*` is what it takes back. They are Dialog's own, so they need no claim.
+Those two relations are all it takes to give a form a meaning. `:syntax-form` is what the compiler gives, and `:syntax-expansion*` is what it takes back. They are Dialog's own, so they need no claim.
 
 ## A rule about a form
 
@@ -112,17 +112,17 @@ Bob writes his rule again, with those two relations in place of his notes. For t
 
 Read it as any rule, premise first. Where a form is written `(app/toggle ?command ?flag)`, that form's expansion is the effect, with the command and the flag in their places.
 
-One thing differs from the rule over notes. `?item`, `?value` and `?flipped` are filled by no premise. In an ordinary rule that is refused. In the form a rule about syntax concludes, such a variable belongs to that form: it is the effect's `?item`, not the rule's.
+One thing differs from the rule over notes. `?item`, `?value` and `?flipped` are filled by no premise. In an ordinary rule that is refused. In the form a rule about syntax concludes, such a variable belongs to that form: it is the effect's `?item`, not the rule's. It has to join something there, so one that the form names only once is refused, as a misspelling or a place for `_`.
 
 A rule that reads `:syntax-form` is a **rule about syntax**. Other languages call it a macro.
 
 ## One line, step by step
 
-Bob applies a text that holds the rule and, after it, his line. This is what happens to the line.
+Bob applies a text that holds the rule and his line. This is what happens to the line.
 
-**1. It is read.** The text becomes forms. The line is the list `(app/toggle :grocery/toggle-weekly! :grocery/weekly)`.
+**1. It is read.** The text becomes forms, and the line is one of them.
 
-**2. It is given to the rules.** Dialog has no meaning of its own for `app/toggle`, so the form becomes a fact:
+**2. It is given to the rules,** as every form is:
 
 ```clj
 (form:… :syntax-form `(app/toggle :grocery/toggle-weekly! :grocery/weekly))
@@ -136,7 +136,7 @@ Bob applies a text that holds the rule and, after it, his line. This is what hap
 | `?command` | `:grocery/toggle-weekly!` | fills `?command` |
 | `?flag` | `:grocery/weekly` | fills `?flag` |
 
-A pattern has to account for every part. A line with one part, or with three, does not meet this premise.
+A pattern has to account for every part. A line with one part after the word, or with three, does not meet this premise.
 
 **4. The rule concludes.** With `?form`, `?command` and `?flag` filled, the conclusion is a fact about the same form:
 
@@ -202,30 +202,32 @@ Bob's rule is a rule, so it is stored as one. This is what his branch holds:
                                            (assert (?4 ?5 ?3)))})}})
 ```
 
-It is the [canonical form](./definitions.md#compiling) every rule ends as: the variables numbered, the relations spelled out, and the hash of it for a name. Beside it, one more fact says which word the rule is for, `app/toggle`.
+It is the [canonical form](./definitions.md#compiling) every rule ends as: the variables numbered, the relations spelled out, and the hash of it for a name. A form after a backtick is kept as it was written, but for its variables. Beside the rule, one more fact says which word it is for, `app/toggle`.
 
-Alice pulls. She has had an idea of her own, a flag for what they are out of and need today:
+Alice pulls. She has had an idea of her own, a flag for what they are running low on:
 
 ```clj
-(claim :grocery/urgent :the demo.grocery/urgent :as boolean)
-(claim :grocery/toggle-urgent :the demo.grocery/toggle-urgent :as {:item entity})
+(claim :grocery/low :the demo.grocery/low :as boolean)
+(claim :grocery/toggle-low :the demo.grocery/toggle-low :as {:item entity})
 
-(app/toggle :grocery/toggle-urgent! :grocery/urgent)
+(app/toggle :grocery/toggle-low! :grocery/low)
 ```
 
 Her text has no rule in it. When her laptop meets `app/toggle`, it looks for the rules of that word in her replica, finds Bob's, and expands her line by it. A replica that holds only part of a space fetches the rules of the words it meets and no others.
 
-The two names in her line are hers. A name that a form passes to a rule means what the text that wrote the form says, so `:grocery/urgent` is resolved by Alice's claims, and Bob's phone needs no claim of it.
+The two names in her line are hers. A name that a form passes to a rule means what the text that wrote the form says, so `:grocery/low` is resolved by Alice's claims, and Bob's phone needs no claim of it.
+
+A rule can reach a replica that cannot use it, because a newer Dialog wrote it or because it was damaged on the way. That rule is set aside, with a warning at each form it would have expanded. Every other rule keeps working.
 
 ## A use that does not fit
 
 Alice's first try had a part missing:
 
 ```clj
-(app/toggle :grocery/toggle-urgent!)
+(app/toggle :grocery/toggle-low!)
 ```
 
-*Nothing says what `(app/toggle :grocery/toggle-urgent!)` is.* That is true, since Bob's pattern takes two parts and here is one. But it does not help her. Bob knows what she should be told, and she is not beside him to ask.
+*Nothing says what `(app/toggle :grocery/toggle-low!)` is.* That is true, since Bob's pattern takes two parts after the word and here is one. But it does not help her. Bob knows what she should be told, and she is not beside him to ask.
 
 Saying it is one more rule about the same form. It concludes an error where the first rule concluded an expansion:
 
@@ -237,9 +239,9 @@ Saying it is one more rule about the same form. It concludes an error where the 
 
 `... _` takes whatever parts are left, so the first premise is met by every use of the word. The `unless` leaves out the uses that have exactly two parts. What remains is every use that is wrong. After the next sync, Alice's line is refused with Bob's words:
 
-*`(app/toggle :grocery/toggle-urgent!)`: app/toggle takes a command and a flag*
+*`(app/toggle :grocery/toggle-low!)`: app/toggle takes a command and a flag*
 
-`:at` says where the error is shown. Here it is the whole form. It can be one part, and a premise beside the pattern can say what is wrong with that part:
+`:at` says what the message points at. Here it is the whole form. It can be one part, and a premise beside the pattern can say what is wrong with that part:
 
 ```clj
 (assert (?form :syntax-error* {:at ?flag :reason "a flag is a relation's name, such as :grocery/weekly"})
@@ -247,15 +249,19 @@ Saying it is one more rule about the same form. It concludes an error where the 
   (text ?flag))
 ```
 
+The message then names the part: *`"weekly"`: a flag is a relation's name, such as :grocery/weekly*.
+
 A form with an error is refused, and with it the whole text, as with any refusal. `:syntax-warning*` takes the same record and refuses nothing.
+
+A premise like `(text ?flag)` tests what kind of thing a part is. A rule cannot read how a name is spelled. So one mistake passes Bob's rules: `(app/toggle :grocery/toggle-low :grocery/low)`, with the `!` left off the command. That names a relation in `:memory`, and the line compiles to an effect on a stored fact, which no tap will ever write.
 
 ## The tap that does nothing
 
 Alice adds the weekly checkbox to her view and taps it for the eggs. Nothing happens.
 
-The eggs were on the list before there was a weekly flag. They have no `:grocery/weekly`, so the premise `(?item ?flag ?value)` finds nothing, and an effect whose premises find nothing writes nothing. Bob's copied effect had the same mistake. Now it is in one place.
+The eggs were on the list before there was a weekly flag. They have no `:grocery/weekly`, so the premise `(?item ?flag ?value)` finds nothing, and an effect whose premises find nothing writes nothing. Bob's copies had the same mistake, and he never met it, because every item he tapped had been given the flag. Now the mistake is in one place.
 
-Alice mends it there. A flag that is missing counts as false:
+Alice mends it there. A flag that is missing should count as false. `(option ?value)` reads the flag whether or not there is one, and `coalesce` gives its `:source` where that has a value and its `:fallback` where it has none:
 
 ```clj
 (assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
@@ -266,27 +272,31 @@ Alice mends it there. A flag that is missing counts as false:
   (?form :syntax-form `(app/toggle ?command ?flag)))
 ```
 
-She applies it with the lines that use it, and gets a warning at each line:
+She applies it, and with it the two lines of the list's text again. Each line gets a warning:
 
-*`(app/toggle :grocery/toggle-weekly! :grocery/weekly)`: the rules `syntax-expansion*#6hyeJN` and `syntax-expansion*#BRa1cP` conclude different forms of it, and every one of them is compiled.*
+*`(app/toggle :grocery/toggle-weekly! :grocery/weekly)`: the rules `syntax-expansion*#6hyeJN` and `syntax-expansion*#BRa1cP` conclude different forms of it, and every one of them is compiled. Where that is meant, approve the two together, once for every form: `(assert (deduce:1:6hyeJNkyaHBGaAgASBxRx2Y2BW3LDJZSYqAkTgnQZfUe :syntax-approved-with* deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj))`. Where it is not, retract one of the rules, rename the operator one of them takes, or have one leave this shape to the other with an `unless`.*
 
-A rule is named by what it means. Alice's rule means something else than Bob's, so it is another rule, and Bob's is still there. Both read the same form and both conclude. That is what the star in `:syntax-expansion*` says: a form can have several expansions, and Dialog compiles each one. Her line now stands for two effects, the old and the mended.
+A rule is named by what it means. Alice's rule means something else than Bob's, so it is another rule, with another name, and Bob's is still there. Nothing was edited. Both rules read the same form and both conclude. That is what the star in `:syntax-expansion*` says: a form can have several expansions, and Dialog compiles each one. The warning shows each rule by the start of its name, and gives both names in full in the fact it spells out.
 
-Here one rule is meant to replace the other. The warning gives the old rule's name, and Alice retracts it, as she would retract any fact:
+Here one rule is meant to replace the other. A rule is retracted by its name, and Alice takes Bob's from the warning:
 
 ```clj
 (retract deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj)
 ```
 
-She applies her lines again. They expand by her rule alone, the warning is gone, and a tap on the eggs marks them weekly. Bob pulls, and his phone holds her rule in place of his.
+She applies the two lines again. They expand by her rule alone, and the warning is gone. A tap on the eggs marks them weekly. Bob pulls, and his phone holds her rule in place of his.
 
-Changing a rule on one device is the same two steps. Nothing is edited in place. A new rule is asserted and the old one retracted.
+One thing is left over. A rule about syntax says what a form means at the moment it is compiled. The effect that Bob's rule made of the weekly line was compiled and stored then, and it is a definition in its own right. Retracting the rule does not retract it. So the store now holds two effects for `:grocery/toggle-weekly!`, the old and the mended, and a tap runs both.
 
-The effects that were compiled by the old rule are definitions in the store, and they stay as they were compiled. A rule about syntax says what a form means when it is compiled. It does not reach back into what was compiled before.
+That does no harm here. Both read the flag as it stood when the command arrived, so where there is a flag both write the same value, and where there is none only the mended one writes. It would do harm if the two disagreed. The old effect is retracted like the rule, by its name:
+
+```clj
+(retract rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742)
+```
 
 ## When both are meant
 
-Alice opens the list and finds the eggs ticked off. Did Bob buy them, or did she tick them by mistake? The list should say who flipped a flag last. Each device already keeps its user in the session, so that is one more effect on every toggle.
+Alice opens the list and finds the eggs changed, and not by her. The list should say who changed an item last. Each device already keeps its user in the session, so that is one more effect on every toggle.
 
 Bob leaves Alice's rule alone and adds a rule beside it, for the same form:
 
@@ -310,19 +320,15 @@ The same warning comes up, for Alice's rule and his. This time both are meant: a
 
 The fact is stored and synced, so the warning is gone on Alice's laptop too. It approves these two rules with each other, at every form. If Alice adds a third rule while she is offline, nobody has approved it with Bob's, and after the sync both of them are asked.
 
-Now every line that says `app/toggle` stands for two effects. When Bob ticks off the eggs, one writes that they are done and the other writes `(item:2 :grocery/by person:bob)`.
+Bob applies the lines again. Every line that says `app/toggle` now stands for two effects. When Bob ticks off the eggs, one writes that they are done and the other writes `(item:2 :grocery/by person:bob)`.
 
-`:grocery/by` and `:grocery/user` are written in Bob's rule and not in the lines that use it. A name in what a rule concludes means what its author's claims say. So Alice's `(app/toggle :grocery/toggle-urgent! :grocery/urgent)` writes `demo.grocery/by`, though her text has no claim of it. A rule whose author claims no such name is refused when it is written.
+`:grocery/by` and `:grocery/user` are written in Bob's rule and not in the lines that use it. A name in what a rule concludes means what its author's claims say. So Alice's `(app/toggle :grocery/toggle-low! :grocery/low)` writes `demo.grocery/by`, though her text has no claim of it. A rule whose author claims no such name is refused when it is written.
 
 There is a third way out, when two rules are each meant for some uses. One of them leaves a shape to the other with an `unless`, as the error rule did. What a text means never depends on the order its rules were written in, or the order they reached a replica.
 
 ## Whose word it is
 
 Anyone who can write to the space can add a rule for `app/toggle`. That is true of every word with a namespace. A word without one, such as `effect`, is Dialog's, and so is one under `dialog/`. A rule for such a word is refused where it is written. The relations follow the same line: `:syntax-form` and its kin have no namespace and are Dialog's, and yours have one.
-
-Dialog expands its own words in the same step, a form in and a form out, which is why Bob's line could become an `effect` and the `effect` an `induce` without either knowing of the other.
-
-A rule can reach a replica that cannot use it, because a newer Dialog wrote it or because it was damaged on the way. That rule is set aside, with a warning at each form it would have expanded. Every other rule keeps working.
 
 ## Patterns
 
@@ -335,13 +341,13 @@ A form after a backtick, in a premise, is a pattern. These are its parts:
 | `_` | any one part |
 | `... ?rest` | every part that is left, as a list |
 | `... _` | every part that is left |
-| `{:flag ?flag}` | a struct with that key |
-| `{:note (option ?note)}` | a struct with or without that key |
+| `{:flag ?flag}` | a record with that key |
+| `{:note (option ?note)}` | a record with or without that key |
 | `#{... (assert ?a)}` | a set, whatever its order |
 
-A pattern is closed. It is met only when it accounts for every part of the form. A struct pattern is closed too: a key it does not name is one part too many, and a key it names has to be there unless it says `option`. A use that leaves out a key is refused, and the message names the key.
+A pattern is closed. It is met only when it accounts for every part of the form. A record in a pattern is closed too, where a record that a fact is read through takes one that holds more. A key the pattern does not name is one part too many, and a key it names has to be there unless it says `option`. A use that leaves out a key is refused, and the message names the key.
 
-A list is taken in the order written, and `...` may stand before the last part: `` `(app/steps ?first ... ?between ?last) ``.
+A list is taken in the order written, and `...` may stand before the last part.
 
 A set has no order, so a set pattern divides the set by shape. Each part with `...` holds every member that fits it:
 
@@ -352,8 +358,6 @@ A set has no order, so a set pattern divides the set by shape. Each part with `.
 `?a` holds every asserted fact and `?r` every retracted one, in whatever order they were written. A variable that was filled this way is written under `...` in a set of the conclusion, `` `#{... ?a} ``. Where two parts of a set pattern fit one member, the more specific part takes it, and two parts that are equally specific are refused when the rule is written.
 
 What may be missing is marked on both sides, as in a [query](./definitions.md#what-may-be-missing). A rule that takes `(option ?note)` in its pattern writes `(option ?note)` in what it concludes, and where the use left the key out, the fact is left out too.
-
-A variable that only the conclusion names is the expansion's own, as `?item` was. One that is named there only once joins nothing, so it is refused: it is a misspelling, or a place for `_`.
 
 ## What a rule about syntax may conclude
 
