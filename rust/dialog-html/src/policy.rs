@@ -67,10 +67,13 @@ impl Html {
     /// views.
     ///
     /// Refused here, and never at a view: an `element` that is no custom
-    /// element, and a name no list opens, as `Error::Unsafe`: a handler's,
-    /// `on-…`, one not lowercase words joined by hyphens, and one a script
-    /// library reads as code on any element, `x-…`, `hx-…`, `v-…` and
-    /// `ng-…`.
+    /// element, as `Error::Refused`; and a name no list opens, as
+    /// `Error::Unsafe`: one with no hyphen, which needs no list and whose
+    /// value is checked whoever defines the element (`style`, `href`); a
+    /// handler's, `on-…`; one not lowercase words joined by hyphens; and
+    /// one a script library reads as code on any element, `x-…`, `hx-…`,
+    /// `v-…` and `ng-…`. Any other name a library on the page reads is the
+    /// page's to leave out.
     pub fn listing<'a>(
         mut self,
         element: &str,
@@ -88,6 +91,12 @@ impl Html {
                 Error::Unsafe(format!("{name} listed as an attribute of {element}: {why}"))
             };
             shaped(name).map_err(refused)?;
+            if !name.contains('-') {
+                return Err(refused(
+                    "a name with no hyphen is taken without a list, and its value is checked \
+                     as any element's is",
+                ));
+            }
             if name
                 .split('-')
                 .next()
@@ -816,6 +825,10 @@ mod tests {
             "v-html",
             "ng-click",
             "onclick",
+            "srcdoc",
+            "style",
+            "href",
+            "src",
             "on-click",
             "my-on-click",
             "copy--label",

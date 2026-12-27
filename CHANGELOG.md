@@ -33,9 +33,10 @@ What this changes for you:
   With no list, `dialog_html::policies()` refuses what it did.
 - The value is written as text and not checked further: list no name whose value
   the element runs, puts in the page as markup, or loads as a URL.
-- `Html::listing` refuses `x-…`, `hx-…`, `v-…`, `ng-…` and `on-…` names, and an
-  element that is not custom, so no list opens a way to script that the policy
-  closes.
+- `Html::listing` refuses `x-…`, `hx-…`, `v-…`, `ng-…` and `on-…` names, a name
+  with no hyphen (`style`, `href`), which needs no list, and an element that is
+  not custom. Any other name that a library on the page reads as code, such as
+  `sse-connect`, is yours to leave out.
 - `dialog_html::Html` has a field now and is not `Copy`: write `Html::default()`
   where you wrote `Html`.
 
