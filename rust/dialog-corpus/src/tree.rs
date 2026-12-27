@@ -2047,8 +2047,8 @@ pub struct Told<'a> {
     /// already, from a commit before this one: the batch wrote nothing for
     /// it.
     pub unchanged: Option<&'a mut Vec<Fact>>,
-    /// What the batch recorded of the cells of `unchanged`. A later pass of the batch is
-    /// handed it, and folds what it records into it, as
+    /// What the batch recorded of the cells of `unchanged`. A later pass of
+    /// the batch is handed it, and folds what it records into it, as
     /// [`Stamp::Amend`] does into what the tree holds, without reading: the
     /// tree holds nothing under a version the batch is the first to write.
     pub recorded: Option<&'a mut Vec<Recorded>>,

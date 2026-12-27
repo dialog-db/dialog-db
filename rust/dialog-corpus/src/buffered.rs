@@ -1247,6 +1247,101 @@ mod tests {
         Ok(())
     }
 
+    /// What a batch lands afterwards in the cells it did nothing in, drawn at
+    /// random, makes the tree that one pass with all of the writes makes.
+    #[dialog_common::test]
+    async fn it_lands_afterwards_the_tree_one_pass_makes() -> Result<()> {
+        use super::SpineSlot;
+
+        let version = |edition| Version::new(Origin::from([7u8; 32]), Edition::new(edition));
+        let mut landed = 0;
+        for seed in 0..600 {
+            let store = store();
+            let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ (seed + 1);
+            let mut draw = |below: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % below as u64) as usize
+            };
+            let mut writes = |most: usize| -> Vec<Instruction> {
+                (0..1 + draw(most))
+                    .map(|_| {
+                        let of = ["user:1", "user:2"][draw(2)];
+                        let value = ["red", "blue", "green"][draw(3)];
+                        match draw(4) {
+                            0 | 1 => replace_of(of, value),
+                            2 => assert_of(of, value),
+                            _ => retract_of(of, value),
+                        }
+                    })
+                    .collect()
+            };
+            let mut base = Corpus::empty_in(test_subject());
+            for edition in 1..4 {
+                let mut delta = ArchiveDelta::zero();
+                let writes = stream::iter(writes(5));
+                let version = Some(version(edition));
+                apply_buffered(&mut base, &store, &mut delta, version, writes, true).await?;
+                store.flush(delta.nodes());
+            }
+            let (first, mut later) = (writes(4), writes(4));
+            let (mut unchanged, mut recorded) = (Vec::new(), Vec::new());
+            let batch = BufferedBatch::apply_telling(
+                &SpineSlot::new(),
+                &base,
+                &store,
+                Stamp::Fresh(version(4)),
+                Replaced::default(),
+                stream::iter(first.clone()),
+                WriteScope::Application,
+                Told {
+                    unchanged: Some(&mut unchanged),
+                    recorded: Some(&mut recorded),
+                    ..Told::default()
+                },
+            )
+            .await?;
+            later.retain(|write| match write {
+                Instruction::Assert(fact, _) | Instruction::Retract(fact) => {
+                    unchanged.iter().any(|held| held.of == fact.of)
+                }
+                _ => false,
+            });
+            if later.is_empty() {
+                continue;
+            }
+            landed += 1;
+            let batch = batch
+                .then_apply_telling(
+                    &store,
+                    Stamp::Fresh(version(4)),
+                    stream::iter(later.clone()),
+                    WriteScope::Application,
+                    Told {
+                        recorded: Some(&mut recorded),
+                        ..Told::default()
+                    },
+                )
+                .await?;
+            let twice = batch.seal(&store, &mut ArchiveDelta::zero(), true).await?;
+            let once = BufferedBatch::apply_reusing(
+                &SpineSlot::new(),
+                &base,
+                &store,
+                Some(version(4)),
+                stream::iter([first, later].concat()),
+                WriteScope::Application,
+            )
+            .await?
+            .seal(&store, &mut ArchiveDelta::zero(), true)
+            .await?;
+            assert_eq!(twice.root(), once.root(), "seed {seed}, in two passes");
+        }
+        assert!(landed > 100, "{landed} landed something afterwards");
+        Ok(())
+    }
+
     /// A batch that changed nothing hands its spine back when released, keyed
     /// by the root it opened over, and the next commit appends to it with
     /// the bytes a fresh open would write. A batch that changed something
