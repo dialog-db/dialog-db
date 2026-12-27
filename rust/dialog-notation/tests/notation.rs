@@ -1705,8 +1705,7 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
 async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Result<()> {
     let kind = "(deduce {:when #{(?form :syntax-form `(app/memo-kind ?name))}
                  :assert #{(?form :syntax-expansion* `(claim (?name {:text text}) :xyz.memo/note))
-                           (?form :syntax-expansion* `(concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}
-                 :name :app/memo-kind})";
+                           (?form :syntax-expansion* `(concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}} @name :app/memo-kind)";
     let rule = "(deduce (?t :out/v ?x) (?t :memo/note {:text ?x}))";
     let declare = "(app/memo-kind :memo/note)";
     let open = || async {
@@ -1820,9 +1819,8 @@ async fn it_reads_a_concept_a_macro_declares_above_a_concept() -> Result<()> {
     let kind = "(claim (:memo/text text) :xyz.memo/text)
         (claim (:memo/note text) :xyz.memo/note)
         (deduce {:when #{(?form :syntax-form `(app/memo-kind ?name))}
-                 :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))}
-                 :name :memo-kind})";
-    let card = "(claim (:memo/card {:text any}) :xyz.memo/card)
+                 :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))}} @name :memo-kind)";
+    let card = "(claim :memo/card :the xyz.memo/card :as {:text any})
                 (concept (?t :memo/card {:text ?x}) (?t :memo/note ?x))";
     let declare = "(app/memo-kind :memo/note)";
     for order in [[kind, declare, card], [kind, card, declare]] {
@@ -2660,8 +2658,8 @@ async fn it_elects_one_of_two_writes_of_one_round_whatever_their_order() -> Resu
             )
             .await?,
             vec![
-                "(xyz.todo todo:1 state: :done)",
-                "(xyz.todo todo:1 state: :open)",
+                "(xyz.todo {:of todo:1 :state :done})",
+                "(xyz.todo {:of todo:1 :state :open})",
             ],
             "both writes are in the cell"
         );
@@ -2876,7 +2874,7 @@ async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<(
     repointed.submit(second).await?;
     assert_eq!(
         report(&mut repointed, every).await?,
-        vec!["(xyz.name name:todo referent: concept:b)"]
+        vec!["(xyz.name {:of name:todo :referent concept:b})"]
     );
 
     let mut twice = Notebook::open().await?;
@@ -2885,8 +2883,8 @@ async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<(
     assert_eq!(
         report(&mut twice, every).await?,
         vec![
-            "(xyz.name name:todo referent: concept:a)",
-            "(xyz.name name:todo referent: concept:b)",
+            "(xyz.name {:of name:todo :referent concept:a})",
+            "(xyz.name {:of name:todo :referent concept:b})",
         ]
     );
     assert_eq!(
@@ -2949,18 +2947,17 @@ async fn it_keeps_a_form_on_a_branch_under_the_entity_that_names_it() -> Result<
     Ok(())
 }
 
-/// A kept form is a composite value, so a query takes it apart by a
-/// pattern like any struct: the forms that apply a name are found by
-/// the shape of an application, with no code that knows what a form is.
+/// A kept form is a value, so a query takes it apart by a pattern like any
+/// other: the forms that apply a name are the lists that begin with it, with
+/// no code that knows what a form is.
 #[dialog_common::test]
 async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    let is: AttributeDescriptor =
-        serde_json::from_value(json!({ "the": "syntax.form/is", "as": "composite:map" }))?;
+    let is: AttributeDescriptor = serde_json::from_value(json!({ "the": "syntax.form/is" }))?;
     let mut entities = Vec::new();
     for text in [
         "(todo ?t)",
-        "(todo state: :open ?t)",
+        "(todo {:state :open :of ?t})",
         "(done ?t)",
         "[todo ?t]",
     ] {
@@ -2980,96 +2977,51 @@ async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
     }
     notebook.branch.refresh(&notebook.operator).await?;
 
-    // Every application of `todo`, whatever it is applied to. A
-    // reference holds its name as a symbol of no domain, written
-    // `/todo`. The tuple that starts with `todo` applies nothing.
-    let mut applies = report(
-        &mut notebook,
-        "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:type :application
-                                     :operator {:type :reference :name /todo}
-                                     :operand _}))",
-    )
-    .await?;
-    applies.sort();
-    let mut expected = vec![
-        format!(
-            "({} :form/is {{:operand {{:items [{{:name \"t\" :type :variable}}] :terms {{}} :type :parameters}} :operator {{:name /todo :type :reference}} :type :application}})",
-            entities[0]
-        ),
-        format!(
-            "({} :form/is {{:operand {{:items [{{:name \"t\" :type :variable}}] :terms {{:state {{:type :constant :value :open}}}} :type :parameters}} :operator {{:name /todo :type :reference}} :type :application}})",
-            entities[1]
-        ),
+    let found = async |notebook: &mut Notebook, pattern: &str| -> Result<Vec<String>> {
+        let select =
+            format!("(claim (:form/is any) :syntax.form/is) (select (?f :form/is {pattern}))");
+        let mut rows = report(notebook, &select).await?;
+        rows.sort();
+        Ok(rows)
+    };
+    let kept = [
+        "'(todo ?t)",
+        "'(todo {:of ?t :state :open})",
+        "'(done ?t)",
+        "`[todo ?t]",
     ];
-    expected.sort();
-    assert_eq!(applies, expected);
-
-    // Taken further apart: the applications, by the shape of their
-    // parameters, whatever name they apply. A struct that is read is
-    // open, so `terms: {}` is any terms at all and not "no named
-    // part": a read has no way to say a record holds nothing more.
-    let bare = report(
-        &mut notebook,
-        "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:type :application
-                                     :operator {:type :reference :name ?name}
-                                     :operand {:type :parameters :items ?items :terms {}}}))",
-    )
-    .await?;
-    assert_eq!(bare.len(), 3, "{bare:?}");
-    for applied in [0, 1, 2] {
-        assert!(bare.iter().any(|row| row.contains(&entities[applied])));
+    for (pattern, forms) in [
+        // Every application of `todo`, whatever it is applied to. The tuple
+        // that starts with `todo` applies nothing.
+        ("`(todo ... _)", vec![0, 1]),
+        // The applications, whatever name they apply.
+        ("`(?name ... _)", vec![0, 1, 2]),
+        ("`(?name ?part)", vec![0, 1, 2]),
+        ("`(todo {:state ?state ... _})", vec![1]),
+        ("[_ _]", vec![3]),
+        ("`[todo _]", vec![3]),
+        // One that is applied to a variable, whatever it is called, is told
+        // from others by the symbol the variable is.
+        ("'(todo ?t)", vec![0]),
+        ("'(todo ?other)", vec![]),
+    ] {
+        let rows = found(&mut notebook, pattern).await?;
+        assert_eq!(rows.len(), forms.len(), "{pattern}: {rows:?}");
+        for form in forms {
+            let entity = &entities[form];
+            assert!(
+                rows.iter().any(|row| row.contains(entity)
+                    && (form == 3 || row.ends_with(&format!("{})", kept[form])))),
+                "{pattern}: {rows:?}"
+            );
+        }
     }
-
-    // A tuple is no application, so it has no such shape, and it has
-    // one of its own.
-    let tuples = report(
-        &mut notebook,
-        "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:type :tuple :items ?items}))",
-    )
-    .await?;
-    assert_eq!(tuples.len(), 1, "{tuples:?}");
-    assert!(tuples[0].contains(&entities[3]));
-
-    // With a rest, a pattern says only what it asks about: every kept
-    // form that applies a name, whatever else its nodes hold.
-    let named = report(
-        &mut notebook,
-        "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:operator {:name ?name ... ?reference} ... ?node}))",
-    )
-    .await?;
-    assert_eq!(named.len(), 3, "{named:?}");
-
-    // The parts of a node are a list, which `[ ]` takes apart: the kept
-    // tuple of two parts.
-    let pairs = report(
-        &mut notebook,
-        "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:type :tuple :items [_ _]}))",
-    )
-    .await?;
-    assert_eq!(pairs.len(), 1, "{pairs:?}");
-    assert!(pairs[0].contains(&entities[3]));
-    // And by a run: every application whose first part is a variable.
-    let first = report(
-        &mut notebook,
-        "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:operand {:items [{:type :variable :name ?variable} ... ?more]
-                                               ... ?parameters}
-                                     ... ?node}))",
-    )
-    .await?;
-    assert_eq!(first.len(), 3, "{first:?}");
     Ok(())
 }
 
-/// A list is `[1 2 3]` where a value stands, the only spelling of one,
-/// the one list the data model has, and a pattern of it takes a kept one
-/// apart. `... ?run` after its items is the ones after them, and `...`
-/// alone takes them and binds nothing. A list comes back written `[ ]`.
+/// A tuple is `[1 2 3]` where a value stands, and a pattern of it takes a
+/// kept one apart. `... ?run` after its items is the ones after them, and
+/// `...` alone takes them and binds nothing. It comes back written `[ ]`.
 #[dialog_common::test]
 async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -4532,7 +4484,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
 ///   not) or a constant, `Error::Refused`;
 /// - a head naming a layer, `:in` or a `!` name, `Error::Refused`;
 /// - a head of several relations, one folding, `Error::Unsupported`;
-/// - a value a concept's read binds, `Error::Unsupported`;
+/// - a value a read of what a rule concludes binds, `Error::Unsupported`;
 /// - a relation no claim declares, `Error::Undeclared`;
 /// - a head beside a premise that folds too, `Error::Unsupported`;
 /// - a value the head's claim holds none of, `Error::Mistyped`, naming
@@ -4622,7 +4574,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             },
         ),
         (
-            "(select (?t :out/m (max ?n)) (?t :c/v* ?x) (?n = (+ 1 : ?x)))",
+            "(select (?t :out/m (max ?n)) (?t :c/v* ?x) (?n = (+ 1 ?x)))",
             |error| {
                 matches!(error, Error::Unsupported(why)
                 if why.contains("?x)) is none of these"))
@@ -4692,13 +4644,13 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // one a rule's write is typed by.
         ("(select (?t :out/m (max ?v)) (?t :xyz.k/w ?v))", |error| {
             matches!(error, Error::Unsupported(why)
-                if why.contains("folds ?v, which a concept's read binds"))
+                if why.contains("folds ?v, which a read of what a rule concludes binds"))
         }),
         (
             "(select (?t :out/m (max ?v)) (?t :xyz.k/w ?x) (?v = ?x))",
             |error| {
                 matches!(error, Error::Unsupported(why)
-                if why.contains("folds ?v, which a concept's read binds"))
+                if why.contains("folds ?v, which a read of what a rule concludes binds"))
             },
         ),
         // A concept written with its relation in full holds its own
@@ -4707,14 +4659,14 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             "(select (?t :out/m (max ?v)) (?t :xyz.k/f {:a ?v}))",
             |error| {
                 matches!(error, Error::Unsupported(why)
-                if why.contains("folds ?v, which a concept's read binds"))
+                if why.contains("folds ?v, which a read of what a rule concludes binds"))
             },
         ),
         // A concept's relation is derived by the concept, never folded
         // into.
         ("(select (?t :xyz.k/w (max ?v)) (?t :c/v* ?v))", |error| {
             matches!(error, Error::Unsupported(why)
-                if why.contains(":xyz.k/w") && why.contains("a concept's relation"))
+                if why.contains(":xyz.k/w") && why.contains("which a rule concludes"))
         }),
         // `boolean` is a word whose values are not ordered.
         ("(select (?t :out/b (max ?v)) (?t :c/ok ?v))", |error| {
@@ -4804,59 +4756,57 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         (
             "(concept (?x :xyz.k/z ?v) (?x :c/k ?v))
              (select (?t :out/m (max ?v)) (?t :xyz.k/z ?v))",
-            "folds ?v, which a concept's read binds",
+            "folds ?v, which a read of what a rule concludes binds",
         ),
         (
             "(concept (?x :xyz.k/z ?v) (?x :c/k ?v))
              (select (?t :out/m (max ?v)) (?t :xyz.k/z ?w) (?v = ?w))",
-            "folds ?v, which a concept's read binds",
+            "folds ?v, which a read of what a rule concludes binds",
         ),
         (
             "(concept (?x :xyz.k/z ?v) (?x :c/k ?v))
              (select (?t :xyz.k/z (max ?v)) (?t :c/v* ?v))",
-            "a concept's relation",
+            "which a rule concludes",
         ),
         // A concept a rule about syntax expands to, and a view, which
         // defines one, have no claim yet either.
         (
             "(deduce {:when #{(?form :syntax-form `(app/my-kind ?name))}
-                      :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}
-                      :name :app/my-kind})
+                      :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}} @name :app/my-kind)
              (app/my-kind :xyz.k/q)
              (select (?t :out/m (max ?v)) (?t :xyz.k/q ?v))",
-            "folds ?v, which a concept's read binds",
+            "folds ?v, which a read of what a rule concludes binds",
         ),
         (
             "(claim (:c/name text) :xyz.c/name)
              (view/html (?t :app/page [:h1 ?n]) (?t :c/name ?n))
              (select (?t :out/m (max ?v)) (?t :app/page ?v))",
-            "folds ?v, which a concept's read binds",
+            "folds ?v, which a read of what a rule concludes binds",
         ),
         (
             "(deduce {:when #{(?form :syntax-form `(app/my-kind ?name))}
-                      :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}
-                      :name :app/my-kind})
+                      :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}} @name :app/my-kind)
              (app/my-kind :xyz.k/q)
              (select (?t :xyz.k/q (max ?v)) (?t :c/v* ?v))",
-            "a concept's relation",
+            "which a rule concludes",
         ),
         // A concept or a view written with its relation in full holds its
         // own claim: refused as in a later document.
         (
             "(concept (?x :xyz.k/f {:a ?n}) (?x :c/k ?n))
              (select (?t :out/m (max ?v)) (?t :xyz.k/f {:a ?v}))",
-            "folds ?v, which a concept's read binds",
+            "folds ?v, which a read of what a rule concludes binds",
         ),
         (
             "(claim (:c/name text) :xyz.c/name)
              (view/html (?t :xyz.app/page [:h1 ?n]) (?t :c/name ?n))
              (select (?t :out/m (max ?v)) (?t :xyz.app/page ?v))",
-            "folds ?v, which a concept's read binds",
+            "folds ?v, which a read of what a rule concludes binds",
         ),
         (
             "(concept (?x :xyz.k/f {:a ?n}) (?x :c/k ?n))
              (select (?t :xyz.k/f (max ?v)) (?t :c/v* ?v))",
-            "a concept's relation",
+            "which a rule concludes",
         ),
     ] {
         let checked = driven::check(
@@ -5028,8 +4978,7 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
     let beside = |kind: &str, other: &str| {
         format!(
             "(deduce {{:when #{{(?form :syntax-form `(app/mc ?n ?f ?a))}}
-                       :assert #{{(?form :syntax-expansion* `(claim (?n {kind}) ?f)) (?form :syntax-expansion* `{other})}}
-                       :name :app/mc}})
+                       :assert #{{(?form :syntax-expansion* `(claim (?n {kind}) ?f)) (?form :syntax-expansion* `{other})}}}} @name :app/mc)
              (app/mc :k/c :xyz.k/c :k/a)"
         )
     };
@@ -5487,9 +5436,8 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
                   :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
-                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
-                  :name :app/mc})";
-    const CONCEPT: &str = "(claim (:k/a {:x natural}) :xyz.k/a)
+                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
+    const CONCEPT: &str = "(claim :k/a :the xyz.k/a :as {:x natural})
                            (concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
     const SELECT: &str = "(select (?t :k/a {:x ?x}))";
@@ -5532,8 +5480,7 @@ async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() 
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
                   :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
-                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
-                  :name :app/mc})";
+                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
     const CONCEPT: &str = "(concept (?t :k/a {:y ?x}) (?t :c/k ?x))";
     const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
     for (order, document) in [
@@ -6018,8 +5965,7 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
                   :assert #{(?form :syntax-expansion* `(claim (?n {:html any}) ?f))
-                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
-                  :name :app/mc})";
+                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
     const VIEW: &str = "(view/html (?t :k/a [:b ?x]) (?t :c/k ?x))";
     const SELECT: &str = "(select (?t :k/a {:html ?x}))";
     const WRITTEN: &str = "(claim (:k/n natural) :xyz.k/n) (assert (c:1 :k/n 5))";

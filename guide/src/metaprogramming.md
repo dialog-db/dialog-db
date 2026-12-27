@@ -27,9 +27,9 @@ Read it as any rule: where a form `?form` has the shape `(app/greet ?who ?text)`
 (assert (person:ada :app/greeting "Hello"))
 ```
 
-The rule is stored and synced like every other rule. Ben works in the same space on another laptop. After the next sync he can write `app/greet` too. Nothing in Dialog had to change.
+The rule is stored and synced like every other rule. Ben works in the same space on another laptop. After the next sync he can write `app/greet` too.
 
-Ben's text needs no claim of `:app/greeting`. A name in what a rule writes means what its author's claims say, so Ana's rule writes `demo.app/greeting` wherever it is used. A name that none of her claims declares is refused when she writes the rule. If Ben has an `:app/greeting` of his own, claimed for something else, Ana's rule never touches it. To let the user choose the relation, take it as a part of the form:
+Ben can write the form without a claim of `:app/greeting`. A name in what a rule writes means what its author's claims say, so Ana's rule writes `demo.app/greeting` wherever it is used. A name that none of her claims declares is refused when she writes the rule. If Ben has an `:app/greeting` of his own, claimed for something else, the two stay apart. To let the user choose the relation, take it as a part of the form:
 
 ```clj
 (concept (?form :syntax-expansion* `(assert (?who ?relation ?text)))
@@ -43,23 +43,23 @@ A name the form passes means what the text that wrote the form says.
 Reading turns text into forms, and a form is a value like any other. To a rule, each one is a fact:
 
 ```clj
-(form:F :syntax-form (app/greet person:ada "Hello"))
+(form:F :syntax-form `(app/greet person:ada "Hello"))
 ```
 
-The entity `form:F` is the hash of the form, so the same form written in two places is one entity. Nobody writes these facts. The compiler gives them for the forms it is compiling, and they hold for that compile alone, the way a deduced fact holds while its premises do. So they are in no layer, a rule reads them with no `:in`, and nothing that watches a layer ever sees one. The text itself is never stored.
+The backtick quotes the form after it: the value of this fact is the form as written. The entity `form:F` is the hash of the form, so the same form written in two places is one entity.
 
-That is all a rule about syntax needs. It reads `:syntax-form` like a rule reads any relation, and the query engine runs it. Dialog has no separate machinery for macros.
+The compiler gives these facts for the forms it is compiling, and they last for that compile. A rule reads them like any fact in `:memory`, and the query engine runs it like any rule.
 
 ## Patterns
 
-A backtick says that what follows is syntax. Inside it:
+In a rule, a quoted form can have blanks in it, and is then a pattern. Inside the backtick:
 
 - A constant matches itself. `app/greet` matches only `app/greet`.
 - A variable, `?who`, matches any one part and binds it.
 - `... ?rest` takes everything left in a run, and `... _` takes it without a name.
 - A pattern is closed: it matches only when it accounts for every part of the form.
 
-So `` `(app/greet ?who ?text) `` does not match `(app/greet person:ada "Hello" :loud)`, because nothing accounts for `:loud`. A rule that should apply to every use of a word says so with `` `(app/greet ... _) ``, which also fits a use whose parts are named, as in `(app/greet who: person:ada)`.
+So `` `(app/greet ?who ?text) `` does not match `(app/greet person:ada "Hello" :loud)`, because nothing accounts for `:loud`. A rule that should apply to every use of a word says so with `` `(app/greet ... _) ``, which fits whatever the parts are, a struct among them, as in `(app/greet {:who person:ada})`.
 
 A list pattern takes its parts in the order written, and can name what comes last:
 
@@ -77,7 +77,7 @@ Here `?a` collects every asserted fact and `?r` every retracted one, whatever or
 
 A part without `...` is a constant that has to be there. `` `#{:quiet ... ?rest} `` fits a set that holds `:quiet`, and `?rest` is the set of everything else. A variable in a part without `...` is refused: a set has no first member to give it.
 
-Where two parts fit a member, the more specific one takes it. Two parts that are equally specific are refused when the rule is defined. So a set pattern never depends on order, and it matches a set in one way or not at all.
+Where two parts fit a member, the more specific one takes it. Two parts that are equally specific are refused when the rule is defined.
 
 To say something of each member, ask for the members. Each one is then a row, as with any premise:
 
@@ -143,7 +143,7 @@ A rule about syntax can have more premises, like any rule. A test says what kind
 | `:syntax-error*` | it is refused, with a reason, at the part named by `:at` |
 | `:syntax-warning*` | something is reported, and nothing is refused |
 
-A rule may also conclude a relation of its own, which other rules about syntax read. One rule can gather what a form asserts, another what it retracts, and a third can read both and conclude the `induce`. No order is declared anywhere: a rule that reads what another concludes runs after it, as with any two rules.
+A rule may also conclude a relation of its own, which other rules about syntax read. One rule can gather what a form asserts, another what it retracts, and a third can read both and conclude the `induce`. A rule that reads what another concludes runs after it, as with any two rules.
 
 Expanding repeats until no form has an expansion left.
 
@@ -153,11 +153,11 @@ Beside each conclusion the compiler says which rule gave it:
 (?form :syntax-origin* {:concluded ?expansion :rule ?rule})
 ```
 
-A rule or a query can read this. Nobody writes it.
+A rule or a query can read this.
 
 ## Variables of the expansion's own
 
-A variable the pattern binds is replaced by what it bound. Any other variable in an expansion belongs to the expansion, and is new each time the rule is used, so it can never collide with a variable the author wrote.
+A variable the pattern binds is replaced by what it bound. Any other variable in an expansion belongs to the expansion, and is new each time the rule is used.
 
 ```clj
 (claim (:memo/text text) :demo.memo/text)
@@ -186,9 +186,7 @@ Say Ana adds a rule and approves it with the one already there, while Ben, offli
 
 A form can stand as a premise as well. `(app/tall ?who)` in a query, with two expansions, holds where either of them holds, and `(unless (app/tall ?who))` where neither does.
 
-The result never depends on the order rules were written in or arrived in. Two replicas with the same forms and the same rules compile the same records.
-
-A rule added later changes nothing already compiled.
+Two replicas with the same forms and the same rules compile the same records, whatever order the rules arrived in. What is already compiled stays as it is when a rule is added later.
 
 ## Relations on a form
 
@@ -202,7 +200,7 @@ A form can carry relations about itself, written `@key value` among its parts:
   (assert (?item :grocery/done ?flipped)))
 ```
 
-The relation becomes a fact about each definition the form gives. No rule about syntax has to pass it along. A name given this way finds a rule; it is no part of what the rule is. Two rules are the same rule when their stored form is the same.
+The relation becomes a fact about each definition the form gives. A name given this way finds a rule. Two rules are the same rule when their stored form is the same. A rule about syntax takes a name the same way.
 
 ## Who may define what
 
@@ -210,7 +208,7 @@ An operator with a namespace, such as `app/greet`, is open: anyone who can write
 
 Two words are special for now. `view/html` is a library's by its name, and is still refused, because Dialog expands it itself. A host can add a display of its own, such as `view/tui`, and then that word is taken on that host.
 
-Dialog's own written forms could be rules of the same kind. This is what `concept` comes to, written with the map form of `deduce`, since `concept` cannot define itself:
+Dialog's own written forms are built in, and behave as rules of the same kind would. For `concept` the rule is this one, written with the map form of `deduce`:
 
 ```clj
 (deduce
@@ -221,18 +219,12 @@ Dialog's own written forms could be rules of the same kind. This is what `concep
                            :assert #{(?subject ?relation ?value)}}))}})
 ```
 
-In 0.6 they are built in, and behave as these rules would.
-
 ## Stored and synced
 
 A rule about syntax is compiled like any definition. It ends as a primitive `deduce`, with its variables numbered and its premises sorted, and the hash of that is its identity. Ana and Ben can write the same rule with different variable names and store one rule.
 
-A replica that holds only part of a space fetches the rules for the operators it meets, and no others.
+A replica that holds only part of a space fetches the rules for the operators it meets.
 
 A rule can reach a replica that cannot use it, because a newer Dialog wrote it or because it was damaged. That rule is set aside, with a warning at each form it would have expanded. Everything else keeps working.
 
-<div class="aside">
-
-**What is not built yet.** A form that expands to a rule about syntax does not put that rule in force for its own text, only for the next one ([#1796](https://github.com/dialog-db/dialog-db/issues/1796)). An `@name` on a rule about syntax is not stored with it, so changing a rule means retracting the old one and asserting the new ([#1774](https://github.com/dialog-db/dialog-db/issues/1774)).
-
-</div>
+To change a rule, retract the old one and assert the new, also when both have one `@name`. A form that expands to a rule about syntax puts that rule in force from the next text on.

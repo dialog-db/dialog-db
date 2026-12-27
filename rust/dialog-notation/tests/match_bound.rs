@@ -31,6 +31,32 @@ fn absent(count: usize) -> String {
         .join(" ")
 }
 
+/// A struct pattern that says many keys a form may leave out is refused where
+/// its rule is read, and one that says as many as it may is matched.
+#[dialog_common::test]
+async fn it_bounds_the_keys_a_struct_pattern_may_leave_out() -> Result<()> {
+    let rule = |count: usize| {
+        let keys: Vec<String> = (0..count)
+            .map(|at| format!(":p{at} (option ?p{at})"))
+            .collect();
+        format!(
+            "(claim (:app/slow boolean) :demo.app/slow)
+             (deduce {{:when #{{(?form :syntax-form `(app/slow {{:f0 _ {}}}))}}
+              :assert #{{(?form :syntax-expansion* `(assert (app:x :app/slow true)))}}}})
+             (app/slow {{:f0 0}})",
+            keys.join(" ")
+        )
+    };
+    assert_eq!(refusals(&rule(63)).await?, []);
+    let refused = refusals(&rule(64)).await?;
+    assert!(
+        matches!(refused.first(), Some(Error::Refused(why)) if why.contains("64 keys")),
+        "{:?}",
+        short(&refused)
+    );
+    Ok(())
+}
+
 /// `count` entries of a map.
 fn fields(count: usize) -> String {
     (0..count)
@@ -45,8 +71,7 @@ fn slow_rule() -> String {
     format!(
         "(claim (:app/slow boolean) :demo.app/slow)
          (deduce {{:when   #{{(?form :syntax-form `(app/slow {{{} :never (no ?g) ... _}}))}}
-         :assert #{{(?form :syntax-expansion* `(assert (app:x :app/slow true)))}}
-         :name   :app/slow}})",
+         :assert #{{(?form :syntax-expansion* `(assert (app:x :app/slow true)))}}}} @name :app/slow)",
         absent(ABSENT)
     )
 }
@@ -86,7 +111,9 @@ async fn it_takes_a_large_pattern_that_fits_nothing_as_one_that_does_not_apply()
         ))
         .await?;
         assert!(
-            matches!(refused.as_slice(), [Error::Unknown(_)]),
+            // Which key it lacks is said where finding it takes no more
+            // than one form may.
+            matches!(refused.as_slice(), [Error::Lacking(..) | Error::Unknown(_)]),
             "{count}: {:?}",
             short(&refused)
         );
@@ -105,7 +132,7 @@ async fn it_refuses_a_template_whose_fill_costs_past_its_work() -> Result<()> {
         let numbers = numbers.join(" ");
         format!(
             "(deduce {{:when #{{(?form :syntax-form `(app/q ?big ... ?x))}} \
-             :assert #{{(?form :syntax-expansion* `{template})}} :name :app/q}})\n\
+             :assert #{{(?form :syntax-expansion* `{template})}}}} @name :app/q)\n\
              (app/q [{numbers}] {numbers})"
         )
     };

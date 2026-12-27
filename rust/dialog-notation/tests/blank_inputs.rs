@@ -177,7 +177,7 @@ async fn it_says_a_premise_a_syntax_rule_made_of_the_form() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let claims = check(&analyzer, CLAIMS);
     analyzer.applied(&claims);
-    let rule = "(deduce (?f :syntax-expansion* `(?x > _)) :name :app/above \
+    let rule = "(deduce (?f :syntax-expansion* `(?x > _)) @name :app/above \
         (?f :syntax-form `(app/above ?x)))";
     let used = "(deduce (?e :o/r* 1) (?e :c/v ?a) (app/above ?a))";
     let text = format!("{rule} {used}");

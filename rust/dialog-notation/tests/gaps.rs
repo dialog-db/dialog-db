@@ -59,16 +59,16 @@ async fn it_reads_a_derived_keyed_collection_in_another_rules_body() -> Result<(
     assert_eq!(
         rows(&mut notebook, "(select (list:1 :list/at {?key ?item}))").await?,
         [
-            "(app.list.at list:1 Apples: item:a)",
-            "(app.list.at list:1 Bread: item:b)"
+            "(app.list.at {:of list:1 :Apples item:a})",
+            "(app.list.at {:of list:1 :Bread item:b})"
         ],
         "the select reads what the rule derives"
     );
     assert_eq!(
         rows(&mut notebook, "(select (?item :item/listed {:key ?key}))").await?,
         [
-            r#"(concept.item item:a listed: {:key "Apples"})"#,
-            r#"(concept.item item:b listed: {:key "Bread"})"#
+            r#"(concept.item {:of item:a :listed {:key "Apples"}})"#,
+            r#"(concept.item {:of item:b :listed {:key "Bread"}})"#
         ],
         "another rule's body reads what the rule derives"
     );
@@ -112,8 +112,8 @@ async fn it_reads_unless_over_a_concepts_record() -> Result<()> {
         )
         .await?,
         [
-            r#"(concept.item item:b plain: {:title "Bread"})"#,
-            r#"(concept.item item:c plain: {:title "Cheese"})"#
+            r#"(concept.item {:of item:b :plain {:title "Bread"}})"#,
+            r#"(concept.item {:of item:c :plain {:title "Cheese"}})"#
         ]
     );
     Ok(())
@@ -146,7 +146,7 @@ async fn it_reads_unless_over_a_concepts_record_with_a_free_field() -> Result<()
             "(select (?item :item/plain {:title ?title}))"
         )
         .await?,
-        [r#"(concept.item item:c plain: {:title "Cheese"})"#]
+        [r#"(concept.item {:of item:c :plain {:title "Cheese"}})"#]
     );
     Ok(())
 }

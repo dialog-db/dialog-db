@@ -127,7 +127,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     let item = phase::expand_once(&form(GROCERY, "concept")?)
         .map_err(|(_, error)| error)?
         .expect("a step");
-    assert_eq!(item.rule, "concept");
+    assert_eq!(item.rule, "assert");
     let [deduce] = item.forms().try_into().expect("one form");
     assert_eq!(
         deduce,
@@ -273,7 +273,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
     assert_eq!(
         chain(prelude, &form(GROCERY, "concept")?)?,
         [step(
-            "concept",
+            "assert",
             vec![],
             r#"(deduce
                  {:when        #{(?item :grocery/name ?name)
@@ -295,7 +295,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
                       (unless (?name = "milk")))"#)
         )?,
         [step(
-            "concept",
+            "assert",
             vec![],
             r#"[(claim (:demo.grocery/open {:name ?name})
                           {:the :demo.grocery/open :cardinality :one})
@@ -310,7 +310,8 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
 }
 
 /// Dialog has a word for each written form of the agreed spelling and no
-/// other. `assert`, `retract` and `unless` are none: they are the core's.
+/// other. `retract`, `unless` and an `assert` with no premise are none: they
+/// are the core's.
 /// A written form added here, or taken away, is a change to the table in
 /// `src/phase/expand/word.rs`. A view is no word of this table:
 /// `view/html` is a built-in macro.
@@ -325,7 +326,7 @@ fn it_has_a_word_for_each_written_form_and_no_other() -> Result<()> {
         ),
         ("(deduce (?i :a.b/x ?n) (?i :a.b/y ?n))", "deduce"),
         ("(deduce* [(?i :a.b/x ?n)] (?i :a.b/y ?n))", "deduce*"),
-        ("(concept (?i :a.b/x {:n ?n}) (?i :a.b/y ?n))", "concept"),
+        ("(concept (?i :a.b/x {:n ?n}) (?i :a.b/y ?n))", "assert"),
     ] {
         let taken: Vec<String> = chain(&words, &one(written))?
             .into_iter()
@@ -517,7 +518,7 @@ async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Resu
 async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> Result<()> {
     let rule = |conclusions: &str| {
         format!(
-            "(deduce {{:when #{{(?f :syntax-form `(app/twice ?a))}} :assert #{{{conclusions}}} :name :twice}})"
+            "(deduce {{:when #{{(?f :syntax-form `(app/twice ?a))}} :assert #{{{conclusions}}}}} @name :twice)"
         )
     };
     let use_ = "(app/twice (item:1 :grocery/done true))";
@@ -630,8 +631,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
          :assert #{(?f :syntax-expansion* `(effect (_ ?command {:item ?item})
                              (?item ?flag ?was)
                              (?was boolean-not ?flipped)
-                             (assert (?item ?flag ?flipped))))}
-         :name   :grocery/toggle})"#;
+                             (assert (?item ?flag ?flipped))))}} @name :grocery/toggle)"#;
     const USE: &str = "(app/toggle :grocery/done :grocery/toggle!)";
     // Through the analyzer, with the claims alone: the rule is kept, and
     // its use is a rule like any.
@@ -788,7 +788,7 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
                           {:the :demo.grocery/row :of ?item
                            :is {:html [:li
                                        [:input {:type "checkbox" :checked ?done
-                                                :on/change (grocery/toggle! item: ?item)}]
+                                                :on/change (grocery/toggle! {:item ?item})}]
                                        ?name]}})}})"#,
     )?;
     assert_eq!(primitive, written);
@@ -1153,7 +1153,7 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
     let dictionary =
         one("(claim (:doc/index {text entity}) {:the :demo.doc.index :cardinality :one})");
     // The reader reads the record the name is applied to as the call of
-    // its fields, `(:doc/meta text: text)`; the claim shows it back as
+    // its fields, `(:doc/meta {:text text})`; the claim shows it back as
     // the record, and the dictionary as the dictionary.
     let shown = |claim: &Syntax| -> Result<String> {
         Ok(phase::Claim::read(claim)
@@ -1742,7 +1742,7 @@ async fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> 
             .collect();
         format!(
             "(claim (:g/done boolean) :xyz.g/done) (claim (:g/seen integer) :xyz.g/seen)
-             (deduce {{:when #{{(?f :syntax-form `(app/many))}} :assert #{{{}}} :name :many}})
+             (deduce {{:when #{{(?f :syntax-form `(app/many))}} :assert #{{{}}}}} @name :many)
              (app/many)",
             conclusions.join(" ")
         )
@@ -1777,8 +1777,7 @@ async fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> 
 async fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
     let rule = "(claim (:todo/title text) :xyz.todo/title)
         (deduce {:when   #{(?f :syntax-form `(app/nothing ?x))}
-                 :assert #{(?f :syntax-expansion* `(frobnicate ?x))}
-                 :name   :app/nothing})";
+                 :assert #{(?f :syntax-expansion* `(frobnicate ?x))}} @name :app/nothing)";
     let refusals = async |text: &str| -> Result<(Vec<Error>, usize)> {
         let checked = driven::check(&Analyzer::new()?, &format!("{rule}\n{text}")).await?;
         Ok((

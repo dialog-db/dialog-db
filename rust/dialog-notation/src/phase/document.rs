@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::Error;
 use crate::diagnostic::Diagnostic;
-use crate::syntax::{Named, Syntax};
+use crate::syntax::{Named, Syntax, WHILE};
 use crate::written::{Path, Segment};
 
 use super::claim::{Cardinality, Claim, Concept, Defined, Derivation, Relations, Type};
@@ -307,7 +307,7 @@ fn concepts_of(trees: &[Syntax], words: &Words) -> (BTreeSet<String>, Vec<Claim>
 fn derives(tree: &Syntax, words: &Words) -> bool {
     // The steps up to a refusal, bounded as any expansion is.
     let (steps, _) = words.walk(tree);
-    steps.iter().any(|step| step.rule == "concept")
+    steps.iter().any(|step| step.rule == "assert")
 }
 
 /// A form a built-in macro expanded on the way from a tree: the macro,
@@ -342,6 +342,17 @@ fn forms_of(form: &Syntax) -> Vec<Syntax> {
     several(form)
         .map(<[Syntax]>::to_vec)
         .unwrap_or_else(|| vec![form.clone()])
+}
+
+/// The relations the views of `tree` are of, by the name each is written
+/// by: a rule a macro writes beside a view is none.
+fn viewed(tree: &Syntax, words: &Words) -> BTreeSet<String> {
+    let views = traced(tree, words).macroed;
+    let heads = views.iter().filter_map(|(_, view, _)| {
+        let head = view.operand()?.items.first()?;
+        super::fact_parts(head)?.1.as_label().map(String::from)
+    });
+    heads.collect()
 }
 
 /// `tree` traced through `words` ([`Traced`]): which forms a built-in
@@ -472,7 +483,10 @@ fn declare_with(
                         at,
                         (
                             Vec::new(),
-                            Error::Uncardinal(claim.form.to_string(), known.form.to_string()),
+                            Error::Uncardinal(
+                                super::claim::spelled(&claim.form).to_string(),
+                                super::claim::spelled(&known.form).to_string(),
+                            ),
                         ),
                     )),
                     None => match relations.supplants(&claim) {
@@ -666,9 +680,10 @@ fn infer(
     }
     for (at, Expanded { cores, claims }) in &expanded {
         let (at, tree) = (*at, &trees[*at]);
-        // A display macro's form is a view.
-        let view = words.walked(tree).steps.iter().any(|step| step.builtin);
+        let viewed = viewed(tree, words);
         for core in cores {
+            let name = core.key("name").and_then(Syntax::as_label);
+            let view = name.is_some_and(|name| viewed.contains(name));
             let declared = owned(claims, core);
             let concept = declare_concept(tree, core, declared, view, relations);
             if let Ok(found) = &concept {
@@ -956,8 +971,8 @@ fn equates_left(tree: &Syntax) -> bool {
             }
             let left = matches!(
                 (&**operator, operand.items.as_slice()),
-                (Syntax::Tuple(_) | Syntax::Map(_), [Syntax::Reference(equal), Syntax::Variable(_)])
-                    if equal == "="
+                (left, [Syntax::Reference(equal), Syntax::Variable(_)])
+                    if equal == "=" && super::is_composite(left)
             );
             left || equates_left(operator)
                 || operand
@@ -983,10 +998,9 @@ fn equated_right(tree: &Syntax) -> Syntax {
             if matches!(tree.applies(), Some(crate::primitive::QUASIQUOTE | "quote")) {
                 return tree.clone();
             }
-            if let (
-                Syntax::Tuple(_) | Syntax::Map(_),
-                [Syntax::Reference(equal), variable @ Syntax::Variable(_)],
-            ) = (&**operator, operand.items.as_slice())
+            if let (left, [Syntax::Reference(equal), variable @ Syntax::Variable(_)]) =
+                (&**operator, operand.items.as_slice())
+                && super::is_composite(left)
                 && equal == "="
                 && operand.terms.is_empty()
             {
@@ -1035,7 +1049,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             continue;
         }
         let about_syntax = || {
-            let rule = matches!(tree.applies(), Some("deduce" | "concept"));
+            let rule = matches!(tree.word(), Some("deduce" | WHILE));
             (rule && reads_form(tree)).then(|| about_syntax(tree))
         };
         if let Some(error) = super::core::unwritten(tree).or_else(about_syntax) {
@@ -1149,11 +1163,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         let Some(operand) = tree.operand() else {
             continue;
         };
-        let premises: Vec<Syntax> = match tree.applies() {
+        let premises: Vec<Syntax> = match tree.word() {
             Some("select") => operand.items.clone(),
-            Some("concept" | "deduce" | "induce" | "assert" | "retract")
-                if operand.items.first().is_some_and(is_fact) =>
-            {
+            Some(WHILE | "deduce" | "induce") if operand.items.first().is_some_and(is_fact) => {
                 operand.items.get(1..).unwrap_or_default().to_vec()
             }
             // An effect's head is a premise, and so is each part of its
@@ -1178,7 +1190,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             }
             // The map form, `(deduce {:when #{…} :assert #{…}})`: the
             // members of its `:when`.
-            Some("concept" | "deduce" | "induce") => match when_of(operand) {
+            Some(WHILE | "deduce" | "induce") => match when_of(operand) {
                 Some(Syntax::Map(members)) => {
                     members.iter().map(|(_, member)| member.clone()).collect()
                 }
@@ -1187,20 +1199,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
             _ => continue,
         };
-        // What an effect or an `induce` reads is not closed, so a constant
-        // tied to a variable of another type is refused here.
-        let mistyped = || match tree.applies() {
-            Some("effect" | "induce") => super::closure::mistyped(&premises).err(),
-            _ => None,
-        };
-        match super::closure::self_held(&premises) {
-            Ok(()) => {
-                let errors = mistyped().into_iter().flatten();
-                contradicted.extend(errors.map(|error| (at, error)));
-            }
-            Err(errors) => {
-                refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));
-            }
+        if let Err(errors) = super::closure::self_held(&premises) {
+            refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));
         }
     }
     // A list or a record equated to a variable, `([:h1 ?t] = ?h)`, is read as the
@@ -1225,13 +1225,40 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     // about syntax is a template.
     let mut claimed: Option<Relations> = None;
     for (at, tree) in trees.iter_mut().enumerate() {
-        let defines = matches!(tree.applies(), Some("concept" | "deduce" | "induce"));
+        if tree.applies() == Some(EFFECT)
+            && !refused.iter().any(|(held, _)| *held == at)
+            && tree
+                .operand()
+                .and_then(|operand| operand.items.first())
+                .is_some_and(is_fact)
+        {
+            match super::closure::closed_effect(tree) {
+                Ok(closed) => *tree = closed,
+                Err(errors) => {
+                    contradicted.extend(errors.into_iter().map(|error| (at, error)));
+                }
+            }
+            continue;
+        }
+        let defines = matches!(tree.word(), Some(WHILE | "deduce" | "induce"));
         if !defines || refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
         match crate::view::shape::spread::collapsed(tree) {
             Ok(read) => *tree = read,
             Err(error) => refused.push((at, (Vec::new(), error.into()))),
+        }
+        // A rule written as a map is closed over its `:when` as one with
+        // its premises in a row is below.
+        if matches!(tree.applies(), Some("deduce" | "induce"))
+            && !refused.iter().any(|(held, _)| *held == at)
+        {
+            match super::closure::closed_core(tree) {
+                Ok(closed) => *tree = closed,
+                Err(errors) => {
+                    contradicted.extend(errors.into_iter().map(|error| (at, error)));
+                }
+            }
         }
         // A head term a chain of the body's equalities ties to a constant
         // is that constant, `{:display ?d}` with `(?d = :tui)` is
@@ -1240,7 +1267,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             .operand()
             .and_then(|operand| operand.items.first())
             .is_some_and(is_fact);
-        if agreed_head && matches!(tree.applies(), Some("concept" | "deduce")) {
+        if agreed_head && matches!(tree.word(), Some(WHILE | "deduce")) {
             // A number written out tied to a variable read as two number
             // types is refused before the closure makes it the constant
             // of every read (`super::resolve::tied_across_number_types`).
@@ -1275,7 +1302,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             // beside an `unless`, keeps them: they are what must hold.
             let holds = |tree: &Syntax| {
                 tree.operand().is_some_and(|operand| {
-                    operand.items[1..]
+                    operand
+                        .premises()
                         .iter()
                         .any(|premise| premise.applies() != Some("unless"))
                 })

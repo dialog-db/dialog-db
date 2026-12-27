@@ -1215,7 +1215,7 @@ async fn it_reads_a_listing_in_an_induce_and_in_a_view() -> Result<()> {
             &["t:1"],
         ),
         (
-            format!("(induce when: #{{{read} {listed}}} assert: #{{(?t :out/v* :seen)}})"),
+            format!("(induce {{:when #{{{read} {listed}}} :assert #{{(?t :out/v* :seen)}}}})"),
             seen,
             &["t:1"],
         ),

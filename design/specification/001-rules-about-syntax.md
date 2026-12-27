@@ -94,8 +94,7 @@ says what it is:
 
 | Node | Fields | Written as |
 | ---- | ------ | ---------- |
-| `:application` | `operator`, a node, and `operand`, a `:parameters` node | `(app/greet …)` |
-| `:parameters` | `items`, a list of nodes, and `terms`, a map from a label to a node | the parts of an application |
+| `:application` | `operator`, a node, and `operand`, a list of nodes | `(app/greet …)` |
 | `:variable` | `name`, text | `?who` |
 | `:blank` | none | `_` |
 | `:constant` | `value` | `"Hello"`, `42`, `true`, `:open`, `person:ada` |
@@ -116,7 +115,7 @@ As built, each taken by an agent and open until Irakli confirms it:
 - The rest node is an application whose operator is the reference `...`, with
   the form after it as its one operand: `... ?premises` and `(... ?premises)`
   are one node. No form is named `...`, so nothing else is written that way.
-- A `...` with nothing after it, before a closing bracket, a label or the end,
+- A `...` with nothing after it, before a closing bracket or the end,
   takes a blank: `(todo ?t ...)` reads as `(todo ?t ... _)`, and is printed so.
 - Among the entries of a map, `...` stays a key with its value, as in
   `{:author ?who ... ?rest}`. An entry is one unit already, and a map is
@@ -128,9 +127,8 @@ For example, the reader reads `(app/greet person:ada "Hello")` as this tree:
 ```clj
 {:type     :application
  :operator {:type :reference :name app/greet}
- :operand  {:type  :parameters
-            :items [{:type :constant :value person:ada}
-                    {:type :constant :value "Hello"}]}}
+ :operand  [{:type :constant :value person:ada}
+            {:type :constant :value "Hello"}]}
 ```
 
 The reader gives the database two kinds of facts, in a layer that exists while

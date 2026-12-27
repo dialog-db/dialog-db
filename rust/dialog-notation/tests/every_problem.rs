@@ -234,7 +234,7 @@ fn it_says_every_contradiction() -> Result<()> {
     for form in [
         "(select (?c :c/n ?n) %)",
         "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
-        "(concept (?c :it/is {:n ?n}) (?c :c/n ?n) %)",
+        "(concept (?c :xyz.it/is {:n ?n}) (?c :c/n ?n) %)",
     ] {
         for order in orders(&premises) {
             let document = form.replace('%', &order.join(" "));
@@ -342,7 +342,7 @@ fn it_says_what_stands_beside_a_contradiction() -> Result<()> {
     for form in [
         "(select (?c :c/n ?n) %)",
         "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
-        "(concept (?c :it/is {:n ?n}) (?c :c/n ?n) %)",
+        "(concept (?c :xyz.it/is {:n ?n}) (?c :c/n ?n) %)",
     ] {
         assert_refused(
             form,

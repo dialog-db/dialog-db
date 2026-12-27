@@ -136,40 +136,19 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
             assert!(error.is_none(), "{form}: {error:?}");
         }
     }
-    for (at, attributes) in [
-        (0, ":on :a/title"),
-        (2, ":name :a/copy"),
-        (3, ":name :a/copy"),
-        (6, ":name :a/copy"),
-    ] {
-        let form = form(at, attributes);
-        let error = refused(&form)?;
-        assert!(error.is_none(), "{form}: {error:?}");
-    }
-    for name in [":a/copy", "5", r#""n""#, "_"] {
-        let form = form(0, &format!(":name {name}"));
-        let error = refused(&form)?;
-        assert!(
-            matches!(&error, Some(Error::NameWithin(said)) if said == name),
-            "{form}: {error:?}"
-        );
-    }
-    for at in [2, 3, 6] {
-        for name in ["5", r#""n""#, "_"] {
+    let on = form(0, ":on :a/title");
+    let error = refused(&on)?;
+    assert!(error.is_none(), "{on}: {error:?}");
+    // A rule's name is said of it, `@name`, and is no part of any.
+    for at in [0, 2, 3, 6] {
+        for name in [":a/copy", "5", r#""n""#, "_"] {
             let form = form(at, &format!(":name {name}"));
             let error = refused(&form)?;
             assert!(
-                matches!(&error, Some(Error::Unnamed(key, said)) if key == "name" && said == name),
+                matches!(&error, Some(Error::NameWithin(said)) if said == name),
                 "{form}: {error:?}"
             );
         }
-        let form = form(at, ":name :a/copy :name :a/other");
-        let error = refused(&form)?;
-        assert!(
-            matches!(&error, Some(Error::Refused(said))
-                if said.contains("name") && said.contains("twice")),
-            "{form}: {error:?}"
-        );
     }
 
     let mut notebook = Notebook::open().await?;
@@ -194,7 +173,8 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
 }
 
 /// A rule about syntax is written as a `deduce`, and is held to the same: it
-/// takes a name and a description, and an attribute nothing reads refuses it.
+/// takes a description, and an attribute nothing reads refuses it, a name
+/// among its keys too: that is said of it, `@name`.
 #[dialog_common::test]
 async fn it_refuses_an_attribute_on_a_rule_about_syntax_that_nothing_reads() -> Result<()> {
     let form = |attributes: &str| {
@@ -251,63 +231,64 @@ async fn it_refuses_an_attribute_on_a_rule_about_syntax_that_nothing_reads() -> 
         let error = read(&form).await?;
         assert!(error.as_ref().is_some_and(is), "{form}: {error:?}");
     }
-    for attributes in ["", ":name :copied", ":name :a/copied"] {
-        let form = format!("{} (demo/copied z:1)", form(attributes));
+    for name in [":copied", ":a/copied", "5"] {
+        let form = format!("{} (demo/copied z:1)", form(&format!(":name {name}")));
+        let error = read(&form).await?;
+        assert!(
+            matches!(&error, Some(Error::NameWithin(said)) if said == name),
+            "{form}: {error:?}"
+        );
+    }
+    for said in ["", " @name :copied", " @name :a/copied"] {
+        let rule = form("");
+        let form = format!("{}{said}) (demo/copied z:1)", &rule[..rule.len() - 1]);
         let error = read(&form).await?;
         assert!(error.is_none(), "{form}: {error:?}");
     }
     Ok(())
 }
 
-/// The name of a `deduce` is stored nowhere, so its author is told so where
-/// it is another than the relation it derives into, by which a concept names
-/// its own. Of a concept nothing is said.
+/// A `deduce` that says its name among its parts is refused, in every way of
+/// writing one, at the name, in words that show where a name goes. One that
+/// says it there is taken, and so is a concept, whose rule Dialog itself calls
+/// by the relation it derives.
 #[dialog_common::test]
-fn it_warns_of_a_name_on_a_deduce_that_is_not_stored() -> Result<()> {
+fn it_refuses_a_name_among_the_parts_of_a_deduce() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     analyzer.applied(&check(&analyzer, CLAIMS));
-    let told = |form: &str| -> Vec<String> {
-        for checked in [check(&analyzer, form), check_forms(&analyzer, form)] {
-            assert_eq!(checked.refusals().count(), 0, "{form}");
-            let said = checked.diagnostics().iter();
-            let said: Vec<_> = said.map(|said| said.message.clone()).collect();
-            if !said.is_empty() {
-                return said;
+    let forms = |name: &str| {
+        [
+            format!("(deduce (?t :out/text* ?x) {name} (?t :a/title ?x))"),
+            format!("(deduce* [(?t :out/text* ?x)] {name} (?t :a/title ?x))"),
+        ]
+    };
+    let core = "{:when #{(?t :a/title ?x)} :assert #{(?t :out/text* ?x)}";
+    // The relation it derives into is no better a name.
+    for name in [":a/z", ":out/text*"] {
+        let mut refused: Vec<String> = forms(&format!(":name {name}")).into();
+        refused.push(format!("(deduce {core} :name {name}}})"));
+        refused.push(format!("(deduce {core}}} name: {name})"));
+        for form in refused {
+            for checked in [check(&analyzer, &form), check_forms(&analyzer, &form)] {
+                assert!(checked.steps().is_empty(), "{form}");
+                let refusals: Vec<_> = checked.refusals().collect();
+                assert_eq!(refusals.len(), 1, "{form}: {refusals:?}");
+                assert!(
+                    matches!(&refusals[0].refusal, Some(Error::NameWithin(said)) if said == name),
+                    "{form}: {refusals:?}"
+                );
+                assert!(refusals[0].message.contains("@name"), "{refusals:?}");
+                let at = refusals[0].span.and_then(|span| span.text(&form));
+                assert_eq!(at, Some(name), "{form}");
             }
         }
-        Vec::new()
-    };
-    for (form, warned) in [
-        (
-            "(deduce (?t :out/text* ?x) :name :a/z (?t :a/title ?x))",
-            true,
-        ),
-        (
-            "(deduce* [(?t :out/text* ?x)] :name :a/z (?t :a/title ?x))",
-            true,
-        ),
-        (
-            "(deduce {:when #{(?t :a/title ?x)} :assert #{(?t :out/text* ?x)} :name :a/z})",
-            true,
-        ),
-        (
-            "(deduce (?t :out/text* ?x) :name :out/text* (?t :a/title ?x))",
-            false,
-        ),
-        ("(deduce (?t :out/text* ?x) (?t :a/title ?x))", false),
-        ("(concept (?t :app.k/copy ?x) (?t :a/title ?x))", false),
-        (
-            "(concept (?t :app.k/copied {:x ?x}) (?t :a/title ?x))",
-            false,
-        ),
-    ] {
-        let said = told(form);
-        assert_eq!(said.len(), usize::from(warned), "{form}: {said:?}");
-        assert!(
-            said.iter()
-                .all(|said| said.contains("`:name :a/z`, is not stored")),
-            "{form}: {said:?}"
-        );
+        let mut taken: Vec<String> = forms(&format!("@name {name}")).into();
+        taken.push(format!("(deduce {core}}} @name {name})"));
+        taken.push("(concept (?t :app.k/copy ?x) (?t :a/title ?x))".into());
+        for form in taken {
+            let checked = check(&analyzer, &form);
+            assert!(checked.diagnostics().is_empty(), "{form}");
+        }
     }
     Ok(())
 }
@@ -2126,8 +2107,8 @@ async fn it_names_the_retraction_that_took_the_fitting_definition() -> Result<()
 #[dialog_common::test]
 async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
     let write = "(deduce (?t :out/s* ?v) (?t :app.k/r {:a ?v}))";
-    let of_r = "(claim (:k/r {:a [:done :todo]}) :app.k/r)";
-    let of_w = "(claim (:k/w [:done :todo]) :app.k/w)";
+    let of_r = "(claim :k/r :the app.k/r :as {:a [:done :todo]})";
+    let of_w = "(claim :k/w :the app.k/w :as [:done :todo])";
     for (concepts, write, claims) in [
         (
             "(concept (?x :app.k/r {:a ?v}) (?x :c/s ?v))",
@@ -2144,7 +2125,7 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
             "(concept (?x :app.k/r {:a ?v :n ?n :any ?any})
                (?x :c/s ?v) (?x :c/n ?n) (?x :c/any ?any))",
             write,
-            vec!["(claim (:k/r {:a [:done :todo] :any any :n natural}) :app.k/r)"],
+            vec!["(claim :k/r :the app.k/r :as {:a [:done :todo] :any any :n natural})"],
         ),
         // Two definitions, each of some of the cases.
         (
@@ -2156,7 +2137,7 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
         (
             "(concept (?x :app.k/c ?v) (?x :c/s ?v)) (concept (?x :app.k/r {:a ?v}) (?x :app.k/c ?v))",
             write,
-            vec![of_r, "(claim (:k/c [:done :todo]) :app.k/c)"],
+            vec![of_r, "(claim :k/c :the app.k/c :as [:done :todo])"],
         ),
     ] {
         let mut program = format!("{concepts} {write}");
@@ -2171,14 +2152,14 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
                 "{program}: {error:?}"
             );
             let said = format!(
-                "no claim says the type of the concept ?v is read through: write one before it, \
-                 `{claim}`"
+                "no claim says the type of the relation ?v is read through: write one before its \
+                 rule, `{claim}`"
             );
             assert!(format!("{error:#}").contains(&said), "{error:#}");
             // Read by the name the claim gives it.
             let named = claim
                 .split(['(', ' '])
-                .nth(3)
+                .nth(2)
                 .expect("a claim names a relation");
             let full = named.replace(":k/", ":app.k/");
             program = format!(
@@ -2204,7 +2185,7 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
         (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
         (concept (?t :app.todo/item {:state ?s}) (?t :todo/state ?s))
         (deduce (?t :todo/shown* ?s) (?t :app.todo/item {:state ?s}))";
-    let claim = "(claim (:todo/item {:state [:open :done]}) :app.todo/item)";
+    let claim = "(claim :todo/item :the app.todo/item :as {:state [:open :done]})";
     let error = refused(example)?;
     assert!(
         matches!(&error, Some(Error::Unlisted(unlisted))
