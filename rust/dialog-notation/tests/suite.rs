@@ -124,6 +124,8 @@ mod float_members;
 mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
+#[path = "folds_over_the_head.rs"]
+mod folds_over_the_head;
 #[path = "form_values.rs"]
 mod form_values;
 #[path = "forms.rs"]
@@ -136,6 +138,8 @@ mod fresh;
 mod gaps;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "guarded_cases.rs"]
+mod guarded_cases;
 #[path = "guide_adapting.rs"]
 mod guide_adapting;
 #[path = "guide_channels.rs"]
@@ -402,6 +406,8 @@ mod shared_reads;
 mod signature;
 #[path = "sized.rs"]
 mod sized;
+#[path = "sized_conclusions.rs"]
+mod sized_conclusions;
 #[path = "sized_members.rs"]
 mod sized_members;
 #[path = "sized_numbers.rs"]
