@@ -59,6 +59,8 @@ The list was asked for nothing, and answers:
 (item:3 :grocery/item {:done false :name "Rye bread" :shop "Bakery"})
 ```
 
+The rye bread is what this week's list had on it already.
+
 <figure class="dg">
 <svg class="dg" viewBox="0 0 640 190" width="640" height="190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The recipe app's facts on the left, the grocery list's rules and view on the right, and the rules between them that derive grocery names and shops from dinners and recipes">
 <defs><marker id="adapt-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
@@ -141,7 +143,14 @@ So the item should be an entity that stands for one dinner's need of one food. [
 
 The same record always gives the same entity, so the need of `dinner:1` for flour is one item however often it is asked for, on any device. The need of `dinner:2` for flour is another.
 
-Bob retracts the first two rules and writes these. The list shows the same three lines for Saturday's pancakes. Bob ticks the flour, and the fact is about the need. Next week's pancakes put flour on the list not done, because that is a need nobody has ticked.
+Written beside the first two rules, these would give the list a second line for each food, because a rule written again in other words is another rule, and the first two are still in force. A rule is changed by taking the old one back. Every definition has a name, a hash of what it means, which Dialog gives when the text is applied, and a rule is retracted by it:
+
+```clj
+(retract rule:D8QfmJSVCF8Jquw3rHzWCFS6WQPJLM8yyHQSHe1FBeSe)
+(retract rule:2uNnz7RecNkXgYELXci4NbYyaeWPaet4keJf4FQ6GD5J)
+```
+
+The list shows the same three lines for Saturday's pancakes. Bob ticks the flour, and the fact is about the need. Next week's pancakes put flour on the list not done, because that is a need nobody has ticked.
 
 The fix was not in the grocery list and not in the recipe app. It was in the rules between them, which are the only place that knows what a dinner's ingredient has to do with a line on a list.
 
@@ -149,7 +158,7 @@ The fix was not in the grocery list and not in the recipe app. It was in the rul
 
 One effect of the list does not carry over. [Clear](./commands.md#one-command-many-writes) takes an item off the list by retracting its name and its shop. A need's name and shop are derived, and there is nothing stored to retract. So clear takes back the only stored fact the need has, its tick, and the flour Bob just bought is on the list again, not done.
 
-What it means to clear a need is for the join to say, like everything else about a need. A command may have [more than one effect](./channels.md#an-effect-that-asks-for-more), so Bob adds one to the clear, and a condition to the first of his rules:
+What it means to clear a need is for the join to say, like everything else about a need. A command may have [more than one effect](./channels.md#an-effect-that-asks-for-more), so Bob adds one to the clear. He also replaces the first of his rules with one that has a condition more, taking the old one back by its name:
 
 ```clj
 (claim :grocery/got :the demo.grocery/got :as boolean)
@@ -159,6 +168,8 @@ What it means to clear a need is for the join to say, like everything else about
   (?item :grocery/need _)
   (?item :grocery/shop ?shop :grocery/done true)
   (assert (?item :grocery/got true)))
+
+(retract rule:AVLVG1EciS8q2BDWAjBpF6e31D5aLsRDn6LHXWHjGjtE)
 
 ; One dinner's need of one food, until it is got.
 (assert (?item :grocery/need {:dinner ?dinner :food ?food})

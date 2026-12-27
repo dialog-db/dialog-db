@@ -8,7 +8,10 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
+use dialog_notation::{Analyzer, Step};
 
+#[path = "support/driven.rs"]
+mod driven;
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -117,6 +120,11 @@ const GOT: &str = r#"
 /// The condition the first of the rules gains: a need that is got is no
 /// need.
 const UNLESS: &str = "(unless (?item :grocery/got true))";
+
+/// The names of the two food rules and of the rule that makes a need.
+const FOOD_NAME_IS: &str = "rule:D8QfmJSVCF8Jquw3rHzWCFS6WQPJLM8yyHQSHe1FBeSe";
+const FOOD_SHOP_IS: &str = "rule:2uNnz7RecNkXgYELXci4NbYyaeWPaet4keJf4FQ6GD5J";
+const NEED_IS: &str = "rule:AVLVG1EciS8q2BDWAjBpF6e31D5aLsRDn6LHXWHjGjtE";
 
 const LINES: &str = "(select (?item :grocery/item ?line))";
 const BREAD: &str = r#"(item:3 :grocery/item {:done false :name "Rye bread" :shop "Bakery"})"#;
@@ -270,6 +278,73 @@ async fn it_cannot_clear_a_need_with_the_lists_own_effect() -> Result<()> {
     .await?;
     run(&mut notebook, "(:grocery/clear! {:shop shop:market})").await?;
     assert_eq!(needed(&mut notebook).await?, all([false, false, false]));
+    Ok(())
+}
+
+/// The names of the rules `text` defines, in the order it writes them.
+async fn rules(text: &str) -> Result<Vec<String>> {
+    let checked = driven::check(&Analyzer::new()?, text).await?;
+    assert_eq!(checked.refusals().count(), 0, "{text}");
+    let named = checked.steps().iter().filter_map(|step| match step {
+        Step::Deduce(rule) => Some(rule.this().to_string()),
+        _ => None,
+    });
+    Ok(named.collect())
+}
+
+/// The whole chapter on one repository, in the order Bob does it. A rule
+/// written again is another rule, so each change retracts the old rule by
+/// its name: the food rules for the need rules, and the rule that makes a
+/// need for the one that leaves out what is got.
+#[dialog_common::test]
+async fn it_changes_a_rule_by_retracting_the_old_one_by_name() -> Result<()> {
+    let before = format!("{LIST} {CLEAR} {RECIPES}");
+    let known = rules(&before).await?;
+    let mut notebook = kitchen(&format!("{CLEAR} {FOOD}")).await?;
+    assert_eq!(flour(&mut notebook).await?, "food:flour");
+
+    // Written beside the food rules, the need rules give a second line
+    // for each food.
+    let food: Vec<String> = (rules(&format!("{before} {FOOD}")).await?.into_iter())
+        .filter(|name| !known.contains(name))
+        .collect();
+    assert_eq!(food, [FOOD_NAME_IS, FOOD_SHOP_IS]);
+    run(&mut notebook, NEED).await?;
+    assert_eq!(run(&mut notebook, LINES).await?.len(), 7);
+    run(
+        &mut notebook,
+        &format!("(retract {FOOD_NAME_IS})\n(retract {FOOD_SHOP_IS})"),
+    )
+    .await?;
+    assert_eq!(needed(&mut notebook).await?, all([false, false, false]));
+    let item = flour(&mut notebook).await?;
+    assert!(item.starts_with("id:"), "{item}");
+
+    // The rule that makes a need, replaced by the one with `unless`.
+    let need = (rules(&format!("{before} {NEED}")).await?.into_iter())
+        .find(|name| !known.contains(name))
+        .context("the need rule")?;
+    assert_eq!(need, NEED_IS);
+    let closed = "entity-from ?item))";
+    let start = NEED.find("; One dinner").context("the first rule")?;
+    let end = NEED.find(closed).context("its end")? + closed.len();
+    let mended = NEED[start..end].replace(closed, &format!("entity-from ?item)\n  {UNLESS})"));
+    run(
+        &mut notebook,
+        &format!("{GOT}\n(retract {NEED_IS})\n{mended}"),
+    )
+    .await?;
+    assert_eq!(needed(&mut notebook).await?, all([false, false, false]));
+    run(
+        &mut notebook,
+        &format!("(:grocery/toggle! {{:item {item}}})"),
+    )
+    .await?;
+    run(&mut notebook, "(:grocery/clear! {:shop shop:market})").await?;
+    assert_eq!(
+        needed(&mut notebook).await?,
+        [("Eggs".to_string(), false), ("Milk".to_string(), false)]
+    );
     Ok(())
 }
 

@@ -4,7 +4,7 @@ With Alice in the list, Bob's phone knows something that is no business of her l
 
 So far a fact had one place to be. This chapter gives it three, and uses the second.
 
-It is Saturday, and nothing on the list is bought yet: butter from the market, rye bread and flour from the bakery.
+It is a new week, and nothing on the list is bought yet: butter from the market, rye bread and flour from the bakery.
 
 ## Where a fact is kept
 

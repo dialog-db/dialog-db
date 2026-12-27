@@ -2,7 +2,7 @@
 
 Bob has a list that draws itself on his phone. A grocery list for one person is a note. The reason to build it this way is the second person: Alice wants to add the things she is out of, from her laptop, and see what Bob has already picked up.
 
-The last three chapters ran on one phone, and no part of the app ran anywhere else. That stays so. Alice gets her own copy of the list, on her own device, and the two copies are brought into agreement through a remote peer that stores blocks and runs nothing. [Identity](./identity.md) and [Sync](./sync.md) say how that works underneath. This chapter says who is who, what reaches Alice, and what two people writing at once do to the app Bob built.
+The last three chapters ran on one phone, and no part of the app ran anywhere else. That stays so. Alice's laptop gets its own copy of what Bob built and the two copies are brought into agreement through a remote peer that stores blocks and runs nothing. [Identity](./identity.md) and [Sync](./sync.md) say how that works underneath. This chapter says who is who, what reaches Alice, and what two people writing at once do to the app Bob built.
 
 ## Who is who
 
@@ -51,11 +51,11 @@ Dialog has no user accounts. It has keys, and an app with more than one person i
 
 ## Whose list it is
 
-Alice's laptop made the repository, so the repository's first permission is to Alice, for everything. Bob is in it because Alice's persona signed a permission to his: *Bob may read and write the grocery list*. That was the whole invitation. The remote peer the two of them sync through was told nothing about it beforehand. When Bob's phone pushes what he built, the remote checks the chain of signatures, from the repository to Alice to Bob to the phone that is asking, before it stores a block (see [Capabilities](./identity.md#capabilities)).
+Alice's laptop made the repository, so the repository's first permission is to Alice, for everything. Bob is in it because Alice's persona signed a permission to his: *Bob may read and write the grocery list*. That was the whole invitation. The remote peer the two of them sync through was told nothing about it beforehand. When Bob's phone pushes what he built, a remote that checks permissions follows the chain of signatures, from the repository to Alice to Bob to the phone that is asking, before it stores a block (see [Capabilities](./identity.md#capabilities)).
 
 The permission is to Bob's persona, so it holds for a laptop of his as well as his phone, without Alice doing anything twice.
 
-Bob's phone has pushed. Alice's laptop, which has not looked at the list since making it, **pulls**.
+Bob's phone has pushed. Alice's laptop **pulls**.
 
 ## What arrives
 
@@ -67,7 +67,7 @@ A pull brings the repository's facts. The groceries are facts, so they arrive. S
 | The rule that derives a line of the list | there: a rule is stored as facts, in the same tree |
 | The effects that receive toggle, add, rename and clear | there, for the same reason |
 
-Her laptop was never given the rule or the effects as text. This week the list has two things on it, both from the bakery. It asks for the lines, and gets them:
+Her laptop was never given the rule or the effects as text. Each week's list starts over, and this week's has two things on it, both from the bakery. It asks for the lines, and gets them:
 
 ```clj
 (select (?item :grocery/item ?line))
@@ -89,7 +89,7 @@ The command was invoked on her laptop, and the effect that received it is the on
 Bob did not ship Alice a program and then some data for it to open. What the list *does* came with what the list *holds*. When Bob adds a rule tomorrow, Alice's next pull brings it, and her list answers as his does.
 
 <!-- #1558: claims are text an app loads until they are stored and synced. -->
-What her laptop does read as text are the claims, which give the relations the short names a question is asked in, and the views. They come with the app that Alice opened to see the list.
+A view that is one row is a rule, and arrives like one. What her laptop reads as text are the claims, which give the relations the short names a question is asked in, and the views that spread rows, which are compiled where they are drawn. Those come with the app that Alice opened to see the list.
 
 ## Two people, one list
 
@@ -166,6 +166,6 @@ Until now there was one place a fact could be: the repository, which is stored a
 
 <div class="aside">
 
-**Implementations.** What a pull brings, and what the two replicas come to, are run by [`dialog-notation/tests/guide_sharing.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_sharing.rs). Peers, profiles and sessions are in [`dialog-peer`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-peer), and a profile's own type in [`dialog-effects/src/authority.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-effects/src/authority.rs).
+**Implementations.** What a pull brings, and what the two replicas come to, are run by [`dialog-notation/tests/guide_sharing.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_sharing.rs). Peers and sessions are in [`dialog-peer`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-peer), and a profile's own type in [`dialog-effects/src/authority.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-effects/src/authority.rs).
 
 </div>

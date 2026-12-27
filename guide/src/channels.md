@@ -120,7 +120,7 @@ loop {
 }
 ```
 
-`quote` and `apply` are the host's own: one takes the two members out of the record, the other checks a text and applies it, as the host does for a tap on the page. A reader keeps its place. Each turn that wrote to the channel is kept until every reader has passed it, so a loop that was busy gets every quote it missed, once, oldest first. A channel is not stored. A quote written while the app was closed, or on a device whose host reads no `channel:prices`, reaches nobody, and that item has no price until someone asks again.
+`quote` and `apply` are the host's own: one takes the two members out of the record, the other checks a text and applies it, as the host does for a tap on the page. A reader keeps its place. Each turn that wrote to the channel is kept until every reader has passed it, so a loop that was busy gets every quote it missed, once, oldest first. While nobody is reading, the channel keeps the facts of its latest turn alone, so a host that starts reading late finds the last quote and none before it. A channel is not stored, and what it held is gone when the app closes.
 
 The host does its work, which here is a request to a price service, and then it does *not* write the price into the repository. It says what happened, the way a page says that a checkbox changed: it invokes a command.
 

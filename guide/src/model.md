@@ -1,6 +1,6 @@
 # The Data Model
 
-The chapters so far followed one fact down to bytes and across to another device. This chapter and the ones after it go the other way. They build the grocery list as an app, one idea at a time, and each idea is there because the app needs it: the data first, then commands that change it, a view that shows it, Alice joining, and what her joining asks of the data.
+The chapters so far followed one fact down to bytes and across to another device. This chapter and the ones after it go the other way. They build the grocery list as an app, one idea at a time, and each idea is there because the app needs it: the data first, then commands that change it, a view that shows it, Alice on her laptop, and what a second writer asks of the data.
 
 Everything is written in Dialog's notation, which is text an app hands to Dialog. Each example on this page is run by a test, and each answer shown is what the test sees.
 

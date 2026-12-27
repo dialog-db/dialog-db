@@ -189,7 +189,7 @@ A view is a rule that concludes a tree. The view layer is whatever keeps a selec
 
 So the app is not a program that walks the data and paints it. It is the rules that say what follows from the groceries, three of them concluding markup, the effects that say what a request means, and a page that applies edits.
 
-So far there is one phone and one person. The next chapter invites Alice.
+So far there is one phone and one person. The next chapter brings in Alice.
 
 ## The forms so far
 
