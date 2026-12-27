@@ -85,6 +85,10 @@ pub const SEARCH_BOUND: usize = 1024;
 /// which.
 const HOLE: &str = "?";
 
+/// The slot of a [`Body`] that holds the relation a premise names. A variable's
+/// name holds no space.
+const RELATION: &str = "the relation";
+
 /// What canonical names start with.
 const PREFIX: &str = "~";
 
@@ -1285,6 +1289,39 @@ pub(crate) fn shape(premise: &Premise) -> Vec<u8> {
     premise_key(holed).unwrap_or_else(|| format!("{holed:?}").into_bytes())
 }
 
+/// What `premise` is with its variables and the relation it names left out, and
+/// that relation as a variable no rule can name. A premise that names none is
+/// its [`shape`].
+fn unrelated(premise: &Premise) -> (Vec<u8>, Option<(String, String)>) {
+    let (Premise::Assert(read) | Premise::Unless(Negation(read))) = premise;
+    let (query, optional) = match read {
+        Proposition::Attribute(query) => (&**query, false),
+        Proposition::OptionalAttribute(query) => (query.query(), true),
+        _ => return (shape(premise), None),
+    };
+    let Term::Constant(Value::Symbol(relation)) = query.the() else {
+        return (shape(premise), None);
+    };
+    let constant = |term: &Term<Any>| match term {
+        Term::Constant(value) => Some(value.clone()),
+        Term::Variable { .. } => None,
+    };
+    let entity = |term: &Term<Entity>| match term {
+        Term::Constant(of) => Some(of.clone()),
+        Term::Variable { .. } => None,
+    };
+    let what = (
+        matches!(premise, Premise::Unless(_)),
+        optional,
+        query.cardinality(),
+        entity(query.of()),
+        entity(query.layer()),
+        constant(query.is()),
+    );
+    let named = (RELATION.to_string(), format!("{RELATION} {relation}"));
+    (format!("{what:?}").into_bytes(), Some(named))
+}
+
 /// The premises of a body as atoms, told apart by where the variables they
 /// hold occur and never by what those are called.
 pub(crate) struct Body {
@@ -1310,12 +1347,23 @@ impl Body {
         shapes: impl IntoIterator<Item = Vec<u8>>,
         bound: &Environment,
     ) -> Self {
+        Self::told(premises, shapes, iter::repeat(None), bound)
+    }
+
+    /// [`of`](Self::of), each premise holding what `beside` gives of it as
+    /// one more variable.
+    fn told(
+        premises: &[Premise],
+        shapes: impl IntoIterator<Item = Vec<u8>>,
+        beside: impl IntoIterator<Item = Option<(String, String)>>,
+        bound: &Environment,
+    ) -> Self {
         let mut atoms: Vec<Atom> = premises
             .iter()
-            .zip(shapes)
-            .map(|(premise, shape)| Atom {
+            .zip(shapes.into_iter().zip(beside))
+            .map(|(premise, (shape, beside))| Atom {
                 shape,
-                slots: held(premise),
+                slots: held(premise).into_iter().chain(beside).collect(),
             })
             .collect();
         let locals: BTreeSet<String> = atoms
@@ -1337,6 +1385,15 @@ impl Body {
             locals,
             colours,
         }
+    }
+
+    /// The body of `premises` with every relation a read names a variable of
+    /// it too, so that two reads of one relation are told from reads of two and
+    /// what a relation is called tells nothing. A concept a premise reads stays
+    /// what it is.
+    pub fn unnamed(premises: &[Premise], bound: &Environment) -> Self {
+        let (shapes, relations): (Vec<_>, Vec<_>) = premises.iter().map(unrelated).unzip();
+        Self::told(premises, shapes, relations, bound)
     }
 
     /// The variables the premise at `index` holds, in the order of its slots.
@@ -2039,7 +2096,7 @@ fn permutation(locals: &[String], earlier: &Rename, names: &Rename) -> Option<Ve
 
 /// A variable's colour: a hash of where it occurs and, round by round,
 /// of the colours beside it.
-type Colour = [u8; 32];
+pub(crate) type Colour = [u8; 32];
 
 /// Where each variable occurs: for each of `locals`, by place, the atoms
 /// it occurs in and the slot it fills there, in the atoms' order; for

@@ -15,7 +15,7 @@ use crate::Download;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::repository::branch::Branch;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_common::time::{Duration, Instant, sleep};
 use dialog_corpus::{Cardinality, Changes, Composite, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
@@ -1500,7 +1500,8 @@ async fn it_limits_what_a_rule_joins_of_what_is_stored() -> Result<()> {
 /// their names, the first step of each way came first for some, every pair was
 /// held, and once those were too many the rule was joined again from its start:
 /// so it read more rows under those names. The same where the rule reads a
-/// count of what is met too, which a premise of it needs.
+/// count of what is met too, which a premise of it needs, and where a way goes
+/// from what is named to what names it.
 #[dialog_common::test]
 async fn it_follows_two_ways_one_after_the_other_whatever_they_are_called() -> Result<()> {
     const EACH: usize = 20;
@@ -1514,7 +1515,7 @@ async fn it_follows_two_ways_one_after_the_other_whatever_they_are_called() -> R
     let (session, peer) = test_session_with_peer().await;
     let session = &session;
     let letters = ["a", "b", "y", "z"];
-    for beside in [false, true] {
+    for (beside, back) in [(false, false), (true, false), (false, true)] {
         let mut found = BTreeSet::new();
         let mut namings = 0;
         for at in 0..letters.len().pow(4) {
@@ -1537,9 +1538,16 @@ async fn it_follows_two_ways_one_after_the_other_whatever_they_are_called() -> R
             for at in 0..EACH {
                 names(&one, "t:1".into(), format!("a:{at}"))?;
                 names(&two, "t:1".into(), format!("b:{at}"))?;
-                names(&after_one, format!("a:{at}"), format!("c:{at}"))?;
                 let met = if at == 0 { 0 } else { EACH + at };
-                names(&after_two, format!("b:{at}"), format!("c:{met}"))?;
+                for (after, by, to) in [
+                    (&after_one, format!("a:{at}"), format!("c:{at}")),
+                    (&after_two, format!("b:{at}"), format!("c:{met}")),
+                ] {
+                    match back {
+                        true => names(after, to, by)?,
+                        false => names(after, by, to)?,
+                    }
+                }
             }
             let below = |count: &str, most: u128| {
                 json!({ "assert": "<", "where": {
@@ -1552,9 +1560,11 @@ async fn it_follows_two_ways_one_after_the_other_whatever_they_are_called() -> R
                 more("m", "n"),
                 read(&one, "a", "p"),
                 read(&two, "a", "q"),
-                read(&after_one, "p", "c"),
-                read(&after_two, "q", "c"),
             ];
+            when.extend(match back {
+                true => [read(&after_one, "c", "p"), read(&after_two, "c", "q")],
+                false => [read(&after_one, "p", "c"), read(&after_two, "q", "c")],
+            });
             if beside {
                 when.extend([read("n/count", "c", "k"), below("k", 1)]);
             }
@@ -1569,14 +1579,22 @@ async fn it_follows_two_ways_one_after_the_other_whatever_they_are_called() -> R
             assert_eq!(
                 answered,
                 expected(&[("c:0", 0), ("t:1", 0), ("t:1", 1), ("t:1", 2), ("t:1", 3)]),
-                "{called:?}, {beside}"
+                "{called:?}, {beside}, {back}"
             );
             found.insert((counting.rows_read(), called));
         }
         assert_eq!(namings, 24);
-        let read: BTreeSet<_> = found.iter().map(|(read, _)| read).collect();
-        assert_eq!(read.len(), 1, "{beside}: {found:?}");
-        assert!(read.first().is_some_and(|read| read.is_some()));
+        let read: BTreeSet<_> = found.iter().map(|(read, _)| *read).collect();
+        assert_eq!(read.len(), 1, "{beside}, {back}: {found:?}");
+        let read = read
+            .first()
+            .copied()
+            .flatten()
+            .context("rows are counted")?;
+        assert!(
+            read < 4 * EACH,
+            "{beside}, {back}: each way once, not {read}"
+        );
     }
     Ok(())
 }

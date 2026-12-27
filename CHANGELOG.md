@@ -1483,17 +1483,23 @@ Why: how many rows there are is not part of the question.
 [#1938](https://github.com/dialog-db/dialog-db/pull/1938), for [#1926](https://github.com/dialog-db/dialog-db/issues/1926).
 
 A recursive rule that makes values, a count or a sum, keeps what its body finds
-of each thing between its rounds, and joins the body one read at a time. Of the
-reads that could run it took the one listed first, which goes by the name of
-its relation. It now takes the one a plan of the whole body runs first.
+of each thing between its rounds, and joins the body one lookup at a time. Of
+the lookups that could run it took the one listed first, which goes by the name
+of its relation. It now takes one that only leaves rows out, then one that goes
+on from what was found last, then one of what is stored of a thing before one
+of what names it, and tells the rest apart by where they stand in the rule.
 
 What this changes for you:
 
 - Such a rule that goes from one thing two ways to where they meet follows one
-  way after the other under every name of its relations. Under one naming in
+  way after the other under every name of its relations. Under two namings in
   three it joined the first step of both ways, and where that was too many rows
-  to keep, it joined the body again from its start. With 1,000 things each way
-  that took 64 to 97 ms and 39 MB where 12 to 20 ms is enough.
+  to keep, it joined the body again from its start.
+- Renaming relations that hold the same facts changes what such a rule reads
+  only in rare bodies: 4 of 500 random ones, 118 before.
+- Most rules read less and wait less on a replica that holds nothing, and some
+  read more: of 500 random bodies 123 read fewer rows and 59 more, and of 720
+  reads of a cold replica 65 wait for one round trip less and 9 for one more.
 - Answers are the same, and so is what is stored.
 
 Why: the name of a relation says nothing of what reading it costs.

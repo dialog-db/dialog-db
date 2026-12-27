@@ -65,6 +65,9 @@ pub struct Planner {
     /// each with its type: what a formula under `unless` reads its outputs
     /// through ([`Header::viewed`]). Set when the premises are narrowed.
     sized: Vec<(String, Kind)>,
+    /// Whether what relations are called is asked last of all
+    /// ([`Self::by_standing`]).
+    by_standing: bool,
 }
 
 impl Planner {
@@ -81,6 +84,7 @@ impl Planner {
             proved: None,
             relative: None,
             sized: Vec::new(),
+            by_standing: false,
         }
     }
 
@@ -88,6 +92,16 @@ impl Planner {
     /// range. See [`ranged`](Self::ranged).
     pub fn with_ranged(mut self, ranged: Option<Environment>) -> Self {
         self.ranged = ranged.filter(|ranged| !ranged.is_empty());
+        self
+    }
+
+    /// This planner, taking of premises that cost the same the one that comes
+    /// first by where it stands in the body, and by what its relation is
+    /// called only between those that stand alike. For the steps of a
+    /// recursion, which read by the rows of one step what the next is read by:
+    /// there the order moves how much is read by far more than elsewhere.
+    pub(crate) fn by_standing(mut self) -> Self {
+        self.by_standing = true;
         self
     }
 
@@ -1154,6 +1168,7 @@ impl From<Vec<Premise>> for Planner {
             proved: None,
             relative: None,
             sized: Vec::new(),
+            by_standing: false,
         }
     }
 }

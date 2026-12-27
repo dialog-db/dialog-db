@@ -1868,6 +1868,15 @@ where
         base = in_turn(split, base, types, &scope);
     }
     let mut base: Vec<(usize, Premise)> = base.into_iter().enumerate().collect();
+    // Whether every name `premise` binds is bound, so that it only leaves rows
+    // out.
+    let filters = |premise: &Premise, scope: &Environment| {
+        Planner::with_types(vec![premise.clone()], types.clone())
+            .plan_about(scope, Given::Fitting, false)
+            .is_ok_and(|plan| plan.binds.iter().all(|name| scope.contains(name)))
+    };
+    // What the last lookup to bind anything bound.
+    let mut latest = Environment::new();
     while !base.is_empty() || !siblings.is_empty() {
         let (mut ready, later): (Vec<_>, Vec<_>) = base
             .into_iter()
@@ -1876,28 +1885,36 @@ where
         if stages.keeping && ready.iter().any(|(_, it)| looks_up(it, &scope).is_some()) {
             // What binds nothing more only leaves rows out, and does so before
             // the lookups multiply them.
-            let (filters, others): (Vec<_>, Vec<_>) =
-                ready.into_iter().partition(|(_, premise)| {
-                    looks_up(premise, &scope).is_none()
-                        && Planner::with_types(vec![premise.clone()], types.clone())
-                            .plan_about(&scope, Given::Fitting, false)
-                            .is_ok_and(|plan| plan.binds.iter().all(|name| scope.contains(name)))
-                });
-            ready = match filters.is_empty() {
+            let (first, others): (Vec<_>, Vec<_>) = ready.into_iter().partition(|(_, premise)| {
+                looks_up(premise, &scope).is_none() && filters(premise, &scope)
+            });
+            ready = match first.is_empty() {
                 true => others,
                 false => {
                     base.extend(others);
-                    filters
+                    first
                 }
             };
         }
         let kept = ready.iter().enumerate().filter(|_| stages.keeping);
-        let kept = kept.filter_map(|(at, (turn, it))| Some((*turn, at, looks_up(it, &scope)?)));
-        if let Some((_, at, of)) = kept.min_by_key(|(turn, _, _)| *turn) {
+        let kept = kept.filter_map(|(at, (turn, it))| Some((at, *turn, it, looks_up(it, &scope)?)));
+        // Each lookup is waited for before the next, and none is made once no
+        // row is left. So one that only leaves rows out goes first. Then one
+        // that goes on from what was bound last, as two ways followed side by
+        // side are every pair of the two. Then one that reads by the entity:
+        // those facts lie together, beside what the recursion read of the
+        // entity already, where a value is looked up in another part of the
+        // tree.
+        let first = kept.min_by_key(|(_, turn, it, by)| {
+            let goes_on = by.term().name().is_some_and(|name| latest.contains(name));
+            (!filters(it, &scope), !goes_on, by.is_value(), *turn)
+        });
+        if let Some((at, _, _, by)) = first {
             let (_, premise) = ready.remove(at);
             base.extend(ready);
             // Planned about the entity alone, as its rows answer for every
             // other binding.
+            let of = by.term().clone();
             let mut about = Environment::new();
             of.name().into_iter().for_each(|name| {
                 about.add(name);
@@ -1913,11 +1930,15 @@ where
             };
             let mut rows = HashMap::new();
             partials = look_up(&plan, &of, &mut rows, partials, env, descent).await?;
+            if plan.binds.iter().any(|name| !scope.contains(name)) {
+                latest = plan.binds.clone();
+            }
             scope.absorb(&plan.binds);
             stages.settled.push(Stage::Lookup(plan, of, rows));
         } else if !ready.is_empty() {
             let ready = ready.into_iter().map(|(_, premise)| premise).collect();
             let plan = Planner::with_types(ready, types.clone())
+                .by_standing()
                 .plan_about(&scope, Given::Fitting, false)
                 .map_err(|error| EvaluationError::Planning {
                     message: error.to_string(),
@@ -1954,10 +1975,11 @@ where
 }
 
 /// The premises `base` of `split` in the order a plan of them all runs them
-/// where `scope` is bound, so that of the lookups that can run one is taken
-/// first for what it costs the rest and never for how the body lists it, which
-/// goes by the names of its relations. What the occurrences bind counts as
-/// bound: a premise may need it, and when it comes is not known here.
+/// where `scope` is bound, so that lookups nothing else tells apart are taken
+/// by what they cost the rest and by where they stand in the body, and never
+/// by how the body lists them, which goes by the names of its relations. What
+/// the occurrences bind counts as bound: a premise may need it, and when it
+/// comes is not known here.
 fn in_turn(
     split: &SplitRule,
     base: Vec<Premise>,
@@ -1968,7 +1990,9 @@ fn in_turn(
     for occurrence in &split.occurrences {
         add_terms(&mut scope, occurrence);
     }
-    let planned = Planner::with_types(base.clone(), types.clone()).turns(&scope);
+    let planned = Planner::with_types(base.clone(), types.clone())
+        .by_standing()
+        .turns(&scope);
     match planned {
         Ok(turns) if turns.len() == base.len() => {
             turns.into_iter().map(|at| base[at].clone()).collect()
@@ -2027,17 +2051,37 @@ struct Stages {
     makes: bool,
 }
 
+/// What a lookup reads by ([`looks_up`]): the variable that holds the entity
+/// what is stored is about, or the one that holds the entity it names.
+#[derive(Clone, Debug)]
+enum By {
+    Entity(Term<Any>),
+    Value(Term<Any>),
+}
+
+impl By {
+    fn term(&self) -> &Term<Any> {
+        match self {
+            By::Entity(term) | By::Value(term) => term,
+        }
+    }
+
+    fn is_value(&self) -> bool {
+        matches!(self, By::Value(_))
+    }
+}
+
 /// The variable whose entity `premise` looks up what is stored of, about it or
 /// of what names it, where `scope` binds that and not what is looked up.
-fn looks_up(premise: &Premise, scope: &Environment) -> Option<Term<Any>> {
+fn looks_up(premise: &Premise, scope: &Environment) -> Option<By> {
     let Premise::Assert(Proposition::Attribute(read)) = premise else {
         return None;
     };
     let of: Term<Any> = read.of().clone().into();
     let binds = |term: &Term<Any>| term.name().is_some_and(|name| scope.contains(name));
     let by = match (binds(&of), binds(read.is())) {
-        (true, false) => of,
-        (false, true) if of.name().is_some() => read.is().clone(),
+        (true, false) => By::Entity(of),
+        (false, true) if of.name().is_some() => By::Value(read.is().clone()),
         _ => return None,
     };
     let named = read.the().name().is_none_or(|name| !scope.contains(name));
