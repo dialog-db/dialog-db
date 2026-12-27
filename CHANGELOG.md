@@ -95,6 +95,29 @@ the app reads in place cannot be told from one that failed.
   number was spelled in, `natural` for a `4`, and is now retracted through
   that. An older release retracts the number the rule names, as it did.
 
+### A definition is lowered to the rule the engine runs
+
+[#1703](https://github.com/dialog-db/dialog-db/pull/1703), for
+[#1663](https://github.com/dialog-db/dialog-db/issues/1663) and
+[#1936](https://github.com/dialog-db/dialog-db/issues/1936).
+
+`Definition::lower` gives the `DeductiveRule` or `InductiveRule` that a
+primitive form says, or a `LowerError` that says why there is none. Nothing
+calls it yet, so no stored rule, identity or answer changes.
+
+What this changes for you:
+
+- A rule with a difference or a quotient of numbers has a definition.
+  `Definition::try_from(&rule)` refused it with `Unsayable::Type`.
+- Only a quotient of whole numbers built in Rust is refused, with
+  `Unsayable::WholeQuotient`, and nothing an author can write is: the quotient
+  of the notation divides whole numbers too, and reads each as a float.
+- What only a rule about syntax says, such as `:names`, `(count ?0)` in a read
+  or a set, is refused with `LowerError::OfSyntax`: a compile runs such a rule
+  and no query does.
+
+Why: a rule is to be stored as its definition, and what is stored has to run.
+
 ### Breaking: a relation of syntax is written `:syntax-form`
 
 For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).
