@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a keyword written in a template is drawn without its colon
 
-For [#2116](https://github.com/dialog-db/dialog-db/issues/2116).
+[#2124](https://github.com/dialog-db/dialog-db/pull/2124), for [#2116](https://github.com/dialog-db/dialog-db/issues/2116).
 
 A constant of a template is drawn as the text the same value draws from a row.
 `[:div {:data-a :app/x :data-b ?k}]`, with `:app/x` in `?k`, drew
