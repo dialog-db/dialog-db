@@ -294,6 +294,14 @@ fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError>
     Ok(Some(reference))
 }
 
+/// What a read says of a spilled value no store holds. It names the value, as
+/// a read of a tree says which block it missed, so that whoever reads several
+/// trees can tell whose it is.
+fn missing_spill(reference: &Blake3Hash) -> String {
+    let name = NodeHash::from(*reference);
+    format!("spilled value missing from store: {name}")
+}
+
 /// Fetches the raw bytes of a spilled value for `key` from `archive`'s blobs,
 /// loaded through `store` ([`load_spill`](crate::load_spill)). Returns `None`
 /// for an inline key (its value lives in the key, nothing to fetch),
@@ -314,9 +322,7 @@ where
     };
     let blob = crate::load_spill(store, archive, &NodeHash::from(reference))
         .await?
-        .ok_or_else(|| {
-            DialogCorpusError::InvalidValue("spilled value missing from store".to_string())
-        })?;
+        .ok_or_else(|| DialogCorpusError::InvalidValue(missing_spill(&reference)))?;
     Ok(Some(blob.into_vec()))
 }
 
@@ -391,9 +397,7 @@ where
                 .map(|blob| blob.map(Buffer::into_vec))
         })
         .await?
-        .ok_or_else(|| {
-            DialogCorpusError::InvalidValue("spilled value missing from store".to_string())
-        })
+        .ok_or_else(|| DialogCorpusError::InvalidValue(missing_spill(&reference)))
 }
 
 /// Filler length appended to a prefix to form its inclusive upper bound. Keys
