@@ -1984,8 +1984,8 @@ What this changes for you:
   ```clj
   (claim (:todo/state [:open :done]) :xyz.todo/state)
   (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
-  (concept (?t :todo/item {:state ?s}) (?t :todo/state ?s))
-  (deduce (?t :todo/shown* ?s) (?t :todo/item {:state ?s}))
+  (concept (?t :app.todo/item {:state ?s}) (?t :todo/state ?s))
+  (deduce (?t :todo/shown* ?s) (?t :app.todo/item {:state ?s}))
   ```
 
 - Where a definition known here gives a case the target does not list, the

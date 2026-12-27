@@ -2096,9 +2096,9 @@ async fn it_names_the_retraction_that_took_the_fitting_definition() -> Result<()
 async fn it_warns_at_the_retraction_that_leaves_only_cases_not_listed() -> Result<()> {
     let claims = "(claim (:g/ok [:done :todo]) :xyz.g/ok) (claim (:g/late [:late]) :xyz.g/late)
         (claim (:out/g* [:done :todo]) :xyz.out/g)";
-    let listed = "(concept (?x :k/g* ?v) (?x :g/ok ?v))";
-    let late = "(concept (?x :k/g* ?v) (?x :g/late ?v))";
-    let write = "(deduce (?t :out/g* ?v) (?t :k/g* ?v))";
+    let listed = "(concept (?x :app.k/g ?v) (?x :g/ok ?v))";
+    let late = "(concept (?x :app.k/g ?v) (?x :g/late ?v))";
+    let write = "(deduce (?t :out/g* ?v) (?t :app.k/g ?v))";
     let mut both = claimed()?;
     assert!(taken(&mut both, claims));
     let gone_listed = retraction(&mut both.clone(), listed);
@@ -2150,8 +2150,8 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
     let retracts = |read: &str| {
         format!("(effect (?t :c/s ?on) @name :app.c/x {read} (retract (?t :out/s* ?v)))")
     };
-    let of_r = "(claim (:app.k/r {:a [:done :todo]}) :domain.name/r)";
-    let of_w = "(claim (:app.k/w [:done :todo]) :domain.name/w)";
+    let of_r = "(claim :k/r :the app.k/r :as {:a [:done :todo]})";
+    let of_w = "(claim :k/w :the app.k/w :as [:done :todo])";
     for (concepts, write, claims) in [
         (
             "(concept (?x :app.k/r {:a ?v}) (?x :c/s ?v))",
@@ -2235,10 +2235,10 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
     // The example of the changelog.
     let example = "(claim (:todo/state [:open :done]) :xyz.todo/state)
         (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
-        (concept (?t :todo/item {:state ?s}) (?t :todo/state ?s))
-        (effect (?t :todo/state ?on) @name :todo.x/hide (?t :todo/item {:state ?s})
+        (concept (?t :app.todo/item {:state ?s}) (?t :todo/state ?s))
+        (effect (?t :todo/state ?on) @name :todo.x/hide (?t :app.todo/item {:state ?s})
           (retract (?t :todo/shown* ?s)))";
-    let claim = "(claim (:todo/item {:state [:open :done]}) :domain.name/item)";
+    let claim = "(claim :todo/item :the app.todo/item :as {:state [:open :done]})";
     let error = refused(example)?;
     assert!(
         matches!(&error, Some(Error::Unlisted(unlisted))
