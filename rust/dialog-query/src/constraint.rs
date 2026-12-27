@@ -86,6 +86,21 @@ impl Constraint {
         "collection/partition",
     ];
 
+    /// The name this constraint is asserted by, one of [`NAMES`](Self::NAMES).
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Constraint::Equality(_) => "==",
+            Constraint::Coalesce(_) => "coalesce",
+            Constraint::TypeOf(_) => "type",
+            Constraint::StartsWith(_) => "starts-with",
+            Constraint::LessThan(_) => "<",
+            Constraint::AtMost(_) => "<=",
+            Constraint::GreaterThan(_) => ">",
+            Constraint::AtLeast(_) => ">=",
+            Constraint::Partition(_) => "collection/partition",
+        }
+    }
+
     /// Returns the schema for this constraint.
     pub fn schema(&self) -> Schema {
         match self {
@@ -98,6 +113,34 @@ impl Constraint {
             Constraint::GreaterThan(c) => c.schema(),
             Constraint::AtLeast(c) => c.schema(),
             Constraint::Partition(c) => c.schema(),
+        }
+    }
+
+    /// The first slot this constraint needs a value of that holds a blank,
+    /// `?a > _`: a blank binds nothing, so evaluating it would fail for every
+    /// row. A `coalesce` with a blank fallback is not among them: where its
+    /// source has no value it filters the row.
+    pub(crate) fn blank_input(&self) -> Option<&'static str> {
+        let blank = |term: &Term<Any>| matches!(term, Term::Variable { name: None, .. });
+        let sides = |of: &Term<Any>, with: &Term<Any>| {
+            blank(of)
+                .then_some("of")
+                .or_else(|| blank(with).then_some("with"))
+        };
+        match self {
+            // One side gives the other its value, so a blank in one is no
+            // fault. A side that holds one at any depth is a value in no row.
+            Constraint::Equality(c) => (c.this.has_blank() && c.is.has_blank()).then_some("this"),
+            Constraint::Coalesce(c) => blank(&c.source).then_some("source"),
+            Constraint::TypeOf(c) => blank(&c.of).then_some("of"),
+            Constraint::Partition(c) => blank(c.of()).then_some("of"),
+            Constraint::StartsWith(c) => blank(&c.of)
+                .then_some("of")
+                .or_else(|| blank(&Term::from(&c.prefix)).then_some("prefix")),
+            Constraint::LessThan(c) => sides(&c.of, &c.with),
+            Constraint::AtMost(c) => sides(&c.of, &c.with),
+            Constraint::GreaterThan(c) => sides(&c.of, &c.with),
+            Constraint::AtLeast(c) => sides(&c.of, &c.with),
         }
     }
 

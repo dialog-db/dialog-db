@@ -32,6 +32,8 @@ mod answers_kept;
 mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
+#[path = "blank_inputs.rs"]
+mod blank_inputs;
 #[path = "bound_field.rs"]
 mod bound_field;
 #[path = "channel_shorthand.rs"]
@@ -42,6 +44,8 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "claim_takes.rs"]
+mod claim_takes;
 #[path = "closure.rs"]
 mod closure;
 #[path = "collection_member.rs"]
@@ -72,8 +76,12 @@ mod deep_keyed_chain;
 mod default_layer;
 #[path = "definition_built.rs"]
 mod definition_built;
+#[path = "definition_layer.rs"]
+mod definition_layer;
 #[path = "definition_types.rs"]
 mod definition_types;
+#[path = "derived_in_no_layer.rs"]
+mod derived_in_no_layer;
 #[path = "descriptions.rs"]
 mod descriptions;
 #[path = "determined.rs"]
@@ -92,8 +100,6 @@ mod election;
 mod engine_rules;
 #[path = "equalities.rs"]
 mod equalities;
-#[path = "every_place.rs"]
-mod every_place;
 #[path = "fallback_types.rs"]
 mod fallback_types;
 #[path = "fired_numbers.rs"]
@@ -120,6 +126,8 @@ mod fresh;
 mod gaps;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "guide_definitions.rs"]
+mod guide_definitions;
 #[path = "guide_macros.rs"]
 mod guide_macros;
 #[path = "h2_review.rs"]
@@ -220,6 +228,8 @@ mod mount;
 mod mutual_concepts;
 #[path = "narrowing.rs"]
 mod narrowing;
+#[path = "natural_and_integer.rs"]
+mod natural_and_integer;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]
@@ -264,6 +274,8 @@ mod phases;
 mod pick_of_one_value;
 #[path = "places.rs"]
 mod places;
+#[path = "plan_order.rs"]
+mod plan_order;
 #[path = "policy.rs"]
 mod policy;
 #[path = "positional.rs"]
@@ -274,6 +286,8 @@ mod positions;
 mod prelude_identities;
 #[path = "premise_folds.rs"]
 mod premise_folds;
+#[path = "premise_layers.rs"]
+mod premise_layers;
 #[path = "premised.rs"]
 mod premised;
 #[path = "query.rs"]
