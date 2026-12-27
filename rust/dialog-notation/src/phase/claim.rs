@@ -1932,10 +1932,10 @@ impl Relations {
         let known = self.supplanted(claim)?;
         let earlier = match known.concept {
             true => format!(":{}", known.name),
-            false => known.form.to_string(),
+            false => known.spelled().to_string(),
         };
         Some(crate::Error::Supplants(
-            claim.form.to_string(),
+            claim.spelled().to_string(),
             earlier,
             known.concept,
         ))
