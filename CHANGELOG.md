@@ -3667,9 +3667,9 @@ What this changes for you:
   `:in ?layer` finds the stored facts.
 - A match over `RuleError` needs an arm for `Unkept`. So does one over
   `QuarantineReason`, `Polarity` or `Absence` of `dialog-query`.
-- `claim/one` in a rule of a cycle never failed a read. The rule is saved and
-  set aside, as one with `unless`, `option` or a fold is
-  ([#1563](https://github.com/dialog-db/dialog-db/issues/1563)).
+- `claim/one` in a rule of a cycle never failed a read. The commit that closes
+  such a cycle is refused as `closes-cycle`, as one through `unless`, `option`
+  or a fold is ([#1961](https://github.com/dialog-db/dialog-db/pull/1961)).
 
 Why: what is accepted has to run, and a rule nobody can read should be refused
 while its author can still change it.
