@@ -198,6 +198,60 @@ async fn it_answers_a_write_over_a_value_stored_and_derived_on_the_filesystem() 
     Ok(())
 }
 
+/// A save replaces the value stored under one a rule concludes: once the rule
+/// concludes nothing and the save is retracted, the value before it is not
+/// back, as it is not without the rule.
+async fn answers_nothing_once_the_save_is_retracted<E: Writer>(
+    mut notebook: Notebook<E>,
+    rule: &str,
+    concluded: &str,
+) -> Result<()> {
+    let claims = "(claim :n/e :the app.n/e :as text) (claim :n/r :the app.n/r :as natural)";
+    notebook.submit(&format!("{claims} {rule}")).await?;
+    for (document, expected) in [
+        ("(assert (p:1 :n/e \"a\"))", Some("a")),
+        ("(assert (p:1 :n/r 1))", Some(concluded)),
+        ("(assert (p:1 :n/e \"c\"))", Some("c")),
+        ("(retract (p:1 :n/r 1))", Some("c")),
+        ("(retract (p:1 :n/e \"c\"))", None),
+    ] {
+        notebook.submit(document).await?;
+        let found = notebook.submit("(select (p:1 :n/e ?v))").await?.0;
+        let expected: Vec<String> = expected
+            .map(|value| format!("(p:1 :n/e \"{value}\")"))
+            .into_iter()
+            .collect();
+        assert_eq!(found, expected, "after {document}, the rule: {rule}");
+    }
+    Ok(())
+}
+
+/// The rule, and what is read once it concludes.
+const CONCLUDES: [(&str, &str); 2] = [("(assert (?p :n/e \"b\") (?p :n/r 1))", "b"), ("", "a")];
+
+#[dialog_common::test]
+async fn it_answers_nothing_once_the_save_is_retracted() -> Result<()> {
+    for (rule, concluded) in CONCLUDES {
+        let notebook = Notebook::open().await?;
+        answers_nothing_once_the_save_is_retracted(notebook, rule, concluded).await?;
+    }
+    Ok(())
+}
+
+/// Native only: the filesystem provider is not built for the web, where
+/// `it_answers_nothing_once_the_save_is_retracted` covers the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_nothing_once_the_save_is_retracted_on_the_filesystem() -> Result<()> {
+    for (rule, concluded) in CONCLUDES {
+        let root = tempfile::tempdir()?;
+        let (session, branch) = support::filesystem::branch(root.path()).await?;
+        let notebook = Notebook::on(session, branch)?;
+        answers_nothing_once_the_save_is_retracted(notebook, rule, concluded).await?;
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;
