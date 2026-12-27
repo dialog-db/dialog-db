@@ -116,35 +116,27 @@ pub(crate) fn is_rows(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Application(operator, _) if rows(operator))
 }
 
-/// The first repeat in `tree`, as its author says it: a count, a set or a
-/// list.
-pub(crate) fn first(tree: &Syntax) -> Option<Repeated> {
-    match tree {
-        Syntax::Application(operator, operand) => match &**operator {
-            Syntax::Reference(name) if name == Gather::Count.operator() => Some(Repeated::Count),
-            Syntax::Reference(name) if name == Gather::Distinct.operator() => Some(Repeated::Set),
-            Syntax::Reference(name) if name == ROWS => Some(Repeated::List),
-            _ => first(operator)
-                .or_else(|| operand.items.iter().find_map(first))
-                .or_else(|| operand.terms.values().find_map(first)),
-        },
-        Syntax::Tuple(items) => items.iter().find_map(first),
-        Syntax::Map(entries) => entries
-            .iter()
-            .find_map(|(key, value)| first(key).or_else(|| first(value))),
-        _ => None,
+/// Each repeat node in `tree`, a repeat inside another's row among them.
+pub(crate) fn all(tree: &Syntax) -> Vec<&Syntax> {
+    let mut found = Vec::new();
+    if is_rows(tree) {
+        found.push(tree);
     }
-}
-
-/// What a repeat gathers its rows into.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Repeated {
-    /// How many, `(count ?todo)`.
-    Count,
-    /// Each distinct value, `(distinct ?tag)`.
-    Set,
-    /// An item for each, `[... #{?todo}]`.
-    List,
+    match tree {
+        Syntax::Application(operator, operand) => {
+            found.extend(all(operator));
+            found.extend(operand.items.iter().flat_map(all));
+            found.extend(operand.terms.values().flat_map(all));
+        }
+        Syntax::Tuple(items) => found.extend(items.iter().flat_map(all)),
+        Syntax::Map(entries) => found.extend(
+            entries
+                .iter()
+                .flat_map(|(key, value)| all(key).into_iter().chain(all(value))),
+        ),
+        _ => {}
+    }
+    found
 }
 
 /// The row a repeat node holds, and the key it is ordered by where it

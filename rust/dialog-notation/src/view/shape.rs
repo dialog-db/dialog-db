@@ -44,6 +44,7 @@ use crate::syntax::{Parameters, Syntax};
 
 mod said;
 pub(crate) mod spread;
+pub(crate) mod unstored;
 
 /// The static shape of a value, as its rule's text spells it.
 #[derive(Clone, Debug, PartialEq)]
@@ -156,8 +157,8 @@ pub enum ShapeError {
         "the relation holds one value a subject, and ?{0} can take several for one subject: \
          elect the greatest or the least where ?{0} is read of a relation named with a `*`, \
          `(max ?{0})` or `(min ?{0})` in its place, or in a rule's head, and read what \
-         it concludes; read ?{0} of a relation \
-         that holds one value a subject; show each as a row of a spread, in markup an \
+         it concludes; read ?{0} of the \
+         relation named with no `*`, for its last value; show each as a row of a spread, in markup an \
          element a row, `[:ul ... #{{[:li ?{0}]}}]`, and elsewhere `[... #{{?{0}}}]`; or \
          gather them into one value, how many there are, `(count ?{0})`, or outside markup \
          their set, `(distinct ?{0})`. Where ?{0} is read `:in` a layer nothing else binds, \
@@ -1071,16 +1072,12 @@ impl Shaped {
     }
 
     /// The rule `name` of `subject` whose value is `value`, over
-    /// `premises`, each as the engine reads one. `functional` says of a
-    /// relation read `(:many …)`, a concept or a claim of a record,
-    /// whether it holds one value a subject: whether its name has no
-    /// star (§3.1).
+    /// `premises`, each as the engine reads one.
     pub fn new(
         name: &str,
         subject: &Syntax,
         value: &Syntax,
         premises: Vec<Syntax>,
-        functional: &dyn Fn(&str) -> bool,
     ) -> Result<Self, ShapeError> {
         let entity = match subject {
             Syntax::Variable(name) => name.clone(),
@@ -1105,7 +1102,7 @@ impl Shaped {
         for part in &mut parts {
             shown(&part.row.clone(), &mut part.holes);
         }
-        assign(&mut parts, &reading.written, subject, &premises, functional)?;
+        assign(&mut parts, &reading.written, subject, &premises)?;
         let mut layers = Vec::new();
         for index in 0..parts.len() {
             let mut line = vec![index];
@@ -1484,38 +1481,6 @@ fn everywhere(layer: &Syntax) -> bool {
 }
 
 impl Shaped {
-    /// What the author is told of this rule: that it is kept in the memory of
-    /// the program that defines it and nowhere else.
-    pub(crate) fn unstored(&self) -> String {
-        let (because, premise) = match spread::first(&self.value) {
-            Some(spread::Repeated::Count) => (
-                "its value holds a count beside other parts",
-                Some("(count ?n)"),
-            ),
-            Some(spread::Repeated::Set) => (
-                "its value holds a set of what it matches",
-                Some("(distinct ?all)"),
-            ),
-            Some(spread::Repeated::List) => {
-                ("its value holds a list with an item for each match", None)
-            }
-            None => ("it reads a view, or a rule that is not stored", None),
-        };
-        let instead = premise.map_or_else(String::new, |premise| {
-            format!(
-                ". Where all it folds is one relation, fold in a premise, \
-                 `(?of :relation* {premise})`, and conclude the variable: that rule is stored"
-            )
-        });
-        format!(
-            "this rule of {} is not stored: {because}, and such a rule is not stored yet. It \
-             answers in this program until it stops. Another device finds nothing of what it \
-             concludes, and neither does this one after a restart, until the rule is defined \
-             there again{instead}",
-            self.name
-        )
-    }
-
     /// What to write to join on what this value gathers, `(count ?x)`: a
     /// concept of the values, gathered where a premise reads it. The premise
     /// the shape gathers in may not say it itself, where what it gathers is
@@ -2191,19 +2156,14 @@ fn wrapper(term: &Syntax) -> Option<(&str, &Syntax, &Parameters)> {
     Some((label, held, inner))
 }
 
-/// Whether a read of `relation` whose term is `term` holds one value of
+/// Whether a read whose term is `term` holds one value of
 /// its subject, as the engine elects it when it reads: `(:one …)` and an
-/// elected `(:max …)` or `(:min …)`, and `(:many …)` of a relation
-/// `functional` says the engine elects one value a subject of. A read
-/// `:in` a layer a variable names holds one value a layer, so one of its
+/// elected `(:max …)` or `(:min …)`, and no `(:many …)`,
+/// whatever is claimed of the relation, since one relation may be claimed
+/// with a star and without. A read `:in` a layer a variable names holds one value a layer, so one of its
 /// subject only once that layer is `fixed`. An entry of a keyed
 /// collection or positional relation holds many.
-fn one(
-    term: &Syntax,
-    relation: &str,
-    fixed: &BTreeSet<String>,
-    functional: &dyn Fn(&str) -> bool,
-) -> bool {
+fn one(term: &Syntax, fixed: &BTreeSet<String>) -> bool {
     let mut term = term;
     while let Some((label, held, inner)) = wrapper(term) {
         match label {
@@ -2221,7 +2181,6 @@ fn one(
             }
             "entry" => return false,
             "one" | "max" | "min" => return true,
-            "many" => return functional(relation),
             "in" if inner
                 .terms
                 .get("at")
@@ -2252,11 +2211,7 @@ fn one(
 /// - an equality, `==`, fixes either side once the other is fixed; a
 ///   comparison fixes nothing;
 /// - nothing else fixes anything.
-fn fixes(
-    premise: &Syntax,
-    fixed: &BTreeSet<String>,
-    functional: &dyn Fn(&str) -> bool,
-) -> Vec<String> {
+fn fixes(premise: &Syntax, fixed: &BTreeSet<String>) -> Vec<String> {
     let all_fixed = |tree: &Syntax| names(tree).iter().all(|name| fixed.contains(name));
     if let Syntax::Application(operator, operand) = premise
         && let Syntax::Reference(word) = &**operator
@@ -2274,13 +2229,13 @@ fn fixes(
             _ => Vec::new(),
         };
     }
-    if let Some((relation, subject, term)) = read_parts(premise) {
+    if let Some((_, subject, term)) = read_parts(premise) {
         let subject_fixed = match subject {
             Syntax::Variable(name) => fixed.contains(name),
             Syntax::Blank => false,
             _ => true,
         };
-        return match subject_fixed && one(term, &relation, fixed, functional) {
+        return match subject_fixed && one(term, fixed) {
             true => names(term),
             false => Vec::new(),
         };
@@ -2347,16 +2302,12 @@ fn fixes(
 
 /// What `premises` determine from `fixed`: `fixed`, and every variable
 /// a premise fixes from them, again until nothing more is fixed.
-fn determined(
-    fixed: &BTreeSet<String>,
-    premises: &[Syntax],
-    functional: &dyn Fn(&str) -> bool,
-) -> BTreeSet<String> {
+fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTreeSet<String> {
     let mut fixed = fixed.clone();
     loop {
         let before = fixed.len();
         for premise in premises {
-            for name in fixes(premise, &fixed, functional) {
+            for name in fixes(premise, &fixed) {
                 fixed.insert(name);
             }
         }
@@ -2377,14 +2328,13 @@ pub(crate) fn undetermined(
     layer: &Syntax,
     value: &Syntax,
     premises: &[Syntax],
-    functional: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
     if elects(value) {
         return None;
     }
     let given = [subject, layer];
     let fixed: BTreeSet<String> = given.into_iter().flat_map(names).collect();
-    let fixed = determined(&fixed, premises, functional);
+    let fixed = determined(&fixed, premises);
     let mut shown = Vec::new();
     bare(value, &mut shown);
     shown.into_iter().find(|name| !fixed.contains(name))
@@ -2457,7 +2407,6 @@ fn attributed(
     premises: &[Syntax],
     fixed: &BTreeSet<String>,
     own: &dyn Fn(&String) -> bool,
-    functional: &dyn Fn(&str) -> bool,
 ) -> bool {
     premises.iter().any(|premise| {
         let Some((_, Syntax::Variable(subject), term)) = read_parts(premise) else {
@@ -2468,9 +2417,7 @@ fn attributed(
         }
         let mut known = fixed.clone();
         known.insert(subject.clone());
-        fixes(premise, &known, functional)
-            .iter()
-            .any(|name| name == key)
+        fixes(premise, &known).iter().any(|name| name == key)
     })
 }
 
@@ -2525,7 +2472,6 @@ fn assign(
     written: &[Syntax],
     subject: &Syntax,
     premises: &[Syntax],
-    functional: &dyn Fn(&str) -> bool,
 ) -> Result<(), ShapeError> {
     let read: Vec<Vec<String>> = premises.iter().map(names).collect();
     // The variables each part shows, outermost first.
@@ -2652,7 +2598,7 @@ fn assign(
             );
             line = parts[part].parent;
         }
-        let fixed = determined(&fixed, &parts[at].premises, functional);
+        let fixed = determined(&fixed, &parts[at].premises);
         let own = |name: &String| of.get(name).is_some_and(|owners| owners.contains(&at));
         let mut ranged: Vec<String> = Vec::new();
         for premise in &parts[at].premises {
@@ -2696,10 +2642,7 @@ fn assign(
         let order = match spread::parts(&written[at]).and_then(|(_, key)| key) {
             None => Vec::new(),
             Some(key) if keyed.as_slice() == [key.to_string()] => keyed.clone(),
-            Some(key)
-                if keyed.is_empty()
-                    && attributed(key, &parts[at].premises, &fixed, &own, functional) =>
-            {
+            Some(key) if keyed.is_empty() && attributed(key, &parts[at].premises, &fixed, &own) => {
                 vec![key.to_string()]
             }
             Some(key) => {
@@ -2735,7 +2678,7 @@ fn assign(
                 break;
             };
             known.insert(name.clone());
-            known = determined(&known, &parts[at].premises, functional);
+            known = determined(&known, &parts[at].premises);
             identity.push(name);
         }
         parts[at].identity = identity;
@@ -3135,25 +3078,13 @@ mod tests {
         parse(text).unwrap().remove(0)
     }
 
-    /// `value` of `?b` over `premises`, laid out, no relation holding one
-    /// value unless its read says so.
+    /// `value` of `?b` over `premises`, laid out.
     fn shaped(value: &str, premises: &[&str]) -> Result<Shaped, ShapeError> {
-        shaped_with(value, premises, &|_| false)
-    }
-
-    /// `value` of `?b` over `premises`, laid out, with `functional` the
-    /// relations that hold one value of their subject.
-    fn shaped_with(
-        value: &str,
-        premises: &[&str],
-        functional: &dyn Fn(&str) -> bool,
-    ) -> Result<Shaped, ShapeError> {
         Shaped::new(
             "app.board/view",
             &Syntax::Variable("b".into()),
             &spread::collapsed(&one(value))?,
             premises.iter().map(|premise| one(premise)).collect(),
-            functional,
         )
     }
 
@@ -3175,7 +3106,7 @@ mod tests {
 
     #[test]
     fn it_gives_each_repeat_the_premises_only_its_row_names() {
-        let shaped = shaped(
+        let laid = shaped(
             "{:name ?bn :lists [... #{{:name ?ln :cards [... #{{:title ?ct}}]}}]}",
             &[
                 "(board {:of ?b :name (:one ?bn)})",
@@ -3186,17 +3117,13 @@ mod tests {
             ],
         )
         .unwrap();
-        let premises: Vec<usize> = shaped
-            .parts
-            .iter()
-            .map(|part| part.premises.len())
-            .collect();
+        let premises: Vec<usize> = laid.parts.iter().map(|part| part.premises.len()).collect();
         assert_eq!(premises, [1, 2, 2]);
         // A row is told apart by its entity, which determines the rest of
         // what it shows, and no entry orders it.
-        assert_eq!(identities(&shaped), [vec!["b"], vec!["l"], vec!["c"]]);
-        let [(chain, _)] = shaped.chains.as_slice() else {
-            panic!("one chain: {:?}", shaped.chains);
+        assert_eq!(identities(&laid), [vec!["b"], vec!["l"], vec!["c"]]);
+        let [(chain, _)] = laid.chains.as_slice() else {
+            panic!("one chain: {:?}", laid.chains);
         };
         assert_eq!(chain.order, [Vec::<String>::new(), vec![], vec![]]);
     }
@@ -3206,7 +3133,7 @@ mod tests {
     /// value of a subject told apart adds nothing, a read of many does.
     #[test]
     fn it_tells_rows_apart_by_what_their_variables_do_not_determine() {
-        let shaped = shaped(
+        let laid = shaped(
             "{:titles [... #{?title}]}",
             &[
                 "(board {:of ?b :name (:one _)})",
@@ -3215,31 +3142,17 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(shaped.parts[1].identity, ["t"]);
-        let shaped = shaped_with(
+        assert_eq!(laid.parts[1].identity, ["t"]);
+        let laid = shaped(
             "{:titles [... #{?title}]}",
             &[
                 "(board {:of ?b :name (:one _)})",
                 "(todo {:of ?t :board (:one ?b)})",
                 "(todo {:of ?t :title (:many ?title)})",
             ],
-            &|_| false,
         )
         .unwrap();
-        assert_eq!(shaped.parts[1].identity, ["t", "title"]);
-        // A read of many of a relation that holds one, an unstarred
-        // concept or claim, determines its value.
-        let shaped = shaped_with(
-            "{:titles [... #{?title}]}",
-            &[
-                "(board {:of ?b :name (:one _)})",
-                "(todo {:of ?t :board (:one ?b)})",
-                "(todo {:of ?t :title (:many ?title)})",
-            ],
-            &|relation| relation == "todo/title",
-        )
-        .unwrap();
-        assert_eq!(shaped.parts[1].identity, ["t"]);
+        assert_eq!(laid.parts[1].identity, ["t", "title"]);
     }
 
     /// A formula determines its outputs once its inputs are.
@@ -3300,12 +3213,6 @@ mod tests {
             matches!(&refused, ShapeError::Undetermined(hole) if hole == "n"),
             "{refused}"
         );
-        shaped_with(
-            "{:name ?n}",
-            &["(board {:of ?b :name (:many ?n)})"],
-            &|relation| relation == "board/name",
-        )
-        .unwrap();
     }
 
     #[test]
@@ -3558,7 +3465,7 @@ mod tests {
     /// position it holds. The key orders the rows and tells none apart.
     #[test]
     fn it_orders_rows_by_a_value_one_a_subject_their_entity_reads() {
-        let shaped = shaped_with(
+        let shaped = shaped(
             "{:items [... {?p ?title}]}",
             &[
                 "(board {:of ?b :name (:one _)})",
@@ -3566,7 +3473,6 @@ mod tests {
                 "(todo {:of ?t :position (:one ?p)})",
                 "(todo {:of ?t :title (:one ?title)})",
             ],
-            &|relation| relation == "todo/position" || relation == "todo/title",
         )
         .unwrap();
         assert_eq!(shaped.parts[1].identity, ["t"]);

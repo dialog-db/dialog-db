@@ -13,7 +13,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const CLAIMS: &str = "(claim :list/name :the app.list/name :as text)
     (claim :list/item* :the app.list/item :as entity)
     (claim :list/card :the app.list/card :as any)
-    (claim :list/page :the app.list/page :as any)";
+    (claim :list/page :the app.list/page :as any)
+    (claim :list/n :the app.list/n :as any)
+    (claim :todo/list :the app.todo/list :as entity)";
 
 /// What the check of `definitions` says that is no refusal, in order.
 async fn said(definitions: &str) -> Result<Vec<String>> {
@@ -22,51 +24,107 @@ async fn said(definitions: &str) -> Result<Vec<String>> {
     Ok(said.into_iter().map(|said| said.message).collect())
 }
 
-/// Each says which rule it is, what keeps it from being stored, where it
-/// answers and, where a premise may fold instead, how.
+const COUNT: &str = "its value holds a count inside a record or a list";
+const SET: &str = "its value holds a set of what it matches inside a record or a list";
+const LIST: &str = "its value holds a list with an item for each match";
+
+/// Each says which rule it is, everything that keeps it from being stored,
+/// where it answers and, where a premise may fold all of it instead, how.
 #[dialog_common::test]
 async fn it_says_which_rule_is_not_stored_and_why() -> Result<()> {
-    let where_it_answers = ", and such a rule is not stored yet. It answers in this program \
-        until it stops. Another device finds nothing of what it concludes, and neither does \
-        this one after a restart, until the rule is defined there again";
-    let instead = |fold: &str| {
-        format!(
-            ". Where all it folds is one relation, fold in a premise, `(?of :relation* {fold})`, \
-             and conclude the variable: that rule is stored"
-        )
-    };
-    for (rule, because, instead) in [
+    let named = "(?l :list/name ?n) (?l :list/item* ?i)";
+    let page = "(view/html (?l :list/page [:p ?n]) (?l :list/name ?n))";
+    let reads_page = "it reads app.list/page, which is not stored";
+    let count = "(assert (?l :list/card {:name ?n :items (count ?i)}) (?l :list/name ?n) (?l :list/item* ?i))";
+    for (rules, because, folds) in [
+        (count.to_string(), vec![COUNT], vec!["count"]),
         (
-            "(assert (?l :list/card {:name ?n :items (count ?i)}) (?l :list/name ?n) (?l :list/item* ?i))",
-            "its value holds a count beside other parts",
-            instead("(count ?n)"),
+            "(assert (?l :list/card {:items (count ?i)}) (?l :list/name _) (?l :list/item* ?i))".into(),
+            vec![COUNT],
+            vec!["count"],
         ),
         (
-            "(assert (?l :list/card {:name ?n :items (distinct ?i)}) (?l :list/name ?n) (?l :list/item* ?i))",
-            "its value holds a set of what it matches",
-            instead("(distinct ?all)"),
+            format!("(assert (?l :list/card {{:name ?n :items (distinct ?i)}}) {named})"),
+            vec![SET],
+            vec!["distinct"],
         ),
         (
-            "(assert (?l :list/card {:name ?n :items [... #{?i}]}) (?l :list/name ?n) (?l :list/item* ?i))",
-            "its value holds a list with an item for each match",
-            String::new(),
+            format!("(assert (?l :list/card {{:n (count ?i) :all (distinct ?i)}}) {named})"),
+            vec![COUNT, SET],
+            vec!["count", "distinct"],
         ),
         (
-            "(view/html (?l :list/page [:p ?n]) (?l :list/name ?n))
-             (assert (?l :list/card {:shown ?page}) (?l :list/page {:html ?page}))",
-            "it reads a view, or a rule that is not stored",
-            String::new(),
+            format!("(assert (?l :list/card {{:name ?n :items [... #{{?i}}]}}) {named})"),
+            vec![LIST],
+            vec![],
+        ),
+        (
+            format!("(assert (?l :list/card {{:n (count ?i) :items [... #{{?i}}]}}) {named})"),
+            vec![COUNT, LIST],
+            vec![],
+        ),
+        // What is counted is a subject, or is read by a second premise: no
+        // one premise of the list folds it.
+        (
+            "(assert (?l :list/card {:name ?n :todos (count ?t)}) (?l :list/name ?n) (?t :todo/list ?l))".into(),
+            vec![COUNT],
+            vec![],
+        ),
+        (
+            format!("(assert (?l :list/card {{:name ?n :items (count ?i)}}) {named} (?i :list/name _))"),
+            vec![COUNT],
+            vec![],
+        ),
+        // What another rule holds is not said to be this one's.
+        (
+            format!("{page} (assert (?l :list/card {{:shown ?page}}) (?l :list/page {{:html ?page}}))"),
+            vec![reads_page],
+            vec![],
+        ),
+        (
+            "(view/html (?l :list/page [:ul ... #{[:li ?i]}]) (?l :list/name _) (?l :list/item* ?i))
+             (assert (?l :list/card {:shown ?page}) (?l :list/page {:html ?page}))".into(),
+            vec![reads_page],
+            vec![],
+        ),
+        (
+            format!("{page} (assert (?l :list/card {{:n (count ?i) :shown ?page}}) (?l :list/page {{:html ?page}}) (?l :list/item* ?i))"),
+            vec![COUNT, reads_page],
+            vec![],
         ),
     ] {
-        assert_eq!(
-            said(rule).await?,
-            [format!(
-                "this rule of app.list/card is not stored: {because}{where_it_answers}{instead}"
-            )],
-            "{rule}"
-        );
+        assert_eq!(said(&rules).await?, [warning("card", &because, &folds)], "{rules}");
     }
+    let both = format!("{count} (assert (?l :list/n {{:many ?k}}) (?l :list/card {{:items ?k}}))");
+    assert_eq!(
+        said(&both).await?,
+        [
+            warning("card", &[COUNT], &["count"]),
+            warning("n", &["it reads app.list/card, which is not stored"], &[]),
+        ]
+    );
     Ok(())
+}
+
+/// The warning of the rule of `:list/<name>`.
+fn warning(name: &str, because: &[&str], folds: &[&str]) -> String {
+    let mut said = format!(
+        "this rule of app.list/{name} is not stored: {}. It answers in this program until it \
+         stops. Another device finds nothing of what it concludes, and neither does this one \
+         after a restart, until the rule is defined there again",
+        because.join(", and ")
+    );
+    if !folds.is_empty() {
+        let folds: Vec<String> = (folds.iter())
+            .map(|word| format!("`(?of :relation* ({word} ?all))`"))
+            .collect();
+        said.push_str(&format!(
+            ". Fold in the premise that reads the values instead, {}, and show ?all in the \
+             record: that rule is stored",
+            folds.join(" or ")
+        ));
+    }
+    said
 }
 
 /// A rule that is stored, one that folds in a premise among them, and a

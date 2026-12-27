@@ -10,7 +10,7 @@
 use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::live::LiveError;
-use dialog_notation::{Analyzer, ApplyError, Diagnostic, apply};
+use dialog_notation::{Analyzer, ApplyError, Diagnostic, Severity, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;
@@ -105,7 +105,11 @@ pub fn leaks(message: &str) -> Vec<String> {
 pub fn beside_unstored(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
     diagnostics
         .iter()
-        .filter(|said| !said.message.contains("is not stored: "))
+        .filter(|said| {
+            let unstored = said.message.starts_with("this rule of ")
+                && said.message.contains(" is not stored: ");
+            said.severity() != Severity::Warning || !unstored
+        })
         .collect()
 }
 
