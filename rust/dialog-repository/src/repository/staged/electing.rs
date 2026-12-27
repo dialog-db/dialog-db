@@ -1,7 +1,7 @@
 //! The cells a transaction wrote under cardinality one, found by the
 //! entity and attribute bounds of a read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::ops::Bound;
 
 use dialog_corpus::selector::Constrained;
@@ -47,10 +47,10 @@ impl ElectingCells {
             .by_attribute
             .entry(the.as_str().to_owned())
             .or_default();
-        if entities.contains_key(of.as_str()) {
+        let Entry::Vacant(cell) = entities.entry(of.as_str().to_owned()) else {
             return false;
-        }
-        entities.insert(of.as_str().to_owned(), (the.clone(), of.clone()));
+        };
+        cell.insert((the.clone(), of.clone()));
         self.by_entity
             .entry(of.as_str().to_owned())
             .or_default()

@@ -171,7 +171,7 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
 
 /// Refuse a deduction of a relation holding one value a subject whose
 /// one definition would give a subject several candidates: a head field
-/// its premises do not determine from the subject is
+/// its premises do not determine from the subject and its layer is
 /// [`ShapeError::Undetermined`](crate::view::shape::ShapeError), as it is
 /// for a view, which is such a rule. Its candidates would be several
 /// winners of one definition, where the author meant one: an election or
@@ -198,11 +198,14 @@ fn singular(
         if fact.selector != Selector::One {
             continue;
         }
-        if let Some(hole) =
-            crate::view::shape::undetermined(&fact.of, &fact.is, &premises, &|relation| {
-                functional.contains(relation)
-            })
-        {
+        let hole = crate::view::shape::undetermined(
+            &fact.of,
+            &fact.layer,
+            &fact.is,
+            &premises,
+            &|relation| functional.contains(relation),
+        );
+        if let Some(hole) = hole {
             return Err(crate::view::shape::ShapeError::Undetermined(hole).into());
         }
     }
@@ -303,7 +306,7 @@ fn shaped(
     }
     for premise in &definition.unless {
         let read = match premise {
-            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
+            Premise::Fact(fact) => engine_absent(fact)?,
             other => engine_premise(other)?,
         };
         premises.push(Syntax::Application(
@@ -468,10 +471,7 @@ fn rules(
     let unless = definition
         .unless
         .iter()
-        .map(&mut apart)
-        .collect::<Vec<_>>()
-        .iter()
-        .map(premise)
+        .map(absent)
         .collect::<Result<Vec<_>, _>>()?;
     // How a number is spelled types no write: one a claim of a number type
     // writes or retracts stands typed by it, and any other is as it is,
@@ -581,6 +581,16 @@ fn premise(premise: &Premise) -> Result<primitive::Premise, Error> {
     }
 }
 
+/// [`premise`] under `unless` ([`engine_absent`]).
+fn absent(member: &Premise) -> Result<primitive::Premise, Error> {
+    match member {
+        Premise::Fact(fact) => Ok(primitive::Premise::Read(primitive::read(&engine_absent(
+            fact,
+        )?)?)),
+        other => premise(other),
+    }
+}
+
 /// `(:word inner)`.
 fn wrap(word: &str, inner: Syntax) -> Result<Syntax, Error> {
     Ok(Syntax::Application(
@@ -680,8 +690,22 @@ pub(crate) fn position(key: &Syntax) -> Option<String> {
 }
 
 /// The fact `fact`, a read or a write, as the engine
-/// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`.
+/// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`. An
+/// entry at any key, `{_ ?x}`, is read at a variable named for its domain,
+/// so that a row can say which.
 pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
+    read_at(fact, |domain| Syntax::Variable(format!("{domain}-key")))
+}
+
+/// `fact` under `unless`, as the engine reads one ([`engine_read`]). What
+/// must not hold binds nothing, so any key, `_`, stays blank.
+pub(crate) fn engine_absent(fact: &Fact) -> Result<Syntax, Error> {
+    read_at(fact, |_| Syntax::Blank)
+}
+
+/// `fact` as the engine reads one, a key left blank as `any` says it of the
+/// collection's domain.
+fn read_at(fact: &Fact, any: impl Fn(&str) -> Syntax) -> Result<Syntax, Error> {
     let (operator, label, key) = match &fact.the {
         The::Attribute(attribute) => {
             let (domain, name) = attribute.split_once('/').ok_or_else(|| {
@@ -699,7 +723,7 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
         The::Entry { domain, key, by } => {
             let key = match (key, by) {
                 (Syntax::Variable(_), _) => key.clone(),
-                (Syntax::Blank, _) => Syntax::Variable(format!("{domain}-key")),
+                (Syntax::Blank, _) => any(domain),
                 (other, Keyed::Position) => {
                     Syntax::Constant(Value::String(position(other).ok_or_else(|| {
                         Error::Unpositioned(fact.form().to_string(), other.to_string())
@@ -790,22 +814,16 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
     held = match &fact.layer {
         Syntax::Blank => held,
         layer if layer.as_label() == Some(primitive::CHANNEL) => wrap(primitive::CHANNEL, held)?,
-        layer => {
-            let at = match *layer == super::primitive::every() {
-                true => Syntax::Blank,
-                false => layer.clone(),
-            };
-            Syntax::Application(
-                Box::new(Syntax::Constant(syntax::entity(&format!(
-                    "{}:",
-                    primitive::IN
-                ))?)),
-                Parameters {
-                    items: vec![held],
-                    terms: BTreeMap::from([("at".into(), at)]),
-                },
-            )
-        }
+        layer => Syntax::Application(
+            Box::new(Syntax::Constant(syntax::entity(&format!(
+                "{}:",
+                primitive::IN
+            ))?)),
+            Parameters {
+                items: vec![held],
+                terms: BTreeMap::from([("at".into(), layer.clone())]),
+            },
+        ),
     };
     if let Some((key, by)) = key {
         let by = match by {

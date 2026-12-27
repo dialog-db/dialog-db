@@ -283,8 +283,7 @@ async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
 
 /// `:in ?layer` used nowhere else and `:in _` are two rules of two
 /// identities: one binds each layer's value, the other elects across them.
-/// One naming no layer, which the layer the concept is read in fills, is a
-/// third (#1139).
+/// One naming no layer, which reads the primary, is a third (#1261).
 #[dialog_common::test]
 fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
     let identity = |text: &str| -> Result<String> {
@@ -404,7 +403,7 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
 
 /// `:in _` names every layer, so it is refused, by the layer's
 /// declaration, where one layer is all a form can name: a deduction's
-/// head, which is in no layer. (A command's `!` fact naming a layer is
+/// head, which concludes in one. (A command's `!` fact naming a layer is
 /// `Error::Sent`, `channel_shorthand.rs`.)
 #[dialog_common::test]
 fn it_refuses_every_layer_where_one_layer_is_all_there_is() -> Result<()> {

@@ -36,7 +36,8 @@ impl Definition {
         Ok(self.draft()?.value()?)
     }
 
-    fn draft(&self) -> Result<Draft, WriteError> {
+    /// [`Self::write`], not made yet: a set in it may say a member twice.
+    pub(super) fn draft(&self) -> Result<Draft, WriteError> {
         let (opens, when, assert, retract, on) = match self {
             Definition::Deduce(rule) => ("deduce", &rule.when, &rule.assert, [].as_slice(), None),
             Definition::Induce(rule) => (
@@ -176,7 +177,7 @@ fn fact(layer: &Layer, pick: Pick, entries: Vec<(Value, Draft)>) -> Result<Draft
 }
 
 fn write(write: &Write, layered: bool) -> Result<Draft, WriteError> {
-    if (write.layer != Layer::Unsaid) != layered {
+    if !write.layer.is_written(layered) {
         return unwritable(Part::Layer, format!("{:?}", write.layer));
     }
     if !matches!(write.pick, Pick::One | Pick::Many) {

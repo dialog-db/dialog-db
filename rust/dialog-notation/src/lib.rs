@@ -375,7 +375,6 @@ impl Error {
             // The fact is shown as written.
             Error::Forged(a) => Error::Forged(a),
             Error::Concluded(a) => Error::Concluded(say(&a)),
-            Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             // The word is shown as written.
             Error::SizedFloat(a) => Error::SizedFloat(a),
@@ -408,6 +407,7 @@ impl Error {
                 Error::Circular(name, through.iter().map(|part| say(part)).collect())
             }
             Error::Shape(refused) => Error::Shape(refused.said(say)),
+            Error::BlankInput(premise, part) => Error::BlankInput(say(&premise), part),
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
             Error::EntryTrigger(on) => Error::EntryTrigger(on),
@@ -465,6 +465,7 @@ impl Error {
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
+            Error::InNoLayer(relation, layer) => Error::InNoLayer(relation, layer),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
@@ -737,12 +738,13 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
     }
 }
 
-/// A write of a relation a concept derives ([`Error::Derived`]).
+/// A write of a relation a view derives, or a concept no claim is declared
+/// for ([`Error::Derived`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Derived {
     /// The write, as written.
     pub write: String,
-    /// The relation written, `:todo/home`: the concept's name.
+    /// The relation written, `:todo/home`: the view's or the concept's name.
     pub relation: String,
     /// The relations the concept's body reads, each once, in the order
     /// it reads them: what a document writes instead. Empty where the
@@ -775,7 +777,7 @@ fn derived(derived: &Derived) -> String {
         ),
     };
     format!(
-        "{} writes `{}`, a concept: a concept is read and never written; {instead}",
+        "{} writes `{}`, which is only derived, and has no place for a fact: {instead}",
         derived.write, derived.relation
     )
 }
@@ -1015,15 +1017,6 @@ pub enum Error {
         "{0} concludes a channel fact: a deduction holds while its premises hold, and a channel fact lasts one invocation"
     )]
     Concluded(String),
-    /// A deduction says where its conclusion goes, the fact as written
-    /// and the layer: a deduced fact is in no layer, so only an inductive
-    /// rule says where what it writes goes.
-    #[error(
-        "{0} says its conclusion goes into {1}: a deduction concludes a fact that holds while \
-         its premises hold and is in no layer; write `(assert …)` where a write goes into a \
-         layer"
-    )]
-    Placed(String, String),
     /// A fact written with no entity, the fact given as written: a send
     /// where a rule retracts. A send writes; a rule reads a fact as a
     /// fact of its subject, and may leave the subject out.
@@ -1360,10 +1353,18 @@ pub enum Error {
     #[error(
         "{0} says `:in {1}`: a claim says no layer. Write `:in {1}` on the facts of {2} that \
          read and write it there, `(?e {2} ?v :in {1})`; a fact naming no layer is written \
-         into the primary and read where it is evaluated, a `select` and a rule's premise in \
-         the primary, a concept's or a view's member in the layer it is read in"
+         into the primary and read there"
     )]
     ClaimLayer(String, String, String),
+    /// A read `:in` a layer of a relation only a view concludes,
+    /// `(?t :todo/item ?o :in :session)`: what a view concludes is in the
+    /// primary. The relation and the layer, as written.
+    #[error(
+        "{0} holds only what a view concludes, which is in :memory, so no read of \
+         it `:in {1}` finds any: write `:in {1}` on the premises of its definition, and read \
+         {0} with no `:in`"
+    )]
+    InNoLayer(String, String),
     /// A claim declared under a `!` name, `(claim (:demo/go! …) …)`: a
     /// claim is declared by its plain name, and `!` is the channel it is
     /// sent in (R46; taken by agents 2026-12-20, to confirm). The claim as
@@ -1494,6 +1495,14 @@ pub enum Error {
         through = .1.join(" and ")
     )]
     Circular(String, Vec<String>),
+    /// A premise with a `_` where it needs a value, `(?a > _)`: the premise
+    /// as written, and which part of it the `_` is. No premise gives `_` a
+    /// value, so this one could never be asked.
+    #[error(
+        "{0} can never be asked: it needs a value for {1}, and a blank has none; write a value \
+         there, or a variable that a premise binds"
+    )]
+    BlankInput(String, String),
     /// An effect's trigger, its `:on` as written, that no premise under
     /// its `:when` reads: an effect fires when a fact of its trigger
     /// comes to hold, so it reads it there.
