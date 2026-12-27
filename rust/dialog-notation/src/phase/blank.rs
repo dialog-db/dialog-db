@@ -1,0 +1,79 @@
+//! The premises a form is refused for where a `_` stands in one for a value
+//! it needs, `(?a > _)`: which ones they are, as they are written.
+//!
+//! Dialog-DB decides it ([`dialog_query::Premise::blank_input`]) and knows no
+//! place in the text. What it decides depends on the premise alone, on what
+//! stands in it and whether it must hold, so asking it of each premise as
+//! written finds the ones that are refused.
+
+use crate::Error;
+use crate::syntax::Syntax;
+use crate::written::{Path, Segment};
+
+use super::primitive::Premise;
+use super::{compile, members};
+
+/// The premises of `form` that need a value where a `_` stands, as they are
+/// written: the way to each, the premise, and its refusal. A form holds its
+/// premises among its parts, or, in a core form, under `:when`.
+pub(crate) fn premises(form: &Syntax) -> Vec<(Path, Syntax, Error)> {
+    let Syntax::Application(_, operand) = form else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for (at, item) in operand.items.iter().enumerate() {
+        gather(item, vec![Segment::Item(at)], false, &mut found);
+    }
+    let core = operand.terms.get("when").and_then(members);
+    for (at, item) in core.into_iter().flatten().enumerate() {
+        let at = vec![Segment::Term("when".into()), Segment::Value(at)];
+        gather(item, at, false, &mut found);
+    }
+    found
+}
+
+/// [`premises`] of `item`, a premise at `at`, or an `unless` of some.
+fn gather(item: &Syntax, at: Path, negated: bool, found: &mut Vec<(Path, Syntax, Error)>) {
+    match item.operand() {
+        Some(operand) if item.applies() == Some("unless") && !negated => {
+            for (index, item) in operand.items.iter().enumerate() {
+                let at = super::joined(&at, [Segment::Item(index)]);
+                gather(item, at, true, found);
+            }
+        }
+        _ => found.extend(refusal(item, negated).map(|error| (at, item.clone(), error))),
+    }
+}
+
+/// The refusal of `item`, where it is a premise that needs a value and holds
+/// a `_` there. A fact needs none.
+fn refusal(item: &Syntax, negated: bool) -> Option<Error> {
+    let premise = Premise::read(item).ok()?;
+    if matches!(premise, Premise::Fact(_) | Premise::Resolver { .. }) {
+        return None;
+    }
+    let read = crate::primitive::premise(&compile::engine_premise(&premise).ok()?).ok()?;
+    let mut bound = Vec::new();
+    item.variables(&mut bound);
+    let cell = crate::compile::blank_input(&read, bound.into_iter().collect(), negated)?;
+    Some(Error::BlankInput(item.to_string(), part(&premise, &cell)))
+}
+
+/// What an author calls the part of `premise` that is Dialog-DB's `cell`.
+fn part(premise: &Premise, cell: &str) -> String {
+    match premise {
+        Premise::Type { .. } => "what it types".into(),
+        Premise::Constraint { name, .. } if name == "=" => "one of its sides".into(),
+        Premise::Constraint { left, name, .. }
+        | Premise::Formula {
+            input: left, name, ..
+        } if matches!(left, Syntax::Map(_))
+            && !matches!(name.as_str(), "<" | "<=" | ">" | ">=" | "starts-with") =>
+        {
+            format!("`:{cell}`")
+        }
+        Premise::Constraint { .. } if cell == "of" => "its left side".into(),
+        Premise::Constraint { .. } => "its right side".into(),
+        _ => "its input".into(),
+    }
+}
