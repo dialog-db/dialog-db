@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### The definitions a database stores can be asked for by their form
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2147](https://github.com/dialog-db/dialog-db/issues/2147).
+[#2166](https://github.com/dialog-db/dialog-db/pull/2166), for [#2147](https://github.com/dialog-db/dialog-db/issues/2147).
 
 ```clj
 (select (?def :syntax `(effect (_ :grocery/toggle! _) ... _)))
