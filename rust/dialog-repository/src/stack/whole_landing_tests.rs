@@ -12,7 +12,10 @@ use anyhow::Result;
 use dialog_corpus::{Changes, Entity, Statement as _};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::{Attribute, Concept, InductiveRule, Query, the};
+use dialog_query::query::Output as _;
+use dialog_query::{
+    Attribute, AttributeQuery, Concept, InductiveRule, Query, Relation, Term, Value, the,
+};
 use futures_util::future::{Either, select};
 use parking_lot::Mutex;
 use serde_json::json;
@@ -20,8 +23,11 @@ use tokio::sync::Notify;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Interposing, Under, test_repo};
-use crate::{Delta, Subscription, session_layer};
+use crate::helpers::{Failing, Interposing, Refusal, Under, test_repo};
+use crate::{
+    CommitError, Delta, LayerDeclaration, LayerType, PublishError, Subscription, memory_layer,
+    session_layer,
+};
 
 /// A page's label (`page/label`), in the branch.
 #[derive(Attribute, Clone, PartialEq)]
@@ -233,19 +239,22 @@ enum Meanwhile {
     Refresh,
     /// Makes the next write.
     Write,
+    /// Commits to the primary alone, past the stack.
+    Primary,
 }
 
 /// The store has taken a cell of a write and has not answered it, for each
 /// cell in turn, when another caller of the stack reads the head again or
-/// makes the next write. A poll there finds each write in the branch and in
-/// the layer or in neither, and so does every later one: the first write,
-/// answered last, does not land in the layer over the second
-/// (dialog-db/dialog-db#1971).
+/// makes the next write, through the stack or past it. A poll there finds
+/// each write in the branch and in the layer, and so does every later one: the
+/// first write, answered last, does not land in the layer over the second
+/// (dialog-db/dialog-db#1971). The second is answered while the first still
+/// waits, so it does not wait for it.
 async fn lands_two_writes_in_order<S: PeerSpace>(
     (session, peer): (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let mut wrong = Vec::new();
-    for meanwhile in [Meanwhile::Refresh, Meanwhile::Write] {
+    for meanwhile in [Meanwhile::Refresh, Meanwhile::Write, Meanwhile::Primary] {
         for at in 1.. {
             let repo = test_repo(&session, &peer).await;
             let branch = repo.branch("main").open().perform(&session).await?;
@@ -269,6 +278,16 @@ async fn lands_two_writes_in_order<S: PeerSpace>(
                             let next = other.assert(numbered(2)).perform(session).await;
                             next.expect("the second write lands");
                         }
+                        Meanwhile::Primary => {
+                            let next = other.primary().transact(async |transaction| {
+                                let label = |at: &str| Label::of(page()).is(at.to_string());
+                                let transaction = transaction.retract(label("0"));
+                                let transaction = transaction.retract(label("1"));
+                                Ok::<_, CommitError>(transaction.assert(label("2")))
+                            });
+                            let next = next.perform(session).await;
+                            next.expect("the commit to the primary lands");
+                        }
                     }
                     let delta = live.poll(session).await.expect("the poll reads");
                     apply(&mut rows, delta);
@@ -286,8 +305,14 @@ async fn lands_two_writes_in_order<S: PeerSpace>(
             let mut anew = Vec::new();
             let mut fresh: Subscription<Query<Page>> = stack.subscription(Query::<Page>::default());
             apply(&mut anew, fresh.poll(&session).await?);
-            let whole = |said: &[(String, String)]| said.len() == 1 && said[0].0 == said[0].1;
-            if !whole(&under) || !whole(&after) || said(&anew) != after {
+            // The write the store took is there, and what came after it.
+            let (label, note) = match meanwhile {
+                Meanwhile::Refresh => ("1", "1"),
+                Meanwhile::Write => ("2", "2"),
+                Meanwhile::Primary => ("2", "1"),
+            };
+            let expected = [(label.to_string(), note.to_string())];
+            if under != expected || after != expected || said(&anew) != expected {
                 wrong.push(format!(
                     "{meanwhile:?} under cell {at}: {under:?}, then {after:?}, anew {:?}",
                     said(&anew)
@@ -389,6 +414,187 @@ async fn it_leaves_a_dropped_write_whole() -> Result<()> {
 async fn it_leaves_a_dropped_write_whole_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     leaves_a_dropped_write_whole(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// The store refuses a write at each set of tree nodes and at each cell it
+/// puts, in turn, or takes the cell and loses the answer. The write goes into
+/// the branch, a durable layer and `session:`: once the head is read again it
+/// is in all of them or in none, and in none where the tree of one of them
+/// was refused. The next write lands over it.
+#[dialog_common::test]
+async fn it_leaves_a_refused_write_whole() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let durable: Entity = "memory:deep".parse()?;
+    let deep = |at: usize| {
+        let mut changes = numbered(at);
+        let label = |at: usize| Label::of(page()).is(at.to_string());
+        for last in at.saturating_sub(2)..at {
+            label(last).at(durable.clone()).retract(&mut changes);
+        }
+        label(at).at(durable.clone()).assert(&mut changes);
+        changes
+    };
+    let mut wrong = Vec::new();
+    for refusal in [Refusal::Nodes, Refusal::Cell, Refusal::CellTaken] {
+        for at in 1.. {
+            let repo = test_repo(&session, &peer).await;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            let declared = LayerDeclaration::new(durable.clone(), LayerType::Branch);
+            let declared = branch.transaction().assert(declared);
+            declared.commit().publish().perform(&session).await?;
+            let stack = branch.stack().perform(&session).await?;
+            stack.assert(deep(0)).perform(&session).await?;
+
+            let env = Failing::new(session.clone());
+            env.refuse(refusal, at);
+            let written = stack.assert(deep(1)).perform(&env).await;
+            // Every write of the kind has had its turn.
+            if env.failed() == 0 {
+                written?;
+                assert!(at > 1, "a write puts one: {refusal:?}");
+                break;
+            }
+            stack.primary().refresh(&session).await?;
+            // The label where it stands in the branch and in the durable
+            // layer, and the note.
+            let read = async || -> Result<Vec<String>> {
+                let mut found = Vec::new();
+                for (the, layer) in [
+                    (the!("page/label"), memory_layer()),
+                    (the!("page/label"), durable.clone()),
+                    (the!("page/note"), session_layer()),
+                ] {
+                    let asked = Term::<Relation>::from(the)
+                        .of(Term::<Entity>::from(page()))
+                        .is(Term::<String>::var("is"));
+                    let asked = AttributeQuery::from(asked)
+                        .with_layer(Term::Constant(Value::Entity(layer)));
+                    let rows = stack.query().select(asked).perform(&session);
+                    found.extend(rows.try_vec().await?.into_iter().map(|row| row.is));
+                }
+                Ok(found)
+            };
+            let found = read().await?;
+            let whole = |at: &str| found == [at, at, at];
+            if !whole("0") && (refusal == Refusal::Nodes || !whole("1")) {
+                wrong.push(format!("{refusal:?} {at}: {found:?}"));
+            }
+            stack.assert(deep(2)).perform(&session).await?;
+            let after = read().await?;
+            if after != ["2", "2", "2"] {
+                wrong.push(format!("{refusal:?} {at}, then the next: {after:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Two and four threads write through one stack while another polls. Every
+/// write puts who made it into a label of the branch and a note of
+/// `session:`: every answer holds the same in both, and so does what is left.
+/// Where a write answered last landed last, up to a hundred answers of two
+/// thousand writes did not.
+///
+/// Native only: a web worker has one thread, where a second write comes
+/// between only at an await, which
+/// `it_lands_two_writes_in_the_order_of_their_heads` covers.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn it_shows_the_writes_of_many_threads_whole() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    use dialog_query::Cardinality;
+    use tokio::runtime::{Builder, Runtime};
+
+    const WRITES: usize = 400;
+
+    fn signed(by: usize, at: usize) -> Changes {
+        let mut changes = Changes::new();
+        for (the, layer) in [
+            (the!("page/label"), None),
+            (the!("page/note"), Some(session_layer())),
+        ] {
+            let said = the.of(page()).is(format!("{by}:{at}"));
+            let said = said.cardinality(Cardinality::One);
+            match layer {
+                Some(layer) => said.at(layer).assert(&mut changes),
+                None => said.assert(&mut changes),
+            }
+        }
+        changes
+    }
+    fn runtime() -> Result<Runtime> {
+        Ok(Builder::new_current_thread().enable_all().build()?)
+    }
+
+    for writers in [2, 4] {
+        let (session, stack) = runtime()?.block_on(async {
+            let (session, peer) = test_session_with_peer().await;
+            let repo = test_repo(&session, &peer).await;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            let stack = branch.stack().perform(&session).await?;
+            stack.assert(signed(writers, 0)).perform(&session).await?;
+            anyhow::Ok((session, stack))
+        })?;
+        let mut live: Subscription<Query<Page>> = stack.subscription(Query::<Page>::default());
+        let left = AtomicUsize::new(writers);
+        let mixed = thread::scope(|scope| {
+            let polls = scope.spawn(|| {
+                runtime()?.block_on(async {
+                    let (mut rows, mut mixed) = (Vec::new(), Vec::new());
+                    loop {
+                        let last = left.load(Ordering::SeqCst) == 0;
+                        apply(&mut rows, live.poll(&session).await?);
+                        let said = said(&rows);
+                        if said.len() != 1 || said[0].0 != said[0].1 {
+                            mixed.push(said);
+                        }
+                        if last {
+                            return anyhow::Ok(mixed);
+                        }
+                    }
+                })
+            });
+            let write = |by: usize| -> Result<()> {
+                runtime()?.block_on(async {
+                    for at in 0..WRITES / writers {
+                        // A write that lost to others too often is made again.
+                        while let Err(error) = stack.assert(signed(by, at)).perform(&session).await
+                        {
+                            let lost = matches!(
+                                error,
+                                CommitError::Publish(PublishError::VersionMismatch { .. })
+                            );
+                            anyhow::ensure!(lost, "{error:?}");
+                        }
+                    }
+                    Ok(())
+                })
+            };
+            let (write, left) = (&write, &left);
+            let writes: Vec<_> = (0..writers)
+                .map(|by| {
+                    scope.spawn(move || {
+                        let written = write(by);
+                        left.fetch_sub(1, Ordering::SeqCst);
+                        written
+                    })
+                })
+                .collect();
+            for written in writes {
+                written.join().expect("a writer ends")?;
+            }
+            polls.join().expect("the polls end")
+        })?;
+        assert_eq!(
+            mixed,
+            Vec::<Vec<(String, String)>>::new(),
+            "{writers} writers"
+        );
+    }
+    Ok(())
 }
 
 /// One thread writes one number into a label of the branch and a note of

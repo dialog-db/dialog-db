@@ -288,7 +288,7 @@ use dialog_effects::archive::Put;
 use dialog_effects::authority::{Attest, Identify};
 #[cfg(test)]
 use dialog_effects::blob::Write;
-use dialog_effects::memory::{Publish, Resolve};
+use dialog_effects::memory::{MemoryError, Publish, Resolve, Version};
 use dialog_network::HydrationRequest;
 #[cfg(test)]
 use dialog_network::Network;
@@ -1261,6 +1261,17 @@ pub enum Fault {
     Tampered,
 }
 
+/// A write a [`Failing`] env answers with an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// A write of tree nodes ([`nodes::Write`]), which is not made.
+    Nodes,
+    /// A write of a memory cell ([`Publish`]), which is not made.
+    Cell,
+    /// A write of a memory cell the store does take: its answer is lost.
+    CellTaken,
+}
+
 /// A [`Provider`] wrapper whose storage does not read some tree nodes:
 /// forwards every effect to the env it wraps, except a read of a node a
 /// test names ([`fail`](Self::fail), [`fault`](Self::fault)), which is
@@ -1277,6 +1288,7 @@ pub struct Failing<P> {
     nodes: Arc<Mutex<HashMap<Blake3Hash, Fault>>>,
     failed: Arc<AtomicU64>,
     asked: Arc<Mutex<HashSet<Blake3Hash>>>,
+    refusing: Arc<Mutex<Option<(Refusal, u64)>>>,
 }
 
 impl<P: fmt::Debug> fmt::Debug for Failing<P> {
@@ -1295,6 +1307,7 @@ impl<P: Clone> Clone for Failing<P> {
             nodes: Arc::clone(&self.nodes),
             failed: Arc::clone(&self.failed),
             asked: Arc::clone(&self.asked),
+            refusing: Arc::clone(&self.refusing),
         }
     }
 }
@@ -1308,6 +1321,7 @@ impl<P> Failing<P> {
             nodes: Arc::new(Mutex::new(HashMap::new())),
             failed: Arc::new(AtomicU64::new(0)),
             asked: Arc::new(Mutex::new(HashSet::new())),
+            refusing: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1327,9 +1341,31 @@ impl<P> Failing<P> {
         self.nodes.lock().insert(node, fault);
     }
 
-    /// Answer every read again.
+    /// Refuse the `at`-th write of the kind `refusal` (counted from 1, from
+    /// now), once.
+    pub fn refuse(&self, refusal: Refusal, at: u64) {
+        *self.refusing.lock() = Some((refusal, at));
+    }
+
+    /// Whether this is the write to refuse, of those `kinds` name.
+    fn refuses(&self, kinds: &[Refusal]) -> Option<Refusal> {
+        let mut refusing = self.refusing.lock();
+        let (refusal, left) = refusing.as_mut()?;
+        if !kinds.contains(refusal) {
+            return None;
+        }
+        *left -= 1;
+        let refusal = *refusal;
+        (*left == 0).then(|| {
+            *refusing = None;
+            refusal
+        })
+    }
+
+    /// Answer every read and write again.
     pub fn heal(&self) {
         self.nodes.lock().clear();
+        *self.refusing.lock() = None;
     }
 
     /// Every tree node a read has asked for, answered as a fault says
@@ -1395,6 +1431,37 @@ where
             if let Ok(output) = answer.downcast::<C::Output>() {
                 self.failed.fetch_add(1, Ordering::SeqCst);
                 return Resume::now(*output);
+            }
+        }
+        let input_of = &input as &dyn Any;
+        let refusal = if input_of.is::<nodes::Write<CorpusNode>>() {
+            self.refuses(&[Refusal::Nodes])
+        } else if input_of.is::<Capability<Publish>>() {
+            self.refuses(&[Refusal::Cell, Refusal::CellTaken])
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            let full = "the disk is full".to_string();
+            let answer: Box<dyn Any> = match refusal {
+                Refusal::Nodes => {
+                    let full = dialog_storage::DialogStorageError::Storage(full);
+                    Box::new(Err::<(), _>(DialogSearchTreeError::Storage(full)))
+                }
+                Refusal::Cell | Refusal::CellTaken => {
+                    Box::new(Err::<Version, _>(MemoryError::Storage(full)))
+                }
+            };
+            if let Ok(output) = answer.downcast::<C::Output>() {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                if refusal != Refusal::CellTaken {
+                    return Resume::now(*output);
+                }
+                let output = *output;
+                return Resume::later(async move {
+                    self.inner.execute(input).await;
+                    output
+                });
             }
         }
         self.inner.execute(input)
