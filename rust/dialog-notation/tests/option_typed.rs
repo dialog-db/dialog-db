@@ -21,14 +21,14 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:a/t text) :xyz.a/t)
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:b/n natural) :xyz.b/n)
-(claim (:b/t text) :xyz.b/t)
-(claim (:a/b boolean) :xyz.a/b)
-(claim (:dst/any any) :xyz.dst/any)
-(claim (:app/page {:html any}) :xyz.app/page)"#;
+(claim :a/t :the xyz.a/t :as text)
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/i :the xyz.a/i :as integer)
+(claim :b/n :the xyz.b/n :as natural)
+(claim :b/t :the xyz.b/t :as text)
+(claim :a/b :the xyz.a/b :as boolean)
+(claim :dst/any :the xyz.dst/any :as any)
+(claim :app/page :the xyz.app/page :as {:html any})"#;
 
 /// z:1 has a text and a natural `3`; z:2 has a text and no natural; y:1
 /// has the natural `3` under `:b/n`, y:2 the text "one" under `:b/t`.
@@ -291,7 +291,7 @@ async fn it_answers_option_reads_of_no_common_type_where_all_are_missing() -> Re
     let mut notebook = notebook().await?;
     let body = "(?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?v))";
     for document in [
-        format!("(claim (:c/x {{:t text}}) :demo.c/x) (concept (?p :c/x {{:t ?t}}) {body})"),
+        format!("(claim :c/x :the demo.c/x :as {{:t text}}) (concept (?p :c/x {{:t ?t}}) {body})"),
         format!("(deduce (?p :dst/any ?t) {body})"),
     ] {
         let refused = refusals(&document);

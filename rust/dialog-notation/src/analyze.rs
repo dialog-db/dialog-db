@@ -846,9 +846,9 @@ impl Analyzer {
     /// #     env: &E,
     /// # ) -> Result<(), dialog_notation::Error> {
     /// let mut analyzer = Analyzer::new()?;
-    /// let title = "(claim (:todo/title text) :app.todo/title)";
+    /// let title = "(claim :todo/title :the app.todo/title :as text)";
     /// let one = check(&analyzer, branch, title, env).await?;
-    /// let done = "(claim (:todo/done boolean) :app.todo/done)";
+    /// let done = "(claim :todo/done :the app.todo/done :as boolean)";
     /// let other = check(&analyzer, branch, done, env).await?;
     /// analyzer.applied(&one);
     /// assert!(!analyzer.is_current(&other));
@@ -1965,8 +1965,8 @@ mod tests {
     /// analyzed tree says which tree it came of.
     #[dialog_common::test]
     fn it_says_where_the_form_a_warning_is_about_is() -> Result<(), Error> {
-        let text = "(claim (:todo/add {:text text}) :xyz.todo.add/text)
-(claim (:draft/text text) :xyz.draft/text)
+        let text = "(claim :todo/add :the xyz.todo.add/text :as {:text text})
+(claim :draft/text :the xyz.draft/text :as text)
 
 (effect (?t :draft/text ?x) @name :draft/add
   (assert (:todo/add! {:text ?x})))
@@ -1995,7 +1995,7 @@ mod tests {
     fn it_gives_an_analyzed_tree_a_form_and_keeps_a_definition() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
-            "(claim (:todo/text text) :xyz.todo/text)
+            "(claim :todo/text :the xyz.todo/text :as text)
              (select (?t :todo/text ?x))",
         )?);
         assert!(
@@ -2012,7 +2012,7 @@ mod tests {
     fn it_says_what_nothing_defines_and_where() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
-            "(claim (:a/n natural) :xyz.a/n)
+            "(claim :a/n :the xyz.a/n :as natural)
              (select (?x :a/n ?n) (nonesuch ?x))",
         )?);
         let [refused] = analysis.diagnostics.as_slice() else {
@@ -2032,8 +2032,8 @@ mod tests {
     /// kept, so it can be analyzed again once it is mended.
     #[dialog_common::test]
     fn it_says_every_refusal_of_a_document_and_keeps_nothing_of_it() -> Result<(), Error> {
-        let broken = "(claim (:todo/text text) :xyz.todo/text)
-(claim (:draft/text text) :xyz.draft/text)
+        let broken = "(claim :todo/text :the xyz.todo/text :as text)
+(claim :draft/text :the xyz.draft/text :as text)
 
 (all (assert (?t :todo/text ?x))
      (retract (?t :draft/text ?x)))
@@ -2098,9 +2098,9 @@ mod tests {
 
         // Mended, the same document is analyzed, and its declarations
         // kept once it is applied.
-        let mended = "(claim (:todo/text text) :xyz.todo/text)
-(claim (:draft/text text) :xyz.draft/text)
-(claim (:seen/text text) :xyz.seen/text)
+        let mended = "(claim :todo/text :the xyz.todo/text :as text)
+(claim :draft/text :the xyz.draft/text :as text)
+(claim :seen/text :the xyz.seen/text :as text)
 
 (effect (?t :draft/text ?x)
   (assert (?t :todo/text ?x)))
@@ -2165,8 +2165,8 @@ mod tests {
     #[dialog_common::test]
     fn it_refuses_trees_that_name_what_the_notation_makes() -> Result<(), Error> {
         let trees = parse(
-            "(claim (:memo/text text) :xyz.memo/text)
-             (claim (:out/v text) :xyz.out/v)
+            "(claim :memo/text :the xyz.memo/text :as text)
+             (claim :out/v :the xyz.out/v :as text)
              (deduce (?t :out/v ?w) (?t :memo/text ?w))",
         )?;
         for made in ["z[1]", "[source]b"] {

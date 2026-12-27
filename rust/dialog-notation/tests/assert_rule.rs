@@ -172,9 +172,9 @@ fn it_is_a_rule_where_only_an_equality_must_hold() -> Result<()> {
 #[dialog_common::test]
 async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
     const MORE: &str = "
-(claim (:grocery/aisle* {text text}) :app.grocery.aisle)
-(claim (:grocery/count integer) :app.grocery/count)
-(claim (:grocery/weight float) :app.grocery/weight)";
+(claim :grocery/aisle* :the app.grocery.aisle :as {text text})
+(claim :grocery/count :the app.grocery/count :as integer)
+(claim :grocery/weight :the app.grocery/weight :as float)";
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook.submit(MORE).await?;

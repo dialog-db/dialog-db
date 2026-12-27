@@ -543,7 +543,7 @@ mod tests {
     fn it_analyzes_the_forms_together_each_said_at_its_place() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let forms: Vec<Value> = parse(
-            "(claim (:t/name text) :xyz.t/name)
+            "(claim :t/name :the xyz.t/name :as text)
              (select (?x :t/name ?n))",
         )?
         .iter()
@@ -579,8 +579,8 @@ mod tests {
             Ok(said(
                 &analyzer,
                 &[
-                    value("(claim (:t/name text) :xyz.t/name)")?,
-                    value("(claim (:t/loud text) :xyz.t/loud)")?,
+                    value("(claim :t/name :the xyz.t/name :as text)")?,
+                    value("(claim :t/loud :the xyz.t/loud :as text)")?,
                     value(text)?,
                 ],
             )

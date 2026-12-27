@@ -13,10 +13,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// `t:1` has a text for a flag, `t:2` none, and `t:3` a number, written
 /// through a claim of any type.
 const HELD: &str = r#"
-    (claim (:todo/title text) :app.todo/title)
-    (claim (:todo/flag text) :app.todo/flag)
-    (claim (:todo/any any) :app.todo/flag)
-    (claim (:c/opt {:x text :y (option text)}) :demo.c/opt)
+    (claim :todo/title :the app.todo/title :as text)
+    (claim :todo/flag :the app.todo/flag :as text)
+    (claim :todo/any :the app.todo/flag :as any)
+    (claim :c/opt :the demo.c/opt :as {:x text :y (option text)})
     (concept (?t :c/opt {:x ?x :y (option ?y)}) (?t :todo/title ?x) (?t :todo/flag (option ?y)))
     (assert (t:1 :todo/title "with" :todo/flag "f"))
     (assert (t:2 :todo/title "without"))
@@ -29,7 +29,7 @@ async fn read(body: &str) -> Result<(Vec<String>, usize)> {
     let selected = notebook.submit(&format!("(select {body})")).await?.0;
     notebook
         .submit(&format!(
-            "(claim (:c/read {{:x any :y (option any)}}) :demo.c/read)
+            "(claim :c/read :the demo.c/read :as {{:x any :y (option any)}})
                           (concept (?t :c/read {{:x ?x :y ?y}}) {body})"
         ))
         .await?;

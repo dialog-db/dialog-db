@@ -35,9 +35,9 @@ const OVERDUE: &str = "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) 
 #[dialog_common::test]
 async fn a_fact_made_of_a_premise_is_refused_where_the_premise_was_written() -> Result<()> {
     let text = format!(
-        "(claim (:todo/title text) :app.todo/title)\n\
-         (claim (:todo/late boolean) :app.todo/late)\n\
-         (claim (:todo/overdue text) :app.todo/overdue)\n\
+        "(claim :todo/title :the app.todo/title :as text)\n\
+         (claim :todo/late :the app.todo/late :as boolean)\n\
+         (claim :todo/overdue :the app.todo/overdue :as text)\n\
          {OVERDUE}\n\
          (deduce {{:when #{{(?t :todo/title ?x) (app/overdue ?t)}} \
          :assert #{{(?t :todo/late true)}}}})"
@@ -87,9 +87,9 @@ async fn it_derives_through_a_form_inside_a_premise() -> Result<()> {
     notebook
         .submit(
             r#"
-(claim (:todo/title text) {:the :app.todo/title :cardinality :one})
-(claim (:todo/done boolean) {:the :app.todo/done :cardinality :one})
-(claim (:todo/open {:title text}) {:the :app.todo/open})
+(claim :todo/title :the app.todo/title :as text)
+(claim :todo/done :the app.todo/done :as boolean)
+(claim :todo/open :the app.todo/open :as {:title text})
 (deduce {:when #{(?f :syntax-form `(app/done ?t))} :assert #{(?f :syntax-expansion* `(?t :todo/done true))}})
 (concept (?t :todo/open {:title ?title})
   (?t :todo/title ?title)

@@ -121,10 +121,10 @@ impl<E: Writer> Space<E> {
 async fn finds_what_a_chain_concludes<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            r#"(claim (:p/link* entity) :app.part/link)
-               (claim (:p/a natural) :app.part/a)
-               (claim (:q/r* entity) :app.whole/r)
-               (claim (:q/b* natural) :app.whole/b)
+            r#"(claim :p/link* :the app.part/link :as entity)
+               (claim :p/a :the app.part/a :as natural)
+               (claim :q/r* :the app.whole/r :as entity)
+               (claim :q/b* :the app.whole/b :as natural)
                (deduce (?x :q/r* ?y) (?x :p/link* ?y :in _))
                (deduce (?x :q/b* ?v) (?x :q/r* ?y) (?y :p/a ?v))"#,
         )
@@ -170,10 +170,10 @@ async fn it_finds_what_a_chain_concludes_on_the_filesystem() -> Result<()> {
 async fn answers_one_body_alike_however_it_is_asked<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            r#"(claim (:doc/note* text) :app.doc/note)
-               (claim (:doc/pick entity) :app.doc/pick)
-               (claim (:doc/s* text) :app.doc/s)
-               (claim (:doc/every* text) :app.doc/every)
+            r#"(claim :doc/note* :the app.doc/note :as text)
+               (claim :doc/pick :the app.doc/pick :as entity)
+               (claim :doc/s* :the app.doc/s :as text)
+               (claim :doc/every* :the app.doc/every :as text)
                (deduce (?d :doc/every* ?n) (?d :doc/note* ?n :in _))"#,
         )
         .await?;
@@ -193,9 +193,9 @@ async fn answers_one_body_alike_however_it_is_asked<E: Writer>(mut space: Space<
     let mut selects = Vec::new();
     for (at, (body, rows)) in bodies.into_iter().enumerate() {
         definitions += &format!(
-            "(claim (:o/shown{at}* text) :app.out/shown{at})
+            "(claim :o/shown{at}* :the app.out/shown{at} :as text)
              (deduce (?d :o/shown{at}* ?n) {body})
-             (claim (:o/held{at}* {{:n text}}) :app.o/held{at})
+             (claim :o/held{at}* :the app.o/held{at} :as {{:n text}})
              (concept (?d :o/held{at}* {{:n ?n}}) {body})\n"
         );
         for select in [
@@ -294,7 +294,7 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
             "1-3 1-7 2-7",
         ),
     ];
-    let mut definitions = "(claim (:d/link* entity) :app.d/link)\n".to_string();
+    let mut definitions = "(claim :d/link* :the app.d/link :as entity)\n".to_string();
     let mut facts = [
         "(assert (n:1 :d/link* n:2)) (assert (n:2 :d/link* n:3))".to_string(),
         String::new(),
@@ -304,7 +304,7 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
     let mut expected = Vec::new();
     for (at, (body, more)) in members.iter().enumerate() {
         definitions += &format!(
-            "(claim (:o/reach{at}* entity) :app.o/reach{at})
+            "(claim :o/reach{at}* :the app.o/reach{at} :as entity)
              (deduce (?x :o/reach{at}* ?v) (?x :d/link* ?v))
              (deduce (?x :o/reach{at}* ?v) {})\n",
             body.replace('@', &at.to_string())
@@ -354,8 +354,8 @@ async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) 
         (format!("({claim} :is ?v :deduced false}})"), "3-8"),
         (format!("({claim} :is _ :deduced ?v}})"), "3-false"),
     ];
-    let mut definitions = "(claim (:d/link* entity) :app.d/link)
-        (claim (:o/reach* entity) :app.o/reach)
+    let mut definitions = "(claim :d/link* :the app.d/link :as entity)
+        (claim :o/reach* :the app.o/reach :as entity)
         (deduce (?x :o/reach* ?v) (?x :d/link* ?v))
         (deduce (?x :o/reach* ?v) (?x :d/link* ?y) (?y :o/reach* ?v))\n"
         .to_string();
@@ -367,7 +367,7 @@ async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) 
             false => "entity",
         };
         definitions += &format!(
-            "(claim (:o/out{at}* {kind}) :app.o/out{at})
+            "(claim :o/out{at}* :the app.o/out{at} :as {kind})
              (deduce (?x :o/out{at}* ?v) {read})\n"
         );
         selects.push(format!("(select (?x :o/out{at}* ?v))"));
@@ -436,19 +436,19 @@ async fn it_reads_a_circle_from_outside_in_a_layer_on_the_filesystem() -> Result
 async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            r#"(claim (:doc/note* text) :app.doc/note)
-               (claim (:doc/title text) :app.doc/title)
-               (claim (:doc/pick entity) :app.doc/pick)
-               (claim (:o/plain* text) :app.o/plain)
-               (claim (:o/tab* text) :app.o/tab)
-               (claim (:o/same* text) :app.o/same)
-               (claim (:o/one text) :app.o/one)
-               (claim (:o/count natural) :app.o/count)
-               (claim (:o/picked* text) :app.o/picked)
-               (claim (:o/lost* text) :app.o/lost)
-               (claim (:o/stray* text) :app.o/stray)
-               (claim (:o/again* text) :app.o/again)
-               (claim (:o/card* {:n text}) :app.o/card)
+            r#"(claim :doc/note* :the app.doc/note :as text)
+               (claim :doc/title :the app.doc/title :as text)
+               (claim :doc/pick :the app.doc/pick :as entity)
+               (claim :o/plain* :the app.o/plain :as text)
+               (claim :o/tab* :the app.o/tab :as text)
+               (claim :o/same* :the app.o/same :as text)
+               (claim :o/one :the app.o/one :as text)
+               (claim :o/count :the app.o/count :as natural)
+               (claim :o/picked* :the app.o/picked :as text)
+               (claim :o/lost* :the app.o/lost :as text)
+               (claim :o/stray* :the app.o/stray :as text)
+               (claim :o/again* :the app.o/again :as text)
+               (claim :o/card* :the app.o/card :as {:n text})
                (deduce (?d :o/plain* ?n) (?d :doc/note* ?n :in :session))
                (deduce (?d :o/tab* ?n :in :session) (?d :doc/note* ?n :in :memory))
                (deduce (?d :o/same* ?n :in ?l) (?d :doc/note* ?n :in ?l))
@@ -492,7 +492,7 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
                 _ => "?n",
             };
             definitions += &format!(
-                "(claim (:x/out{nth}* {kind}) :app.x/out{nth})
+                "(claim :x/out{nth}* :the app.x/out{nth} :as {kind})
                  (deduce (?d :x/out{nth}* ?n) (?d {name} {value}{layer}))\n"
             );
             selects.push((format!("(select (?d {name} {value}{layer}))"), rows));
@@ -523,10 +523,10 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
 async fn concludes_on_a_circle_in_what_it_names<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            "(claim (:c/next entity) :app.c/next)
-             (claim (:c/at* entity) :app.c/at)
-             (claim (:o/at* entity) :app.o/at)
-             (claim (:o/holds* entity) :app.o/holds)
+            "(claim :c/next :the app.c/next :as entity)
+             (claim :c/at* :the app.c/at :as entity)
+             (claim :o/at* :the app.o/at :as entity)
+             (claim :o/holds* :the app.o/holds :as entity)
              (deduce (?d :o/at* ?l :in ?l) (?d :c/at* ?l))
              (deduce (?d :o/at* ?l :in ?l) (?d :c/next ?e) (?e :o/at* ?l :in ?l))
              (deduce (?l :o/holds* ?d :in ?l) (?d :c/at* ?l))
@@ -563,10 +563,10 @@ async fn concludes_on_a_circle_in_what_it_names<E: Writer>(mut space: Space<E>) 
 async fn picks_a_record_in_each_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            "(claim (:s/score* integer) :app.s/score)
-             (claim (:s/name text) :app.s/name)
-             (claim (:o/score* integer) :app.o/score)
-             (claim (:o/top {:rank integer :name text}) :app.o/top)
+            "(claim :s/score* :the app.s/score :as integer)
+             (claim :s/name :the app.s/name :as text)
+             (claim :o/score* :the app.o/score :as integer)
+             (claim :o/top :the app.o/top :as {:rank integer :name text})
              (deduce (?t :o/score* ?r :in ?l) (?t :s/score* ?r :in ?l))
              (concept (?t :o/top {:rank ?r :name ?n} :in ?l)
                (?t :o/score* (max ?r) :in ?l) (?t :s/name ?n))",
@@ -594,9 +594,9 @@ async fn picks_a_record_in_each_layer<E: Writer>(mut space: Space<E>) -> Result<
 async fn reaches_within_each_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            "(claim (:d/link* entity) :app.d/link)
-             (claim (:o/reach* entity) :app.o/reach)
-             (claim (:o/ends* entity) :app.o/ends)
+            "(claim :d/link* :the app.d/link :as entity)
+             (claim :o/reach* :the app.o/reach :as entity)
+             (claim :o/ends* :the app.o/ends :as entity)
              (deduce (?x :o/reach* ?y :in ?l) (?x :d/link* ?y :in ?l))
              (deduce (?x :o/reach* ?z :in ?l)
                (?x :d/link* ?y :in ?l) (?y :o/reach* ?z :in ?l))
@@ -643,10 +643,10 @@ async fn reaches_within_each_layer<E: Writer>(mut space: Space<E>) -> Result<()>
 async fn reads_a_type_on_a_circle_in_each_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            "(claim (:k/e any) :xyz.k/e) (claim (:k/x any) :xyz.k/x)
+            "(claim :k/e :the xyz.k/e :as any) (claim :k/x :the xyz.k/x :as any)
              (deduce (?t :k/e ?v :in ?l) (?t :k/x ?v :in ?l))
              (deduce (?t :k/x ?v :in ?l) (?t :k/e ?v :in ?l))
-             (claim (:k/f any) :xyz.k/f) (claim (:k/g any) :xyz.k/g)
+             (claim :k/f :the xyz.k/f :as any) (claim :k/g :the xyz.k/g :as any)
              (deduce (?t :k/f ?v :in ?l) (?t :k/g ?v :in ?l))
              (deduce (?t :k/g ?v :in ?l) (?t :k/f ?v :in ?l))",
         )
@@ -764,8 +764,8 @@ async fn it_reaches_within_each_layer_on_the_filesystem() -> Result<()> {
 fn it_refuses_an_electing_concept_that_names_a_layer() -> Result<()> {
     let concept = |rank: &str, layer: &str| {
         format!(
-            "(claim (:a/rank integer) :xyz.a/rank)
-             (claim (:a/best {{:rank integer}}) :xyz.a/best)
+            "(claim :a/rank :the xyz.a/rank :as integer)
+             (claim :a/best :the xyz.a/best :as {{:rank integer}})
              (concept (?t :a/best {{:rank {rank}}}{layer}) (?t :a/rank ?r))"
         )
     };

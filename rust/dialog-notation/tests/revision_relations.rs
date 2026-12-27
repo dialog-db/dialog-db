@@ -15,7 +15,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 async fn written() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     for document in [
-        "(claim (:x/n natural) :app.x/n) (assert (x:1 :x/n 1))",
+        "(claim :x/n :the app.x/n :as natural) (assert (x:1 :x/n 1))",
         "(assert (x:1 :x/n 2))",
         "(assert (x:1 :x/n 3))",
     ] {
@@ -52,7 +52,7 @@ async fn values(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 async fn it_reads_an_edition_under_every_type_a_stored_number_is_read_under() -> Result<()> {
     let mut notebook = written().await?;
     notebook
-        .submit("(claim (:y/n natural) :app.y/n) (assert (y:0 :y/n 0)) (assert (y:1 :y/n 1)) (assert (y:2 :y/n 2))")
+        .submit("(claim :y/n :the app.y/n :as natural) (assert (y:0 :y/n 0)) (assert (y:1 :y/n 1)) (assert (y:2 :y/n 2))")
         .await?;
     // The commit above made a fourth revision.
     notebook.submit("(assert (y:3 :y/n 3))").await?;
@@ -65,10 +65,10 @@ async fn it_reads_an_edition_under_every_type_a_stored_number_is_read_under() ->
         ("entity", vec![]),
     ] {
         let derived = format!(
-            "(claim (:rev/{kind} {kind}) :dialog.revision/edition) (select (?r :rev/{kind} ?e))"
+            "(claim :rev/{kind} :the dialog.revision/edition :as {kind}) (select (?r :rev/{kind} ?e))"
         );
         assert_eq!(values(&mut notebook, &derived).await?, expected, "{kind}");
-        let stored = format!("(claim (:st/{kind} {kind}) :app.y/n) (select (?r :st/{kind} ?e))");
+        let stored = format!("(claim :st/{kind} :the app.y/n :as {kind}) (select (?r :st/{kind} ?e))");
         assert_eq!(
             values(&mut notebook, &stored).await?,
             expected[..expected.len().min(4)],
@@ -78,9 +78,9 @@ async fn it_reads_an_edition_under_every_type_a_stored_number_is_read_under() ->
     Ok(())
 }
 
-const REVISIONS: &str = "(claim (:rev/edition natural) :dialog.revision/edition)
-(claim (:rev/issuer entity) :dialog.revision/issuer)
-(claim (:rev/made {:edition natural :issuer entity}) :app.rev/made)
+const REVISIONS: &str = "(claim :rev/edition :the dialog.revision/edition :as natural)
+(claim :rev/issuer :the dialog.revision/issuer :as entity)
+(claim :rev/made :the app.rev/made :as {:edition natural :issuer entity})
 (concept (?r :rev/made {:edition ?e :issuer ?i}) (?r :rev/edition ?e) (?r :rev/issuer ?i))";
 
 #[dialog_common::test]
@@ -103,7 +103,7 @@ async fn it_reads_an_edition_in_a_concept_and_in_a_rule() -> Result<()> {
 
     notebook
         .submit(
-            "(claim (:rev/late* integer) :app.rev/late)
+            "(claim :rev/late* :the app.rev/late :as integer)
              (deduce (x:1 :rev/late* ?e) (_ :rev/edition ?e) (?e > 0))",
         )
         .await?;
@@ -141,7 +141,7 @@ async fn it_keeps_a_read_of_the_editions_current() -> Result<()> {
 async fn it_says_of_an_edition_read_as_text_what_it_says_of_a_stored_number() -> Result<()> {
     let mut notebook = written().await?;
     notebook
-        .submit("(claim (:y/n natural) :app.y/n) (assert (y:0 :y/n 0))")
+        .submit("(claim :y/n :the app.y/n :as natural) (assert (y:0 :y/n 0))")
         .await?;
     for kind in ["text", "entity", "boolean"] {
         let mut said = Vec::new();
@@ -151,7 +151,7 @@ async fn it_says_of_an_edition_read_as_text_what_it_says_of_a_stored_number() ->
         ] {
             let (rows, diagnostics) = notebook
                 .submit(&format!(
-                    "(claim (:{name}/{kind} {kind}) :{relation}) (select (?r :{name}/{kind} ?e))"
+                    "(claim :{name}/{kind} :the {relation} :as {kind}) (select (?r :{name}/{kind} ?e))"
                 ))
                 .await?;
             assert_eq!(rows, Vec::<String>::new(), "{relation} as {kind}");

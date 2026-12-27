@@ -16,9 +16,9 @@ use session::Notebook;
 
 /// `x:3` holds neither value, and `x:4` holds a tuple and no other.
 const FACTS: &str = r#"
-(claim (:a/t text) :xyz.a/t)
-(claim (:k/q any) :xyz.k/q)
-(claim (:k/r any) :xyz.k/r)
+(claim :a/t :the xyz.a/t :as text)
+(claim :k/q :the xyz.k/q :as any)
+(claim :k/r :the xyz.k/r :as any)
 (assert (x:1 :a/t "a")) (assert (x:1 :k/q {:m 1 :n {:o 1 :p 2}})) (assert (x:1 :k/r 1))
 (assert (x:2 :a/t "b")) (assert (x:2 :k/q {:m 2 :n {:o 1}})) (assert (x:2 :k/r 5))
 (assert (x:3 :a/t "c"))
@@ -114,8 +114,8 @@ async fn it_keeps_what_has_no_value_in_every_form_and_order() -> Result<()> {
                     ),
                 ] {
                     let claim = match form {
-                        "c" => format!("(claim (:c/a{at} {{:v any}}) :xyz.c/a{at})\n"),
-                        _ => format!("(claim (:{form}/a{at} any) :xyz.{form}/a{at})\n"),
+                        "c" => format!("(claim :c/a{at} :the xyz.c/a{at} :as {{:v any}})\n"),
+                        _ => format!("(claim :{form}/a{at} :the xyz.{form}/a{at} :as any)\n"),
                     };
                     answered(&mut notebook, &format!("{claim}{rule}")).await?;
                     let read = format!("(select (?p :{form}/a{at} ?v))");
@@ -139,13 +139,13 @@ async fn answers_a_peers_rule<E: Writer + PullEnv>(
 ) -> Result<()> {
     let body = premises("{:m 1 ... _}", "", false).join(" ");
     let rule = format!(
-        "(claim (:o/s any) :xyz.o/s)\n(deduce (?p :o/s ?t) {body})\n\
-         (claim (:o/c {{:v any}}) :xyz.o/c)\n\
+        "(claim :o/s :the xyz.o/s :as any)\n(deduce (?p :o/s ?t) {body})\n\
+         (claim :o/c :the xyz.o/c :as {{:v any}})\n\
          (concept (?p :o/c {{:v ?t}}) {body})"
     );
     answered(
         main,
-        "(claim (:b/n natural) :xyz.b/n) (assert (y:1 :b/n 7))",
+        "(claim :b/n :the xyz.b/n :as natural) (assert (y:1 :b/n 7))",
     )
     .await?;
     answered(peer, FACTS).await?;
@@ -157,7 +157,7 @@ async fn answers_a_peers_rule<E: Writer + PullEnv>(
         .await?;
     main.branch.pull(download).perform(&main.operator).await?;
     main.reopen(&[
-        "(claim (:b/n natural) :xyz.b/n) (assert (y:1 :b/n 7))",
+        "(claim :b/n :the xyz.b/n :as natural) (assert (y:1 :b/n 7))",
         FACTS,
         &rule,
     ])?;

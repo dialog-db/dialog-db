@@ -685,7 +685,7 @@ async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()>
     let mut notebook = chat().await?;
     notebook
         .submit(
-            "(claim (:chat/say {:text text}) {:the :xyz.chat/say})
+            "(claim :chat/say :the xyz.chat/say :as {:text text})
              (induce {:when   #{(_ :chat/say! {:text ?text})}
                       :assert #{(person:ada :person/name ?text)}})",
         )
@@ -733,24 +733,23 @@ const TYPE_WORDS: [&str; 20] = [
 /// macro puts under `:html`.
 fn named_as(word: &str) -> String {
     format!(
-        r#"(claim (:doc/meta {{:{word} text :title text}})
-  {{:the :demo.doc/meta :cardinality :one}})
-(claim (:doc/say {{:{word} text}}) {{:the :demo.doc/say}})
+        r#"(claim :doc/meta :the demo.doc/meta :as {{:{word} text :title text}})
+(claim :doc/say :the demo.doc/say :as {{:{word} text}})
 (effect (_ :doc/say! {{:{word} ?t}})
   @name :doc/said
   ({{:{word} ?t}} entity-from ?d)
   (assert (?d :doc/meta {{:{word} ?t :title "said"}})))
-(claim (:doc/card {{:{word} text}}) {{:the :demo.doc/card}})
+(claim :doc/card :the demo.doc/card :as {{:{word} text}})
 (concept (?d :doc/card {{:{word} ?t}})
   (?d :doc/meta {{:{word} ?t}}))
-(claim (:doc/row {{:html any}}) {{:the :demo.doc/row}})
+(claim :doc/row :the demo.doc/row :as {{:html any}})
 (view/html (?d :doc/row ?view)
   (?d :doc/meta {{:{word} ?t}})
   (?view = [:button {{:onclick (:doc/say! {{:{word} ?t}})}} ?t]))
-(claim (:doc/seen {{:{word} text}}) {{:the :demo.doc/seen}})
+(claim :doc/seen :the demo.doc/seen :as {{:{word} text}})
 (concept (?d :doc/seen {{:{word} ?t}})
   (?d :doc/card {{:{word} ?t}}))
-(claim (:doc/panel {{:{word} text :html any}}) {{:the :demo.doc/panel}})
+(claim :doc/panel :the demo.doc/panel :as {{:{word} text :html any}})
 (concept (?d :doc/panel {{:{word} ?t :html ?view}})
   (?d :doc/meta {{:{word} ?t}})
   (?view = [:p ?t]))"#
@@ -861,11 +860,11 @@ async fn it_reads_a_concept_whose_member_a_comparison_bounds() -> Result<()> {
     notebook
         .submit(&format!(
             "{}
-             (claim (:chat/entry* {{:key text :text text}}) :xyz.chat/entry)
+             (claim :chat/entry* :the xyz.chat/entry :as {{:key text :text text}})
              (concept (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))
-             (claim (:chat/after* {{:key any :text any}}) :xyz.chat/after)
+             (claim :chat/after* :the xyz.chat/after :as {{:key any :text any}})
              (concept (?c :chat/after* {{:key ?k :text ?x}})
                (?c :chat/entry* {{:key ?k :text ?x}})
                (?k > \"a\"))",
@@ -900,11 +899,11 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
              {}
              (:chat/open! {{:page page:1 :channel channel:general}})
              (:chat/scroll! {{:page page:1 :from \"b\" :to \"c\"}})
-             (claim (:chat/entry* {{:key text :text text}}) :xyz.chat/entry)
+             (claim :chat/entry* :the xyz.chat/entry :as {{:key text :text text}})
              (concept (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))
-             (claim (:chat/stamp {{:time natural}}) :xyz.chat/stamp)
+             (claim :chat/stamp :the xyz.chat/stamp :as {{:time natural}})
              (concept (?m :chat/stamp {{:time ?t}})
                (?m :message/time ?t))",
             post("hello", "1", "person:ada", "b"),
@@ -955,7 +954,7 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(claim (:chat/bounded-{at}* {{:key any}}) :xyz.chat/bounded-{at})
+                "(claim :chat/bounded-{at}* :the xyz.chat/bounded-{at} :as {{:key any}})
                  (concept ({subject} :chat/bounded-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
@@ -974,7 +973,7 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
     }
     notebook
         .submit(
-            "(claim (:chat/late {:time any}) :xyz.chat/late) (concept (?m :chat/late {:time ?t})
+            "(claim :chat/late :the xyz.chat/late :as {:time any}) (concept (?m :chat/late {:time ?t})
                (?m :chat/stamp {:time ?t})
                (?t > 5))",
         )
@@ -1004,7 +1003,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
              {}
              {}
              (:chat/open! {{:page page:1 :channel channel:general}})
-             (claim (:chat/entry* {{:key text :text text}}) :xyz.chat/entry)
+             (claim :chat/entry* :the xyz.chat/entry :as {{:key text :text text}})
              (concept (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))",
@@ -1043,7 +1042,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(claim (:chat/unequal-{at}* {{:key any}}) :xyz.chat/unequal-{at})
+                "(claim :chat/unequal-{at}* :the xyz.chat/unequal-{at} :as {{:key any}})
                  (concept (?c :chat/unequal-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
@@ -1073,10 +1072,10 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
     let mut notebook = chat().await?;
     let (_, said) = notebook
         .submit(
-            "(claim (:seat/number integer) :xyz.seat/number)
-             (claim (:seat/entry {:n integer}) :xyz.seat/entry)
+            "(claim :seat/number :the xyz.seat/number :as integer)
+             (claim :seat/entry :the xyz.seat/entry :as {:n integer})
              (concept (?s :seat/entry {:n ?n}) (?s :seat/number ?n))
-             (claim (:seat/next {:n any}) :xyz.seat/next)
+             (claim :seat/next :the xyz.seat/next :as {:n any})
              (concept (?s :seat/next {:n ?more})
                (?s :seat/entry {:n (integer ?n)})
                ({:of ?n :with 1} math-sum ?more))

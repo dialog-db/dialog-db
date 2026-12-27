@@ -23,11 +23,11 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// The claims and concepts every test reads: a title, an unstarred claim,
 /// and a flag, and concepts of the title, unstarred and starred.
-const DECLARED: &str = r#"(claim (:todo/title text) :app.todo/title)
-(claim (:todo/flag text) :app.todo/flag)
-(claim (:todo/one {:title text}) :app.todo/one)
+const DECLARED: &str = r#"(claim :todo/title :the app.todo/title :as text)
+(claim :todo/flag :the app.todo/flag :as text)
+(claim :todo/one :the app.todo/one :as {:title text})
 (concept (?t :todo/one {:title ?x}) (?t :todo/title ?x))
-(claim (:todo/many* {:title text}) :app.todo/many)
+(claim :todo/many* :the app.todo/many :as {:title text})
 (concept (?t :todo/many* {:title ?x}) (?t :todo/title ?x))"#;
 
 /// A notebook holding a title in the primary, `"memory"`, and one in the
@@ -75,9 +75,9 @@ async fn flagged() -> Result<Notebook> {
 /// concept.
 #[dialog_common::test]
 async fn it_reads_a_member_naming_no_layer_in_the_primary() -> Result<()> {
-    let nested = "(claim (:todo/outer {:title any}) :app.todo/outer)
+    let nested = "(claim :todo/outer :the app.todo/outer :as {:title any})
                   (concept (?t :todo/outer {:title ?x}) (?t :todo/one {:title ?x}))
-                  (claim (:todo/outermost {:title any}) :app.todo/outermost)
+                  (claim :todo/outermost :the app.todo/outermost :as {:title any})
                   (concept (?t :todo/outermost {:title ?x}) (?t :todo/outer {:title ?x} :in _))";
     for concept in ["one", "many*", "outer", "outermost"] {
         for read in READS {
@@ -115,7 +115,7 @@ async fn it_binds_the_layer_a_member_is_read_in() -> Result<()> {
 }
 
 /// A concept of each title and the layer that stores it.
-const PLACED: &str = "(claim (:todo/placed* {:layer any :title text}) :app.todo/placed)
+const PLACED: &str = "(claim :todo/placed* :the app.todo/placed :as {:layer any :title text})
      (concept (?t :todo/placed* {:title ?x :layer ?layer}) (?t :todo/title ?x :in ?layer))";
 
 /// A member naming its own layer reads it beside one naming none: the
@@ -135,7 +135,7 @@ async fn it_keeps_the_layer_a_member_names() -> Result<()> {
                 answered_on(
                     &mut flagged().await?,
                     &format!(
-                        "(claim (:todo/flagged* {{:flag text :title text}}) :app.todo/flagged)
+                        "(claim :todo/flagged* :the app.todo/flagged :as {{:flag text :title text}})
                          (concept (?t :todo/flagged* {{:title ?x :flag ?f}})
                            (?t :todo/title ?x) (?t :todo/flag ?f :in {layer}))
                          (select (?t :todo/flagged* {{:title ?x :flag ?f}}{read}))"
@@ -163,7 +163,7 @@ async fn it_reads_an_optional_member_in_the_primary() -> Result<()> {
                     answered_on(
                         &mut flagged().await?,
                         &format!(
-                            "(claim (:todo/maybe* {{:flag (option text) :title text}}) :app.todo/maybe)
+                            "(claim :todo/maybe* :the app.todo/maybe :as {{:flag (option text) :title text}})
                              (concept (?t :todo/maybe* {{:title ?x :flag ?f}}) {body})
                              (select ({entity} :todo/maybe* {{:title ?x :flag (option ?f)}}{read}))"
                         )
@@ -198,7 +198,7 @@ async fn it_tests_a_negated_member_in_the_layer_it_says() -> Result<()> {
                     answered_on(
                         &mut flagged().await?,
                         &format!(
-                            "(claim (:todo/unflagged* {{:title text}}) :app.todo/unflagged)
+                            "(claim :todo/unflagged* :the app.todo/unflagged :as {{:title text}})
                              (concept (?t :todo/unflagged* {{:title ?x}})
                                (?t :todo/title ?x) {beside} (unless (?t :todo/flag _{within})))
                              (select (?t :todo/unflagged* {{:title ?x}}{read}))"
@@ -218,7 +218,7 @@ async fn it_tests_a_negated_member_in_the_layer_it_says() -> Result<()> {
 /// so it answers the title elected across them, the session's.
 #[dialog_common::test]
 async fn it_reads_a_member_written_in_every_layer_across_them() -> Result<()> {
-    let any = "(claim (:todo/any* {:title text}) :app.todo/any)
+    let any = "(claim :todo/any* :the app.todo/any :as {:title text})
                (concept (?t :todo/any* {:title ?x}) (?t :todo/title ?x :in _))";
     for layer in READS {
         assert_eq!(
@@ -251,7 +251,7 @@ async fn it_tests_and_joins_a_member_written_in_every_layer_across_them() -> Res
     };
     let unless = |flag: &str| {
         format!(
-            "(claim (:todo/plain* {{:title text}}) :app.todo/plain)
+            "(claim :todo/plain* :the app.todo/plain :as {{:title text}})
              (concept (?t :todo/plain* {{:title ?x}}) (?t :todo/title ?x) (unless (?t :todo/flag _ {flag})))
              (select (?t :todo/plain* {{:title ?x}} :in :memory))"
         )
@@ -263,7 +263,7 @@ async fn it_tests_and_joins_a_member_written_in_every_layer_across_them() -> Res
     assert_eq!(flagged(&unless(":in _")).await?, Vec::<String>::new());
     let optional = |flag: &str| {
         format!(
-            "(claim (:todo/shown* {{:flag (option text) :title text}}) :app.todo/shown)
+            "(claim :todo/shown* :the app.todo/shown :as {{:flag (option text) :title text}})
              (concept (?t :todo/shown* {{:title ?x :flag ?f}}) (?t :todo/title ?x) (?t :todo/flag (option ?f) {flag}))
              (select (?t :todo/shown* {{:title ?x :flag (option ?f)}} :in :memory))"
         )
@@ -286,8 +286,8 @@ async fn graphed() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim (:g/edge* entity) :xyz.g/edge)
-               (claim (:g/name text) :xyz.g/name)
+            r#"(claim :g/edge* :the xyz.g/edge :as entity)
+               (claim :g/name :the xyz.g/name :as text)
                (assert (node:a :g/edge* node:b))
                (assert (node:b :g/edge* node:c))
                (assert (node:c :g/edge* node:d :in :session))
@@ -327,10 +327,10 @@ async fn it_reads_each_premise_of_a_recursion_in_the_layer_it_says() -> Result<(
             ("", " :in :session", vec!["a b", "b c", "b d"]),
         ] {
             let graph = format!(
-                "(claim (:g/reach* {{:to entity}}) :xyz.g/reach)
+                "(claim :g/reach* :the xyz.g/reach :as {{:to entity}})
                  (concept (?x :g/reach* {{:to ?y}}) (?x :g/edge* ?y{first}))
                  (concept (?x :g/reach* {{:to ?z}}) (?x :g/reach* {{:to ?y}}{own}) (?y :g/edge* ?z{next}))
-                 (claim (:g/named* {{:name text :to any}}) :xyz.g/named)
+                 (claim :g/named* :the xyz.g/named :as {{:name text :to any}})
                  (concept (?x :g/named* {{:to ?y :name ?n}}) (?x :g/reach* {{:to ?y}}) (?x :g/name ?n))"
             );
             let said = format!("first{first}, next{next}, own{own}");
@@ -429,7 +429,7 @@ async fn it_reads_the_stored_facts_of_a_recursive_relation_by_layer() -> Result<
             let mut notebook = Notebook::open().await?;
             notebook
                 .submit(&format!(
-                    "(claim (:g/reach* entity) :xyz.g/reach)
+                    "(claim :g/reach* :the xyz.g/reach :as entity)
                      (deduce (?x :g/reach* ?z) (?x :g/reach* ?y{left}) (?y :g/reach* ?z{right}))"
                 ))
                 .await?;
@@ -546,8 +546,8 @@ fn sorted(answers: Vec<dialog_notation::Syntax>) -> Vec<String> {
 #[dialog_common::test]
 async fn it_reads_a_record_a_layer_where_nothing_else_names_the_layer() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    let declared = "(claim (:rec/one {:a text :b text}) :app.rec/one)
-        (claim (:rec/seen* text) :app.rec/seen)";
+    let declared = "(claim :rec/one :the app.rec/one :as {:a text :b text})
+        (claim :rec/seen* :the app.rec/seen :as text)";
     notebook
         .submit(&format!(
             r#"{declared}
@@ -580,10 +580,10 @@ async fn it_reads_every_layer_in_each_form_of_a_definition() -> Result<()> {
     let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
     let declared = format!(
         "{DECLARED}
-         (claim (:todo/seen text) :app.todo/seen)
-         (claim (:todo/page {{:html any}}) :app.todo/page)
-         (claim (:rec/one {{:a text :b text}}) :app.rec/one)
-         (claim (:rec/keyed {{text text}}) :app.rec.keyed)"
+         (claim :todo/seen :the app.todo/seen :as text)
+         (claim :todo/page :the app.todo/page :as {{:html any}})
+         (claim :rec/one :the app.rec/one :as {{:a text :b text}})
+         (claim :rec/keyed :the app.rec.keyed :as {{text text}})"
     );
     notebook
         .submit(&format!(
@@ -607,12 +607,12 @@ async fn it_reads_every_layer_in_each_form_of_a_definition() -> Result<()> {
             "(?t :todo/page {:html ?x} :in :memory)",
         ),
         (
-            "(claim (:rec/part {:part text}) :app.rec/part)
+            "(claim :rec/part :the app.rec/part :as {:part text})
              (concept (?t :rec/part {:part ?x}) (?t :rec/one {:a ?x :b _} :in _))",
             "(?t :rec/part {:part ?x} :in :memory)",
         ),
         (
-            r#"(claim (:rec/entry {:entry text}) :app.rec/entry)
+            r#"(claim :rec/entry :the app.rec/entry :as {:entry text})
                (concept (?t :rec/entry {:entry ?x}) (?t :rec/keyed {"k" ?x} :in _))"#,
             "(?t :rec/entry {:entry ?x} :in :memory)",
         ),
@@ -640,7 +640,7 @@ fn it_declares_a_concepts_line_in_the_layer_it_is_written_in() -> Result<()> {
         let checked = check(
             &Analyzer::new()?,
             &format!(
-                "{DECLARED} (claim (:todo/said* {{:title text}}) :app.todo/said)
+                "{DECLARED} (claim :todo/said* :the app.todo/said :as {{:title text}})
                             (concept (?t :todo/said* {{:title ?x}}) (?t :todo/title ?x{said}))"
             ),
         );
@@ -662,9 +662,9 @@ fn it_declares_a_concepts_line_in_the_layer_it_is_written_in() -> Result<()> {
 /// :memory` and `:in :session` theirs, under `unless` too.
 #[dialog_common::test]
 async fn it_folds_a_member_in_the_layer_it_names() -> Result<()> {
-    let declared = "(claim (:todo/title text) :app.todo/title)
-        (claim (:todo/tag* text) :app.todo/tag)
-        (claim (:todo/goal natural) :app.todo/goal)";
+    let declared = "(claim :todo/title :the app.todo/title :as text)
+        (claim :todo/tag* :the app.todo/tag :as text)
+        (claim :todo/goal :the app.todo/goal :as natural)";
     let mut wrong = Vec::new();
     for (named, count, tags) in [
         (":in _", 3, r#"#{"m" "s1" "s2"}"#),
@@ -673,10 +673,10 @@ async fn it_folds_a_member_in_the_layer_it_names() -> Result<()> {
     ] {
         let declared = format!(
             "{declared}
-             (claim (:h/counted {{:n any}}) :app.h/counted)
-             (claim (:h/tagged {{:s any}}) :app.h/tagged)
-             (claim (:h/alone {{:n any}}) :app.h/alone)
-             (claim (:h/short* {{:n any}}) :app.h/short)
+             (claim :h/counted :the app.h/counted :as {{:n any}})
+             (claim :h/tagged :the app.h/tagged :as {{:s any}})
+             (claim :h/alone :the app.h/alone :as {{:n any}})
+             (claim :h/short* :the app.h/short :as {{:n any}})
              (concept (?t :h/counted {{:n ?n}}) (?t :todo/title _) (?t :todo/tag* (count ?n) {named}))
              (concept (?t :h/tagged {{:s ?s}}) (?t :todo/title _) (?t :todo/tag* (distinct ?s) {named}))
              (concept (?t :h/alone {{:n ?n}}) (?t :todo/tag* (count ?n) {named}))
@@ -732,10 +732,10 @@ async fn it_folds_a_member_in_the_layer_it_names() -> Result<()> {
 /// spelled as every layer's.
 #[dialog_common::test]
 async fn it_fires_a_rule_for_each_layer_of_a_record_or_an_entry() -> Result<()> {
-    let declared = r#"(claim (:rec/one {:a text :b text}) :app.rec/one)
-        (claim (:rec/keyed {text text}) :app.rec.keyed)
-        (claim (:todo/poke {:item entity}) :app.todo/poke)
-        (claim (:todo/seen* text) :app.todo/seen)"#;
+    let declared = r#"(claim :rec/one :the app.rec/one :as {:a text :b text})
+        (claim :rec/keyed :the app.rec.keyed :as {text text})
+        (claim :todo/poke :the app.todo/poke :as {:item entity})
+        (claim :todo/seen* :the app.todo/seen :as text)"#;
     let rule = |form: &str, premise: &str| match form {
         "induce" => format!(
             "(induce {{:when #{{(_ :todo/poke! {{:item ?t}}) {premise}}}
@@ -792,13 +792,13 @@ async fn it_fires_a_rule_for_each_layer_of_a_record_or_an_entry() -> Result<()> 
 #[dialog_common::test]
 async fn it_answers_as_its_twin_that_writes_out_every_layer() -> Result<()> {
     let layers = [":in :memory", ":in :session"];
-    let mut declared = "(claim (:g/a* text) :app.g/a)
-        (claim (:g/b* text) :app.g/b)
-        (claim (:g/c* text) :app.g/c)
-        (claim (:g/any* {:x text :y text}) :app.g/any)
-        (claim (:g/twin* {:x text :y text}) :app.g/twin)
-        (claim (:g/any-but* text) :app.g/any-but)
-        (claim (:g/twin-but* text) :app.g/twin-but)
+    let mut declared = "(claim :g/a* :the app.g/a :as text)
+        (claim :g/b* :the app.g/b :as text)
+        (claim :g/c* :the app.g/c :as text)
+        (claim :g/any* :the app.g/any :as {:x text :y text})
+        (claim :g/twin* :the app.g/twin :as {:x text :y text})
+        (claim :g/any-but* :the app.g/any-but :as text)
+        (claim :g/twin-but* :the app.g/twin-but :as text)
         (deduce (?t :g/any* {:x ?x :y ?y}) (?t :g/a* ?x :in _) (?t :g/b* ?y :in _))
         (deduce (?t :g/any-but* ?x) (?t :g/a* ?x :in _) (unless (?t :g/c* ?x :in _)))"
         .to_string();

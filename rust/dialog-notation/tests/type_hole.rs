@@ -27,16 +27,16 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:a/any any) :xyz.a/any)
-(claim (:a/f2 float) :xyz.a/f2)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/f float) :xyz.a/f)
-(claim (:a/t text) :xyz.a/t)
-(claim (:r/f2 float) :xyz.r/f2)
-(claim (:r/i integer) :xyz.r/i)
-(claim (:dst/any any) :xyz.dst/any)
-(claim (:app/page {:html any}) :xyz.app/page)"#;
+(claim :a/any :the xyz.a/any :as any)
+(claim :a/f2 :the xyz.a/f2 :as float)
+(claim :a/i :the xyz.a/i :as integer)
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/f :the xyz.a/f :as float)
+(claim :a/t :the xyz.a/t :as text)
+(claim :r/f2 :the xyz.r/f2 :as float)
+(claim :r/i :the xyz.r/i :as integer)
+(claim :dst/any :the xyz.dst/any :as any)
+(claim :app/page :the xyz.app/page :as {:html any})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
@@ -267,12 +267,12 @@ async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
     for (name, concept) in [
         (
             ":c/k",
-            "(claim (:c/k {:x float}) :demo.c/k)
+            "(claim :c/k :the demo.c/k :as {:x float})
              (concept (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f2 ?x))",
         ),
         (
             ":c/j",
-            "(claim (:c/j {:x float}) :demo.c/j)
+            "(claim :c/j :the demo.c/j :as {:x float})
              (concept (?p :c/j {:x ?x}) (?p :a/f2 ?x) (?p :a/any ?x))",
         ),
     ] {
@@ -468,7 +468,7 @@ async fn it_reads_a_hole_beside_an_integer_as_the_number_stored() -> Result<()> 
             ("xyz.r/i", "y:1", Value::SignedInt(2)),
         ])
         .await?;
-        let (_, said) = notebook.submit("(claim (:h/v* any) :xyz.h/v)").await?;
+        let (_, said) = notebook.submit("(claim :h/v* :the xyz.h/v :as any)").await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let (_, said) = notebook
             .submit(&format!("(deduce ({head}) {body})"))
@@ -636,7 +636,7 @@ async fn it_types_a_hole_tied_to_two_typed_reads_alike_in_every_order() -> Resul
 /// is accepted as before.
 #[dialog_common::test]
 async fn it_refuses_a_number_tied_to_a_hole_it_cannot_read_through() -> Result<()> {
-    let concept = "(claim (:c/u {:x any}) :demo.c/u) (concept (?p :c/u {:x ?x}) (?p :a/any ?x))";
+    let concept = "(claim :c/u :the demo.c/u :as {:x any}) (concept (?p :c/u {:x ?x}) (?p :a/any ?x))";
     let mut wrong = Vec::new();
     for document in [
         format!("{concept} (select (?p :c/u {{:x ?v}}) (?p :a/f2 ?v) (?v = 0.1))"),
@@ -868,7 +868,7 @@ async fn it_meets_a_tied_number_through_a_float_hole_in_every_form() -> Result<(
 /// reads the field as beside `any`.
 #[dialog_common::test]
 fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
-    let sum = "(claim (:c/u {:x any}) :demo.c/u) (concept (?p :c/u {:x ?x}) (?p :a/any ?x)) \
+    let sum = "(claim :c/u :the demo.c/u :as {:x any}) (concept (?p :c/u {:x ?x}) (?p :a/any ?x)) \
                (select (?p :c/u {:x ?v}) (?p :a/i ?v) ({:of ?v :with 1} math-sum ?r))";
     let refused = refusals(sum);
     assert!(
@@ -877,7 +877,7 @@ fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
     );
     for (relation, number) in [("a/i", "1"), ("a/f", "1.0"), ("a/f", "0.1")] {
         let document = format!(
-            "(claim (:c/k {{:x any}}) :demo.c/k)
+            "(claim :c/k :the demo.c/k :as {{:x any}})
              (concept (?p :c/k {{:x ?x}}) (?p :a/any ?x) (?p :{relation} ?x))
              (select (?p :c/k {{:x {number}}}))"
         );
@@ -944,7 +944,7 @@ async fn it_meets_a_tied_number_through_a_float_hole_over_mixed_stored_numbers()
                     "select" => answered(&mut notebook, &format!("(select {body})")).await?,
                     "concept" => {
                         let concept = format!(
-                            "(claim (:c/z {{:x float}}) :demo.c/z)
+                            "(claim :c/z :the demo.c/z :as {{:x float}})
                          (concept (?p :c/z {{:x ?v}}) {body})"
                         );
                         answered(&mut notebook, &concept).await?;

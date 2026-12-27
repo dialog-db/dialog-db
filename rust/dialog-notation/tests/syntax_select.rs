@@ -14,13 +14,13 @@ use dialog_peer::helpers::{test_repo, test_session_with_peer};
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"
-(claim (:todo/title text) :demo.todo/title)
-(claim (:todo/done boolean) :demo.todo/done)
-(claim (:todo/dropped boolean) :demo.todo/dropped)
-(claim (:todo/tag* text) :demo.todo/tag)
-(claim (:todo/size integer) :demo.todo/size)
-(claim (:todo/exact any) :demo.todo/size)
-(claim (:todo/most integer) :demo.todo/most)
+(claim :todo/title :the demo.todo/title :as text)
+(claim :todo/done :the demo.todo/done :as boolean)
+(claim :todo/dropped :the demo.todo/dropped :as boolean)
+(claim :todo/tag* :the demo.todo/tag :as text)
+(claim :todo/size :the demo.todo/size :as integer)
+(claim :todo/exact :the demo.todo/size :as any)
+(claim :todo/most :the demo.todo/most :as integer)
 "#;
 
 /// `(app/over ?t)` by two rules, done and dropped; `(app/large ?n)` by two,
@@ -365,7 +365,7 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
     apply(&mut analyzer, &branch, &facts, &operator).await?;
     // Two values for a relation of one, and a read of that relation, which
     // its claim still declares.
-    let card = "(claim (:todo/card {:n any}) :demo.todo/card)";
+    let card = "(claim :todo/card :the demo.todo/card :as {:n any})";
     let two = "(concept (?t :todo/card {:n ?n}) (?t :todo/title _) (app/sized ?t ?n))";
     let uses = "(select (?t :todo/card ?c))";
     let read = "(select (?t :todo/title ?s) ({:text ?s} syntax-read {:at ?n :tree ?tree}) \
@@ -454,11 +454,11 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let mut analyzer = Analyzer::new()?;
-    let earlier = "(claim (:c/base natural) :xyz.c/base)
-         (claim (:k/told natural) :xyz.k/told)
-         (claim (:k/other natural) :xyz.k/other)
-         (claim (:c/reader natural) :xyz.c/reader)
-         (claim (:c/two natural) :xyz.c/two)
+    let earlier = "(claim :c/base :the xyz.c/base :as natural)
+         (claim :k/told :the xyz.k/told :as natural)
+         (claim :k/other :the xyz.k/other :as natural)
+         (claim :c/reader :the xyz.c/reader :as natural)
+         (claim :c/two :the xyz.c/two :as natural)
          (deduce {:when #{(?f :syntax-form `(app/mk ?a))}
                   :assert #{(?f :syntax-expansion* `(claim (:k/made natural) :xyz.k/made))
                             (?f :syntax-expansion* `(concept (?t ?a ?y) (?t :c/base ?y)))}})
@@ -477,7 +477,7 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
             "(select (?x :c/two ?v) (?x :k/made ?v))",
         ),
         (
-            "(claim (:k/told natural) :xyz.k/told)",
+            "(claim :k/told :the xyz.k/told :as natural)",
             "(app/rd :c/reader :c/two)",
         ),
     ] {

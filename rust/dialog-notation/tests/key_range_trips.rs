@@ -39,14 +39,14 @@ const LOGS: usize = 2;
 const WINDOW: usize = 50;
 
 const CLAIMS: &str = "
-(claim (:l/log {text entity}) :eg.l.log)
-(claim (:l/name text) :eg.l/name)
-(claim (:p/log entity) :eg.p/log)
-(claim (:q/log entity) :eg.q/log)
-(claim (:p/from text) :eg.p/from)
-(claim (:p/to text) :eg.p/to)
-(claim (:p/at natural) :eg.p/at)
-(claim (:m/text text) :eg.m/text)
+(claim :l/log :the eg.l.log :as {text entity})
+(claim :l/name :the eg.l/name :as text)
+(claim :p/log :the eg.p/log :as entity)
+(claim :q/log :the eg.q/log :as entity)
+(claim :p/from :the eg.p/from :as text)
+(claim :p/to :the eg.p/to :as text)
+(claim :p/at :the eg.p/at :as natural)
+(claim :m/text :the eg.m/text :as text)
 ";
 
 /// A window of a log written out, and by the same bounds held as facts and
@@ -146,7 +146,7 @@ fn rule(at: usize, reversed: bool) -> String {
     // limits are of were built with. A claim in another domain puts what is
     // stored of it in another leaf, one block more to read.
     format!(
-        "(claim (:q/{name}{turned}* {{:k text :x text}}) :concept.q/{name}{turned})
+        "(claim :q/{name}{turned}* :the concept.q/{name}{turned} :as {{:k text :x text}})
          (concept (?m :q/{name}{turned}* {{:k ?k :x ?x}}) {})\n",
         premises.join(" ")
     )

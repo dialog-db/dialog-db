@@ -12,7 +12,7 @@ use dialog_notation::{Analyzer, Error, Severity};
 mod driven;
 
 const GREET: &str = r#"
-(claim (:app/greeting text) :demo.app/greeting)
+(claim :app/greeting :the demo.app/greeting :as text)
 
 (concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))
@@ -24,8 +24,8 @@ const GREET_AS: &str = r#"
 "#;
 
 const PERSON: &str = r#"
-(claim (:app/name text) :demo.app/name)
-(claim (:app/nick (option text)) :demo.app/nick)
+(claim :app/name :the demo.app/name :as text)
+(claim :app/nick :the demo.app/nick :as (option text))
 
 (concept (?form :syntax-expansion* `(assert (?who :app/name ?name :app/nick (option ?nick))))
   (?form :syntax-form `(app/person ?who {:name ?name :nick (option ?nick)})))
@@ -43,7 +43,7 @@ const NUMBER: &str = r#"
 "#;
 
 const TAGGED: &str = r#"
-(claim (:todo/tag keyword) :demo.todo/tag)
+(claim :todo/tag :the demo.todo/tag :as keyword)
 
 (concept (?form :syntax-expansion* `(assert (?t :todo/tag ?k)))
   (?form :syntax-form `(app/tagged ?t ?k))
@@ -51,7 +51,7 @@ const TAGGED: &str = r#"
 "#;
 
 const MEMO: &str = r#"
-(claim (:memo/text text) :demo.memo/text)
+(claim :memo/text :the demo.memo/text :as text)
 
 (concept (?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
   (?form :syntax-form `(app/memo-kind ?name)))
@@ -85,7 +85,7 @@ async fn it_takes_every_example() -> Result<()> {
         format!("{PERSON} {FRIEND} (app/friend person:bob {{:name \"Bob\" :nick \"B\"}})"),
         format!("{GREET} {NUMBER} (app/greet person:ada \"Hello\")"),
         format!("{TAGGED} (app/tagged todo:1 :later)"),
-        format!("{MEMO} (claim (:memo/kind text) :demo.memo/kind) (app/memo-kind :memo/kind)"),
+        format!("{MEMO} (claim :memo/kind :the demo.memo/kind :as text) (app/memo-kind :memo/kind)"),
     ] {
         assert_eq!(said(&text).await?, (Vec::new(), 0), "{text}");
     }
@@ -141,7 +141,7 @@ async fn it_refuses_what_the_chapter_says_is_refused() -> Result<()> {
         "{refused:?}"
     );
 
-    let unclaimed = GREET.replace("(claim (:app/greeting text) :demo.app/greeting)", "");
+    let unclaimed = GREET.replace("(claim :app/greeting :the demo.app/greeting :as text)", "");
     let (refused, _) = said(&unclaimed).await?;
     assert!(
         matches!(refused.as_slice(), [Error::Unclaimed(name)] if name == ":app/greeting"),

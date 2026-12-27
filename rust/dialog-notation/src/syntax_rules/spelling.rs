@@ -465,7 +465,7 @@ mod tests {
     fn a_relation_is_spelled_by_its_attribute() -> Result<(), Error> {
         let reading = |name: &str, the: &str| {
             spelled(&format!(
-                "(claim (:{name} any) :{the})
+                "(claim :{name} :the {the} :as any)
                  (deduce (?f :syntax-warning* \"W\") (?f :syntax-form `(a/b ?t)) (?t :{name} ?z))"
             ))
         };
@@ -475,7 +475,7 @@ mod tests {
         // Inside a backtick a name is syntax, and stands as written.
         let made = |name: &str| {
             spelled(&format!(
-                "(claim (:{name} any) :demo.app/one)
+                "(claim :{name} :the demo.app/one :as any)
                  (deduce (?f :syntax-expansion* `(?t :{name} 1)) (?f :syntax-form `(a/b ?t)))"
             ))
         };

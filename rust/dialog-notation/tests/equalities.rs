@@ -14,16 +14,16 @@ use dialog_query::{DeductiveRule, InductiveRule};
 mod spellings;
 use spellings::spellings;
 
-const CLAIMS: &str = "(claim (:c/any* any) :xyz.c/any)
-    (claim (:c/other* any) :xyz.c/other)
-    (claim (:c/entity* entity) :xyz.c/entity)
-    (claim (:c/natural* natural) :xyz.c/natural)
-    (claim (:c/float* float) :xyz.c/float)
-    (claim (:c/integer* integer) :xyz.c/integer)
-    (claim (:c/r* {:m any}) :xyz.c/r)
-    (claim (:out/v* any) :xyz.out/v)
-    (claim (:out/w* any) :xyz.out/w)
-    (claim (:k/v* {:v any}) :xyz.k/v)";
+const CLAIMS: &str = "(claim :c/any* :the xyz.c/any :as any)
+    (claim :c/other* :the xyz.c/other :as any)
+    (claim :c/entity* :the xyz.c/entity :as entity)
+    (claim :c/natural* :the xyz.c/natural :as natural)
+    (claim :c/float* :the xyz.c/float :as float)
+    (claim :c/integer* :the xyz.c/integer :as integer)
+    (claim :c/r* :the xyz.c/r :as {:m any})
+    (claim :out/v* :the xyz.out/v :as any)
+    (claim :out/w* :the xyz.out/w :as any)
+    (claim :k/v* :the xyz.k/v :as {:v any})";
 
 /// Check `text` and tell `analyzer` it is on the branch, as a host does once
 /// it is applied: a later document is read beside what it defines.

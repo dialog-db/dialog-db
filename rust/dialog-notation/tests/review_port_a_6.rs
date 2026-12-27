@@ -23,7 +23,7 @@ use session::{Notebook, leaks};
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = r#"(claim (:t/name text) :xyz.t/name)
+const CLAIMS: &str = r#"(claim :t/name :the xyz.t/name :as text)
     (assert (x:1 :t/name "A"))
     (assert (x:2 :t/name "C"))"#;
 
@@ -109,9 +109,9 @@ async fn a_left_out_rule_is_laid_exactly_when_it_concludes_a_laid_relation() -> 
     Ok(())
 }
 
-const BODY_CLAIMS: &str = "(claim (:t/n text) :xyz.t/n)
-    (claim (:t/copy text) :xyz.t/copy)
-    (claim (:rule/source any) :dialog.rule/source)";
+const BODY_CLAIMS: &str = "(claim :t/n :the xyz.t/n :as text)
+    (claim :t/copy :the xyz.t/copy :as text)
+    (claim :rule/source :the dialog.rule/source :as any)";
 
 /// The rule `(deduce (?t :t/copy ?n) (?t :t/n ?n))` as the JSON text a
 /// rule is written as: valid rule text.

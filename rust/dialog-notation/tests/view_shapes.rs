@@ -12,11 +12,11 @@ use dialog_notation::{Analyzer, Checked, Error, Step};
 /// Items with a title, a list of them, a list of the done ones, and a
 /// page that holds both lists.
 const NOTEBOOK: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:item/title text) :app.item/title)
-(claim (:item/done boolean) :app.item/done)
-(claim (:item/rename {:item entity :title text}) :app.item/rename)
-(claim (:item/check {:item entity :done boolean}) :app.item/check)
+(claim :app/name :the app.app/name :as text)
+(claim :item/title :the app.item/title :as text)
+(claim :item/done :the app.item/done :as boolean)
+(claim :item/rename :the app.item/rename :as {:item entity :title text})
+(claim :item/check :the app.item/check :as {:item entity :done boolean})
 
 (view/html (app:main :app/list ?html)
   (app:main :app/name _)
@@ -109,7 +109,7 @@ fn an_agreed_view_with_a_repeat_checks_to_a_shape() -> Result<()> {
 #[dialog_common::test]
 fn a_view_with_no_repeat_is_a_shape_of_its_root() -> Result<()> {
     let notebook = r#"
-(claim (:app/name text) :app.app/name)
+(claim :app/name :the app.app/name :as text)
 (view/html (app:main :app/title ?html)
   (app:main :app/name ?name)
   (?html = [:h1 ?name]))
@@ -232,10 +232,10 @@ fn a_time_stamp_fills_a_float_field_only() -> Result<()> {
     let stamped = |kind: &str| {
         NOTEBOOK
             .replace(
-                "(claim (:item/check {:item entity :done boolean}) :app.item/check)",
+                "(claim :item/check :the app.item/check :as {:item entity :done boolean})",
                 &format!(
-                    "(claim (:item/check {{:item entity :done boolean}}) :app.item/check)\n\
-                     (claim (:item/stamp {{:item entity :at {kind}}}) :app.item/stamp)"
+                    "(claim :item/check :the app.item/check :as {{:item entity :done boolean}})\n\
+                     (claim :item/stamp :the app.item/stamp :as {{:item entity :at {kind}}})"
                 ),
             )
             .replace(
@@ -439,11 +439,11 @@ fn a_handler_in_markup_no_view_holds_is_refused() -> Result<()> {
     ] {
         let notebook = format!(
             r#"
-(claim (:item/title text) :app.item/title)
-(claim (:item/done boolean) :app.item/done)
-(claim (:item/button any) :app.item/button)
-(claim (:item/rename {{:item entity :title text}}) :app.item/rename)
-(claim (:item/check {{:item entity :done boolean}}) :app.item/check)
+(claim :item/title :the app.item/title :as text)
+(claim :item/done :the app.item/done :as boolean)
+(claim :item/button :the app.item/button :as any)
+(claim :item/rename :the app.item/rename :as {{:item entity :title text}})
+(claim :item/check :the app.item/check :as {{:item entity :done boolean}})
 (deduce (?item :item/button ?button)
   (?item :item/title ?title)
   (?button = [:button {{:onclick {send}}} ?title]))

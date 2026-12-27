@@ -151,8 +151,8 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     let [claim, deduce] = full.forms().try_into().expect("two forms");
     assert_eq!(
         claim,
-        one("(claim (:demo.grocery/entry {:name ?name})
-               {:the :demo.grocery/entry :cardinality :one})")
+        one("(claim :demo.grocery/entry :the demo.grocery/entry
+               :as {:name ?name})")
     );
     assert_eq!(
         deduce,
@@ -297,8 +297,8 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
         [step(
             "assert",
             vec![],
-            r#"[(claim (:demo.grocery/open {:name ?name})
-                          {:the :demo.grocery/open :cardinality :one})
+            r#"[(claim :demo.grocery/open :the demo.grocery/open
+                  :as {:name ?name})
                         (deduce {:when   #{(?item :grocery/name ?name)
                                            (unless (?item :grocery/done true))
                                            (unless (?name = "milk"))}
@@ -853,8 +853,8 @@ async fn it_runs_the_toggle() -> Result<()> {
 /// naming both, and one that fits neither, naming both.
 #[dialog_common::test]
 fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
-    let claims = "(claim (:grocery/size text) {:the :demo.grocery/label :cardinality :one})
-       (claim (:grocery/size natural) {:the :demo.grocery/count :cardinality :one})";
+    let claims = "(claim :grocery/size :the demo.grocery/label :as text)
+       (claim :grocery/size :the demo.grocery/count :as natural)";
     let relations = relations(claims)?;
     let resolve = |text: &str| {
         let core = phase::expand(&one(text))?.expect("a core form");
@@ -1098,12 +1098,12 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim (:todo/create {:title text :due (option text)})
-                 {:the :app.todo/create})
-               (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
-               (claim (:todo/due (option text)) {:the :app.todo/due :cardinality :one})
-               (claim (:todo/card {:title text :due (option text)})
-                 {:the :app.todo/card :cardinality :one})
+            r#"(claim :todo/create :the app.todo/create
+                 :as {:title text :due (option text)})
+               (claim :todo/title :the app.todo/title :as text)
+               (claim :todo/due :the app.todo/due :as (option text))
+               (claim :todo/card :the app.todo/card
+                 :as {:title text :due (option text)})
 
                (induce {:when   #{(_ :todo/create! {:title ?title :due (option ?due)})
                                   ({:title ?title} entity-from ?todo)}
@@ -1149,9 +1149,9 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
 /// things, in a claim and in a fact, read and printed apart.
 #[dialog_common::test]
 async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()> {
-    let record = one("(claim (:doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})");
+    let record = one("(claim :doc/meta :the demo.doc/meta :as {:text text})");
     let dictionary =
-        one("(claim (:doc/index {text entity}) {:the :demo.doc.index :cardinality :one})");
+        one("(claim :doc/index :the demo.doc.index :as {text entity})");
     // The reader reads the record the name is applied to as the call of
     // its fields, `(:doc/meta {:text text})`; the claim shows it back as
     // the record, and the dictionary as the dictionary.
@@ -1163,11 +1163,11 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
     };
     assert_eq!(
         shown(&record)?,
-        "(claim (:doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})"
+        "(claim :doc/meta :the demo.doc/meta :as {:text text})"
     );
     assert_eq!(
         shown(&dictionary)?,
-        "(claim (:doc/index {text entity}) {:the :demo.doc.index :cardinality :one})"
+        "(claim :doc/index :the demo.doc.index :as {text entity})"
     );
     let typed = |claim: &Syntax| -> Result<phase::Type> {
         Ok(phase::Claim::read(claim).map_err(|(_, e)| e)?.value)
@@ -1229,13 +1229,13 @@ async fn driven_refusals(text: &str) -> Result<Vec<Error>> {
 /// Every `:the` is `domain/name`, its domain holding a `.`.
 #[dialog_common::test]
 fn it_refuses_an_attribute_whose_domain_has_no_dot() -> Result<()> {
-    let refused = refusals("(claim (:grocery/size text) {:the :grocery/size :cardinality :one})")?;
+    let refused = refusals("(claim :grocery/size :the grocery/size :as text)")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("dotted domain")),
         "{refused:?}"
     );
     assert!(
-        refusals("(claim (:grocery/size text) {:the :demo.grocery/size :cardinality :one})")?
+        refusals("(claim :grocery/size :the demo.grocery/size :as text)")?
             .is_empty()
     );
     Ok(())
@@ -1257,13 +1257,13 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
     );
     assert!(
         refusals(&format!(
-            "(claim (:grocery/entry {{:name text}}) {{:the :demo.grocery/entry}})
+            "(claim :grocery/entry :the demo.grocery/entry :as {{:name text}})
              {concept}"
         ))?
         .is_empty()
     );
     let refused = refusals(&format!(
-        "(claim (:grocery/entry {{:label text}}) {{:the :demo.grocery/entry}})
+        "(claim :grocery/entry :the demo.grocery/entry :as {{:label text}})
          {concept}"
     ))?;
     assert!(
@@ -1453,7 +1453,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
             "x/y",
         ),
         (
-            format!("(claim (:x/forge {{:rows any}}) {{:the :{DERIVED}}})"),
+            format!("(claim :x/forge :the {DERIVED} :as {{:rows any}})"),
             DERIVED,
             "x/forge",
         ),
@@ -1497,10 +1497,10 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
     }
     // A view that repeats a part still claims and writes the rows itself.
     let view = refusals(
-        "(claim (:list/view {:html any}) {:the :app.list/view})
-         (claim (:list/name text) {:the :app.list/name :cardinality :one})
-         (claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
-         (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
+        "(claim :list/view :the app.list/view :as {:html any})
+         (claim :list/name :the app.list/name :as text)
+         (claim :list/item :the app.list.item :as {text entity})
+         (claim :todo/title :the app.todo/title :as text)
          (view/html (?list :list/view ?view)
            (?list :list/name ?name)
            (?list :list/item {?position ?todo})
@@ -1517,8 +1517,8 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
 /// parameter name of another domain and one too long are refused.
 /// The claims of the haiku todo list a count is read over.
 const LISTS: &str = r#"
-  (claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
-  (claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one})"#;
+  (claim :list/item :the app.list.item :as {text entity})
+  (claim :todo/status :the app.todo/status :as [:todo :done])"#;
 
 /// A count is a concept's, of the rows its premises match, grouped by
 /// its head. Where it cannot be counted so, in a select or inside
@@ -1527,7 +1527,7 @@ const LISTS: &str = r#"
 fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
     for text in [
         "(select (?l :list/item {_ ?t}) (?n count ?t))",
-        "(claim (:list/none any) :app.list/none) (concept (?l :list/none ?n)
+        "(claim :list/none :the app.list/none :as any) (concept (?l :list/none ?n)
            (?l :list/item {_ ?t})
            (unless (?t :todo/status :done) (?n count ?t)))",
     ] {
@@ -1541,7 +1541,7 @@ fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
     // a read of its entries naming only the list roots.
     let counted = refusals(&format!(
         "{LISTS}
-         (claim (:list/open {{:n any}}) :app.list/open)
+         (claim :list/open :the app.list/open :as {{:n any}})
          (concept (?l :list/open {{:n (count ?t)}})
            (?l :list/item {{_ _}}) (?l :list/item {{_ ?t}}) (?t :todo/status :todo))"
     ))?;
@@ -1559,7 +1559,7 @@ fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
 fn it_refuses_a_handler_in_a_concepts_markup() -> Result<()> {
     let text = format!(
         r#"{GROCERY}
-(claim (:grocery/pair {{:a any :b any}}) :demo.grocery/pair)
+(claim :grocery/pair :the demo.grocery/pair :as {{:a any :b any}})
 (concept (?item :grocery/pair {{:a ?a :b ?b}})
   (?item :grocery/name ?name)
   (?a = [:button {{:onclick (:grocery/toggle! {{:item ?item}})}} ?name])
@@ -1600,7 +1600,7 @@ async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
     assert_eq!(one.len(), 2, "{one:?}");
     notebook
         .submit(
-            "(claim (:list/pair* {:x entity :y entity}) :app.list/pair)
+            "(claim :list/pair* :the app.list/pair :as {:x entity :y entity})
              (concept (?a :list/pair* {:x ?x :y ?y})
                (?a :list/item {_ ?x})
                (?b :list/item {_ ?y})
@@ -1624,7 +1624,7 @@ async fn it_keeps_a_concepts_record_apart_from_the_authors_variables() -> Result
     notebook
         .submit(
             r#"(assert (item:1 :grocery/name "milk"))
-               (claim (:grocery/card {:name text :other text}) :demo.grocery/card)
+               (claim :grocery/card :the demo.grocery/card :as {:name text :other text})
                (concept (?i :grocery/card {:name ?n :other ?record-1})
                  (?i :grocery/name ?n)
                  (?record-1 = "x"))"#,
@@ -1714,7 +1714,7 @@ async fn it_refuses_a_document_rule_for_a_word_of_dialogs() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_rule_about_syntax_that_a_form_expands_to() -> Result<()> {
     let refused = driven_refusals(
-        "(claim (:g/name text) :xyz.g/name)
+        "(claim :g/name :the xyz.g/name :as text)
          (deduce (?f :syntax-expansion* `(deduce (?g :syntax-expansion* (assert (?w :g/name \"x\")))
                                                  (?g :syntax-form (app/named ?w))))
                  (?f :syntax-form `(app/define ?w)))
@@ -1741,7 +1741,7 @@ async fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> 
             .map(|at| format!("(?f :syntax-expansion* `{})", form(at)))
             .collect();
         format!(
-            "(claim (:g/done boolean) :xyz.g/done) (claim (:g/seen integer) :xyz.g/seen)
+            "(claim :g/done :the xyz.g/done :as boolean) (claim :g/seen :the xyz.g/seen :as integer)
              (deduce {{:when #{{(?f :syntax-form `(app/many))}} :assert #{{{}}}}} @name :many)
              (app/many)",
             conclusions.join(" ")
@@ -1775,7 +1775,7 @@ async fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> 
 /// no core form is refused. Nothing of either document is kept.
 #[dialog_common::test]
 async fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
-    let rule = "(claim (:todo/title text) :xyz.todo/title)
+    let rule = "(claim :todo/title :the xyz.todo/title :as text)
         (deduce {:when   #{(?f :syntax-form `(app/nothing ?x))}
                  :assert #{(?f :syntax-expansion* `(frobnicate ?x))}} @name :app/nothing)";
     let refusals = async |text: &str| -> Result<(Vec<Error>, usize)> {
