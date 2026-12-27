@@ -974,6 +974,16 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 "{tree}: the constraint `{other}` has no spelling in a rule of the notation yet"
             ))),
         },
+        Premise::Resolver {
+            input,
+            name,
+            output,
+        } => source_read(&tree, input, name, output),
+        Premise::Formula {
+            input,
+            name,
+            output,
+        } if crate::compile::cells(name).is_some() => source_read(&tree, input, name, output),
         Premise::Formula {
             input,
             name,
@@ -1036,11 +1046,106 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 _ => Err(Error::Unsupported(format!("{tree}: no such formula"))),
             }
         }
-        Premise::Resolver { name, .. } => Err(Error::Unsupported(format!(
-            "{tree}: the resolver `{name}` is read in a query, and a rule of the notation \
-             reads none yet"
-        ))),
     }
+}
+
+/// Whether `value` is of the type `kind`, the word of a cell's type
+/// ([`crate::compile::cells`]).
+fn is_of(value: &Value, kind: &str) -> bool {
+    match (kind, value) {
+        ("text", Value::String(_))
+        | ("entity", Value::Entity(_))
+        | ("bytes", Value::Bytes(_))
+        | ("boolean", Value::Boolean(_))
+        | ("natural", Value::UnsignedInt(_)) => true,
+        ("natural", Value::SignedInt(value)) => *value >= 0,
+        _ => false,
+    }
+}
+
+/// The engine's read of one of its sources of rows, a node of a search
+/// tree or the parts of a key ([`crate::compile::cells`]): `(?node
+/// tree-node {:kind ?kind})`, or `({:of ?node} tree-node {:kind ?kind})`.
+/// What it reads is one value, and what it gives a record of its cells,
+/// any of them. A node is read only where it is named, so a `_` there is
+/// refused, as a variable no premise binds is where the premises are
+/// planned.
+fn source_read(
+    tree: &Syntax,
+    input: &Syntax,
+    name: &str,
+    output: &Syntax,
+) -> Result<Syntax, Error> {
+    let of = match input {
+        Syntax::Map(entries) => match entries.as_slice() {
+            [(key, of)] if member(key) == Some("of") => of,
+            _ => {
+                return Err(Error::Refused(format!(
+                    "{tree}: `{name}` reads one value, `:of`, `({{:of ?of}} {name} {output})`"
+                )));
+            }
+        },
+        of => of,
+    };
+    if *of == Syntax::Blank {
+        return Err(Error::BlankInput(tree.to_string(), "what it reads".into()));
+    }
+    let known = crate::compile::cells(name).ok_or_else(|| {
+        Error::Unsupported(format!("{tree}: `{name}` is no source of rows known here"))
+    })?;
+    let gives = || {
+        let given = known.keys().filter(|cell| *cell != "of");
+        given
+            .map(|cell| format!("`:{cell}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let Syntax::Map(entries) = output else {
+        return Err(Error::Refused(format!(
+            "{tree}: `{name}` gives a record of its cells, `(?of {name} {{:cell ?value}})`: {}",
+            gives()
+        )));
+    };
+    let mut terms = BTreeMap::new();
+    for (key, part) in entries {
+        let cell = member(key).filter(|cell| *cell != "of");
+        let Some((cell, kind)) = cell.and_then(|cell| known.get_key_value(cell)) else {
+            let said = member(key).map_or_else(|| key.to_string(), |cell| format!(":{cell}"));
+            return Err(Error::Refused(format!(
+                "{tree}: `{said}` is no cell `{name}` gives: it gives {}",
+                gives()
+            )));
+        };
+        if !matches!(
+            part,
+            Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_)
+        ) {
+            return Err(Error::Unsupported(format!(
+                "{tree}: :{cell} {part}: a cell is a variable, `_` or a value"
+            )));
+        }
+        // The engine holds a cell to the value given it and says nothing of
+        // one it never is.
+        if let Syntax::Constant(value) = part
+            && !is_of(value, kind)
+        {
+            return Err(Error::Refused(format!(
+                "{tree}: `:{cell}` is a value of the type `{kind}`, and {part} is none"
+            )));
+        }
+        if terms.insert(cell.clone(), part.clone()).is_some() {
+            return Err(Error::Refused(format!(
+                "{tree} gives `:{cell}` twice: name it once, and tie another variable to it \
+                 by `=`"
+            )));
+        }
+    }
+    let label = syntax::entity(&format!("{name}:")).map(Syntax::Constant)?;
+    let items = vec![of.clone()];
+    Ok(Syntax::Application(
+        Box::new(label),
+        Parameters { items, terms },
+    ))
 }
 
 #[cfg(test)]

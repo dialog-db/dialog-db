@@ -37,6 +37,10 @@ use futures_util::TryStreamExt as _;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+#[path = "support/replicas.rs"]
+mod replicas;
+use replicas::{Env, Origin, connect};
+
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -174,88 +178,6 @@ fn rules() -> Result<Vec<SyntaxRule>> {
     written
         .map(|rule| Ok(stored(&tree(rule)?, &claims)?))
         .collect()
-}
-
-/// The replica of `subject` that the peer at `address` serves, which is neither
-/// of the two that sync through it.
-async fn connect(
-    address: &SiteAddress,
-    subject: Principal,
-    session: &Peer<VolatileSpace, Session>,
-) -> Result<ConnectedReplica> {
-    let did: Principal = "did:web:origin.test".parse()?;
-    (contact(&did).add_address(address.clone()).name("origin"))
-        .perform(session)
-        .await?;
-    let replica = contact(&did).connect().repository(subject).open();
-    Ok(replica.perform(session).await?)
-}
-
-type Env = Peer<VolatileSpace, Session>;
-
-/// A branch that a second replica can follow through a folder.
-struct Origin {
-    /// Held by both replicas for as long as either is: no other test counts
-    /// the requests of this one as its own.
-    uncounted: Held,
-    writer: Env,
-    repository: Repository<SignerCredential>,
-    address: SiteAddress,
-    branch: Branch,
-}
-
-impl Origin {
-    async fn new() -> Result<Origin> {
-        let uncounted: Held = Arc::new(simulation::uncounted().await);
-        let (writer, profile) = test_session_with_peer().await;
-        writer.hold("uncounted".into(), uncounted.clone());
-        let repository = (profile.space(unique_name("syntax-rules")).create())
-            .perform(&writer)
-            .await?;
-        let location = Location::new(Directory::Temp, unique_name("syntax-rules"));
-        let site = FileSystem::open(&location).await?;
-        (repository.did().credential().key("self"))
-            .save(Credential::Signer(repository.credential().clone()))
-            .perform(&site)
-            .await?;
-        let address = SiteAddress::Fs(FsAddress::new(location));
-        let remote = connect(&address, repository.did(), &writer).await?;
-        let branch = repository.branch("main").open().perform(&writer).await?;
-        let served = remote.branch("main").open().perform(&writer).await?;
-        branch.set_upstream(served).perform(&writer).await?;
-        Ok(Origin {
-            uncounted,
-            writer,
-            repository,
-            address,
-            branch,
-        })
-    }
-
-    /// A replica at the head of the branch, holding none of its blocks.
-    async fn replica(&self) -> Result<(Env, Branch)> {
-        let writer = &self.writer;
-        (self.branch.push().perform(writer).await?).context("push")?;
-        let (reader, peer) = test_session_with_peer().await;
-        reader.hold("uncounted".into(), self.uncounted.clone());
-        let access = self.repository.access();
-        let granted = access.claim(&self.repository).delegate(peer.did());
-        peer.access()
-            .save(granted.perform(writer).await?)
-            .perform(&reader)
-            .await?;
-        let replica = (peer.space(unique_name("replica")).open())
-            .perform(&reader)
-            .await?;
-        let origin = connect(&self.address, self.repository.did(), &reader).await?;
-        let branch = replica.branch("main").open().perform(&reader).await?;
-        let tracked = origin.branch("main").open().perform(&reader).await?;
-        branch.set_upstream(tracked).perform(&reader).await?;
-        (branch.pull(Download::MinimalRanges).perform(&reader))
-            .await?
-            .context("the replica adopts the head")?;
-        Ok((reader, branch))
-    }
 }
 
 /// A replica at the head of an upstream that stores `rules`, holding none of
