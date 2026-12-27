@@ -2626,8 +2626,8 @@ What this changes for you:
   again. The poll compares the rules of a layer that was written into, and those
   alone. Where their blocks are not held, it waits for them: for up to two
   round trips more after a pull of the primary alone (the new root of the
-  layer, and the block beside its rules), and for one after `Stack::sync`. More
-  layers add none.
+  layer, and the block beside its rules), and for at most one after
+  `Stack::sync`, on the first poll only. More layers add none.
 
 Why: a live query and a fresh read are the same question.
 
