@@ -207,9 +207,9 @@ async fn it_refuses_what_a_retract_by_pattern_does_not_take() -> Result<()> {
 /// as every write of one is, `Error::Derived`: a concept holds no stored
 /// fact to take. Nothing is retracted.
 #[dialog_common::test]
-async fn it_refuses_a_retract_by_pattern_of_a_concept() -> Result<()> {
+async fn it_refuses_a_retract_by_pattern_of_a_view() -> Result<()> {
     let (outcome, rows) = refused(
-        "(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x)) (retract (todo:1 :todo/item _))",
+        "(view/html (?t :todo/item [:p ?x]) (?t :todo/title ?x)) (retract (todo:1 :todo/item _))",
     )
     .await?;
     assert!(

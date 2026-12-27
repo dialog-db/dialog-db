@@ -96,7 +96,7 @@ fn an_agreed_view_with_a_repeat_checks_to_a_shape() -> Result<()> {
             .shaped
             .value
             .to_string()
-            .contains(":on/change (item/rename! item: ?item title: .target.value)"),
+            .contains(":on/change (item/rename! {:item ?item :title .target.value})"),
         "{}",
         subscription.shaped.value
     );

@@ -189,7 +189,7 @@ fn text_out_of(layer: &str, of: &str, text: &str) -> String {
 
 /// The row a select of `xyz.note/text` answers.
 fn text_row(of: &str, text: &str) -> String {
-    format!(r#"(xyz.note {of} text: "{text}")"#)
+    format!(r#"(xyz.note {{:of {of} :text "{text}"}})"#)
 }
 
 /// Run `case` on a fresh volatile branch.
@@ -318,14 +318,14 @@ async fn runs_rules_that_name_layers<E: Writer>(branch: &Branch, operator: &E) -
         layered
             .rows("(select (_ claim-many {:the :xyz.note/shown :of ?n :is ?t}))")
             .await?,
-        [r#"(xyz.note n:1 shown: "one")"#],
+        [r#"(xyz.note {:of n:1 :shown "one"})"#],
         "the deduction reads session:a alone"
     );
     let copies =
         |layer: &str| format!("(select ({layer} claim-one {{:the :xyz.note/copy :of ?n :is ?t}}))");
     assert_eq!(
         layered.rows(&copies("session:b")).await?,
-        [r#"(xyz.note n:1 copy: "one")"#],
+        [r#"(xyz.note {:of n:1 :copy "one"})"#],
         "the induction wrote into session:b"
     );
     assert!(layered.rows(&copies("session:a")).await?.is_empty());
@@ -350,7 +350,8 @@ const PICKED: &str = r#"
 const PICKS: &str = "(select (_ claim-many {:the :xyz.note/picked :of ?n :is ?t}))";
 
 /// A concept of what [`PICKED`] derives.
-const PICKED_CONCEPT: &str = "(concept (?n :note/picks* ?t) (?n :note/picked* ?t))";
+const PICKED_CONCEPT: &str = "(claim (:note/picks* text) :xyz.note/picks)
+                              (concept (?n :note/picks* ?t) (?n :note/picked* ?t))";
 
 /// A select of [`PICKED_CONCEPT`]: what is kept standing.
 const PICKED_SELECT: &str = "(select (?n :note/picks* ?t))";
@@ -376,12 +377,12 @@ async fn reads_the_layer_a_row_names<E: Writer>(branch: &Branch, operator: &E) -
     layered.write(&pick("session:a")).await?;
     assert_eq!(
         layered.rows(PICKS).await?,
-        [r#"(xyz.note n:1 picked: "in a")"#]
+        [r#"(xyz.note {:of n:1 :picked "in a"})"#]
     );
     layered.write(&pick("session:b")).await?;
     assert_eq!(
         layered.rows(PICKS).await?,
-        [r#"(xyz.note n:2 picked: "in b")"#]
+        [r#"(xyz.note {:of n:2 :picked "in b"})"#]
     );
     Ok(())
 }
@@ -456,7 +457,10 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
         let query =
             format!("(select ({layer} claim-one {{:the :app.todo/title :of ?todo :is ?title}}))");
         let rows = app.rows(&query).await?;
-        assert_eq!(rows, [format!(r#"(app.todo todo:milk title: "{title}")"#)]);
+        assert_eq!(
+            rows,
+            [format!(r#"(app.todo {{:of todo:milk :title "{title}"}})"#)]
+        );
     }
     app.write("(:todo/select-layer! {:layer :memory})").await?;
     app.write(r#"(:todo/rename! {:item todo:milk :title "Coffee"})"#)
@@ -485,7 +489,8 @@ on_both!(
 );
 
 /// A concept of the notes in `session:a`.
-const IN_A: &str = "(concept (?n :note/in-a ?t) (?n :note/text ?t :in session:a))";
+const IN_A: &str = "(claim (:note/in-a text) :xyz.note/in-a)
+                    (concept (?n :note/in-a ?t) (?n :note/text ?t :in session:a))";
 
 /// A select of [`IN_A`].
 const IN_A_SELECT: &str = "(select (?n :note/in-a ?t))";

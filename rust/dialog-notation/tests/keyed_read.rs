@@ -23,10 +23,13 @@ const LISTED: &str = r#"
 (deduce (list:todos :list/item* {?title ?t})
   (?t :todo/title ?title))
 
+(claim (:list/keyed* {:key text :member entity}) :xyz.list/keyed)
 (concept (?l :list/keyed* {:key ?k :member ?r})
   (?l :list/item* {?k ?r}))
+(claim (:list/second* {:member entity}) :xyz.list/second)
 (concept (?l :list/second* {:member ?r})
   (?l :list/item* {"b" ?r}))
+(claim (:list/span* {:key text}) :xyz.list/span)
 (concept (?l :list/span* {:key ?k})
   (?l :list/item* {?k ?r})
   ("a" <= ?k)
@@ -125,6 +128,7 @@ async fn a_rule_reads_an_unstarred_entry_another_rule_concludes() -> Result<()> 
                (claim (:todo/title text) :xyz.todo/title)
                (deduce (list:todos :list/lead {"b" todo:b})
                  (todo:b :todo/title "b"))
+               (claim (:list/led* {:key text :member entity}) :xyz.list/led)
                (concept (?l :list/led* {:key ?k :member ?r})
                  (?l :list/lead {?k ?r}))
                (assert (list:todos :list/lead {"a" todo:a}))
@@ -291,6 +295,7 @@ async fn a_view_of_a_keyed_read_follows_the_concluding_rule_coming_and_going() -
         .submit(
             r#"(claim (:list/item* {text entity}) :xyz.list.item)
                (claim (:todo/title text) :xyz.todo/title)
+               (claim (:list/keyed* {:key text :member entity}) :xyz.list/keyed)
                (concept (?l :list/keyed* {:key ?k :member ?r})
                  (?l :list/item* {?k ?r}))
                (claim (:list/shown {:html any}) :xyz.list/shown)
@@ -349,6 +354,7 @@ async fn a_written_and_a_concluded_entry_at_one_unstarred_key_elect_one() -> Res
         .submit(
             r#"(claim (:list/lead {text entity}) {:the :xyz.list.lead :cardinality :one})
                (claim (:todo/title text) :xyz.todo/title)
+               (claim (:list/led* {:key text :member entity}) :xyz.list/led)
                (concept (?l :list/led* {:key ?k :member ?r})
                  (?l :list/lead {?k ?r}))
                (assert (list:todos :list/lead {"b" todo:a}))
@@ -391,6 +397,7 @@ async fn a_rule_reads_concluded_entries_at_odd_keys_as_a_select_does() -> Result
         .submit(
             r#"(claim (:list/item* {text entity}) :xyz.list.item)
                (claim (:todo/title text) :xyz.todo/title)
+               (claim (:list/keyed* {:key text :member entity}) :xyz.list/keyed)
                (concept (?l :list/keyed* {:key ?k :member ?r})
                  (?l :list/item* {?k ?r}))
                (deduce (list:todos :list/item* {?title ?t})
@@ -448,6 +455,7 @@ async fn a_rule_reads_the_members_another_rule_places_in_a_positional_collection
         .submit(
             r#"(claim (:list/item* {position entity}) :xyz.list.item)
                (claim (:todo/on entity) :xyz.todo/on)
+               (claim (:list/placed* {:at text :member entity}) :xyz.list/placed)
                (concept (?l :list/placed* {:at ?at :member ?r})
                  (?l :list/item* {?at ?r}))
                (deduce (?l :list/item* {?at ?t})

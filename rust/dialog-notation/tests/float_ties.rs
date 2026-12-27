@@ -135,7 +135,10 @@ async fn it_reads_a_number_in_a_read_by_its_value_in_every_form() -> Result<()> 
                 format!("(select (?p :d{at}/v ?q))"),
             ),
             (
-                format!("(concept (?p :c{at}/k {{:x ?p}}) {body})"),
+                format!(
+                    "(claim (:c{at}/k {{:x entity}}) :demo.c{at}/k)
+                         (concept (?p :c{at}/k {{:x ?p}}) {body})"
+                ),
                 format!("(select (?p :c{at}/k {{:x ?q}}))"),
             ),
         ] {
@@ -481,7 +484,8 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
              (assert (y:3 :a/f {k}))\n\
              (claim (:c/member {{:n float}}) :xyz.c/member)\n\
              (concept (?p :c/member {{:n ?n}}) (?p :a/f ?n))\n\
-             (concept (?p :c/unclaimed {{:n ?n}}) (?p :a/f ?n))"
+             (claim (:c/untyped {{:n any}}) :xyz.c/untyped)\n\
+             (concept (?p :c/untyped {{:n ?n}}) (?p :a/f ?n))"
         ))
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -500,10 +504,10 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
         // A member meets what the concept concluded, and its `float` read
         // concludes 2^53 of each.
         (format!("(?p :c/member {{:n {k}}})"), &every, &every),
-        // With no claim the member has no type to take the literal as.
-        (format!("(?p :c/unclaimed {{:n {k}}})"), &none, &none),
+        // Under a claim of `any` the member has no type to take the literal as.
+        (format!("(?p :c/untyped {{:n {k}}})"), &none, &none),
         (
-            "(?p :c/unclaimed {:n 9007199254740992})".into(),
+            "(?p :c/untyped {:n 9007199254740992})".into(),
             &every,
             &every,
         ),
@@ -516,6 +520,7 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
         let (_, said) = notebook
             .submit(&format!(
                 "(claim (:d{at}/v* any) :xyz.d{at}/v)\n(deduce (?p :d{at}/v* ?p) {body})\n\
+                 (claim (:c{at}/k {{:x entity}}) :demo.c{at}/k)
                  (concept (?p :c{at}/k {{:x ?p}}) {body})"
             ))
             .await?;
@@ -570,6 +575,7 @@ async fn it_tells_a_decimal_from_the_float_nearest_it_in_every_premise_order() -
                 .submit(&format!(
                     "(claim (:{name}/v* any) :xyz.{name}/v)\n\
                      (deduce (?p :{name}/v* ?p) {body})\n\
+                     (claim (:{name}/k {{:x entity}}) :xyz.{name}/k)
                      (concept (?p :{name}/k {{:x ?p}}) {body})"
                 ))
                 .await?;
@@ -602,6 +608,7 @@ async fn it_concludes_a_literal_as_written_in_a_concept_and_a_fallback() -> Resu
     let (_, said) = notebook
         .submit(&format!(
             "(claim (:a/t text) :xyz.a/t)\n(claim (:h/v* any) :xyz.h/v)\n\
+             (claim (:k/d {{:x entity :v any}}) :xyz.k/d)\n\
              (concept (?p :k/d {{:x ?p :v ?v}}) (?p :a/f ?v) (?v = {k}))\n\
              (deduce (?p :h/v* ?v) (?p :a/f ?v) (?v = {k}))"
         ))

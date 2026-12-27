@@ -482,7 +482,7 @@ pub(super) fn tested(
             && formula != "="
             && !formula.starts_with("collection-")
         {
-            member.form.variables(&mut computed);
+            member.form.mentioned(&mut computed);
         }
     }
     // By another name too, `(?y = ?z)`.
@@ -537,7 +537,7 @@ pub(super) fn tested(
     };
     let mut taken_names: Vec<String> = Vec::new();
     for member in rule.when.iter().chain(&rule.unless).chain(&rule.assert) {
-        member.form.variables(&mut taken_names);
+        member.form.mentioned(&mut taken_names);
     }
     // What `premise` is read as; `denied`, that it stands under `unless`.
     let mut read = |premise: &Syntax, denied: bool| -> Result<Vec<Syntax>, Error> {
@@ -643,7 +643,7 @@ pub(super) fn tested(
         let Some((name, other, constant_first)) = sides else {
             // A part inside a record a formula takes, or in what it gives.
             let mut named = Vec::new();
-            premise.variables(&mut named);
+            premise.mentioned(&mut named);
             return match named.iter().find(|name| parts.holds(name)) {
                 Some(name) if formula != "=" => Err(no_value(
                     premise,

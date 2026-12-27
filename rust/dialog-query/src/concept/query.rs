@@ -53,6 +53,7 @@ use crate::{
 };
 use dialog_capability::Provider;
 use dialog_corpus::{LayerId, encode_value_owned};
+use futures_util::future::try_join;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
@@ -550,6 +551,17 @@ impl<'de> Deserialize<'de> for ConceptQuery {
             terms,
         })
     }
+}
+
+/// What one alternative of an attribute some rule derives yields.
+enum Alternative {
+    /// Nothing was read: its head concludes an entry at another key than the
+    /// one asked for.
+    Passed,
+    /// The rows a rule's body was remembered to yield.
+    Recalled(Arc<Vec<Match>>),
+    /// The rows of the stored scan, or of a rule evaluated in scope.
+    Rows(Vec<Match>),
 }
 
 impl ConceptQuery {
@@ -1679,6 +1691,56 @@ impl ConceptQuery {
         })
     }
 
+    /// What each of `alternatives` of an attribute some rule derives yields
+    /// for `input`, one after the other: rules of one body share what the
+    /// first of them remembers. `entity` and `key` are those the caller
+    /// asks for, if any.
+    async fn read_alternatives<'a, Env>(
+        &self,
+        alternatives: &[(Option<usize>, &Conjunction)],
+        input: &Match,
+        entity: Option<&Value>,
+        key: Option<&Value>,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<Vec<Alternative>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let mut found = Vec::with_capacity(alternatives.len());
+        for (_, conjunction) in alternatives {
+            found.push(match conjunction.steps.as_slice() {
+                [Plan::Recall(_, recall)] => match (&recall.key, key) {
+                    (Some(Term::Constant(concluded)), Some(asked))
+                        if !concluded.same_number(asked) =>
+                    {
+                        Alternative::Passed
+                    }
+                    _ => Alternative::Recalled(
+                        recall
+                            .rows_for_within(recall.seeded(entity), env, descent)
+                            .await?,
+                    ),
+                },
+                _ => {
+                    // Seeded with the caller's entity only: its value is
+                    // tested after the election.
+                    let mut scoped = extract_parameters(input, &self.seeds(true))
+                        .map_err(|e| EvaluationError::Store(e.to_string()))?;
+                    scoped.share();
+                    Alternative::Rows(
+                        (*conjunction)
+                            .clone()
+                            .evaluate_within(scoped.seed(), env, descent.clone())
+                            .try_collect()
+                            .await?,
+                    )
+                }
+            });
+        }
+        Ok(found)
+    }
+
     /// Evaluate an attribute concept some rule derives. Per input row,
     /// the candidates for the attribute are gathered from every source
     /// at once: the stored scan and any attribute-headed rule evaluated
@@ -1871,10 +1933,18 @@ impl ConceptQuery {
                         places.zip(plan.conjunctions()).collect()
                     }
                 };
+                // What is stored is read beside what the rules conclude: both
+                // are read whichever holds the winner, and over a tree this
+                // replica holds in part each may be round trips away.
+                let (scans, concluding) = alternatives.split_at(
+                    alternatives.partition_point(|(head, _)| head.is_none()),
+                );
+                let read = |of| app.read_alternatives(of, &input, entity.as_ref(), asked_key.as_ref(), env, &descent);
+                let (scanned, concluded) = try_join(read(scans), read(concluding)).await?;
                 let mut candidates: Vec<Candidate> = Vec::new();
                 // Each with the installed head it evaluates, `None` for the
                 // stored scan.
-                for (at, conjunction) in alternatives {
+                for ((at, conjunction), found) in alternatives.iter().zip(scanned.into_iter().chain(concluded)) {
                     let head = at.map(|at| &heads[at]);
                     #[cfg(test)]
                     let before = candidates.len();
@@ -1882,18 +1952,9 @@ impl ConceptQuery {
                     if head.is_some() {
                         dispatch::tally::evaluated();
                     }
-                    match conjunction.steps.as_slice() {
-                        [Plan::Recall(_, recall)] => {
-                            if let (Some(Term::Constant(key)), Some(asked)) = (&recall.key, &asked_key)
-                                && !key.same_number(asked)
-                            {
-                                continue;
-                            }
-                            // A head whose entity is a constant reads the
-                            // free run, and keeps the rows of the entity
-                            // asked for.
-                            let seeded = entity.as_ref().filter(|_| recall.entity.name().is_some());
-                            let shared = recall.rows_for_within(seeded, env, &descent).await?;
+                    match (conjunction.steps.as_slice(), found) {
+                        ([Plan::Recall(_, recall)], Alternative::Recalled(shared)) => {
+                            let seeded = recall.seeded(entity.as_ref());
                             let head = HeadLayer::recalled(recall);
                             for (index, row) in shared.iter().enumerate() {
                                 let read = |term: &Term<Any>| match row.lookup(term) {
@@ -1945,18 +2006,13 @@ impl ConceptQuery {
                                 });
                             }
                         }
-                        _ => {
-                            // Seeded with the caller's entity only: its
-                            // value is tested after the election.
-                            let seed = app.seeds(true);
-                            let mut scoped = extract_parameters(&input, &seed)
-                                .map_err(|e| EvaluationError::Store(e.to_string()))?;
-                            scoped.share();
-                            let results: Vec<Match> = conjunction
-                                .clone()
-                                .evaluate_within(scoped.seed(), env, descent.clone())
-                                .try_collect()
-                                .await?;
+                        (_, Alternative::Passed) => continue,
+                        (_, Alternative::Recalled(_)) => {
+                            return Err(EvaluationError::Store(
+                                "a plan that recalls nothing was read as one that does".to_string(),
+                            ))?;
+                        }
+                        (_, Alternative::Rows(results)) => {
                             for row in results {
                                 let Some(this) = row.value_of("this").cloned() else { continue };
                                 let Some(value) = row.value_of(ConceptDescriptor::VALUE).cloned() else {

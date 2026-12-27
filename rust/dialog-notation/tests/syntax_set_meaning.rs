@@ -415,7 +415,7 @@ async fn a_part_names_no_variable_a_member_may_leave_out() -> Result<()> {
     for (pattern, template) in [
         ("#{... {:a ?x :b (option ?y)}}", "#{... ?x}"),
         ("[... {:a ?x :b (option ?y)}]", "[... ?x]"),
-        ("#{... (item a: ?x b: (option ?y))}", "#{... ?x}"),
+        ("#{... (item {:a ?x :b (option ?y)})}", "#{... ?x}"),
     ] {
         let why = refused(&rule(pattern, template))?;
         assert!(
