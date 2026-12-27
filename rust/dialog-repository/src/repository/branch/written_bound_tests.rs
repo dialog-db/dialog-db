@@ -9,23 +9,33 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeMap;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
+use dialog_common::helpers::entropy;
 use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Statement as _, Value};
-use dialog_peer::helpers::test_session_with_peer;
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::error::TypeError;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::rule::write::DeduceDescriptor;
+use dialog_query::types::Any;
 use dialog_query::{
-    AttributeStatement, Cardinality, ConceptConclusion, DeductiveRule, Parameters, Relation, Term,
+    AttributeStatement, Cardinality, ConceptConclusion, DeductiveRule, Parameters, Premise,
+    PremiseQuery, Proposition, Relation, Term,
 };
+use dialog_remote_fs::FsAddress;
+use dialog_storage::provider::FileSystem;
+use dialog_storage::resource::Resource as _;
 use serde_json::{Value as Json, json};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{arrive, test_repo};
+use crate::helpers::{Counting, arrive, connect, test_repo};
+use crate::rules::source_attr;
+use crate::{Download, RepositoryExt as _, SiteAddress};
 
 /// What each thing holds in `demo.t/value`, oldest first: one value to an
 /// entity, so the last written is the one a read elects.
@@ -127,13 +137,19 @@ fn of_type(is: Json) -> Json {
 }
 
 fn asking() -> Result<ConceptQuery> {
+    reading("demo.t/kept", json!({ "name": "value" }))
+}
+
+/// A query of `the` asked by itself, its value read into `value`.
+fn reading(the: &str, value: Json) -> Result<ConceptQuery> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
-    terms.insert("value".into(), Term::var("value"));
+    terms.insert(
+        "value".into(),
+        serde_json::from_value(json!({ "?": value }))?,
+    );
     Ok(ConceptQuery {
-        predicate: serde_json::from_value(
-            json!({ "with": { "value": { "the": "demo.t/kept" } } }),
-        )?,
+        predicate: serde_json::from_value(json!({ "with": { "value": { "the": the } } }))?,
         terms,
     })
 }
@@ -167,14 +183,26 @@ async fn kept<S: PeerSpace>(
     peer: &Peer<S>,
     rule: &DeductiveRule,
 ) -> Result<Rows> {
+    answered(session, peer, Some(rule), asking()?).await
+}
+
+/// What `query` answers over [`held`], with `rule` installed or none.
+async fn answered<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    rule: Option<&DeductiveRule>,
+    query: ConceptQuery,
+) -> Result<Rows> {
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
-    let mut changes = Changes::new();
-    rule.assert(&mut changes);
-    arrive(&branch, session, changes).await?;
-    branch.refresh(session).await?;
+    if let Some(rule) = rule {
+        let mut changes = Changes::new();
+        rule.assert(&mut changes);
+        arrive(&branch, session, changes).await?;
+        branch.refresh(session).await?;
+    }
 
-    let mut subscription = branch.subscribe(asking()?);
+    let mut subscription = branch.subscribe(query.clone());
     let mut live = Rows::new();
     let held = held();
     let mut fresh = Rows::new();
@@ -201,7 +229,7 @@ async fn kept<S: PeerSpace>(
         fresh = rows(
             &branch
                 .query()
-                .select(asking()?)
+                .select(query.clone())
                 .perform(session)
                 .try_vec()
                 .await?,
@@ -260,6 +288,31 @@ async fn written_bound_scenario<S: PeerSpace>(
                 "{bound} in {place}"
             );
         }
+    }
+
+    // Asked by itself, a query answers the rows it answers without the bound
+    // that lie within it, spelled as it spells them.
+    let asked = |typed: Json| reading("demo.t/value", json!({ "name": "value", "type": typed }));
+    let every = answered(
+        session,
+        peer,
+        None,
+        asked(json!({ "type": { "int": {} } }))?,
+    )
+    .await?;
+    for (bound, answer) in [(&least, &at_least[..]), (&below, &less[..])] {
+        let within = expected(answer);
+        let kept: Rows = every
+            .iter()
+            .filter(|(this, _)| within.contains_key(*this))
+            .map(|(this, value)| (this.clone(), value.clone()))
+            .collect();
+        assert_eq!(kept.len(), within.len(), "each is answered without {bound}");
+        assert_eq!(
+            answered(session, peer, None, asked(bound.clone())?).await?,
+            kept,
+            "{bound} in a query asked by itself"
+        );
     }
 
     // Denied what the bound holds of, the rest is kept as it is stored: a
@@ -394,5 +447,227 @@ fn it_stores_a_bound_as_it_is_written() -> Result<()> {
         "IDENTITY",
         "the identity the rule had before its bound was held"
     );
+    Ok(())
+}
+
+/// `body` with a bound, at least 5, put in each type it holds: what a build
+/// before this one stored of a rule this one refuses to compile.
+fn bounding(body: &[u8]) -> Result<Vec<u8>> {
+    fn put(json: &mut Json) {
+        match json {
+            Json::Object(entries) => {
+                if entries
+                    .get("type")
+                    .is_some_and(|set| set == &json!({ "int": {} }))
+                {
+                    entries.insert(">=".into(), json!(5));
+                }
+                entries.values_mut().for_each(put);
+            }
+            Json::Array(items) => items.iter_mut().for_each(put),
+            _ => {}
+        }
+    }
+    let mut json: Json = serde_ipld_dagcbor::from_slice(body)?;
+    put(&mut json);
+    Ok(serde_ipld_dagcbor::to_vec(&json)?)
+}
+
+/// A rule a peer stored that bounds a value it reads under `unless`, which no
+/// check of this release lets through: the branch opens, the rule answers
+/// nothing and is reported, and a rule beside it answers.
+async fn refused_body_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let denying = |typed: Json| {
+        json!({ "unless": [{
+            "assert": { "with": { "value": { "the": "demo.t/other" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "value": { "?": { "type": typed } }
+            }
+        }] })
+    };
+    let plain = keeping(None, None, denying(json!({ "type": { "int": {} } })))?;
+    let body = bounding(&plain.encode())?;
+    assert_ne!(body, plain.encode(), "the bound is put in");
+    let beside = keeping(
+        None,
+        None,
+        json!({ "when": [of_type(json!({ "type": { "int": {} }, ">=": 5 }))] }),
+    )?;
+
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let mut changes = Changes::new();
+    beside.assert(&mut changes);
+    let fact = |the: Relation, of: Entity, is: Value| AttributeStatement {
+        the,
+        of,
+        is,
+        cardinality: Some(Cardinality::One),
+    };
+    let refused: Entity = "rule:refused".parse()?;
+    fact(source_attr().into(), refused.clone(), Value::Bytes(body)).assert(&mut changes);
+    for (this, value) in [("t:three", 3), ("t:seven", 7)] {
+        fact(
+            "demo.t/value".parse::<CorpusRelation>()?.into(),
+            this.parse()?,
+            Value::UnsignedInt(value),
+        )
+        .assert(&mut changes);
+    }
+    arrive(&branch, session, changes).await?;
+
+    let reopened = repo.branch("main").open().perform(session).await?;
+    let answers = reopened
+        .query()
+        .select(asking()?)
+        .perform(session)
+        .try_vec()
+        .await?;
+    assert_eq!(
+        rows(&answers),
+        expected(&[("t:seven", Value::UnsignedInt(7))]),
+        "the rule beside it answers, and it does not"
+    );
+    let reports = reopened
+        .query()
+        .select(reading("dialog.rule/invalid", json!({ "name": "value" }))?)
+        .perform(session)
+        .try_vec()
+        .await?;
+    let reports = rows(&reports);
+    assert!(
+        reports.get("rule:refused").is_some_and(
+            |reason| reason.contains("bounds a value where the bound cannot be checked")
+        ),
+        "{reports:?}"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_bound_nothing_can_check_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    refused_body_scenario(&session, &peer).await
+}
+
+/// Native only: a filesystem needs a directory; the web run of
+/// `it_sets_aside_a_peers_bound_nothing_can_check_on_a_volatile_branch` pins
+/// the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_bound_nothing_can_check_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    refused_body_scenario(&session, &peer).await
+}
+
+/// What the rule asking `is` of each value answers over a replica that
+/// adopted a head of `count` values and holds none of its tree: its rows, the
+/// blocks fetched, and the longest run of fetches one after another.
+async fn cold(is: Json, count: usize) -> Result<(usize, u64, usize)> {
+    let (session, peer) = test_session_with_peer().await;
+    // One seed for every read, so that each is over a tree of one shape.
+    let seed = Seed::new(1255);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
+    let repository = profile
+        .space(seed.name("cold-bound"))
+        .create()
+        .with_credential(seed.signer("space").await?)
+        .perform(&operator)
+        .await?;
+    let location = Location::new(Directory::Temp, unique_name("cold-bound"));
+    let site = FileSystem::open(&location).await?;
+    repository
+        .did()
+        .credential()
+        .key("self")
+        .save(dialog_credentials::Credential::Signer(
+            repository.credential().clone(),
+        ))
+        .perform(&site)
+        .await?;
+    let address = SiteAddress::Fs(FsAddress::new(location));
+    let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
+    let upstream = repository.branch("main").open().perform(&operator).await?;
+    let served = remote.branch("main").open().perform(&operator).await?;
+    upstream.set_upstream(served).perform(&operator).await?;
+    let mut transaction = upstream.transaction();
+    for at in 0..count {
+        transaction = transaction.assert(AttributeStatement {
+            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+            of: format!("id:{at}").parse()?,
+            is: Value::UnsignedInt(at as u128),
+            cardinality: Some(Cardinality::One),
+        });
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    upstream.push().perform(&operator).await?.context("push")?;
+
+    peer.access()
+        .save(
+            repository
+                .access()
+                .claim(&repository)
+                .delegate(peer.did())
+                .perform(&operator)
+                .await?,
+        )
+        .perform(&session)
+        .await?;
+    let replica = peer
+        .space(unique_name("replica"))
+        .open()
+        .perform(&session)
+        .await?;
+    let origin = connect("origin", address, repository.did(), &session).await?;
+    let branch = replica.branch("main").open().perform(&session).await?;
+    let tracked = origin.branch("main").open().perform(&session).await?;
+    branch.set_upstream(tracked).perform(&session).await?;
+    let env = Counting::new(session);
+    branch
+        .pull(Download::MinimalRanges)
+        .perform(&env)
+        .await?
+        .context("the replica adopts the head")?;
+    let value = || Term::<Any>::var("value");
+    let kind = serde_json::from_value(is)?;
+    let query = PremiseQuery::new(
+        vec![
+            Premise::Assert(Proposition::Concept(reading(
+                "demo.t/value",
+                json!({ "name": "value" }),
+            )?)),
+            value().typed_as(kind),
+        ],
+        ["value"],
+    )?;
+    env.reset();
+    let rows = branch.query().select(query).perform(&env).try_vec().await?;
+    Ok((
+        rows.len(),
+        env.count("Hydrate"),
+        env.longest_serial_fetch_run(),
+    ))
+}
+
+/// A bound costs a cold read no block and no round trip.
+#[dialog_common::test]
+async fn it_fetches_for_a_bound_what_its_type_fetches() -> Result<()> {
+    let (rows, fetched, serial) = cold(json!({ "type": { "int": {} } }), 2_000).await?;
+    assert_eq!(rows, 2_000);
+    assert!(fetched > 1, "the read is cold: {fetched} blocks");
+    let bounded = json!({ "type": { "int": {} }, ">=": 1_990 });
+    let (rows, more, longer) = cold(bounded, 2_000).await?;
+    assert_eq!(rows, 10);
+    assert!(
+        more <= fetched,
+        "{more} blocks, {fetched} without the bound"
+    );
+    assert!(longer <= serial, "{longer} in a row, {serial} without it");
     Ok(())
 }

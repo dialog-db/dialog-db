@@ -13,6 +13,7 @@ use crate::concept::{Concept, Conclusion};
 use crate::error::TypeError;
 use crate::query::{Application, Restriction};
 use crate::selection::{Match, Part, Scanned, Selection};
+use crate::stated;
 use crate::statement::Retraction;
 use crate::term::Term;
 use crate::type_system::{ConceptRef, Primitive, Type as Kind};
@@ -30,11 +31,13 @@ use crate::memo::Memo;
 use crate::planner::Conjunction;
 use crate::rule::DeductiveRule;
 use dialog_corpus::identity::SYMBOL;
+use futures_util::future::Either;
 use merkle_reference::{Reference, Type as ReferenceType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Not;
+use std::pin::Pin;
 #[cfg(test)]
 use std::sync::Weak;
 use std::sync::{Arc, RwLock};
@@ -954,12 +957,25 @@ impl Application for ConceptQuery {
     type Conclusion = ConceptConclusion;
 
     /// Evaluates the application, each constant conformed to the type its
-    /// field declares.
+    /// field declares. A bound a term states in its type is asked of each row,
+    /// as a rule's body asks it ([`stated`](crate::stated)).
     fn evaluate<'a, Env, M: Selection + 'a>(self, selection: M, env: &'a Env) -> impl Selection + 'a
     where
         Env: crate::Scope<'a>,
     {
-        self.evaluate_application(selection, env)
+        let Some((terms, bounds)) = stated::asked(&self.terms) else {
+            return Either::Left(self.evaluate_application(selection, env));
+        };
+        let bare = ConceptQuery {
+            predicate: self.predicate,
+            terms,
+        };
+        let mut rows: Pin<Box<dyn Selection + 'a>> =
+            Box::pin(bare.evaluate_application(selection, env));
+        for bound in bounds {
+            rows = Box::pin(bound.evaluate(rows));
+        }
+        Either::Right(rows)
     }
 
     fn restrict(&self, entity: &Entity) -> Restriction<Self> {

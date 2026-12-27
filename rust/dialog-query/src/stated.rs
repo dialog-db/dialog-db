@@ -16,6 +16,7 @@ use std::cell::{Cell, RefCell};
 use crate::constraint::{Constraint, TypeOf};
 use crate::error::TypeError;
 use crate::negation::Negation;
+use crate::parameters::Parameters;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::rule::Writes;
@@ -118,6 +119,24 @@ pub(crate) fn lower_writes(writes: &Writes) -> Result<Option<(Writes, Vec<Premis
     let held = Held::default();
     let bare = writes.map_terms(|term| held.take(term));
     Ok(Some((bare, held.premises())))
+}
+
+/// The bounds the terms of a query asked by itself state: the terms without
+/// them, and the predicates its rows are asked. `None` where they state none.
+pub(crate) fn asked(terms: &Parameters) -> Option<(Parameters, Vec<TypeOf>)> {
+    let states = match terms.has_shapes() {
+        true => terms
+            .leaves()
+            .into_iter()
+            .any(|term| interval(term).is_some()),
+        false => terms.iter().any(|(_, term)| interval(term).is_some()),
+    };
+    if !states {
+        return None;
+    }
+    let held = Held::default();
+    let bare = terms.map_terms(|term| held.take(term));
+    Some((bare, held.asked.into_inner()))
 }
 
 /// The bounds taken off the terms of one premise.

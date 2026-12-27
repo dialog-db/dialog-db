@@ -14,6 +14,43 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a bound written in a type is held
+
+[#1255](https://github.com/dialog-db/dialog-db/issues/1255).
+
+A type may state bounds, `{ "type": { "int": {} }, ">=": 5 }`, in a `type`
+premise or on a variable. They were kept for the planner alone, so a rule
+asking for an integer at least 5 concluded 0 as well as 7. Now such a rule
+concludes 7.
+
+What this changes for you:
+
+- A stored rule that states a bound answers fewer rows: those its text says. It
+  is so for a `type` premise, for a variable or a blank typed where it is read,
+  and for a value typed in the head.
+- The bound is asked of the value that is read. A cell of one value elects it
+  first, so a newest 3 is not replaced by an older 7, and the value is taken as
+  the type reads it: 5.5 read as an integer is 5, and is at least 5.
+- `unless` of a `type` premise denies the values within the bound alone. Under
+  "unless an integer at least 5", a 3 was held back and is concluded.
+- **A bound that nothing can check is refused**, with
+  `TypeError::UncheckedBound`: on a value read under `unless`, and on a value a
+  head writes as a blank or may be missing. Conclude the values within the
+  bound with a rule of its own and deny that, or ask the value's `type` in the
+  body.
+- A `ConceptQuery` or a `PremiseQuery` whose terms state a bound holds it too.
+  An attribute query you build in Rust and run by itself does not: the interval
+  of its type is the range it scans, and what lies outside is yours to filter.
+- A bound speaks of the values it can be ordered with. In a type of numbers and
+  texts, `>= 5` holds back no text.
+- What the planner works out from a comparison stays its own, and the
+  comparison is what filters.
+
+Nothing written in the notation changes: it has no bound inside a type, and
+says one with a comparison.
+
+Why: a rule means what its text says.
+
 ### A rule about syntax may say `:in :memory`
 
 [#2029](https://github.com/dialog-db/dialog-db/pull/2029), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
@@ -18758,6 +18795,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A stored rule that states a bound in a type (#1255) keeps its body and its
+  identity, and answers only what lies within the bound; nothing is rewritten,
+  and `Branch::upgrade_rules` has nothing to do for it. The release before
+  reads the same body and ignores the bound, so two replicas on different
+  releases answer such a rule apart. One that states a bound on a value it
+  reads under `unless` is set aside, reported under `dialog.rule/invalid`, and
+  answers nothing.
 - A form that holds `...` among the parts of a list, a set or a call, with
   or without a backtick before it, has another value, and so another
   entity, when this release reads its text. No release before this one

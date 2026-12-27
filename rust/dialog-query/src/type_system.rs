@@ -783,8 +783,9 @@ impl IntervalBound {
 /// Whether `literal` bounds nothing on its side: the infinity at the end
 /// of it, `inf` above or `-inf` below. Every number lies on that side of
 /// it, an infinity of that sign included under `<=`/`>=` and every other
-/// number under `<`/`>`, and the interval is advisory (enforcement is the
-/// comparison's), so such a bound is no bound.
+/// number under `<`/`>`, so such a bound is no bound. No body spells one: the
+/// strict bound of a float type, which would hold back the infinity alone, is
+/// written with a comparison.
 pub(crate) fn unbounding(literal: &Value, lower: bool) -> bool {
     matches!(literal, Value::Float(float)
         if float.is_infinite() && float.is_sign_negative() == lower)
@@ -1486,8 +1487,8 @@ impl Type {
     /// `Nothing` bit); the interval records the LITERAL's own type,
     /// because a NUMERIC comparison adapts its literal to each row's
     /// type — an interval typed `UnsignedInt` still admits floats.
-    /// (Non-numeric literals never adapt, but the interval stays
-    /// advisory either way — see the field doc.) Returns `None` when
+    /// (Non-numeric literals never adapt.) A read is not filtered by it: see
+    /// the field doc for what checks it. Returns `None` when
     /// no member could be comparable — an empty meet. A
     /// non-comparable bound value is no constraint and returns the
     /// type unchanged (the comparison itself will filter every row).

@@ -421,11 +421,10 @@ enum Infinite {
 /// An infinity bounds a type by which end of which side it is at.
 ///
 /// - At the end of its side (`<= inf`, `< inf`, `>= -inf`, `> -inf`) it
-///   bounds nothing: every number lies on that side of it, and an
-///   interval is advisory, so the type is the type without it, one rule
-///   with one body and one identity, whatever its members. The strict
-///   bound on a float type (`< inf`) is no exception: it would hold back
-///   only `inf` itself, and an interval holds back no row.
+///   bounds nothing: every number lies on that side of it, so the type is
+///   the type without it, one rule with one body and one identity, whatever
+///   its members. The strict bound on a float type (`< inf`) is no
+///   exception: it would hold back only `inf` itself, and no body spells it.
 /// - At the far end (`> inf`, `>= inf`, `< -inf`, `<= -inf`), it leaves
 ///   no number past it, and only a float equal to it, since infinities are
 ///   values. A type whose every member is a number, admitting no absence,
