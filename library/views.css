@@ -1,0 +1,253 @@
+/* The styles of the views in views.clj, taken out of tonk's core.yaml at
+   1d7b904, for the app to load once. Each is under the class or the element
+   its view carries. The rules are tonk's; the two on `tonk-display` in the
+   roster are changed, since a row placed has no `tonk-display` around it. */
+
+/* :blank-view/ui, core.yaml 185 */
+.blank-canvas {
+  display:grid; place-items:center; min-height:100dvh; width:100%;
+  padding:24px 16px 64px; box-sizing:border-box;
+}
+.blank-canvas blank-space {
+  display:block; width:min(100%,440px); padding:20px; box-sizing:border-box;
+  border:1px solid color-mix(in srgb,currentColor 12%,transparent); border-radius:12px;
+  background:light-dark(#faf8f8,#2b2529); color:light-dark(#381b2b,#fff8fa);
+  font:400 16px/1.45 var(--tonk-font-label,system-ui); box-shadow:0 3px 12px #2410210a;
+}
+.blank-canvas p { margin:0; }
+.blank-canvas blockquote { margin:18px 0; padding:0 12px; border-left:2px solid currentColor; font:inherit; }
+.blank-canvas footer { display:flex; align-items:center; justify-content:flex-end; gap:12px; font-size:14px; }
+.blank-canvas button { flex:none; background:light-dark(#381b2b,#fff8fa); color:light-dark(white,#381b2b);
+  border:0; padding:10px 14px; border-radius:6px; font:600 14px var(--tonk-font-label,system-ui); cursor:pointer; }
+
+/* :invitation-view/ui, core.yaml 384 */
+/* Full-width invite field: the URL input fills the row and the
+   copy button rides inside it as a suffix, so it reads as one
+   control (matching the wireframe) rather than a narrow box with
+   a tiny detached icon. */
+.invite-link { display: block; }
+.invite-link__url { display: block; width: 100%; }
+
+/* :connection-invite-controls-view/ui, core.yaml 526 */
+tonk-agent-invite-controls [hidden] { display: none !important; }
+.connection-invite-new {
+  min-height: 36px; padding: 0 16px; border: 0; border-radius: 0;
+  background: transparent; color: var(--wa-color-text-normal);
+  box-shadow: inset 0 0 0 1px currentColor;
+  font: 600 13px/1 'IBM Plex Sans Condensed', 'Bahnschrift', 'Arial Narrow', sans-serif;
+  letter-spacing: .02em; cursor: pointer;
+}
+.connection-invite-new:hover { background: color-mix(in srgb, currentColor 6%, transparent); }
+.connection-invite-new:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
+/* :share-blocked-view/ui, core.yaml 583 */
+.local-invite-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: min(432px, 100%);
+  --edge-ink: #38182a;
+  --edge-soft: #5b4953;
+  --edge-panel: #f7f6f5;
+  --edge-ring: rgba(56,24,42,.28);
+  color: var(--edge-soft);
+  font-family: "IBM Plex Sans", Helvetica, Arial, sans-serif;
+}
+:root.wa-dark .local-invite-notice {
+  --edge-ink: #e2dfdd;
+  --edge-soft: #c8c3bf;
+  --edge-panel: #1b1718;
+  --edge-ring: rgba(226,223,221,.28);
+}
+.local-invite-notice__label {
+  min-height: 36px;
+  padding: 9px 12px;
+  display: flex;
+  align-items: flex-end;
+  background: var(--edge-panel);
+  box-shadow: 0 0 0 1px var(--edge-ring);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: lowercase;
+}
+.local-invite-notice p {
+  margin: 0;
+  min-height: 36px;
+  padding: 12px 14px;
+  background: var(--edge-panel);
+  box-shadow: 0 0 0 1px var(--edge-ring);
+  font-size: 13px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+/* :agent-invite-view/ui, core.yaml 693 */
+tonk-agent-prompt [hidden] { display: none !important; }
+tonk-agent-prompt [data-agent-mode] { display: flex; flex-direction: column; gap: var(--wa-space-m); }
+.agent-prompt { padding: var(--wa-space-l); border-radius: var(--wa-border-radius-l); background: var(--wa-color-surface-lowered); display: flex; flex-direction: column; gap: var(--wa-space-m); }
+.agent-prompt p { margin: 0; line-height: var(--wa-line-height-normal); text-wrap: pretty; }
+.agent-prompt__action { display: flex; align-items: stretch; }
+.agent-prompt__copy {
+  display: inline-flex;
+  align-self: flex-start;
+  max-inline-size: 100%;
+  --agent-copy-ink: var(--wa-color-neutral-on-loud);
+  --agent-copy-surface: var(--wa-color-text-normal);
+}
+.agent-prompt__copy::part(button) {
+  display: inline-flex;
+  box-sizing: border-box;
+  min-width: 144px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 0;
+  align-items: center;
+  justify-content: center;
+  background: var(--agent-copy-surface);
+  color: var(--agent-copy-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agent-copy-ink) 28%, transparent);
+  font: 600 13px/1 'IBM Plex Sans Condensed', 'Bahnschrift', 'Arial Narrow', sans-serif;
+  letter-spacing: .02em;
+  text-transform: lowercase;
+  transition: scale 150ms ease-out, background-color 150ms ease-out;
+}
+.agent-prompt__copy::part(button):hover {
+  background: color-mix(in srgb, var(--agent-copy-ink) 6%, var(--agent-copy-surface));
+  color: var(--agent-copy-ink);
+}
+.agent-prompt__copy::part(button):active {
+  scale: .96;
+  background: color-mix(in srgb, var(--agent-copy-ink) 12%, var(--agent-copy-surface));
+  color: var(--agent-copy-ink);
+}
+.agent-prompt__copy::part(button):focus-visible {
+  background: var(--agent-copy-surface);
+  color: var(--agent-copy-ink);
+  outline: 2px solid var(--wa-color-text-normal);
+  outline-offset: 3px;
+}
+.agent-prompt__copy::part(copy-icon),
+.agent-prompt__copy::part(success-icon),
+.agent-prompt__copy::part(error-icon) {
+  color: inherit;
+  animation: none;
+}
+.agent-prompt__copy[disabled]::part(button) { opacity: .4; cursor: not-allowed; scale: 1; }
+.agent-prompt__copy::part(tooltip__base) { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .agent-prompt__copy::part(button) { transition: none; }
+  .agent-prompt__copy::part(button):active { scale: 1; }
+}
+.agent-prompt__new {
+  min-height: 44px; padding: 0 16px; border: 0; border-radius: 0;
+  background: transparent; color: var(--wa-color-text-normal);
+  box-shadow: inset 0 0 0 1px currentColor;
+  font: 600 13px/1 'IBM Plex Sans Condensed', 'Bahnschrift', 'Arial Narrow', sans-serif;
+  letter-spacing: .02em; cursor: pointer;
+}
+.agent-prompt__new:hover { background: color-mix(in srgb, currentColor 6%, transparent); }
+.agent-prompt__new:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.agent-prompt__note { color: var(--wa-color-text-quiet); font-size: var(--wa-font-size-s); }
+
+/* :member-view/directory, core.yaml 920 */
+/* The share dialog's roster section, a labelled block under the invite
+   link. */
+.roster-section {
+  margin-top: var(--wa-space-l);
+}
+.roster-section__label {
+  margin: 0 0 var(--wa-space-2xs);
+  font-size: var(--wa-font-size-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--wa-color-text-quiet);
+}
+.roster {
+  display: flex;
+  flex-direction: column;
+}
+.roster__row {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-s);
+  padding: var(--wa-space-xs) 0;
+  border-bottom: 1px solid var(--wa-color-surface-border);
+  font-size: var(--wa-font-size-s);
+}
+.roster > .roster__row:last-child {
+  border-bottom: none;
+}
+/* The sigil-glyph avatar: a deterministic identity glyph hashed
+   from the member DID, CLIPPED to a circle. The sigil renders a
+   square SVG; `border-radius:50%` + `overflow:hidden` on the host
+   clips it round (matching the wireframe avatars). The sprite is
+   supplied by the sealed guest, so it paints inside the opaque
+   iframe. */
+/* The DID's LAST 8 chars: `direction:rtl` makes the overflow clip
+   the head (with a leading ellipsis), so the tail stays visible.
+   `<bdi>` keeps the DID itself rendering left-to-right inside the
+   rtl box. Monospace, quiet — a fallback identity until names land. */
+/* The name + DID column. Grows to fill the row, pushing the role
+   badge to the right edge. */
+.roster__identity {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* The display name — the primary identifier. */
+.roster__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--wa-font-size-s);
+  color: var(--wa-color-text-normal);
+}
+.roster__did {
+  /* Cap to about the last 8 chars (+ the leading ellipsis); the
+     full DID is in `title`. A quiet sub-line under the name. */
+  max-width: 9ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  font-family: var(--wa-font-family-code);
+  font-size: var(--wa-font-size-xs);
+  color: var(--wa-color-text-quiet);
+}
+/* The raw role URI is hidden; the badge label comes from ::after
+   keyed on data-role. Square brutalist chip, matching the wireframe:
+   founder is filled (loud), member is outline. */
+.roster__role {
+  flex: none;
+  font-size: 0;
+  line-height: 0;
+  color: transparent;
+}
+.roster__role::after {
+  display: inline-block;
+  font-family: var(--wa-font-family-code);
+  font-size: 11px;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  text-transform: lowercase;
+  padding: 1px 7px;
+  border: 1px solid var(--wa-color-text-normal);
+  color: var(--wa-color-text-normal);
+  content: attr(data-role);
+}
+.roster__role[data-role="tonk:founder"]::after {
+  content: "founder";
+  background: var(--wa-color-text-normal);
+  color: var(--wa-color-surface-default);
+}
+.roster__role[data-role="tonk:admin"]::after {
+  content: "admin";
+}
+.roster__role[data-role="tonk:member"]::after {
+  content: "member";
+  color: var(--wa-color-text-quiet);
+  border-color: var(--wa-color-surface-border);
+}

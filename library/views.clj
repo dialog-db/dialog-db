@@ -14,7 +14,7 @@
 ;
 ; GAP: a view holds no `<style>`, `<script>` or `<link>`: refused by the
 ; renderer. The styles of six views and the three scripts, each defining a
-; custom element, are left out here and are the page's to bring.
+; custom element, ship with tonk's app: the styles are in views.css beside this.
 
 ; GAP (#2100, #2101): a type's name is no attribute's, `entity` of `tonk-display` and
 ; `tonk-blob-media` and `text` of `tab-title`, nor is a hyphenated name that is
