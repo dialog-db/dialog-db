@@ -1549,6 +1549,8 @@ What this changes for you:
 - A rule with a variable tied to such a number, read as a float under `unless`
   alone, leaves out the rows it says: a read of a `float`, an equality, a
   `float-parse`, a sum or a quotient. Outside `unless` it answered so already.
+  The number is one written whole; one written with a point, `1.0`, that a sum of
+  naturals uses under `unless` is still computed as a float ([#2154](https://github.com/dialog-db/dialog-db/issues/2154)).
 - Numbers a float holds, `0.1` among them, answer as before, and so do the
   comparisons, `(?y < ?r)`.
 
