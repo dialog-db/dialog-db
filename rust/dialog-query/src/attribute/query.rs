@@ -548,6 +548,25 @@ mod tests {
         Ok(())
     }
 
+    /// The cells of counted rows lie side by side, so more of them are held
+    /// from the first row on than of rows nobody counted, and all of them once
+    /// the reader went on.
+    #[dialog_common::test]
+    async fn it_holds_a_screen_of_counted_rows_from_the_first() -> anyhow::Result<()> {
+        for (counted, first, then) in [
+            (None, FIRST, PROBE_LOOKAHEAD),
+            (Some(1000), FIRST_COUNTED, 1000),
+        ] {
+            let env = Listening::to(Some(Likelihood::Needed));
+            let mut read = Pipelined::over(rows(1000), &env, counted, probe);
+            read.next().await?.expect("a row");
+            assert_eq!(read.hold, first, "{counted:?}");
+            read.next().await?.expect("a row");
+            assert_eq!(read.hold, then, "{counted:?}");
+        }
+        Ok(())
+    }
+
     /// A premise that is to hold many rows and finds few at hand says how many
     /// it holds, not how many it would: the premise it reads from goes by it.
     #[dialog_common::test]

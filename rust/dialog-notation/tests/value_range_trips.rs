@@ -390,37 +390,6 @@ async fn one_row_of_a_large_relation_fetches_only_its_own_leaves() -> Result<()>
     Ok(())
 }
 
-/// So is it for the reader of one screen of rows, which waits for no more round
-/// trips than the reader of the first: the index, the rows, and their cells.
-/// Which cells share a leaf differs from one database to the next, so it is
-/// read of eight.
-#[tokio::test(start_paused = true)]
-async fn twenty_rows_of_a_value_wait_for_no_more_than_the_first() -> Result<()> {
-    let _alone = simulation::counting().await;
-    let mut trips = Vec::new();
-    for database in 0..8 {
-        let seed = Seed::new(1_900 + database as u64);
-        let site = site_of(seed, CLAIMS, 1, |own, _| {
-            for number in 0..1_500 {
-                let of = entity(database * 10_007 + number)?;
-                for (the, is) in [("eg.v/a", number % 8), ("eg.v/b", number), ("eg.v/c", 7)] {
-                    let is = Value::UnsignedInt(is as u128);
-                    own.associate_in(layer(0)?, the.parse()?, of.clone(), is, Cardinality::One);
-                }
-            }
-            Ok(())
-        })
-        .await?;
-        for rows in [1, 20] {
-            let replica = Replica::of(&site, false).await?;
-            let cost = replica.read_first("(select (?p :v/a 3))", rows).await?;
-            trips.push(cost.trips);
-        }
-    }
-    assert!(trips.iter().all(|trips| *trips <= 3), "{trips:?}");
-    Ok(())
-}
-
 /// A relation read by a value that each row before it bound asks for the
 /// values of many rows at once, and for their cells: it waits a few round
 /// trips and not one for each row.
