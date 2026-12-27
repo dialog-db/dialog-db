@@ -68,6 +68,8 @@ mod conformance;
 mod core_form;
 #[path = "core_writes.rs"]
 mod core_writes;
+#[path = "counts_in_layers.rs"]
+mod counts_in_layers;
 #[path = "cycle_beside_number.rs"]
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
@@ -124,6 +126,8 @@ mod float_members;
 mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
+#[path = "folds_over_the_head.rs"]
+mod folds_over_the_head;
 #[path = "form_values.rs"]
 mod form_values;
 #[path = "forms.rs"]
@@ -136,6 +140,8 @@ mod fresh;
 mod gaps;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "guarded_cases.rs"]
+mod guarded_cases;
 #[path = "guide_adapting.rs"]
 mod guide_adapting;
 #[path = "guide_channels.rs"]

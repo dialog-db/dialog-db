@@ -358,3 +358,90 @@ async fn it_takes_a_value_written_a_keyword_into_a_claim_of_keyword() -> Result<
     }
     Ok(())
 }
+
+/// What a refusal of a value that several claims of one name hold tells its
+/// author to do is accepted (#1187). A value with a variable in it can be
+/// typed as the one meant is. One without a variable cannot, since each
+/// claim holds the constant however it is typed: its author is told to
+/// claim the attribute meant under a name of its own, and is not told to
+/// type anything.
+#[dialog_common::test]
+async fn it_advises_what_tells_claims_of_one_name_apart() -> Result<()> {
+    for (mine, other, read, typed, written, typed_too) in [
+        (
+            "natural",
+            "integer",
+            "?x",
+            "(natural ?x)",
+            "1",
+            "(natural 1)",
+        ),
+        ("natural", "any", "?x", "(natural ?x)", "1", "(natural 1)"),
+        (
+            "{:x natural}",
+            "{:x any}",
+            "{:x ?x}",
+            "{:x (natural ?x)}",
+            "{:x 1}",
+            "{:x (natural 1)}",
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        let mut analyzer = Analyzer::new()?;
+        for claim in [
+            format!("(claim :k/a :the xyz.k/a :as {mine})"),
+            format!("(claim :k/a :the abc.k/a :as {other})"),
+        ] {
+            notebook.submit(&claim).await?;
+            let declared = check(&analyzer, &claim);
+            analyzer.applied(&declared);
+        }
+        let refused = |text: String| match check(&analyzer, &text)
+            .refusals()
+            .next()
+            .and_then(|refused| refused.refusal.clone())
+        {
+            Some(Error::Several(_, claims, advice)) => Ok((claims, advice)),
+            said => Err(anyhow::anyhow!("{text}: {said:?}")),
+        };
+        for value in [written, typed_too] {
+            let (claims, advice) = refused(format!("(assert (c:1 :k/a {value}))"))?;
+            assert_eq!(
+                advice, "claim the attribute meant under a name of its own, and use that name",
+                "{value}"
+            );
+            assert_eq!(
+                claims,
+                [
+                    format!("(claim :k/a :the abc.k/a :as {other})"),
+                    format!("(claim :k/a :the xyz.k/a :as {mine})"),
+                ],
+                "each with the attribute it is claimed for"
+            );
+        }
+        let (_, advice) = refused(format!("(select (?t :k/a {read}))"))?;
+        assert!(
+            advice.starts_with("type a variable of its value")
+                && advice.contains("name of its own"),
+            "{advice}"
+        );
+
+        notebook
+            .submit(&format!("(claim :mine/a :the xyz.k/a :as {mine})"))
+            .await?;
+        notebook
+            .submit(&format!("(assert (c:1 :mine/a {written}))"))
+            .await?;
+        let own = notebook
+            .submit(&format!("(select (?t :mine/a {read}))"))
+            .await?
+            .0;
+        assert_eq!(own, [format!("(c:1 :mine/a {written})")]);
+        let read = notebook
+            .submit(&format!("(select (?t :k/a {typed}))"))
+            .await?
+            .0;
+        assert_eq!(read, [format!("(c:1 :k/a {written})")]);
+    }
+    Ok(())
+}
