@@ -3775,6 +3775,7 @@ async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> 
         "(?p :s/at (option ?m))",
     ];
     let inner = [
+        "(?p :s/title _)",
         "(?p :s/has* ?a)",
         "(?a :s/block* ?b)",
         "(?b :s/name (option ?n))",
