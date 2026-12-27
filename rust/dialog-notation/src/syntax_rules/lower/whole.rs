@@ -98,13 +98,13 @@ pub const MAP_KEY_ATTRIBUTE: &str = "syntax.form/map-key";
 /// The claims of the relations a form is kept under, beside
 /// [`CLAIMS`](super::CLAIMS).
 pub const FORM_CLAIMS: &str = r#"
-(claim (:syntax-form/operator text) :syntax.form/operator)
-(claim (:syntax-form/value any) :syntax.form/value)
-(claim (:syntax-form/key* text) :syntax.form/key)
-(claim (:syntax-form/keyed any) :syntax.form/keyed)
-(claim (:syntax-form/after-keywords any) :syntax.form/after-keywords)
-(claim (:syntax-form/keywords any) :syntax.form/keywords)
-(claim (:syntax-form/map-key* any) :syntax.form/map-key)
+(claim :syntax-form/operator :the syntax.form/operator :as text)
+(claim :syntax-form/value :the syntax.form/value :as any)
+(claim :syntax-form/key* :the syntax.form/key :as text)
+(claim :syntax-form/keyed :the syntax.form/keyed :as any)
+(claim :syntax-form/after-keywords :the syntax.form/after-keywords :as any)
+(claim :syntax-form/keywords :the syntax.form/keywords :as any)
+(claim :syntax-form/map-key* :the syntax.form/map-key :as any)
 "#;
 
 /// A form with its keyword pairs read out of its parts: the form's word

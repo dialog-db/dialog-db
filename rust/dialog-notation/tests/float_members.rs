@@ -14,21 +14,21 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:src/f2 float) :xyz.src/f2)
-(claim (:src/n natural) :xyz.src/n)
-(claim (:src/f float) :xyz.src/f)
-(claim (:x/rec {:a float :b text}) :xyz.x/rec)
-(claim (:x/keyed {text float}) :xyz.x.keyed)
-(claim (:wide/rec {:a float :b text}) :xyz.x/rec)
-(claim (:wide/keyed {text float}) :xyz.x.keyed)
-(claim (:hit/a natural) :xyz.hit/a)
-(claim (:x/small {:a natural8 :b text}) :xyz.x/small)
-(claim (:x/smalls {text natural8}) :xyz.x.smalls)
-(claim (:app/s {:s natural8 :t text}) :xyz.app/s)
-(claim (:seen/c any) :xyz.seen/c)
-(claim (:app/title text) :xyz.app/title)
-(claim (:app/page {:html any}) :xyz.app/page)
-(claim (:app/r {:r float :t text}) :xyz.app/r)"#;
+(claim :src/f2 :the xyz.src/f2 :as float)
+(claim :src/n :the xyz.src/n :as natural)
+(claim :src/f :the xyz.src/f :as float)
+(claim :x/rec :the xyz.x/rec :as {:a float :b text})
+(claim :x/keyed :the xyz.x.keyed :as {text float})
+(claim :wide/rec :the xyz.x/rec :as {:a float :b text})
+(claim :wide/keyed :the xyz.x.keyed :as {text float})
+(claim :hit/a :the xyz.hit/a :as natural)
+(claim :x/small :the xyz.x/small :as {:a natural8 :b text})
+(claim :x/smalls :the xyz.x.smalls :as {text natural8})
+(claim :app/s :the xyz.app/s :as {:s natural8 :t text})
+(claim :seen/c :the xyz.seen/c :as any)
+(claim :app/title :the xyz.app/title :as text)
+(claim :app/page :the xyz.app/page :as {:html any})
+(claim :app/r :the xyz.app/r :as {:r float :t text})"#;
 
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.
@@ -132,7 +132,7 @@ async fn it_keeps_a_variable_written_into_a_float_member() -> Result<()> {
             ),
         ] {
             for rule in [
-                format!("(deduce {head} {premises})"),
+                format!("(assert {head} {premises})"),
                 format!("(induce {{:when #{{{premises}}} :assert #{{{head}}}}})"),
             ] {
                 let mut notebook = notebook(&[&rule, data]).await?;
@@ -156,10 +156,10 @@ async fn it_keeps_a_variable_written_into_a_float_member() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_natural_read_written_into_a_sized_member() -> Result<()> {
     for document in [
-        "(deduce (?p :x/small {:a ?x :b \"t\"}) (?p :src/n ?x))",
+        "(assert (?p :x/small {:a ?x :b \"t\"}) (?p :src/n ?x))",
         "(induce {:when   #{(?p :src/n ?x)}
                   :assert #{(?p :x/small {:a ?x :b \"t\"})}})",
-        "(deduce (?p :x/smalls {\"k\" ?x}) (?p :src/n ?x))",
+        "(assert (?p :x/smalls {\"k\" ?x}) (?p :src/n ?x))",
         "(induce {:when   #{(?p :src/n ?x)}
                   :assert #{(?p :x/smalls {\"k\" ?x})}})",
         "(view/html (?p :app/page [:button {:onclick (:app/s! {:s ?x :t \"x\"})} \"go\"]) \
@@ -254,7 +254,7 @@ async fn it_reads_a_peers_member_by_the_number_it_holds() -> Result<()> {
         let mut book = notebook(&[
             "(assert (x:1 :app/title \"a\")) (assert (x:2 :app/title \"b\")) \
              (assert (x:3 :app/title \"c\"))",
-            &format!("(deduce (?p :hit/a 1) {pattern})"),
+            &format!("(assert (?p :hit/a 1) {pattern})"),
             &format!("(view/html (?p :app/page [:b \"kept\"]) {pattern})"),
         ])
         .await?;
