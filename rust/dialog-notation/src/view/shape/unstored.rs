@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::spread::{self, Gather};
 use super::{Shaped, names};
-use crate::phase::primitive::{Definition, Fact, Premise, The};
+use crate::phase::primitive::{Definition, Fact, Premise, Selector, The};
 use crate::syntax::Syntax;
 
 /// What is said of `definition`, a rule of `relation` whose value is `value`,
@@ -63,13 +63,16 @@ pub(crate) fn said(
         && !folds.is_empty()
         && (repeats.iter()).all(|repeat| in_a_premise(repeat, definition));
     if premises {
-        let folds: Vec<String> = (folds.iter())
-            .map(|word| format!("`(?of :relation* ({word} ?all))`"))
+        let shown = |word: &str| if word == "count" { "?many" } else { "?all" };
+        let written: Vec<String> = (folds.iter())
+            .map(|word| format!("`(?of :relation* ({word} {}))`", shown(word)))
             .collect();
+        let shown: Vec<&str> = folds.iter().map(|word| shown(word)).collect();
         said.push_str(&format!(
-            ". Fold in the premise that reads the values instead, {}, and show ?all in the \
-             record: that rule is stored",
-            folds.join(" or ")
+            ". Fold in the premise that reads the values instead, {}, of every value the claim \
+             takes, and show {} in the record: that rule is stored",
+            written.join(" and "),
+            shown.join(" and ")
         ));
     }
     said
@@ -85,8 +88,8 @@ fn facts(definition: &Definition) -> impl Iterator<Item = &Fact> {
 }
 
 /// Whether what `repeat` folds can be folded where it is read: it is the
-/// value of one relation of the head's own subject, and nothing else reads
-/// it.
+/// whole of one relation of the head's own subject, and nothing else
+/// reads it. The advice names no layer, so neither does the read.
 fn in_a_premise(repeat: &Syntax, definition: &Definition) -> bool {
     let Some((Syntax::Variable(folded), None)) = spread::parts(repeat) else {
         return false;
@@ -102,6 +105,8 @@ fn in_a_premise(repeat: &Syntax, definition: &Definition) -> bool {
     };
     let value = crate::phase::typed(&fact.is).map_or(&fact.is, |(_, value)| value);
     fact.of == head.of
+        && fact.selector == Selector::Many
+        && fact.layer.as_label() == Some(crate::primitive::MEMORY)
         && matches!(fact.the, The::Attribute(_))
         && matches!(value, Syntax::Variable(value) if value == folded)
         && definition.when.contains(mentions[0])

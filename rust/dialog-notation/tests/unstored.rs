@@ -75,6 +75,17 @@ async fn it_says_which_rule_is_not_stored_and_why() -> Result<()> {
             vec![COUNT],
             vec![],
         ),
+        // The last value alone, or those of one layer.
+        (
+            "(assert (?l :list/card {:name ?n :items (count ?i)}) (?l :list/name ?n) (?l :list/item ?i))".into(),
+            vec![COUNT],
+            vec![],
+        ),
+        (
+            "(assert (?l :list/card {:items (count ?i)}) (?l :list/name _) (?l :list/item* ?i :in :session))".into(),
+            vec![COUNT],
+            vec![],
+        ),
         // What another rule holds is not said to be this one's.
         (
             format!("{page} (assert (?l :list/card {{:shown ?page}}) (?l :list/page {{:html ?page}}))"),
@@ -115,13 +126,17 @@ fn warning(name: &str, because: &[&str], folds: &[&str]) -> String {
         because.join(", and ")
     );
     if !folds.is_empty() {
-        let folds: Vec<String> = (folds.iter())
-            .map(|word| format!("`(?of :relation* ({word} ?all))`"))
+        let shown: Vec<&str> = (folds.iter())
+            .map(|word| if *word == "count" { "?many" } else { "?all" })
+            .collect();
+        let folds: Vec<String> = (folds.iter().zip(&shown))
+            .map(|(word, shown)| format!("`(?of :relation* ({word} {shown}))`"))
             .collect();
         said.push_str(&format!(
-            ". Fold in the premise that reads the values instead, {}, and show ?all in the \
-             record: that rule is stored",
-            folds.join(" or ")
+            ". Fold in the premise that reads the values instead, {}, of every value the claim \
+             takes, and show {} in the record: that rule is stored",
+            folds.join(" and "),
+            shown.join(" and ")
         ));
     }
     said
@@ -151,12 +166,18 @@ async fn it_answers_elsewhere_by_the_premise_it_is_told_of() -> Result<()> {
     notebook
         .submit(&format!(
             "{CLAIMS} (claim :list/kept :the app.list/kept :as any)
+             (claim :list/both :the app.list/both :as any)
+             (claim :list/two :the app.list/two :as any)
              (assert (l:1 :list/name \"Shop\")) (assert (l:2 :list/name \"Home\"))
              (assert (l:1 :list/item* i:1)) (assert (l:1 :list/item* i:2))
              (assert (?l :list/card {{:name ?n :items (count ?i)}})
                (?l :list/name ?n) (?l :list/item* ?i))
              (assert (?l :list/kept {{:name ?n :items ?many}})
-               (?l :list/name ?n) (?l :list/item* (count ?many)))"
+               (?l :list/name ?n) (?l :list/item* (count ?many)))
+             (assert (?l :list/both {{:all (distinct ?i) :n (count ?i)}})
+               (?l :list/name ?n) (?l :list/item* ?i))
+             (assert (?l :list/two {{:all ?all :n ?many}}) (?l :list/name ?n)
+               (?l :list/item* (count ?many)) (?l :list/item* (distinct ?all)))"
         ))
         .await?;
     const ROWS: [&str; 2] = [r#"{:items 2 :name "Shop"}"#, r#"{:items 0 :name "Home"}"#];
@@ -172,6 +193,16 @@ async fn it_answers_elsewhere_by_the_premise_it_is_told_of() -> Result<()> {
         .submit("(select (?l :list/card {:items ?items}))")
         .await?;
     assert_eq!(card.len(), 2, "{card:?}");
+
+    let (both, _) = notebook.submit("(select (?l :list/both ?card))").await?;
+    let (two, _) = notebook.submit("(select (?l :list/two ?card))").await?;
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert_eq!(
+        two,
+        both.iter()
+            .map(|row| row.replace("both", "two"))
+            .collect::<Vec<_>>()
+    );
 
     // Another program over the same branch, which has read no document.
     let mut other = Notebook::on(notebook.operator.clone(), notebook.branch.clone())?;
