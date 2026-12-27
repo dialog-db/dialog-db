@@ -5,9 +5,10 @@
 //! Reading every body to find it would load every rule for one that came. The
 //! index rows beside the bodies narrow it down to the few that may be it.
 //!
-//! Every release filed a deductive rule under the relations it reads and those
-//! it derives. The second are asked first, since what a rule reads many
-//! others may.
+//! Every release since 0.2.0 filed a deductive rule under the relations it reads
+//! and those it derives. The second are asked first, since what a rule reads many
+//! others may. One stored before then has no row for what it derives, and is not
+//! found here.
 //!
 //! An inductive one does not say what it was filed under for what it writes.
 //! But this release files one under the relations it writes, and every earlier

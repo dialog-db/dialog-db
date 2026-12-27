@@ -1665,6 +1665,19 @@ pub(super) async fn read_for_installed<Env: RuleEnv>(view: View<'_>, effect: boo
     join(read_triggers(view.clone(), env), earlier).await;
 }
 
+/// What the first commit after a pull that brings a rule reads of those `view`
+/// holds, which a commit before it has the time for: whether an effect of an
+/// earlier release is among them ([`alike`]). Where no rule fires at all none
+/// is, and nothing is asked.
+pub(super) async fn read_for_arriving<Env: RuleEnv>(view: View<'_>, env: &Env) {
+    let footprint = view
+        .revision()
+        .and_then(|head| view.rule_cache().footprint(head));
+    if footprint.is_some_and(|footprint| !footprint.on.is_empty()) {
+        alike::ask_earlier(&view, env).await;
+    }
+}
+
 /// An index a rule is found by.
 #[derive(Clone, Copy)]
 enum Watch {

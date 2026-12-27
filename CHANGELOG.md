@@ -2139,9 +2139,12 @@ one reads.
 
 What this changes for you:
 
-- An application may install its rules before `Branch::upgrade_rules`. A rule
-  the store held under its earlier entity then fires nothing over what it had
-  met. It used to count as new, and overwrote what a person had changed since.
+- An application may install its rules before `Branch::upgrade_rules`, in one
+  commit or in several. A rule the store held under its earlier entity then
+  fires nothing over what it had met. It used to count as new, and overwrote
+  what a person had changed since.
+- A rule installed so and then withdrawn comes back with the upgrade
+  ([#1958](https://github.com/dialog-db/dialog-db/issues/1958)).
 - The commit after a pull that brings a rule, and a sync of a stack that does,
   takes a round trip less where many rules are held.
 - Where effects of 0.5 or earlier are still held, the first effect to arrive on

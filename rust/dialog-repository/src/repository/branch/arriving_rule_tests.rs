@@ -224,9 +224,10 @@ fn layer(at: usize) -> Result<Entity> {
     Ok(format!("memory:aside{at}").parse()?)
 }
 
-/// How many round trips the replica of `case` takes to receive a rule, and
-/// then another: the pull or the sync, and the commit after it.
-async fn trips(case: Case, count: usize) -> Result<[usize; 2]> {
+/// How many round trips the replica of `case` takes for its first commit, and
+/// then to receive a rule, and another: the pull or the sync, and the commit
+/// after it.
+async fn trips(case: Case, count: usize) -> Result<[usize; 3]> {
     let (session, peer) = test_session_with_peer().await;
     let seed = Seed::new(1904);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -269,15 +270,18 @@ async fn trips(case: Case, count: usize) -> Result<[usize; 2]> {
     let pulled = branch.pull(Download::MinimalRanges).perform(&env).await?;
     pulled.context("the replica adopts the head")?;
     let first = branch.transaction().integrate(named("id:first", "ours")?);
-    first.commit().publish().perform(&env).await?;
+    env.reset();
+    let first = first.commit().publish().perform(&env);
+    let (done, opens) = env.rounds(Order::Together, first).await;
+    done?;
     let branch = match case.reopened {
         true => replica.branch("main").open().perform(&env).await?,
         false => branch,
     };
     let stack = branch.stack().perform(&env).await?;
 
-    let mut trips = [0; 2];
-    for (at, trips) in trips.iter_mut().enumerate() {
+    let mut trips = [opens.len(), 0, 0];
+    for (at, trips) in trips[1..].iter_mut().enumerate() {
         writer.send(case, 50_000 + at).await?;
         let ours = named("id:second", &format!("ours {at}"))?;
         env.reset();
@@ -307,11 +311,15 @@ async fn trips(case: Case, count: usize) -> Result<[usize; 2]> {
 }
 
 /// Asserts that the first rule to arrive takes no more trips than `allowed`,
-/// for 1, 300 and 3,000 held, and a second no more than `after`.
+/// for 1, 300 and 3,000 held, and a second no more than `after`. Nor does the
+/// commit before them take more than it did without a look.
 async fn assert_trips(case: Case, allowed: [usize; 3], after: [usize; 3]) -> Result<()> {
     for (at, count) in [1, 300, 3_000].into_iter().enumerate() {
-        let [first, second] = trips(case, count).await?;
-        println!("TRIPS {case:?} {count}: {first} {second}");
+        let [opens, first, second] = trips(case, count).await?;
+        println!("TRIPS {case:?} {count}: {first} {second} after {opens}");
+        let many = case.apart || case.rules == Rules::Deductions;
+        let opened = [4, 6 + usize::from(many), 7][at];
+        assert!(opens <= opened, "{case:?}, {count} held: {opens} to open");
         assert!(
             first <= allowed[at] && second <= after[at],
             "{case:?}, {count} held: the first in {first} trips where {} are allowed, the second in {second} where {} are",
