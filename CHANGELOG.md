@@ -104,7 +104,6 @@ decided it for all of them had to be made twice to have both.
   relation it reads and writes, as before, and an older release runs what this
   one stores.
 - An older release refuses text that uses `:x*` of a claim with no star.
-
 ### The short `deduce` is refused, and `concept` is warned of
 
 [#2045](https://github.com/dialog-db/dialog-db/pull/2045), for
@@ -3500,6 +3499,29 @@ switched off what worked before the peer's rule came.
 - An older release reading the same branch still counts from the last
   write, so until every replica is upgraded two may set aside different
   rules of one cycle. Nothing stored differs by it.
+
+### A recursion that binds the layer it reads, and counts, ends
+
+[#2095](https://github.com/dialog-db/dialog-db/pull/2095), for [#2084](https://github.com/dialog-db/dialog-db/issues/2084).
+
+A rule that counts without end is left out of a read and reported, also where
+it reads its own relation through a layer it binds, `:in ?l`.
+
+What this changes for you:
+
+- A read of `(assert (?a :t/count* ?n :in ?l) (?a :t/count* ?m :in ?l) ({:of ?m
+  :with 3} math-sum ?n))` answers what the other rules and the facts say, and
+  says that this one is left out. It never ended, and took memory until the
+  process was stopped.
+- Such a recursion that does end has the limits of any other: more than 25,000
+  values made about one thing, or 250,000 in all, and its rule is left out.
+
+Why: a peer can write such a rule, and one stopped every read of its relation.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten. No release concludes in a layer it binds, so none
+holds such a rule.
 
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
