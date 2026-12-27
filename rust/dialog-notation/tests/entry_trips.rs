@@ -33,12 +33,12 @@ use dialog_varsig::{Did, Principal as _};
 const ENTRIES: usize = 20_000;
 
 const CLAIMS: &str = "
-(claim (:m/e* {keyword natural}) :xyz.m.e)
-(claim (:m/k7* natural) :xyz.m.e/k7)
-(claim (:m/none* natural) :xyz.m.e/none)
-(claim (:m/b* natural) :xyz.m/b)
-(concept (?x :c/by-key* {:b ?b :v ?v}) (?x :m/b* ?b) (?x :m/e* {:k7 ?v}))
-(concept (?x :c/by-name* {:b ?b :v ?v}) (?x :m/b* ?b) (?x :m/k7* ?v))
+(claim :m/e* :the xyz.m.e :as {keyword natural})
+(claim :m/k7* :the xyz.m.e/k7 :as natural)
+(claim :m/none* :the xyz.m.e/none :as natural)
+(claim :m/b* :the xyz.m/b :as natural)
+(assert (?x :c/by-key* {:b ?b :v ?v}) (?x :m/b* ?b) (?x :m/e* {:k7 ?v}))
+(assert (?x :c/by-name* {:b ?b :v ?v}) (?x :m/b* ?b) (?x :m/k7* ?v))
 ";
 
 /// The same read by the entry's key and by the relation of its name, of the
