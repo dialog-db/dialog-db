@@ -79,6 +79,29 @@ retraction that named another was the one use that did not.
 - An older release runs the same rule as it did, so two replicas of different
   releases that fire one effect may retract differently.
 
+### An `induce` asks whether a node of the tree is held, and fetches it
+
+For [#2106](https://github.com/dialog-db/dialog-db/issues/2106).
+
+```clojure
+(claim :node/fetch :the dialog.node.fetch/node :as entity)
+(induce {:when #{(_ :look/into! ?node)} :assert #{(?node :node/fetch! ?node)}})
+```
+
+What this changes for you:
+
+- An `induce` may send `dialog.node.probe/node` and `dialog.node.fetch/node`, the two
+  commands `dialog_repository::holdings` answers, into the channel. It was refused as a
+  write into `dialog.`, `Error::DialogOwned`.
+- Anything else that writes one of the two is refused as before: a deduction, an assert
+  of the document's own, a retraction, a write into a layer that keeps it or into a
+  named channel. So is every other name under `dialog.`.
+- `dialog_corpus::tree::is_answered` says which names these are, beside `NODE_PROBE` and
+  `NODE_FETCH`.
+
+Why: a page that shows a tree has to say which nodes this replica holds without
+fetching the others.
+
 ### A rule and a select read the search tree
 
 [#2106](https://github.com/dialog-db/dialog-db/issues/2106).

@@ -109,6 +109,22 @@ fn root(branch: &Branch) -> Result<Entity> {
     Ok(Entity::from_node(revision.tree.hash())?)
 }
 
+/// The root of a branch of `origin` that no replica of it follows: the
+/// remote has its blocks, and a replica none.
+async fn elsewhere(origin: &Origin) -> Result<Entity> {
+    let writer = &origin.writer;
+    let branch = origin.repository.branch("other");
+    let branch = branch.open().perform(writer).await?;
+    let remote = connect(&origin.address, origin.repository.did(), writer).await?;
+    let served = remote.branch("other").open().perform(writer).await?;
+    branch.set_upstream(served).perform(writer).await?;
+    let mut filled = Notebook::on(writer.clone(), branch.clone())?;
+    filled.submit(CLAIMS).await?;
+    filled.submit(&filling()).await?;
+    branch.push().perform(writer).await?.context("push")?;
+    root(&branch)
+}
+
 /// As many facts as make a tree of two levels.
 fn filling() -> String {
     let pad = "p".repeat(160);
@@ -180,7 +196,7 @@ async fn it_lets_an_induction_alone_send_the_two() -> Result<()> {
     assert!(said.contains("an `induce` sends it"), "{said}");
     for sent in [
         "(induce {:when #{(_ :look/into! ?n)} :assert #{(?n :node/probe! ?n)}})",
-        "(induce {:when #{(_ :look/into! ?n)} :assert #{(_ :node/fetch! ?n)}})",
+        "(induce {:when #{(_ :look/into! ?n)} :assert #{(:node/fetch! ?n)}})",
     ] {
         assert_eq!(refused(sent)?, [], "{sent}");
     }
@@ -200,18 +216,7 @@ async fn it_fetches_the_node_opened_and_asks_after_those_it_names() -> Result<()
             .submit(&format!("{CLAIMS} {RULES} {}", probing(&order)))
             .await?;
 
-        // A branch the reader does not follow, whose blocks only the remote
-        // has.
-        let other = origin.repository.branch("other");
-        let other = other.open().perform(writer).await?;
-        let remote = connect(&origin.address, origin.repository.did(), writer).await?;
-        let served = remote.branch("other").open().perform(writer).await?;
-        other.set_upstream(served).perform(writer).await?;
-        let mut filled = Notebook::on(writer.clone(), other.clone())?;
-        filled.submit(CLAIMS).await?;
-        filled.submit(&filling()).await?;
-        other.push().perform(writer).await?.context("push")?;
-        let root = root(&other)?;
+        let root = elsewhere(&origin).await?;
 
         let (reader, branch) = origin.replica().await?;
         let stack = branch.stack().perform(&reader).await?;
@@ -249,35 +254,48 @@ async fn it_fetches_the_node_opened_and_asks_after_those_it_names() -> Result<()
     Ok(())
 }
 
-/// A peer's rule that asks for a node nobody has stops no write and no other
-/// read, and says the node is not held.
+/// What a rule a peer wrote can ask for. It fetches a node nobody opened,
+/// where a command sent here fires it: a rule of the repository is trusted to
+/// spend this replica's requests, as one that reads such a node by
+/// `tree-node` already is. It gains nothing by it: the node is of this same
+/// repository, and what is known of it is kept for the session and is written
+/// nowhere. A node nobody has stops no write and no other read.
 #[dialog_common::test]
-async fn it_goes_on_beside_a_rule_that_asks_for_a_node_nobody_has() -> Result<()> {
-    let origin = Origin::new().await?;
-    let nowhere = Entity::from_node(&Blake3Hash::hash(b"nowhere").as_bytes().to_owned())?;
+async fn it_fetches_what_a_peers_rule_asks_for_and_goes_on() -> Result<()> {
+    let origin = Origin::counting().await?;
+    let nowhere = Entity::from_node(Blake3Hash::hash(b"nowhere").as_bytes())?;
+    let unopened = elsewhere(&origin).await?;
     let mut author = Notebook::on(origin.writer.clone(), origin.branch.clone())?;
     author
         .submit(&format!(
             "{CLAIMS} {RULES}
-             (induce {{:when #{{(_ :look/into! _)}} :assert #{{(_ :node/fetch! {nowhere})}}}})
+             (induce {{:when #{{(_ :look/into! _)}}
+                       :assert #{{(:node/fetch! {nowhere}) (:node/fetch! {unopened})}}}})
              (assert (look:1 :look/name \"one\"))"
         ))
         .await?;
     let (reader, branch) = origin.replica().await?;
+    let mut notebook = Notebook::on(reader.clone(), branch.clone())?;
+    notebook.reopen(&[CLAIMS])?;
+    let named = "(select (?l :look/name ?name))";
+    assert_eq!(notebook.submit(named).await?.0.len(), 1);
     let stack = branch.stack().perform(&reader).await?;
     holdings::provide(&stack, reader.clone())?;
+    // The rule stands on the replica, and fetches nothing until it fires.
+    assert_eq!(held(&stack)?, BTreeMap::new());
+
     let own = root(&branch)?;
+    let before = branch.revision();
     open(&stack, 1, &own, &reader).await?;
     assert_eq!(
         held(&stack)?,
-        BTreeMap::from([(nowhere, false), (own, true)])
+        BTreeMap::from([(nowhere, false), (own, true), (unopened, true)])
     );
-    let mut notebook = Notebook::on(reader, branch)?;
-    notebook.reopen(&[CLAIMS])?;
+    assert_eq!(branch.revision(), before, "nothing is committed");
+
     notebook
         .submit("(assert (look:2 :look/name \"two\"))")
         .await?;
-    let named = notebook.submit("(select (?l :look/name ?name))").await?.0;
-    assert_eq!(named.len(), 2, "{named:?}");
+    assert_eq!(notebook.submit(named).await?.0.len(), 2);
     Ok(())
 }
