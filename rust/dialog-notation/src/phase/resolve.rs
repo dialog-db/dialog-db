@@ -4009,13 +4009,27 @@ pub(crate) fn read_as_disjoint_types(
     for (at, premise) in premises.iter().enumerate() {
         asked.push((at, typed_reads(&members_of(premise), relations)));
     }
+    // The number type a formula makes each value of, or the greatest or the
+    // least of a relation is.
+    let mut numbers_said: Vec<(usize, String, String)> = premises
+        .iter()
+        .enumerate()
+        .filter_map(|(at, premise)| {
+            let (name, word) = super::view::number_made(premise)
+                .map(|(name, word)| (name.to_string(), word))
+                .or_else(|| number_kept(premise, relations))?;
+            Some((at, name, word))
+        })
+        .collect();
     // Reads of one type contradict nothing, so a body with no others is not
     // put in order.
     let mut words: std::collections::BTreeMap<String, &str> = Default::default();
     let differ = asked
         .iter()
         .flat_map(|(_, reads)| reads)
-        .any(|(name, word, _)| *words.entry(find(&root, name)).or_insert(word) != word.as_str());
+        .map(|(name, word, _)| (name, word))
+        .chain(numbers_said.iter().map(|(_, name, word)| (name, word)))
+        .any(|(name, word)| *words.entry(find(&root, name)).or_insert(word) != word.as_str());
     if !differ {
         return refused;
     }
@@ -4037,21 +4051,16 @@ pub(crate) fn read_as_disjoint_types(
         }
     }
     let missing = |value: &String| !required.contains(value) && common.get(value) == Some(&None);
-    // The number type a formula makes each value of, or the greatest or the
-    // least of a relation is, the first by its text.
+    // The first of several, however they are written and named.
+    numbers_said.sort_by_cached_key(|(at, name, word)| {
+        (
+            places.of_premise(&premises[*at]),
+            word.clone(),
+            name.clone(),
+        )
+    });
     let mut numbers: std::collections::BTreeMap<String, Read> = Default::default();
-    let mut formulas: Vec<(String, usize, String, String)> = premises
-        .iter()
-        .enumerate()
-        .filter_map(|(at, premise)| {
-            let (name, word) = super::view::number_made(premise)
-                .map(|(name, word)| (name.to_string(), word))
-                .or_else(|| number_kept(premise, relations))?;
-            Some((premise.to_string(), at, name, word))
-        })
-        .collect();
-    formulas.sort();
-    for (_, at, name, word) in formulas {
+    for (at, name, word) in numbers_said {
         if let Some(read) = primitives(&word) {
             let value = find(&root, &name);
             let made = (name, word, read, at, false);

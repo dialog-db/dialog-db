@@ -24,6 +24,8 @@ const CLAIMS: &str = r#"
     (claim (:w/a entity) :app.w/a)
     (claim (:w/any any) :app.w/any)
     (claim (:w/r {:n natural :t text}) :app.w/r)
+    (claim (:w/ns* natural) {:the :app.w/ns :cardinality :many})
+    (claim (:w/fs* float) {:the :app.w/fs :cardinality :many})
     (claim (:out/x entity) :app.out/x)"#;
 
 /// What `document` is refused with.
@@ -139,7 +141,7 @@ fn it_refuses_several_reads_in_the_same_words() -> Result<()> {
         // A formula's result, and a constant.
         &[
             "(?p :w/n ?x)",
-            "({:of ?n :with 1} math/sum ?y)",
+            "({:of ?n :with 1} math-sum ?y)",
             "(?p :w/i ?n)",
             "(?q :w/t ?y)",
             "(?q :w/b ?y)",
@@ -163,6 +165,52 @@ fn it_refuses_several_reads_in_the_same_words() -> Result<()> {
                 .map(|(_, errors)| errors)
                 .collect();
             assert_eq!(said.len(), 1, "{form} {premises:?}: {said:#?}");
+            let refused = said.iter().flatten().next();
+            let formula = |why: &String| why.contains("no formula");
+            assert!(
+                refused.is_some_and(|why| !formula(why)),
+                "{premises:?}: {said:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The greatest or the least of a relation beside a read that may be missing is
+/// refused in the same words in every order. A select whose own first form is
+/// one folds its rows, so another fact stands first.
+#[dialog_common::test]
+fn it_refuses_a_greatest_beside_what_may_be_missing_in_the_same_words() -> Result<()> {
+    let analyzer = analyzer()?;
+    let bodies: [&[&str]; 3] = [
+        &["(?p :w/ns* (max ?x))", "(?p :w/i (option ?x))"],
+        &[
+            "(?p :w/ns* (max ?x))",
+            "(?q :w/fs* (min ?x))",
+            "(?q :w/i (option ?x))",
+        ],
+        &[
+            "(?p :w/ns* (max ?x))",
+            "(?q :w/fs* (max ?y))",
+            "(?x = ?y)",
+            "(?q :w/i (option ?y))",
+        ],
+    ];
+    for premises in bodies {
+        for form in [
+            "(select (?p :w/a ?q) %)",
+            "(deduce (?p :out/x ?p) (?p :w/a ?q) %)",
+        ] {
+            let said: BTreeSet<_> = said(&analyzer, form, premises)
+                .into_iter()
+                .map(|(_, errors)| errors)
+                .collect();
+            assert_eq!(said.len(), 1, "{form} {premises:?}: {said:#?}");
+            let missing = |why: &String| why.contains("may be missing");
+            assert!(
+                said.iter().flatten().any(missing),
+                "{form} {premises:?}: {said:?}"
+            );
         }
     }
     Ok(())
