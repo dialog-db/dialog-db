@@ -1363,8 +1363,13 @@ async fn it_asks_of_a_key_that_may_be_missing_by_a_stored_rule() -> Result<()> {
         "(app/p {})",
         "(app/p {:b 1 :a (item :tui)})",
         "(app/p {:b 1 :a (item 2)})",
+        "(app/p {:b 1 :a [1 :tui]})",
+        "(app/p {:b 1 :a [1 2] :c [1 2]})",
+        "(app/p {:b 1 :a [1 2] :c [1 3]})",
     ])?;
     let part = "{:b ?b :a (option (item ?a))}";
+    let pair = "{:b ?b :a (option [?x ?a])}";
+    let runs = "{:b ?b :a (option [... ?xs]) :c (option [... ?ys])}";
     let one = "{:b ?b :a (option ?a)}";
     let two = "{:b (option ?b) :a (option ?a) :c (option ?c)}";
     for (parts, tie, fit) in [
@@ -1374,10 +1379,13 @@ async fn it_asks_of_a_key_that_may_be_missing_by_a_stored_rule() -> Result<()> {
         (one, "(?a = \"x\")", vec![4]),
         (one, "(?a = true)", vec![5]),
         (one, "(?a = ?b)", vec![1]),
-        (one, "(?a = ?a)", vec![1, 2, 3, 4, 5, 10, 11]),
+        (one, "(?a = ?a)", vec![1, 2, 3, 4, 5, 10, 11, 12]),
         (part, "(?a = :tui)", vec![10]),
         (part, "(?a = 2)", vec![11]),
-        (two, "(?a = ?c)", vec![7]),
+        (pair, "(?a = :tui)", vec![12]),
+        // A key of a run alone, left out, holds a run of no part.
+        (runs, "(?xs = ?ys)", vec![0, 13]),
+        (two, "(?a = ?c)", vec![7, 13]),
         (two, "(?a = ?c) (?a = ?b)", vec![]),
     ] {
         let rule = tree(&format!(

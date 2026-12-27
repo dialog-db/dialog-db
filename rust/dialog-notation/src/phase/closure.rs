@@ -519,12 +519,17 @@ pub(crate) fn asking(rule: &Syntax) -> Syntax {
     }
     let asked = |premises: &mut dyn Iterator<Item = &mut Syntax>| {
         let premises: Vec<&mut Syntax> = premises.collect();
+        // A run a left out key would hold is there, of no part.
+        let mut unlike = BTreeSet::new();
+        for premise in &premises {
+            unlike_a_part(premise, false, &mut unlike);
+        }
         let named: BTreeSet<String> = premises
             .iter()
             .filter_map(|premise| equated(premise))
             .flat_map(|(this, is)| [this, is])
             .filter_map(|side| match side {
-                Syntax::Variable(name) => Some(name.clone()),
+                Syntax::Variable(name) if !unlike.contains(name) => Some(name.clone()),
                 _ => None,
             })
             .collect();
