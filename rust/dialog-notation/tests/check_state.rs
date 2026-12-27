@@ -62,7 +62,7 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
 (claim :card/name :the app.card/name :as text)
 (claim :card/view :the app.card/view :as {:html any})
 (claim :list/name :the app.list/name :as text)
-(claim :list/item* :the app.list/item :as entity)
+(claim :list/item :the app.list/item :as entity)
 (claim :card/title :the app.card/title :as text)
 (claim :list/view :the app.list/view :as any)
 (assert (?l :list/view {:first ?i :items [... #{{:title ?t}}]})
@@ -162,7 +162,7 @@ fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
     checked(&mut analyzer, CLAIMS)?;
     checked(
         &mut analyzer,
-        "(claim :board/tag* :the app.board/tag :as text)",
+        "(claim :board/tag :the app.board/tag :as text)",
     )?;
     let waiting = check(&analyzer, VIEW);
     for facts in [
@@ -213,7 +213,7 @@ fn it_tells_the_copies_of_an_analyzer_apart() -> Result<()> {
 /// on the branch, and the rule brings its own.
 #[dialog_common::test]
 async fn it_answers_a_rule_folding_what_a_select_folded() -> Result<()> {
-    let claims = r#"(claim :board/tag* :the app.board/tag :as text)
+    let claims = r#"(claim :board/tag :the app.board/tag :as text)
         (claim :board/tags :the app.board/tags :as {:n any})
         (assert (b:1 :board/tag* "a"))
         (assert (b:1 :board/tag* "b"))"#;

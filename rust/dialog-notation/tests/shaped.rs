@@ -159,11 +159,11 @@ async fn it_reads_a_shaped_value_for_a_filter() -> Result<()> {
 #[dialog_common::test]
 async fn it_joins_a_premise_on_a_count() -> Result<()> {
     const HELD: &str =
-        "(claim :k/on :the app.k/on :as boolean) (claim :k/m* :the app.k/m :as natural)
-        (claim :k/held* :the app.k/held :as any) (claim :k/board :the app.k/board :as entity)
-        (claim :k/r* :the app.k/r :as {:n natural :s text})
-        (claim :k/e* :the app.k.e :as {text natural}) (claim :k/size :the app.k/size :as {:n any})
-        (claim :k/one* :the app.k/one :as any) (claim :k/each* :the app.k/each :as any)
+        "(claim :k/on :the app.k/on :as boolean) (claim :k/m :the app.k/m :as natural)
+        (claim :k/held :the app.k/held :as any) (claim :k/board :the app.k/board :as entity)
+        (claim :k/r :the app.k/r :as {:n natural :s text})
+        (claim :k/e :the app.k.e :as {text natural}) (claim :k/size :the app.k/size :as {:n any})
+        (claim :k/one :the app.k/one :as any) (claim :k/each :the app.k/each :as any)
         (claim :k/two :the app.k/two :as {:n any})";
     const FACTS: &str = r#"(assert (x:1 :k/on true)) (assert (x:2 :k/on false))
         (assert (x:1 :k/m* 1)) (assert (x:1 :k/m* 5)) (assert (x:2 :k/m* 1))

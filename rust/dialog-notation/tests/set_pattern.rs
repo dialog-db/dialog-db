@@ -49,11 +49,11 @@ const ORDERS: &str = r#"
   (?o :order/effects #{... [?op ?x] ... ["assert" ?a]}))
 (assert (?o :order/open #{... ?a})
   (?o :order/effects #{... ["assert" ?a] ...}))
-(claim :order/each* :the app.order/each :as any)
+(claim :order/each :the app.order/each :as any)
 (claim :order/turned :the app.order/turned :as any)
 (claim :order/noted :the app.order/noted :as any)
 (claim :order/listed :the app.order/listed :as any)
-(claim :order/first* :the app.order/first :as any)
+(claim :order/first :the app.order/first :as any)
 (claim :order/steps :the app.order/steps :as any)
 (claim :order/record :the app.order/record :as any)
 (claim :order/both :the app.order/both :as any)
@@ -366,7 +366,7 @@ async fn contacts(rule: &str) -> Result<Vec<String>> {
     let mut rows = Vec::new();
     let given = r#"
 (claim :person/contacts :the app.person/contacts :as any)
-(claim :t/out* :the app.t/out :as any)
+(claim :t/out :the app.t/out :as any)
 (assert (person:1 :person/contacts
   #{{:email "e1"} {:phone "p1"} {:email "e2" :phone "p2" :kind "work"}}))
 (assert (person:2 :person/contacts #{{:email "e3"} {:fax "f"}}))
