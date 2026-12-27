@@ -166,6 +166,44 @@ fn it_is_a_rule_where_only_an_equality_must_hold() -> Result<()> {
     Ok(())
 }
 
+/// A rule concludes through the claim of its relation, whatever type its
+/// premises give the value, and an entry into a keyed claim. What the claim
+/// cannot hold is refused as any write of it is, by what is wrong.
+#[dialog_common::test]
+async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
+    const MORE: &str = "
+(claim (:grocery/aisle* {text text}) :app.grocery.aisle)
+(claim (:grocery/count integer) :app.grocery/count)
+(claim (:grocery/weight float) :app.grocery/weight)";
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(MORE).await?;
+    notebook
+        .submit(
+            "(assert (?item :grocery/aisle* {?name \"dairy\"}) (?item :grocery/name ?name))
+             (assert (item:1 :grocery/name \"milk\"))",
+        )
+        .await?;
+    let entries = rows(
+        &mut notebook,
+        "(select (?item :grocery/aisle* {?name ?aisle}))",
+    )
+    .await?;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let weight = "(assert (?item :grocery/weight ?count) (?item :grocery/count ?count))";
+    let error = refused(&format!("{MORE} {weight}"))?;
+    assert!(
+        matches!(&error, Error::Mistyped(said) if said.declared == "float"),
+        "{error:?}"
+    );
+    let error = refused("(assert (?item :grocery/top {:name ?n}) (?item :grocery/name ?n))")?;
+    assert!(
+        matches!(&error, Error::Refused(why) if why.contains("no claim of `:grocery/top` with its record")),
+        "{error:?}"
+    );
+    Ok(())
+}
+
 /// Two facts in one `assert` read as two writes and are a rule, which stores
 /// nothing: it is warned of. A rule with a variable is not.
 #[dialog_common::test]

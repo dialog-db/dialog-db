@@ -271,8 +271,8 @@ fn it_types_a_member_by_the_cases_every_read_of_it_lists() -> Result<()> {
                 assert!(
                     match &refused {
                         None => narrow,
-                        Some(Error::Refused(why)) => {
-                            !narrow && why.contains("no claim of `:k/r*` with its record")
+                        Some(Error::Unlisted(unlisted)) => {
+                            !narrow && unlisted.listing == others && unlisted.claim.is_none()
                         }
                         _ => false,
                     },

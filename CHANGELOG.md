@@ -66,6 +66,10 @@ What this changes for you:
   store the fact.
 - An `assert` in an `effect` is as it was: it stores its fact, and has no
   premises of its own.
+- A rule concludes through the claim of its relation as any write does: an
+  entry into a keyed claim, `(assert (?item :grocery/aisle* {?name "dairy"})
+  …)`, was refused with "no claim with its record is declared". What the claim
+  cannot hold is refused by what is wrong with it.
 - A `concept` with no premise has no `assert` that says the same. Markup that
   is always shown is written `(view/html HEAD)`.
 - `scripts/respell-rules.py PATH…` rewrites text in the older word, and lists

@@ -4882,9 +4882,13 @@ async fn it_concludes_a_concept_into_a_claim_of_a_wider_type() -> Result<()> {
         let before = notebook.branch.revision();
         let concept = format!("(claim (:k/z {value}) :xyz.k/z) (concept (?x :k/z {head}) {body})");
         let refused = notebook.submit(&concept).await.expect_err(&concept);
+        let error = refused.downcast_ref::<Error>();
         assert!(
-            matches!(refused.downcast_ref::<Error>(), Some(Error::Refused(why))
-                if why.contains("no claim of `:k/z` with its record")),
+            match value {
+                "[:done]" => matches!(error, Some(Error::Unlisted(_))),
+                "text" => matches!(error, Some(Error::Refused(why)) if why.contains("is no text")),
+                _ => matches!(error, Some(Error::Mistyped(said)) if said.declared == "natural"),
+            },
             "{concept}: {refused:?}"
         );
         assert_eq!(notebook.branch.revision(), before, "{concept}");

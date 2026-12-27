@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Respell rules written with the older word, `concept`, with `assert`.
+"""Respell rules written with an older word, `concept` or the short `deduce`,
+with `assert`.
 
     (concept (?item :grocery/open ?name)
       (?item :grocery/name ?name))
 
-becomes
+and
+
+    (deduce (?item :grocery/open ?name)
+      (?item :grocery/name ?name))
+
+both become
 
     (assert (?item :grocery/open ?name)
       (?item :grocery/name ?name))
@@ -14,7 +20,7 @@ Usage: scripts/respell-rules.py [--check] [PATH ...]
 With no PATH, every tracked `.clj`, `.md` and `.rs` file outside the dated
 records (notes, research, journals, handoffs, the changelog). It may be run
 again. `--check` changes nothing and fails where there is something to
-respell.
+respell. A `deduce` of a map stays, and a `deduce*` is for a hand.
 
 A rule with no premise is left and listed, since `(assert FACT)` stores the
 fact, and so is one that does not close where it is written. A template is
@@ -31,7 +37,9 @@ import sys
 
 # What follows the word in a rule: a part of it, or a stand-in for its head. In
 # prose, "(concept fields are …)", it is another word.
-START = re.compile(r"\(concept(?=(?:\s|\\n)+(?:[^\w\s]|_|(?:HEAD|head)\b))")
+START = re.compile(
+    r"\((?:concept(?=(?:\s|\\n)+(?:[^\w\s]|_|(?:HEAD|head)\b))|deduce(?=(?:\s|\\n)+\())"
+)
 SPACE = re.compile(r"(?:\s|,|\\n|\\\n|;[^\n]*)+")
 RECORDS = ("notes/", "research/", "CHANGELOG.md", "design/")
 KEEP = "older-rule-word"
@@ -121,12 +129,12 @@ def respell(text):
             shown = text[match.start() : match.start() + 70].split("\n")[0]
             left.append((line, str(why), shown))
             continue
-        # The word is one shorter: a head over several lines moves with it.
+        # `concept` is one longer: a head over several lines moves with it.
         start = SPACE.match(text, match.end()).end()
         end = past(text, start)
         column = start - (text.rfind("\n", 0, start) + 1)
         aligned = re.compile("\n (?= {%d})" % column)
-        flat = text.startswith(" ", match.end()) and start == match.end() + 1
+        flat = match.group() == "(concept" and start == match.end() + 1
         # A template among the head's parts may write a rule of its own.
         head, inside, _ = respell(text[match.end() : end])
         out += [
