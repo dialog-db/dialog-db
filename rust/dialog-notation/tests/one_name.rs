@@ -244,13 +244,13 @@ async fn it_refuses_a_concept_no_claim_declares() -> Result<()> {
     for (concept, claim, select, row) in [
         (
             "(concept (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))",
-            "(claim (:grocery/item {:name text}) :domain.name/item)",
+            "(claim :grocery/item :the domain.name/item :as {:name text})",
             ITEM,
             item("Milk"),
         ),
         (
             "(concept (?i :grocery/label* ?n) (?i :grocery/name ?n))",
-            "(claim (:grocery/label* text) :domain.name/label)",
+            "(claim :grocery/label* :the domain.name/label :as text)",
             LABEL,
             "(item:milk :grocery/label* \"Milk\")".to_string(),
         ),
@@ -267,7 +267,7 @@ async fn it_refuses_a_concept_no_claim_declares() -> Result<()> {
         assert!(matches!(said, Error::ClaimlessConcept(..)), "{said:?}");
         assert!(said.to_string().contains(claim), "{said}");
         assert_eq!(notebook.branch.revision(), before);
-        let written = claim.replace(":domain.name", ":demo.grocery");
+        let written = claim.replace("domain.name", "demo.grocery");
         for document in [
             format!("{written}\n{concept}"),
             format!("{concept}\n{written}"),

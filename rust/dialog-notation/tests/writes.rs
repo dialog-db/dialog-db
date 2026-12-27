@@ -2162,7 +2162,7 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
             // Read by the name the claim gives it.
             let named = claim
                 .split(['(', ' '])
-                .nth(3)
+                .nth(2)
                 .expect("a claim names a relation");
             let full = named.replace(":k/", ":app.k/");
             program = format!(

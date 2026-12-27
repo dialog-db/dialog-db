@@ -101,6 +101,8 @@ Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a
 A variable in the form is the value it is bound to. Where a form is read, a variable takes the part that stands in its place, and `... _` takes the parts after it:
 
 ```clj
+(claim (:shop/wanted entity) :demo.shop/wanted)
+
 (concept (?note :shop/wanted ?item)
   (?note :shop/request `(shop/buy ?item ... _)))
 ```

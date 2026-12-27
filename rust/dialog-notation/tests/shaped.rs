@@ -161,7 +161,9 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
     const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)
         (claim (:k/held* any) :app.k/held) (claim (:k/board entity) :app.k/board)
         (claim (:k/r* {:n natural :s text}) :app.k/r)
-        (claim (:k/e* {text natural}) :app.k.e)";
+        (claim (:k/e* {text natural}) :app.k.e) (claim (:k/size {:n any}) :app.k/size)
+        (claim (:k/one* any) :app.k/one) (claim (:k/each* any) :app.k/each)
+        (claim (:k/two {:n any}) :app.k/two)";
     const FACTS: &str = r#"(assert (x:1 :k/on true)) (assert (x:2 :k/on false))
         (assert (x:1 :k/m* 1)) (assert (x:1 :k/m* 5)) (assert (x:2 :k/m* 1))
         (assert (t:1 :k/board x:1)) (assert (t:2 :k/board x:1)) (assert (t:3 :k/board x:2))
@@ -239,7 +241,7 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
 #[dialog_common::test]
 fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
     const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)
-        (claim (:k/board entity) :app.k/board)";
+        (claim (:k/board entity) :app.k/board) (claim (:k/size any) :app.k/size)";
     let refusal = |head: &str, premises: &str| -> Result<String> {
         let text = format!(
             "{HELD} (concept (?x :k/size {head}) {premises}) (select (?x :k/on true) (?x :k/size ?n))"
