@@ -469,7 +469,8 @@ async fn it_leaves_a_refused_write_whole() -> Result<()> {
                         .is(Term::<String>::var("is"));
                     let asked = AttributeQuery::from(asked)
                         .with_layer(Term::Constant(Value::Entity(layer)));
-                    let rows = stack.query().select(asked).perform(&session);
+                    let query = stack.query();
+                    let rows = query.select(asked).perform(&session);
                     for row in rows.try_vec().await? {
                         let Value::String(is) = row.is else {
                             anyhow::bail!("a text, not {:?}", row.is);
