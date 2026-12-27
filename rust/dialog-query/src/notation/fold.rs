@@ -37,6 +37,11 @@ pub fn is_fold(attribute: &str) -> bool {
 /// made from its body with whatever relation it concludes held out.
 /// `None` for a rule that is no fold of one relation by `count`,
 /// `distinct` or `list`.
+///
+/// A stored format: a branch refuses a fold under any other name
+/// ([`names`]), so one that names folds otherwise has to go on taking the
+/// names this gives, or every count, set and list stored before answers
+/// nothing.
 pub fn name(rule: &DeductiveRule) -> Option<String> {
     Fold::of(rule)?.name()
 }

@@ -805,6 +805,12 @@ async fn it_draws_a_view_beside_a_form_that_reads_far_too_much() -> Result<()> {
     Ok(())
 }
 
+/// What a failure of the pinned rules asks for.
+const FORMAT: &str = "how a shape becomes rules is a stored format: a view stored before is drawn \
+                      only while its form comes to these. Do not write the new rules here. Keep \
+                      the old way beside the new one and give the new one a version \
+                      (`src/view/stored.rs`)";
+
 /// What the views of [`VIEWS`] are stored as. A page draws a view another
 /// program stored only where its form still compiles to the very rule it
 /// stands beside, so a change here leaves every view a branch holds undrawn.
@@ -821,7 +827,8 @@ async fn it_stores_each_view_as_it_did() -> Result<()> {
         [
             "rule:3qkTyHdumFFYZgdKBdznMbfkrri28h2EuDyPpPn5q3Fi",
             "rule:GaBmYduAE821RgHKGSkesuUXpWSG3FWZxexWuMFcuqXK"
-        ]
+        ],
+        "{FORMAT}"
     );
     Ok(())
 }

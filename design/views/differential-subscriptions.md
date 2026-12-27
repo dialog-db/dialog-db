@@ -833,6 +833,10 @@ storing and syncing. That includes views" (#2041). Built
   counts only where it compiles to the very rule it is written beside, and
   its markup is held to the policy of the page that asks. A form that fails
   either is said so in a warning, and the value is answered whole.
+- **How a shape becomes rules is a stored format**, from 0.6 on: a change to
+  it leaves every view stored before undrawn, though answered. A release that
+  needs another way keeps this one beside it, and says which made a view by a
+  version written with its form. A form with none is of this way (#1346).
 - **Two views of one relation**, two programs' that did not know of each
   other, are both stored. The program that defines one draws its own; any
   other draws the one stored last that its page's policy takes, by the order

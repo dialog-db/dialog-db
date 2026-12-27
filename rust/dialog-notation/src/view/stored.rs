@@ -34,6 +34,19 @@
 //! entity, the fold is of that entity; where it is several values, or one
 //! that is no entity, of the entity derived from the record of them; where
 //! it is nothing, of one entity for all.
+//!
+//! # What this makes is a stored format
+//!
+//! A page draws a view another program stored only where its form comes to
+//! exactly the rule it stands beside ([`super::synced`]), and a program that
+//! applies its unchanged text again stores nothing new only where it comes to
+//! the same rules. So whatever this module makes of a shape, down to the order
+//! of a record or the name of a level, is what every branch holds from 0.6 on.
+//! To make other rules of a shape, keep this way beside the new one, give the
+//! new one a version written with the form, and check a form that has none by
+//! this way. The tests `it_stores_each_shape_as_it_did` and
+//! `it_stores_each_view_as_it_did` pin the rules, and are never to be given new
+//! numbers alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -96,6 +96,12 @@ fn shapes() -> Vec<String> {
     ]
 }
 
+/// What a failure of the pinned rules asks for.
+const FORMAT: &str = "how a shape becomes rules is a stored format: a view stored before is drawn \
+                      only while its form comes to these. Do not write the new rules here. Keep \
+                      the old way beside the new one and give the new one a version \
+                      (`src/view/stored.rs`)";
+
 /// What each of [`shapes`] is stored as, the author's rule last. A form
 /// another program stored is drawn only where it still compiles to the very
 /// rule it stands beside, so a change here leaves what every branch holds
@@ -240,7 +246,7 @@ fn it_stores_each_shape_as_it_did() -> Result<()> {
                 .collect::<Vec<_>>(),
         );
     }
-    assert_eq!(stored, STORED);
+    assert_eq!(stored, STORED, "{FORMAT}");
     Ok(())
 }
 
