@@ -177,6 +177,27 @@ one that had changed since.
   older release holds the same facts, and may read another of the competing
   values from them until it is upgraded.
 
+### A check ends where a rule about syntax writes a view of a host's own
+
+[#2014](https://github.com/dialog-db/dialog-db/pull/2014).
+
+Checking a document never ended where a rule about syntax it uses writes a word
+that the host expands itself, one given to `Analyzer::with_macro` such as
+`view/lines`. The check looked for the rules of that word, of which it takes none,
+again and again. A rule another replica stored could do so too.
+
+What this changes for you:
+
+- Such a document is checked, and the host's macro expands what the rule wrote.
+- `SyntaxRules::holds` is true of an operator given to `SyntaxRules::except`.
+- `view/html`, and a host with no macro of its own, were not affected.
+
+Why: no rule a peer can write may stop a replica from working.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity.
+
 ### A premise that needs a value refuses a blank
 
 [#1912](https://github.com/dialog-db/dialog-db/pull/1912), for [#1903](https://github.com/dialog-db/dialog-db/issues/1903).
@@ -2578,11 +2599,6 @@ What this changes for you:
   lands while it reads is answered by the next poll.
 - Through a stack each durable layer is read where that head points it, and
   each memory layer as it stood then.
-- A write of the branch and of a memory layer together, made on another thread
-  while a poll begins, can still be met half done: the poll then answers with
-  one of the two, and the next poll puts it right. Where writes and polls run
-  on two threads this is met more often than before
-  ([#1910](https://github.com/dialog-db/dialog-db/issues/1910)).
 - A poll asks the store for what it asked before.
 
 Why: an answer made of two heads is one no reader could have been given.
@@ -2845,6 +2861,30 @@ them were one decision written five times.
 - Notation text kept by an app, a script or a page that sends facts, is
   checked again each time it is submitted: rewrite the four spellings
   above in it.
+
+### A live query finds a write in the branch and in every memory layer, or in neither
+
+[#1965](https://github.com/dialog-db/dialog-db/pull/1965), for [#1910](https://github.com/dialog-db/dialog-db/issues/1910).
+
+One write can go into a branch and into memory layers over it. The branch
+showed it first and the layers a moment later. A poll on another thread could
+come between, and answered with the branch's new value beside a layer's old one,
+or the other way round. The next poll put it right.
+
+What this changes for you:
+
+- A poll finds such a write in the branch and in every memory layer it went
+  into, or in none of them, where one writer at a time writes through a stack.
+- The same holds of a commit that writes into the branch and takes a fact out
+  of its session overlay.
+- Two that write at once can still leave it half done, as before: the one that
+  is answered last lands its memory shares last, also where its write came
+  first ([#1971](https://github.com/dialog-db/dialog-db/issues/1971)).
+- What a stack records of where its layers stand, and what a dispatch writes
+  into channels, still follow the write. A query that is not live still reads
+  the branch and the layers one after the other.
+
+Why: an answer made of half a write is one no reader could have been given.
 
 ### A head fold refused for its premises is refused alike in any premise order and naming
 

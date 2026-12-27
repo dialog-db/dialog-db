@@ -12,7 +12,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::phase::{Macro, Refusal};
-use dialog_notation::{Analyzer, Error, Parameters, Segment, Syntax};
+use dialog_notation::{Analyzer, Error, Parameters, Segment, Step, Syntax};
 
 #[path = "support/driven.rs"]
 mod driven;
@@ -347,6 +347,55 @@ const PAGES: &str = r#"
 const PAGE_RULE: &str = r#"(deduce {:when   #{(?f :syntax-form `(app/page ?p ?t ?m))}
          :assert #{(?f :syntax-expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))}
          :name   :page})"#;
+
+/// A rule about syntax may write a view of a host's own, whether the text
+/// defines the rule or the branch stores it, as one a peer wrote. No rule is
+/// looked for that would expand the host's word: the check asked for one
+/// without end.
+#[dialog_common::test]
+async fn it_ends_the_check_where_a_rule_writes_a_view_of_a_hosts_own() -> Result<()> {
+    let claims = "(claim (:app/title text) :demo.app/title)
+        (claim (:app/line {:lines text}) :demo.app/line)";
+    let view = "(view/lines (?p :app/line {:lines [:line ?t]}) (?p :app/title ?t))";
+    let rule =
+        format!("(deduce (?f :syntax-expansion* `{view}) (?f :syntax-form `(app/lined ?x)))");
+    let by_hand = check(&analyzer()?, &format!("{claims} {view}"));
+    let expected: Vec<_> = by_hand.steps().iter().filter_map(deduced).collect();
+    assert!(!expected.is_empty(), "{:?}", by_hand.diagnostics());
+
+    let text = format!("{claims} {rule} (app/lined 1)");
+    let checked = driven::check(&analyzer()?, &text).await?;
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let made: Vec<_> = checked.steps().iter().filter_map(deduced).collect();
+    assert_eq!(made, expected);
+
+    let mut notebook = Notebook::open_analyzed(analyzer()?).await?;
+    notebook.submit(&format!("{claims} {rule}")).await?;
+    let (_, diagnostics) = notebook
+        .submit("(app/lined 1) (assert (app:main :app/title \"Home\"))")
+        .await?;
+    assert!(
+        diagnostics.iter().all(|said| said.refusal.is_none()),
+        "{diagnostics:?}"
+    );
+    let (lines, _) = notebook
+        .submit("(select (app:main :app/line ?line))")
+        .await?;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    Ok(())
+}
+
+/// The entity of the rule `step` installs.
+fn deduced(step: &Step) -> Option<dialog_corpus::Entity> {
+    match step {
+        Step::Deduce(rule) => Some(rule.this()),
+        _ => None,
+    }
+}
 
 /// The refusals of `document` checked whole, after [`PAGES`], asserting
 /// nothing of it is kept.

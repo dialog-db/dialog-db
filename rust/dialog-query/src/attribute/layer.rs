@@ -42,8 +42,8 @@ impl HeadLayer {
     /// its body anew, so the rows of that rule's body are read by
     /// [`recalled`](Self::recalled) instead.
     pub(crate) fn of(rule: &DeductiveRule) -> Self {
-        let head = rule.concluded().into_iter().next();
-        Self::said(head.and_then(|field| field.descriptor().layer()))
+        let head = rule.conclusion().with().iter().next();
+        Self::said(head.and_then(|(_, field)| field.descriptor().layer()))
     }
 
     /// The layer the head `recall` evaluates concludes in, a variable one by
@@ -100,6 +100,8 @@ enum LayerRead {
 
 /// The layers the fields of a concept are read in, in the order of the
 /// fields: what tells one read of a concept's stored facts from another.
+/// Empty where no field names one, as in most reads, so that such a read
+/// allocates nothing for it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LayersRead(Arc<[LayerRead]>);
 
@@ -125,13 +127,14 @@ impl LayersRead {
                 None => LayerRead::Each,
             }
         };
-        let fields = concept.with();
-        Self(
-            fields
-                .iter()
-                .map(|(_, field)| read(field.descriptor().layer()))
-                .collect(),
-        )
+        let layers = || {
+            let fields = concept.with().iter();
+            fields.map(|(_, field)| read(field.descriptor().layer()))
+        };
+        match layers().all(|read| read == LayerRead::Every) {
+            true => Self(Arc::default()),
+            false => Self(layers().collect()),
+        }
     }
 
     /// Whether the read finds what is deduced in `layer`.
