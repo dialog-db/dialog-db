@@ -1919,8 +1919,8 @@ async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
 #[dialog_common::test]
 async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
     let write = "(deduce (?t :out/s* ?v) (?t :k/r {:a ?v}))";
-    let of_r = "(claim (:k/r {:a [:done :todo]}) :domain.name/r)";
-    let of_w = "(claim (:k/w* [:done :todo]) :domain.name/w)";
+    let of_r = "(claim :k/r :the domain.name/r :as {:a [:done :todo]})";
+    let of_w = "(claim :k/w* :the domain.name/w :as [:done :todo])";
     for (concepts, write, claims) in [
         (
             "(concept (?x :k/r {:a ?v}) (?x :c/s ?v))",
@@ -1937,7 +1937,7 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
             "(concept (?x :k/r {:a ?v :n ?n :any ?any})
                (?x :c/s ?v) (?x :c/n ?n) (?x :c/any ?any))",
             write,
-            vec!["(claim (:k/r {:a [:done :todo] :any any :n natural}) :domain.name/r)"],
+            vec!["(claim :k/r :the domain.name/r :as {:a [:done :todo] :any any :n natural})"],
         ),
         // Two definitions, each of some of the cases.
         (
@@ -1949,7 +1949,7 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
         (
             "(concept (?x :k/c ?v) (?x :c/s ?v)) (concept (?x :k/r {:a ?v}) (?x :k/c ?v))",
             write,
-            vec![of_r, "(claim (:k/c [:done :todo]) :domain.name/c)"],
+            vec![of_r, "(claim :k/c :the domain.name/c :as [:done :todo])"],
         ),
     ] {
         let mut program = format!("{concepts} {write}");

@@ -865,8 +865,8 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
          (claim (:out/r* {:m [:done :todo]}) :xyz.out/r)
          (claim (:out/k {text [:done :todo]}) :xyz.out.k)
          (claim (:send/v {:x [:done :todo]}) :xyz.send/v)";
-    let of_w = "(claim (:k/w [:done :todo]) :domain.name/w)";
-    let of_r = "(claim (:k/r {:a [:done :todo]}) :domain.name/r)";
+    let of_w = "(claim :k/w :the domain.name/w :as [:done :todo])";
+    let of_r = "(claim :k/r :the domain.name/r :as {:a [:done :todo]})";
     let write = |to: &str, read: &str| match to {
         "send" => format!(
             "(view/html (?t :app/button [:button {{:onclick (:send/v! {{:x ?v}})}} ?l])
