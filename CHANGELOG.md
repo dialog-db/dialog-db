@@ -1502,8 +1502,8 @@ What this changes for you:
 - `(natural ?n)` times `-1`, or plus `1.5`, is refused in every order,
   `TypeError::TypeInference`, and the reason names the number, its types and
   the type the operand is read as. With the arithmetic written first it was
-  accepted and answered nothing. For `-1`, read `?n` as an integer; a natural
-  and an integer will mix ([#1079](https://github.com/dialog-db/dialog-db/issues/1079)).
+  accepted and answered nothing. The one with `-1` is accepted again since
+  [#1079](https://github.com/dialog-db/dialog-db/issues/1079), and answers.
 - Operands read as a whole number and as a float, `(natural ?n)` plus
   `(float ?f)`, are refused in every order, as release 0.5.0 refuses them.
   They were accepted in some. Read both as floats, or make the float whole
@@ -1512,8 +1512,7 @@ What this changes for you:
 - `(?t text/length ?n) (integer ?n)` is accepted in every order. So is a
   formula whose result is read as another number type than its operands, and
   one of a natural and an integer. Each was accepted in some orders, and
-  answered rightly there. In notation, over declared relations, a mix of
-  number types is refused as before (`Error::Unsupported`).
+  answered rightly there.
 - A difference of naturals read as a natural is accepted by the engine, and
   answers the differences that are naturals. It was refused in every order.
 - Arithmetic of written numbers alone is of their type: `1 + 2` times `1.5`
@@ -1928,6 +1927,23 @@ Why: a send into a named channel had to be given an entity by hand, which
 the `!` form derives.
 
 Compatibility: nothing stored is rewritten and no rule has another identity.
+
+### A premise on a counted head is refused with what to write
+
+[#1947](https://github.com/dialog-db/dialog-db/pull/1947), for [#1568](https://github.com/dialog-db/dialog-db/issues/1568).
+
+A concept or a view whose head gathers, `(concept (?x :k/size {:n (count ?v)}) …)`,
+is read by a select alone and by a concept whose head is a record. A premise of
+anything else is refused, as before.
+
+What this changes for you:
+
+- The refusal says what to write in its place: a concept of what is gathered,
+  `(concept (?s :name/each* ?x) …)`, counted where it is read,
+  `(?s :name/each* (count ?n))`, or the same with `distinct`. It no longer says
+  that no concept reads it.
+
+Why: the refusal was true of most premises and helped with none.
 
 ### A cold read of a stack asks its layers together
 
@@ -2444,6 +2460,28 @@ What this changes for you:
 Why: a pull with a small change on each side is the common one, and what it
 fetched followed the shape of the tree and not the change.
 
+### A premise refused for a blank is named as it was written
+
+[#1966](https://github.com/dialog-db/dialog-db/pull/1966), for [#1942](https://github.com/dialog-db/dialog-db/issues/1942).
+
+`(?a > _)` was refused in the engine's words, as `?c0<Value> > _` with no value
+for `with`, at the start of the form that holds it. The refusal now shows the
+premise as it is written, says which part of it needs a value, and is placed at
+the premise.
+
+What this changes for you:
+
+- The refusal is `Error::BlankInput`, with the premise and the part, where it
+  was `Error::Refused`. Each such premise of a form is said, not the first.
+- A blank input of a formula, `({:of _ :with 1} math-sum _)`, is said the same
+  way.
+- A `select` holding a pattern that is set equal to `_`, `({:k ?a} = _)`, answers
+  as a rule with that premise does. It was refused.
+- `Premise::blank_input` in dialog-query says which slot of a premise needs a
+  value and holds a blank.
+
+Why: a refusal has to name what its author wrote, or they cannot act on it.
+
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
 [#1248](https://github.com/dialog-db/dialog-db/pull/1248). The milestone "Macros as data", task
@@ -2535,28 +2573,6 @@ them were one decision written five times.
 - Notation text kept by an app, a script or a page that sends facts, is
   checked again each time it is submitted: rewrite the four spellings
   above in it.
-
-### A premise refused for a blank is named as it was written
-
-[#1966](https://github.com/dialog-db/dialog-db/pull/1966), for [#1942](https://github.com/dialog-db/dialog-db/issues/1942).
-
-`(?a > _)` was refused in the engine's words, as `?c0<Value> > _` with no value
-for `with`, at the start of the form that holds it. The refusal now shows the
-premise as it is written, says which part of it needs a value, and is placed at
-the premise.
-
-What this changes for you:
-
-- The refusal is `Error::BlankInput`, with the premise and the part, where it
-  was `Error::Refused`. Each such premise of a form is said, not the first.
-- A blank input of a formula, `({:of _ :with 1} math-sum _)`, is said the same
-  way.
-- A `select` holding a pattern that is set equal to `_`, `({:k ?a} = _)`, answers
-  as a rule with that premise does. It was refused.
-- `Premise::blank_input` in dialog-query says which slot of a premise needs a
-  value and holds a blank.
-
-Why: a refusal has to name what its author wrote, or they cannot act on it.
 
 ### A head fold refused for its premises is refused alike in any premise order and naming
 
@@ -3061,6 +3077,59 @@ What this changes for you:
 
 Why: what a branch says of itself does not depend on whether its commits are
 published at once or link by link.
+
+### Breaking: a natural and an integer are computed together, as integers
+
+[#1870](https://github.com/dialog-db/dialog-db/pull/1870), for [#1079](https://github.com/dialog-db/dialog-db/issues/1079).
+
+Every natural is an integer, so a sum, a difference, a product or a remainder
+of a natural and an integer is one of integers, whatever order the premises
+are written in. The notation refused it, and the engine refused some of it and
+lost rows of the rest.
+
+What this changes for you:
+
+- `(?p :a/n ?n) (?p :a/i ?i) ({:of ?n :with ?i} math-sum ?r)`, with `:a/n` a
+  natural and `:a/i` an integer, is accepted. So is a negative number written
+  beside a natural, `?n` times `-1`, in the formula or tied to a variable of
+  it. What they make is an integer: into a field of a natural it is refused at
+  the check.
+- A natural and what a formula makes are computed as integers where that may be
+  below zero. `?m` plus `?d`, with `?d` the difference of two naturals,
+  answered only the rows whose difference is a natural.
+- A variable that is only equal to another, `?d` of `(?d = ?i)`, is computed
+  with in the type `?i` is read as. Beside a natural it was read as one, so an
+  effect lost the rows where `?i` is below zero.
+- A quotient of a natural by an integer is accepted. It divides as floats, as
+  every quotient does.
+- What is made of numbers written out is of the type of its value. A natural
+  plus `1 - 3` is an integer, and refused into a field of a natural; a
+  `natural8` plus `1 - 3` is refused, as with `-2` written. Both were accepted
+  and answered nothing.
+- The remainder has the sign of the number divided, as it had: `-7` modulo `3`
+  is `-1`.
+- A result past 128 bits, and one of a natural above 2^127 - 1 and an integer,
+  is no row.
+- A whole number and a float are refused still, and so is a sized type beside
+  another type.
+
+Why: `?balance - ?spent` had to be written with both relations declared alike,
+and a rule that lost rows said nothing of it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no identity changes. A rule of this release
+that computes a natural with a negative number written out is one an older
+release refuses: synced to one, it is set aside there, and answers nothing. A
+stored rule that adds a natural and a difference answers rows it left out.
+
+A stored rule that computes a whole number with a variable equal to a float,
+`?n` plus `?d` with `(?d = ?f)`, answered the rows where the float is whole.
+It is set aside now, as one that reads the float itself is, and answers
+nothing; `math-floor`, `math-round` or `math-truncate` of the float makes it a
+rule again. A stored rule of a `natural8` and a variable equal to another
+number answers rows it left out, and beside a float it computes with the
+fraction: `1` plus `1.5` was `2` and is `2.5`.
 
 ### Breaking: two first starts at once end with one key and one home
 
