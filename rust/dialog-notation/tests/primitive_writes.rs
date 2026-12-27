@@ -23,20 +23,20 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// `:c/raw` reads by any type what `:c/t` reads as text.
 const CLAIMS: &str = "
-(claim (:c/t text) :xyz.c/t)
-(claim (:c/raw any) :xyz.c/t)
-(claim (:c/n natural) :xyz.c/n)
-(claim (:c/any any) :xyz.c/any)
-(claim (:c/r {:x text}) :xyz.c/r)
-(claim (:c/e [:lo :hi]) :xyz.c/e)
-(claim (:c/k {text natural}) :xyz.c.k)
-(claim (:c/two text) :xyz.c/two)
-(claim (:c/deux natural) :xyz.c/two)
-(claim (:c/go {:n natural}) :xyz.c/go)";
+(claim :c/t :the xyz.c/t :as text)
+(claim :c/raw :the xyz.c/t :as any)
+(claim :c/n :the xyz.c/n :as natural)
+(claim :c/any :the xyz.c/any :as any)
+(claim :c/r :the xyz.c/r :as {:x text})
+(claim :c/e :the xyz.c/e :as [:lo :hi])
+(claim :c/k :the xyz.c.k :as {text natural})
+(claim :c/two :the xyz.c/two :as text)
+(claim :c/deux :the xyz.c/two :as natural)
+(claim :c/go :the xyz.c/go :as {:n natural})";
 
 /// The claims but `:c/raw`, by which `:xyz.c/t` takes a text alone.
 fn held() -> String {
-    CLAIMS.replace("(claim (:c/raw any) :xyz.c/t)\n", "")
+    CLAIMS.replace("(claim :c/raw :the xyz.c/t :as any)\n", "")
 }
 
 fn wrote(the: &str, is: &str) -> String {
@@ -191,7 +191,9 @@ fn it_refuses_a_value_of_several_parts_where_one_stands() -> Result<()> {
             "[:lo :hi]",
             "any",
         ] {
-            let claims = format!("(claim (:c/go natural) :xyz.c/go)(claim (:c/v {kind}) :xyz.c/v)");
+            let claims = format!(
+                "(claim :c/go :the xyz.c/go :as natural)(claim :c/v :the xyz.c/v :as {kind})"
+            );
             let stored = |layer: &str, of: &str| {
                 format!("({layer} claim-one {{:the :xyz.c/v :of {of} :is {value}}})")
             };
@@ -403,7 +405,8 @@ fn it_takes_the_primitive_form_of_a_rule_it_takes() -> Result<()> {
 /// written and read by that one, and what neither takes is refused.
 #[dialog_common::test]
 async fn it_asks_the_claims_of_an_entry_and_of_its_collection() -> Result<()> {
-    let held = r#"(claim (:k/a text) :xyz.c.k/a)(claim (:c/k {text natural}) :xyz.c.k)"#;
+    let held =
+        r#"(claim :k/a :the xyz.c.k/a :as text)(claim :c/k :the xyz.c.k :as {text natural})"#;
     for the in [":xyz.c.k/a", r#"{:domain :xyz.c.k :name "a"}"#] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(held).await?;
@@ -449,7 +452,9 @@ fn it_judges_a_write_beside_a_named_read_as_in_the_own_name() -> Result<()> {
     let mut taken = 0;
     for read in types {
         for write in types {
-            let claims = format!("(claim (:c/a {read}) :xyz.c/a)(claim (:c/b {write}) :xyz.c/b)");
+            let claims = format!(
+                "(claim :c/a :the xyz.c/a :as {read})(claim :c/b :the xyz.c/b :as {write})"
+            );
             for (kind, layer) in [("induce", ":memory"), ("deduce", "_")] {
                 let head = format!("({layer} claim-one {{:the :xyz.c/b :of ?e :is ?x}})");
                 let own = refusals(&claims, &rule(kind, "(?e :c/a ?x)", "(?e :c/b ?x)"))?;
@@ -494,7 +499,9 @@ fn it_refuses_a_primitive_read_of_any_into_every_type() -> Result<()> {
                 &format!("({layer} {write}"),
             );
             let claims = |read: &str| {
-                format!("(claim (:c/a {read}) :xyz.c/a)(claim (:c/b {target}) :xyz.c/b)")
+                format!(
+                    "(claim :c/a :the xyz.c/a :as {read})(claim :c/b :the xyz.c/b :as {target})"
+                )
             };
             let found = refusals(&claims("any"), &text)?;
             assert!(
