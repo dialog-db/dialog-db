@@ -341,6 +341,7 @@ fn compile_folding<T: Compile>(
     premises: Vec<Premise>,
     spelling: Spelling,
 ) -> Result<T, TypeError> {
+    let (writes, premises) = writes.varied(premises);
     let first = || {
         writes
             .iter()
