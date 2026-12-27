@@ -588,8 +588,8 @@ pub struct Reduce {
     pub entries: Vec<ReduceEntry>,
     /// The variables that tell one row from another ([`Self::over`]).
     /// `None` takes every row for one of its own.
-    #[serde(skip)]
-    over: Option<Vec<Term<Any>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<Vec<Term<Any>>>,
 }
 
 /// A present input of a fold: the value, and the standing of the fact it

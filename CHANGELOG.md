@@ -3509,7 +3509,7 @@ What this changes for you:
   the salary alone adds it once. `Fold::new` now asks that both queries are an
   `Application`.
 - `Reduce` by itself folds every row it is given, as before. `Reduce::over` names
-  what tells its rows apart.
+  what tells its rows apart, and is a new public field of the same name.
 - `ReduceSpec` and `ReduceEntry` have a new field, `with`, empty unless one of
   several folds of a head is run by itself.
 
