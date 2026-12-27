@@ -41,7 +41,7 @@ fn lowered(kind: Type) -> DeductiveRule {
     let the = |name: &str| The::Relation(name.parse::<Relation>().expect("a relation"));
     let read = |name: &str, is| {
         Member::Holds(Premise::Fact(Fact {
-            layer: Layer::Unsaid,
+            layer: Layer::Named("memory:".parse().expect("a layer")),
             pick: Pick::One,
             the: the(name),
             of: term("p", None),
