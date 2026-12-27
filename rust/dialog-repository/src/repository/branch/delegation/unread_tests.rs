@@ -823,8 +823,9 @@ async fn it_asks_for_what_it_needs_and_no_more() -> Result<()> {
                     // A cold proof fetches the envelope that proves it.
                     assert_eq!(trips, u64::from(!warm), "{case}: {rounds:?}");
                 } else if principal.did() == other.did() {
-                    // The first alone, and the others in turns of `WIDTH`.
-                    let most = if count == 1 { 1 } else { 6 };
+                    // Together, and not one after the other. The count can be
+                    // too high by chance, never too low.
+                    let most = if count == 1 { 1 } else { 16 };
                     assert!((1..=most).contains(&trips), "{case}: {trips}");
                 }
             }
