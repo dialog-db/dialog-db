@@ -19,44 +19,44 @@
 ; A tab's location and the route concept it renders, a claim a field.
 
 ; Currently active path on this site.
-(claim (:site/path text) :xyz.tonk.site/path)
+(claim :site/path :the xyz.tonk.site/path :as text)
 
 ; Currently active anchor (URL hash) on this site.
-(claim (:site/anchor text) :xyz.tonk.site/anchor)
+(claim :site/anchor :the xyz.tonk.site/anchor :as text)
 
 ; The space (repository name) on this site.
-(claim (:site/space text) :xyz.tonk.site/space)
+(claim :site/space :the xyz.tonk.site/space :as text)
 
 ; The active branch name on this site (defaults to "main").
-(claim (:site/branch text) :xyz.tonk.site/branch)
+(claim :site/branch :the xyz.tonk.site/branch :as text)
 
 ; Currently active replica on this site.
-(claim (:site/replica entity) :xyz.tonk.site/replica)
+(claim :site/replica :the xyz.tonk.site/replica :as entity)
 
 ; The same branch as an entity, so a view can walk from where the tab is
 ; to what that branch follows. The name beside it is a location token;
 ; this is the graph node.
-(claim (:site/branch-entity entity) :xyz.tonk.site/branch-entity)
+(claim :site/branch-entity :the xyz.tonk.site/branch-entity :as entity)
 
 ; The branch the profile is on, whichever repository this tab is on:
 ; what reaches the profile as `{profile-branch}@profile:tonk`.
-(claim (:site/profile-branch text) :xyz.tonk.site/profile-branch)
+(claim :site/profile-branch :the xyz.tonk.site/profile-branch :as text)
 
 ; Matched route of this site.
-(claim (:site/route entity) :xyz.tonk.site/route)
+(claim :site/route :the xyz.tonk.site/route :as entity)
 
 ; Matched route's concept (the model the shell mounts).
-(claim (:site/concept entity) :xyz.tonk.site/concept)
+(claim :site/concept :the xyz.tonk.site/concept :as entity)
 
 ; GAP: a concept pinned to an entity, `this: tonk:route`. YAML 1804.
 
 ; A route: maps a path pattern to the model the SW mounts.
 
 ; The axum/matchit path pattern.
-(claim (:route/path text) :xyz.tonk.route/path)
+(claim :route/path :the xyz.tonk.route/path :as text)
 
 ; The route model to render when this path matches.
-(claim (:route/concept entity) :xyz.tonk.route/concept)
+(claim :route/concept :the xyz.tonk.route/concept :as entity)
 
 ; GAP: an optional field, `maybe: selection`, as on `site`. YAML 2750-2754.
 ; GAP: a layer named by the YAML's prose, "Session facts": a claim can
@@ -66,22 +66,22 @@
 ; One opening of the command palette, as interpreted so far. Session facts.
 
 ; What is typed.
-(claim (:expression/input text) :tonk.dialog.intent.expression/input)
+(claim :expression/input :the tonk.dialog.intent.expression/input :as text)
 
 ; The tab's site, where the palette was opened.
-(claim (:expression/site entity) :tonk.dialog.intent.expression/site)
+(claim :expression/site :the tonk.dialog.intent.expression/site :as entity)
 
 ; When the line was last interpreted.
-(claim (:expression/time float) :tonk.dialog.intent.expression/time)
+(claim :expression/time :the tonk.dialog.intent.expression/time :as float)
 
 ; What an expression could mean as one command. Rules derive the command's
 ; field values onto it.
 
 ; The expression it was read from.
-(claim (:intent/expression entity) :tonk.dialog.intent/expression)
+(claim :intent/expression :the tonk.dialog.intent/expression :as entity)
 
 ; The command it would run.
-(claim (:intent/command entity) :tonk.dialog.intent/command)
+(claim :intent/command :the tonk.dialog.intent/command :as entity)
 
 ; Invocations: what became of a command someone ran. An invoker that wants
 ; to follow a command (the command palette) stamps it, as it lands in
@@ -96,7 +96,7 @@
 ; A followed command as it lands, in `channel:` for one tick.
 
 ; When the invoker ran it, in milliseconds since the epoch, by its own clock.
-(claim (:command/invoked-at float) :xyz.tonk.command/invoked-at)
+(claim :command/invoked-at :the xyz.tonk.command/invoked-at :as float)
 
 ; The concept of the command that was run.
-(claim (:command/concept entity) :xyz.tonk.command/concept)
+(claim :command/concept :the xyz.tonk.command/concept :as entity)
