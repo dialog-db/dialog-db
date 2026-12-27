@@ -90,6 +90,7 @@ use super::{
     Refusal, Refusals, fact_parts, formula_parts, is_fact, keyword, listing, member, option, typed,
     written_type,
 };
+use crate::primitive::{QUASIQUOTE, QUOTE, TYPED};
 
 /// A use of a short name: the name written, what it referred to, its
 /// arguments where it is a concept's, and the part of the core form it
@@ -1199,7 +1200,46 @@ fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
                 .map(|item| narrowed(item, kind, always))
                 .collect::<Result<_, Error>>()?,
         ),
+        (form, Type::Any) if form.applies() == Some(QUASIQUOTE) => narrowed_form(form, always)?,
         _ => is.clone(),
+    })
+}
+
+/// [`narrowed`] of a form after a backtick, or of a part of one: a type is
+/// said of a variable there as [`TYPED`], since `(text ?x)` is a form.
+fn narrowed_form(form: &Syntax, always: &Asks) -> Result<Syntax, Error> {
+    let part = |part: &Syntax| narrowed_form(part, always);
+    Ok(match form {
+        Syntax::Variable(name) => match narrowing(name, always)? {
+            Some(word) => super::apply(TYPED, vec![super::apply(&word, vec![form.clone()])]),
+            None => form.clone(),
+        },
+        // What a run takes is a list or a map, whatever is in it.
+        run if matches!(crate::pattern::rest_of(run), Some(Syntax::Variable(_))) => run.clone(),
+        quoted if quoted.applies() == Some(QUOTE) => quoted.clone(),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(part(operator)?),
+            crate::syntax::Parameters {
+                items: operand.items.iter().map(part).collect::<Result<_, _>>()?,
+                terms: (operand.terms.iter())
+                    .map(|(label, term)| Ok((label.clone(), part(term)?)))
+                    .collect::<Result<_, Error>>()?,
+            },
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(part).collect::<Result<_, _>>()?),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| {
+                    let dots =
+                        matches!(key, Syntax::Reference(dots) if dots == crate::pattern::REST);
+                    let kept = dots || super::option(value).is_some();
+                    let value = if kept { value.clone() } else { part(value)? };
+                    Ok((key.clone(), value))
+                })
+                .collect::<Result<_, Error>>()?,
+        ),
+        other => other.clone(),
     })
 }
 
@@ -1207,8 +1247,9 @@ fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
 /// by, `(?w = {:a ?a})`, whichever is written first.
 fn taken_apart(premise: &Syntax) -> Option<(&String, &Syntax)> {
     match formula_parts(premise)? {
-        (Syntax::Variable(whole), "=", pattern @ (Syntax::Map(_) | Syntax::Tuple(_)))
-        | (pattern @ (Syntax::Map(_) | Syntax::Tuple(_)), "=", Syntax::Variable(whole)) => {
+        (Syntax::Variable(whole), "=", pattern) | (pattern, "=", Syntax::Variable(whole))
+            if super::is_composite(pattern) =>
+        {
             Some((whole, pattern))
         }
         _ => None,
@@ -2851,7 +2892,7 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
         "count" => Err(Error::Unsupported(format!(
             "{tree} counts the rows its premises match: a count of rows is a read's term, \
              `(?l :list/item* (count ?n))`, binding ?n to how many items ?l has, or a field of a \
-             concept, `(concept (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, \
+             rule's head, `(assert (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, \
              grouped by the rest of its record"
         ))),
         asked if crate::supplied::NAMES.contains(&asked) => Err(Error::Unsupported(format!(
@@ -2875,7 +2916,7 @@ pub(crate) fn fact(
 }
 
 /// Whether `layer` is the channel, or a named one, `channel:outbox`.
-fn is_channel(layer: &Syntax) -> bool {
+pub(crate) fn is_channel(layer: &Syntax) -> bool {
     layer.as_label() == Some(crate::primitive::CHANNEL)
         || matches!(layer, Syntax::Constant(Value::Entity(at)) if at.as_str().starts_with("channel:"))
 }
@@ -3525,7 +3566,7 @@ fn type_of(bound: &super::view::Bound) -> Type {
             }
         }
         Bound::Written(Syntax::Constant(constant)) => constant_type(constant),
-        Bound::Written(Syntax::Tuple(_) | Syntax::Map(_)) => Type::Record(Vec::new()),
+        Bound::Written(written) if super::is_composite(written) => Type::Record(Vec::new()),
         Bound::Written(_) | Bound::Set | Bound::Number | Bound::Float => Type::Any,
     }
 }
@@ -3888,7 +3929,7 @@ pub(crate) fn tied_across_number_types(
 /// through claims of two types no value is of, with the refusal of it:
 /// `(?p :a/n ?x) (?q :a/i ?x)`, or `(?p :a/n ?x) (?q :a/i ?y) (?x = ?y)`,
 /// a variable read as `natural` and as `integer`. Variables a positive
-/// equality of two variables ties, `(?x = ?y)` or `(== ?x is: ?y)`, are one
+/// equality of two variables ties, `(?x = ?y)` or `(== {:of ?x :is ?y})`, are one
 /// value: the rule Dialog-DB runs reads them as one variable. A fact of
 /// several relations is each of its relations. A value's type is what
 /// every read of it holds, the meet of them ([`primitives`]), so the reads
@@ -4305,7 +4346,7 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
 }
 
 /// The two variables a positive equality of `premise` ties, `(?x = ?y)`
-/// or `(== ?x is: ?y)`; none for any other premise.
+/// or `(== {:of ?x :is ?y})`; none for any other premise.
 fn tied_variables(premise: &Syntax) -> Option<(&str, &str)> {
     match formula_parts(premise) {
         Some((Syntax::Variable(this), "=" | "==", Syntax::Variable(is))) => Some((this, is)),

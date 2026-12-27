@@ -20,7 +20,7 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// A title, an unstarred claim, written into the primary and the session.
-const TITLES: &str = r#"(claim (:todo/title text) :app.todo/title)
+const TITLES: &str = r#"(claim :todo/title :the app.todo/title :as text)
 (assert (todo:1 :todo/title "memory"))
 (assert (todo:1 :todo/title "session" :in :session))"#;
 
@@ -37,7 +37,7 @@ async fn answered(text: &str) -> Result<Vec<String>> {
     let mut notebook = titled().await?;
     let mut rows = notebook
         .submit(&format!(
-            "(claim (:todo/title text) :app.todo/title) {text}"
+            "(claim :todo/title :the app.todo/title :as text) {text}"
         ))
         .await?
         .0;
@@ -59,7 +59,8 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
     );
     assert_eq!(
         answered(
-            "(concept (?t :todo/titles* {:title ?x}) (?t :todo/title ?x :in ?layer))
+            "(claim :todo/titles* :the app.todo/titles :as {:title text})
+             (assert (?t :todo/titles* {:title ?x}) (?t :todo/title ?x :in ?layer))
              (select (?t :todo/titles* {:title ?x}))"
         )
         .await?,
@@ -70,7 +71,8 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
     );
     assert_eq!(
         answered(
-            "(concept (?t :todo/titled* {:title ?x :layer ?layer}) (?t :todo/title ?x :in ?layer))
+            "(claim :todo/titled* :the app.todo/titled :as {:layer any :title text})
+             (assert (?t :todo/titled* {:title ?x :layer ?layer}) (?t :todo/title ?x :in ?layer))
              (select (?t :todo/titled* {:title ?x :layer ?l}))"
         )
         .await?,
@@ -96,7 +98,8 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
 async fn it_reads_one_value_where_the_layer_is_bound() -> Result<()> {
     assert_eq!(
         answered(
-            "(concept (?t :todo/session-title {:title ?x}) (?t :todo/title ?x :in :session))
+            "(claim :todo/session-title :the app.todo/session-title :as {:title text})
+             (assert (?t :todo/session-title {:title ?x}) (?t :todo/title ?x :in :session))
              (select (?t :todo/session-title {:title ?x}))"
         )
         .await?,
@@ -115,7 +118,8 @@ async fn it_elects_one_value_across_every_layer() -> Result<()> {
         answered("(select (?t :todo/title ?x :in _))").await?,
         [r#"(todo:1 :todo/title "session")"#]
     );
-    let any = "(concept (?t :todo/any-title {:title ?x}) (?t :todo/title ?x :in _))";
+    let any = "(claim :todo/any-title :the app.todo/any-title :as {:title text})
+               (assert (?t :todo/any-title {:title ?x}) (?t :todo/title ?x :in _))";
     assert_eq!(
         answered(&format!(
             "{any} (select (?t :todo/any-title {{:title ?x}} :in _))"
@@ -143,7 +147,7 @@ async fn it_refuses_a_write_into_every_layer() -> Result<()> {
         r#"(retract (todo:1 :todo/title "memory" :in _))"#,
     ] {
         let document = format!(
-            r#"(claim (:todo/title text) :app.todo/title) {write} (assert (todo:3 :todo/title "beside"))"#
+            r#"(claim :todo/title :the app.todo/title :as text) {write} (assert (todo:3 :todo/title "beside"))"#
         );
         let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
@@ -166,7 +170,7 @@ async fn it_refuses_a_write_into_every_layer() -> Result<()> {
             "{write}: {refused:?}"
         );
         let mut rows = notebook
-            .submit("(claim (:todo/title text) :app.todo/title) (select (?t :todo/title ?x :in ?layer))")
+            .submit("(claim :todo/title :the app.todo/title :as text) (select (?t :todo/title ?x :in ?layer))")
             .await?
             .0;
         rows.sort();
@@ -190,7 +194,7 @@ async fn it_refuses_a_write_into_every_layer() -> Result<()> {
 #[dialog_common::test]
 async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    let claims = "(claim (:todo/label* text) :app.todo/label)";
+    let claims = "(claim :todo/label* :the app.todo/label :as text)";
     notebook
         .submit(&format!(
             r#"{claims} (assert (todo:1 :todo/label* "a")) (assert (todo:1 :todo/label* "b"))
@@ -199,7 +203,8 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
         .await?;
     let mut rows = notebook
         .submit(&format!(
-            "{claims} (concept (?t :todo/top* {{:label ?l}}) (?t :todo/label* (max ?l) :in ?layer))
+            "{claims} (claim :todo/top* :the app.todo/top :as {{:label text}})
+                      (assert (?t :todo/top* {{:label ?l}}) (?t :todo/label* (max ?l) :in ?layer))
              (select (?t :todo/top* {{:label ?l}}))"
         ))
         .await?
@@ -238,8 +243,8 @@ fn it_refuses_an_optional_read_in_a_free_layer() -> Result<()> {
     let checked = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?,
         &format!(
-            "(claim (:todo/title text) :app.todo/title) \
-             (claim (:todo/done boolean) :app.todo/done) {text}"
+            "(claim :todo/title :the app.todo/title :as text) \
+             (claim :todo/done :the app.todo/done :as boolean) {text}"
         ),
     );
     assert!(
@@ -256,10 +261,10 @@ fn it_refuses_an_optional_read_in_a_free_layer() -> Result<()> {
 #[dialog_common::test]
 async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    let claims = "(claim (:board/name text) :app.board/name)
-                  (claim (:board/todo* entity) :app.board/todo)
-                  (claim (:todo/title text) :app.todo/title)
-                  (claim (:board/view any) :app.board/view)";
+    let claims = "(claim :board/name :the app.board/name :as text)
+                  (claim :board/todo* :the app.board/todo :as entity)
+                  (claim :todo/title :the app.todo/title :as text)
+                  (claim :board/view :the app.board/view :as any)";
     notebook
         .submit(&format!(
             r#"{claims} (assert (b:1 :board/name "Home" :board/todo* todo:1)) (assert (todo:1 :todo/title "memory"))
@@ -268,7 +273,7 @@ async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
         .await?;
     let rows = notebook
         .submit(&format!(
-            "{claims} (deduce (?b :board/view {{:titles [... #{{{{:title ?x}}}}]}})
+            "{claims} (assert (?b :board/view {{:titles [... #{{{{:title ?x}}}}]}})
                (?b :board/name _) (?b :board/todo* ?t) (?t :todo/title ?x :in ?layer))
              (select (?b :board/view ?v))"
         ))
@@ -289,7 +294,7 @@ fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
     let identity = |text: &str| -> Result<String> {
         let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?,
-            &format!("(claim (:todo/title text) :app.todo/title) {text}"),
+            &format!("(claim :todo/title :the app.todo/title :as text) {text}"),
         );
         checked
             .steps()
@@ -301,12 +306,24 @@ fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("{text}: no rule: {:?}", checked.diagnostics()))
     };
     assert_ne!(
-        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in ?layer))")?,
-        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))")?
+        identity(
+            "(claim :todo/t* :the app.todo/t :as {:title text})
+                  (assert (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in ?layer))"
+        )?,
+        identity(
+            "(claim :todo/t* :the app.todo/t :as {:title text})
+                  (assert (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))"
+        )?
     );
     assert_ne!(
-        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x))")?,
-        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))")?
+        identity(
+            "(claim :todo/t* :the app.todo/t :as {:title text})
+                  (assert (?t :todo/t* {:title ?x}) (?t :todo/title ?x))"
+        )?,
+        identity(
+            "(claim :todo/t* :the app.todo/t :as {:title text})
+                  (assert (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))"
+        )?
     );
     Ok(())
 }
@@ -322,22 +339,24 @@ fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
 async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
     for (text, hole) in [
         (
-            "(concept (?t :todo/seen {:title ?x}) (?t :todo/title ?x :in ?layer))",
+            "(claim :todo/seen :the app.todo/seen :as {:title text})
+             (assert (?t :todo/seen {:title ?x}) (?t :todo/title ?x :in ?layer))",
             "x",
         ),
         (
-            "(claim (:todo/view {:html any}) :app.todo/view)
-             (deduce (?t :todo/view {:html [:p ?x]}) (?t :todo/title ?x :in ?layer))",
+            "(claim :todo/view :the app.todo/view :as {:html any})
+             (assert (?t :todo/view {:html [:p ?x]}) (?t :todo/title ?x :in ?layer))",
             "x",
         ),
         (
-            "(claim (:todo/label* text) :app.todo/label)
-             (concept (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
+            "(claim :todo/label* :the app.todo/label :as text)
+             (claim :todo/top :the app.todo/top :as {:title text})
+             (assert (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
             "x",
         ),
     ] {
         let document = format!(
-            r#"(claim (:todo/title text) :app.todo/title) {text} (assert (todo:3 :todo/title "beside"))"#
+            r#"(claim :todo/title :the app.todo/title :as text) {text} (assert (todo:3 :todo/title "beside"))"#
         );
         let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
@@ -362,7 +381,7 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
         );
         let rows = notebook
             .submit(
-                r#"(claim (:todo/title text) :app.todo/title) (select (todo:3 :todo/title ?x))"#,
+                r#"(claim :todo/title :the app.todo/title :as text) (select (todo:3 :todo/title ?x))"#,
             )
             .await?
             .0;
@@ -379,8 +398,9 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
 async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<()> {
     let refused = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?,
-        "(claim (:todo/label* text) :app.todo/label)
-         (concept (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
+        "(claim :todo/label* :the app.todo/label :as text)
+         (claim :todo/top :the app.todo/top :as {:title text})
+         (assert (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
     );
     let said: Vec<String> = refused.refusals().map(|r| r.message.clone()).collect();
     assert!(
@@ -393,7 +413,8 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
         "(?t :todo/title ?x :in :session)",
     ] {
         let rows = answered(&format!(
-            "(concept (?t :todo/top {{:title ?x}}) {body}) (select (?t :todo/top {{:title ?x}}))"
+            "(claim :todo/top :the app.todo/top :as {{:title text}})
+             (assert (?t :todo/top {{:title ?x}}) {body}) (select (?t :todo/top {{:title ?x}}))"
         ))
         .await?;
         assert_eq!(rows.len(), 1, "{body}: {rows:?}");
@@ -407,9 +428,9 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
 /// `Error::Sent`, `channel_shorthand.rs`.)
 #[dialog_common::test]
 fn it_refuses_every_layer_where_one_layer_is_all_there_is() -> Result<()> {
-    let text = "(claim (:todo/title text) :app.todo/title)
-         (claim (:todo/seen text) :app.todo/seen)
-         (deduce (?t :todo/seen ?x :in _) (?t :todo/title ?x))";
+    let text = "(claim :todo/title :the app.todo/title :as text)
+         (claim :todo/seen :the app.todo/seen :as text)
+         (assert (?t :todo/seen ?x :in _) (?t :todo/title ?x))";
     let checked = dialog_notation::compiler::check(&dialog_notation::Analyzer::new()?, text);
     let errors: Vec<Error> = checked
         .refusals()

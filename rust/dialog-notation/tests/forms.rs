@@ -22,22 +22,14 @@ use session::Notebook;
 /// A grocery list, and two commands whose payloads are records of
 /// several members.
 const CLAIMS: &str = r#"
-(claim (:grocery/name text)
-  {:the :demo.grocery/name :cardinality :one})
-(claim (:grocery/done boolean)
-  {:the :demo.grocery/done :cardinality :one})
-(claim (:grocery/count natural)
-  {:the :demo.grocery/count :cardinality :one})
-(claim (:grocery/note* text)
-  {:the :demo.grocery/note :cardinality :many})
-(claim (:list/title* text)
-  {:the :demo.list/title :cardinality :many})
-(claim (:list/slot {text entity})
-  {:the :demo.list.slot :cardinality :one})
-(claim (:grocery/add {:list entity :title text})
-  {:the :demo.grocery/add})
-(claim (:grocery/toggle {:item entity})
-  {:the :demo.grocery/toggle})
+(claim :grocery/name :the demo.grocery/name :as text)
+(claim :grocery/done :the demo.grocery/done :as boolean)
+(claim :grocery/count :the demo.grocery/count :as natural)
+(claim :grocery/note* :the demo.grocery/note :as text)
+(claim :list/title* :the demo.list/title :as text)
+(claim :list/slot :the demo.list.slot :as {text entity})
+(claim :grocery/add :the demo.grocery/add :as {:list entity :title text})
+(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 "#;
 
 /// The refusals `text`, after `CLAIMS`, meets.
@@ -96,8 +88,8 @@ async fn it_writes_a_record_a_rule_builds() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            r#"(claim (:grocery/card {:title text :done boolean})
-                 {:the :demo.grocery/card :cardinality :one})
+            r#"(claim :grocery/card :the demo.grocery/card
+                 :as {:title text :done boolean})
                (induce {:when   #{(?i :grocery/name ?n :grocery/done ?d)}
                         :assert #{(?i :grocery/card {:title ?n :done ?d})}})
                (assert (item:1 :grocery/name "milk" :grocery/done false))"#,
@@ -229,6 +221,66 @@ fn compiled(text: &str) -> Result<(Vec<String>, usize)> {
         }
     }
     Ok((rules, facts))
+}
+
+/// The form a refused `deduce` or `deduce*` is told to be written as is taken
+/// in its place, whatever the shape of the old one: one head or several, a
+/// record of several relations, no subject, a number tied by `=`, a name.
+/// Written with the map its author meant, it is one rule with it.
+#[dialog_common::test]
+fn it_takes_the_form_a_refused_deduce_is_told_to_be() -> Result<()> {
+    const EACH: &str = "deduce*";
+    const NOTE: &str = "(?i :grocery/note* ?n)";
+    const NAME: &str = "(?i :grocery/name ?n)";
+    let map = |heads: &str, premises: &str| {
+        format!("(deduce {{:when #{{{premises}}} :assert #{{{heads}}}}})")
+    };
+    let added = "(:grocery/add {:list ?i :title ?n})";
+    let counted = "(?i :grocery/count ?c)";
+    let tied = format!("{NAME} {counted} (?c = 2)");
+    let text = format!("{NAME} (?n = \"milk\")");
+    let listed = "(?l :list/title* ?n)";
+    let both = "(?i :grocery/note* ?n :grocery/done true)";
+    // What is written, and the rule meant by it.
+    let cases = [
+        (format!("(deduce {NOTE} {NAME})"), map(NOTE, NAME)),
+        (format!("({EACH} [{NOTE}] {NAME})"), map(NOTE, NAME)),
+        (format!("({EACH} {NOTE} {NAME})"), map(NOTE, NAME)),
+        (
+            format!("({EACH} [{NOTE} {listed}] {NAME} (?l :list/title* ?n))"),
+            map(&format!("{NOTE} {listed}"), &format!("{NAME} {listed}")),
+        ),
+        (
+            format!("(deduce {both} {NAME})"),
+            map(&format!("{NOTE} (?i :grocery/done true)"), NAME),
+        ),
+        (format!("(deduce {added} {NAME})"), map(added, NAME)),
+        (format!("(deduce {NOTE} {tied})"), map(NOTE, &tied)),
+        (format!("({EACH} [{NOTE}] {tied})"), map(NOTE, &tied)),
+        (format!("(deduce {NOTE} {text})"), map(NOTE, &text)),
+        (format!("({EACH} [{NOTE}] {text})"), map(NOTE, &text)),
+        (
+            format!("(deduce {NOTE} :name :app/noted {NAME})"),
+            map(NOTE, NAME),
+        ),
+    ];
+    for (written, meant) in cases {
+        let refused = refusals(&written)?;
+        let [Error::Retired(_, instead)] = refused.as_slice() else {
+            panic!("{written}: {refused:?}");
+        };
+        let told = instead.split('`').nth(1).unwrap_or_default();
+        assert_eq!(
+            compiled(told)?.0,
+            compiled(&meant)?.0,
+            "{written}: {instead}"
+        );
+        // A `deduce*` kept its `=`, and what is written now does not.
+        let moved = written.starts_with("(deduce*") && written.contains("\"milk\"");
+        assert_eq!(!instead.contains("the same rule"), moved, "{instead}");
+        assert_eq!(told.contains("@name :app/noted"), written.contains(":name"));
+    }
+    Ok(())
 }
 
 /// Pairs of a definition are about it and no part of what it is: the
@@ -394,13 +446,14 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            r#"(claim (:grocery/item {:name text :done boolean})
-                 {:the :demo.grocery/item})
-               (concept (?item :grocery/item {:name ?name :done ?done})
+            r#"(claim :grocery/item :the demo.grocery/item
+                 :as {:name text :done boolean})
+               (assert (?item :grocery/item {:name ?name :done ?done})
                  (?item :grocery/name ?name :grocery/done ?done))
                (assert (item:1 :grocery/name "milk" :grocery/done false))
                (assert (item:2 :grocery/name "eggs" :grocery/done true))
-               (concept (?item :grocery/open ?name)
+               (claim :grocery/open :the demo.grocery/open :as text)
+               (assert (?item :grocery/open ?name)
                  (?item :grocery/item {:name ?name :done false}))"#,
         )
         .await?;
@@ -420,9 +473,8 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     // has, with another value type, declares a second claim of that
     // name, and a use whose terms fit both is refused, naming both.
     let refused = refusals(
-        "(claim (:grocery/name {:done boolean})
-           {:the :demo.grocery/name-done})
-         (concept (?item :grocery/name {:done ?d}) (?item :grocery/done ?d))
+        "(claim :grocery/name :the demo.grocery/name-done :as {:done boolean})
+         (assert (?item :grocery/name {:done ?d}) (?item :grocery/done ?d))
          (select (?item :grocery/name ?n))",
     )?;
     assert!(
@@ -453,9 +505,7 @@ async fn it_keeps_a_keyed_collection_an_entry_a_key() -> Result<()> {
             r#"(list:a :list/slot {"second" item:3})"#,
         ]
     );
-    let refused = refusals(
-        "(claim (:list/by-item {entity text}) {:the :demo.list/by-item :cardinality :one})",
-    )?;
+    let refused = refusals("(claim :list/by-item :the demo.list/by-item :as {entity text})")?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("a key is `text`, `keyword` or `position`")),
         "{refused:?}"
@@ -613,13 +663,14 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
 #[dialog_common::test]
 fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    analyzer.applied(&check(&analyzer, "(claim (:c/i integer) :app.c/i)"));
-    let refused = "(concept (?x :k/u {:l ?v}) (?x :k/s* {:n ?v}))";
+    analyzer.applied(&check(&analyzer, "(claim :c/i :the app.c/i :as integer)"));
+    let refused = "(assert (?x :k/u {:l ?v}) (?x :k/s* {:n ?v}))";
     let write = "(assert (x:1 :k/u 1))";
     let forms = [
-        "(claim (:k/u any) :app.k/s)",
+        "(claim :k/u :the app.k/s :as any)",
         refused,
-        "(concept (?x :k/s* {:m ?v :n ?w}) (?x :c/i ?v) (?x :c/i ?w))",
+        "(claim :k/s* :the demo.k/s :as {:m integer :n integer})
+         (assert (?x :k/s* {:m ?v :n ?w}) (?x :c/i ?v) (?x :c/i ?w))",
         write,
     ];
     let said = |checked: &Checked, text: &str| -> Vec<(String, Error)> {
@@ -650,7 +701,7 @@ fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
         later.applied(&checked);
         assert_eq!(check(&later, write).refusals().count(), 0, "{text}");
     }
-    let reads = "(concept (?x :k/w ?v) (?x :k/u {:l ?v}))";
+    let reads = "(assert (?x :app.k/w ?v) (?x :k/u {:l ?v}))";
     for order in [[1, 2, 4], [4, 2, 1], [2, 4, 1]] {
         let text = order.map(|at| if at == 4 { reads } else { forms[at] });
         let text = text.join("\n");
@@ -673,14 +724,17 @@ fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
 fn it_refuses_a_chain_of_concepts_link_by_link() -> Result<()> {
     let length = 200;
     let mut text = String::from(
-        "(claim (:c/base text) :xyz.c/base)
-         (concept (?x :c/two ?v) (?x :c/link0 ?v))
-         (concept (?x :c/two ?v) (?x :c/base ?v))
-         (concept (?x :c/reader ?v) (?x :c/two ?v))
-         (concept (?x :c/link0 ?v) (?x :c/nowhere ?v))",
+        "(claim :c/base :the xyz.c/base :as text)
+         (assert (?x :xyz.c/two ?v) (?x :xyz.c/link0 ?v))
+         (assert (?x :xyz.c/two ?v) (?x :c/base ?v))
+         (assert (?x :xyz.c/reader ?v) (?x :xyz.c/two ?v))
+         (assert (?x :xyz.c/link0 ?v) (?x :c/nowhere ?v))",
     );
     for at in 1..length {
-        text += &format!(" (concept (?x :c/link{at} ?v) (?x :c/link{} ?v))", at - 1);
+        text += &format!(
+            " (assert (?x :xyz.c/link{at} ?v) (?x :xyz.c/link{} ?v))",
+            at - 1
+        );
     }
     let checked = check_forms(&Analyzer::new()?, &text);
     let refused: Vec<(Vec<Segment>, String)> = checked
@@ -695,11 +749,15 @@ fn it_refuses_a_chain_of_concepts_link_by_link() -> Result<()> {
         })
         .collect();
     let mut expected = vec![
-        (vec![Segment::Item(1)], ":c/link0".to_string()),
+        (vec![Segment::Item(1)], ":xyz.c/link0".to_string()),
         (vec![Segment::Item(4)], ":c/nowhere".to_string()),
     ];
-    expected
-        .extend((1..length).map(|at| (vec![Segment::Item(at + 4)], format!(":c/link{}", at - 1))));
+    expected.extend((1..length).map(|at| {
+        (
+            vec![Segment::Item(at + 4)],
+            format!(":xyz.c/link{}", at - 1),
+        )
+    }));
     assert_eq!(refused, expected);
     assert_eq!(checked.steps().len(), 2, "the second `two` and its reader");
     Ok(())
