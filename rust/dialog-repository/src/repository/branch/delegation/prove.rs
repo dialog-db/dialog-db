@@ -15,21 +15,29 @@
 //!   certificate-store walk;
 //! - a candidate whose subject, command cover, or validity window already
 //!   fails on the facts is skipped without touching its envelope;
-//! - a candidate with a fact this replica cannot read, or an issuer that is
-//!   no DID, is skipped whole. A peer writes these facts, and one it got
-//!   wrong costs the delegation it stands on and no other.
+//! - a candidate with a `dialog.ucan/*` fact this replica cannot read, or an
+//!   issuer that is no DID, is skipped whole. A peer writes these facts, and
+//!   one it got wrong costs the delegation it stands on and no other. What
+//!   else stands on its entity is not read;
+//! - a value too large for its key is never fetched: the digest in the key
+//!   tells whether it is one that serves the claim (see [`Record::add`]). So
+//!   one that is held nowhere asks no remote.
 //!
-//! Each queue entry carries the principals already on its path, so a cyclic
-//! delegation graph cannot loop the walk; `MAX_DEPTH` still bounds honest
-//! depth exactly like the certificate-store walk.
+//! Each audience is expanded once, the ones the fewest links away first. What
+//! can prove the claim from an audience on does not depend on the links that
+//! led to it: each link is checked against the claim, not against the link
+//! before it. So the first way to an audience, which is a shortest one, stands
+//! for all of them, a cyclic graph cannot loop the walk, and `MAX_DEPTH` cuts
+//! off only what no chain of that many links proves.
 
 use dialog_capability::access::{AuthorizeError, Certificate as _, Proof as _, TimeRange};
 use dialog_capability::{ANY_SUBJECT, Did, Fork, Provider};
-use dialog_common::{Blake3Hash as NodeHash, ConditionalSend, ConditionalSync};
-use dialog_corpus::tree::CorpusNode;
+use dialog_common::{Blake3Hash as NodeHash, ConditionalSync};
+use dialog_corpus::tree::{CorpusNode, spilled_reference};
 use dialog_corpus::{
-    AttributeKey, AttributeKeyPart, DialogCorpusError, Entity, Fact, Index, Key, KeyView as _,
-    KeyViewConstruct, KeyViewMut as _, Relation, Selector, State, Value, pass_over,
+    AttributeKey, AttributeKeyPart, Datum, DialogCorpusError, Entity, EntityKey, EntityKeyPart,
+    Fact, Index, Key, KeyView as _, KeyViewConstruct, KeyViewMut as _, Relation, Selector, State,
+    Value, make_reference, pass_over,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Put};
@@ -41,9 +49,9 @@ use dialog_ucan::{Scope, UcanCertificate, UcanDelegation, UcanProof};
 use dialog_ucan_core::DelegationChain;
 use dialog_ucan_core::command::Command;
 use dialog_ucan_core::subject::Subject as UcanSubject;
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, stream};
 use ipld_core::cid::Cid;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fmt::Display;
 use std::str::from_utf8;
 
@@ -299,7 +307,7 @@ async fn naming(
     while let Some(item) = facts.next().await {
         match item.and_then(|view| view.to_owned()) {
             Ok(fact) => entities.push(fact.of),
-            Err(error) => skip_unread("delegation fact undecodable", error)?,
+            Err(error) => skip_unread(None, &format!("a delegation that names {did}"), error)?,
         }
     }
     Ok(entities)
@@ -379,14 +387,93 @@ struct Candidate {
     range: TimeRange,
 }
 
+/// What the `dialog.ucan/*` facts on one entity say.
+#[derive(Default)]
+struct Record {
+    issuer: Option<String>,
+    subject: Option<String>,
+    command: Option<String>,
+    not_before: Option<u64>,
+    expiration: Option<u64>,
+}
+
+impl Record {
+    /// Add the fact stored at `key`.
+    ///
+    /// A value too large for its key is not fetched. Its key holds its
+    /// digest, and only one of these can serve the claim: the subject or the
+    /// issuer where it is the claim's subject, and the command where it is
+    /// the claim's command or one above it. Any other issuer that long is no
+    /// key a signature could be checked with, and a bound is a number, which
+    /// its key always holds.
+    fn add(
+        &mut self,
+        key: &Key,
+        datum: &Datum,
+        access: &Scope,
+        subject: &Did,
+    ) -> Result<(), DialogCorpusError> {
+        let Some(digest) = spilled_reference(key)? else {
+            let fact = Fact::from_key_datum_with_value(key, datum, None)?;
+            match (fact.the.as_str(), fact.is) {
+                (DELEGATION_ISSUER, Value::String(did)) => self.issuer = Some(did),
+                (DELEGATION_SUBJECT, Value::String(did)) => self.subject = Some(did),
+                (DELEGATION_COMMAND, Value::String(path)) => self.command = Some(path),
+                (DELEGATION_NOT_BEFORE, Value::UnsignedInt(seconds)) => {
+                    self.not_before = Some(seconds as u64)
+                }
+                (DELEGATION_EXPIRATION, Value::UnsignedInt(seconds)) => {
+                    self.expiration = Some(seconds as u64)
+                }
+                _ => {}
+            }
+            return Ok(());
+        };
+
+        let is = |text: &String| make_reference(text.as_bytes()) == digest;
+        let key = EntityKey(key);
+        let attribute = key.attribute();
+        let (serves, what) = match from_utf8(attribute.raw()) {
+            Ok(DELEGATION_ISSUER) => {
+                self.issuer = Some(subject.to_string()).filter(is);
+                (self.issuer.is_some(), "issuer")
+            }
+            Ok(DELEGATION_SUBJECT) => {
+                self.subject = Some(subject.to_string()).filter(is);
+                (self.subject.is_some(), "subject")
+            }
+            Ok(DELEGATION_COMMAND) => {
+                let segments = access.command.segments();
+                let mut above = (0..=segments.len())
+                    .map(|length| Command::new(segments[..length].to_vec()).to_string());
+                self.command = above.find(is);
+                (self.command.is_some(), "command")
+            }
+            Ok(DELEGATION_NOT_BEFORE | DELEGATION_EXPIRATION) => (false, "bound"),
+            _ => (true, "attribute"),
+        };
+        if serves {
+            return Ok(());
+        }
+        let reason = format!("its {what} is too large to serve the claim");
+        Err(DialogCorpusError::CorruptEntry(reason))
+    }
+}
+
+/// The attribute of this name.
+fn relation(name: &str) -> Result<Relation, AuthorizeError> {
+    name.parse()
+        .map_err(|error| malformed("delegation attribute", error))
+}
+
 /// One pending hop of the walk.
 struct Hop {
     audience: Did,
     chain: Vec<(UcanCertificate, TimeRange)>,
-    /// Every principal already on this path, for cycle prevention.
-    path: HashSet<Did>,
-    depth: usize,
 }
+
+/// How many envelopes are asked for at once, after the first direct one.
+const WIDTH: usize = 16;
 
 fn malformed(context: &str, error: impl Display) -> AuthorizeError {
     AuthorizeError::Malformed {
@@ -397,13 +484,18 @@ fn malformed(context: &str, error: impl Display) -> AuthorizeError {
 /// Sets aside a fact that failed to read with `error`, where that says the
 /// fact is one this replica cannot read: it does not decode, or no store it
 /// reaches holds its value. Any other error, such as a store that does not
-/// answer, says nothing of the fact, and is the walk's.
-fn skip_unread(context: &str, error: DialogCorpusError) -> Result<(), AuthorizeError> {
+/// answer, says nothing of the fact, and is the walk's. `key` is the fact's,
+/// where the reader has it.
+fn skip_unread(
+    key: Option<&Key>,
+    context: &str,
+    error: DialogCorpusError,
+) -> Result<(), AuthorizeError> {
     match error {
         DialogCorpusError::CorruptEntry(reason)
         | DialogCorpusError::InvalidKey(reason)
         | DialogCorpusError::InvalidValue(reason) => {
-            pass_over(None, format!("{context}: {reason}"));
+            pass_over(key.map(AsRef::as_ref), format!("{context}: {reason}"));
             Ok(())
         }
         error => Err(malformed(context, error)),
@@ -453,16 +545,16 @@ impl ProveDelegation<'_> {
 
         let store = erased(env);
 
-        let mut queue: Vec<Hop> = vec![Hop {
+        let mut met = HashSet::from([self.principal.clone()]);
+        let mut queue = VecDeque::from([Hop {
             audience: self.principal.clone(),
             chain: Vec::new(),
-            path: HashSet::from([self.principal.clone()]),
-            depth: 0,
-        }];
+        }]);
 
-        while let Some(hop) = queue.pop() {
-            if hop.depth >= MAX_DEPTH {
-                continue;
+        while let Some(hop) = queue.pop_front() {
+            // The queue holds the shorter chains before the longer ones.
+            if hop.chain.len() >= MAX_DEPTH {
+                break;
             }
 
             // One audience-scoped scan yields the hop's candidate entities;
@@ -478,71 +570,81 @@ impl ProveDelegation<'_> {
             .map_err(|error| malformed("candidate scan failed", error))?;
             futures_util::pin_mut!(candidates);
 
-            let mut deferred: Vec<Candidate> = Vec::new();
-            let mut admitted_direct = None;
+            let mut direct: Option<Vec<Candidate>> = None;
+            let mut indirect: Vec<Candidate> = Vec::new();
 
             while let Some(item) = candidates.next().await {
                 let fact = match item.and_then(|view| view.to_owned()) {
                     Ok(fact) => fact,
                     Err(error) => {
-                        skip_unread("candidate fact undecodable", error)?;
+                        skip_unread(None, &format!("a delegation to {}", hop.audience), error)?;
                         continue;
                     }
                 };
-                let Some(candidate) = self.candidate(branch, &store, fact.of, &subject).await?
+                let Some(candidate) = self.candidate(branch, store, fact.of, &subject).await?
                 else {
                     continue;
                 };
 
-                if candidate.issuer == subject {
+                if candidate.issuer != subject {
+                    if !met.contains(&candidate.issuer) {
+                        indirect.push(candidate);
+                    }
+                } else if let Some(others) = &mut direct {
+                    others.push(candidate);
+                } else {
                     // Direct grant: admit immediately. The first one whose
                     // envelope verifies completes the chain.
                     if let Some(admitted) = self
                         .admit(branch, env, &candidate, &hop.audience, &subject)
                         .await?
                     {
-                        admitted_direct = Some(admitted);
-                        break;
+                        return Ok(self.proof(hop.chain, admitted));
                     }
-                } else if !hop.path.contains(&candidate.issuer) {
-                    deferred.push(candidate);
+                    direct = Some(Vec::new());
                 }
             }
 
-            if let Some((certificate, range)) = admitted_direct {
-                let mut chain = hop.chain;
-                chain.insert(0, (certificate, range));
-                let effective = chain
-                    .iter()
-                    .fold(TimeRange::unbounded(), |acc, (_, r)| acc.intersect(r));
-                let mut proof = UcanProof::new(access.clone());
-                for (certificate, _) in chain {
-                    proof.push(certificate);
+            // The first direct grant did not serve: the others, together.
+            let admissions = direct.into_iter().flatten().map(|candidate| {
+                let (walk, hop, subject) = (&self, &hop, &subject);
+                async move {
+                    walk.admit(branch, env, &candidate, &hop.audience, subject)
+                        .await
                 }
-                proof.set_duration(effective);
-                return Ok(proof);
+            });
+            let mut admissions = stream::iter(admissions).buffered(WIDTH);
+            while let Some(admitted) = admissions.next().await {
+                if let Some(admitted) = admitted? {
+                    drop(admissions);
+                    return Ok(self.proof(hop.chain, admitted));
+                }
             }
 
-            // No direct grant at this hop: admit the deferred indirect
-            // candidates and queue the next hops.
-            for candidate in deferred {
-                let Some((certificate, range)) = self
-                    .admit(branch, env, &candidate, &hop.audience, &subject)
-                    .await?
-                else {
+            // No direct grant at this hop: admit the indirect candidates and
+            // queue the next hops.
+            let admissions = indirect.into_iter().map(|candidate| {
+                let (walk, hop, subject) = (&self, &hop, &subject);
+                async move {
+                    let admitted = walk
+                        .admit(branch, env, &candidate, &hop.audience, subject)
+                        .await;
+                    (candidate.issuer, admitted)
+                }
+            });
+            let mut admissions = stream::iter(admissions).buffered(WIDTH);
+            while let Some((issuer, admitted)) = admissions.next().await {
+                let Some(admitted) = admitted? else {
                     continue;
                 };
-                let issuer = candidate.issuer.clone();
-                let mut chain = hop.chain.clone();
-                chain.insert(0, (certificate, range));
-                let mut path = hop.path.clone();
-                path.insert(issuer.clone());
-                queue.push(Hop {
-                    audience: issuer,
-                    chain,
-                    path,
-                    depth: hop.depth + 1,
-                });
+                if met.insert(issuer.clone()) {
+                    let mut chain = hop.chain.clone();
+                    chain.insert(0, admitted);
+                    queue.push_back(Hop {
+                        audience: issuer,
+                        chain,
+                    });
+                }
             }
         }
 
@@ -552,65 +654,76 @@ impl ProveDelegation<'_> {
         })
     }
 
+    /// The proof made of `chain` and of `admitted`, the direct grant that
+    /// completes it.
+    fn proof(
+        &self,
+        mut chain: Vec<(UcanCertificate, TimeRange)>,
+        admitted: (UcanCertificate, TimeRange),
+    ) -> UcanProof {
+        chain.insert(0, admitted);
+        let effective = chain
+            .iter()
+            .fold(TimeRange::unbounded(), |acc, (_, r)| acc.intersect(r));
+        let mut proof = UcanProof::new(self.access.clone());
+        for (certificate, _) in chain {
+            proof.push(certificate);
+        }
+        proof.set_duration(effective);
+        proof
+    }
+
     /// Read a candidate's slim facts and filter on them: subject match,
     /// command cover, validity window. `None` means the candidate cannot
-    /// serve this claim and its envelope is never touched. A fact on it that
-    /// this replica cannot read skips it whole: with that fact alone left
-    /// out, a bound that does not read would look like none.
-    async fn candidate<S>(
+    /// serve this claim and its envelope is never touched. A fact of the
+    /// delegation that this replica cannot read skips it whole: with that
+    /// fact alone left out, a bound that does not read would look like none.
+    async fn candidate(
         &self,
         branch: &Branch,
-        store: &S,
+        store: &dyn TreeEnv,
         entity: Entity,
         subject: &Did,
-    ) -> Result<Option<Candidate>, AuthorizeError>
-    where
-        S: Provider<ArchiveLoad>
-            + Provider<nodes::Write<CorpusNode>>
-            + ConditionalSync
-            + Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSync
-            + Provider<BlobLoad>
-            + dialog_common::Holds
-            + ConditionalSend
-            + ConditionalSync
-            + Clone,
-    {
-        let facts = Select::new(branch, Selector::new().of(entity.clone()))
-            .execute(store.clone())
-            .await
-            .map_err(|error| malformed("candidate read failed", error))?;
-        futures_util::pin_mut!(facts);
+    ) -> Result<Option<Candidate>, AuthorizeError> {
+        let Some(revision) = branch.revision() else {
+            return Ok(None);
+        };
+        let tree = Index::at(branch.subject(), NodeHash::from(*revision.tree.hash()));
+        // The first and the last of the attributes, in their order.
+        let (first, last) = (
+            relation(DELEGATION_AUDIENCE)?,
+            relation(DELEGATION_SUBJECT)?,
+        );
+        let range = <EntityKey<Key> as KeyViewConstruct>::min()
+            .set_entity(EntityKeyPart::from(&entity))
+            .set_attribute(AttributeKeyPart::from(&first))
+            .into_key()
+            ..=<EntityKey<Key> as KeyViewConstruct>::max()
+                .set_entity(EntityKeyPart::from(&entity))
+                .set_attribute(AttributeKeyPart::from(&last))
+                .into_key();
+        let entries = tree.stream_range(range, &store);
+        futures_util::pin_mut!(entries);
 
-        let mut issuer = None;
-        let mut candidate_subject = None;
-        let mut command = None;
-        let mut not_before = None;
-        let mut expiration = None;
-        while let Some(item) = facts.next().await {
-            let fact: Fact = match item.and_then(|view| view.to_owned()) {
-                Ok(fact) => fact,
-                Err(error) => {
-                    skip_unread("candidate fact undecodable", error)?;
-                    return Ok(None);
-                }
+        let mut record = Record::default();
+        while let Some(entry) = entries.next().await {
+            let entry = entry.map_err(|error| malformed("candidate read failed", error))?;
+            let State::Added(datum) = entry.value else {
+                continue;
             };
-            match (fact.the.as_str(), fact.is) {
-                (DELEGATION_ISSUER, Value::String(did)) => issuer = Some(did),
-                (DELEGATION_SUBJECT, Value::String(did)) => candidate_subject = Some(did),
-                (DELEGATION_COMMAND, Value::String(path)) => command = Some(path),
-                (DELEGATION_NOT_BEFORE, Value::UnsignedInt(seconds)) => {
-                    not_before = Some(seconds as u64)
-                }
-                (DELEGATION_EXPIRATION, Value::UnsignedInt(seconds)) => {
-                    expiration = Some(seconds as u64)
-                }
-                _ => {}
+            if let Err(error) = record.add(&entry.key, &datum, &self.access, subject) {
+                let context = format!("the delegation {entity}");
+                skip_unread(Some(&entry.key), &context, error)?;
+                return Ok(None);
             }
         }
-        let (Some(issuer), Some(candidate_subject), Some(command)) =
-            (issuer, candidate_subject, command)
+        let Record {
+            issuer: Some(issuer),
+            subject: Some(candidate_subject),
+            command: Some(command),
+            not_before,
+            expiration,
+        } = record
         else {
             // Not a complete delegation record (foreign facts on a blob
             // entity, or a partially visible one): not a candidate.

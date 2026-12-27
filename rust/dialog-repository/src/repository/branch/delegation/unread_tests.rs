@@ -3,6 +3,9 @@
 //!
 //! A peer writes these facts, so they are put into the tree here, past the
 //! commit that refuses them.
+//!
+//! Beside that: the walk expands each audience once, and proves what trying
+//! every way through the delegations proves.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -15,10 +18,10 @@ use dialog_capability::Did;
 use dialog_capability::access::{AuthorizeError, Proof as _, TimeRange};
 use dialog_common::{Blake3Hash as NodeHash, time};
 use dialog_corpus::{
-    ArchiveDelta, AttributeKey, Datum, Entity, EntityKey, Fact, Key, Selector, State, Value,
+    ArchiveDelta, Asset, AttributeKey, Datum, Entity, EntityKey, Fact, Key, Selector, State, Value,
     ValueKey,
 };
-use dialog_credentials::{Credential, Ed25519Signer, Signer};
+use dialog_credentials::{Credential, Ed25519Signer, Signer, SignerCredential};
 use dialog_effects::authority::Attest;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -41,7 +44,9 @@ use super::*;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Counting, Order, connect};
 use crate::repository::archive::persist;
-use crate::{Download, RepositoryExt as _, Resolved, Route, SiteAddress, Tracking, TreeReference};
+use crate::{
+    Download, Repository, RepositoryExt as _, Resolved, Route, SiteAddress, Tracking, TreeReference,
+};
 
 /// Stands in a fact for bytes that are no text.
 const NO_TEXT: &str = "QZQZQZQZ";
@@ -73,6 +78,11 @@ impl Bad {
         Bad::NoEntity,
     ];
     const ON_A_GRANT: [Bad; 3] = [Bad::NoteNoText, Bad::NoteGone, Bad::BoundGone];
+
+    /// Whether it says something of the grant it stands on, and so costs it.
+    fn mars(self) -> bool {
+        self == Bad::BoundGone
+    }
 
     /// The facts, on `of`, of a delegation to `audience` for `space`.
     fn facts(self, of: &Entity, space: &Did, audience: &Did) -> Result<Vec<Fact>> {
@@ -218,15 +228,11 @@ fn certificates(proof: &UcanProof) -> Vec<Cid> {
     certificates.map(|proof| proof.0.to_cid()).collect()
 }
 
-/// An entity that a walk meets before `of`, or after it.
-fn beside(of: &Entity, before: bool) -> Result<Entity> {
-    for at in 0..=u8::MAX {
-        let entity = Entity::from_blob(&[at; 32])?;
-        if (entity.as_str() < of.as_str()) == before {
-            return Ok(entity);
-        }
-    }
-    anyhow::bail!("no entity beside {of}")
+/// An entity that a walk meets before every retained grant, or after them all:
+/// no hash is written with a `0`, and none begins with that many `z`.
+fn beside(before: bool) -> Result<Entity> {
+    let name = if before { "asset:0" } else { "asset:zzzzzzzz" };
+    Ok(name.parse()?)
 }
 
 async fn open<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<Branch> {
@@ -251,12 +257,12 @@ async fn assert_records_cost_themselves<S: PeerSpace>(
             let space = Ed25519Signer::generate().await?;
             let holder = Ed25519Signer::generate().await?;
             let sound = grant(&space, &holder, Subject::Specific(space.did()), None).await?;
-            let entity = retain(&branch, session, &sound).await?;
+            retain(&branch, session, &sound).await?;
             let of = match bad {
                 // `0` and `z` stand before and after any hash in the order.
                 Bad::NoEntity if before => format!("asset:0{NO_TEXT}").parse()?,
                 Bad::NoEntity => format!("asset:z{NO_TEXT}").parse()?,
-                _ => beside(&entity, before)?,
+                _ => beside(before)?,
             };
             let facts = bad.facts(&of, &space.did(), &holder.did())?;
             plant(&branch, session, &facts).await?;
@@ -291,7 +297,8 @@ async fn assert_records_cost_themselves<S: PeerSpace>(
 }
 
 /// Each bad fact on one of two sound grants, the one met first and the one
-/// met last, and then on the only one.
+/// met last, and then on the only one. A note says nothing of the grant and
+/// costs nothing.
 async fn assert_facts_cost_their_grant<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -320,7 +327,11 @@ async fn assert_facts_cost_their_grant<S: PeerSpace>(
 
             let proof = prove(&branch, session, &space.did(), &holder.did()).await?;
             let proof = proof.with_context(|| case.clone())?;
-            assert_eq!(certificates(&proof), [cid(sound)], "{case}");
+            let serves = match first && !bad.mars() {
+                true => spoiled,
+                false => sound,
+            };
+            assert_eq!(certificates(&proof), [cid(serves)], "{case}");
             // The certificate itself reads, so the lists have it still.
             let held = branch.delegations().issued_to(holder.did());
             assert_eq!(held.perform(session).await?.len(), 2, "{case}");
@@ -331,11 +342,13 @@ async fn assert_facts_cost_their_grant<S: PeerSpace>(
                 .perform(session)
                 .await?;
             let alone = prove(&branch, session, &space.did(), &holder.did()).await?;
-            assert!(
-                matches!(alone, Err(AuthorizeError::UnprovenSubject { .. })),
-                "{case}: alone: {:?}",
-                alone.err()
-            );
+            match alone {
+                Ok(proof) if !bad.mars() => {
+                    assert_eq!(certificates(&proof), [cid(spoiled)], "{case}")
+                }
+                Err(AuthorizeError::UnprovenSubject { .. }) if bad.mars() => {}
+                alone => anyhow::bail!("{case}: alone: {:?}", alone.err()),
+            }
             // It can still be retracted, and a grant without the fact serves.
             let retracted = branch.delegations().retract(spoiled.clone());
             assert_eq!(retracted.perform(session).await?.len(), 1, "{case}");
@@ -429,18 +442,8 @@ async fn forget<S: PeerSpace>(
     Ok(())
 }
 
-/// Where the store does not answer, nobody knows what the fact says, so the
-/// walk ends with that error and does not go on as if the fact were bad.
-#[dialog_common::test]
-async fn it_does_not_skip_what_it_could_not_ask_for() -> Result<()> {
-    let (session, peer) = test_session_with_peer().await;
-    let branch = open(&session, &peer).await?;
-    let space = Ed25519Signer::generate().await?;
-    let holder = Ed25519Signer::generate().await?;
-    let sound = grant(&space, &holder, Subject::Specific(space.did()), None).await?;
-    let entity = retain(&branch, &session, &sound).await?;
-    let facts = Bad::NoteGone.facts(&entity, &space.did(), &holder.did())?;
-    plant(&branch, &session, &facts).await?;
+/// Have `branch` track a remote that does not answer.
+async fn lose_the_remote<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<()> {
     let lost = Tracking {
         resolved: Some(Resolved {
             at: None,
@@ -453,13 +456,95 @@ async fn it_does_not_skip_what_it_could_not_ask_for() -> Result<()> {
         synced: vec![],
     };
     let checkpoint = branch.tracking().checkpoint();
-    checkpoint.publish(lost, &session).await?;
-    let said = prove(&branch, &session, &space.did(), &holder.did()).await?;
+    checkpoint.publish(lost, session).await?;
+    Ok(())
+}
+
+/// With the remote away, values held nowhere take nothing from a grant that is
+/// held here, met before them or after them, and refuse as with it there:
+/// nobody is asked for them. A replica that does not hold the tree itself
+/// says that its store does not answer, and not that nothing proves the claim.
+#[dialog_common::test]
+async fn it_asks_nobody_for_what_it_skips() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let space = Ed25519Signer::generate().await?;
+    let holder = Ed25519Signer::generate().await?;
+    for before in [true, false] {
+        let branch = open(&session, &peer).await?;
+        let sound = grant(&space, &holder, Subject::Specific(space.did()), None).await?;
+        let entity = retain(&branch, &session, &sound).await?;
+        let of = beside(before)?;
+        let facts = Bad::IssuerGone.facts(&of, &space.did(), &holder.did())?;
+        plant(&branch, &session, &facts).await?;
+        lose_the_remote(&branch, &session).await?;
+        let proof = prove(&branch, &session, &space.did(), &holder.did()).await?;
+        assert_eq!(certificates(&proof?), [cid(&sound)], "met first: {before}");
+
+        let facts = Bad::BoundGone.facts(&entity, &space.did(), &holder.did())?;
+        plant(&branch, &session, &facts).await?;
+        let said = prove(&branch, &session, &space.did(), &holder.did()).await?;
+        assert!(
+            matches!(&said, Err(AuthorizeError::UnprovenSubject { .. })),
+            "{:?}",
+            said.err()
+        );
+    }
+
+    let served = Served::new(test_session_with_peer().await).await?;
+    let sound = grant(&space, &holder, Subject::Specific(space.did()), None).await?;
+    retain(&served.upstream, &served.operator, &sound).await?;
+    let push = served.upstream.push().perform(&served.operator);
+    push.await?.context("push")?;
+    let bare = served.replica(&session, &peer).await?;
+    lose_the_remote(&bare, &session).await?;
+    let said = prove(&bare, &session, &space.did(), &holder.did()).await?;
     assert!(
         matches!(&said, Err(AuthorizeError::Malformed { detail }) if detail.contains("offline")),
         "the store's own answer: {:?}",
         said.err()
     );
+    Ok(())
+}
+
+/// A command too large for its key serves the claims it covers and no other,
+/// and nobody is asked for it: the digest in the key tells which it is.
+#[dialog_common::test]
+async fn it_proves_by_a_command_too_large_for_its_key() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let branch = open(&session, &peer).await?;
+    let space = Ed25519Signer::generate().await?;
+    let holder = Ed25519Signer::generate().await?;
+    let long = "x".repeat(5_000);
+    let granted = vec!["storage".to_string(), long.clone()];
+    let delegation = DelegationBuilder::new()
+        .issuer(Signer::from(space.clone()))
+        .audience(&holder)
+        .subject(Subject::Specific(space.did()))
+        .command(granted.clone())
+        .try_build()
+        .await?;
+    let sound = UcanDelegation::new(DelegationChain::new(delegation));
+    retain(&branch, &session, &sound).await?;
+
+    let below = [granted.clone(), vec!["get".to_string()]].concat();
+    let beside = vec!["storage".to_string(), format!("{long}y")];
+    let above = vec!["storage".to_string()];
+    let claims = [
+        (granted, true),
+        (below, true),
+        (beside, false),
+        (above, false),
+    ];
+    for (claimed, proven) in claims {
+        let mut scope = storage(&space.did());
+        scope.command = Command(claimed);
+        let walk = branch.delegations().prove(holder.did(), scope);
+        match walk.perform(&session).await {
+            Ok(proof) if proven => assert_eq!(certificates(&proof), [cid(&sound)]),
+            Err(AuthorizeError::UnprovenSubject { .. }) if !proven => {}
+            said => anyhow::bail!("to be proven: {proven}: {:?}", said.err()),
+        }
+    }
     Ok(())
 }
 
@@ -505,10 +590,13 @@ async fn it_proves_no_more_and_no_less_than_without_what_it_skips() -> Result<()
             let made = grant(&people[from], &people[to], subject, ended).await?;
             let entity = retain(&marred, &session, &made).await?;
             let retracted = chance.below(6) == 0;
+            let mut spoiled = false;
             if chance.below(3) == 0 {
                 let bad = Bad::ON_A_GRANT[chance.below(3) as usize];
                 planted.extend(bad.facts(&entity, &space.did(), &people[to].did())?);
-            } else {
+                spoiled = bad.mars();
+            }
+            if !spoiled {
                 retain(&clean, &session, &made).await?;
                 if retracted {
                     let retract = clean.delegations().retract(made.clone());
@@ -555,6 +643,70 @@ async fn it_proves_no_more_and_no_less_than_without_what_it_skips() -> Result<()
     Ok(())
 }
 
+/// A repository served at a site, and a branch of its owner's that pushes to
+/// it.
+struct Served<S: PeerSpace> {
+    operator: Peer<S, Session>,
+    repository: Repository<SignerCredential>,
+    address: SiteAddress,
+    upstream: Branch,
+}
+
+impl<S: PeerSpace> Served<S> {
+    async fn new((operator, profile): (Peer<S, Session>, Peer<S>)) -> Result<Self> {
+        let repository = profile
+            .space(unique_name("unread-delegation"))
+            .create()
+            .perform(&operator)
+            .await?;
+        let location = Location::new(Directory::Temp, unique_name("unread-delegation"));
+        let site = FileSystem::open(&location).await?;
+        repository
+            .did()
+            .credential()
+            .key("self")
+            .save(Credential::Signer(repository.credential().clone()))
+            .perform(&site)
+            .await?;
+        let address = SiteAddress::Fs(FsAddress::new(location));
+        let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
+        let upstream = repository.branch("main").open().perform(&operator).await?;
+        let served = remote.branch("main").open().perform(&operator).await?;
+        upstream.set_upstream(served).perform(&operator).await?;
+        Ok(Self {
+            operator,
+            repository,
+            address,
+            upstream,
+        })
+    }
+
+    /// A replica of `peer`'s that adopted the head and holds nothing of it.
+    async fn replica(&self, session: &Peer<S, Session>, peer: &Peer<S>) -> Result<Branch> {
+        let access = self
+            .repository
+            .access()
+            .claim(&self.repository)
+            .delegate(peer.did())
+            .perform(&self.operator)
+            .await?;
+        peer.access().save(access).perform(session).await?;
+        let replica = peer
+            .space(unique_name("replica"))
+            .open()
+            .perform(session)
+            .await?;
+        let of = self.repository.did();
+        let origin = connect("origin", self.address.clone(), of, session).await?;
+        let branch = replica.branch("main").open().perform(session).await?;
+        let tracked = origin.branch("main").open().perform(session).await?;
+        branch.set_upstream(tracked).perform(session).await?;
+        let pull = branch.pull(Download::MinimalRanges).perform(session);
+        pull.await?.context("the replica adopts the head")?;
+        Ok(branch)
+    }
+}
+
 /// A proof on a replica that holds nothing of the branch yet, where nothing
 /// is wrong, takes the trips of the reads it is made of and none more: for
 /// each link the grants of its audience, and then what the grant says. Both
@@ -565,58 +717,22 @@ where
     Make: Fn() -> Made,
     Made: Future<Output = Result<(Peer<S, Session>, Peer<S>)>>,
 {
-    let (operator, profile) = peers().await?;
-    let repository = profile
-        .space(unique_name("unread-delegation"))
-        .create()
-        .perform(&operator)
-        .await?;
-    let location = Location::new(Directory::Temp, unique_name("unread-delegation"));
-    let site = FileSystem::open(&location).await?;
-    repository
-        .did()
-        .credential()
-        .key("self")
-        .save(Credential::Signer(repository.credential().clone()))
-        .perform(&site)
-        .await?;
-    let address = SiteAddress::Fs(FsAddress::new(location));
-    let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
-    let upstream = repository.branch("main").open().perform(&operator).await?;
-    let served = remote.branch("main").open().perform(&operator).await?;
-    upstream.set_upstream(served).perform(&operator).await?;
+    let served = Served::new(peers().await?).await?;
+    let (upstream, operator) = (&served.upstream, &served.operator);
     let space = Ed25519Signer::generate().await?;
     let device = Ed25519Signer::generate().await?;
     let key = Ed25519Signer::generate().await?;
     let root = grant(&space, &device, Subject::Specific(space.did()), None).await?;
-    let root = (device.did(), retain(&upstream, &operator, &root).await?);
+    let root = (device.did(), retain(upstream, operator, &root).await?);
     let leaf = grant(&device, &key, Subject::Any, None).await?;
-    let leaf = (key.did(), retain(&upstream, &operator, &leaf).await?);
-    upstream.push().perform(&operator).await?.context("push")?;
+    let leaf = (key.did(), retain(upstream, operator, &leaf).await?);
+    upstream.push().perform(operator).await?.context("push")?;
 
     for links in [vec![root.clone()], vec![leaf, root]] {
         let mut trips = Vec::new();
         for walks in [false, true] {
             let (session, peer) = peers().await?;
-            let access = repository
-                .access()
-                .claim(&repository)
-                .delegate(peer.did())
-                .perform(&operator)
-                .await?;
-            peer.access().save(access).perform(&session).await?;
-            let replica = peer
-                .space(unique_name("replica"))
-                .open()
-                .perform(&session)
-                .await?;
-            let origin = connect("origin", address.clone(), repository.did(), &session).await?;
-            let branch = replica.branch("main").open().perform(&session).await?;
-            let tracked = origin.branch("main").open().perform(&session).await?;
-            branch.set_upstream(tracked).perform(&session).await?;
-            let pull = branch.pull(Download::MinimalRanges).perform(&session);
-            pull.await?.context("the replica adopts the head")?;
-
+            let branch = served.replica(&session, &peer).await?;
             let env = Counting::new(session);
             let read = async {
                 if walks {
@@ -649,4 +765,272 @@ where
 #[dialog_common::test]
 async fn it_proves_in_the_trips_its_reads_take() -> Result<()> {
     assert_trips(|| async { Ok(test_session_with_peer().await) }).await
+}
+
+/// Values held nowhere cost no trip, whatever the walk ends with. Envelopes
+/// held nowhere cost a refusal a few for all of them, and not one for each.
+#[dialog_common::test]
+async fn it_asks_for_what_it_needs_and_no_more() -> Result<()> {
+    let served = Served::new(test_session_with_peer().await).await?;
+    let space = Ed25519Signer::generate().await?;
+    let [holder, other] = [
+        Ed25519Signer::generate().await?,
+        Ed25519Signer::generate().await?,
+    ];
+    let sound = grant(&space, &holder, Subject::Specific(space.did()), None).await?;
+    retain(&served.upstream, &served.operator, &sound).await?;
+    let push = served.upstream.push().perform(&served.operator);
+    push.await?.context("push")?;
+
+    for envelopes in [false, true] {
+        for count in [1, 64] {
+            let (session, peer) = test_session_with_peer().await;
+            let branch = served.replica(&session, &peer).await?;
+            let mut facts = Vec::new();
+            for at in 0..count {
+                for to in [&holder, &other] {
+                    // After the sound grant in the order of the walk.
+                    let hash = NodeHash::hash(format!("{at} {}", to.did()).as_bytes());
+                    let of: Entity = match envelopes {
+                        true => Entity::from_blob(hash.as_bytes())?,
+                        false => format!("asset:z{at}").parse()?,
+                    };
+                    let mut record = Bad::IssuerGone.facts(&of, &space.did(), &to.did())?;
+                    if envelopes {
+                        record[1].is = Value::String(space.did().to_string());
+                        // Only an envelope that the tree gives a size is
+                        // asked for.
+                        record.push(Asset::stored(*hash.as_bytes(), 300).fact()?);
+                    }
+                    facts.extend(record);
+                }
+            }
+            plant(&branch, &session, &facts).await?;
+            let env = Counting::new(session);
+            for (principal, warm) in [(&holder, false), (&holder, true), (&other, true)] {
+                let walk = branch.delegations();
+                let walk = walk.prove(principal.did(), storage(&space.did()));
+                env.reset();
+                let (said, rounds) = env.rounds(Order::Together, walk.perform(&env)).await;
+                let trips = env.fetch_chain();
+                let case = format!("{count} records, envelopes: {envelopes}, warm: {warm}");
+                match said {
+                    Ok(proof) => assert_eq!(certificates(&proof), [cid(&sound)], "{case}"),
+                    Err(AuthorizeError::UnprovenSubject { .. }) => {}
+                    Err(error) => anyhow::bail!("{case}: {error}"),
+                }
+                if !envelopes {
+                    // A cold proof fetches the envelope that proves it.
+                    assert_eq!(trips, u64::from(!warm), "{case}: {rounds:?}");
+                } else if principal.did() == other.did() {
+                    // The first alone, and the others in turns of `WIDTH`.
+                    let most = if count == 1 { 1 } else { 6 };
+                    assert!((1..=most).contains(&trips), "{case}: {trips}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Retain a chain of grants from `from` to `to` over `between`.
+async fn link<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    from: &Ed25519Signer,
+    between: &[Ed25519Signer],
+    to: &Ed25519Signer,
+) -> Result<()> {
+    let mut issuer = from;
+    for audience in between.iter().chain([to]) {
+        let made = grant(issuer, audience, Subject::Any, None).await?;
+        retain(branch, session, &made).await?;
+        issuer = audience;
+    }
+    Ok(())
+}
+
+async fn signers(count: usize) -> Result<Vec<Ed25519Signer>> {
+    let mut signers = Vec::new();
+    for _ in 0..count {
+        signers.push(Ed25519Signer::generate().await?);
+    }
+    Ok(signers)
+}
+
+/// A chain of ten links proves a claim and one of eleven does not. A holder
+/// reached over a long way and a short one is proven by the short one,
+/// whichever was retained first, also where the long way alone is too long.
+#[dialog_common::test]
+async fn it_proves_by_the_shortest_way() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    for (links, proven) in [(10, true), (11, false)] {
+        let branch = open(&session, &peer).await?;
+        let ends = signers(2).await?;
+        let between = signers(links - 1).await?;
+        link(&branch, &session, &ends[0], &between, &ends[1]).await?;
+        let said = prove(&branch, &session, &ends[0].did(), &ends[1].did()).await?;
+        match said {
+            Ok(proof) if proven => assert_eq!(certificates(&proof).len(), links),
+            Err(AuthorizeError::UnprovenSubject { .. }) if !proven => {}
+            said => anyhow::bail!("{links} links: {:?}", said.err()),
+        }
+    }
+    // From the space to `middle` in four links; from there to the holder in
+    // eight or in two.
+    for short_first in [true, false] {
+        for _ in 0..4 {
+            let branch = open(&session, &peer).await?;
+            let ends = signers(3).await?;
+            let [space, middle, holder] = &ends[..] else {
+                anyhow::bail!("three ends")
+            };
+            link(&branch, &session, space, &signers(3).await?, middle).await?;
+            let mut ways = [1, 7];
+            if !short_first {
+                ways.reverse();
+            }
+            for between in ways {
+                link(&branch, &session, middle, &signers(between).await?, holder).await?;
+            }
+            let proof = prove(&branch, &session, &space.did(), &holder.did()).await??;
+            assert_eq!(certificates(&proof).len(), 6);
+        }
+    }
+    Ok(())
+}
+
+/// Whether a way of at most `links` of `grants` leads from principal `from` to
+/// principal 0, trying every one that meets nobody twice.
+fn reaches(grants: &[(usize, usize, bool)], from: usize, met: &[usize], links: usize) -> bool {
+    links > 0
+        && grants.iter().any(|(issuer, audience, serves)| {
+            *serves
+                && *audience == from
+                && !met.contains(issuer)
+                && (*issuer == 0
+                    || reaches(grants, *issuer, &[met, &[*issuer]].concat(), links - 1))
+        })
+}
+
+/// Random delegations among six principals, with other commands, other
+/// subjects and other ends: a claim is proven where trying every way through
+/// them proves it, and nowhere else.
+#[dialog_common::test]
+async fn it_proves_what_trying_every_way_proves() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let mut chance = Chance(0x2545_f491_4f6c_dd1d);
+    let (mut proven, mut refused) = (0, 0);
+    let ends = [
+        None,
+        None,
+        Some(now()? + 100_000),
+        Some(now()? + 900),
+        Some(now()? + 30),
+        Some(now()? - 3600),
+    ];
+    for round in 0..40 {
+        let branch = open(&session, &peer).await?;
+        let people = signers(6).await?;
+        let other = Ed25519Signer::generate().await?;
+        let mut grants = Vec::new();
+        for _ in 0..6 + chance.below(10) {
+            let from = chance.below(6) as usize;
+            let to = 1 + chance.below(5) as usize;
+            if from == to {
+                continue;
+            }
+            let (command, covers) = [
+                (vec![], true),
+                (vec!["storage"], true),
+                (vec!["storage"], true),
+                (vec!["storage", "get"], false),
+                (vec!["memory"], false),
+            ][chance.below(5) as usize]
+                .clone();
+            let (subject, ours) = match chance.below(6) {
+                0 => (Subject::Specific(other.did()), false),
+                1 | 2 => (Subject::Specific(people[0].did()), true),
+                _ => (Subject::Any, true),
+            };
+            let end = ends[chance.below(6) as usize];
+            let builder = DelegationBuilder::new()
+                .issuer(Signer::from(people[from].clone()))
+                .audience(&people[to])
+                .subject(subject)
+                .command(command.into_iter().map(String::from).collect());
+            let delegation = match end {
+                Some(at) => {
+                    let at = Timestamp::try_from(at as i128)?;
+                    builder.expiration(at).try_build().await?
+                }
+                None => builder.try_build().await?,
+            };
+            let made = UcanDelegation::new(DelegationChain::new(delegation));
+            retain(&branch, &session, &made).await?;
+            // The claim is for the next minute.
+            let lasts = end.is_none_or(|end| end > now().unwrap_or_default() + 60);
+            grants.push((from, to, covers && ours && lasts));
+        }
+        for (at, person) in people.iter().enumerate().skip(1) {
+            let said = prove(&branch, &session, &people[0].did(), &person.did()).await?;
+            match (said, reaches(&grants, at, &[at], 10)) {
+                (Ok(proof), true) => {
+                    proven += 1;
+                    let links = proof.proofs();
+                    assert_eq!(
+                        links.first().map(|link| link.issuer()),
+                        Some(&people[0].did())
+                    );
+                    assert_eq!(
+                        links.last().map(|link| link.audience()),
+                        Some(&person.did())
+                    );
+                    for pair in links.windows(2) {
+                        assert_eq!(pair[0].audience(), pair[1].issuer(), "round {round}");
+                    }
+                }
+                (Err(AuthorizeError::UnprovenSubject { .. }), false) => refused += 1,
+                (said, expected) => anyhow::bail!(
+                    "round {round}: to be proven: {expected}, {:?}: {grants:?}",
+                    said.err()
+                ),
+            }
+        }
+    }
+    ensure!(proven > 20 && refused > 20, "{proven} {refused}");
+    Ok(())
+}
+
+/// A refusal reads each audience once and each delegation once, however many
+/// ways lead through them.
+#[dialog_common::test]
+async fn it_reads_each_delegation_once() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let mut asked = Vec::new();
+    for ways in [false, true] {
+        let branch = open(&session, &peer).await?;
+        let space = Ed25519Signer::generate().await?;
+        let people = signers(7).await?;
+        for (from, issuer) in people.iter().enumerate() {
+            for (to, audience) in people.iter().enumerate() {
+                // Either everyone grants everyone, or the first one everyone
+                // and nobody else anything that is not to the first.
+                if from != to && (ways || from == 0 || to == 0) {
+                    let made = grant(issuer, audience, Subject::Any, None).await?;
+                    retain(&branch, &session, &made).await?;
+                }
+            }
+        }
+        let env = Counting::new(session.clone());
+        let walk = branch
+            .delegations()
+            .prove(people[0].did(), storage(&space.did()));
+        let said = walk.perform(&env).await;
+        assert!(matches!(said, Err(AuthorizeError::UnprovenSubject { .. })));
+        asked.push(env.count("blob::Read"));
+    }
+    // Everyone is met from the first one, so no other grant's envelope is read.
+    assert_eq!(asked, [6, 6]);
+    Ok(())
 }

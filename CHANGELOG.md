@@ -2953,12 +2953,13 @@ finish reading.
 
 ### A delegation this replica cannot read costs itself and no other
 
-[#2076](https://github.com/dialog-db/dialog-db/pull/2076), for [#2061](https://github.com/dialog-db/dialog-db/issues/2061).
+[#2076](https://github.com/dialog-db/dialog-db/pull/2076), for [#2061](https://github.com/dialog-db/dialog-db/issues/2061) and [#2091](https://github.com/dialog-db/dialog-db/issues/2091).
 
 A peer, or a newer release, can store a fact on a delegation that this replica
 cannot use: text that is not UTF-8, a value no store holds, an issuer that is no
 DID. `Delegations::prove` stopped at the first one it met, though another grant
-proved the claim.
+proved the claim. It also followed every way through the delegations, so that 64
+sound ones could hold up a refusal for half a minute.
 
 What this changes for you:
 
@@ -2966,9 +2967,16 @@ What this changes for you:
   answers `AuthorizeError::UnprovenSubject`, where it was `Malformed`.
 - `issued_by` and `issued_to` pass over such a fact, and `retained` finds a
   certificate behind one.
-- A store that does not answer is an error, as before.
+- `prove` reads the `dialog.ucan/*` facts of a delegation and nothing else on its
+  entity, and fetches no value too large for its key. Such a value costs no round
+  trip, whether a remote holds it or not.
+- `prove` expands each audience once, the shortest chains first. The verdict is
+  the same. Where several chains prove a claim, the one it returns can be
+  another than before, and with it the time the proof holds for.
+- A store that does not answer for the tree is an error, as before.
 
-Why: one bad fact may not take every grant of a holder away.
+Why: what one peer writes may not take the grants of a holder away, or the time to
+prove them.
 
 ### A commit lands on a head whose revision record cannot be read
 
