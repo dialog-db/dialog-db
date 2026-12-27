@@ -127,9 +127,9 @@ the app reads in place cannot be told from one that failed.
 - Nothing stored is rewritten, and no fact is stored in a new form.
 - A rule that retracts a number through a claim of a number type is stored with
   that type, so it is another rule than the one an earlier release stored for
-  the same document. An effect submitted again under its name replaces the
-  earlier one. An `induce` with no name submitted again stands beside it:
-  retract the earlier one.
+  the same document. An effect or an `induce` submitted again stands beside the
+  earlier one, under the same name too, and both fire: retract the earlier one
+  first.
 - A rule stored before that retracts a number written out says the type the
   number was spelled in, `natural` for a `4`, and is now retracted through
   that. An older release retracts the number the rule names, as it did.
