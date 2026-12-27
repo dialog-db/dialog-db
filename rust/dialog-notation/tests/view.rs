@@ -1957,16 +1957,16 @@ async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
 /// A page that shows a channel, and the channel's messages: in a log by
 /// key, and as a set.
 const CHANNELS: &str = r#"
-    (claim (:page/shows entity) {:the :xyz.page/shows :cardinality :one})
-    (claim (:page/title text) {:the :xyz.page/title :cardinality :one})
-    (claim (:page/room {text entity}) {:the :xyz.page.room :cardinality :one})
-    (claim (:room/name text) {:the :xyz.room/name :cardinality :one})
-    (claim (:room/log {text entity}) {:the :xyz.room.log :cardinality :one})
-    (claim (:room/message* entity) :xyz.room/message)
-    (claim (:message/text text) {:the :xyz.message/text :cardinality :one})
-    (claim (:message/by entity) {:the :xyz.message/by :cardinality :one})
-    (claim (:message/tag* text) :xyz.message/tag)
-    (claim (:page/view {:html any}) {:the :xyz.page/view})"#;
+    (claim :page/shows :the xyz.page/shows :as entity)
+    (claim :page/title :the xyz.page/title :as text)
+    (claim :page/room :the xyz.page.room :as {text entity})
+    (claim :room/name :the xyz.room/name :as text)
+    (claim :room/log :the xyz.room.log :as {text entity})
+    (claim :room/message* :the xyz.room/message :as entity)
+    (claim :message/text :the xyz.message/text :as text)
+    (claim :message/by :the xyz.message/by :as entity)
+    (claim :message/tag* :the xyz.message/tag :as text)
+    (claim :page/view :the xyz.page/view :as {:html any})"#;
 
 /// A branch with two rooms on a page, the second empty, and the first
 /// shown: its log holds "two", "one" and "two" by key.

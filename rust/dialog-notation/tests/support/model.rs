@@ -42,19 +42,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// What the model and the tests beside it read.
 pub const DOC: &str = r#"
-    (claim (:s/title text) {:the :xyz.s/title :cardinality :one})
-    (claim (:s/one entity) {:the :xyz.s/one :cardinality :one})
-    (claim (:s/by entity) {:the :xyz.s/by :cardinality :one})
-    (claim (:s/inside entity) {:the :xyz.s/inside :cardinality :one})
-    (claim (:s/name text) {:the :xyz.s/name :cardinality :one})
-    (claim (:s/at text) {:the :xyz.s/at :cardinality :one})
-    (claim (:s/has* entity) :xyz.s/has)
-    (claim (:s/to* entity) :xyz.s/to)
-    (claim (:s/block* entity) :xyz.s/block)
-    (claim (:s/tag* text) :xyz.s/tag)
-    (claim (:s/log {text entity}) {:the :xyz.s.log :cardinality :one})
-    (claim (:s/label {text text}) {:the :xyz.s.label :cardinality :one})
-    (claim (:s/view {:html any}) {:the :xyz.s/view})"#;
+    (claim :s/title :the xyz.s/title :as text)
+    (claim :s/one :the xyz.s/one :as entity)
+    (claim :s/by :the xyz.s/by :as entity)
+    (claim :s/inside :the xyz.s/inside :as entity)
+    (claim :s/name :the xyz.s/name :as text)
+    (claim :s/at :the xyz.s/at :as text)
+    (claim :s/has* :the xyz.s/has :as entity)
+    (claim :s/to* :the xyz.s/to :as entity)
+    (claim :s/block* :the xyz.s/block :as entity)
+    (claim :s/tag* :the xyz.s/tag :as text)
+    (claim :s/log :the xyz.s.log :as {text entity})
+    (claim :s/label :the xyz.s.label :as {text text})
+    (claim :s/view :the xyz.s/view :as {:html any})"#;
 
 /// The view of the one page there is.
 const ASK: &str = "(select (page:1 :s/view {:html ?view}))";

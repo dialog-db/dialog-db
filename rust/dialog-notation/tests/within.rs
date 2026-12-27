@@ -226,10 +226,10 @@ async fn it_points_a_keyed_read_collecting_its_value_at_the_named_read() -> Resu
 async fn it_counts_a_member_of_the_read_that_binds_the_row() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let defined = r#"
-        (claim (:c/x text) :app.c/x)
-        (claim (:c/y* text) :app.c/y)
-        (concept (?t :c/req* {:x ?x :y ?y}) (?t :c/x ?x) (?t :c/y* ?y))
-        (concept (?t :c/r {:x ?x :all (count ?y)}) (?t :c/x ?x) (?t :c/req* {:x ?x :y ?y}))
+        (claim :c/x :the app.c/x :as text)
+        (claim :c/y* :the app.c/y :as text)
+        (assert (?t :c/req* {:x ?x :y ?y}) (?t :c/x ?x) (?t :c/y* ?y))
+        (assert (?t :c/r {:x ?x :all (count ?y)}) (?t :c/x ?x) (?t :c/req* {:x ?x :y ?y}))
         (assert (t:1 :c/x "a"))
         (assert (t:1 :c/y* "p"))
         (assert (t:1 :c/y* "q"))
