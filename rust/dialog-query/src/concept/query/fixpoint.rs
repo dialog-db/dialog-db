@@ -58,7 +58,7 @@ use super::growth::{
 use super::nesting::Descent;
 use super::rules::Installed;
 use super::turn::Turn;
-use super::{ConceptQuery, Election, Reader};
+use super::{ConceptQuery, Election};
 use crate::attribute::layer::{HeadLayer, layer_slot};
 use crate::attribute::{LayersRead, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
@@ -1708,7 +1708,7 @@ fn in_component(
         Premise::Unless(Negation(Proposition::Concept(query))) => (query.clone(), true, true),
         Premise::Assert(Proposition::Attribute(read)) => match read.relation_read() {
             Some((query, ranking)) => {
-                let plain = query.asks(ranking.as_ref(), Reader::Within).is_none();
+                let plain = query.asks(ranking.as_ref()).is_none();
                 (query, false, plain)
             }
             None => return Ok(None),

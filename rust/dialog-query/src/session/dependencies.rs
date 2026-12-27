@@ -73,7 +73,7 @@ use crate::attribute::layer::HeadLayer;
 use crate::attribute::{LayersRead, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::rules::held_as;
-use crate::concept::query::{ConceptQuery, ConceptRules, Installed, Reader};
+use crate::concept::query::{ConceptQuery, ConceptRules, Installed};
 use crate::constraint::Constraint;
 use crate::corpus::CorpusRelation;
 use crate::error::EvaluationError;
@@ -308,16 +308,13 @@ pub enum QuarantineReason {
         /// The greater of the two.
         found: Type,
     },
-    /// A rule reads a relation on a cycle of rules, its own or another, and
-    /// asks of its facts what the rows of a cycle do not keep, so every read of
-    /// what it concludes would fail.
+    /// A rule reads a relation on its own cycle of rules, and asks of its facts
+    /// what the rows of a cycle do not keep, so every read of what it concludes
+    /// would fail.
     ///
-    /// Where that rule is one of the cycle, the last installed of the cycle is
-    /// set aside, and of one install the one of the greatest identity: a rule
-    /// that answered is not set aside for a later one. Where it is outside the
-    /// cycle it is set aside itself, whichever was installed first: a read of
-    /// the cycle's relations reaches no rule outside, so any other choice would
-    /// have the relation answer one thing by itself and another to that rule.
+    /// The last installed of the cycle is set aside, and of one install the
+    /// one of the greatest identity: a rule that answered is not set aside for
+    /// a later one.
     Unkept {
         /// The relation read.
         relation: Entity,
@@ -325,13 +322,9 @@ pub enum QuarantineReason {
         asked: FactDetail,
         /// The concepts of the relation's cycle, sorted.
         cycle: Vec<Entity>,
-        /// Where the rule set aside is one of the cycle, the identities the
-        /// rule that asks is held under, sorted. None where it asks itself.
+        /// The identities the rule that asks is held under, sorted. None where
+        /// the rule set aside asks itself.
         by: Vec<Entity>,
-        /// Where the rule set aside asks from outside the cycle, the
-        /// identities the rule that closed the cycle is held under, sorted: the
-        /// first to, of those installed. None where it is one of the cycle.
-        closed_by: Vec<Entity>,
     },
     /// The rule makes values, and an evaluation of its recursion left it out
     /// as more rows were made than a read may
@@ -554,18 +547,17 @@ fn typed_reads(rule: &DeductiveRule) -> Vec<(Entity, Type)> {
 /// cycle is set aside over, unless it already tests absence.
 fn attribute_edges(read: &crate::AttributeQuery, polarity: Polarity) -> [Option<Edge>; 2] {
     let relation = read.relation_read().map(|(query, ranking)| {
-        let polarity =
-            if polarity.tests_absence() || query.asks(ranking.as_ref(), Reader::Within).is_none() {
-                polarity
-            } else {
-                Polarity::Unkept
-            };
+        let polarity = if polarity.tests_absence() || query.asks(ranking.as_ref()).is_none() {
+            polarity
+        } else {
+            Polarity::Unkept
+        };
         (query.predicate, By::Attribute, polarity)
     });
     let collection = read
         .unrewritten_collection_read()
         .map(|(query, ranking, _)| {
-            let asks = query.asks(ranking.as_ref(), Reader::Within).is_some();
+            let asks = query.asks(ranking.as_ref()).is_some();
             let polarity = match polarity.tests_absence() {
                 true => polarity,
                 false if asks => Polarity::Unkept,
@@ -578,9 +570,9 @@ fn attribute_edges(read: &crate::AttributeQuery, polarity: Polarity) -> [Option<
 }
 
 /// Each relation or keyed collection `rule` asks what no row of a cycle
-/// keeps, with what it asks, were it on a cycle and the rule `reader`. A read
-/// of an entry that asks is one of the entry's relation and of the collection.
-fn unkept(rule: &DeductiveRule, reader: Reader) -> Vec<(Node, FactDetail)> {
+/// keeps, with what it asks, were the rule one of its cycle. A read of an
+/// entry that asks is one of the entry's relation and of the collection.
+fn unkept(rule: &DeductiveRule) -> Vec<(Node, FactDetail)> {
     rule.analysis()
         .premises()
         .filter_map(|premise| match premise {
@@ -596,7 +588,7 @@ fn unkept(rule: &DeductiveRule, reader: Reader) -> Vec<(Node, FactDetail)> {
         })
         .flatten()
         .filter_map(|(query, ranking)| {
-            let asked = query.asks(ranking.as_ref(), reader)?;
+            let asked = query.asks(ranking.as_ref())?;
             Some((
                 Node::Concept(ProgramAnalysis::node(&query.predicate)),
                 asked,
@@ -1717,16 +1709,10 @@ impl Graph {
         tests
     }
 
-    /// The rules that ask what no row of a cycle keeps
-    /// ([`QuarantineReason::Unkept`]), of those not `set_aside`: each asks
-    /// it, as `reader`, of a relation on a cycle. The newest last, and of one
-    /// install the one of the greatest identity.
-    fn asking(
-        &self,
-        reader: Reader,
-        rules: &[RuleEdges<'_>],
-        set_aside: &HashSet<Entity>,
-    ) -> Vec<Asking> {
+    /// The rules that ask of a relation of their own cycle what no row of it
+    /// keeps ([`QuarantineReason::Unkept`]), of those not `set_aside`. The
+    /// newest last, and of one install the one of the greatest identity.
+    fn asking(&self, rules: &[RuleEdges<'_>], set_aside: &HashSet<Entity>) -> Vec<Asking> {
         let recursive = self.recursive();
         if recursive.is_empty() {
             return Vec::new();
@@ -1745,10 +1731,10 @@ impl Graph {
                 continue;
             }
             let here = component(&rule.concept);
-            let asks = unkept(source, reader).into_iter().find(|(read, _)| {
+            let asks = unkept(source).into_iter().find(|(read, _)| {
                 recursive.contains(read)
                     && rule.edges.iter().any(|(drawn, _)| drawn == read)
-                    && (component(read) == here) == (reader == Reader::Within)
+                    && component(read) == here
             });
             if let Some(asks) = asks {
                 found.entry((&rule.installed, id)).or_insert(asks);
@@ -1766,47 +1752,6 @@ impl Graph {
             }
         };
         found.into_iter().map(asking).collect()
-    }
-
-    /// Of `asks`, rules that each ask a cycle from outside, those whose cycle
-    /// leads to nothing another of them concludes: no other of them going
-    /// takes it apart. A read of what one of them concludes finds every rule
-    /// its cycle leads to, so what goes is the same for every read, and for
-    /// every replica, whichever was installed first.
-    ///
-    /// Where each waits for another, as rules of several heads may, the last
-    /// installed.
-    fn asking_first(&self, mut asks: Vec<Asking>, rules: &[RuleEdges<'_>]) -> Vec<Asking> {
-        let leads_to = |cycle: &[Node]| {
-            let mut found: HashSet<usize> = HashSet::new();
-            let mut next: Vec<usize> = cycle.iter().map(|node| self.index_of[node]).collect();
-            while let Some(at) = next.pop() {
-                if found.insert(at) {
-                    next.extend(&self.adjacency[at]);
-                }
-            }
-            found
-        };
-        let first: Vec<bool> = asks
-            .iter()
-            .map(|asking| {
-                let found = leads_to(&asking.cycle);
-                let concludes = |rule: &RuleEdges<'_>| {
-                    let at = self.index_of.get(&rule.concept);
-                    at.is_some_and(|at| found.contains(at))
-                };
-                !asks.iter().any(|other| {
-                    let mut own = rules.iter().filter(|rule| rule.rule() == Some(&other.rule));
-                    other.rule != asking.rule && own.any(concludes)
-                })
-            })
-            .collect();
-        if !first.contains(&true) {
-            return asks.pop().into_iter().collect();
-        }
-        let mut first = first.into_iter();
-        asks.retain(|_| first.next().unwrap_or_default());
-        asks
     }
 
     /// The rules to set aside for giving a relation on a cycle a second
@@ -2215,7 +2160,7 @@ enum Again {
     Aside(Vec<Quarantine>),
 }
 
-/// A rule that asks of a relation on a cycle what its rows do not keep.
+/// A rule that asks of a relation on its cycle what the rows do not keep.
 struct Asking {
     /// The rule, as it is installed for the concept it concludes.
     rule: Entity,
@@ -2243,7 +2188,6 @@ impl Asking {
                 Some(other) if *other != self.rule => self.held,
                 _ => Vec::new(),
             },
-            closed_by: Vec::new(),
         }
     }
 }
@@ -2325,33 +2269,6 @@ fn judged(
 /// The rules `quarantined` sets aside.
 fn out_of(quarantined: &[Quarantine]) -> HashSet<Entity> {
     quarantined.iter().map(|aside| aside.rule.clone()).collect()
-}
-
-/// The rules of `cycle` that read it, but those `set_aside`, in the order they
-/// were installed, and of one install in that of their identities.
-fn feeding_in_turn(
-    rules: &[RuleEdges<'_>],
-    cycle: &[Node],
-    set_aside: &HashSet<Entity>,
-) -> Vec<Entity> {
-    let on = |node: &Node| cycle.contains(node);
-    let mut last: BTreeMap<&Entity, &Installed> = BTreeMap::new();
-    for rule in rules {
-        if on(&rule.concept)
-            && rule.edges.iter().any(|(read, _)| on(read))
-            && let Some(id) = rule.rule()
-            && !set_aside.contains(id)
-        {
-            let installed = last.entry(id).or_insert(&rule.installed);
-            *installed = (*installed).max(&rule.installed);
-        }
-    }
-    let mut order: Vec<(&Installed, &Entity)> = last
-        .into_iter()
-        .map(|(id, installed)| (installed, id))
-        .collect();
-    order.sort();
-    order.into_iter().map(|(_, id)| id.clone()).collect()
 }
 
 /// The concept `rule`, one of `rules`, is held for: the least, where it is
@@ -2846,23 +2763,19 @@ impl ProgramAnalysis {
     ) -> Self {
         let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
         let program = Program::new(&bundles, &derived);
-        let mut outsiders = HashSet::new();
-        let (mut analysis, has_named) =
-            Self::settled(&program, Draw::Evaluated, Vec::new(), &mut outsiders);
+        let (mut analysis, has_named) = Self::settled(&program, Draw::Evaluated, Vec::new());
         if has_named {
             // A cycle through an absence test is looked for over the reads
             // by name too, first, and the rest is asked of the reads made
             // once its rules are left out. Each turn sets a rule aside or
-            // is the last; one that sets a rule aside for asking a cycle
-            // from outside may take others back.
+            // is the last.
             let mut set_aside = Vec::new();
-            outsiders.clear();
             loop {
-                let (named, _) = Self::settled(&program, Draw::Named, set_aside, &mut outsiders);
-                let known = out_of(&named.quarantined);
+                let (named, _) = Self::settled(&program, Draw::Named, set_aside);
+                let known = named.quarantined.len();
                 let evaluated = named.quarantined.clone();
-                (analysis, _) = Self::settled(&program, Draw::Evaluated, evaluated, &mut outsiders);
-                if out_of(&analysis.quarantined) == known {
+                (analysis, _) = Self::settled(&program, Draw::Evaluated, evaluated);
+                if analysis.quarantined.len() == known {
                     analysis.edges = named.edges;
                     analysis.absences = named.absences;
                     analysis.violations = named.violations;
@@ -2888,20 +2801,11 @@ impl ProgramAnalysis {
     /// analysed by their entries anew, since it may have been the one that
     /// put the collection on a cycle. Each pass folds at least one more
     /// collection or sets aside at least one more rule, so the passes end.
-    ///
-    /// `outsiders` are those of `set_aside` that ask a cycle from outside it
-    /// what its rows do not keep, and are given the ones found. A pass that
-    /// finds one judges every other rule anew, and finds each once.
-    fn settled(
-        program: &Program<'_, '_>,
-        draw: Draw,
-        set_aside: Vec<Quarantine>,
-        outsiders: &mut HashSet<Entity>,
-    ) -> (Self, bool) {
+    fn settled(program: &Program<'_, '_>, draw: Draw, set_aside: Vec<Quarantine>) -> (Self, bool) {
         let mut whole: HashSet<Entity> = HashSet::new();
         let mut set_aside = set_aside;
         loop {
-            match Self::analyze_entries(program, &whole, draw, &set_aside, outsiders) {
+            match Self::analyze_entries(program, &whole, draw, &set_aside) {
                 Ok(settled) => return settled,
                 Err(Again::Whole(folded)) => whole.extend(folded),
                 Err(Again::Aside(quarantined)) => {
@@ -3095,7 +2999,6 @@ impl ProgramAnalysis {
         whole: &HashSet<Entity>,
         draw: Draw,
         set_aside: &[Quarantine],
-        outsiders: &mut HashSet<Entity>,
     ) -> Result<(Self, bool), Again> {
         let drawn = program.edges(whole, draw);
         // With no collection whole nothing below asks the program about other
@@ -3157,39 +3060,17 @@ impl ProgramAnalysis {
             })
         };
 
-        // The rules that ask a cycle, as `reader`, what its rows do not keep, in
-        // the program without the rules `aside`, as that program is by itself
-        // where some collection is whole.
-        let asking = |reader: Reader, rules: &mut [RuleEdges<'_>], aside: &HashSet<Entity>| {
+        // The rules that ask their own cycle what its rows do not keep, in the
+        // program without the rules `aside`, as that program is by itself where
+        // some collection is whole.
+        let asking = |rules: &mut [RuleEdges<'_>], aside: &HashSet<Entity>| {
             if whole.is_empty() {
                 let graph = judged(rules, passing, selecting, aside, concluded);
-                return graph.asking(reader, rules, aside);
+                return graph.asking(rules, aside);
             }
             Self::by_themselves(program, draw, aside, Reads::Every, |graph, edges| {
-                graph.asking(reader, &edges.rules, aside)
+                graph.asking(&edges.rules, aside)
             })
-        };
-
-        // Sets the rule that asks a cycle from outside it aside, of the program
-        // without the rules `aside`, and names the rule that closed the cycle.
-        let outside = |asks: Asking, rules: &mut [RuleEdges<'_>], aside: &HashSet<Entity>| {
-            let order = feeding_in_turn(rules, &asks.cycle, aside);
-            let closed_by = closing(&order, |later| {
-                let aside = aside.iter().chain(later).cloned().collect();
-                let found = asking(Reader::Outside, rules, &aside);
-                found.iter().any(|it| it.rule == asks.rule)
-            });
-            let closed_by = closed_by.map(|rule| held_in(rules, &rule));
-            let mut quarantine = Quarantine {
-                held: asks.held.clone(),
-                concept: held_for(rules, &asks.rule),
-                rule: asks.rule.clone(),
-                reason: asks.reason(None),
-            };
-            if let QuarantineReason::Unkept { closed_by: by, .. } = &mut quarantine.reason {
-                *by = closed_by.unwrap_or_default();
-            }
-            quarantine
         };
 
         let mut quarantined: Vec<Quarantine> = set_aside.to_vec();
@@ -3212,47 +3093,16 @@ impl ProgramAnalysis {
                 // No cycle reads itself so; then each relation a cycle
                 // concludes or reads under two types.
                 let typed = typed_recursion(rules, &graph, &aside);
-                let graph = if typed.is_empty() {
-                    graph
-                } else {
-                    // Without them no cycle is typed twice, and there is none
-                    // that was not there with them.
-                    quarantined.extend(typed);
-                    if !whole.is_empty() {
-                        return Err(Again::Aside(quarantined));
-                    }
-                    Graph::of(rules, selecting, &out_of(&quarantined), concluded)
-                };
-                // Last, once the cycles are those reads go through, the rules
-                // outside one that ask it what no row keeps. Each goes itself,
-                // and not the last installed of the cycle: a read of the
-                // cycle's relations reaches no rule outside it, so it would
-                // keep the rule that a read of what is outside leaves out.
-                let asks = match draw {
-                    Draw::Evaluated => graph.asking(Reader::Outside, rules, &out_of(&quarantined)),
-                    Draw::Named => Vec::new(),
-                };
-                if asks.is_empty() {
+                if typed.is_empty() {
                     break graph;
                 }
-                // Those first whose own cycle is there whatever becomes of the
-                // rest.
-                let asks = graph.asking_first(asks, rules);
-                let aside = out_of(&quarantined);
-                let going: Vec<Quarantine> = asks
-                    .into_iter()
-                    .map(|asks| outside(asks, rules, &aside))
-                    .collect();
-                // They go whatever becomes of the rest, and a cycle another
-                // rule was set aside for may be gone with them: the others are
-                // judged anew.
-                outsiders.extend(going.iter().map(|going| going.rule.clone()));
-                quarantined.extend(going);
-                quarantined.retain(|it| outsiders.contains(&it.rule));
+                // Without them no cycle is typed twice, and there is none
+                // that was not there with them.
+                quarantined.extend(typed);
                 if !whole.is_empty() {
                     return Err(Again::Aside(quarantined));
                 }
-                continue;
+                break Graph::of(rules, selecting, &out_of(&quarantined), concluded);
             };
             let members: HashSet<&Node> = cycle.iter().collect();
             let live = |rule: &RuleEdges<'_>| -> Option<Entity> {
@@ -3330,7 +3180,7 @@ impl ProgramAnalysis {
             // what it reads. Then the greatest identity.
             // By the identity alone where a rule asks what no row keeps.
             let asks = feeding.iter().any(|(_, rule)| {
-                let asked = rule.source.map(|source| unkept(source, Reader::Within));
+                let asked = rule.source.map(unkept);
                 let mut asked = asked.into_iter().flatten();
                 asked.any(|(read, _)| members.contains(&read))
             });
@@ -3409,7 +3259,7 @@ impl ProgramAnalysis {
             // whatever else of the cycle tests for absence.
             // Where it asks nothing, the first to with the rules up to it.
             let asking = asks.then_some(()).and_then(|()| {
-                let mut found = graph.asking(Reader::Within, rules, &aside);
+                let mut found = graph.asking(rules, &aside);
                 found.retain(|it| it.rule == rule);
                 if !found.is_empty() || !alone.is_empty() {
                     return found.pop();
@@ -3417,7 +3267,7 @@ impl ProgramAnalysis {
                 let after = order.iter().position(|id| *id == rule);
                 let later = &order[after.map_or(0, |at| at + 1)..];
                 let aside = aside.iter().chain(later).cloned().collect();
-                let mut found = asking(Reader::Within, rules, &aside).into_iter();
+                let mut found = asking(rules, &aside).into_iter();
                 found.find(|it| order.contains(&it.rule))
             });
             quarantined.push(Quarantine {
@@ -3637,10 +3487,9 @@ impl ProgramAnalysis {
     }
 
     /// Whether `rule` asks of a relation it reads what the rows of a cycle do
-    /// not keep, were the rule one of the cycle's: a rule outside it may ask
-    /// some of that ([`QuarantineReason::Unkept`]), and nothing more.
+    /// not keep, were the rule one of the cycle's ([`QuarantineReason::Unkept`]).
     pub fn asks(rule: &DeductiveRule) -> bool {
-        !unkept(rule, Reader::Within).is_empty()
+        !unkept(rule).is_empty()
     }
 
     /// The relations `rule` leads from and to, by name: at least every one
@@ -4640,17 +4489,6 @@ mod tests {
         Some(verdicts)
     }
 
-    /// Whether some rule goes that asks a cycle from outside it: it goes
-    /// though the one that closed the cycle may be installed after it.
-    fn asked_from_outside(rules: &[DeductiveRule]) -> bool {
-        let analysis = analysed(rules).expect("they stand");
-        let mut aside = analysis.quarantined().iter();
-        aside.any(|it| match &it.reason {
-            QuarantineReason::Unkept { cycle, .. } => !cycle.contains(&it.concept),
-            _ => false,
-        })
-    }
-
     /// Some of the rules that go of `rules`, but not all, that stand beside
     /// those that stay: then the rest would have been enough.
     fn gone_for_nothing(rules: &[DeductiveRule]) -> Option<Vec<usize>> {
@@ -4765,8 +4603,7 @@ mod tests {
                     for_nothing.push((program, now.clone(), nothing));
                 }
                 let last = now.pop();
-                // A rule that asks from outside goes for one installed later.
-                if now != before && !asked_from_outside(&rules[..upto]) {
+                if now != before {
                     wrong.push((program, before, now));
                     before = vec![true];
                     break;
@@ -4846,9 +4683,9 @@ mod tests {
             .collect()
     }
 
-    /// Where the entries of a keyed collection are on a cycle and a rule asks
-    /// one of them what no row keeps, it goes if it is outside the cycle, else the
-    /// last installed of the cycle, and no other: whether the cycle is by the
+    /// Where the entries of a keyed collection are on a cycle and a rule of it
+    /// asks one of them what no row keeps, the last installed of the cycle goes,
+    /// and no other: whether the cycle is by the
     /// two entries or by the whole collection. The report names the rule that
     /// asks.
     #[dialog_common::test]
@@ -4862,11 +4699,6 @@ mod tests {
             beside["where"]["cause"] = var("cause");
             vec![read, beside]
         };
-        let any = || {
-            let mut read = entry(var("any"));
-            read["where"]["deduced"] = true.into();
-            vec![read]
-        };
         // By the whole collection `x` reads itself, whatever derives `y`.
         for (back, needs) in [
             (entry(text("y")), &[1usize, 2, 3][..]),
@@ -4874,12 +4706,6 @@ mod tests {
         ] {
             let back = concluding(text("x"), vec![back]);
             for (what, asks) in [
-                (
-                    "outside, deduced",
-                    deriving("z/o", vec![deduced("app.list/x")]),
-                ),
-                ("outside, cause", deriving("z/o", of_cause("app.list/y"))),
-                ("outside, any entry", deriving("z/o", any())),
                 (
                     "an entry of its own, deduced",
                     concluding(text("z"), vec![deduced("app.list/x")]),
@@ -4895,19 +4721,8 @@ mod tests {
                         order.iter().map(|at| rules[*at].clone()).collect();
                     let analysis = analysed(&program).expect("they stand");
                     let aside = analysis.quarantined();
-                    let last = match what.starts_with("outside") {
-                        true => Some(&3),
-                        false => order.iter().rfind(|at| needs.contains(at)),
-                    };
+                    let last = order.iter().rfind(|at| needs.contains(at));
                     let last = rules[*last.expect("one of them")];
-                    let closers = match what.starts_with("outside") {
-                        true => {
-                            let of_cycle = |at: &&usize| **at != 3 && needs.contains(*at);
-                            let closes = order.iter().rfind(of_cycle);
-                            vec![rules[*closes.expect("one of them")].this()]
-                        }
-                        false => vec![],
-                    };
                     let asked_by = match last.this() == asks.this() {
                         true => vec![],
                         false => vec![asks.this()],
@@ -4917,9 +4732,9 @@ mod tests {
                             aside,
                             [Quarantine {
                                 held,
-                                reason: QuarantineReason::Unkept { by, closed_by, .. },
+                                reason: QuarantineReason::Unkept { by, .. },
                                 ..
-                            }] if *held == [last.this()] && *by == asked_by && *closed_by == closers
+                            }] if *held == [last.this()] && *by == asked_by
                         ),
                         "{what}, {order:?}: {aside:?}"
                     );

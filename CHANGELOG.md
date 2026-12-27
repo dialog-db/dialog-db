@@ -3692,37 +3692,33 @@ What this changes for you:
 Why: an infinity is in no number type but `number`, so a rule that divides
 should not make one, and one zero should not have two answers.
 
-### Breaking: a rule that asks of a cycle what its rows do not keep is refused where it is saved
+### Breaking: a rule that asks its own cycle what the rows do not keep is refused where it is saved
 
 [#1786](https://github.com/dialog-db/dialog-db/pull/1786), for
 [#1429](https://github.com/dialog-db/dialog-db/issues/1429).
 
-A rule may ask of a fact it reads whether it was deduced, `(_ claim/many {:the
-:app.k/r :of ?x :is ?v :deduced true})`, or what caused it. Where rules derive
-`:k/r*` round a cycle, the rows they make keep neither. The rule was saved
-without a word, and every read of what it concludes then failed. The same goes,
-in a rule of the cycle itself, for a pick by an order such as `(max ?v)`.
+Where rules derive `:k/r*` round a cycle, the rows they make do not keep whether
+a fact was deduced, or what caused it, and a rule of the cycle cannot pick one of
+them by an order such as `(max ?v)`. A rule of the cycle that asked one of these
+of a relation of the cycle was saved without a word, and every read of what it
+concludes then failed.
 
 What this changes for you:
 
-- A commit is refused that writes a rule asking one of these of a relation on a
-  cycle, or that closes a cycle a stored rule asks one of them of:
-  `CommitError::InvalidRule` with the new `RuleError::Unkept`, and nothing is
-  written. The message names the relation, what is asked of it and the cycle.
-  Read the relation without asking, or break the cycle. Where a stored rule
+- A commit is refused that writes such a rule, or that closes a cycle through a
+  stored one: `CommitError::InvalidRule` with the new `RuleError::Unkept`, and
+  nothing is written. The message names the relation, what is asked of it and the
+  cycle. Read the relation without asking, or break the cycle. Where a stored rule
   asks, `by` lists what it is stored under: retract that, and the cycle is
   accepted.
-- Where a peer sent one of them, one rule is set aside and reported in
-  `dialog.rule/error`, as `unkept`, and reads answer without it, where they
-  failed. If the rule that asks is one of the cycle, the last written of the
-  cycle goes. If it is outside, it goes itself, whichever was written last, and
-  the report names the rule that closed the cycle. It stays where that cycle is
-  gone with another rule that was set aside.
-- The entries of a keyed collection count as relations here: a rule that asks
-  an entry which rules derive round a cycle is refused or set aside too.
-- Still accepted, and answered: a pick from outside the cycle, `:deduced false`,
-  and a layer, named or bound. What a rule derives is in no layer, so
-  `:in ?layer` finds the stored facts.
+- Where a peer sent one of them, the last written of the cycle is set aside and
+  reported in `dialog.rule/error`, as `unkept`, and reads answer without it, where
+  they failed.
+- The entries of a keyed collection count as relations here.
+- A rule outside the cycle is as before: it may pick, and one that asks whether a
+  fact of the cycle was deduced, or what caused it, is still saved, and a read of
+  what it concludes is still refused. That is
+  [#2026](https://github.com/dialog-db/dialog-db/issues/2026).
 - A match over `RuleError` needs an arm for `Unkept`. So does one over
   `QuarantineReason`, `Polarity` or `Absence` of `dialog-query`.
 - `claim/one` in a rule of a cycle never failed a read. The rule is saved and

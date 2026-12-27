@@ -4520,27 +4520,17 @@ impl QueryEnv<'_> {
     /// ([`deepening_closed`](Self::deepening_closed)), or one new here that
     /// reads would leave out of a cycle typed twice already
     /// ([`left_out_at_once`](Self::left_out_at_once)), or one over which a
-    /// rule asks of a cycle what its rows do not keep
+    /// rule asks of its cycle what the rows do not keep
     /// ([`asks_a_cycle`](Self::asks_a_cycle)). `waiting` are the
     /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
-    /// which writing `rules` may put in force, and `asking` those that may
-    /// ask it of a cycle writing `rules` makes ([`asking`](Self::asking)).
+    /// which writing `rules` may put in force.
     pub(crate) async fn commits_recursion(
         self,
         layers: Vec<Staged>,
         rules: Vec<DeductiveRule>,
         waiting: &[DeductiveRule],
-        asking: &[DeductiveRule],
     ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
-        let mut roots = self.recursion_roots(&rules, waiting).await?;
-        for rule in asking {
-            let fields = rule.conclusion().with().iter();
-            for root in fields.map(|(_, field)| ConceptDescriptor::of_attribute(field)) {
-                if !roots.contains(&root) {
-                    roots.push(root);
-                }
-            }
-        }
+        let roots = self.recursion_roots(&rules, waiting).await?;
         if roots.is_empty() {
             return Ok(None);
         }
@@ -4598,8 +4588,8 @@ impl QueryEnv<'_> {
         Ok(caused.map(|(rule, found)| (rule.this(), RuleError::deepens(rule, found))))
     }
 
-    /// The rule of `written` over which a rule that asks of a relation on a
-    /// cycle what the cycle's rows do not keep
+    /// The rule of `written` over which a rule that asks of a relation on its
+    /// own cycle what the cycle's rows do not keep
     /// ([`QuarantineReason::Unkept`]) is set aside in `whole`, as
     /// [`deepening_closed`](Self::deepening_closed) finds one: the rule that
     /// asks, or the one that makes the cycle a rule held asks it of.
@@ -6957,52 +6947,8 @@ impl<'a> QueryEnv<'a> {
             let rules = graphs.iter().flat_map(|graph| graph.awaiting(name));
             waiting.extend(rules.map(|(rule, _)| rule));
         }
-        self.rules_counting(waiting).await
-    }
-
-    /// The rules held that read one of `names`, the relations of a cycle a
-    /// commit makes, and ask of a relation what the rows of a cycle do not
-    /// keep: those of them that [count](Self::counts). `graphs` were asked
-    /// what the commit's rules lead to ([`rules_around`](Self::rules_around)),
-    /// which such a rule need not be: each line's `reads` index is asked who
-    /// reads the names, where it was not found to list none.
-    pub(crate) async fn asking(
-        &self,
-        graphs: &[Arc<RuleGraph>],
-        names: &[Arc<str>],
-    ) -> Result<Vec<DeductiveRule>, EvaluationError> {
-        let mut asked = Vec::new();
-        for (line, graph) in graphs.iter().enumerate().take(self.sources.len()) {
-            let names = names.iter().filter(|name| !graph.unread_by_any(name));
-            asked.extend(names.map(|name| (line, name.clone())));
-        }
-        let listed = self.look_up(&asked, reads_attr).await?;
-        let mut asking: BTreeSet<&Entity> = BTreeSet::new();
-        for body in listed.iter().flatten() {
-            if let Ok(Hydrated::Deductive(rule)) = &body.judged
-                && ProgramAnalysis::asks(rule)
-            {
-                asking.insert(&body.rule);
-            }
-        }
-        for name in names {
-            let rules = graphs.iter().flat_map(|graph| graph.reading(name));
-            asking.extend(
-                rules
-                    .filter(|(_, names)| names.asks())
-                    .map(|(rule, _)| rule),
-            );
-        }
-        self.rules_counting(asking).await
-    }
-
-    /// The rules stored under `entities`, those that [count](Self::counts).
-    async fn rules_counting(
-        &self,
-        entities: BTreeSet<&Entity>,
-    ) -> Result<Vec<DeductiveRule>, EvaluationError> {
-        let mut found = Vec::with_capacity(entities.len());
-        for rule in entities {
+        let mut found = Vec::with_capacity(waiting.len());
+        for rule in waiting {
             let selector = source_selector(rule);
             let mut bodies = Vec::new();
             for source in &self.sources {
@@ -7113,16 +7059,13 @@ impl<'a> QueryEnv<'a> {
             return;
         };
         let mut waiting = Vec::new();
-        let asks = |rule: &&DeductiveRule| ProgramAnalysis::asks(rule);
-        let asking: Vec<DeductiveRule> = every.iter().filter(asks).cloned().collect();
         for rule in every {
             if !rule.needs().is_empty() && matches!(view.counts(&rule).await, Ok(true)) {
                 waiting.push(rule);
             }
         }
         let (view, _) = self.noting_unheld();
-        let whole = view.commits_recursion(layers, rules, &waiting, &asking);
-        if let Ok(whole) = whole.await {
+        if let Ok(whole) = view.commits_recursion(layers, rules, &waiting).await {
             assert_eq!(
                 *caused, whole,
                 "a commit is judged as every rule held says (cleared: {cleared})"
