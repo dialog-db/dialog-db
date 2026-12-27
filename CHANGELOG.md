@@ -4006,6 +4006,11 @@ What this changes for you:
   finds the layer back. Where it raises an error then, it is set aside under
   `dialog.rule/set-aside` and waits no more. The save is refused, as in #1782,
   where no later commit could make up for the effect.
+- A retraction on a replica that holds little waits for fewer round trips
+  (fixes #2126). Among 3,000 facts one of a fact takes 2, where it took 4, and
+  one of the value a read returns takes 3, where it took 4. Neither fetches a
+  block more. One that finds nothing to retract waits no longer, and may fetch
+  up to 2 blocks more.
 - A commit looks a rule up only for a write that would change nothing as
   stored, since only there can a rule's answer make it a change, or where a
   rule it fires reads what it wrote. What a write may need is read ahead, at

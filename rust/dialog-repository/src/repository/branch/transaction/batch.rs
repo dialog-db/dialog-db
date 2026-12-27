@@ -2276,7 +2276,10 @@ where
     // when the commit first asks a remote: one that finds all it reads here
     // reads nothing more.
     let parent = amend.is_none().then_some(line.1);
-    let reads_ahead = deferred.is_some() || written.holds_rules() || written.holds_effects();
+    let mut log = written.log().iter();
+    let retracts = log.any(|(_, _, change)| change.asserted().is_none());
+    let reads_ahead =
+        deferred.is_some() || retracts || written.holds_rules() || written.holds_effects();
     let mut ahead = OptionFuture::from(reads_ahead.then(|| {
         let overlay = shared_metadata(from_ref(&view), &operator);
         let composite = composite.clone();

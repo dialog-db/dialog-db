@@ -1,9 +1,10 @@
-//! What a retraction costs a replica that holds none of the tree. Under
-//! cardinality one it takes the value a read of the cell returns, and no
-//! other, so the commit reads the cell first. The blocks that read asks for
-//! are the ones the retraction then writes over, so it waits for the round trips
-//! a retraction of a fact by its value alone does, whether the replica held the
-//! cell or not.
+//! What a retraction costs a replica that holds none of the tree. A commit
+//! asks for all it is going to need together, so a retraction of a fact by its
+//! value waits for two round trips. Under cardinality one a retraction takes
+//! the value a read of the cell returns, and no other, so the commit reads the
+//! cell first: one round trip more where the replica holds none of it, and none
+//! where it does. The blocks that read asks for are the ones the retraction then
+//! writes over, so it fetches no more of them.
 
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
@@ -176,12 +177,12 @@ async fn tags(
 
 /// The round trips `write` waits for on a cold replica, and on one that has
 /// read the item's tags, in the order blocks are answered in, with the
-/// blocks it fetches cold and the tags it leaves.
-async fn cost(write: Write, order: Order) -> Result<([usize; 2], u64, Vec<String>)> {
+/// blocks it fetches on each and the tags it leaves.
+async fn cost(write: Write, order: Order) -> Result<([usize; 2], [usize; 2], Vec<String>)> {
     let mut waits = [0; 2];
-    let mut fetched = 0;
+    let mut fetched = [0; 2];
     let mut left = Vec::new();
-    for (at, wait) in waits.iter_mut().enumerate() {
+    for at in 0..2 {
         let (branch, env) = cold(None).await?;
         if at == 1 {
             tags(&branch, &env, ITEM).await?;
@@ -194,41 +195,45 @@ async fn cost(write: Write, order: Order) -> Result<([usize; 2], u64, Vec<String
             .publish();
         let (done, rounds) = env.rounds(order, commit.perform(&env)).await;
         done?;
-        *wait = rounds.len();
-        if at == 0 {
-            fetched = env.count("Hydrate");
-        }
+        waits[at] = rounds.len();
+        fetched[at] = rounds.iter().sum();
         left = tags(&branch, &env, ITEM).await?;
     }
     Ok((waits, fetched, left))
 }
 
-/// The value a read returns is retracted in the trips and blocks its fact
-/// alone is, four trips at most. One that a read does not return is left, once
-/// the cell is read: nothing is written.
+/// On a cold replica a value is retracted by its fact in two trips and four
+/// blocks, and as the one a read returns in a trip more and the same blocks. A
+/// replica that read the cell waits for one trip for either. A replacement
+/// takes two trips, and one block more. A value that a read does not return is
+/// left, and so is one the cell does not hold: nothing is written. What a new
+/// revision reads of its parent is asked for before that is known, so the
+/// latter fetches a block for nothing, and waits for no trip for it.
 #[dialog_common::test]
-async fn it_retracts_the_last_value_in_the_trips_its_fact_takes() -> Result<()> {
+async fn it_retracts_a_value_in_few_trips_and_no_more_blocks() -> Result<()> {
     for order in Order::ALL {
-        let ([cold, warm], blocks, left) = cost(Write::Exact("newer"), order).await?;
-        assert_eq!(left, ["older"], "{order:?}");
-        let last = cost(Write::Last("newer"), order).await?;
-        assert_eq!(last, ([cold, warm], blocks, left), "{order:?}");
-        assert!(cold <= 4, "{order:?}: {cold}");
-        // A replacement reads ahead of what it waits for, which a retraction
-        // does not, and takes no more trips.
-        let ([replaced, _], ..) = cost(Write::Replace, order).await?;
-        assert!(replaced <= cold, "{order:?}: {replaced} and {cold}");
-
-        // An older value goes by its fact, and stays by the read.
-        let (.., left) = cost(Write::Exact("older"), order).await?;
-        assert_eq!(left, ["newer"], "{order:?}");
-        for name in ["older", "neither"] {
-            let ([unread, read], _, left) = cost(Write::Last(name), order).await?;
-            assert_eq!(left, ["newer", "older"], "{order:?}: {name}");
-            assert!(
-                unread <= cold && read <= warm,
-                "{order:?}: {name} in {unread} trips cold and {read} warm, {cold} and {warm} where it is the last"
-            );
+        for (write, waits, blocks, left) in [
+            (Write::Exact("newer"), [2, 1], [4, 2], vec!["older"]),
+            (Write::Exact("older"), [2, 1], [4, 2], vec!["newer"]),
+            (Write::Last("newer"), [3, 1], [4, 2], vec!["older"]),
+            (Write::Last("older"), [2, 0], [2, 0], vec!["newer", "older"]),
+            (
+                Write::Last("neither"),
+                [3, 1],
+                [4, 2],
+                vec!["newer", "older"],
+            ),
+            (
+                Write::Exact("neither"),
+                [2, 1],
+                [4, 2],
+                vec!["newer", "older"],
+            ),
+            (Write::Replace, [2, 1], [5, 3], vec!["older", "third"]),
+        ] {
+            let left = left.into_iter().map(str::to_string).collect();
+            let took = cost(write, order).await?;
+            assert_eq!(took, (waits, blocks, left), "{order:?}: {write:?}");
         }
     }
     Ok(())
