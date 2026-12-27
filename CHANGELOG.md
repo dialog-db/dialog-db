@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### A sync keeps a layer that is written while it merges it
+
+[#2016](https://github.com/dialog-db/dialog-db/issues/2016).
+
+`Stack::sync` merges a `memory:<name>` layer that two replicas wrote, and points
+the primary at the merge. A commit into that layer that landed between the two
+left the primary with the revision of one and the tree of the other. The whole
+layer then read as empty, on this replica and on every one that synced after it.
+Now the sync writes the merged pointer only on the head it was made for, and
+merges the layer again where a commit moved it.
+
+What this changes for you:
+
+- Nothing to change: no signature moved.
+- A sync overtaken by commits more than `MAX_RERUNS` times in a row fails with
+  `SyncError::Commit(CommitError::Publish(PublishError::VersionMismatch))`. What
+  it pulled and what was committed stay, and the next sync merges them.
+- A layer that already reads as empty for this is not repaired.
+
+Why: a commit that has succeeded is kept, and so is what was there before it.
+
 ### A head states its format level, and a head at a level this release does not read is refused by its level
 
 A branch head (`Revision`) carries format fields, `Revision::format`:

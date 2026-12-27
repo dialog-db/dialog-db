@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::{Changes, Fact, Statement};
+use dialog_effects::memory::Current;
 use parking_lot::Mutex;
 
 use super::effect::{Effect, is_tick};
@@ -85,6 +86,9 @@ pub struct Invocation {
     changes: Changes,
     sent: Changes,
     body: Option<Body>,
+    /// Whether the dispatch writes the pointers a sync merged, and then the
+    /// head of the primary whose claims it merged (see [`Stack::pointing`]).
+    merged_at: Option<Option<Revision>>,
 }
 
 /// One run of a [`Stack::transact`] body: what it reads the stack
@@ -204,7 +208,21 @@ impl Stack {
             changes: Changes::new(),
             sent: Changes::new(),
             body: None,
+            merged_at: None,
         }
+    }
+
+    /// An invocation that writes `pointers`, what a sync's merge of the
+    /// durable layers names, over the claims the primary holds at `at`.
+    ///
+    /// The pointers retire those claims and no others, so they hold on that
+    /// head alone. The dispatch lands on it or fails with
+    /// [`PublishError::VersionMismatch`], and is not run again: the layers
+    /// have to be merged again at the new head.
+    pub(crate) fn pointing(&self, pointers: Changes, at: Option<Revision>) -> Invocation {
+        let mut invocation = self.assert(pointers);
+        invocation.merged_at = Some(at);
+        invocation
     }
 
     /// Read again the head of the primary, and where it points every
@@ -306,6 +324,7 @@ impl Invocation {
             changes,
             sent,
             body,
+            merged_at,
         } = self;
         let channels = stack.channels();
         let taken: Vec<(Channel, Changes)> = channels
@@ -328,6 +347,7 @@ impl Invocation {
             &changes,
             &transients,
             &received,
+            merged_at.as_ref(),
             env,
         ))
         .await;
@@ -443,13 +463,15 @@ impl Debug for InvocationReport {
 /// primary at, the ticks the winning attempt ran and the commands it
 /// landed. The publish that wins lands the dispatch's commands in the
 /// stack's `control:`, as every publish of a transaction through the
-/// stack does.
+/// stack does. A dispatch of the pointers merged at `merged_at` runs on
+/// that head alone, and is not run again.
 async fn publish<Env: StackEnv>(
     stack: &Stack,
     body: Option<&Body>,
     changes: &Changes,
     transients: &Changes,
     received: &Changes,
+    merged_at: Option<&Option<Revision>>,
     env: &Env,
 ) -> Result<InvocationReport, CommitError> {
     let mut reruns = 0;
@@ -462,7 +484,17 @@ async fn publish<Env: StackEnv>(
         // reads that head or a later one, and either way the publish
         // compares against the pinned one, so a write computed from a
         // read never lands on a head the read did not see.
-        let transaction = stack.receiving(received.clone());
+        let mut transaction = stack.receiving(received.clone());
+        if let Some(at) = merged_at {
+            if transaction.view().to_source().revision() != at.as_ref() {
+                return Err(PublishError::VersionMismatch {
+                    expected: None,
+                    current: Current::Unknown,
+                }
+                .into());
+            }
+            transaction = transaction.repointing();
+        }
         let mut changes = changes.clone();
         let mut transients = transients.clone();
         if let Some(body) = body {
@@ -485,7 +517,7 @@ async fn publish<Env: StackEnv>(
         match outcome {
             Ok(report) => return Ok(report),
             Err(CommitError::Publish(lost @ PublishError::VersionMismatch { .. })) => {
-                if reruns == MAX_RERUNS {
+                if reruns == MAX_RERUNS || merged_at.is_some() {
                     return Err(lost.into());
                 }
                 reruns += 1;
