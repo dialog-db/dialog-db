@@ -52,8 +52,10 @@ What this changes for you:
   enough for a branch whose application stores no rules.
 - `Branch::migration` begins one your application adds its own commits to. All
   of it is published as one move of the head, or none of it.
-- The rules you withdraw are gone, and those you leave are converted: a
-  person's own goes on as it was.
+- `Migration::rules` lists what 0.5.0 stored, each a `StoredRule` with its
+  names and what it concludes. Retract one in a transaction of the batch to
+  withdraw it: the rules you withdraw are gone, and those you leave are
+  converted, so a person's own goes on as it was.
 - A rule fires once for what 0.5.0 had pulled and not yet run its rules over,
   and for nothing older. That holds of a rule you install in the migration as
   well: one that is to fire over what is stored is installed in a commit after.

@@ -308,6 +308,10 @@ async fn derives_twice_scenario<S: PeerSpace>(
             vec![text("Edited")],
             "what a person wrote stands"
         );
+    }
+    // A rule over what is derived is evaluated in full where that changes, so
+    // it writes Ann's label again from here on.
+    for to in [&other, &main] {
         writes(to, session, "user/name", "id:bob", "Bob").await?;
         assert_eq!(
             values(to, session, "out/label", "id:bob").await?,

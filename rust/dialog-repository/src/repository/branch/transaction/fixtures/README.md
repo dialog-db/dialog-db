@@ -498,8 +498,8 @@ and `float >= inf`, `float > inf`, which do not), 111 in all.
 
 # Replicas `v0.5.0` wrote
 
-`v0.5.0-devices.json.zst` and `v0.5.0-layered.json.zst` are each a replica on
-disk: every file of its directory by its path, in hex, as JSON,
+`v0.5.0-devices.json.zst`, `v0.5.0-layered.json.zst` and
+`v0.5.0-counted.json.zst` are each a replica on disk: every file of its directory by its path, in hex, as JSON,
 zstd-compressed. An unmodified `v0.5.0` (`875cc7f15`) wrote them, through the
 filesystem provider: a peer kept at `Location` `peer` of the directory, its
 keys in a `CredentialStore` there, and its space `replica`. They hold what no
@@ -517,6 +517,9 @@ The rules in them, each over text:
 | `forgets` | withdraws `user/nick` of whoever has a name |
 | `alias` | derives `user/alias` from `user/name` |
 | `echoes` | asserts `out/echo` from `user/alias` |
+| `sees-names` | derives `see/name` from `user/name` |
+| `tags`, `tag` | assert `out/tag` and `out/last` from `user/tag`, read and written as many values and as one |
+| `sees-tags`, `sees-tag` | derive `see/tag` and `see/last` from it, the same two ways |
 
 ## `v0.5.0-devices.json.zst`
 
@@ -533,7 +536,7 @@ One branch for each device of a space. Each step is a commit or a pull.
 5. `third` names `user:bob` `Bob`, with a nick, and `main` pulls it. No rule of
    `main` ran over it.
 6. `late` pulls `main`, names `user:dan` `Dan`, drops `labels` and installs
-   `titled` and `noted`.
+   `titled`, `noted` and `sees-names`.
 7. `fourth` names `user:eve` `Eve`, and `late` pulls it. No rule of `late` ran
    over it.
 
@@ -544,6 +547,16 @@ One branch for each device of a space. Each step is a commit or a pull.
    `labels`.
 3. The stack of the two names `user:bob` `Bob`.
 4. `main` installs `later`.
+
+## `v0.5.0-counted.json.zst`
+
+1. `main` and `apart` each name `user:ann`, unknown to each other, `Ann` and
+   `Anna`, and `apart` names `user:bob` `Bob`. `main` pulls `apart`.
+2. `main` installs `tags`, `tag`, `sees-tags`, `sees-tag` and `sees-names`.
+3. It tags `user:ann` `red` and `blue` and `user:bob` `green`, and in a second
+   commit `user:ann` `amber`, all as one of many values.
+4. `apart` tags `user:bob` `gold`, and `main` pulls it. No rule of `main` ran
+   over it.
 
 # Fixtures of rules over a sized float
 

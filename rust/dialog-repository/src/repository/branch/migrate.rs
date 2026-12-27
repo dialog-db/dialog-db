@@ -64,7 +64,7 @@ use dialog_query::attribute::The;
 use dialog_query::rule::statement::name_attr;
 use dialog_search_tree::Manifest;
 use dialog_search_tree::nodes;
-use futures_util::future::{try_join, try_join_all, try_join3};
+use futures_util::future::{try_join_all, try_join3};
 use futures_util::{TryStreamExt as _, stream};
 use std::collections::BTreeMap;
 use std::mem::take;
@@ -78,7 +78,7 @@ use crate::repository::branch::transaction::awaits_migration;
 use crate::repository::branch::upgrade::{Decoded, Read, convert};
 use crate::repository::secrets::{LEGACY_PERSONA, PERSONA, SecretError, renamed_root};
 use crate::rules::{is_rule_attribute, source_attr};
-use crate::stack::durable::{claims, on_entity, tree_named};
+use crate::stack::durable::{claims, facts_of, on_entity, tree_named};
 use crate::{
     Branch, CommitError, Entry, Index, RemoteSite, Report, Revision, RulesUpgraded,
     TransactionBatch, TreeReference,
@@ -178,7 +178,13 @@ pub struct Migration {
 }
 
 /// A rule an earlier release stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Retracting it in the migration withdraws it, with its indexes and its name:
+/// the only way to, as an application can neither build the rule that release
+/// stored nor write what a rule is stored as. One of a layer
+/// ([`LayerRules`]) is not stored on the branch, and retracting it there takes
+/// nothing.
+#[derive(Debug, Clone, PartialEq)]
 pub struct StoredRule {
     /// The entity it is stored under.
     pub entity: Entity,
@@ -186,10 +192,26 @@ pub struct StoredRule {
     pub names: Vec<Value>,
     /// The relations it concludes, or none where its body does not read.
     pub concludes: Vec<The>,
+    /// What it is stored as.
+    facts: Vec<Fact>,
+}
+
+impl Statement for StoredRule {
+    fn assert(self, update: &mut impl Update) {
+        for Fact { the, of, is } in self.facts {
+            update.record(the, of, is, Cardinality::Many);
+        }
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        for Fact { the, of, is } in self.facts {
+            update.unrecord(the, of, is);
+        }
+    }
 }
 
 /// The rules an earlier release stored in a durable layer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LayerRules {
     /// The layer.
     pub layer: Entity,
@@ -520,18 +542,22 @@ async fn stored_rules(
                 entity,
                 names: Vec::new(),
                 concludes,
+                facts: Vec::new(),
             }),
         }
     }
     let name: Relation = META_NAME.parse()?;
     let named = name_attr();
     try_join_all(rules.iter_mut().map(async |rule| {
-        let (stored, said) = try_join(
-            on_entity(archive, root, &named, &rule.entity, store),
-            on_entity(archive, root, &name, &rule.entity, store),
-        )
-        .await?;
-        rule.names = stored.into_iter().chain(said).collect();
+        let mut facts = facts_of(archive, root, &rule.entity, store).await?;
+        // Anything else said of it is a person's.
+        facts.retain(|fact| fact.the == name || is_rule_attribute(&fact.the));
+        let names = |the: &Relation| {
+            let facts = facts.iter().filter(|fact| fact.the == *the);
+            facts.map(|fact| fact.is.clone()).collect::<Vec<_>>()
+        };
+        rule.names = [names(&named), names(&name)].concat();
+        rule.facts = facts;
         Ok::<_, CommitError>(())
     }))
     .await?;

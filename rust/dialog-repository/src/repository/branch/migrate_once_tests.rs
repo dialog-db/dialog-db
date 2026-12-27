@@ -41,6 +41,7 @@ use crate::{
 
 const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");
 const LAYERED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-layered.json.zst");
+const COUNTED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-counted.json.zst");
 
 /// A replica 0.5.0 wrote, open here.
 struct Store {
@@ -140,8 +141,8 @@ impl Store {
         let begun = branch.migration().perform(&self.session).await?;
         let Migration { batch, rules, .. } = begun.expect("the branch has a head");
         let mut transaction = batch.transaction();
-        for rule in &rules {
-            transaction = transaction.assert(self.withdrawal(branch, rule).await?);
+        for rule in rules {
+            transaction = transaction.retract(rule);
         }
         let batch = transaction.commit().perform(&self.session).await?;
         let mut transaction = batch.transaction();
@@ -152,16 +153,6 @@ impl Store {
         let migrated = batch.migrate().perform(&self.session).await?;
         branch.refresh(&self.session).await?;
         Ok(migrated)
-    }
-
-    /// Every fact 0.5.0 stored of `rule`, taken away.
-    async fn withdrawal(&self, branch: &Branch, rule: &StoredRule) -> Result<Changes> {
-        let facts = branch
-            .claims()
-            .select(Selector::new().of(rule.entity.clone()));
-        let facts = facts.to_owned().perform(&self.session).await?;
-        let facts: Vec<Fact> = facts.try_collect().await?;
-        Ok(facts.into_iter().map(Instruction::Retract).collect())
     }
 
     /// The rules `branch` stores, by entity.
@@ -175,13 +166,16 @@ impl Store {
         Ok(rules)
     }
 
-    /// Why a read of `user/alias` leaves out the rules it does.
-    async fn missed(&self, branch: &Branch) -> Result<Vec<RuleError>> {
+    /// Why a read of `predicate` leaves out the rules it does.
+    async fn missed(
+        &self,
+        branch: &Branch,
+        predicate: ConceptDescriptor,
+    ) -> Result<Vec<RuleError>> {
         let mut terms = Parameters::new();
         for name in ["this", "out"] {
             terms.insert(name.to_string(), Term::var(name));
         }
-        let predicate = alias()?;
         let rows = branch.select(ConceptQuery { predicate, terms });
         let answered = rows.perform(&self.session);
         let report = answered.report().clone();
@@ -192,6 +186,27 @@ impl Store {
             _ => None,
         });
         Ok(missed.collect())
+    }
+
+    /// What `predicate` answers, sorted.
+    async fn answers(
+        &self,
+        branch: &Branch,
+        predicate: ConceptDescriptor,
+    ) -> Result<Vec<(String, String)>> {
+        let mut terms = Parameters::new();
+        for name in ["this", "out"] {
+            terms.insert(name.to_string(), Term::var(name));
+        }
+        let rows = branch.select(ConceptQuery { predicate, terms });
+        let rows = rows.perform(&self.session).try_vec().await?;
+        let mut said = Vec::new();
+        for row in rows {
+            let of: Entity = row.get("this")?;
+            said.push((of.to_string(), row.get::<String>("out")?));
+        }
+        said.sort();
+        Ok(said)
     }
 
     /// What `user/alias`, which a rule derives, answers.
@@ -241,6 +256,17 @@ fn alias() -> Result<ConceptDescriptor> {
     Ok(serde_json::from_value(alias)?)
 }
 
+/// The relation the rule derives that came with a device on 0.5.0 still.
+fn seen(count: &str) -> Result<ConceptDescriptor> {
+    counted("see/name", count)
+}
+
+/// `the`, read as `one` value or `many`, as 0.5.0 declared each relation.
+fn counted(the: &str, count: &str) -> Result<ConceptDescriptor> {
+    let field = json!({ "the": the, "as": "text:", "cardinality": count });
+    Ok(serde_json::from_value(json!({ "with": { "out": field } }))?)
+}
+
 /// `writes` of whoever has `reads`, its premise one fact, as notation says it
 /// and as 0.5.0 could not store it.
 fn library() -> Result<Vec<InductiveRule>> {
@@ -248,7 +274,7 @@ fn library() -> Result<Vec<InductiveRule>> {
         Ok(serde_json::from_value(json!({
             "assert!": { "with": { "out": { "the": writes, "as": "text:" } } },
             "when": [{
-                "assert": { "the": "user/name", "as": "text:" },
+                "assert": { "the": { "symbol:": "user/name" }, "as": "text:" },
                 "where": { "of": var("this"), "is": var("out") }
             }]
         }))?)
@@ -259,10 +285,9 @@ fn library() -> Result<Vec<InductiveRule>> {
 /// What `main` of [`DEVICES`] holds once it is migrated: Ann was named, the
 /// rules of 0.5.0 ran, and a person edited what they wrote. Bob came by a pull
 /// 0.5.0 ran no rule over.
-const KEPT: [(&str, &str, &[&str]); 5] = [
+const KEPT: [(&str, &str, &[&str]); 4] = [
     ("out/label", "user:ann", &["Edited"]),
     ("out/later", "user:ann", &["Kept"]),
-    ("user/nick", "user:ann", &["back"]),
     ("out/label", "user:bob", &["Bob"]),
     ("out/later", "user:bob", &["Bob"]),
 ];
@@ -289,7 +314,7 @@ async fn it_keeps_what_a_person_wrote_where_an_application_replaces_its_rules() 
         .writes(&main, "out/label", "user:bob", "Changed")
         .await?;
     store.writes(&main, "user/name", "user:cat", "Cat").await?;
-    store.holds(&main, &KEPT[..3], "after a commit").await?;
+    store.holds(&main, &KEPT[..2], "after a commit").await?;
     let after: [(&str, &str, &[&str]); 2] = [
         ("out/label", "user:bob", &["Changed"]),
         ("out/label", "user:cat", &["Cat"]),
@@ -327,7 +352,7 @@ async fn it_converts_the_rules_no_application_replaces() -> Result<()> {
         .await?;
     let bob: [(&str, &str, &[&str]); 1] = [("out/label", "user:bob", &["Changed"])];
     store.holds(&main, &bob, "it ran once").await?;
-    store.holds(&main, &KEPT[..3], "after a commit").await
+    store.holds(&main, &KEPT[..2], "after a commit").await
 }
 
 /// A view a person wrote over a concept a rule of 0.5.0 concludes names the
@@ -350,8 +375,8 @@ async fn it_carries_a_persons_reference_to_a_concept() -> Result<()> {
             let begun = main.migration().perform(&store.session).await?;
             let Migration { batch, rules, .. } = begun.expect("a head");
             let mut transaction = batch.transaction();
-            for rule in &rules {
-                transaction = transaction.assert(store.withdrawal(&main, rule).await?);
+            for rule in rules {
+                transaction = transaction.retract(rule);
             }
             let batch = transaction.commit().perform(&store.session).await?;
             let batch = batch.rename(was.clone(), alias()?.this());
@@ -438,7 +463,7 @@ async fn it_ends_the_same_wherever_the_process_ends() -> Result<()> {
             .writes(&main, "out/label", "user:bob", "Changed")
             .await?;
         store.writes(&main, "plain/note", "id:one", "after").await?;
-        store.holds(&main, &KEPT[..3], ends).await?;
+        store.holds(&main, &KEPT[..2], ends).await?;
         let bob: [(&str, &str, &[&str]); 1] = [("out/label", "user:bob", &["Changed"])];
         store.holds(&main, &bob, ends).await?;
         let head = main.revision();
@@ -523,7 +548,7 @@ async fn it_migrates_again_what_an_older_device_pushes() -> Result<()> {
         // The replica as another process opens it.
         let main = store.branch("main").await?;
         assert!(main.needs_migration(&store.session).await?);
-        let missed = store.missed(&main).await?;
+        let missed = store.missed(&main, seen("one")?).await?;
         let waits = |reason: &RuleError| matches!(reason, RuleError::Older { .. });
         assert!(missed.iter().any(waits), "a read says so: {missed:?}");
 
@@ -532,7 +557,7 @@ async fn it_migrates_again_what_an_older_device_pushes() -> Result<()> {
             false => store.migrate(&main).await?,
         };
         assert!(!main.needs_migration(&store.session).await?);
-        assert_eq!(store.missed(&main).await?, vec![]);
+        assert_eq!(store.missed(&main, seen("one")?).await?, vec![]);
         // Eve came by a pull no rule had run over there either.
         let label: [(&str, &str, &[&str]); 4] = [
             ("out/label", "user:ann", &["Edited"]),
@@ -638,6 +663,66 @@ async fn it_tells_a_live_query_when_its_rules_no_longer_wait() -> Result<()> {
     Ok(())
 }
 
+/// 0.5.0 said of a relation how many values it has, and a rule read, derived
+/// and wrote it as it said. A converted rule goes on doing so: each relation
+/// answers what 0.5.0 answered, a value that is one of several included.
+#[dialog_common::test]
+async fn it_reads_one_value_or_every_one_as_the_rule_did() -> Result<()> {
+    let store = Store::open(COUNTED).await?;
+    let main = store.branch("main").await?;
+    let migrated = store.migrate(&main).await?;
+    assert_eq!(migrated.rules.reinstalled.len(), 5, "{migrated:?}");
+
+    let every: &[(&str, &str)] = &[
+        ("user:ann", "amber"),
+        ("user:ann", "blue"),
+        ("user:ann", "red"),
+        ("user:bob", "gold"),
+        ("user:bob", "green"),
+    ];
+    let last: &[(&str, &str)] = &[("user:ann", "amber"), ("user:bob", "green")];
+    let names: &[(&str, &str)] = &[("user:ann", "Ann"), ("user:bob", "Bob")];
+    // What 0.5.0 answered on this branch, and for `out/`, which it had not
+    // written for what the last pull brought, what its rules read.
+    let answered = [
+        ("user/tag", "many", every),
+        ("user/tag", "one", last),
+        ("see/tag", "many", every),
+        ("see/last", "one", last),
+        ("out/tag", "many", every),
+        ("out/last", "one", last),
+        ("user/name", "one", names),
+        ("see/name", "one", names),
+    ];
+    for (the, count, expected) in answered {
+        let rows = store.answers(&main, counted(the, count)?).await?;
+        let rows: Vec<(&str, &str)> = rows.iter().map(|(of, is)| (&**of, &**is)).collect();
+        assert_eq!(rows, expected, "{the} as {count}");
+    }
+
+    // And for what is written from now on.
+    for tag in ["old", "new"] {
+        let mut tags = Changes::new();
+        let (the, of) = ("user/tag".parse()?, "user:cat".parse()?);
+        tags.associate(the, of, text(tag), Cardinality::Many);
+        let written = main.transaction().assert(tags).commit();
+        written.publish().perform(&store.session).await?;
+        main.refresh(&store.session).await?;
+    }
+    for (the, count, expected) in [
+        ("out/tag", "many", &["new", "old"][..]),
+        ("see/tag", "many", &["new", "old"]),
+        ("out/last", "one", &["new"]),
+        ("see/last", "one", &["new"]),
+    ] {
+        let rows = store.answers(&main, counted(the, count)?).await?;
+        let cat = rows.iter().filter(|(of, _)| of == "user:cat");
+        let cat: Vec<&str> = cat.map(|(_, is)| &**is).collect();
+        assert_eq!(cat, expected, "{the} as {count}");
+    }
+    Ok(())
+}
+
 /// A push is refused until the migration, as a commit is, so a head of this
 /// release that reaches a peer holds no rule that waits. Replication goes on
 /// pulling, says it once, and pushes after the migration.
@@ -654,6 +739,9 @@ async fn it_refuses_a_push_until_the_migration() -> Result<()> {
     shared.refresh(&store.session).await?;
     assert_eq!(shared.revision(), None, "nothing is pushed");
 
+    // It holds nothing `main` has not pulled, so there is only a push to do.
+    let shared = store.branch("third").await?;
+    let held = shared.revision();
     main.set_upstream(&shared).perform(&store.session).await?;
     let (tick, ticks) = unbounded_channel::<()>();
     let ticks = stream::unfold(ticks, |mut ticks| async move {
@@ -674,6 +762,8 @@ async fn it_refuses_a_push_until_the_migration() -> Result<()> {
     );
     // Nothing more is told, however often the host ticks.
     assert!(done.next().now_or_never().is_none());
+    shared.refresh(&store.session).await?;
+    assert_eq!(shared.revision(), held, "nothing is pushed");
     store.migrate(&main).await?;
     tick.send(())?;
     let pushed = done.next().await;
@@ -714,14 +804,14 @@ async fn it_commits_beside_older_rules_in_a_head_of_this_release() -> Result<()>
         store.writes(&mine, "user/name", "user:cat", "Cat").await?;
     }
     let waits = |reason: &RuleError| matches!(reason, RuleError::Older { .. });
-    let missed = store.missed(&mine).await?;
+    let missed = store.missed(&mine, alias()?).await?;
     assert!(missed.iter().any(waits), "a read says so: {missed:?}");
     let cat: [(&str, &str, &[&str]); 1] = [("out/label", "user:cat", &[])];
     store.holds(&mine, &cat, "the rules wait").await?;
 
     let migrated = store.migrate(&mine).await?;
     assert_eq!(migrated.rules.reinstalled.len(), 5, "{migrated:?}");
-    assert_eq!(store.missed(&mine).await?, vec![]);
+    assert_eq!(store.missed(&mine, alias()?).await?, vec![]);
     store.writes(&mine, "user/name", "user:eve", "Eve").await?;
     let eve: [(&str, &str, &[&str]); 1] = [("out/label", "user:eve", &["Eve"])];
     store.holds(&mine, &eve, "converted, they fire").await?;
