@@ -347,6 +347,67 @@ on_both!(
     it_finds_the_definition_a_form_is_on_a_filesystem_branch
 );
 
+/// `'_` and `'...` in a pattern are a `_` and a `...` of the form, where `_`
+/// and `...` alone take anything. A pattern of `:syntax-form` reads them so
+/// too.
+async fn quotes_what_a_pattern_reads_otherwise<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let blank =
+        "(effect (_ :grocery/toggle! _) (?i :item/price _) (assert (?i :item/label \"t\")))";
+    let open = "(assert (?f :syntax-expansion* `(assert (?who :item/bought true))) \
+         (?f :syntax-form `(item/open ?who ... _)))";
+    desk.submit(CLAIMS).await?;
+    desk.submit(&[TOGGLE, MARK, blank, open].join("\n")).await?;
+    let toggle = desk.entity(TOGGLE).await?.to_string();
+    let blank = desk.entity(blank).await?.to_string();
+    let mut both = vec![toggle, blank.clone()];
+    both.sort();
+    for (pattern, expected) in [
+        ("`(effect (_ :grocery/toggle! _) ... _)", both),
+        (
+            "`(effect (_ :grocery/toggle! '_) ... _)",
+            vec![blank.clone()],
+        ),
+        ("`(effect _ (_ :item/price '_) ... _)", vec![blank]),
+    ] {
+        assert_eq!(desk.entities(pattern).await?, expected, "{pattern}");
+    }
+    let dots = [
+        ("`(assert _ (_ :syntax-form `(_ ?who ... _)))", 2),
+        ("`(assert _ (_ :syntax-form `(_ ?who '... _)))", 1),
+        ("`(assert _ (_ :syntax-form `(_ ?who '...)))", 1),
+    ];
+    for (pattern, expected) in dots {
+        assert_eq!(desk.entities(pattern).await?.len(), expected, "{pattern}");
+    }
+
+    desk.submit(
+        "(assert (?f :syntax-expansion* `(assert (e:1 :item/name \"blank\"))) \
+           (?f :syntax-form `(item/said '_)))
+         (assert (?f :syntax-expansion* `(assert (e:1 :item/label \"dots\"))) \
+           (?f :syntax-form `(item/said x '... _)))",
+    )
+    .await?;
+    for text in ["(item/said y)", "(item/said '_)", "(item/said x y)"] {
+        let refused = desk.refused(text).await?;
+        assert!(matches!(refused, Error::Unknown(_)), "{text}: {refused:?}");
+    }
+    desk.submit("(item/said _) (item/said x ... _)").await?;
+    let rows = desk
+        .submit("(select (e:1 :item/name ?n)) (select (e:1 :item/label ?l))")
+        .await?;
+    assert_eq!(
+        rows,
+        ["(e:1 :item/label \"dots\")", "(e:1 :item/name \"blank\")"]
+    );
+    Ok(())
+}
+
+on_both!(
+    quotes_what_a_pattern_reads_otherwise,
+    it_tells_a_quoted_blank_from_one_that_takes_anything_on_a_volatile_branch,
+    it_tells_a_quoted_blank_from_one_that_takes_anything_on_a_filesystem_branch
+);
+
 /// What a pattern finds can be retracted by its entity and written anew,
 /// the two steps an edit takes.
 async fn replaces_one_found<E: Writer>(desk: Desk<'_, E>) -> Result<()> {

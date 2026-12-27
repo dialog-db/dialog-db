@@ -34,6 +34,9 @@ What this changes for you:
 - A form after a backtick is a pattern, as in `:syntax-form`: `_` and `... _`
   take anything and a variable takes what stands there. Premises fit in any
   order, since a stored body keeps an order of its own.
+- `'_` and `'...` in a pattern are a `_` and a `...` of the form itself. A
+  macro's `:syntax-form` reads them so too. There, `'_` fitted any form after a
+  quote, and `'... _` any quoted list.
 - A form after `'` finds the one definition it is, whatever its variables are
   called.
 - A form given back, written in a document, is stored as the same definition.

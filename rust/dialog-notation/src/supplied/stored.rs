@@ -40,7 +40,8 @@
 //!
 //! A backtick is a pattern, read as one of `:syntax-form` is. `_` and `... _`
 //! take anything, and a variable takes what stands there: a stored variable
-//! and a `_` as well as a constant, so a pattern does not tell those apart.
+//! and a `_` as well as a constant. `'_` and `'... _` take a `_` and a `...`
+//! of the form alone.
 //! Premises fit in any order ([`ways`]), without `... _` every one is said,
 //! and a relation is found by its short name or its full one.
 //!
