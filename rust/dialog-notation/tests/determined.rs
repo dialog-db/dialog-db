@@ -375,7 +375,7 @@ impl Keyed {
         let checked = check(
             &analyzer,
             &format!(
-                "{LISTED} (claim (:list/keys any) :app.list/keys)
+                "{LISTED} (claim :list/keys :the app.list/keys :as any)
                  (deduce (?l :list/keys {{:rows [{view}) (?l :list/name _))
                  (select (list:1 :list/keys ?v))"
             ),
