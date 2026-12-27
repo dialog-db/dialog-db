@@ -2032,6 +2032,45 @@ What this changes for you:
 
 Why: how fast the disk is should not add a wait for the network.
 
+### A rule that arrives is told from its earlier form without reading every rule
+
+[#1953](https://github.com/dialog-db/dialog-db/pull/1953), for [#1904](https://github.com/dialog-db/dialog-db/issues/1904)
+and [#1859](https://github.com/dialog-db/dialog-db/issues/1859).
+
+An upgrade moves a rule to another entity. A replica that received a rule read
+the body of every rule it held to tell whether the rule had moved, which took a
+round trip more. It now looks the rule up in the indexes, beside the reads its
+commit makes anyway. It reads every body only where it still holds an effect
+that 0.5 or earlier stored, and one of its rules reads the relation the new
+one reads.
+
+What this changes for you:
+
+- An application may install its rules before `Branch::upgrade_rules`, in one
+  commit or in several. A rule the store held under its earlier entity then
+  fires nothing over what it had met. It used to count as new, and overwrote
+  what a person had changed since. Install rules that read each other in one
+  commit, or upgrade first: with a commit for each and a fact between them, an
+  effect may still fire over an edit
+  ([#2017](https://github.com/dialog-db/dialog-db/issues/2017)).
+- A rule installed so and then withdrawn comes back with the upgrade
+  ([#1958](https://github.com/dialog-db/dialog-db/issues/1958)).
+- The commit after a pull that brings a rule, and a sync of a stack that does,
+  takes a round trip less where many rules are held.
+- Where effects of 0.5 or earlier are still held, the first effect to arrive on
+  a relation that another effect reads, or to be installed on one, takes a round
+  trip more, once in a process.
+- Installing rules a commit at a time costs less than half of what it did
+  beside 1,000 held, as a commit no longer reads the indexes of all rules again.
+
+Why: a pull should cost what it brings, not what the replica holds.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and nothing is stored in a new form. A store of
+  0.5 or earlier still needs `Branch::upgrade_rules` once: until it has run, a
+  rule the application does not install again is inert.
+
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
 [#1495](https://github.com/dialog-db/dialog-db/pull/1495), for [#1487](https://github.com/dialog-db/dialog-db/issues/1487).
@@ -2149,45 +2188,6 @@ What this changes for you:
 
 Why: no layer's answer depends on another's, so a stack this replica has not
 read yet was as slow as it is deep.
-
-### A rule that arrives is told from its earlier form without reading every rule
-
-[#1953](https://github.com/dialog-db/dialog-db/pull/1953), for [#1904](https://github.com/dialog-db/dialog-db/issues/1904)
-and [#1859](https://github.com/dialog-db/dialog-db/issues/1859).
-
-An upgrade moves a rule to another entity. A replica that received a rule read
-the body of every rule it held to tell whether the rule had moved, which took a
-round trip more. It now looks the rule up in the indexes, beside the reads its
-commit makes anyway. It reads every body only where it still holds an effect
-that 0.5 or earlier stored, and one of its rules reads the relation the new
-one reads.
-
-What this changes for you:
-
-- An application may install its rules before `Branch::upgrade_rules`, in one
-  commit or in several. A rule the store held under its earlier entity then
-  fires nothing over what it had met. It used to count as new, and overwrote
-  what a person had changed since. Install rules that read each other in one
-  commit, or upgrade first: with a commit for each and a fact between them, an
-  effect may still fire over an edit
-  ([#2017](https://github.com/dialog-db/dialog-db/issues/2017)).
-- A rule installed so and then withdrawn comes back with the upgrade
-  ([#1958](https://github.com/dialog-db/dialog-db/issues/1958)).
-- The commit after a pull that brings a rule, and a sync of a stack that does,
-  takes a round trip less where many rules are held.
-- Where effects of 0.5 or earlier are still held, the first effect to arrive on
-  a relation that another effect reads, or to be installed on one, takes a round
-  trip more, once in a process.
-- Installing rules a commit at a time costs less than half of what it did
-  beside 1,000 held, as a commit no longer reads the indexes of all rules again.
-
-Why: a pull should cost what it brings, not what the replica holds.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten, and nothing is stored in a new form. A store of
-  0.5 or earlier still needs `Branch::upgrade_rules` once: until it has run, a
-  rule the application does not install again is inert.
 
 ### A quotient of a sized whole number is the quotient of the number
 
