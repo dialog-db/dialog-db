@@ -297,13 +297,25 @@ fn shaped(
             },
         ));
     }
-    let Some((value, premises)) = crate::view::shape::called(&value, premises, shapes)? else {
+    // Each premise as written, a read of another shape a read: what the
+    // rule is stored as reads that relation as any rule does.
+    let (whole, reads) = (value, premises.clone());
+    let Some((value, premises)) = crate::view::shape::called(&whole, premises, shapes)? else {
         return Ok(None);
     };
     crate::view::shape::recursive(relation, &premises)?;
+    let calls = premises != reads || value != whole;
     let (value, premises) = crate::view::shape::elided(&value, premises);
-    let shaped = crate::view::shape::Shaped::new(relation, &fact.of, &value, premises)?;
+    let mut shaped = crate::view::shape::Shaped::new(relation, &fact.of, &value, premises)?;
     shaped.lowerable()?;
+    shaped.stored = match calls {
+        false => crate::view::stored::rules(&shaped, fact)?,
+        true => {
+            let (value, reads) = crate::view::shape::elided(&whole, reads);
+            let whole = crate::view::shape::Shaped::new(relation, &fact.of, &value, reads)?;
+            crate::view::stored::rules(&whole, fact)?
+        }
+    };
     Ok(Some(shaped))
 }
 

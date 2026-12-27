@@ -614,8 +614,13 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 did.push(Did::Asked);
                 transaction
             }
-            Step::Shaped(_) => {
+            // The rules a shape is stored as, kept as any other rule is.
+            Step::Shaped(shaped) => {
                 did.push(Did::Shaped);
+                for rule in &shaped.stored {
+                    did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
+                    transaction = transaction.assert(rule.clone());
+                }
                 transaction
             }
             // Read through the transaction, so a rule installed by a form

@@ -868,7 +868,9 @@ fn formula_result(
         "float-parse" => word("float"),
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
-        "collection-member" => Some(Bound::Typed(Type::Any)),
+        "collection-member" | "collection-concatenate" | "collection-firsts" => {
+            Some(Bound::Typed(Type::Any))
+        }
         _ => None,
     }
 }

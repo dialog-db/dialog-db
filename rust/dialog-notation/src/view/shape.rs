@@ -126,6 +126,8 @@ pub struct Shaped {
     /// select lays its own: a peer that takes the stored fold rule away
     /// never makes a view count `0` or gather nothing.
     pub laid: Vec<dialog_query::DeductiveRule>,
+    /// The rules it is stored as, the author's last ([`super::stored`]).
+    pub stored: Vec<dialog_query::DeductiveRule>,
 }
 
 /// A shape that cannot be laid out as levels.
@@ -938,7 +940,7 @@ fn authored(event: &Syntax) -> Syntax {
 }
 
 /// The variables of `tree`, each once, in the order written.
-fn names(tree: &Syntax) -> Vec<String> {
+pub(super) fn names(tree: &Syntax) -> Vec<String> {
     let mut found = Vec::new();
     tree.variables(&mut found);
     let mut seen = BTreeSet::new();
@@ -1160,6 +1162,7 @@ impl Shaped {
             chains,
             warnings: Vec::new(),
             laid: Vec::new(),
+            stored: Vec::new(),
         })
     }
 
@@ -2122,7 +2125,7 @@ fn outermost(parts: &[Part], among: &BTreeSet<usize>) -> BTreeSet<usize> {
 /// A read as the analyzer writes one, `(domain {:of subject :name term})`:
 /// its relation, `domain/name`, its subject and its term as written,
 /// the selector and the layer around it.
-fn read_parts(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
+pub(super) fn read_parts(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
     let Syntax::Application(operator, operand) = tree else {
         return None;
     };
@@ -2423,7 +2426,7 @@ fn attributed(
 /// The entry of a keyed collection or positional relation `premise`
 /// reads, `(?l :list/item {?k ?t})`: the variables of what it holds, `?t`,
 /// and of its key, `?k`.
-fn entry(premise: &Syntax) -> Option<(Vec<String>, Vec<String>)> {
+pub(super) fn entry(premise: &Syntax) -> Option<(Vec<String>, Vec<String>)> {
     let (_, _, mut term) = read_parts(premise)?;
     while let Some((label, held, inner)) = wrapper(term) {
         if label == "entry" {
@@ -3010,7 +3013,7 @@ impl ValueHost {
 }
 
 /// What `(option x)` in a value's shape holds.
-fn optional(shape: &Shape) -> Option<&Shape> {
+pub(super) fn optional(shape: &Shape) -> Option<&Shape> {
     match shape {
         Shape::Apply(operator, items, terms)
             if terms.is_empty()
@@ -3026,7 +3029,7 @@ fn optional(shape: &Shape) -> Option<&Shape> {
 }
 
 /// What a typed term in a value's shape, `(text ?x)`, holds.
-fn untyped(shape: &Shape) -> Option<&Shape> {
+pub(super) fn untyped(shape: &Shape) -> Option<&Shape> {
     match shape {
         Shape::Apply(operator, items, terms)
             if terms.is_empty()
@@ -3039,6 +3042,49 @@ fn untyped(shape: &Shape) -> Option<&Shape> {
             }
         }
         _ => None,
+    }
+}
+
+/// `shape`, a value with no rows in it, as the syntax it is the shape of.
+pub(super) fn written(shape: &Shape) -> Syntax {
+    match shape {
+        Shape::Literal(literal) => literal.clone(),
+        Shape::Hole(name) => Syntax::Variable(name.clone()),
+        Shape::Record(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), written(value)))
+                .collect(),
+        ),
+        Shape::Tuple(items) => Syntax::Tuple(items.iter().map(written).collect()),
+        Shape::Apply(operator, items, terms) => Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: items.iter().map(written).collect(),
+                terms: terms
+                    .iter()
+                    .map(|(term, value)| (term.clone(), written(value)))
+                    .collect(),
+            },
+        ),
+        Shape::Repeat(_) | Shape::Gathered(_) => Syntax::Blank,
+    }
+}
+
+/// Whether a read whose term is `term` may find nothing for the variable
+/// `name`: it is optional there, or a member of a record that is.
+pub(super) fn may_miss(term: &Syntax, name: &str) -> bool {
+    match term {
+        Syntax::Map(entries) => entries.iter().any(|(_, value)| may_miss(value, name)),
+        Syntax::Tuple(items) => items.iter().any(|item| may_miss(item, name)),
+        Syntax::Application(operator, operand) => {
+            let absent = operator.as_label() == Some(OPTIONAL)
+                || matches!(&**operator, Syntax::Reference(word) if word == "option");
+            operand.items.iter().any(|item| {
+                may_miss(item, name) || (absent && names(item).iter().any(|held| held == name))
+            })
+        }
+        _ => false,
     }
 }
 

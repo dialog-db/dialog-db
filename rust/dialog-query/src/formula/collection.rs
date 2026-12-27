@@ -7,8 +7,10 @@
 //! and the others, are a
 //! [partition](crate::constraint::partition).
 
+use std::collections::BTreeSet;
+
 use crate::Formula;
-use crate::corpus::Value;
+use crate::corpus::{Composite, Value};
 use crate::formula::Input;
 
 /// One row for each member of the list or the set `of`.
@@ -53,13 +55,94 @@ impl Member {
     }
 }
 
+/// The items of the list `first`, then those of the list `second`: one
+/// list, as `text-concatenate` makes one text of two. No row where either
+/// is no list.
+#[derive(Debug, Clone, Formula)]
+pub struct Concatenate {
+    /// The items that come first.
+    pub first: Value,
+    /// The items after them.
+    pub second: Value,
+    /// All of them, in that order.
+    #[output]
+    pub is: Value,
+}
+
+impl Concatenate {
+    /// The one list of both.
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        let (Some(first), Some(second)) = (list(&input.first), list(&input.second)) else {
+            return Vec::new();
+        };
+        Composite::tuple(first.items().chain(second.items()))
+            .map(|is| Concatenate {
+                first: input.first.clone(),
+                second: input.second.clone(),
+                is: is.into(),
+            })
+            .into_iter()
+            .collect()
+    }
+}
+
+/// The value beside each key's first standing in `of`, a list of pairs
+/// `[key value]`, in the order those stand in: a member listed under two
+/// positions is one member, where it first stands. No row where `of` is
+/// no list of pairs.
+#[derive(Debug, Clone, Formula)]
+pub struct Firsts {
+    /// The list of pairs, `[key value]`.
+    pub of: Value,
+    /// The list of values, one a key.
+    #[output]
+    pub is: Value,
+}
+
+impl Firsts {
+    /// The one list of each key's first value.
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        let Some(pairs) = list(&input.of) else {
+            return Vec::new();
+        };
+        let mut met = BTreeSet::new();
+        let mut firsts = Vec::with_capacity(pairs.len());
+        for pair in pairs.items() {
+            let Some(pair) = list(&pair) else {
+                return Vec::new();
+            };
+            let mut parts = pair.items();
+            let (Some(key), Some(value), None) = (parts.next(), parts.next(), parts.next()) else {
+                return Vec::new();
+            };
+            if met.insert(key.identity_key()) {
+                firsts.push(value);
+            }
+        }
+        Composite::tuple(firsts)
+            .map(|is| Firsts {
+                of: input.of.clone(),
+                is: is.into(),
+            })
+            .into_iter()
+            .collect()
+    }
+}
+
+/// `value` where it is a list: a set and a map have no order of their own.
+fn list(value: &Value) -> Option<&Composite> {
+    match value {
+        Value::Composite(held) if held.is_tuple() => Some(held),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::corpus::Composite;
     use crate::query::{Application, Output};
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;

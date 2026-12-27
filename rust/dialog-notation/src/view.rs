@@ -56,6 +56,7 @@ pub mod policy;
 #[cfg(not(feature = "markup"))]
 pub(crate) mod policy;
 pub mod shape;
+pub(crate) mod stored;
 
 pub(crate) use markup::shape;
 /// A template's checked tree and the reading of one, for a renderer,
