@@ -17,6 +17,8 @@ use session::Notebook;
 const CLAIMS: &str = "(claim (:n/e text) :xyz.n/e) (claim (:n/r integer) :xyz.n/r)
     (claim (:n/up entity) :xyz.n/up) (claim (:n/s {text text}) :xyz.n.s)
     (claim (:c/n any) :xyz.c/n) (claim (:s/p any) :xyz.s/p) (claim (:s/q any) :xyz.s/q)
+    (claim (:n/i integer) :xyz.n/e) (claim (:n/any any) :xyz.n/e) (claim (:n/m* text) :xyz.n/m)
+    (claim (:n/i* integer) :xyz.n/e) (claim (:n/e* text) :xyz.n/e)
     (claim (:rule/quarantined* entity) :dialog.rule/quarantined)";
 
 const FACTS: &str = r#"(assert (a:1 :n/e "open")) (assert (a:2 :n/e "shut"))
@@ -165,10 +167,11 @@ async fn it_keeps_a_rewrite_beside_rules_that_close_a_cycle() -> Result<()> {
 /// read, is no such rewrite, and is set aside as it was.
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_that_decides_on_another_cell() -> Result<()> {
-    let aside: [&[&str]; 5] = [
+    let aside: [&[&str]; 6] = [
         &[r#"(assert (?p :n/e "yes") (?p :n/up ?q) (?q :n/e "open"))"#],
         &[r#"(assert (a:1 :n/e "yes") (a:2 :n/e "shut"))"#],
         &["(assert (?p :n/r ?m) (?p :n/r ?n) ({:of ?n :with 1} math-sum ?m))"],
+        &[r#"(assert (?p :n/s {"k" "yes"}) (?p :n/s {_ "open"}))"#],
         &[r#"(assert (?p :n/s {?k "yes"}) (?p :n/s {?k _}) (?p :n/s {?j "open"}))"#],
         &[
             r#"(assert (?p :n/s {"a" "no"}) (?p :n/s {"b" "open"}))"#,
@@ -311,6 +314,127 @@ async fn it_answers_alike_on_two_replicas_that_wrote_the_cell_apart() -> Result<
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// One relation claimed under two types: a rule reads the cell through one and
+/// writes it through the other. Each read finds the last value its own type
+/// holds, whichever a read of the cycle starts from.
+#[dialog_common::test]
+async fn it_reads_through_each_type_what_a_rewrite_makes_of_another() -> Result<()> {
+    let relayed = "(assert (?p :n/m* ?v) (?p :n/e ?v))";
+    let text = r#"(assert (?p :n/e "b") (?p :n/i 1))"#;
+    let number = r#"(assert (?p :n/i 7) (?p :n/e "open"))"#;
+    let cases: [(&str, &str, &str, &[&str]); 9] = [
+        (
+            "(assert (a:9 :n/i 1))",
+            text,
+            "(a:9 :n/e ?v)",
+            &[r#"(a:9 :n/e "b")"#],
+        ),
+        (
+            "(assert (a:9 :n/i 1))",
+            text,
+            "(a:9 :n/i ?v)",
+            &["(a:9 :n/i 1)"],
+        ),
+        (
+            "(assert (a:9 :n/i 1))",
+            text,
+            "(a:9 :n/any ?v)",
+            &[r#"(a:9 :n/any "b")"#],
+        ),
+        (
+            "(assert (a:9 :n/i 1))",
+            text,
+            "(a:9 :n/m* ?v)",
+            &[r#"(a:9 :n/m* "b")"#],
+        ),
+        (
+            "(assert (a:9 :n/i 1))",
+            text,
+            r#"(?p :n/e "b")"#,
+            &[r#"(a:9 :n/e "b")"#],
+        ),
+        (
+            r#"(assert (a:9 :n/e "open"))"#,
+            number,
+            "(a:9 :n/i ?v)",
+            &["(a:9 :n/i 7)"],
+        ),
+        (
+            r#"(assert (a:9 :n/e "open"))"#,
+            number,
+            "(a:9 :n/e ?v)",
+            &[r#"(a:9 :n/e "open")"#],
+        ),
+        (
+            r#"(assert (a:9 :n/e "open"))"#,
+            number,
+            "(a:9 :n/any ?v)",
+            &["(a:9 :n/any 7)"],
+        ),
+        (
+            r#"(assert (a:9 :n/e "shut"))"#,
+            number,
+            "(a:9 :n/i ?v)",
+            &[],
+        ),
+    ];
+    for (fact, rule, pattern, rows) in cases {
+        let (aside, found) = saved(&[fact, rule, relayed], pattern).await?;
+        ensure!(
+            aside == 0 && found == rows,
+            "{rule}, {pattern}: {found:?}, {aside} set aside"
+        );
+    }
+    Ok(())
+}
+
+/// A cycle reads its relation by each name as a select does: `:n/i` the last
+/// integer beside a later text, `:n/e*` a text that is no longer the last.
+#[dialog_common::test]
+async fn it_reads_an_older_value_by_the_name_that_answers_it() -> Result<()> {
+    let written = [
+        r#"(assert (a:9 :n/i* 1))"#,
+        r#"(assert (a:9 :n/e* "old"))"#,
+        r#"(assert (a:9 :n/e* "late"))"#,
+    ];
+    let late = r#"(a:9 :n/e* "late")"#;
+    let old = r#"(a:9 :n/e* "old")"#;
+    let made = r#"(a:9 :n/e* "made")"#;
+    let cases: [(&[&str], &str, &[&str]); 3] = [
+        (
+            &[r#"(assert (?p :n/e* "made") (?p :n/i 1))"#],
+            "(a:9 :n/e* ?v)",
+            &[late, made, old],
+        ),
+        (
+            &[
+                r#"(assert (?p :n/i 7) (?p :n/e* "old"))"#,
+                r#"(assert (?p :n/i 8) (?p :n/e "none"))"#,
+            ],
+            "(a:9 :n/i* ?v)",
+            &["(a:9 :n/i* 1)", "(a:9 :n/i* 7)"],
+        ),
+        // A rule of the last value does not read the older one.
+        (
+            &[
+                r#"(assert (?p :n/i 7) (?p :n/e "old"))"#,
+                r#"(assert (?p :n/i 8) (?p :n/e* "none"))"#,
+            ],
+            "(a:9 :n/i* ?v)",
+            &["(a:9 :n/i* 1)"],
+        ),
+    ];
+    for (rules, pattern, rows) in cases {
+        let texts: Vec<&str> = written.iter().chain(rules).copied().collect();
+        let (aside, found) = saved(&texts, pattern).await?;
+        ensure!(
+            aside == 0 && found == rows,
+            "{rules:?}, {pattern}: {found:?}, {aside} set aside"
+        );
     }
     Ok(())
 }

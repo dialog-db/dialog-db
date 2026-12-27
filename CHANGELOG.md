@@ -33,8 +33,16 @@ What this changes for you:
   from a peer.
 - A value written after the one it read wins over what it concludes, as before.
 - Set aside as before: a rule that makes a new value of the one it reads, one
-  that decides on another entity's value or another entry, and one that reads
-  its own relation under `unless`.
+  that decides on another entity's value, and one that reads its own relation
+  under `unless`.
+- A rule that decides on another entry of the collection it writes is set aside
+  however it writes the entry's key. It was kept where the key it reads is a
+  variable or `_`: `(assert (?p :n/s {"k" "b"}) (?p :n/s {_ "a"}))`.
+- Rules that lead back to their own relation read it as any rule does: `:x` the
+  last value of the claimed type, `:x*` every one, also where the relation is
+  claimed under several types or read both ways. All of them took the values the
+  first read found, so a rule could miss one that a select of the same name
+  answered.
 - What a rule concludes from premises of constants alone counts as new as the
   newest of them. It counted as having read nothing.
 
@@ -44,6 +52,10 @@ Why: such a rule was meant to be kept, and was where it reads a concept.
 
 - Nothing stored is rewritten. A rule that was set aside for this answers once
   the replica runs this release. An older release still sets it aside.
+- A stored rule that decides on another entry through a variable key or `_`
+  answered and is set aside on upgrade, reported under
+  `dialog.rule/quarantined`. An older release goes on answering it. Name the
+  key it writes in what it reads, or conclude under another relation.
 
 ### Breaking: a retraction through a plain name takes the last value alone
 
