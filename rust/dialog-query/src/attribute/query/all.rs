@@ -24,7 +24,7 @@ use dialog_corpus::{
     CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn, ValueDataType,
     memory_layer,
 };
-use dialog_corpus::{Holding, Lookahead, Preload, PreloadRequest};
+use dialog_corpus::{Estimate, Holding, Lookahead};
 use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -1222,10 +1222,16 @@ impl Application for AttributeQueryAll {
     }
 }
 
-/// Hints the whole range of a scan of one attribute over every entity, just
-/// before it is read. Such a scan reads the first block of its range before
-/// it knows of the others: where that block is not held, it waits once more
-/// than a scan of a wider range that begins at one that is.
+/// Reads both ends of the range of a scan of one attribute over every entity,
+/// just before it is read, where a block that is not held is fetched. Such a
+/// scan reads the first block of its range before it knows of the others:
+/// where that block is not held, it waits once more than a scan of a wider
+/// range that begins at one that is. The two ends come beside each other, in
+/// the round trips the first takes alone, and a range that lies in them is
+/// whole.
+///
+/// Only the ends: a join may leave the scan after a few rows, and what it
+/// fetches must not grow with what the attribute holds.
 pub(super) async fn ask_ahead<'a, Env>(env: &'a Env, input: &Selector<Constrained>)
 where
     Env: crate::Scope<'a>,
@@ -1234,13 +1240,9 @@ where
         return;
     }
     let outlook = Provider::<Lookahead>::execute(env, Holding::default()).await;
-    if let Some(likelihood) = outlook.likelihood {
-        let selector = input.clone();
-        let request = PreloadRequest {
-            selector,
-            likelihood,
-        };
-        Provider::<Preload>::execute(env, request).await;
+    if outlook.likelihood.is_some() {
+        // An error is met again by the read, which reports it.
+        let _ = Provider::<Estimate>::execute(env, input.clone()).await;
     }
 }
 
