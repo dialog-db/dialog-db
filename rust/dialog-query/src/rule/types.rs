@@ -1806,12 +1806,24 @@ impl TypeEnv {
     /// The variables an optional attribute read of `premises` binds its
     /// value to, a read whose whole value may be missing
     /// (`OptionalAttributeQuery`). A negated premise types nothing.
+    ///
+    /// So does the read of an attribute concept such a read is rebuilt as
+    /// where a rule derives the relation
+    /// ([`DeductiveRule::reading_derived`](crate::DeductiveRule::reading_derived)):
+    /// its operand is typed as one that may be missing. Typed otherwise, a
+    /// rule accepted with the one could be refused with the other.
     fn missing_reads(premises: &[Premise]) -> HashSet<String> {
         premises
             .iter()
             .filter_map(|premise| match premise {
                 Premise::Assert(Proposition::OptionalAttribute(read)) => {
                     read.is().name().map(str::to_string)
+                }
+                Premise::Assert(Proposition::Concept(read)) => {
+                    let (field, _) = read.predicate.attribute_field()?;
+                    let value = read.terms.get(field)?;
+                    let may_be_missing = value.kind().is_some_and(|kind| kind.is_optional());
+                    may_be_missing.then(|| value.name().map(str::to_string))?
                 }
                 _ => None,
             })
