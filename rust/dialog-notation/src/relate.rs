@@ -5,15 +5,17 @@
 //! what the form is, so two forms that differ in it alone are one
 //! definition ([`take`]). Once the form is compiled, a fact is written
 //! for each value and each definition the form came to, on the entity the
-//! definition goes by: a rule's, a concept's, or a claim's attribute's.
+//! definition goes by: a rule's, a concept's, or a claim's
+//! ([`crate::StoredClaim`]).
 //!
 //! `@my/name v` is a fact a document may write, and is checked and
 //! compiled as `(assert (<definition> :my/name v))` is. `@name v` is a
 //! fact of `dialog.meta/name`, which the engine alone writes
-//! ([`Meta`]): `dialog.` is closed to what a document or a rule writes.
+//! ([`Meta`]): `dialog.` is closed to what a document or a rule writes. Said
+//! of a claim, it is one more name the claim is stored under.
 //! It and `@description "…"` are the only keys with no namespace: what
 //! is written under any other could not be taken back by a document. A name
-//! is what a revoke finds an effect by ([`called`]).
+//! is read by [`called`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -57,9 +59,9 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
     let mut relations = BTreeMap::new();
     let mut misplaced = Vec::new();
     for (at, tree) in trees.iter_mut().enumerate() {
-        // The name a revoke tells its effects by is a pattern, read where
-        // the revoke is (`phase::document`), and says nothing of a form.
-        if crate::phase::document::revoking(tree).is_some() {
+        // What stands inside an uninstall, or inside a retract of a
+        // definition, defines nothing here: `phase::document` refuses it.
+        if crate::phase::document::of_definition(tree) {
             continue;
         }
         if let Syntax::Said(form, said) = tree {
@@ -71,6 +73,18 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
         open.extend(said.flat_map(|said: &Said| &said.values));
         while let Some(part) = open.pop() {
             match part {
+                _ if crate::phase::ask::asks_stored(part) && says(part) => {
+                    misplaced.push(Diagnostic::refused(
+                        Some(part.clone()),
+                        way(at, tree, relations.get(&at), part),
+                        Error::Unsupported(format!(
+                            "{part}: what is said of a definition, `@name :todo/toggled`, is a \
+                             fact of its entity and no part of its form: ask for it beside the \
+                             pattern, `(?def :meta/name :todo/toggled)`, by a claim, `(claim \
+                             :meta/name :the dialog.meta/name :as any)`"
+                        )),
+                    ));
+                }
                 Syntax::Said(form, said) => {
                     for said in said {
                         misplaced.push(Diagnostic::refused(
@@ -96,6 +110,19 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
         }
     }
     (relations, misplaced)
+}
+
+/// Whether anything is said of a form inside `tree`.
+fn says(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Said(..) => true,
+        Syntax::Application(operator, operand) => {
+            says(operator) || operand.items.iter().chain(operand.terms.values()).any(says)
+        }
+        Syntax::Map(entries) => entries.iter().any(|(key, value)| says(key) || says(value)),
+        Syntax::Tuple(items) => items.iter().any(says),
+        _ => false,
+    }
 }
 
 /// The way to the first node alike `part` in the form `tree` at `at` or among
@@ -134,6 +161,7 @@ pub(crate) fn rules(steps: &[Step]) -> impl Iterator<Item = Entity> + '_ {
             (!derived).then(|| rule.this())
         }
         Step::Induce(rule) => Some(rule.this()),
+        Step::Shaped(shaped) => shaped.rule().map(|rule| rule.this()),
         _ => None,
     })
 }
@@ -143,9 +171,12 @@ pub(crate) fn rules(steps: &[Step]) -> impl Iterator<Item = Entity> + '_ {
 /// written: a relation said of a form that gives no definition, a value
 /// that is none, and whatever an `assert` of the fact is refused for,
 /// with the definitions `analyzer` has. A form in `refused` is left out.
+/// `claims` are the claims among the definitions, as they are stored: a
+/// name said of one is one more it is stored under.
 pub(crate) fn relate(
     relations: &BTreeMap<usize, Vec<Said>>,
     defined: &BTreeMap<usize, BTreeSet<Entity>>,
+    claims: &BTreeMap<Entity, Value>,
     refused: &BTreeSet<usize>,
     analyzer: &Analyzer,
 ) -> (Vec<(usize, Step)>, Vec<Diagnostic>) {
@@ -179,13 +210,24 @@ pub(crate) fn relate(
                     }
                     continue;
                 }
+                let claim = entities.iter().any(|entity| claims.contains_key(entity));
                 match crate::form::said_key(&said.key)
-                    .and_then(|the| Ok((relation_of(&the)?, typed(&said.key, value)?)))
+                    .and_then(|the| Ok((relation_of(&the)?, typed(&said.key, value, claim)?)))
                 {
                     Ok((the, is)) => steps.extend(entities.iter().map(|entity| {
-                        let the = the.clone();
-                        let (of, is) = (entity.clone(), is.clone());
-                        (at, Step::Relate(Meta { the, of, is }))
+                        let said = match (claims.get(entity), &is) {
+                            (Some(claim), Value::Entity(name)) if said.key == "name" => Meta {
+                                the: dialog_query::the!("dialog.concept/value").into(),
+                                of: name.clone(),
+                                is: claim.clone(),
+                            },
+                            _ => Meta {
+                                the: the.clone(),
+                                of: entity.clone(),
+                                is: is.clone(),
+                            },
+                        };
+                        (at, Step::Relate(said))
                     })),
                     Err(error) => {
                         diagnostics.push(Diagnostic::refused(Some(value.clone()), path(of), error));
@@ -214,12 +256,11 @@ pub(crate) fn relate(
             diagnostics.push(Diagnostic::refused(diagnostic.form.clone(), path, error));
         }
     }
-    let functional = judge.functional();
     for (tree, of) in analysis.analyzed.iter().zip(&analysis.origin) {
         let Some((at, path)) = origin(*of) else {
             continue;
         };
-        match crate::compile::compiled_with(tree, judge.shapes(), &functional) {
+        match crate::compile::compiled_with(tree, judge.shapes()) {
             Ok(compiled) => steps.extend(compiled.into_iter().map(|step| (at, step))),
             Err(error) if !diagnostics.iter().any(|said| said.path == path) => {
                 diagnostics.push(Diagnostic::refused(Some(tree.clone()), path, error));
@@ -309,9 +350,20 @@ pub(crate) fn called(is: &Value) -> Option<String> {
 
 /// The value `node` gives the relation `@key` of the notation's own:
 /// `@name` takes a keyword, which is kept as the entity `app/greet:`, and
-/// `@description` a text.
-fn typed(key: &str, node: &Syntax) -> Result<Value, Error> {
+/// `@description` a text. The name of a claim, `claims`, is another short
+/// name of it, so it is one a claim may have.
+fn typed(key: &str, node: &Syntax, claims: bool) -> Result<Value, Error> {
     let is = constant(node)?;
+    let short = |name: &str| {
+        crate::phase::claim::bare(name) == name && !crate::phase::claim::attribute_shape(name)
+    };
+    if key == "name" && claims && called(&is).is_some_and(|name| !short(&name)) {
+        return Err(Error::SaidType(
+            key.to_string(),
+            "a short name on a concept, with no `*` and no `!`, `@name :todo/title`",
+            node.to_string(),
+        ));
+    }
     let takes = match (key, &is) {
         ("name", Value::Entity(_)) if called(&is).is_some() => return Ok(is),
         ("description", Value::String(_)) => return Ok(is),

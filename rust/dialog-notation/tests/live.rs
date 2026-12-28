@@ -129,9 +129,10 @@ impl<E: Holds> Holds for Flaky<E> {
 /// Tasks, a title one a task and tags many, and the pairs of each
 /// task's title and tag.
 const TAGGED: &str = r#"
-    (claim (:task/title text) :xyz.task/title)
-    (claim (:task/tag* text) :xyz.task/tag)
-    (concept (?t :task/pair* {:title ?title :tag ?g})
+    (concept :task/title :the xyz.task/title :as text)
+    (concept :task/tag :the xyz.task/tag :as text)
+    (concept :task/pair :the xyz.task/pair :as {:tag text :title text})
+    (rule (deduce (?t :task/pair* {:title ?title :tag ?g}))
       (?t :task/title ?title)
       (?t :task/tag* ?g))
 "#;
@@ -149,13 +150,13 @@ const PAIRS: &str = "(select (?t :task/title ?title) (?t :task/tag* ?g))";
 /// The view's markup repeats each tag; a tag of many shown outside any
 /// repeat is refused (`Undetermined`).
 const ROW: &str = r#"
-    (claim (:task/title text) :xyz.task/title)
-    (claim (:task/tag* text) :xyz.task/tag)
-    (claim (:task/row {:html any}) :xyz.task/row)
+    (concept :task/title :the xyz.task/title :as text)
+    (concept :task/tag :the xyz.task/tag :as text)
+    (concept :task/row :the xyz.task/row :as {:html any})
     (view/html (?t :task/row ?row)
       (?t :task/title ?title)
       (?t :task/tag* ?g)
-      (?row = [:li ?title ... #{[:span {:class "tag"} ?g]}]))
+      (?row = [:li ?title ... (distinct [:span {:class "tag"} ?g])]))
     (select (?t :task/row {:html ?row}))"#;
 
 /// The select of the task row, as the subscription a watch keeps.
@@ -275,26 +276,26 @@ async fn it_loses_nothing_of_a_view_when_a_poll_fails() -> Result<()> {
 /// reported: a spec question.)
 #[dialog_common::test]
 async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() -> Result<()> {
-    let page = "(claim (:item/page {:html any}) :app.item/page)";
+    let page = "(concept :item/page :the app.item/page :as {:html any})";
     for (definitions, data) in [
         (
-            "(claim (:item/v any) :app.item/v)
+            "(concept :item/v :the app.item/v :as any)
              (view/html (?i :item/page ?p)
                (?i :item/v ?v) ({:of ?v :with 1} math-sum ?w) (?p = [:b ?w]))",
             r#"(assert (item:1 :item/v "seven")) (assert (item:2 :item/v 7))"#,
         ),
         (
-            "(claim (:item/n integer) :app.item/v)
+            "(concept :item/n :the app.item/v :as integer)
              (view/html (?i :item/page ?p)
                (?i :item/n ?v) ({:of ?v :with 1} math-sum ?w) (?p = [:b ?w]))",
-            r#"(claim (:item/raw text) :app.item/raw)
+            r#"(concept :item/raw :the app.item/raw :as text)
                (assert (item:2 :item/n 7))"#,
         ),
     ] {
         // Arithmetic of an `any` read is no one number type, refused at
         // the check (the maintainer, 2026-12-16, "Approve narrowing"): the
         // integer case below asks the same of one type.
-        if definitions.contains(":item/v any") {
+        if definitions.contains(":as any") {
             let checked = check(
                 &Analyzer::new()?.with_policies(dialog_html::policies()),
                 &format!("{page}\n{definitions}"),
@@ -316,7 +317,7 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
             // Text stored under the integer claim's attribute, written as
             // a peer's data arrives: by a claim of another type over it.
             notebook
-                .submit(r#"(claim (:item/as-text text) :app.item/v) (assert (item:1 :item/as-text "seven"))"#)
+                .submit(r#"(concept :item/as-text :the app.item/v :as text) (assert (item:1 :item/as-text "seven"))"#)
                 .await?;
         }
         let checked = check(
@@ -353,8 +354,9 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
 /// entity, as a select asked once does.
 #[dialog_common::test]
 async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result<()> {
-    const NAMED: &str = "(claim (:p/n text) :xyz.p/n)
-         (concept (?t :p/name ?n) (?t :p/n ?n))";
+    const NAMED: &str = "(concept :p/n :the xyz.p/n :as text)
+         (concept :p/name :the xyz.p/name :as text)
+         (rule (deduce (?t :p/name ?n)) (?t :p/n ?n))";
     let select = "(select (?t :p/name ?n))";
     let mut notebook = Notebook::open().await?;
     notebook.submit(NAMED).await?;
@@ -382,21 +384,21 @@ async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result
     Ok(())
 }
 
-/// A concept whose premise elects a claim of a listed type, `(?a
-/// :account/status* (min ?s))`, kept standing, follows the claims it
-/// elects among: each poll after a write or a retract answers what a
-/// select asked once answers, one row an account. The concept was
-/// refused at the check before (`Error::Mistyped`); what is accepted
-/// runs through a standing select as through a select asked once.
+/// A concept whose premise elects a claim, `(?a :account/status* (min ?s))`,
+/// kept standing, follows the claims it elects among: each poll after a write
+/// or a retract answers what a select asked once answers, one row an account.
+/// The statuses are entities, which go by their names. Over a listing of cases
+/// the election is refused (`unranked_listing.rs`).
 #[dialog_common::test]
-async fn it_keeps_a_select_of_a_premise_election_over_a_listed_type_standing() -> Result<()> {
+async fn it_keeps_a_select_of_a_premise_election_standing() -> Result<()> {
     let select = "(select (?a :account/standing {:status ?s}))";
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            "(claim (:account/status* [:suspended :active :registered :archived])
-               :xyz.account/status)
-             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",
+            "(concept :account/status :the xyz.account/status
+               :as entity)
+             (concept :account/standing :the xyz.account/standing :as {:status entity})
+             (rule (deduce (?a :account/standing {:status ?s})) (?a :account/status* (min ?s)))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

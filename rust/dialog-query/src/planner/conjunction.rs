@@ -1,4 +1,5 @@
 use super::Plan;
+use super::conclusion::{Conclusion, concluding};
 use super::fit::{PlanChecks, fitting};
 use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
@@ -112,6 +113,9 @@ pub struct Conjunction {
     /// are given ([`PlanChecks`]). `None` for most plans, which are then
     /// evaluated as they are.
     pub checks: Option<Arc<PlanChecks>>,
+    /// The fields of the rule the plan is of that a sized number type reads
+    /// from what the steps bind ([`Conclusion`]). `None` for most plans.
+    pub conclusions: Option<Arc<Vec<Conclusion>>>,
     /// Whether two steps or more can answer one binding with several rows,
     /// once for each value a blank meets, and so multiply each other's rows. Said by the plan, which is evaluated far more
     /// often than it is made.
@@ -304,11 +308,12 @@ impl Conjunction {
             .checks
             .as_deref()
             .and_then(|checks| checks.conclusion());
+        let conclusions = self.conclusions.clone();
         let rows = match self.merge_variable() {
             Some(variable) => self.evaluate_maybe_merge(selection, env, variable, descent),
             None => self.fold_within(selection, env, descent),
         };
-        fitting(rows, conclusion)
+        concluding(fitting(rows, conclusion), conclusions)
     }
 
     /// The nested-loop fold: each step feeds its output to the next.
@@ -2507,8 +2512,10 @@ mod tests {
                 }
             }
         }
-        // The five people, and fewer where a shared variable leaves some out.
-        assert!(kept.len() > 2 && kept.contains(&5), "{kept:?}");
+        // The five people, one of them with a written nick and a deduced one,
+        // also where the read binds the layer; and fewer where a shared
+        // variable leaves some out.
+        assert!(kept.len() > 2 && kept.last() == Some(&6), "{kept:?}");
         Ok(())
     }
 

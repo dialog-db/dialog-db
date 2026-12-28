@@ -20,7 +20,7 @@ use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError};
 
 /// A rule tagging a document by its title, as `transaction/induce.rs`
-/// tests write it.
+/// tests write it, where it has no such tag.
 fn tagger() -> InductiveRule {
     serde_json::from_value(json!({
         "assert!": {
@@ -33,6 +33,15 @@ fn tagger() -> InductiveRule {
             "where": {
                 "this": { "?": { "name": "this" } },
                 "title": { "?": { "name": "tag" } }
+            }
+        }],
+        "unless": [{
+            "assert": {
+                "with": { "tag": { "the": "derived/tag", "as": "text:" } }
+            },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "tag": { "?": { "name": "tag" } }
             }
         }]
     }))

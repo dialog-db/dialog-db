@@ -1,7 +1,6 @@
 use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
-use crate::attribute::layer::finds_deduced;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::matching::{by_places, reads_several};
@@ -26,12 +25,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::all::AttributeQueryAll;
-use super::beside::{Answered, Beside, beside};
+use super::beside::{Ahead, Answered, Beside, beside};
 use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::nesting::Descent;
-use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
+use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED, LAYER};
 use crate::rule::statement::Reach;
 use crate::source::{DerivesRelation, SelectRules};
 use crate::try_stream;
@@ -151,6 +150,14 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// This query with `is` for the value it reads.
+    pub(crate) fn with_value(self, is: Term<Any>) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.with_value(is)),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.with_value(is)),
+        }
+    }
+
     /// Return a copy with the `is` term's type narrowed to `kind`.
     /// See [`AttributeQueryAll::with_type`].
     pub(crate) fn with_type(self, kind: Kind) -> Self {
@@ -263,10 +270,9 @@ impl DynamicAttributeQuery {
     }
 
     /// Whether this read finds written facts alone: one that asks for them
-    /// (`deduced: false`), and one that names another layer than the primary
-    /// or binds each fact's, since what is deduced is in no layer.
+    /// (`deduced: false`).
     pub(crate) fn written_only(&self) -> bool {
-        self.every().written_only() || !finds_deduced(self.layer())
+        self.every().written_only()
     }
 
     /// The [`Selector`] this scan would issue against a store *given*
@@ -626,18 +632,22 @@ impl DynamicAttributeQuery {
 
     /// The read of a relation some rule may derive: the relation's
     /// candidates as its attribute concept gathers them, written and
-    /// deduced, or the scan when the rules found for it are none.
-    async fn derived<'a, Env, M: Selection + 'a>(
+    /// deduced, or the scan when the rules found for it are none. The rules
+    /// may be a round trip away, and the rows it reads by are asked for
+    /// meanwhile.
+    async fn derived<'a, Env>(
         self,
         env: &'a Env,
-        selection: M,
+        selection: Pin<Box<dyn Selection + 'a>>,
         descent: Descent<'a>,
     ) -> Result<Pin<Box<dyn Selection + 'a>>, EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
+        let mut selection = Ahead::new(selection);
         if let Some((read, ranking)) = self.relation_read() {
-            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone());
+            let rules = selection.while_waiting(rules).await?;
             if !rules.installed().is_empty() {
                 return Ok(read.read_relation(rules, ranking, selection, env, descent));
             }
@@ -647,7 +657,8 @@ impl DynamicAttributeQuery {
         // key the attribute names, or at every key, each row then binding
         // the attribute variable to the entry it read.
         if let Some((read, ranking, attribute)) = self.collection_read() {
-            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone());
+            let rules = selection.while_waiting(rules).await?;
             if !rules.installed().is_empty() {
                 let rows = read.read_relation(rules, ranking, selection, env, descent);
                 return Ok(match attribute {
@@ -704,7 +715,8 @@ impl DynamicAttributeQuery {
     /// keep, and for one of written facts alone or of no relation.
     pub(crate) fn occurrence(&self) -> Option<ConceptQuery> {
         let (query, ranking) = self.relation_read()?;
-        let plain = ranking.is_none() && query.terms.iter().count() == 2;
+        let layered = usize::from(query.terms.get(LAYER).is_some());
+        let plain = ranking.is_none() && query.terms.iter().count() == 2 + layered;
         plain.then_some(query)
     }
 
@@ -745,13 +757,14 @@ impl DynamicAttributeQuery {
     /// collections rules conclude entries of
     /// ([`DeductiveRule::reading_derived`](crate::DeductiveRule::reading_derived)):
     /// a read whose attribute is a variable, or one asking for a fact's
-    /// cause or whether it was deduced, which no rewrite turns into
+    /// cause, its layer or whether it was deduced, which no rewrite turns into
     /// a concept read. Any other read of an entry is rewritten wherever
     /// some rule concludes entries of its collection, so it reads the
     /// collection's attribute concept as a concept premise, and none is
     /// built for it here.
     pub(crate) fn unrewritten_collection_read(&self) -> Option<CollectionRead> {
-        let asks = !self.cause().is_blank() || !self.deduced().is_blank();
+        let asks =
+            !self.cause().is_blank() || !self.deduced().is_blank() || self.layer().name().is_some();
         if matches!(self.the(), Term::Constant(_)) && !asks {
             return None;
         }
@@ -776,8 +789,11 @@ impl DynamicAttributeQuery {
         }
         match self.layer() {
             layer @ Term::Constant(_) => descriptor = descriptor.in_layer(layer.clone()),
-            // One that binds each fact's layer finds written facts alone.
-            Term::Variable { .. } => {}
+            layer @ Term::Variable { name: Some(_), .. } => {
+                descriptor = descriptor.in_layer(Term::var(LAYER));
+                terms.insert(LAYER.to_string(), Term::<Any>::from(layer));
+            }
+            Term::Variable { name: None, .. } => {}
         }
         if !self.deduced().is_blank() {
             terms.insert(DEDUCED.to_string(), Term::<Any>::from(self.deduced()));
@@ -1109,23 +1125,10 @@ impl Application for DynamicAttributeQuery {
     }
 
     fn binds(&self) -> Option<Vec<&str>> {
-        let mut names = Vec::new();
-        for name in [
-            self.the().name(),
-            self.of().name(),
-            self.is().name(),
-            self.cause().name(),
-            self.layer().name(),
-            self.deduced().name(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !names.contains(&name) {
-                names.push(name);
-            }
+        match self {
+            DynamicAttributeQuery::All(q) => q.binds(),
+            DynamicAttributeQuery::Only(q) => q.binds(),
         }
-        Some(names)
     }
 
     fn restrict(&self, entity: &Entity) -> Restriction<Self> {

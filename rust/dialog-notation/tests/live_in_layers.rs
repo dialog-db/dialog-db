@@ -23,14 +23,14 @@ use dialog_query::ConceptConclusion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 
 const CLAIMS: &str = r#"
-(claim (:i/key natural) :app.item/key)
-(claim (:i/body text) :app.item/body)
-(claim (:i/hide text) :app.item/hide)
-(claim (:w/lo natural) :app.window/lo)
-(claim (:w/hi natural) :app.window/hi)
-(claim (:w/pre text) :app.window/pre)
-(claim (:o/shown text) :app.out/shown)
-(claim (:o/top natural) :app.out/top)"#;
+(concept :i/key :the app.item/key :as natural)
+(concept :i/body :the app.item/body :as text)
+(concept :i/hide :the app.item/hide :as text)
+(concept :w/lo :the app.window/lo :as natural)
+(concept :w/hi :the app.window/hi :as natural)
+(concept :w/pre :the app.window/pre :as text)
+(concept :o/shown :the app.out/shown :as text)
+(concept :o/top :the app.out/top :as natural)"#;
 
 /// The items of a window by their key.
 const WINDOW: &str = "(w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi)";
@@ -41,14 +41,21 @@ const WINDOWED: &str = "(select (?i :o/row* {:w w:1 :k ?k :b ?b}))";
 
 /// Rules that read the window, and a select of what they conclude.
 fn programs() -> Vec<(String, &'static str)> {
-    let row = |body: &str| format!("(concept (?i :o/row* {{:k ?k :b ?b}}) {body})");
-    let shown = format!("(deduce (?i :o/shown ?b) {WINDOW} (?i :i/body ?b))");
+    let row = |body: &str| {
+        format!(
+            "(concept :o/row :the demo.o/row :as {{:b text :k natural}})
+                                    (rule (deduce (?i :o/row* {{:k ?k :b ?b}})) {body})"
+        )
+    };
+    let shown = format!("(rule (deduce (?i :o/shown ?b)) {WINDOW} (?i :i/body ?b))");
     let through = row("(?i :o/shown ?b) (?i :i/key ?k)");
-    let by_variable = "(concept (?i :o/row* {:w ?w :k ?k :b ?b}) (?w :w/lo ?lo) (?w :w/hi ?hi)
+    let by_variable = "(concept :o/row :the demo.o/row :as {:b text :k natural :w entity})
+                       (rule (deduce (?i :o/row* {:w ?w :k ?k :b ?b})) (?w :w/lo ?lo) (?w :w/hi ?hi)
         (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))";
     let window_in = |layer: &str| {
         format!(
-            "(concept (?i :o/row* {{:w ?w :k ?k :b ?b}}) (?w :w/lo ?lo :in {layer})
+            "(concept :o/row :the demo.o/row :as {{:b text :k natural :w entity}})
+             (rule (deduce (?i :o/row* {{:w ?w :k ?k :b ?b}})) (?w :w/lo ?lo :in {layer})
                (?w :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))"
         )
     };
@@ -63,13 +70,15 @@ fn programs() -> Vec<(String, &'static str)> {
         (window_in("?at"), WINDOWED),
         // Two rules, and a relation a rule derives read by another.
         (
-            format!("{shown} (deduce (?i :o/shown ?p) (?i :i/hide _) (w:1 :w/pre ?p)) {through}"),
+            format!(
+                "{shown} (rule (deduce (?i :o/shown ?p)) (?i :i/hide _) (w:1 :w/pre ?p)) {through}"
+            ),
             SELECT,
         ),
         (format!("{shown} {through}"), SELECT),
         (
             format!(
-                "(deduce (w:2 :o/top ?t) (w:1 :w/lo ?a) ({{:of ?a :with 3}} math-sum ?t)) {}",
+                "(rule (deduce (w:2 :o/top ?t)) (w:1 :w/lo ?a) ({{:of ?a :with 3}} math-sum ?t)) {}",
                 row("(w:2 :o/top ?t) (?i :i/key ?k) (?t <= ?k) (?i :i/body ?b)")
             ),
             SELECT,
@@ -95,7 +104,10 @@ fn programs() -> Vec<(String, &'static str)> {
         ),
         // The greatest key of the window.
         (
-            format!("(concept (w:1 :o/row* {{:k (max ?k) :b ?p}}) {WINDOW} (w:1 :w/pre ?p))"),
+            format!(
+                "(concept :o/row :the demo.o/row :as {{:b any :k any}})
+                     (rule (deduce (w:1 :o/row* {{:k (max ?k) :b ?p}})) {WINDOW} (w:1 :w/pre ?p))"
+            ),
             SELECT,
         ),
     ]
@@ -284,8 +296,9 @@ async fn it_keeps_a_live_query_that_finds_the_layer_it_reads() -> Result<()> {
     space
         .submit(
             r#"
-            (claim (:w/at entity) :app.window/at)
-            (concept (?i :o/row* {:k ?k :b ?b})
+            (concept :w/at :the app.window/at :as entity)
+            (concept :o/row :the demo.o/row :as {:b text :k natural})
+            (rule (deduce (?i :o/row* {:k ?k :b ?b}))
                 (w:1 :w/at ?at) (?i :i/key ?k) (?i :i/body ?b)
                 (unless (w:1 :w/pre "dark" :in ?at)))
             (assert (w:1 :w/at session:a))"#,
@@ -303,8 +316,9 @@ async fn it_keeps_a_live_query_that_finds_the_layer_it_reads() -> Result<()> {
     space.agrees(SELECT, &writes.map(String::from)).await
 }
 
-/// A derived row is in no layer, so a read `:in` one the select names and
-/// a read in the same one a fact gives find the same: nothing. What the
+/// A row derived in the primary is in no other layer, so a read `:in` one
+/// the select names and a read in the same one a fact gives find the same:
+/// nothing. What the
 /// rule's `unless` reads is the primary, whichever layer is asked.
 #[dialog_common::test]
 async fn it_finds_no_derived_row_in_a_layer_named_or_bound() -> Result<()> {
@@ -312,8 +326,8 @@ async fn it_finds_no_derived_row_in_a_layer_named_or_bound() -> Result<()> {
         let mut space = space().await?;
         space
             .submit(
-                r#"(claim (:w/at entity) :app.window/at)
-                   (deduce (?i :o/shown ?b)
+                r#"(concept :w/at :the app.window/at :as entity)
+                   (rule (deduce (?i :o/shown ?b))
                        (?i :i/body ?b :in :memory) (unless (w:1 :w/pre "dark")))"#,
             )
             .await?;
@@ -347,7 +361,8 @@ async fn it_finds_no_derived_row_in_a_layer_named_or_bound() -> Result<()> {
 /// counts on both sides for it, every poll pays: 68 rows here, and not 51.
 #[dialog_common::test]
 async fn it_reads_no_more_for_a_fact_beside_that_a_write_does_not_touch() -> Result<()> {
-    let rules = r#"(concept (?i :o/row* {:k ?k :b ?b})
+    let rules = r#"(concept :o/row :the demo.o/row :as {:b text :k natural})
+                   (rule (deduce (?i :o/row* {:k ?k :b ?b}))
         (w:1 :w/pre ?p) (?i :i/hide "h") (?i :i/key ?k) (?i :i/body ?b))"#;
     let mut read = Vec::new();
     for (layers, beside) in [
@@ -384,11 +399,11 @@ async fn it_reads_no_more_for_a_fact_beside_that_a_write_does_not_touch() -> Res
 }
 
 const GRAPH: &str = r#"
-(claim (:g/a natural) :app.graph/a)
-(claim (:g/p entity) :app.graph/p)
-(claim (:d/a natural) :app.derived/a)
-(claim (:d/b* natural) :app.derived/b)
-(claim (:d/r* entity) :app.derived/r)"#;
+(concept :g/a :the app.graph/a :as natural)
+(concept :g/p :the app.graph/p :as entity)
+(concept :d/a :the app.derived/a :as natural)
+(concept :d/b :the app.derived/b :as natural)
+(concept :d/r :the app.derived/r :as entity)"#;
 
 /// What rules conclude of the graph, a select of it, facts, and writes.
 type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str]);
@@ -410,8 +425,9 @@ async fn keeps(cases: &[Case<'_>]) -> Result<()> {
 /// being read in the other.
 #[dialog_common::test]
 async fn it_keeps_a_live_query_where_a_value_moves_to_another_layer() -> Result<()> {
-    let concept = "(concept (?x :o/row* {:v ?v}) (e:0 :g/a ?lo) (?x :g/a ?v) (?lo <= ?v))";
-    let derived = "(deduce (?x :d/b* ?v) (e:0 :g/a ?lo) (?x :g/a ?v) (?lo <= ?v))";
+    let concept = "(concept :o/row :the demo.o/row :as {:v natural})
+                   (rule (deduce (?x :o/row* {:v ?v})) (e:0 :g/a ?lo) (?x :g/a ?v) (?lo <= ?v))";
+    let derived = "(rule (deduce (?x :d/b* ?v)) (e:0 :g/a ?lo) (?x :g/a ?v) (?lo <= ?v))";
     let mut cases = Vec::new();
     let rows = [
         (concept, "(select (?x :o/row* ?r))"),
@@ -439,12 +455,18 @@ async fn it_keeps_a_live_query_where_a_value_moves_to_another_layer() -> Result<
 /// reads in each layer.
 #[dialog_common::test]
 async fn it_keeps_a_live_query_over_a_rule_that_names_its_layers() -> Result<()> {
-    let pinned = "(deduce (?x :d/a ?v) (?x :g/a ?v :in memory:a))";
+    let pinned = "(rule (deduce (?x :d/a ?v)) (?x :g/a ?v :in memory:a))";
     let body = "(e:0 :g/a ?lo :in ?l) (?x :d/a ?v) (?lo <= ?v)";
-    let greatest = format!("{pinned} (concept (?x :o/row* {{:v (max ?v)}}) {body})");
-    let every = format!("{pinned} (concept (?x :o/row* {{:v ?v}}) {body})");
-    let through = "(deduce (?x :d/r* ?y) (?x :g/p ?y :in _))
-        (deduce (?x :d/b* ?v) (?x :d/r* ?y) (?y :g/a ?v))";
+    let greatest = format!(
+        "{pinned} (concept :o/row :the demo.o/row :as {{:v any}})
+                                     (rule (deduce (?x :o/row* {{:v (max ?v)}})) {body})"
+    );
+    let every = format!(
+        "{pinned} (concept :o/row :the demo.o/row :as {{:v natural}})
+                                  (rule (deduce (?x :o/row* {{:v ?v}})) {body})"
+    );
+    let through = "(rule (deduce (?x :d/r* ?y)) (?x :g/p ?y :in _))
+        (rule (deduce (?x :d/b* ?v)) (?x :d/r* ?y) (?y :g/a ?v))";
     let facts = "(assert (e:0 :g/a 2 :in :session)) (assert (e:4 :g/a 3 :in memory:a))";
     let row = "(select (?x :o/row* ?r))";
     keeps(&[
@@ -464,8 +486,8 @@ async fn it_keeps_a_live_query_over_a_rule_that_names_its_layers() -> Result<()>
 /// written in another layer too.
 #[dialog_common::test]
 async fn it_keeps_a_live_query_over_a_value_taken_from_a_parent() -> Result<()> {
-    let rules = "(deduce (?x :d/a ?v) (?x :g/a ?v))
-        (deduce (?x :d/a ?v) (?x :g/p ?y) (?y :d/a ?v))";
+    let rules = "(rule (deduce (?x :d/a ?v)) (?x :g/a ?v))
+        (rule (deduce (?x :d/a ?v)) (?x :g/p ?y) (?y :d/a ?v))";
     let facts = "(assert (e:0 :g/a 4)) (assert (e:1 :g/p e:0)) (assert (e:2 :g/p e:1))";
     let writes: &[&str] = &[
         "(assert (e:0 :g/a 5 :in :session))",
@@ -493,9 +515,12 @@ async fn it_keeps_a_live_query_over_a_value_taken_from_a_parent() -> Result<()> 
 /// no fact it stood on went away.
 #[dialog_common::test]
 async fn it_keeps_a_live_query_over_a_derived_value_another_replaces() -> Result<()> {
-    let rules = "(deduce (?x :d/a ?v) (?x :g/a ?v))
-        (deduce (?x :d/a ?v) (?x :g/p ?y) (?y :g/a ?v))";
-    let through = format!("{rules} (concept (?y :o/row* {{:v ?v}}) (?y :g/p ?x) (?x :d/a ?v))");
+    let rules = "(rule (deduce (?x :d/a ?v)) (?x :g/a ?v))
+        (rule (deduce (?x :d/a ?v)) (?x :g/p ?y) (?y :g/a ?v))";
+    let through = format!(
+        "{rules} (concept :o/row :the demo.o/row :as {{:v natural}})
+                                   (rule (deduce (?y :o/row* {{:v ?v}})) (?y :g/p ?x) (?x :d/a ?v))"
+    );
     let facts = "(assert (e:2 :g/a 4 :g/p e:1)) (assert (e:0 :g/p e:2))";
     let writes: &[&str] = &[
         "(assert (e:1 :g/a 0))",
@@ -521,8 +546,8 @@ async fn it_keeps_a_live_query_over_a_derived_value_another_replaces() -> Result
     keeps(&[(&through, "(select (?y :o/row* ?r))", facts, writes)]).await?;
 
     // The same with and without a claim of the cell in another layer.
-    let rules = "(deduce (?x :d/a ?lo) (e:0 :g/a ?lo) (?x :g/p _))
-        (deduce (?x :d/a ?v) (?x :g/p ?y) (?y :g/a ?v))";
+    let rules = "(rule (deduce (?x :d/a ?lo)) (e:0 :g/a ?lo) (?x :g/p _))
+        (rule (deduce (?x :d/a ?v)) (?x :g/p ?y) (?y :g/a ?v))";
     let select = "(select (?y :g/a ?lo) (?y :g/p _) (?x :d/a ?v) (?lo <= ?v))";
     let facts = "(assert (e:0 :g/a 5 :g/p e:3))";
     let beside = format!("{facts} (assert (e:3 :g/a 3 :in memory:b))");
@@ -539,8 +564,8 @@ async fn it_keeps_a_live_query_over_a_derived_value_another_replaces() -> Result
 /// the one written, and neither the write nor what it asserts names it.
 #[dialog_common::test]
 async fn it_keeps_a_live_query_over_a_value_a_write_covers() -> Result<()> {
-    let rules = "(deduce (?x :d/a ?v) (?x :g/a ?v :in memory:a))
-        (deduce (?x :d/b* ?v) (?x :d/a ?v) (unless (?x :g/p e:1)))";
+    let rules = "(rule (deduce (?x :d/a ?v)) (?x :g/a ?v :in memory:a))
+        (rule (deduce (?x :d/b* ?v)) (?x :d/a ?v) (unless (?x :g/p e:1)))";
     keeps(&[(
         rules,
         "(select (?x :d/b* ?v) (?x :g/a ?w))",
@@ -567,9 +592,9 @@ async fn it_keeps_a_live_recursion_whose_row_loses_one_of_two_supports() -> Resu
     ];
     for claim in ["natural", "integer", "any"] {
         let rules = format!(
-            "(claim (:d/t* {claim}) :demo.d/t)
-             (deduce (?x :d/t* ?v) (?x :g/a ?v))
-             (deduce (?x :d/t* ?v) (?x :g/p ?y) (?y :d/t* ?v))"
+            "(concept :d/t :the demo.d/t :as {claim})
+             (rule (deduce (?x :d/t* ?v)) (?x :g/a ?v))
+             (rule (deduce (?x :d/t* ?v)) (?x :g/p ?y) (?y :d/t* ?v))"
         );
         keeps(&[(&rules, "(select (?x :d/t* ?v))", facts, writes)]).await?;
     }
@@ -597,7 +622,9 @@ async fn it_keeps_a_live_query_asked_for_a_whole_number() -> Result<()> {
         ("natural", whole),
         ("integer", whole),
     ] {
-        let claims = format!("(claim (:z/a* {claim}) :app.z/a) (claim (:z/raw* any) :app.z/a)");
+        let claims = format!(
+            "(concept :z/a :the app.z/a :as {claim}) (concept :z/raw :the app.z/a :as any)"
+        );
         for number in numbers {
             let select = format!("(select (?p :z/a* {number}))");
             keeps(&[(&claims, &select, facts, writes)]).await?;
@@ -611,12 +638,12 @@ async fn it_keeps_a_live_query_asked_for_a_whole_number() -> Result<()> {
 /// type: the constant elects among the values of its type.
 #[dialog_common::test]
 async fn it_keeps_a_live_query_for_a_constant_beside_a_value_of_another_type() -> Result<()> {
-    let claims = "(claim (:z/a any) :app.z/a) (claim (:z/b any) :app.z/b)
-        (claim (:z/r any) :app.z/r) (claim (:z/s* any) :app.z/s)
-        (deduce (?p :z/r ?v) (?p :z/a ?v))
-        (deduce (?p :z/r ?v) (?p :z/b ?v))
-        (deduce (?p :z/s* 1) (?p :z/a 1))
-        (deduce (?p :z/s* 2) (?p :z/r 1))";
+    let claims = "(concept :z/a :the app.z/a :as any) (concept :z/b :the app.z/b :as any)
+        (concept :z/r :the app.z/r :as any) (concept :z/s :the app.z/s :as any)
+        (rule (deduce (?p :z/r ?v)) (?p :z/a ?v))
+        (rule (deduce (?p :z/r ?v)) (?p :z/b ?v))
+        (rule (deduce (?p :z/s* 1)) (?p :z/a 1))
+        (rule (deduce (?p :z/s* 2)) (?p :z/r 1))";
     let writes: &[&str] = &[
         "(assert (p:0 :z/a 1))",
         "(assert (p:0 :z/a \"x\"))",
@@ -645,9 +672,10 @@ async fn it_keeps_a_live_query_for_a_constant_beside_a_value_of_another_type() -
 /// a cycle derives is refused. The query is then read whole.
 #[dialog_common::test]
 async fn it_keeps_a_live_query_where_a_rule_on_a_cycle_is_withdrawn() -> Result<()> {
-    let cycle = "(deduce (?x :d/r* ?z) (?x :d/r* ?y) (?y :g/p ?z))";
-    let rules = "(deduce (?x :d/b* ?v) (?x :d/r* ?y) (?y :g/a ?v))
-        (concept (?x :o/row* {:y ?y :v ?v :w ?w})
+    let cycle = "(rule (deduce (?x :d/r* ?z)) (?x :d/r* ?y) (?y :g/p ?z))";
+    let rules = "(rule (deduce (?x :d/b* ?v)) (?x :d/r* ?y) (?y :g/a ?v))
+        (concept :o/row :the demo.o/row :as {:v natural :w natural :y entity})
+        (rule (deduce (?x :o/row* {:y ?y :v ?v :w ?w}))
             (?x :g/a ?v) (?x :g/p ?y) (?y :d/b* ?w) (unless (?x :d/r* e:2)))";
     let mut space = space().await?;
     for document in [GRAPH, rules, "(assert (e:2 :g/p e:3))"] {

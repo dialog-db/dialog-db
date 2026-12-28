@@ -202,7 +202,7 @@ pub enum CollectedError {
     #[error(
         "`:{key} (option ?{name})` says that `:{key}` may be missing, and `{claim}` says that it \
          always has a value: something that may be missing cannot be passed for something that \
-         may not. Claim it `(option {kind})`, or write `:{key} ?{name}`, in a rule for the forms \
+         may not. Declare it `(option {kind})`, or write `:{key} ?{name}`, in a rule for the forms \
          that have it"
     )]
     Required {
@@ -372,7 +372,7 @@ impl Premises {
         }
         if let Some(part) = self.within.first() {
             let mut names = Vec::new();
-            held.variables(&mut names);
+            held.mentioned(&mut names);
             if let Some(name) = names.first()
                 && self.unaligned.is_none()
             {

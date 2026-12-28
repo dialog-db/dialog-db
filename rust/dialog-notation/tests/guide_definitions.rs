@@ -16,10 +16,10 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "\
-(claim (:grocery/name text) :demo.grocery/name)
-(claim (:grocery/quantity (option natural)) :demo.grocery/quantity)
-(claim (:grocery/note text) :demo.grocery/note)
-(claim (:grocery/order {:item entity :note (option text)}) :demo.grocery/order)";
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/quantity :the demo.grocery/quantity :as (option natural))
+(concept :grocery/note :the demo.grocery/note :as text)
+(concept :grocery/order :the demo.grocery/order :as {:item entity :note (option text)})";
 
 /// Oat milk has a quantity and eggs have none.
 const LIST: &str = r#"
@@ -100,7 +100,7 @@ async fn it_refuses_what_the_section_says_is_refused() -> Result<()> {
     let alone = "(select (?item :grocery/quantity (option ?n)))";
     let error = refusal(&mut notebook, alone).await?;
     assert!(matches!(error, Error::OnlyOptional(..)), "{error:?}");
-    let written = "(effect (_ :grocery/order! {:item ?item :note (option ?note)}) @name :demo/note \
+    let written = "(rule (_ :grocery/order! {:item ?item :note (option ?note)}) @name :demo/note \
                    (assert (?item :grocery/note (option ?note))))";
     let error = refusal(&mut notebook, written).await?;
     assert!(matches!(error, Error::WritesOptional(..)), "{error:?}");
@@ -112,12 +112,12 @@ async fn it_refuses_what_the_section_says_is_refused() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_both_rules_for_one_form_and_warns() -> Result<()> {
     let greeting = r#"
-(claim (:app/greeting text) :demo.app/greeting)
-(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+(concept :app/greeting :the demo.app/greeting :as text)
+(rule (deduce (?form :syntax-expansion* `(assert (?who :app/greeting ?text))))
   (?form :syntax-form `(app/greet ?who ?text)))"#;
     let greeted = r#"
-(claim (:app/greeted text) :demo.app/greeted)
-(concept (?form :syntax-expansion* `(assert (?who :app/greeted ?text)))
+(concept :app/greeted :the demo.app/greeted :as text)
+(rule (deduce (?form :syntax-expansion* `(assert (?who :app/greeted ?text))))
   (?form :syntax-form `(app/greet ?who ?text)))"#;
     let form = r#"(app/greet person:ada "Hello")"#;
     let expanded = driven::expanded(&[greeting, greeted], form).await??;

@@ -19,9 +19,11 @@ use anyhow::Result;
 use dialog_corpus::{Cardinality, Change, Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use dialog_query::types::{Any, Scalar};
-use dialog_query::{ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term, the};
+use dialog_query::{
+    ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term, TypeError, the,
+};
 use serde_json::{Value as Json, json};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -161,7 +163,8 @@ async fn plant_set_aside<S: PeerSpace>(
     match kind {
         "reserved" => rule["deduce"]["with"]["a"]["the"] = json!("dialog.rule/invalid"),
         "channel-conclusion" => rule["deduce"]["with"]["a"]["in"] = json!("channel:"),
-        "placed" => rule["deduce"]["with"]["a"]["in"] = json!("session:x"),
+        // The head's own value, a text, which is no layer.
+        "placed" => rule["deduce"]["with"]["a"]["in"] = var("a"),
         "needs" | "needs-unlisted" => {
             if let Some(when) = rule["when"].as_array_mut() {
                 when.push(premise("q/d", "text:", json!({ "?": {} })));
@@ -401,4 +404,231 @@ async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> 
     let upgraded = branch.upgrade_rules().perform(&session).await?;
     assert_eq!(upgraded.undecodable, [rule]);
     Ok(())
+}
+
+/// A rule that reads a nickname and an email in one layer, each where it may
+/// be missing, with no premise that says the layer.
+fn sharing_a_layer() -> Json {
+    let field = |the: &str| json!({ "the": the, "as": "text:", "optional": true, "in": var("at") });
+    json!({
+        "deduce": { "with": { "a": { "the": "z/a", "as": "text:" } } },
+        "when": [
+            {
+                "assert": {
+                    "with": {
+                        "name": { "the": "x/a", "as": "text:" },
+                        "nick": field("x/nick"),
+                        "email": field("x/email")
+                    }
+                },
+                "where": {
+                    "this": var("this"),
+                    "name": var("a"),
+                    "nick": var("nick"),
+                    "email": var("email"),
+                    "at": var("layer")
+                }
+            },
+            { "assert": "coalesce", "where": {
+                "source": var("nick"), "fallback": "none", "is": var("x")
+            } },
+            { "assert": "coalesce", "where": {
+                "source": var("email"), "fallback": "none", "is": var("y")
+            } }
+        ]
+    })
+}
+
+/// A rule a peer stored in which two reads of what may be missing share a
+/// layer nothing else says is set aside, and says so (#1929). The branch
+/// opens, commits and answers a sound rule of the same relation beside it.
+/// Release 0.5.0 stored such a rule as it is spelled here.
+async fn sharing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(sharing_a_layer())?;
+    let refused = descriptor.compile();
+    assert!(
+        matches!(&refused, Err(TypeError::Unsettled(why))
+            if why.names == ["layer"] && why.first == "x/email" && why.second == "x/nick"),
+        "{refused:?}"
+    );
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let alice: Entity = "id:alice".parse()?;
+    branch
+        .transaction()
+        .assert(the!("x/b").of(alice.clone()).is("one".to_string()))
+        .assert(relay(
+            json!({ "the": "z/a", "as": "text:" }),
+            "x/b",
+            "text:",
+        )?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let rule: Entity = "rule:shared".parse()?;
+    let stored = serde_ipld_dagcbor::to_vec(&json!({ "format": 4, "rule": sharing_a_layer() }))?;
+    plant_body(&branch, session, &rule, stored, 1).await?;
+
+    let branch = repo.branch("main").load().perform(session).await?;
+    branch
+        .transaction()
+        .assert(the!("x/a").of(alice.clone()).is("two".to_string()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let (answers, left_out) = read::<_, String>(&branch, session, ("z/a", "text:"), None).await?;
+    assert_eq!(answers, [(alice, "one".to_string())]);
+    assert_eq!(left_out, [(rule.clone(), "ill-typed")]);
+    let why = ("dialog.rule/invalid", "text:");
+    let (invalid, _) = read::<_, String>(&branch, session, why, Some(&rule)).await?;
+    assert_eq!(invalid.len(), 1, "{invalid:?}");
+    assert!(
+        invalid[0]
+            .1
+            .contains("only the reads of x/email and of x/nick"),
+        "{invalid:?}"
+    );
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(upgraded.undecodable, [rule]);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_whose_optional_reads_share_a_layer() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    sharing_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_sets_aside_a_rule_whose_optional_reads_share_a_layer` pins the same
+/// there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_whose_optional_reads_share_a_layer_on_a_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    sharing_scenario(&session, &peer).await
+}
+
+/// A rule that writes 2 into a keyed collection, at a key that is an entity.
+fn keyed_by_an_entity() -> Json {
+    json!({
+        "deduce": [{
+            "attribute": { "the": { "domain": "z.count", "keyed": "dictionary" }, "as": "natural:" },
+            "of": var("this"),
+            "is": 2,
+            "key": var("k")
+        }],
+        "when": [premise("x/kind", "entity:", var("k"))]
+    })
+}
+
+/// A rule a peer stored that writes an entry at a key that is no text is set
+/// aside, and says so (#2112). It was accepted, and then every read of the
+/// collection failed, of the facts stored in it before too.
+async fn keyed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let descriptor: DeduceDescriptor = serde_json::from_value(keyed_by_an_entity())?;
+    let refused = descriptor.compile();
+    assert!(
+        matches!(&refused, Err(TypeError::HeadField { variable, .. }) if variable == "k"),
+        "{refused:?}"
+    );
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let alice: Entity = "id:alice".parse()?;
+    let sound: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": { "domain": "z.count", "keyed": "dictionary" }, "as": "natural:" },
+            "of": var("this"),
+            "is": 3,
+            "key": "ruled"
+        }],
+        "when": [premise("x/a", "text:", var("a"))]
+    }))?;
+    branch
+        .transaction()
+        .assert(the!("z.count/stored").of(alice.clone()).is(1u64))
+        .assert(the!("x/a").of(alice.clone()).is("one".to_string()))
+        .assert(sound.compile()?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let rule: Entity = "rule:keyed".parse()?;
+    let stored = serde_ipld_dagcbor::to_vec(&json!({ "format": 6, "rule": keyed_by_an_entity() }))?;
+    let mut changes = Changes::new();
+    for (the, is) in [
+        ("dialog.rule/source", Value::Bytes(stored)),
+        (
+            "dialog.rule/derives",
+            Value::Entity("on:z.count/_symbol".parse()?),
+        ),
+    ] {
+        changes.associate(the.parse()?, rule.clone(), is, Cardinality::Many);
+    }
+    arrive(&branch, session, changes).await?;
+
+    let branch = repo.branch("main").load().perform(session).await?;
+    branch
+        .transaction()
+        .assert(the!("x/kind").of(alice.clone()).is(alice.clone()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let all: ConceptDescriptor = serde_json::from_value(json!({
+        "with": { "count": { "the": { "domain": "z.count", "keyed": "dictionary" }, "as": "natural:" } }
+    }))?;
+    let mut terms = Parameters::new();
+    for name in ["this", "count", "count/key"] {
+        terms.insert(name.into(), Term::<Any>::var(name));
+    }
+    let query = ConceptQuery {
+        predicate: all,
+        terms,
+    };
+    let (rows, _) = branch
+        .query()
+        .select(query)
+        .perform(session)
+        .try_report()
+        .await?;
+    let mut entries: Vec<(String, u64)> = rows
+        .iter()
+        .map(|row| Ok((row.get::<String>("count/key")?, row.get::<u64>("count")?)))
+        .collect::<Result<_>>()?;
+    entries.sort();
+    assert_eq!(
+        entries,
+        [("ruled".to_string(), 3), ("stored".to_string(), 1)],
+        "what the sound rule concludes, and the fact"
+    );
+    let stored = ("z.count/stored", "natural:");
+    let (answers, _) = read::<_, u64>(&branch, session, stored, None).await?;
+    assert_eq!(answers, [(alice.clone(), 1)]);
+    let (names, _) = read::<_, String>(&branch, session, ("x/a", "text:"), None).await?;
+    assert_eq!(names, [(alice, "one".to_string())]);
+    let why = ("dialog.rule/invalid", "text:");
+    let (invalid, _) = read::<_, String>(&branch, session, why, Some(&rule)).await?;
+    assert_eq!(invalid.len(), 1, "{invalid:?}");
+    assert!(invalid[0].1.contains("a name is text"), "{invalid:?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_whose_key_is_no_text() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    keyed_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_sets_aside_a_rule_whose_key_is_no_text` pins the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_whose_key_is_no_text_on_a_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    keyed_scenario(&session, &peer).await
 }

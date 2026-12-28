@@ -36,9 +36,9 @@ Ana writes the notes app for her team in Dialog notation. She wants to write
 she writes a rule about syntax that says what the form means:
 
 ```clj
-(deduce
+(rule (deduce
   (?f :syntax-expansion*
-      `(assert (?who :app/greeting ?text)))
+      `(assert (?who :app/greeting ?text))))
   (?f :syntax-form
       `(app/greet ?who ?text)))
 ```
@@ -94,8 +94,7 @@ says what it is:
 
 | Node | Fields | Written as |
 | ---- | ------ | ---------- |
-| `:application` | `operator`, a node, and `operand`, a `:parameters` node | `(app/greet …)` |
-| `:parameters` | `items`, a list of nodes, and `terms`, a map from a label to a node | the parts of an application |
+| `:application` | `operator`, a node, and `operand`, a list of nodes | `(app/greet …)` |
 | `:variable` | `name`, text | `?who` |
 | `:blank` | none | `_` |
 | `:constant` | `value` | `"Hello"`, `42`, `true`, `:open`, `person:ada` |
@@ -116,7 +115,7 @@ As built, each taken by an agent and open until Irakli confirms it:
 - The rest node is an application whose operator is the reference `...`, with
   the form after it as its one operand: `... ?premises` and `(... ?premises)`
   are one node. No form is named `...`, so nothing else is written that way.
-- A `...` with nothing after it, before a closing bracket, a label or the end,
+- A `...` with nothing after it, before a closing bracket or the end,
   takes a blank: `(todo ?t ...)` reads as `(todo ?t ... _)`, and is printed so.
 - Among the entries of a map, `...` stays a key with its value, as in
   `{:author ?who ... ?rest}`. An entry is one unit already, and a map is
@@ -128,9 +127,8 @@ For example, the reader reads `(app/greet person:ada "Hello")` as this tree:
 ```clj
 {:type     :application
  :operator {:type :reference :name app/greet}
- :operand  {:type  :parameters
-            :items [{:type :constant :value person:ada}
-                    {:type :constant :value "Hello"}]}}
+ :operand  [{:type :constant :value person:ada}
+            {:type :constant :value "Hello"}]}
 ```
 
 The reader gives the database two kinds of facts, in a layer that exists while
@@ -171,7 +169,7 @@ them". It concludes one of these:
 
 - `(?f :syntax-expansion* E)` says that the form becomes `E`, a form that is
   compiled in its place.
-- `(?f :syntax-claim* C)`, `(?f :syntax-deduction* D)` and
+- `(?f :syntax-concept* C)`, `(?f :syntax-deduction* D)` and
   `(?f :syntax-induction* I)` say what the form compiles to: `C`, `D` or `I`
   is a core form of that kind.
 - A relation of the author's own, such as `(?f :app.do/assert* ?fact)`, which
@@ -241,11 +239,11 @@ give a rule about syntax. For example, Dialog can define a short form for a
 rule about syntax by this rule:
 
 ```clj
-(deduce
+(rule (deduce
   (?f :syntax-expansion*
-      `(deduce (?g :syntax-expansion* `?output)
+      `(rule (deduce (?g :syntax-expansion* `?output))
                (?g :syntax-form `?pattern)
-               ... ?premises))
+               ... ?premises)))
   (?f :syntax-form `(syntax ?output (source ?pattern) ... ?premises)))
 ```
 
@@ -275,8 +273,8 @@ shape of the special case, and leaves a form of that shape to the rule that is
 for it:
 
 ```clj
-(deduce
-  (?f :syntax-expansion* `(?t :todo/tag ?k))
+(rule (deduce
+  (?f :syntax-expansion* `(?t :todo/tag ?k)))
   (?f :syntax-form `(app/tagged ?t ?k))
   (unless (?f :syntax-form `(app/tagged ?any :urgent))))
 ```
@@ -301,13 +299,13 @@ This rule turns a `concept` whose relation is written as a keyword into a
 `deduce`:
 
 ```clj
-(deduce
+(rule (deduce
   (?f :syntax-expansion*
       `(deduce {:when   #{... ?premises}
                 :assert #{(?s ?r ?v)}
-                :name   ?r}))
+                :name   ?r})))
   (?f :syntax-form
-      `(concept (?s ?r ?v)
+      `(rule (deduce (?s ?r ?v))
          ... ?premises))
   (keyword ?r))
 ```
@@ -349,8 +347,8 @@ uses, so a variable of the expansion never meets a variable of the form that
 has the same name.
 
 ```clj
-(deduce
-  (?f :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
+(rule (deduce
+  (?f :syntax-expansion* `(rule (deduce (?t ?name ?x)) (?t :memo/text ?x))))
   (?f :syntax-form `(app/memo-kind ?name)))
 ```
 
@@ -364,13 +362,13 @@ misspelt, or a part where any value will do, which `_` says:
 
 ```clj
 ; refused: `?titel` is named once, and the pattern binds `?title`
-(deduce
-  (?f :syntax-expansion* `(?t :todo/title ?titel))
+(rule (deduce
+  (?f :syntax-expansion* `(?t :todo/title ?titel)))
   (?f :syntax-form `(app/titled ?t ?title)))
 
 ; any value will do
-(deduce
-  (?f :syntax-expansion* `(?t :todo/due _))
+(rule (deduce
+  (?f :syntax-expansion* `(?t :todo/due _)))
   (?f :syntax-form `(app/has-due ?t)))
 ```
 
@@ -440,7 +438,7 @@ expansion left in place. For example, an `effect` says what it writes with
 `assert`, which writes a fact once:
 
 ```clj
-(effect (?todo :todo/toggle! {}) :name :app.todo/flip
+(rule (?todo :todo/toggle! {}) :name :app.todo/flip
   (?todo :todo/done false)
   (assert (?todo :todo/done true)))
 ```
@@ -557,8 +555,8 @@ claim, in either order as well. A rule or a claim that an expansion gives
 counts like one that is written. For example, one source text can hold both of these forms:
 
 ```clj
-(deduce
-  (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+(rule (deduce
+  (?f :syntax-expansion* `(assert (?who :app/greeting ?text))))
   (?f :syntax-form `(app/greet ?who ?text)))
 
 (app/greet person:ada "Hello")
@@ -779,7 +777,7 @@ of the second list of the algorithm, with every chain one step long.
 ### What two rules are compared by
 
 Two rules are compared by what each concludes of one form, and not by what that
-ends at. Compared are the values of `:syntax-expansion*`, `:syntax-claim*`,
+ends at. Compared are the values of `:syntax-expansion*`, `:syntax-concept*`,
 `:syntax-deduction*` and `:syntax-induction*`, whichever of these relations
 each is concluded under. Two rules differ about a form when each concluded such
 a value of it, and one concluded a value that the other did not.
@@ -794,10 +792,10 @@ Suppose one rule expands `acme/badge` to a `concept`, and another expands it to
 a `deduce`:
 
 ```clj
-(concept (?p :app/badge "A")
+(rule (deduce (?p :app/badge "A"))
   (?p :app/status ?s))
 
-(deduce (?p :app/badge "B")
+(rule (deduce (?p :app/badge "B"))
   (?p :app/status ?s))
 ```
 
@@ -847,7 +845,7 @@ For example, with a rule that expands `(app/overdue ?t)` to
 form is compiled:
 
 ```clj
-(deduce (?t :app/on-time true)
+(rule (deduce (?t :app/on-time true))
   (?t :todo/title ?x)
   (unless (app/overdue ?t)))
 ```
@@ -875,7 +873,7 @@ exploration proposes that it is refused as unmatched, with the known forms of
 its operator, unless it is a core form.
 
 Open: a core form that holds an application as part of its own syntax. The
-form `(retract (effect :todo/toggle! :name :app.todo/flip))` names an effect to
+form `(retract (rule :todo/toggle! :name :app.todo/flip))` names an effect to
 revoke. The `effect` inside it is no form to expand, and the rules for `effect`
 refuse it for having no head. The first implementation looks for forms inside
 only where a core form holds premises, facts and their values, and leaves such
@@ -939,7 +937,7 @@ they were written or arrived:
 
 ```
 (concept :grocery/item …) matches no known form of concept. Known forms:
-  (concept (?subject ?relation ?value) … premises)
+  (rule (deduce (?subject ?relation ?value)) … premises)
 ```
 
 A rule can give its own reason in place of that list. It concludes an error
@@ -980,7 +978,7 @@ error that refuses `F`.
       value, with the rule added to those of the chain it came from. If the
       chain is then longer than the bound, or the value is a form that the
       chain has been at, return the error for it.
-   4. Add each value of `:syntax-claim*`, `:syntax-deduction*` and
+   4. Add each value of `:syntax-concept*`, `:syntax-deduction*` and
       `:syntax-induction*` of a form to the result, each equal value once.
    5. Where nothing was concluded of a form: if `R` has a rule for its
       operator, return the unmatched error, and otherwise add the form to the
@@ -1124,7 +1122,7 @@ their variables. Pass: the form compiles to one record.
 
 Setup: a rule for `concept` that expands to a `claim`, a second that expands
 the same form to a `deduce`, and the form
-`(concept (?i :app.grocery/item {:name ?n}) (?i :grocery/name ?n))`. Pass: the
+`(rule (deduce (?i :app.grocery/item {:name ?n})) (?i :grocery/name ?n))`. Pass: the
 form compiles to one claim and one rule, and the warning names the two rules.
 
 ### Two results of one kind that differ are both compiled, with a warning

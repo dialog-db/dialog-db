@@ -1,40 +1,46 @@
-//! `effect`: what is written when a fact of its trigger comes to hold.
+//! `rule`, an effect: what is written when the facts it reads come to hold.
 //!
 //! ```clj
-//! (effect (?todo :todo/toggle! {}) @name :app.todo/flip
+//! (rule (?todo :todo/toggle! {}) @name :app.todo/flip
 //!   (?todo :todo/status ?s) (?s boolean-not ?next)
 //!   (assert (?todo :todo/status ?next)))
 //! ```
 //!
-//! Its head is a premise, and the head's relation is the trigger, `:on`,
-//! which the check resolves to the attribute its claim keeps. What it
-//! writes is each `(assert FACT)` and `(retract FACT)` of its body, one fact
-//! each, its layer inside the fact; every other part of the body is a
-//! premise, `(unless …)` among them.
+//! What it writes is each `(assert FACT)` and `(retract FACT)` among its
+//! parts, one fact each, its layer inside the fact; every other part is a
+//! premise, `(unless …)` among them. The parts stand in any order: it is one
+//! rule, whichever is first. What is said of it, `:description "…"`, follows
+//! the first part.
 //!
-//! Its trigger is part of what the rule is. Its name is not: `@name` is
-//! said of the rule and is no part of the form (`relate.rs`). It is revoked
-//! by both, `(retract (effect :todo/toggle! @name :app.todo/flip))`.
+//! It fires when its premises all match, whichever fact completes the match.
+//! Its `:on` is told from them and not from their order: the command it reads,
+//! or each relation it reads where it reads none (`resolve.rs`, `told`).
+//!
+//! Its `:on` is part of what the rule is. Its name is not: `@name` is
+//! said of the rule and is no part of the form (`relate.rs`).
 
 use crate::Error;
 use crate::syntax::Syntax;
 
-use super::super::super::fact_parts;
-use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, wrong};
+use super::{Made, Parts, Refused, core, parts, refused, set, unnamed, wrong};
 
-const HEADLESS: &str = "has no head: an effect's first part is the fact of its trigger, `(effect \
-                        (?todo :todo/toggle! {}) @name :app.todo/flip …)`";
+const EMPTY: &str = "reads nothing and writes nothing: an effect is written `(rule (_ \
+                     :todo/toggle! {:todo ?todo}) (?todo :todo/status ?s) (assert …))`, its parts \
+                     in any order";
 
-/// `(effect head :key value… part…)` as the `induce` it is.
+const UNREAD: &str = "reads nothing, so nothing fires it: write the command or the fact it answers \
+                      beside what it writes, `(_ :todo/toggle! {:todo ?todo})`";
+
+/// `(rule part :key value… part…)` as the `induce` it is.
 ///
 /// ```clj
 /// (induce {:when    #{(?todo :todo/toggle! {}) (?todo :todo/status ?s) (?s boolean-not ?next)}
 ///          :assert  #{(?todo :todo/status ?next)}
 ///          :retract #{}
-///          :on      :todo/toggle!})
+///          :on      _})
 /// ```
 ///
-/// One with no head, and one that writes nothing, are refused.
+/// One that reads nothing, and one that writes nothing, are refused.
 pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
     let Some(operand) = form.operand() else {
         return Ok(None);
@@ -46,47 +52,53 @@ pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
     }) = parts(operand)
     else {
         return match operand.terms.is_empty() {
-            true => Err(wrong(form, HEADLESS)),
+            true => Err(wrong(form, EMPTY)),
             false => Ok(None),
         };
     };
-    if !is_fact(head) {
-        return Err(wrong(form, HEADLESS));
-    }
     unnamed(form, operand)?;
-    let Some(Writes {
-        on,
+    let members = std::iter::once(head).chain(body);
+    let Writes {
         premises,
         assert,
         retract,
-    }) = writes(head, body).map_err(|error| refused(form, error))?
-    else {
+    } = writes(members).map_err(|error| refused(form, error))?;
+    let uninstalls =
+        |premise: &Syntax| premise.applies() == Some(crate::phase::document::UNINSTALL);
+    if premises.iter().any(uninstalls) {
         return Err(wrong(
-            head,
-            "is the head of an effect that writes nothing: its body holds what it writes, \
-             `(assert (?todo :todo/status ?next))` or `(retract …)`",
+            form,
+            "uninstalls a definition: `(uninstall rule:…)` stands on its own in a document, and no \
+             effect does it",
         ));
-    };
-    let when = std::iter::once(head.clone()).chain(premises).collect();
+    }
+    if assert.is_empty() && retract.is_empty() {
+        return Err(wrong(
+            form,
+            "is an effect that writes nothing: among its parts stands what it writes, `(assert \
+             (?todo :todo/status ?next))` or `(retract …)`",
+        ));
+    }
+    if premises.is_empty() {
+        return Err(wrong(form, UNREAD));
+    }
     let made = core(
         form,
         "induce",
         vec![
-            ("when", set(when)),
+            ("when", set(premises)),
             ("assert", set(assert)),
             ("retract", set(retract)),
-            ("on", on),
+            ("on", Syntax::Blank),
         ],
         &attributes,
     )?;
-    Ok(Made::one("effect", made))
+    Ok(Made::one("rule", made))
 }
 
-/// An effect's head and body, taken apart.
+/// The parts of an effect, by what each is.
 struct Writes {
-    /// The relation of its head, its trigger.
-    on: Syntax,
-    /// The premises of its body.
+    /// What it reads.
     premises: Vec<Syntax>,
     /// The fact of each `(assert FACT)`.
     assert: Vec<Syntax>,
@@ -94,22 +106,15 @@ struct Writes {
     retract: Vec<Syntax>,
 }
 
-/// What `head` and `body` of an effect say, `None` where the head is no
-/// fact of a relation written out or the body writes nothing. A write that
-/// is not one fact, `(assert A B)` or `(assert (…) :in :session)`, is
-/// refused, saying how it is written ([`miswritten`]), and so is an
-/// `assert*` or `retract*` among it, [`Error::Retired`].
-fn writes(head: &Syntax, body: &[Syntax]) -> Result<Option<Writes>, Error> {
-    let Some(on) = fact_parts(head)
-        .map(|(_, relation, _)| relation)
-        .filter(|relation| relation.as_label().is_some())
-    else {
-        return Ok(None);
-    };
+/// What each of `members` of an effect is. A write that is not one fact,
+/// `(assert A B)` or `(assert (…) :in :session)`, is refused, saying how it
+/// is written ([`miswritten`]), and so is an `assert*` or `retract*` among
+/// it, [`Error::Retired`].
+fn writes<'a>(members: impl Iterator<Item = &'a Syntax>) -> Result<Writes, Error> {
     let mut premises = Vec::new();
     let mut assert = Vec::new();
     let mut retract = Vec::new();
-    for form in body {
+    for form in members {
         let written = form
             .operand()
             .and_then(|operand| match operand.items.as_slice() {
@@ -128,15 +133,11 @@ fn writes(head: &Syntax, body: &[Syntax]) -> Result<Option<Writes>, Error> {
             _ => premises.push(form.clone()),
         }
     }
-    if assert.is_empty() && retract.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(Writes {
-        on: on.clone(),
+    Ok(Writes {
         premises,
         assert,
         retract,
-    }))
+    })
 }
 
 /// The refusal of `form`, an `(assert …)` or `(retract …)` in an effect's

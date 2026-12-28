@@ -14,18 +14,19 @@ mod session;
 use session::Notebook;
 
 /// What says what was set aside, and the relation the concepts read.
-const CLAIMS: &str = "(claim (:rule/quarantined* entity) :dialog.rule/quarantined)
-(claim (:rule/error* text) :dialog.rule/error)
-(claim (:c/k keyword) :xyz.c/k)";
+const CLAIMS: &str = "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
+(concept :rule/error :the dialog.rule/error :as text)
+(concept :c/k :the xyz.c/k :as keyword)";
 
 /// The concepts' own relations: named by their definitions where those come
 /// in one document, and claimed where a document reads one defined later.
-const NAMES: &str = "(claim (:k/b {:m keyword}) :xyz.k/b) (claim (:k/r {:m keyword}) :xyz.k/r)";
+const NAMES: &str =
+    "(concept :k/b :the xyz.k/b :as {:m any}) (concept :k/r :the xyz.k/r :as {:m any})";
 
 const DEFINITIONS: [&str; 3] = [
-    "(concept (?x :k/b {:m ?v}) (?x :c/k ?v))",
-    "(concept (?x :k/r {:m ?v}) (?x :k/b {:m ?v}))",
-    "(concept (?x :k/b {:m ?v}) (?x :k/r {:m ?v}))",
+    "(concept :k/b :the xyz.k/b :as {:m any}) (rule (deduce (?x :k/b {:m ?v})) (?x :c/k ?v))",
+    "(concept :k/r :the xyz.k/r :as {:m any}) (rule (deduce (?x :k/r {:m ?v})) (?x :k/b {:m ?v}))",
+    "(concept :k/b :the xyz.k/b :as {:m any}) (rule (deduce (?x :k/b {:m ?v})) (?x :k/r {:m ?v}))",
 ];
 
 const ORDERS: [[usize; 3]; 6] = [

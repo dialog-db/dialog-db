@@ -33,7 +33,7 @@ use dialog_repository::{
 };
 use futures_util::stream::{self, StreamExt as _};
 
-use super::lower::{Level, LowerError, Lowered, Nested, column, nest};
+use super::lower::{Level, LowerError, Lowered, Nested, column, gathered, nest};
 use super::mount::{
     Broadcast, Chain, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, RowKey,
 };
@@ -88,15 +88,16 @@ struct Kept {
     /// What the chain holds, where it shares levels: what a row of a
     /// shared level that goes had under it.
     held: Option<LevelReplica>,
-    /// For each level, the holes its rows are ordered by: a member under
-    /// two keys of one collection holds both, and stands at the least.
-    order: Vec<Vec<String>>,
 }
 
 /// A view's chains, each kept by a level subscription.
 pub struct Leveled {
     chains: Vec<Chain>,
     kept: Vec<Kept>,
+    /// What the chains said and no poll returned yet. Where one chain of a
+    /// poll fails, what the others said waits here for the next poll that
+    /// does not fail: no chain says a change twice.
+    untold: Frame,
     /// The fold rules its levels read, held on the overlay while it is
     /// kept ([`Shaped::laid`](super::shape::Shaped::laid)).
     _lease: Option<crate::live::Lease>,
@@ -106,8 +107,8 @@ impl Leveled {
     /// The chains `lowered` names, each kept over `live`, its branch or
     /// the stack over it, whose layers each level reads: what a shape's
     /// levels ([`Shaped`](super::shape::Shaped)) are kept by. The check
-    /// determined every hole of a shape's rows but those its rows are
-    /// ordered by ([`Kept::one`]).
+    /// determined every hole of a shape's rows but those a level names as
+    /// its `least` ([`Kept::one`]).
     pub(crate) fn over(live: &Live, view: &str, lowered: Vec<Lowered>) -> Result<Self, LiveError> {
         let mut chains = Vec::new();
         let mut kept = Vec::new();
@@ -134,13 +135,13 @@ impl Leveled {
                 standing,
                 said: false,
                 held: None,
-                order: line.chain.order.clone(),
             });
             chains.push(line.chain);
         }
         Ok(Self {
             chains,
             kept,
+            untold: Frame::new(),
             _lease: None,
         })
     }
@@ -194,14 +195,14 @@ impl Leveled {
     /// commit that lands anywhere in a round moves the stamps after it.
     ///
     /// A chain that cannot be polled fails the frame once every chain of
-    /// the round has been: none is stopped halfway through its poll.
+    /// the round has been: none is stopped halfway through its poll. What
+    /// the others said is returned by the next frame that does not fail.
     async fn frame<E: Reader>(
         &mut self,
         env: &E,
         at_once: usize,
         mut between: impl AsyncFnMut(usize),
     ) -> Result<Frame, LiveError> {
-        let mut frame = Vec::new();
         loop {
             let before = self.stamps();
             let mut polls = Vec::with_capacity(self.kept.len());
@@ -212,7 +213,7 @@ impl Leveled {
             let mut refused = None;
             while let Some((index, polled)) = polls.next().await {
                 match polled {
-                    Ok(broadcast) => frame.extend(broadcast),
+                    Ok(broadcast) => self.untold.extend(broadcast),
                     Err(error) => {
                         refused.get_or_insert(error);
                     }
@@ -224,7 +225,7 @@ impl Leveled {
                 return Err(error);
             }
             if self.stamps() == before {
-                return Ok(frame);
+                return Ok(std::mem::take(&mut self.untold));
             }
         }
     }
@@ -274,6 +275,11 @@ impl Leveled {
 
     /// Every chain as the producer holds it, each a snapshot: what a
     /// receiver that holds nothing, or is out of date, is sent.
+    ///
+    /// After a poll that failed it may be ahead of what was said: it holds
+    /// what the next frame tells the receivers that were there before. A
+    /// mount given it refuses that frame, by its generation, and is sent a
+    /// snapshot again as any that refuses one is.
     pub fn snapshot(&self) -> Result<Frame, LiveError> {
         self.kept
             .iter()
@@ -462,15 +468,12 @@ impl Kept {
             return Ok(holes);
         }
         for hole in &self.levels[depth].holes {
-            match folded.get(&column(&hole.field)) {
+            match folded.get(&gathered(depth - self.above(), &hole.field)) {
                 Some(value) => {
-                    let order = self
-                        .order
-                        .get(depth)
-                        .is_some_and(|order| order.contains(&hole.field));
+                    let least = self.levels[depth].least.contains(&hole.field);
                     holes.insert(
                         hole.field.clone(),
-                        self.one(&hole.field, value.as_ref(), order)?,
+                        self.one(&hole.field, value.as_ref(), least)?,
                     );
                 }
                 None if !only_changed => {
@@ -483,9 +486,9 @@ impl Kept {
     }
 
     /// The one value a hole's distinct values are: none for none, and of
-    /// several the one [`chosen`] gives. A hole the rows are `ordered` by
-    /// may hold several: a member under two keys of one collection stands
-    /// at its least key, on every replica alike.
+    /// several the one [`chosen`] gives. One of a level's `least` may hold
+    /// several: a member under two keys of one collection stands once, at
+    /// its least key, on every replica alike.
     ///
     /// Under a shape the check determines every other hole from the row's
     /// identity by what the engine elects (a cardinality-one read, a
@@ -500,7 +503,7 @@ impl Kept {
         &self,
         hole: &str,
         values: Option<&Value>,
-        ordered: bool,
+        least: bool,
     ) -> Result<Option<Value>, LowerError> {
         let Some(values) = values else {
             return Ok(None);
@@ -509,7 +512,7 @@ impl Kept {
             .ok()
             .flatten()
             .ok_or_else(|| LowerError::Held(format!("?{hole} is folded to {values:?}, no list")))?;
-        Ok(chosen(hole, items, !ordered))
+        Ok(chosen(hole, items, !least))
     }
 
     /// A row of the level at `depth` under `parents`, with the rows below

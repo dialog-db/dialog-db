@@ -4,7 +4,7 @@
 //! row either way, with the value or with none:
 //!
 //! ```clj
-//! (claim (:app/nick (option text)) :demo.app/nick)
+//! (concept :app/nick :the demo.app/nick :as (option text))
 //! (select (?p :app/name ?name) (?p :app/nick (option ?nick)))
 //! ```
 //!
@@ -320,7 +320,7 @@ impl std::fmt::Display for Unmarked {
         } = self;
         write!(
             f,
-            "{premise} reads {relation} as if it always had a value, and its claim types it \
+            "{premise} reads {relation} as if it always had a value, and its concept types it \
              `{claim}`: write `(option {value})`, which gives a row with the value or with none"
         )?;
         match kind {
