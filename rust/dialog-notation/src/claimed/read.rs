@@ -35,16 +35,16 @@ fn form(name: &str, value: &Value) -> Option<Syntax> {
     let (Value::Symbol(the), kind) = (member(value, "the")?, member(value, "type")?) else {
         return None;
     };
-    let head = Syntax::Application(
-        Box::new(keyword(name)),
-        crate::syntax::Parameters {
-            items: vec![kind_of(&kind)?.form()],
-            terms: Default::default(),
-        },
-    );
     let the = the.as_str();
-    let the = keyword(the.strip_prefix('/').unwrap_or(the));
-    Some(apply("claim", vec![head, the]))
+    let the = Syntax::Reference(the.strip_prefix('/').unwrap_or(the).to_string());
+    let items = vec![
+        keyword(name),
+        keyword("the"),
+        the,
+        keyword("as"),
+        kind_of(&kind)?.form(),
+    ];
+    Some(apply("concept", items))
 }
 
 /// The type `value` says, by [`data`](super::data). What it gives is read again as a

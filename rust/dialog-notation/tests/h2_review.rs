@@ -284,7 +284,9 @@ async fn it_answers_what_was_wrong_before_h2() -> Result<()> {
     facts.push(("xyz.a/i", "n:1", Value::SignedInt(3)));
     let mut notebook = notebook(&facts).await?;
     notebook
-        .submit("(concept :c/u :the demo.c/u :as {:v any}) (rule (deduce (?p :c/u {:v ?r})) (?p :a/any ?r))")
+        .submit(
+            "(concept :c/u :the demo.c/u :as {:v any}) (rule (deduce (?p :c/u {:v ?r})) (?p :a/any ?r))",
+        )
         .await?;
     let mut wrong = Vec::new();
     let read = "(select (?p :c/u {:v ?v}) (?q :r/f2 ?v))";
