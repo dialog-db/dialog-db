@@ -12,8 +12,9 @@
 //! beside the map, a layer, a name, a `retract`. [`MACROS`] lists rules
 //! about syntax.
 //!
-//! A view stores no rule, and nor does a concept with a field that counts or
-//! gathers, so neither has an entity to hold.
+//! A view, and a concept with a field that counts or gathers, are stored as
+//! several rules: `tests/lists.rs` holds that the spelling of one does not
+//! change them.
 //!
 //! This is not every spelling. Left out: arithmetic (an exchanged sum, `{:of ?n :with 1}` and `{:of 1 :with ?n}`, among it), `coalesce`,
 //! a constant under a key or in a list, a rule asserting several facts, a
