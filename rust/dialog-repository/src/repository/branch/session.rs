@@ -5303,7 +5303,7 @@ impl<'a> QueryEnv<'a> {
         let manifest = self.format().await?.manifest.clone();
         self.record_demand(&selector, &manifest);
         if let Some(demand) = &self.demand {
-            demand.record_rules(&selector, &manifest);
+            demand.record_judged(&selector, &manifest);
         }
         let rows = select_from_source(source, self.env, selector)
             .await?

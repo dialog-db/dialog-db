@@ -167,9 +167,9 @@ pub struct Demand {
     decided: Arc<Mutex<Arc<Ranges>>>,
     /// Of those, the ranges of the rule-discovery scans and of the reads of
     /// source maps: what of them a durable layer can hold. The others are of
-    /// facts that say where a layer stands and what its name means, which are
-    /// read of the primary, `session:` and the stack's own layer, and never
-    /// of a durable layer. Only a read through a stack has such layers, so
+    /// facts that say where a layer stands and what its name means, and of
+    /// declarations, which are read of the primary, `session:` and the stack's
+    /// own layer, and never of a durable layer. Only a read through a stack has such layers, so
     /// any other keeps none ([`layered`](Self::layered)).
     rules: Option<Arc<Mutex<Arc<Ranges>>>>,
     /// Whether a fact among those ranges is of an attribute that no note in
@@ -393,8 +393,7 @@ impl Demand {
     }
 
     /// Record the demanded range of a rule-discovery scan, or of a read
-    /// of source maps, or of what a report says of a rule by, built under
-    /// `manifest` as in [`Demand::record`].
+    /// of source maps, built under `manifest` as in [`Demand::record`].
     pub(crate) fn record_rules(
         &self,
         selector: &Selector<Constrained>,
@@ -405,6 +404,21 @@ impl Demand {
             self.record_unnoted();
         }
         self.record_deciding(&selector_range(selector, manifest));
+    }
+
+    /// Record the demanded range of a read of the primary alone that decides
+    /// what is said of rules, a declaration's or a revocation's, built under
+    /// `manifest` as in [`Demand::record`]. No durable layer is compared for
+    /// it.
+    pub(crate) fn record_judged(
+        &self,
+        selector: &Selector<Constrained>,
+        manifest: &dialog_search_tree::Manifest,
+    ) {
+        self.keyed_under(manifest);
+        let range = selector_range(selector, manifest);
+        record_copy(&self.all, &range);
+        record_copy(&self.decided, &range);
     }
 
     /// Record `range`, of facts that decide what is read and that a durable
