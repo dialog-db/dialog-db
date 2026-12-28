@@ -56,6 +56,8 @@ fn it_refuses_a_key_that_is_no_text() {
                 "is": var("n")
             });
             let bad = entry(is.clone(), var("k"));
+            // A head that is a concept's names the key by its field.
+            let named = ["k", "n/key", "two/key"];
             for head in [
                 json!([bad.clone()]),
                 json!([bad.clone(), sound.clone()]),
@@ -64,17 +66,17 @@ fn it_refuses_a_key_that_is_no_text() {
                 let refused = rule(head.clone(), key);
                 assert!(
                     matches!(&refused, Err(TypeError::HeadField { variable, reason, .. })
-                        if variable == "k" && reason.contains("a name is text")),
+                        if named.contains(&variable.as_str())
+                            && reason.contains("a name is text")),
                     "{head} by {key}: {refused:?}"
                 );
             }
         }
     }
-    // Written out, too.
+    // One written out is refused before that, as a term no key is.
     let refused = rule(json!([entry(json!(2), json!(7))]), "text:");
     assert!(
-        matches!(&refused, Err(TypeError::HeadField { reason, .. })
-            if reason.contains("a name is text")),
+        matches!(&refused, Err(TypeError::WriteTerm { slot, .. }) if *slot == "key"),
         "{refused:?}"
     );
 }

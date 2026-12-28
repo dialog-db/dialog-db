@@ -4536,8 +4536,15 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
                 .map(type_word)
                 .collect::<Vec<_>>()
                 .join(" or ");
+            // A head of facts names the operand by the entry's value, `?r/key`.
+            let holds = |cell: &Field| match &cell.term {
+                Term::Variable(name) => format!("?{}/key", name.trim_start_matches('?')) == field,
+                _ => false,
+            };
             let written = read.fields.iter().find_map(|cell| match &cell.key {
-                Some((term, _)) if format!("{}/key", cell.label) == field => Some(term),
+                Some((term, _)) if format!("{}/key", cell.label) == field || holds(cell) => {
+                    Some(term)
+                }
                 _ => None,
             });
             let written = match written {

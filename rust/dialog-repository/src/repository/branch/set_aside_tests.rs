@@ -450,7 +450,7 @@ async fn keyed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         .perform(session)
         .await?;
     let rule: Entity = "rule:keyed".parse()?;
-    let stored = serde_ipld_dagcbor::to_vec(&json!({ "format": 4, "rule": keyed_by_an_entity() }))?;
+    let stored = serde_ipld_dagcbor::to_vec(&json!({ "format": 6, "rule": keyed_by_an_entity() }))?;
     let mut changes = Changes::new();
     for (the, is) in [
         ("dialog.rule/source", Value::Bytes(stored)),
@@ -488,11 +488,19 @@ async fn keyed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         .perform(session)
         .try_report()
         .await?;
-    assert_eq!(rows.len(), 2, "the fact and the sound rule: {rows:?}");
-    for (the, is) in [("z.count/stored", 1), ("z.count/ruled", 3)] {
-        let (answers, _) = read::<_, u64>(&branch, session, (the, "natural:"), None).await?;
-        assert_eq!(answers, [(alice.clone(), is)], "{the}");
-    }
+    let mut entries: Vec<(String, u64)> = rows
+        .iter()
+        .map(|row| Ok((row.get::<String>("count/key")?, row.get::<u64>("count")?)))
+        .collect::<Result<_>>()?;
+    entries.sort();
+    assert_eq!(
+        entries,
+        [("ruled".to_string(), 3), ("stored".to_string(), 1)],
+        "what the sound rule concludes, and the fact"
+    );
+    let stored = ("z.count/stored", "natural:");
+    let (answers, _) = read::<_, u64>(&branch, session, stored, None).await?;
+    assert_eq!(answers, [(alice.clone(), 1)]);
     let (names, _) = read::<_, String>(&branch, session, ("x/a", "text:"), None).await?;
     assert_eq!(names, [(alice, "one".to_string())]);
     let why = ("dialog.rule/invalid", "text:");
