@@ -14,8 +14,8 @@ mod session;
 use session::Notebook;
 
 /// What says what was set aside, and the relation the concepts read.
-const CLAIMS: &str = "(claim :rule/quarantined* :the dialog.rule/quarantined :as entity)
-(claim :rule/error* :the dialog.rule/error :as text)
+const CLAIMS: &str = "(claim :rule/quarantined :the dialog.rule/quarantined :as entity)
+(claim :rule/error :the dialog.rule/error :as text)
 (claim :c/k :the xyz.c/k :as keyword)";
 
 /// The concepts' own relations: named by their definitions where those come

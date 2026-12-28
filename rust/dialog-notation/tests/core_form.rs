@@ -35,7 +35,7 @@ const KEYS: &str = include_str!("fixtures/core-form-keys.clj");
 /// one and retag one.
 const ITEMS: &str = r#"
 (claim :item/name :the xyz.item/name :as text)
-(claim :item/tag* :the xyz.item/tag :as text)
+(claim :item/tag :the xyz.item/tag :as text)
 (claim :item/fresh :the xyz.item/fresh :as text)
 (claim :item/named :the xyz.item/named :as text)
 (claim :item/known :the xyz.item/known :as text)
