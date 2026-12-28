@@ -2803,8 +2803,10 @@ What this changes for you:
   peer wrote, or one read through `any`, could be elected, and the subject
   then answered nothing though it had a record that is listed.
 - **Refused, and taken before:** a field read from one that lists a case the
-  claim does not (`Error::Unlisted`), and a value of another type, a text
-  where the claim says `natural` (`Error::Mistyped`).
+  claim does not, or read as `entity` or `keyword`, which may be any case
+  (`Error::Unlisted`; read it by the cases, `([:a :b] ?c)`), and a value of
+  another type, a text where the claim says `natural` (`Error::Mistyped`). It
+  is so too of a value picked by another, `(max ?c :by ?r)`.
 
 Why: a rule that is accepted has to conclude what its claim says, and what a
 message advises has to be accepted.

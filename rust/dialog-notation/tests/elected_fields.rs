@@ -27,7 +27,9 @@ const CLAIMS: &str = "(claim :s/case :the xyz.s/case :as {:rank natural :state [
     (claim :s/text :the xyz.s/text :as {:rank text :state [:a :b]})
     (claim :s/pick :the xyz.s/pick :as {:rank natural :state [:a :b]})
     (claim :s/keyed :the xyz.s.keyed :as {text [:a :b]})
-    (claim :s/set :the xyz.s/set :as [:a :b])";
+    (claim :s/set :the xyz.s/set :as [:a :b])
+    (claim :s/one :the xyz.s/one :as [:a :b])
+    (claim :s/open :the xyz.s/open :as {:rank natural :state entity})";
 
 const FACTS: &str =
     "(assert (s:1 :s/case* {:rank 2 :state :b})) (assert (s:1 :s/case* {:rank 1 :state :a}))
@@ -141,6 +143,33 @@ fn it_refuses_a_field_that_does_not_fit() -> Result<()> {
             panic!("{rule}: {said:#?}");
         };
         assert_eq!(mistyped.variable, "?r", "{rule}");
+    }
+    Ok(())
+}
+
+/// A field read as `entity` may be of a case that is not listed, so it is
+/// refused where a field elects or a whole value is picked by a number, as it
+/// is where nothing elects. Read by the cases, each is taken.
+#[dialog_common::test]
+fn it_refuses_an_entity_as_a_head_that_elects_nothing_does() -> Result<()> {
+    for head in [
+        "(?s :s/pick {:rank ?r :state ?c})",
+        "(?s :s/pick {:rank (min ?r) :state ?c})",
+        "(?s :s/pick {:rank (max ?r) :state ?c})",
+        "(?s :s/one ?c)",
+        "(?s :s/one (min ?c :by ?r))",
+        "(?s :s/one (max ?c :by ?r))",
+    ] {
+        let rule = format!("(assert {head} (?s :s/open* {{:rank ?r :state ?c}}))");
+        let said = refused(&rule)?;
+        let [Error::Unlisted(unlisted)] = said.as_slice() else {
+            panic!("{rule}: {said:#?}");
+        };
+        assert_eq!(unlisted.variable, "?c", "{rule}");
+        assert_eq!(unlisted.bound, "entity", "{rule}");
+        assert_eq!(unlisted.listing, "[:a :b]", "{rule}");
+        let rule = format!("(assert {head} (?s :s/open* {{:rank ?r :state ([:a :b] ?c)}}))");
+        assert_eq!(refused(&rule)?, [], "{rule}");
     }
     Ok(())
 }
