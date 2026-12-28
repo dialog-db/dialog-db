@@ -5,24 +5,22 @@
 //! are stored. The rows that leave are the same for every row the read joins
 //! them with. A read in the body of a rule is evaluated for each entity the
 //! rule is asked about, so they are kept for the query on its
-//! [`Memo`](crate::recall::Memo), and each entity looks its own up.
+//! [`Memo`](crate::recall::Memo), and each entity looks its own up
+//! ([`Lookup`]).
 
 use super::fixpoint::{self, Answer};
+use super::lookup::{At, Lookup};
 use super::nesting::Descent;
 use super::rules::ConceptRules;
-use super::{ConceptQuery, Election, by_layer, declared, layer_slot, pick_rows};
+use super::{ConceptQuery, Election, by_layer, declared, layer_slot, operands, pick_rows};
 use crate::concept::descriptor::ConceptDescriptor;
-use crate::corpus::Value;
 use crate::error::EvaluationError;
 use crate::parameters::Parameters;
 use crate::selection::Match;
 use crate::selective::Ranking;
 use crate::session::ProgramAnalysis;
-use crate::term::Term;
 use crate::type_system::Type as Kind;
-use dialog_corpus::Entity;
-use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 /// How a read takes the rows of a cycle out of it.
 #[derive(Debug, Clone, PartialEq)]
@@ -120,8 +118,8 @@ pub(crate) struct Exit {
     rows: Vec<Answer>,
     /// Whether some row reads as one before it.
     pub(crate) repeats: bool,
-    /// Where the rows of each entity are, once one is asked for.
-    by_entity: OnceLock<HashMap<Entity, Vec<usize>>>,
+    /// Where the rows are by what a read asks, by the terms it asks with.
+    lookups: Mutex<Vec<(Parameters, Arc<Mutex<Lookup>>)>>,
 }
 
 impl Exit {
@@ -185,7 +183,7 @@ impl Exit {
             reading,
             repeats: rows.iter().any(|answer| answer.repeats),
             rows,
-            by_entity: OnceLock::new(),
+            lookups: Mutex::default(),
         });
         match memo {
             Some(memo) => memo.remember_exit(exit.clone()),
@@ -227,41 +225,29 @@ impl Exit {
         }
     }
 
-    /// The rows `input` may meet as `terms` ask, in order: those of the
-    /// entity it asks about, or every one where it names none.
-    pub(crate) fn rows_for<'e>(
-        &'e self,
-        input: &Match,
-        terms: &Parameters,
-    ) -> impl Iterator<Item = &'e Answer> + use<'e> {
-        let asked = match terms.get("this") {
-            Some(Term::Constant(value)) => Some(value),
-            Some(Term::Variable {
-                name: Some(name), ..
-            }) => input.value_of(name),
-            _ => None,
-        };
-        let own = match asked {
-            Some(Value::Entity(entity)) => {
-                Some(self.by_entity().get(entity).map_or(&[][..], Vec::as_slice))
-            }
-            _ => None,
-        };
-        let every = own.is_none().then_some(self.rows.iter());
-        let own = own.unwrap_or_default().iter().map(|at| &self.rows[*at]);
-        every.into_iter().flatten().chain(own)
+    /// Where the rows are by what a read over `terms` asks, kept for every
+    /// read that asks so.
+    pub(super) fn lookup(&self, terms: &Parameters) -> Arc<Mutex<Lookup>> {
+        let mut lookups = self.lookups.lock().expect("lookups lock");
+        if let Some((_, lookup)) = lookups.iter().find(|(asked, _)| asked == terms) {
+            return lookup.clone();
+        }
+        let lookup = Arc::<Mutex<Lookup>>::default();
+        lookups.push((terms.clone(), lookup.clone()));
+        lookup
     }
 
-    fn by_entity(&self) -> &HashMap<Entity, Vec<usize>> {
-        self.by_entity.get_or_init(|| {
-            let mut index: HashMap<Entity, Vec<usize>> = HashMap::new();
-            for (at, answer) in self.rows.iter().enumerate() {
-                if let Some(Value::Entity(entity)) = answer.row.get("this") {
-                    index.entry(entity.clone()).or_default().push(at);
-                }
-            }
-            index
-        })
+    /// The rows `input` may meet as `terms` ask, in order, found by the
+    /// [`lookup`](Self::lookup) of those terms.
+    pub(super) fn rows_for<'e>(
+        &'e self,
+        lookup: &Mutex<Lookup>,
+        terms: &Parameters,
+        input: &Match,
+    ) -> At<'e, Answer> {
+        let operands = operands(terms, layer_slot(&self.concept));
+        let mut lookup = lookup.lock().expect("lookup lock");
+        lookup.find(&self.rows, operands, input)
     }
 }
 
@@ -587,7 +573,7 @@ mod tests {
                 reading: elected(stored),
                 rows: Vec::new(),
                 repeats: false,
-                by_entity: OnceLock::new(),
+                lookups: Mutex::default(),
             })
         };
         let analyses: Vec<_> = (0..3)
