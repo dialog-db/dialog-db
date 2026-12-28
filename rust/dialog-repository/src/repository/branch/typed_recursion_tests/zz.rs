@@ -303,20 +303,21 @@ async fn zz_trips() -> Result<()> {
                     let branch = shared.replica(&owner, &operator, &profile).await?;
                     branch.pull(Download::MinimalRanges).perform(&operator).await?;
                     branch.rule_cache().uncompared.store(true, Ordering::Relaxed);
-                    let env = Counting::new(operator.clone()).in_rounds().on_demand();
+                    let env = Counting::new(operator.clone()).on_demand();
                     let transaction = branch.transaction();
                     let transaction = match written {
                         None => transaction.assert(the!("own/a").of("id:own".parse::<Entity>()?).is(1i64)),
                         Some(rule) => transaction.assert(rule),
                     };
-                    let done = transaction.commit().publish().perform(&env).await;
+                    let work = async { transaction.commit().publish().perform(&env).await };
+                    let (done, rounds) = env.rounds(crate::helpers::Order::Together, work).await;
                     let done = match done {
                         Ok(_) => "saved".into(),
                         Err(CommitError::InvalidRule { reason, .. }) => reason.code().to_string(),
                         Err(error) => code(&format!("{error:#}")),
                     };
                     println!("ZZC apart {apart} names {names} asker {asker} | {told} | {done} | trips {} blocks {}",
-                        env.round_trips(), env.fetched_blocks().0);
+                        rounds.len(), env.fetched_blocks().0);
                 }
             }
         }
@@ -367,5 +368,87 @@ async fn zz_quiet_effect() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// A cycle read from two places, one of which asks it what its rows do not
+/// keep: what stays answers as on a branch that never had what went.
+#[dialog_common::test]
+async fn zz_two_places() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let start = rule("p/a", "x/n", "")?;
+    let on = rule("p/b", "p/a", "")?;
+    let closes = rule("p/a", "p/b", "")?;
+    // The cycle read for one value, given by another premise, at both names.
+    let looks_up = Order::Written.rule({
+        let mut one = asks(head("z/two", None, true), "x/n", None, "");
+        for the in ["p/a", "p/b"] {
+            one["when"].as_array_mut().expect("premises").push(json!({
+                "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+                "where": { "of": var("this"), "is": var("v") }
+            }));
+        }
+        one
+    })?;
+    let mut wrong = 0;
+    let mut checks = 0;
+    for ask in ["cause", "deduced", "stored", "whether", "pick"] {
+        let within = rule("p/b", "p/a", ask)?;
+        let outside = rule("z/one", "p/a", ask)?;
+        let around = [&looks_up, &outside];
+        let programs: [(&str, Vec<&DeductiveRule>, &DeductiveRule); 2] = [
+            ("asks last", vec![&start, &on, &closes], &within),
+            ("closes last", vec![&start, &on, &within], &closes),
+        ];
+        for (told, held, last) in programs {
+            for readers_first in [true, false] {
+                for by_peer in [false, true] {
+                    let name = format!("{ask}-{told}-{readers_first}-{by_peer}").replace(' ', "-");
+                    let with = full(&repo, &operator, &format!("with-{name}")).await?;
+                    let without = full(&repo, &operator, &format!("without-{name}")).await?;
+                    for branch in [&with, &without] {
+                        for rule in &held {
+                            install(branch, &operator, &[*rule]).await?;
+                        }
+                        if readers_first {
+                            install(branch, &operator, &around).await?;
+                        }
+                    }
+                    let verdict = if by_peer {
+                        plant(&with, &operator, &[last]).await?;
+                        "peer".to_string()
+                    } else {
+                        match install(&with, &operator, &[last]).await {
+                            Ok(()) => "SAVED".into(),
+                            Err(CommitError::InvalidRule { reason, .. }) => format!("refused {}", reason.code()),
+                            Err(other) => format!("OTHER {other:#}"),
+                        }
+                    };
+                    if !readers_first {
+                        install(&with, &operator, &around).await?;
+                        install(&without, &operator, &around).await?;
+                    }
+                    let mut said = Vec::new();
+                    for the in ["p/a", "p/b", "z/one", "z/two"] {
+                        for as_ in [None, Some("integer:")] {
+                            let a = read(&with, &operator, the, as_).await.map_err(|e| format!("{e:#}"));
+                            let b = read(&without, &operator, the, as_).await.map_err(|e| format!("{e:#}"));
+                            checks += 1;
+                            if a != b || a.is_err() {
+                                wrong += 1;
+                                said.push(format!("{the}: {a:?} for {b:?}"));
+                            } else {
+                                said.push(format!("{the}={}", a.map(|rows| rows.len()).unwrap_or(0)));
+                            }
+                        }
+                    }
+                    let (aside, _) = set_aside(&with, &operator).await?;
+                    println!("ZZ places {name} | {verdict} | aside {} | {}", aside.len(), said.join(", "));
+                }
+            }
+        }
+    }
+    println!("ZZ places wrong {wrong} of {checks}");
     Ok(())
 }
