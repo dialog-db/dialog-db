@@ -18,7 +18,7 @@ Dialog refuses it:
 
 ```
 :grocery/name is a relation no claim declares: declare it,
-`(claim :grocery/name :the domain.name/name :as text)`
+`(concept :grocery/name :the domain.name/name :as text)`
 ```
 
 Nothing is written. `:grocery/name` is a short name, and so far nothing says which relation it is short for, or what kind of value that relation holds.
@@ -28,7 +28,7 @@ Nothing is written. `:grocery/name` is a short name, and so far nothing says whi
 A **claim** says both:
 
 ```clj
-(claim :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/name :the demo.grocery/name :as text)
 ```
 
 `:the` names the relation, `demo.grocery/name`, which is the attribute of the [Facts](./facts.md) chapter. `:as` names the type of its value. From here on Bob's text says `:grocery/name` and never spells the relation again.
@@ -71,7 +71,7 @@ The answer is every fact that fits, with its blanks filled. Writing a part out n
 A list has to say what is already in the basket. That is a new relation, so it gets a claim, and oat milk is in the basket:
 
 ```clj
-(claim :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/done :the demo.grocery/done :as boolean)
 
 (assert (item:1 :grocery/done true))
 ```
@@ -125,7 +125,7 @@ The oat milk should be the one litre carton. Bob asserts the name again:
 Of some things an item has several at once. Eggs are for breakfast and for baking. The claim says nothing about how many. That is said at each use, with a star after the name: a starred assert adds a value beside the others, and a starred read gives every value.
 
 ```clj
-(claim :grocery/tag :the demo.grocery/tag :as text)
+(concept :grocery/tag :the demo.grocery/tag :as text)
 
 (assert (item:2 :grocery/tag* "breakfast"))
 (assert (item:2 :grocery/tag* "baking"))
@@ -155,8 +155,8 @@ Bob shops in two places, and a list that says where each thing is bought saves h
 A shop is a thing of its own, so it gets an entity of its own, and an item points at it:
 
 ```clj
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
 
 (assert (shop:market :shop/name "Market"))
 (assert (shop:bakery :shop/name "Bakery"))
@@ -186,11 +186,11 @@ That last answer is nearly a line of the list, and not quite. A line should say 
 A **rule** says it once. It is written with `assert` too: a fact, followed by the conditions under which it holds.
 
 ```clj
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
 
 ; A line of the list.
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
@@ -274,20 +274,20 @@ A rule concludes a relation, and the relation needs its claim like any other. Wi
 A derived fact can be a condition of another rule. Bob wants to know which shops he still has to visit, and how much is left in each. First, what is left:
 
 ```clj
-(claim :grocery/left :the demo.grocery/left :as boolean)
+(concept :grocery/left :the demo.grocery/left :as boolean)
 
 ; An item still to buy.
-(assert (?item :grocery/left true)
+(rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))
 ```
 
 Then a count of those, shop by shop. `(count ?item)` in the fact a rule concludes gathers the `?item`s that meet the conditions into one number. The rest of that fact says what is counted together: here its entity is `?shop`, so there is one count for each shop.
 
 ```clj
-(claim :shop/left :the demo.shop/left :as natural)
+(concept :shop/left :the demo.shop/left :as natural)
 
 ; How many items a shop still has for us.
-(assert (?shop :shop/left (count ?item))
+(rule (deduce (?shop :shop/left (count ?item)))
   (?item :grocery/shop ?shop :grocery/left true))
 ```
 
@@ -316,30 +316,30 @@ When he remembers flour, one stored fact moves three derived ones: the flour's l
 The whole data model is eight claims and three rules:
 
 ```clj
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/tag :the demo.grocery/tag :as text)
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/tag :the demo.grocery/tag :as text)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
 
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
-(claim :grocery/left :the demo.grocery/left :as boolean)
-(claim :shop/left :the demo.shop/left :as natural)
+(concept :grocery/left :the demo.grocery/left :as boolean)
+(concept :shop/left :the demo.shop/left :as natural)
 
 ; A line of the list.
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
 ; An item still to buy.
-(assert (?item :grocery/left true)
+(rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))
 
 ; How many items a shop still has for us.
-(assert (?shop :shop/left (count ?item))
+(rule (deduce (?shop :shop/left (count ?item)))
   (?item :grocery/shop ?shop :grocery/left true))
 ```
 
@@ -353,10 +353,10 @@ The next chapter stays with the questions: what one can say, and what Dialog doe
 
 | Form | What it does |
 |---|---|
-| `(claim :short/name :the domain/name :as type)` | Gives a relation a short name and says what its value is |
+| `(concept :short/name :the domain/name :as type)` | Gives a relation a short name and says what its value is |
 | `:short/name*` in a fact or a pattern | Every value of the relation, where the plain name means the last |
 | `(assert FACT)` | Writes a fact, which holds until it is retracted |
-| `(assert FACT condition…)` | A rule: the fact holds while the conditions are met |
+| `(rule (deduce FACT) condition…)` | A rule: the fact holds while the conditions are met |
 | `(retract FACT)` | Takes a written fact back |
 | `(select FACT condition…)` | Asks for the facts that fit, under the conditions |
 

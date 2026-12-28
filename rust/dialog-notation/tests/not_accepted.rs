@@ -24,14 +24,14 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// What every case is written against, in the agreed spelling.
 const CLAIMS: &str = r#"
-(claim :todo/title :the xyz.todo/title :as text)
-(claim :todo/list :the xyz.todo/list :as entity)
-(claim :todo/count :the xyz.todo/count :as natural)
-(claim :todo/at :the xyz.todo/at :as text)
-(claim :todo/rows :the xyz.todo/rows :as {:html any})
-(claim :todo/add :the xyz.todo/add :as {:title text})
-(claim :todo/item :the xyz.todo/item :as {:title text})
-(assert (?t :todo/item {:title ?x}) (?t :todo/title ?x))
+(concept :todo/title :the xyz.todo/title :as text)
+(concept :todo/list :the xyz.todo/list :as entity)
+(concept :todo/count :the xyz.todo/count :as natural)
+(concept :todo/at :the xyz.todo/at :as text)
+(concept :todo/rows :the xyz.todo/rows :as {:html any})
+(concept :todo/add :the xyz.todo/add :as {:title text})
+(concept :todo/item :the xyz.todo/item :as {:title text})
+(rule (deduce (?t :todo/item {:title ?x})) (?t :todo/title ?x))
 "#;
 
 /// A write in the agreed spelling, submitted with each case: a refused
@@ -74,8 +74,8 @@ const TITLES: &str = "(select (?t :todo/title ?x))";
 async fn it_refuses_the_older_concept_head_and_its_reads_and_writes() -> Result<()> {
     for (case, unknown) in [
         (
-            "(assert (todo {:of ?t :title ?x}) (?t :todo/title ?x))",
-            "(assert (todo {:of ?t :title ?x}) (?t :todo/title ?x))",
+            "(rule (deduce (todo {:of ?t :title ?x})) (?t :todo/title ?x))",
+            "(rule (deduce (todo {:of ?t :title ?x})) (?t :todo/title ?x))",
         ),
         (
             "(select (?t :todo/title ?x) (todo {:of ?t :title ?x}))",
@@ -103,11 +103,12 @@ async fn it_refuses_the_older_concept_head_and_its_reads_and_writes() -> Result<
 /// channel.
 #[dialog_common::test]
 async fn it_refuses_the_older_command_concept() -> Result<()> {
-    let case = "(assert (todo/add {:title ?t}) (xyz.todo.add/title {:of _ :is ?t :in :channel}))";
+    let case =
+        "(rule (deduce (todo/add {:title ?t})) (xyz.todo.add/title {:of _ :is ?t :in :channel}))";
     let refusal = refused(case, TITLES).await?;
     assert!(
         matches!(&refusal, Error::Unknown(form)
-            if form == "(assert (todo/add {:title ?t}) (xyz.todo.add/title {:of _ :in :channel :is ?t}))"),
+            if form == "(rule (deduce (todo/add {:title ?t})) (xyz.todo.add/title {:of _ :in :channel :is ?t}))"),
         "{refusal:?}"
     );
     Ok(())
@@ -311,9 +312,9 @@ async fn it_refuses_a_write_that_runs_once() -> Result<()> {
     );
     // A struct after the fact is a part as any other, and here a premise.
     for case in [
-        r#"(assert (?t :todo/title "x") {:once true} (?t :todo/list _))"#,
-        r#"(assert (todo:1 :todo/title "x") {:once true})"#,
-        "(assert (?t :todo/count 1) {:foo 2} (?t :todo/list _))",
+        r#"(rule (deduce (?t :todo/title "x")) {:once true} (?t :todo/list _))"#,
+        r#"(rule (deduce (todo:1 :todo/title "x")) {:once true})"#,
+        "(rule (deduce (?t :todo/count 1)) {:foo 2} (?t :todo/list _))",
     ] {
         let refusal = refused(case, TITLES).await?;
         assert!(matches!(&refusal, Error::Refused(_)), "{case}: {refusal:?}");
@@ -384,7 +385,7 @@ async fn it_refuses_the_older_words_and_names() -> Result<()> {
     );
     // An attribute is a dotted domain and a name, whatever it is named.
     for attribute in ["todo", "todox"] {
-        let case = format!("(claim :todo/x :the {attribute} :as text)");
+        let case = format!("(concept :todo/x :the {attribute} :as text)");
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
@@ -414,8 +415,8 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     // `top` in a head is a call where a value stands, as `frob` is.
     for word in ["top", "frob"] {
         let case = format!(
-            "(claim :todo/top :the xyz.todo/top :as {{:x any}})
-                            (assert (?t :todo/top {{:x ({word} ?x)}}) (?t :todo/title ?x))"
+            "(concept :todo/top :the xyz.todo/top :as {{:x any}})
+                            (rule (deduce (?t :todo/top {{:x ({word} ?x)}})) (?t :todo/title ?x))"
         );
         let refusal = refused(&case, TITLES).await?;
         assert!(
@@ -429,7 +430,7 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     // stands, as the same head with no repeat at all is.
     for markup in ["[:ul (... [:li ?x])]", "[:ul [:li ?x]]"] {
         let case = format!(
-            "(assert (?l :todo/rows {{:html {markup}}}) (?t :todo/list ?l) (?t :todo/title ?x))"
+            "(rule (deduce (?l :todo/rows {{:html {markup}}})) (?t :todo/list ?l) (?t :todo/title ?x))"
         );
         let refusal = refused(&case, "(select (?l :todo/rows ?h))").await?;
         assert!(
@@ -440,8 +441,8 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     // `collect` is no fold, as `sum` is not.
     for word in ["collect", "sum"] {
         let case = format!(
-            "(claim :todo/c :the xyz.todo/c :as {{:x any}})
-                            (assert (?t :todo/c {{:x ({word} ?x)}}) (?t :todo/title ?x))"
+            "(concept :todo/c :the xyz.todo/c :as {{:x any}})
+                            (rule (deduce (?t :todo/c {{:x ({word} ?x)}})) (?t :todo/title ?x))"
         );
         let refusal = refused(&case, TITLES).await?;
         assert!(

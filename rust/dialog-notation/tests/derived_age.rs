@@ -29,8 +29,8 @@ mod support {
 
 /// Three items of one shop, and the count of them.
 const COUNT: &str = "
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :grocery/total :the demo.grocery/total :as natural)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :grocery/total :the demo.grocery/total :as natural)
 (assert (item:a :grocery/shop shop:x))
 (assert (item:b :grocery/shop shop:x))
 (assert (item:c :grocery/shop shop:x))
@@ -38,9 +38,9 @@ const COUNT: &str = "
 
 /// The same, of the items that have a tag, whatever it is.
 const TAGGED: &str = r#"
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :grocery/tag :the demo.grocery/tag :as text)
-(claim :grocery/total :the demo.grocery/total :as natural)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :grocery/tag :the demo.grocery/tag :as text)
+(concept :grocery/total :the demo.grocery/total :as natural)
 (assert (item:a :grocery/shop shop:x)) (assert (item:a :grocery/tag* "m"))
 (assert (item:b :grocery/shop shop:x)) (assert (item:b :grocery/tag* "m"))
 (deduce {:when #{(?i :grocery/shop ?s) (?i :grocery/tag* _)}
@@ -50,10 +50,10 @@ const TOTAL: &str = "(select (shop:x :grocery/total ?t))";
 
 /// The name of a shop's next item is its label, and a label its headline.
 const NEXT: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/next :the demo.grocery/next :as entity)
-(claim :grocery/label :the demo.grocery/label :as text)
-(claim :grocery/headline :the demo.grocery/headline :as text)
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/next :the demo.grocery/next :as entity)
+(concept :grocery/label :the demo.grocery/label :as text)
+(concept :grocery/headline :the demo.grocery/headline :as text)
 (assert (item:milk :grocery/name "Milk"))
 (assert (item:eggs :grocery/name "Eggs"))
 (assert (shop:x :grocery/next item:milk))
@@ -66,8 +66,8 @@ const HEADLINE: &str = "(select (shop:x :grocery/headline ?l))";
 /// What a thing is in passes its aisle on to it, a relation that reads
 /// itself.
 const INHERITED: &str = r#"
-(claim :grocery/in :the demo.grocery/in :as entity)
-(claim :grocery/aisle :the demo.grocery/aisle :as text)
+(concept :grocery/in :the demo.grocery/in :as entity)
+(concept :grocery/aisle :the demo.grocery/aisle :as text)
 (assert (shelf:1 :grocery/aisle "dairy"))
 (assert (shelf:2 :grocery/aisle "bakery"))
 (assert (item:milk :grocery/in shelf:1))
@@ -78,10 +78,10 @@ const AISLE: &str = "(select (item:milk :grocery/aisle ?a))";
 /// Two rules conclude one label: from the name, and from the nick of what is
 /// bought.
 const CONTESTED: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/nick :the demo.grocery/nick :as text)
-(claim :grocery/bought :the demo.grocery/bought :as boolean)
-(claim :grocery/label :the demo.grocery/label :as text)
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/nick :the demo.grocery/nick :as text)
+(concept :grocery/bought :the demo.grocery/bought :as boolean)
+(concept :grocery/label :the demo.grocery/label :as text)
 (assert (item:milk :grocery/nick "Moo"))
 (assert (item:milk :grocery/bought false))
 (assert (item:milk :grocery/name "Milk"))
@@ -92,8 +92,8 @@ const MILK: &str = "(select (item:milk :grocery/label ?l))";
 
 /// The greatest bid is the best one.
 const BIDS: &str = "
-(claim :grocery/bid :the demo.grocery/bid :as natural)
-(claim :grocery/best :the demo.grocery/best :as natural)
+(concept :grocery/bid :the demo.grocery/bid :as natural)
+(concept :grocery/best :the demo.grocery/best :as natural)
 (assert (item:milk :grocery/bid* 5))
 (assert (item:milk :grocery/bid* 9))
 (deduce {:when #{(?i :grocery/bid* (max ?n))} :assert #{(?i :grocery/best ?n)}})";
@@ -103,12 +103,12 @@ const BEST: &str = "(select (item:milk :grocery/best ?n))";
 /// Three rules conclude one price, two of them the same price from facts of
 /// their own.
 const DERIVED_TWICE: &str = "
-(claim :grocery/tag :the demo.grocery/tag :as natural)
-(claim :grocery/quote :the demo.grocery/quote :as natural)
-(claim :grocery/list :the demo.grocery/list :as natural)
-(claim :grocery/open :the demo.grocery/open :as boolean)
-(claim :grocery/checked :the demo.grocery/checked :as boolean)
-(claim :grocery/price :the demo.grocery/price :as natural)
+(concept :grocery/tag :the demo.grocery/tag :as natural)
+(concept :grocery/quote :the demo.grocery/quote :as natural)
+(concept :grocery/list :the demo.grocery/list :as natural)
+(concept :grocery/open :the demo.grocery/open :as boolean)
+(concept :grocery/checked :the demo.grocery/checked :as boolean)
+(concept :grocery/price :the demo.grocery/price :as natural)
 (deduce {:when #{(?i :grocery/tag ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/list ?n) (?i :grocery/checked _)} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/quote ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})";
@@ -116,13 +116,13 @@ const DERIVED_TWICE: &str = "
 /// [`DERIVED_TWICE`], and a rule that puts the price on a cycle of rules and
 /// derives nothing, as nothing is like another.
 const DERIVED_TWICE_ON_A_CYCLE: &str = "
-(claim :grocery/like :the demo.grocery/like :as entity)
-(claim :grocery/tag :the demo.grocery/tag :as natural)
-(claim :grocery/quote :the demo.grocery/quote :as natural)
-(claim :grocery/list :the demo.grocery/list :as natural)
-(claim :grocery/open :the demo.grocery/open :as boolean)
-(claim :grocery/checked :the demo.grocery/checked :as boolean)
-(claim :grocery/price :the demo.grocery/price :as natural)
+(concept :grocery/like :the demo.grocery/like :as entity)
+(concept :grocery/tag :the demo.grocery/tag :as natural)
+(concept :grocery/quote :the demo.grocery/quote :as natural)
+(concept :grocery/list :the demo.grocery/list :as natural)
+(concept :grocery/open :the demo.grocery/open :as boolean)
+(concept :grocery/checked :the demo.grocery/checked :as boolean)
+(concept :grocery/price :the demo.grocery/price :as natural)
 (deduce {:when #{(?i :grocery/tag ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/list ?n) (?i :grocery/checked _)} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/quote ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})
@@ -133,11 +133,11 @@ const PRICE: &str = "(select (item:milk :grocery/price ?n))";
 /// The greatest offer of the shops an item is in, which one rule finds by
 /// each of them, or the quote of an item in any.
 const OFFERED: &str = "
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :grocery/offer :the demo.grocery/offer :as natural)
-(claim :grocery/offered :the demo.grocery/offered :as natural)
-(claim :grocery/quote :the demo.grocery/quote :as natural)
-(claim :grocery/price :the demo.grocery/price :as natural)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :grocery/offer :the demo.grocery/offer :as natural)
+(concept :grocery/offered :the demo.grocery/offered :as natural)
+(concept :grocery/quote :the demo.grocery/quote :as natural)
+(concept :grocery/price :the demo.grocery/price :as natural)
 (deduce {:when #{(?i :grocery/shop* ?s) (?s :grocery/offer ?n)} :assert #{(?i :grocery/offered* ?n)}})
 (deduce {:when #{(?i :grocery/offered* (max ?n))} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/quote ?n) (?i :grocery/shop* _)} :assert #{(?i :grocery/price ?n)}})";
@@ -310,9 +310,9 @@ async fn it_stands_as_the_newest_fact_behind_it() -> Result<()> {
 #[dialog_common::test]
 async fn it_stands_as_a_fact_of_the_session_it_read() -> Result<()> {
     let label = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/picked :the demo.grocery/picked :as boolean)
-(claim :grocery/label :the demo.grocery/label :as text)
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/picked :the demo.grocery/picked :as boolean)
+(concept :grocery/label :the demo.grocery/label :as text)
 (assert (item:milk :grocery/name "Milk"))
 (deduce {:when #{(?i :grocery/name ?n) (?i :grocery/picked _ :in _)} :assert #{(?i :grocery/label ?n)}})"#;
     let picked = "(item:milk :grocery/picked true :in :session)";
@@ -358,9 +358,9 @@ async fn it_stands_as_the_newest_fact_behind_it_on_the_filesystem() -> Result<()
 #[dialog_common::test]
 async fn it_does_not_see_a_retraction() -> Result<()> {
     const MISSING: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/bought :the demo.grocery/bought :as boolean)
-(claim :grocery/missing :the demo.grocery/missing :as boolean)
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/bought :the demo.grocery/bought :as boolean)
+(concept :grocery/missing :the demo.grocery/missing :as boolean)
 (assert (item:milk :grocery/name "Milk"))
 (assert (item:milk :grocery/bought true))
 (deduce {:when #{(?i :grocery/name _) (unless (?i :grocery/bought _))} :assert #{(?i :grocery/missing true)}})"#;
