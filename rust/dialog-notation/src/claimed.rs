@@ -37,8 +37,11 @@
 //! found under a name alone is what the name means. Applying a document that
 //! makes the claim stores whichever is missing.
 //!
-//! What a concept declares for itself is stored as no claim: no author
-//! wrote it, and it is worked out again whenever the concept is defined.
+//! A view needs no claim: where none declares its name, it brings one of its
+//! own, of the relation `concept.todo/page` for `:todo/page`, and that is
+//! stored too. No author wrote it, but without it a replica that holds the
+//! view could not ask for it by its name. A claim an author writes of the name
+//! later, of the same type, is what the name means from then on.
 
 use std::str::FromStr;
 

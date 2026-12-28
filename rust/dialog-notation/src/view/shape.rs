@@ -1786,6 +1786,7 @@ impl Shaped {
         ValueHost::new(
             self.parts.clone(),
             self.chains.iter().map(|(_, line)| line.clone()).collect(),
+            is_view(&self.value),
         )
     }
 }
@@ -3409,16 +3410,20 @@ pub enum HostError {
 pub struct ValueHost {
     parts: Vec<Part>,
     lines: Vec<Vec<usize>>,
+    /// Whether the value is a view's: a page draws nothing where its markup
+    /// places a missing value, and the element around it stands.
+    drawn: bool,
     /// The roots, as the rows of part 0 under a row that is no one's.
     top: Row,
 }
 
 impl ValueHost {
     /// A host of `parts` whose chains are `lines`, holding nothing.
-    fn new(parts: Vec<Part>, lines: Vec<Vec<usize>>) -> Self {
+    fn new(parts: Vec<Part>, lines: Vec<Vec<usize>>, drawn: bool) -> Self {
         Self {
             parts,
             lines,
+            drawn,
             top: Row {
                 key: RowKey::new([]),
                 holes: Holes::new(),
@@ -3549,17 +3554,16 @@ impl ValueHost {
             .get(&0)
             .into_iter()
             .flatten()
-            .map(|root| {
-                (
-                    root.key.clone(),
-                    as_written(&self.render(&self.parts[0].row, &[root])),
-                )
+            .filter_map(|root| {
+                let value = self.render(&self.parts[0].row, &[root])?;
+                Some((root.key.clone(), as_written(&value)))
             })
             .collect()
     }
 
-    /// The value of a hole, from the innermost row that holds it.
-    fn hole(name: &str, rows: &[&Row]) -> Syntax {
+    /// The value of a hole, from the innermost row that holds it: none where
+    /// an optional read found none.
+    fn hole(name: &str, rows: &[&Row]) -> Option<Value> {
         rows.iter()
             .rev()
             .find_map(|row| {
@@ -3572,7 +3576,6 @@ impl ValueHost {
                 })
             })
             .flatten()
-            .map_or(Syntax::Blank, Syntax::Constant)
     }
 
     /// The rows of repeat `part` under the innermost of `rows`, each its
@@ -3582,7 +3585,7 @@ impl ValueHost {
             return Vec::new();
         };
         held.iter()
-            .map(|row| {
+            .filter_map(|row| {
                 let mut within = rows.to_vec();
                 within.push(row);
                 self.render(&self.parts[part].row, &within)
@@ -3591,51 +3594,66 @@ impl ValueHost {
     }
 
     /// `shape` with its holes put in from `rows`, the innermost last.
-    fn render(&self, shape: &Shape, rows: &[&Row]) -> Syntax {
+    ///
+    /// None where a value it needs is missing, as the engine builds nothing of
+    /// it: a list has no such row. A record is held without a member that is
+    /// missing, and markup with a blank in its place.
+    fn render(&self, shape: &Shape, rows: &[&Row]) -> Option<Syntax> {
         let spliced = |items: &[Shape]| {
             let mut out = Vec::new();
             for item in items {
                 match item {
                     Shape::Repeat(part) => out.extend(self.rows(*part, rows)),
-                    other => out.push(self.render(other, rows)),
+                    other => out.push(self.render(other, rows)?),
                 }
             }
-            out
+            Some(out)
         };
-        match shape {
+        Some(match shape {
             Shape::Literal(literal) => literal.clone(),
-            Shape::Hole(name) => Self::hole(name, rows),
-            // A member that may be missing, `:due (option ?due)`, is
-            // left out of the record where the row holds no value of it.
-            Shape::Record(entries) => Syntax::Map(
-                entries
-                    .iter()
-                    .filter_map(|(key, value)| {
-                        let rendered = self.render(value, rows);
-                        let absent = optional(value).is_some() && rendered == Syntax::Blank;
-                        (!absent).then(|| (key.clone(), rendered))
-                    })
-                    .collect(),
-            ),
+            Shape::Hole(name) => match Self::hole(name, rows) {
+                Some(value) => Syntax::Constant(value),
+                None if self.drawn => Syntax::Blank,
+                None => return None,
+            },
+            Shape::Record(entries) => {
+                let mut held = Vec::new();
+                for (key, value) in entries {
+                    let option = optional(value);
+                    let member = option.unwrap_or(value);
+                    let member = untyped(member).unwrap_or(member);
+                    let missing = match member {
+                        Shape::Hole(name) => Self::hole(name, rows).is_none(),
+                        _ => false,
+                    };
+                    if !missing || self.drawn && option.is_none() {
+                        held.push((key.clone(), self.render(value, rows)?));
+                    }
+                }
+                Syntax::Map(held)
+            }
             // A term's type and its option are what the rule's premises
             // read it as; the value holds the term.
             Shape::Apply(..) if let Some(inner) = optional(shape).or_else(|| untyped(shape)) => {
-                self.render(inner, rows)
+                self.render(inner, rows)?
             }
-            Shape::Tuple(items) => Syntax::Tuple(spliced(items)),
-            Shape::Apply(operator, items, terms) => Syntax::Application(
-                operator.clone(),
-                Parameters {
-                    items: spliced(items),
-                    terms: terms
-                        .iter()
-                        .map(|(term, value)| (term.clone(), self.render(value, rows)))
-                        .collect(),
-                },
-            ),
+            Shape::Tuple(items) => Syntax::Tuple(spliced(items)?),
+            Shape::Apply(operator, items, terms) => {
+                let mut held = BTreeMap::new();
+                for (term, value) in terms {
+                    held.insert(term.clone(), self.render(value, rows)?);
+                }
+                Syntax::Application(
+                    operator.clone(),
+                    Parameters {
+                        items: spliced(items)?,
+                        terms: held,
+                    },
+                )
+            }
             Shape::Repeat(part) => Syntax::Tuple(self.rows(*part, rows)),
             Shape::Gathered(part) => self.gathered(*part, rows),
-        }
+        })
     }
 
     /// What the innermost of `rows` gathers of the rows of `part`: the
@@ -3645,11 +3663,7 @@ impl ValueHost {
         let (Some(gather), Shape::Hole(of)) = (shape.gather, &shape.row) else {
             return Syntax::Blank;
         };
-        let held = match Self::hole(&gather.hole(of), rows) {
-            Syntax::Constant(value) => Some(value),
-            _ => None,
-        };
-        as_gathered(gather, held.as_ref())
+        as_gathered(gather, Self::hole(&gather.hole(of), rows).as_ref())
     }
 }
 
