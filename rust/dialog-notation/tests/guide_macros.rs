@@ -320,12 +320,13 @@ async fn it_refuses_a_use_that_does_not_fit_in_the_authors_words() -> Result<()>
     );
 
     // A command without its `!` passes the rules, and the effect it comes to
-    // reads two stored relations and no command.
+    // reads two stored relations and no command, and writes one of them.
     let plain = "(app/toggle :grocery/toggle-weekly :grocery/weekly)";
-    let (refused, _) = said(&format!("{rules} {plain}")).await?;
+    let (refused, warned) = said(&format!("{rules} {plain}")).await?;
+    assert_eq!(refused, Vec::new());
     assert!(
-        matches!(refused.as_slice(), [Error::SeveralTriggers(read)] if read.len() == 2),
-        "{refused:?}"
+        matches!(warned.as_slice(), [said] if said.contains(dialog_notation::REFIRES)),
+        "{warned:?}"
     );
     Ok(())
 }
@@ -370,7 +371,7 @@ async fn it_mends_the_rule_by_a_new_one_and_a_retraction() -> Result<()> {
         );
     }
 
-    run(&mut alice, &format!("(retract {TOGGLE_IS})")).await?;
+    run(&mut alice, &format!("(uninstall {TOGGLE_IS})")).await?;
     assert_eq!(run(&mut alice, &format!("{LIST} {TOGGLED}")).await?.1, 0);
     let marked = ["(item:2 :grocery/weekly true)"];
     assert_eq!(weekly(&mut alice, &["item:2"]).await?, marked);
@@ -384,7 +385,7 @@ async fn it_mends_the_rule_by_a_new_one_and_a_retraction() -> Result<()> {
 
     // The effect the old rule made is retracted by its name, and the
     // mended one goes on alone.
-    run(&mut alice, &format!("(retract {OLD_EFFECT})")).await?;
+    run(&mut alice, &format!("(uninstall {OLD_EFFECT})")).await?;
     assert_eq!(
         weekly(&mut alice, &["item:2"]).await?,
         ["(item:2 :grocery/weekly false)"]
@@ -409,14 +410,14 @@ async fn it_keeps_an_effect_that_a_retracted_rule_made() -> Result<()> {
     )
     .await?;
     run(&mut notebook, &format!("{LIST} {SETS}")).await?;
-    run(&mut notebook, &format!("(retract {TOGGLE_IS})")).await?;
+    run(&mut notebook, &format!("(uninstall {TOGGLE_IS})")).await?;
     assert_eq!(run(&mut notebook, &format!("{LIST} {LINE}")).await?.1, 0);
     // The line means "set" now, and the old effect still flips.
     assert_eq!(
         weekly(&mut notebook, &["item:1"]).await?,
         ["(item:1 :grocery/weekly false)"]
     );
-    run(&mut notebook, &format!("(retract {OLD_EFFECT})")).await?;
+    run(&mut notebook, &format!("(uninstall {OLD_EFFECT})")).await?;
     assert_eq!(
         weekly(&mut notebook, &["item:1", "item:1"]).await?,
         ["(item:1 :grocery/weekly true)"]

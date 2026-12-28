@@ -252,7 +252,7 @@ pub use check::Checked;
 pub use claimed::{Aside, SetAside, StoredClaim, Taken};
 pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
-pub use diagnostic::{Diagnostic, LeftOut, REFIRES, Severity, UNORDERED, UNREVOCABLE};
+pub use diagnostic::{Diagnostic, LeftOut, REFIRES, Severity, UNORDERED};
 pub use form::{Form, Part, read};
 #[cfg(feature = "repository")]
 pub use names::{check_forms_on, check_on};
@@ -379,6 +379,7 @@ impl Error {
             // The premise is shown as written.
             Error::ReadUnmarked(why) => Error::ReadUnmarked(why),
             Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
+            Error::SharedOptional(a, b, c) => Error::SharedOptional(a, b, c),
             Error::WritesOptional(a, b, c) => Error::WritesOptional(a, b, c),
             // The use and the claims are shown as written.
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
@@ -421,7 +422,6 @@ impl Error {
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
             Error::EntryTrigger(on) => Error::EntryTrigger(on),
-            Error::SeveralTriggers(read) => Error::SeveralTriggers(read),
             Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
@@ -474,6 +474,7 @@ impl Error {
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
+            Error::Unranked(word, variable, listing) => Error::Unranked(word, variable, listing),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::FormLayer(a, b) => Error::FormLayer(say(&a), b),
             Error::InNoLayer(relation, layer) => Error::InNoLayer(relation, layer),
@@ -486,6 +487,8 @@ impl Error {
             Error::ClaimlessConcept(a, b, c) => Error::ClaimlessConcept(say(&a), b, c),
             Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
             Error::ByName(a, b) => Error::ByName(a, b),
+            Error::Uninstalls(a) => Error::Uninstalls(a),
+            Error::NotInstalled(a) => Error::NotInstalled(a),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
             Error::Approves => Error::Approves,
@@ -736,18 +739,20 @@ impl Mistyped {
 /// What [`Error::ByName`] says of the retract of `name`, which `rules`
 /// define.
 fn by_name(name: &str, rules: &[String]) -> String {
-    let refused = format!("`(retract :{name})` names no rule: a rule is retracted by its entity");
+    let refused = format!("`:{name}` names no one rule: a rule is uninstalled by its entity");
     match rules {
         [] => {
-            format!("{refused}, `(retract rule:…)`, and a fact by its subject, relation and value")
+            format!(
+                "{refused}, `(uninstall rule:…)`, and a fact is retracted by its subject, relation and value"
+            )
         }
         _ => {
             let each: Vec<String> = rules
                 .iter()
-                .map(|rule| format!("`(retract {rule})`"))
+                .map(|rule| format!("`(uninstall {rule})`"))
                 .collect();
             format!(
-                "{refused}, and what is known here of that name is retracted by {}",
+                "{refused}, and what is known here of that name is uninstalled by {}",
                 each.join(" and ")
             )
         }
@@ -761,7 +766,7 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
         true => format!(
             "{claim} would take the place of the claim a rule for {earlier} gave it: what \
              reads {earlier} would stop reading what that rule concluded or what was written \
-             under its claim; give the claim another name, or retract the rules for {earlier} and \
+             under its claim; give the claim another name, or uninstall the rules for {earlier} and \
              write the claim and then the rules, in one text or in two, and any rule that \
              reads {earlier} after them"
         ),
@@ -1054,6 +1059,15 @@ pub enum Error {
          `(?p :app/name _) (?p :app/nick (option ?nick))`"
     )]
     OnlyOptional(String, String),
+    /// Which layer a variable is, the first as `:in ?layer`, only two
+    /// premises say, which read the second and the third, each where it may
+    /// be missing.
+    #[error(
+        "which layer `{0}` is, only the reads of {1} and of {2} say, and both may find nothing, \
+         so it would go by which is read first: say it by another premise, as \
+         `(?p :app/kept-in ?layer)` does, or write a variable for each"
+    )]
+    SharedOptional(String, String, String),
     /// What a rule or an assertion writes, the first, may be missing, and
     /// the claim of the relation or the member types it, the second,
     /// without `(option …)`. The third is what is written, unmarked.
@@ -1373,6 +1387,17 @@ pub enum Error {
         claim = .1.trim_end_matches('!')
     )]
     ElectsOne(String, String, String),
+    /// The least or the greatest of a listing's cases, `(max ?p)` where `?p` is
+    /// one of `[:low :mid :high]`: a listing means the same in any order, so
+    /// none of its cases is the greatest. The electing word, the variable and
+    /// the listing.
+    #[error(
+        "`({0} {1})` asks for {least} of the cases {2}, and a listing gives its cases no order: \
+         give each case a number, in a record of a starred relation, `{{:rank 0 :state :a}}`, \
+         and elect by the number, `{{:rank ({0} ?rank) :state {1}}}`",
+        least = if .0 == "min" { "the least" } else { "the greatest" }
+    )]
+    Unranked(String, String, String),
     /// A view whose head's relation is starred: a page is one tree a
     /// subject, so a view's relation holds one. A tree a subject holds
     /// several of is a concept or a rule whose head holds the tree.
@@ -1507,15 +1532,29 @@ pub enum Error {
     /// told from what uses the one retracted.
     #[error(
         "{0}, which derives {1}, is one of several rules one form of this text stands for, and \
-         the text retracts it without the rest: retract it in a text of its own, after this one"
+         the text uninstalls it without the rest: uninstall it in a text of its own, after this one"
     )]
     RetractedPart(String, String),
-    /// A retract of a name alone, `(retract :todo/open)`: the name, and the
+    /// A retract or uninstall of a name alone, `(uninstall :todo/open)`: the name, and the
     /// entities of the rules known here that define it, sorted. A rule is
-    /// retracted by its entity: a name may be defined by several, some of
+    /// uninstalled by its entity: a name may be defined by several, some of
     /// them other writers'.
     #[error("{}", by_name(.0, .1))]
     ByName(String, Vec<String>),
+    /// A retract of a definition, by its entity or by the form of an effect,
+    /// as written: `retract` takes facts alone.
+    #[error(
+        "`(retract {0})` says no fact: a fact is retracted by its subject, relation and value, \
+         and a definition is taken out by its entity, `(uninstall rule:…)`"
+    )]
+    Uninstalls(String),
+    /// An uninstall of an entity no definition in force is stored under.
+    /// Raised where the document is applied, and nothing of it is.
+    #[error(
+        "`(uninstall {0})` finds no definition in force under that entity here, so nothing of \
+         this document is applied"
+    )]
+    NotInstalled(String),
     /// A handler that sends a command's required field from a variable
     /// the view reads only under `(option …)`, which a row may hold no
     /// value of: the event's kind, the command, the field and the
@@ -1612,16 +1651,6 @@ pub enum Error {
          relation its premises read, `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
     )]
     Untriggered(String),
-    /// An effect that reads no command and several relations, each as
-    /// written: which of them would fire it is not said.
-    #[error(
-        "this effect reads no command and several relations, {}: which of them fires it is not \
-         said, and the order of its parts says nothing. Read a command among them, `(_ \
-         :todo/toggle! {{:todo ?todo}})`, or conclude what they say together with a rule, \
-         `(assert (?todo :todo/ready true) …)`, and read that one relation in the effect",
-        .0.join(", ")
-    )]
-    SeveralTriggers(Vec<String>),
     /// An effect's trigger, its `:on` as written, that its premises read
     /// an entry of, `(?x :m/k* {"p" ?v})`, whether it names the collection
     /// or the entry in full, `:app.m.k/p`. The notation writes no effect
@@ -1664,8 +1693,7 @@ pub enum Error {
     Untriggerable(String),
     /// A short name of an effect's trigger that names several attributes:
     /// the name as written and the attributes, each `:domain/name`. An
-    /// `induce`'s `:on` whose premises read it as two claims, or a
-    /// revoke's trigger that names claims kept under two attributes. An
+    /// `induce`'s `:on` whose premises read it as two claims. An
     /// effect fires on one attribute, so the trigger is written in full.
     #[error(
         "{0} names {attributes}: an effect fires on one attribute, so write the one meant in \
