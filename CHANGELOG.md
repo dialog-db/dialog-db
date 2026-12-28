@@ -3287,6 +3287,47 @@ syntax meant every choice at once, which cost a form of forty effects two
 million tries. Parting says what each kind of member is once, costs one
 pass, and is the same on every replica.
 
+### Breaking: a rule that asks its own cycle what the rows do not keep is refused where it is saved
+
+[#1786](https://github.com/dialog-db/dialog-db/pull/1786), for
+[#1429](https://github.com/dialog-db/dialog-db/issues/1429).
+
+Where rules derive `:k/r*` round a cycle, the rows they make do not keep whether
+a fact was deduced, or what caused it, and a rule of the cycle cannot pick one of
+them by an order such as `(max ?v)`. A rule of the cycle that asked one of these
+of a relation of the cycle was saved without a word, and every read of what it
+concludes then failed.
+
+What this changes for you:
+
+- A commit is refused that writes such a rule, or that closes a cycle through a
+  stored one: `CommitError::InvalidRule` with the new `RuleError::Unkept`, and
+  nothing is written. The message names the relation, what is asked of it and the
+  cycle. Read the relation without asking, or break the cycle. Where a stored rule
+  asks, `by` lists what it is stored under: uninstall that, and the cycle is
+  accepted.
+- Where a peer sent one of them, the last written of the cycle is set aside and
+  reported in `dialog.rule/error`, as `unkept`, and reads answer without it, where
+  they failed.
+- The entries of a keyed collection count as relations here.
+- A rule outside the cycle may ask all of it, and is answered
+  ([#2043](https://github.com/dialog-db/dialog-db/pull/2043)).
+- A match over `RuleError` needs an arm for `Unkept`. So does one over
+  `QuarantineReason`, `Polarity` or `Absence` of `dialog-query`.
+- `claim/one` in a rule of a cycle never failed a read. The rule is saved and
+  set aside, as one with `unless`, `option` or a fold is
+  ([#1563](https://github.com/dialog-db/dialog-db/issues/1563)).
+
+Why: what is accepted has to run, and a rule nobody can read should be refused
+while its author can still change it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and no rule has another identity. A replica that
+holds such a rule opens and commits as before, and its reads answer without the
+rule. An older release reads everything this one writes. There is nothing to
+run.
+
 ### Breaking: what must not hold may be an entry of a collection, at any key
 
 [#1925](https://github.com/dialog-db/dialog-db/pull/1925), fixes
@@ -3350,47 +3391,6 @@ What this changes for you:
 Why: it is what a set pattern is made of, said as a premise for a rule that
 wants one part and what is left, and for a collection a rule has bound some
 other way than by a pattern.
-
-### Breaking: a rule that asks its own cycle what the rows do not keep is refused where it is saved
-
-[#1786](https://github.com/dialog-db/dialog-db/pull/1786), for
-[#1429](https://github.com/dialog-db/dialog-db/issues/1429).
-
-Where rules derive `:k/r*` round a cycle, the rows they make do not keep whether
-a fact was deduced, or what caused it, and a rule of the cycle cannot pick one of
-them by an order such as `(max ?v)`. A rule of the cycle that asked one of these
-of a relation of the cycle was saved without a word, and every read of what it
-concludes then failed.
-
-What this changes for you:
-
-- A commit is refused that writes such a rule, or that closes a cycle through a
-  stored one: `CommitError::InvalidRule` with the new `RuleError::Unkept`, and
-  nothing is written. The message names the relation, what is asked of it and the
-  cycle. Read the relation without asking, or break the cycle. Where a stored rule
-  asks, `by` lists what it is stored under: uninstall that, and the cycle is
-  accepted.
-- Where a peer sent one of them, the last written of the cycle is set aside and
-  reported in `dialog.rule/error`, as `unkept`, and reads answer without it, where
-  they failed.
-- The entries of a keyed collection count as relations here.
-- A rule outside the cycle may ask all of it, and is answered
-  ([#2043](https://github.com/dialog-db/dialog-db/pull/2043)).
-- A match over `RuleError` needs an arm for `Unkept`. So does one over
-  `QuarantineReason`, `Polarity` or `Absence` of `dialog-query`.
-- `claim/one` in a rule of a cycle never failed a read. The rule is saved and
-  set aside, as one with `unless`, `option` or a fold is
-  ([#1563](https://github.com/dialog-db/dialog-db/issues/1563)).
-
-Why: what is accepted has to run, and a rule nobody can read should be refused
-while its author can still change it.
-
-#### Compatibility and migration
-
-Nothing stored is rewritten and no rule has another identity. A replica that
-holds such a rule opens and commits as before, and its reads answer without the
-rule. An older release reads everything this one writes. There is nothing to
-run.
 
 ### Breaking: the greatest or the least of a listing's cases is refused
 
