@@ -11,12 +11,12 @@ use the name of its user takes the relation as a part of its form,
 
 ```clj
 ; one author
-(claim (:app/greeting text) :demo.app/greeting)
-(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+(concept :app/greeting :the demo.app/greeting :as text)
+(rule (deduce (?form :syntax-expansion* `(assert (?who :app/greeting ?text))))
   (?form :syntax-form `(app/greet ?who ?text)))
 
 ; another author, another document
-(claim (:app/greeting text) :other.app/salute)
+(concept :app/greeting :the other.app/salute :as text)
 (app/greet person:ada "Hello")
 ```
 
@@ -96,7 +96,7 @@ A stored rule has one more key, left out where it would be empty:
 ```
 
 An entry has the shape of the stored claim of #1558. A rule told as text says
-the same by claims, `:names #{(claim (:app/greeting text) :demo.app/greeting)}`,
+the same by claims, `:names #{(concept :app/greeting :the demo.app/greeting :as text)}`,
 which an author has no need to write.
 
 The mark of 2 is in the name itself while a text is checked,
