@@ -32,6 +32,7 @@
 //! the commit will leave.
 
 use super::induce::held::HeldClaims;
+use super::retractions::RetractionOutcome;
 use crate::placement::{is_channel, is_session};
 use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
@@ -437,9 +438,9 @@ pub(crate) struct Named {
     /// The layer they are made in.
     pub(crate) layer: Entity,
     pub(crate) fact: Fact,
-    /// Whether each, in order, takes something out, `None` for one that is
-    /// found as any retraction is.
-    pub(crate) each: Vec<Option<bool>>,
+    /// What each, in order, does, `None` for one that is found as any
+    /// retraction is.
+    pub(crate) each: Vec<Option<RetractionOutcome>>,
 }
 
 /// Put in place of each retraction in `written`, the writes bound for the
@@ -491,10 +492,11 @@ pub(crate) async fn name_retracted(
                     the: &CorpusRelation,
                     of: &Entity,
                     changes: &[Change],
-                    held: Vec<Value>| {
+                    (held, own): (Vec<Value>, bool)| {
         let mut facts: Vec<Named> = Vec::new();
         // Every value that was in the cell so far.
         let mut seen = held.clone();
+        let mut wrote: Vec<Value> = Vec::new();
         let mut held = HeldValues::from(held);
         for change in changes {
             let before = held.clone();
@@ -502,22 +504,28 @@ pub(crate) async fn name_retracted(
             let value = change.value();
             if change.asserted().is_some() {
                 seen.push(value.clone());
+                wrote.push(value.clone());
                 continue;
             }
             let itself = gone == [Change::Retract(value.clone())];
-            let took = if !itself {
-                Some(gone.iter().any(|gone| before.contains(gone.value())))
-            } else if *layer == primary {
-                Some(before.contains(value))
-            } else if before.contains(value) {
+            let took = match itself {
+                true => before.contains(value),
+                false => gone.iter().any(|gone| before.contains(gone.value())),
+            };
+            let outcome = if took {
                 // A session layer that holds none was read beneath, where
-                // another one's facts are not its to take.
-                None
+                // another one's facts are not its to take, but what this
+                // commit wrote into it is.
+                (!itself || own || wrote.contains(value)).then_some(RetractionOutcome::Taken)
+            } else if change.passes_over(&before) {
+                Some(RetractionOutcome::NotLast)
+            } else if !itself || *layer == primary || seen.contains(value) {
+                Some(RetractionOutcome::Absent)
             } else {
-                seen.contains(value).then_some(false)
+                None
             };
             match facts.iter_mut().find(|named| named.fact.is == *value) {
-                Some(named) => named.each.push(took),
+                Some(named) => named.each.push(outcome),
                 None => facts.push(Named {
                     layer: layer.clone(),
                     fact: Fact {
@@ -525,7 +533,7 @@ pub(crate) async fn name_retracted(
                         of: of.clone(),
                         is: value.clone(),
                     },
-                    each: vec![took],
+                    each: vec![outcome],
                 }),
             }
         }
@@ -535,12 +543,12 @@ pub(crate) async fn name_retracted(
     for (at, ((layer, the, of), held)) in cells.into_iter().zip(held).enumerate() {
         if at < own {
             note(&layer, &the, &of, written.cell(&the, &of), held.clone());
-            in_primary.insert((the, of), held);
+            in_primary.insert((the, of), held.0);
             continue;
         }
         for (_, share) in shares.iter_mut().filter(|(into, _)| *into == layer) {
             note(&layer, &the, &of, share.cell(None, &the, &of), held.clone());
-            share.name_retracted(&the, &of, held.clone());
+            share.name_retracted(&the, &of, held.0.clone());
         }
     }
     written.name_retracted(in_primary);
@@ -552,13 +560,13 @@ pub(crate) async fn name_retracted(
 /// primary the ones the session overlay of its line does, which its commit
 /// takes out too, and which stand before every stored one. A session layer
 /// that holds none hides the ones beneath it, so there they are every
-/// layer's.
+/// layer's. With them, whether they are the layer's own.
 pub(crate) async fn held_in(
     view: &QueryEnv<'_>,
     layer: &Entity,
     the: &CorpusRelation,
     of: &Entity,
-) -> Result<Vec<Value>, CommitError> {
+) -> Result<(Vec<Value>, bool), CommitError> {
     let ordered = |claims: Vec<Candidate>| -> Vec<Value> {
         let standing = claims
             .into_iter()
@@ -566,6 +574,7 @@ pub(crate) async fn held_in(
         Cardinality::ordered(standing.collect())
     };
     let mut held = ordered(claims_in(view, the, of, Some(layer)).await?);
+    let own = *layer == memory_layer() || !held.is_empty();
     if *layer == memory_layer() {
         let mut overlaid = view.overlay_values(the, of);
         overlaid.retain(|value| !held.contains(value));
@@ -573,7 +582,7 @@ pub(crate) async fn held_in(
     } else if held.is_empty() && is_session(layer) {
         held = ordered(claims_of(view, the, of).await?);
     }
-    Ok(held)
+    Ok((held, own))
 }
 
 /// The value the cell of `fact` holds in `layer`, as `view` holds it, where
