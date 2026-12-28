@@ -51,7 +51,9 @@ into its place. A row was lost and nothing said so.
 
 - Nothing is rewritten. A rule stored with `[?name (option ?note)]` keeps its
   entity and now gives the shorter list too. An older release that reads it
-  still loses that row.
+  still loses that row. In the rows after `...` the marked list is stored as
+  another rule than before. The stored one runs on and loses the row, so
+  uninstall it when you submit its text again.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
 
