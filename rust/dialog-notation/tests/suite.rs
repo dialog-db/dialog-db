@@ -296,6 +296,8 @@ mod match_bound;
 mod member_election;
 #[path = "merge_order.rs"]
 mod merge_order;
+#[path = "missing_in_markup.rs"]
+mod missing_in_markup;
 #[path = "model.rs"]
 mod model;
 #[path = "mount.rs"]

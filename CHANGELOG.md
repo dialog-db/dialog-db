@@ -14,6 +14,57 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a page marks what may be missing, `(option ?note)` or `(option [:b ?note])`
+
+For [#2309](https://github.com/dialog-db/dialog-db/issues/2309).
+
+A condition reads a value that may be missing with `(option ?note)`, and the
+markup of a view now says with the same mark what to leave out without it:
+
+```clj
+(view/html (?item :grocery/line [:li ?name (option [:b ?note])])
+  (?item :grocery/name ?name)
+  (?item :grocery/note (option ?note)))
+```
+
+What this changes for you:
+
+- A plain `?note` in markup, in an attribute or in what a handler sends is
+  refused where a condition may find nothing for it: `ShapeError::Unmarked`,
+  which names the variable and what to write. Before, `[:b ?note]` was left out
+  by itself, and text, an attribute and a sent field were each empty. Write
+  `(option [:b ?note])` for the first, and `(option ?note)` for the others.
+- `(option ?note)` leaves out the value alone: `[:b (option ?note)]` is
+  `<b></b>`, `{:title (option ?note)}` has no `title`, and
+  `(:item/set! {:item ?i :note (option ?note)})` sends no `:note`.
+- `(option FORM)` leaves out the form where a plain variable in it has no value.
+  It goes around an element, an attribute's parts, `{:title (option ["by " ?who])}`,
+  a row of a list, `... (distinct (option [:li ?name ?note]))`, and a handler,
+  `{:onclick (option (:item/need! {:item ?i :note ?note}))}`, which may so send a
+  field its command requires. A mark inside another speaks for its own part.
+- A page's own element cannot be marked, `ShapeError::Outermost`: it stands in
+  nothing it could be left out of. Where there is no page without the value, add a
+  premise that needs it, `(text ?note)`, and `?note` stands plainly.
+- A view with an element of this kind, placed in another view, keeps its row
+  where the value is missing. The row was lost.
+- In the Rust API, `view::markup::Attribute` has a variant `Option`, and
+  `Attribute::shown` gives what is in it.
+
+Why: what a page does without a value was decided by where the variable stood,
+an element left out here and an empty attribute there, and nothing in the view
+said so. The mark says it, as it does in a condition, a record and a head.
+
+#### Compatibility and migration
+
+- A stored view is stored as written, so one with a plain `?note` in its markup is
+  no longer drawn by a program that only synced it: it is answered whole, with a
+  warning, until its author writes it again with the mark. The rule it is stored
+  as still answers.
+- A view respelled with `(option [:b ?note])` is stored as the same rule as before,
+  and its form is kept beside the rule as it is now written. One that marks text, an
+  attribute or a handler is stored as other rules than before.
+- Facts are not touched.
+
 ### A pattern under `unless` in a rule is refused with what to write instead
 
 For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
