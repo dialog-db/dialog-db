@@ -426,7 +426,7 @@ pub(crate) async fn begin_pointed(
     let first = |the| {
         let (tree, store) = (&tree, &store);
         async move {
-            let entries = tree.stream_range(AttributeKey::claims(the, None), store);
+            let entries = tree.stream_range(AttributeKey::claims(the, None), &store);
             futures_util::pin_mut!(entries);
             let _ = entries.next().await;
         }
@@ -2808,3 +2808,24 @@ mod tests {
 
 #[cfg(test)]
 mod format_tests;
+
+/// Trial for #2173: the new roots a head would name of the layers whose rules
+/// changed, asked for beside the primary's block.
+pub(crate) static HINTED: parking_lot::Mutex<Vec<TreeReference>> =
+    parking_lot::Mutex::new(Vec::new());
+
+/// Begin what a look for rules reads of each hinted tree.
+pub(crate) async fn begin_hinted(archive: &ArchiveScope, store: &dyn TreeEnv) {
+    let roots = HINTED.lock().clone();
+    join_all(roots.iter().map(async |root| {
+        let tree = Index::at(
+            Subject::from(archive.subject().clone()),
+            NodeHash::from(*root.hash()),
+        );
+        let the = dialog_query::rule::statement::derives_attr();
+        let entries = tree.stream_range(AttributeKey::claims(&the, None), &store);
+        futures_util::pin_mut!(entries);
+        let _ = entries.next().await;
+    }))
+    .await;
+}

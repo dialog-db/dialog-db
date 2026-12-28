@@ -499,3 +499,84 @@ async fn it_compares_the_trips_in_pairs() -> Result<()> {
     println!("EACH pairs {seen:?}");
     Ok(())
 }
+
+/// Trial: the trips of a poll that finds a rule, as it is, with the layer's
+/// new root named to it, and after a pull that brings the ranges held.
+#[dialog_common::test]
+async fn zz_tries_ways_to_save_the_trip() -> Result<()> {
+    use crate::stack::durable::HINTED;
+    for (count, facts, rules) in [(1usize, 1, 1usize), (10, 1, 1), (40, 1, 1), (10, 10, 1), (10, 10, 60), (10, 1, 10)] {
+        for way in ["as it is", "named", "ranges held", "ranges held, synced once"] {
+            let mut seen = Vec::new();
+            for run in 0..2u64 {
+                let seed = Seed::new(1_713_000 + count as u64 * 100 + run);
+                let _entropy = seed.entropy();
+                let (a, b) = pair(apart(&seed, volatile_peers(&seed, 2).await).await?);
+                let layers: Vec<Entity> = (0..count).map(layer).collect();
+                let mut declared = Changes::new();
+                for layer in &layers {
+                    LayerDeclaration::new(layer.clone(), LayerType::Branch).assert(&mut declared);
+                }
+                a.commit(declared).await?;
+                a.stack.repoint(&a.operator).await?;
+                write(&a, &layers, filler()?).await?;
+                for part in 1..facts {
+                    let mut more = Changes::new();
+                    for id in 0..600 {
+                        let is = Value::String(format!("{part} {id} {}", "x".repeat(300)));
+                        more.associate("mm/filler".parse()?, format!("mm:{part}-{id}").parse()?, is, Cardinality::One);
+                    }
+                    write(&a, &layers[..1], more).await?;
+                }
+                a.sync(Download::MinimalRanges).await?;
+                b.pull().await?;
+                if way == "ranges held, synced once" {
+                    b.sync(Download::QueriedRanges).await?;
+                }
+                let mut live = b.stack.subscription(derived()?);
+                live.poll(&b.operator).await?;
+                // `rules` rules, each into its own layer where there are as
+                // many, or all into the first, in one commit.
+                let mut written = Changes::new();
+                for at in 0..rules {
+                    let concept = |the: &str| serde_json::json!({ "with": { "v": { "the": the, "as": "boolean:", "in": "memory:notes" } } });
+                    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+                    let rule: DeductiveRule = serde_json::from_value(serde_json::json!({
+                        "deduce": concept(if at == 0 { "doc/r" } else { "doc/other" }),
+                        "when": [{ "assert": concept(&format!("doc/base{at}")), "where": { "this": var("this"), "v": var("v") } }]
+                    }))?;
+                    rule.at(layers[if rules == count { at } else { 0 }].clone()).assert(&mut written);
+                }
+                let transaction = a.stack.transaction().assert(written);
+                transaction.commit().publish().perform(&a.operator).await?;
+                a.sync(Download::MinimalRanges).await?;
+                let env = Counting::new(b.operator.clone());
+                let download = match way {
+                    "as it is" | "named" => Download::MinimalRanges,
+                    _ => Download::QueriedRanges,
+                };
+                let pull = b.stack.primary().pull(download).perform(&env);
+                let (pulled, pull) = env.rounds(Order::Together, pull).await;
+                pulled?;
+                if way == "named" {
+                    let moved = layers[..if rules == count { rules } else { 1 }].iter();
+                    *HINTED.lock() = moved.filter_map(|layer| Some(a.stack.pointed(layer)?.tree)).collect();
+                }
+                let before = live.recomputes();
+                let env = Counting::new(b.operator.clone());
+                let archive = b.stack.primary().archive();
+                let both = async {
+                    let hinted = crate::stack::durable::begin_hinted(&archive, crate::erased(&env));
+                    futures_util::future::join(live.poll(&env), hinted).await.0
+                };
+                let (polled, poll) = env.rounds(Order::Together, both).await;
+                HINTED.lock().clear();
+                polled?;
+                assert!(live.recomputes() > before, "the rule was found");
+                seen.push(format!("pull {pull:?} poll {poll:?}"));
+            }
+            println!("WAY layers={count} facts={} rules={rules} {way}: {seen:?}", facts * 1200);
+        }
+    }
+    Ok(())
+}
