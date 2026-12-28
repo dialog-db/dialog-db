@@ -332,6 +332,61 @@ async fn it_draws_rows_of_a_member_that_may_be_missing() -> Result<()> {
     Ok(())
 }
 
+/// So does one whose rows show several members that may be missing, in elements
+/// and in lists inside them, beside a member read again or not.
+#[dialog_common::test]
+async fn it_draws_rows_that_may_lack_several_members() -> Result<()> {
+    let mut wrong = Vec::new();
+    for row in [
+        "[:li ?t [:b ?m] [:u ?n]]",
+        "[:li ?t [:b {:class ?m} ?n]]",
+        "[:li ?t ... (distinct [:p ?m ?n])]",
+        "[:li ?t ... (distinct [:p ?m]) ... (distinct [:q ?n])]",
+        "[:li ?t [:b ?m] ... (distinct [:p ?m ?n])]",
+        "[:li ?t ... (distinct [:p ?m ... (distinct [:q ?n])])]",
+        "[:li ?t [:i ?s] [:b ?m]]",
+    ] {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut author = Program::open(&branch, &env).await?;
+        author.write(CLAIMS).await?;
+        let claim = "(concept :list/cards :the app.list/cards
+            :as {:m (option text) :n (option text) :t text})";
+        author.write(claim).await?;
+        let said = match row.contains("?s") {
+            true => r#"({:source ?m :fallback "-"} coalesce ?s)"#,
+            false => "",
+        };
+        author
+            .write(&format!(
+                "(view/html (?l :list/view [:ul ... (distinct {row})])
+                   (?l :list/name _)
+                   (?l :list/cards* {{:m (option ?m) :n (option ?n) :t ?t}}) {said})"
+            ))
+            .await
+            .map_err(|error| error.context(row))?;
+        author.write(FACTS).await?;
+        author
+            .write(
+                r#"(assert (l:1 :list/cards* {:t "Milk" :n "two"}))
+                   (assert (l:1 :list/cards* {:t "Milk" :m "fat" :n "two"}))
+                   (assert (l:1 :list/cards* {:t "Milk" :m "oat"}))
+                   (assert (l:1 :list/cards* {:t "Eggs"}))"#,
+            )
+            .await?;
+        let own = author.ask(SHOWN).await?.0;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(CLAIMS).await?;
+        let (rows, drawn, said) = reader.ask(SHOWN).await?;
+        if !drawn || rows.len() != 1 || rows != own || !said.is_empty() {
+            wrong.push(format!("{row}: {drawn} {said:?}\n  {own:?}\n  {rows:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// On the filesystem provider; see the volatile one for the web.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
@@ -999,6 +1054,60 @@ async fn it_leaves_nothing_said_of_a_view_defined_again() -> Result<()> {
             said_of(&branch, &env, the).await?,
             std::slice::from_ref(&rule),
             "{the}"
+        );
+    }
+    Ok(())
+}
+
+/// So does one that differs in whether a member may be missing alone: the
+/// value of a field of many tells its rows apart where it is always there, and
+/// not where it may be missing, though the element that shows it needs it
+/// either way.
+#[dialog_common::test]
+async fn it_replaces_a_view_that_reads_a_member_as_always_there() -> Result<()> {
+    let view = |by: &str| {
+        format!(
+            "(view/html (?l :list/view [:ul ... (distinct [:li ?t [:b ?n ?b]])])
+               (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t)
+               (?i :item/note (option ?n)) (?i :item/by* {by}))"
+        )
+    };
+    let two = r#"[:ul [:li "Milk" [:b "fat" "Ann"]] [:li "Milk" [:b "fat" "Bob"]]]"#;
+    let one = r#"[:ul [:li "Milk" [:b "fat" "Ann"] [:b "fat" "Bob"]]]"#;
+    let (may, always) = ("(option ?b)", "?b");
+    for [(first, before), (then, after)] in
+        [[(may, one), (always, two)], [(always, two), (may, one)]]
+    {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut author = Program::open(&branch, &env).await?;
+        for text in [
+            "(concept :item/note :the app.item/note :as text)",
+            "(concept :item/by :the app.item/by :as text)",
+            r#"(assert (l:1 :list/name "Groceries"))"#,
+            r#"(assert (i:1 :item/list l:1 :item/title "Milk" :item/note "fat"))"#,
+            r#"(assert (i:1 :item/by* "Ann")) (assert (i:1 :item/by* "Bob"))"#,
+        ] {
+            author.write(text).await?;
+        }
+        let mut rules = Vec::new();
+        for (by, drawn) in [(first, before), (then, after)] {
+            rules.push(stored(&author.write(&view(by)).await?, "app.list/view")?);
+            // A program that did not define it draws the one stored.
+            let reader = Program::open(&branch, &env).await?;
+            for program in [&author, &reader] {
+                let (rows, shown, said) = program.ask(SHOWN).await?;
+                assert!(shown && said.is_empty(), "{by}: {said:?}");
+                assert!(rows.len() == 1 && rows[0].contains(drawn), "{by}: {rows:?}");
+            }
+        }
+        assert_ne!(rules[0], rules[1]);
+        let stands = said_of(&branch, &env, "dialog.meta/shape").await?;
+        assert_eq!(
+            stands,
+            std::slice::from_ref(&rules[1]),
+            "{first}, then {then}"
         );
     }
     Ok(())
