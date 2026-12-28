@@ -11,12 +11,12 @@ use anyhow::{Result, anyhow};
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :m/a :the xyz.m/a :as any)
-    (claim :m/b :the xyz.m/b :as any)
-    (claim :m/one :the xyz.m/one :as any)
-    (claim :m/s :the xyz.m/s :as [:a :b])
-    (claim :m/r :the xyz.m/r :as {:v any})
-    (claim :m/e :the xyz.m.e :as {keyword any})";
+const CLAIMS: &str = "(concept :m/a :the xyz.m/a :as any)
+    (concept :m/b :the xyz.m/b :as any)
+    (concept :m/one :the xyz.m/one :as any)
+    (concept :m/s :the xyz.m/s :as [:a :b])
+    (concept :m/r :the xyz.m/r :as {:v any})
+    (concept :m/e :the xyz.m.e :as {keyword any})";
 
 const FACTS: &str = "(assert (t:1 :m/a* \"x\")) (assert (t:1 :m/a* :a))
     (assert (t:1 :m/a* 5)) (assert (t:2 :m/a* 7))
@@ -185,7 +185,7 @@ async fn refusal(notebook: &mut Notebook, text: &str) -> Result<String> {
 async fn it_refuses_a_type_on_a_blank_as_written() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
-        .submit("(claim :m/t :the xyz.m/t :as text) (claim :m/u :the xyz.m/u :as {:u text :w any}) (claim :m/k :the xyz.m.k :as {text text})")
+        .submit("(concept :m/t :the xyz.m/t :as text) (concept :m/u :the xyz.m/u :as {:u text :w any}) (concept :m/k :the xyz.m.k :as {text text})")
         .await?;
     let first = refusal(&mut notebook, "(select (?x :m/t (integer _)))").await?;
     assert!(
@@ -223,7 +223,7 @@ async fn it_refuses_a_type_on_a_blank_as_written() -> Result<()> {
 async fn it_refuses_a_blank_member_that_may_be_missing_in_every_place() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
-        .submit("(claim :m/u :the xyz.m/u :as {:u any :w any})")
+        .submit("(concept :m/u :the xyz.m/u :as {:u any :w any})")
         .await?;
     for value in ["{:u (option _)}", "{:u (option (text _))}"] {
         for text in [
@@ -283,13 +283,13 @@ async fn it_reads_an_empty_value_as_a_value_beside_a_blank() -> Result<()> {
                 let mut derived = Notebook::open().await?;
                 derived.submit(CLAIMS).await?;
                 derived
-                    .submit("(claim :out/o :the xyz.out/o :as any) (claim :out/f :the xyz.out/f :as any)
-                             (claim :out/go :the xyz.out/go :as any)")
+                    .submit("(concept :out/o :the xyz.out/o :as any) (concept :out/f :the xyz.out/f :as any)
+                             (concept :out/go :the xyz.out/go :as any)")
                     .await?;
                 derived
                     .submit(&format!(
-                        "(assert (?x :out/o* true) (?x :m/b* ?n) {fact})
-                         (effect (?x :out/go! _) @name :app/e (?x :m/b* ?n) {fact} (assert (?x :out/f* true)))"
+                        "(rule (deduce (?x :out/o* true)) (?x :m/b* ?n) {fact})
+                         (rule (?x :out/go! _) @name :app/e (?x :m/b* ?n) {fact} (assert (?x :out/f* true)))"
                     ))
                     .await?;
                 for fact in &facts {
