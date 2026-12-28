@@ -4182,6 +4182,68 @@ async fn it_draws_no_member_of_another_record() -> Result<()> {
     .await
 }
 
+/// A row is told apart by what it shows, and not by what a row inside it shows
+/// of the same record: records of one title stand under it once, with a row for
+/// each that has the members, as where the members are always there. A title
+/// whose records lack them stands with none. What an element of the outer row
+/// shows, there or not, tells it apart as ever.
+#[dialog_common::test]
+async fn it_groups_records_by_what_the_outer_row_shows() -> Result<()> {
+    let title = "(?p :s/title _)";
+    let cards = "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})";
+    let records = [
+        r#"(assert (page:1 :s/cards* {:t "T" :n "A" :m "B"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "T" :n "C" :m "D"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "T"}))"#,
+        r#"(assert (page:1 :s/cards* {:t "U"}))"#,
+    ];
+    draws_in_every_order(
+        &[title, cards],
+        "[:main ... (distinct [:li ?t ... (distinct [:p ?n ?m])])]",
+        &records,
+        &["<li>T<p>AB</p><p>CD</p></li>", "<li>U</li>"],
+    )
+    .await?;
+    draws_in_every_order(
+        &[title, cards],
+        "[:main ... (distinct [:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])])]",
+        &records,
+        &["<li>T<p>A</p><p>C</p><q>B</q><q>D</q></li>", "<li>U</li>"],
+    )
+    .await?;
+    draws_in_every_order(
+        &[title, cards],
+        "[:main ... (distinct [:li ?t [:b ?m] ... (distinct [:p ?n])])]",
+        &records,
+        &[
+            "<li>T</li>",
+            "<li>T<b>B</b><p>A</p></li>",
+            "<li>T<b>D</b><p>C</p></li>",
+            "<li>U</li>",
+        ],
+    )
+    .await?;
+    draws_in_every_order(
+        &[title, cards],
+        "[:main ... (distinct [:li ?t ... (distinct [:p ?n ... (distinct [:q ?m])])])]",
+        &records,
+        &["<li>T<p>A<q>B</q></p><p>C<q>D</q></p></li>", "<li>U</li>"],
+    )
+    .await?;
+    let mut more = records.to_vec();
+    more.push(r#"(assert (page:1 :s/cards* {:t "U" :n "A"}))"#);
+    draws_in_every_order(
+        &[title, cards],
+        "[:main ... (distinct [:li ?t ... (distinct [:p ?n [:b ?m]])])]",
+        &more,
+        &[
+            "<li>T<p>A<b>B</b></p><p>C<b>D</b></p></li>",
+            "<li>U<p>A</p></li>",
+        ],
+    )
+    .await
+}
+
 /// A row that shows only what may be missing, each in an element of its own,
 /// is told by none of them: it is refused, of fields and of a record's
 /// members, naming the row as written and what to do, and doing it is

@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
-use super::{Part, above, determined, entry, fixes, is_entity, names, reach, read_parts};
+use super::{Part, above, determined, entry, first, fixes, is_entity, names, reach, read_parts};
 use crate::Syntax;
 
 /// What a part reads, and what tells its rows apart.
@@ -127,6 +127,9 @@ pub(super) struct Ways<'a> {
     premises: &'a [Syntax],
     /// The variables each premise names.
     read: &'a [Vec<String>],
+    /// Whether each part is an element drawn where a value it shows is there,
+    /// and no row the author wrote ([`super::spread::is_element`]).
+    elements: &'a [bool],
     /// Whether each premise binds what it names. `unless` and a comparison
     /// bind nothing, so no way goes through one.
     binds: Vec<bool>,
@@ -135,7 +138,7 @@ pub(super) struct Ways<'a> {
 }
 
 impl<'a> Ways<'a> {
-    pub fn new(premises: &'a [Syntax], read: &'a [Vec<String>]) -> Self {
+    pub fn new(premises: &'a [Syntax], read: &'a [Vec<String>], elements: &'a [bool]) -> Self {
         let binds: Vec<bool> = premises
             .iter()
             .map(|premise| !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">=")))
@@ -149,6 +152,7 @@ impl<'a> Ways<'a> {
         Self {
             premises,
             read,
+            elements,
             binds,
             of,
         }
@@ -528,7 +532,12 @@ impl<'a> Ways<'a> {
                 names.map(move |name| (name.clone(), far))
             });
             let mut inside = least(inside);
-            inside.retain(|name, _| !from.contains(name) && !free.contains(name));
+            // What it reads first for a row inside is on its way, so that it
+            // stands also where that row has nothing to show.
+            let first = self.first_of_inner(parts, shown, at);
+            inside.retain(|name, _| {
+                !from.contains(name) && !free.contains(name) && !first.contains(name)
+            });
             let ties = self.ties(&from, &free, &depth, &inside);
             let inside: BTreeSet<String> = inside.into_keys().collect();
             let mut counts = free.clone();
@@ -807,11 +816,13 @@ impl<'a> Ways<'a> {
             let entities = known.iter().chain(entities).cloned().collect();
             let settled = determined(&entities, self.premises);
             let mut shows = own.clone();
+            let first_of_inner = self.first_of_inner(parts, shown, at);
             for value in own.iter().filter(|name| !settled.contains(*name)) {
                 let mut held = self.holders(value, &mut BTreeSet::new());
                 for (part, _) in within(parts, at) {
                     held.retain(|name| !shown[part].contains(name));
                 }
+                held.retain(|name| !first_of_inner.contains(name));
                 // What the rows above determine is theirs, as the page's one
                 // channel is where a list shows its messages.
                 shows.extend(held.difference(&one).cloned());
@@ -822,6 +833,28 @@ impl<'a> Ways<'a> {
             tells.push(shows);
         }
         tells
+    }
+
+    /// The variables whose value a row inside `at` reads again to show it
+    /// ([`super::SHOWN`]), and no element of `at`'s own rows does. The first
+    /// read is there for that row, and tells the rows of `at` apart no more
+    /// than the value would, read once and shown inside.
+    fn first_of_inner(
+        &self,
+        parts: &[Part],
+        shown: &[BTreeSet<String>],
+        at: usize,
+    ) -> BTreeSet<String> {
+        let (mut inner, mut its) = (BTreeSet::new(), BTreeSet::new());
+        for (part, far) in within(parts, at) {
+            let mut line = iter::successors(Some(part), |part| parts[*part].parent).take(far);
+            let into = match line.all(|part| self.elements[part]) {
+                true => &mut its,
+                false => &mut inner,
+            };
+            into.extend(shown[part].iter().filter_map(|name| first(name)));
+        }
+        &inner - &its
     }
 
     /// Which of `ends` hang together, and which on the rows above, whose

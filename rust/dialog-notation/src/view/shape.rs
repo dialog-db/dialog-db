@@ -789,6 +789,13 @@ fn again_of(premise: &Syntax) -> Option<&str> {
     tied.then_some(again)
 }
 
+/// The variable of the first read of what `again` reads again, `x` of
+/// `x[shown]`.
+fn first(again: &str) -> Option<String> {
+    let first = again.strip_suffix(']')?.strip_suffix(SHOWN)?;
+    first.strip_suffix('[').map(str::to_string)
+}
+
 /// Whether `term` reads a field of one value, `(:one {…})`. Every name but
 /// `kept` of the value it reads is given one of its own there, told by `tag`.
 fn unshared(term: &mut Syntax, kept: &[String], tag: &str) -> bool {
@@ -922,7 +929,7 @@ fn laid(tree: &Syntax) -> Syntax {
     match tree {
         Syntax::Application(operator, operand) => Syntax::Application(
             match is_lifted(tree) {
-                true => Box::new(Syntax::Reference(spread::ROWS.into())),
+                true => Box::new(Syntax::Reference(spread::ELEMENT.into())),
                 false => operator.clone(),
             },
             Parameters {
@@ -2794,7 +2801,8 @@ fn assign(
             writes
         })
         .collect();
-    let given = Ways::new(premises, &read).give(parts, &shown, &writes, &subject_names);
+    let elements: Vec<bool> = written.iter().map(spread::is_element).collect();
+    let given = Ways::new(premises, &read, &elements).give(parts, &shown, &writes, &subject_names);
     if let Some(crossed) = (0..premises.len())
         .find(|premise| !given.iter().any(|reads| reads.premises.contains(premise)))
     {
