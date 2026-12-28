@@ -49,8 +49,8 @@ const COMPARE_COST: usize = 1;
 /// number and a value of another type. Two numbers order by value,
 /// whatever types they were read as, a literal adapted to the data's
 /// type where it can be and by value where it cannot.
-#[inline]
-fn ordering(
+#[inline(always)]
+pub(crate) fn ordering(
     of: &Value,
     of_is_literal: bool,
     with: &Value,

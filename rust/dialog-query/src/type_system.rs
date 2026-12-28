@@ -24,7 +24,7 @@ pub mod decimal;
 pub mod unifier;
 pub mod wire;
 
-use crate::constraint::{AtLeast, AtMost, GreaterThan, LessThan};
+use crate::constraint::compare::ordering;
 use crate::corpus::Entity;
 use crate::corpus::Type as ValueType;
 use crate::corpus::Value;
@@ -713,25 +713,25 @@ impl Bounds {
     /// Whether `value` lies within both, a value that a side can not be
     /// ordered with being within it.
     pub(crate) fn hold(&self, value: &Value) -> bool {
-        let sides = [(&self.lower, true), (&self.upper, false)];
-        sides.into_iter().all(|(side, lower)| {
+        let within = |side: &Option<BoundRead>, outside: Ordering| {
             let Some(side) = side else {
                 return true;
             };
-            let shape = value.data_type();
-            if shape != side.shape && !(shape.is_number() && side.shape.is_number()) {
-                return true;
+            let order = side
+                .bound
+                .as_ref()
+                .and_then(|bound| ordering(value, false, bound, true));
+            match order {
+                Some(Ordering::Equal) => side.inclusive,
+                Some(order) => order != outside,
+                // Of one shape, and no order: a NaN is within no bound.
+                None => {
+                    let shape = value.data_type();
+                    shape != side.shape && !(shape.is_number() && side.shape.is_number())
+                }
             }
-            let Some(bound) = &side.bound else {
-                return false;
-            };
-            match (lower, side.inclusive) {
-                (true, true) => AtLeast::holds(value, false, bound, true),
-                (true, false) => GreaterThan::holds(value, false, bound, true),
-                (false, true) => AtMost::holds(value, false, bound, true),
-                (false, false) => LessThan::holds(value, false, bound, true),
-            }
-        })
+        };
+        within(&self.lower, Ordering::Less) && within(&self.upper, Ordering::Greater)
     }
 }
 
