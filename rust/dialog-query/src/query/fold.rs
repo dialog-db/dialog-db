@@ -597,10 +597,11 @@ mod tests {
                 projection: None,
             };
             let asked = Cell::new(0);
-            let folded = fold.fold_groups(&groups, |_| {
+            let count = |_: &[u8]| {
                 asked.set(asked.get() + 1);
                 inputs.iter()
-            })?;
+            };
+            let folded = fold.fold_groups(&groups, count, &mut LimitsMet::new())?;
             assert_eq!(asked.get(), joins, "{aggregator} of {of}");
             assert_eq!(folded.len(), 1);
             assert_eq!(
