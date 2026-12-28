@@ -235,6 +235,25 @@ where
     Ok(())
 }
 
+/// A record a rule writes is named first and guarded by that name.
+async fn guards_a_record_by_its_name<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let rules = r#"(concept :g/card :the app.g/card :as {:name text})
+        (rule (?i :g/title _) (?card = {:name "B"}) (unless (?i :g/card ?card))
+          (assert (?i :g/card ?card)))"#;
+    let mut desk = replica(&operator, &repository, rules).await?;
+    desk.submit(r#"(assert (i:1 :g/title "milk"))"#).await?;
+    let cards = rows(&mut desk, "(select (?i :g/card ?card))").await?;
+    assert_eq!(cards, [r#"(i:1 :g/card {:name "B"})"#]);
+    assert!(aside(&mut desk).await?.is_empty());
+    Ok(())
+}
+
 /// A match that names no entity holds as long as any entity meets it: the one
 /// it was read of may be gone.
 async fn holds_by_another_entity<S: PeerSpace + 'static>(
@@ -694,6 +713,9 @@ on_both_providers! {
     leaves_out_a_chain:
         it_leaves_out_a_chain_on_a_volatile_branch,
         it_leaves_out_a_chain_on_a_filesystem_branch;
+    guards_a_record_by_its_name:
+        it_guards_a_record_by_its_name_on_a_volatile_branch,
+        it_guards_a_record_by_its_name_on_a_filesystem_branch;
     holds_by_another_entity:
         it_holds_by_another_entity_on_a_volatile_branch,
         it_holds_by_another_entity_on_a_filesystem_branch;
