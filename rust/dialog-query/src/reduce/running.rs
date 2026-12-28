@@ -40,7 +40,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use super::{Aggregator, Input, Reduce, ReduceEntry, encode, order, prefers};
+use super::{Aggregator, Input, Reduce, ReduceEntry, Tied, order, prefers};
 use crate::corpus::Value;
 use crate::error::EvaluationError;
 use crate::selection::{Binding, Match};
@@ -78,7 +78,7 @@ enum Accumulator {
     /// `min` or `max`: the chosen input with its bytes, and how many rows
     /// hold exactly it.
     Extreme {
-        chosen: Option<(Input, Vec<u8>)>,
+        chosen: Option<(Input, Tied)>,
         held: usize,
     },
 }
@@ -328,9 +328,7 @@ impl Accumulator {
                 }
             }
             Accumulator::Extreme { chosen, held } => {
-                let Ok(bytes) = encode(&input.value) else {
-                    return false;
-                };
+                let bytes = Tied::of(&input.value);
                 let Some((held_input, chosen_bytes)) = chosen.as_ref() else {
                     return match step {
                         Step::Add => {
@@ -467,6 +465,12 @@ mod tests {
                 Some(Value::UnsignedInt(u128::MAX)),
                 Some(Value::Float(0.5)),
                 Some(Value::UnsignedInt(1)),
+            ],
+            vec![
+                Some(Value::UnsignedInt(10u128.pow(30))),
+                Some(Value::UnsignedInt(u128::from(u64::MAX) + 1)),
+                Some(Value::SignedInt(-i128::from(u64::MAX) - 2)),
+                Some(Value::UnsignedInt(12)),
             ],
         ];
         let aggregators = [
