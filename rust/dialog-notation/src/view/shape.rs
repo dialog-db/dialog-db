@@ -31,6 +31,7 @@
 //! compares with what is expected of the rule.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use dialog_corpus::Value;
 use thiserror::Error;
@@ -39,11 +40,14 @@ use super::lower::{Hole, Level, Line};
 use super::mount::{Chain, Edit, Holes, Path, RowKey};
 use super::plan::{Condition, Layer, Layered, Why};
 use crate::Error;
+use crate::phase::primitive::Fact;
 use crate::primitive::{DISTINCT, FOLDS, IN, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 
+mod placed;
 mod said;
 mod ways;
+pub(super) use placed::placed;
 use ways::Ways;
 pub(crate) mod spread;
 
@@ -134,6 +138,9 @@ pub struct Shaped {
     pub laid: Vec<dialog_query::DeductiveRule>,
     /// The rules it is stored as, the author's last ([`super::stored`]).
     pub stored: Vec<dialog_query::DeductiveRule>,
+    /// What [`stored`](Self::stored) was made of: its value and premises as
+    /// written, a read of another shape a read, and the fact it concludes.
+    pub(crate) stored_of: Option<Arc<(Syntax, Vec<Syntax>, Fact)>>,
     /// What it is written as beside its author's rule, for another program
     /// to draw it by ([`super::synced`]).
     pub source: Option<Value>,
@@ -1226,6 +1233,34 @@ pub fn as_written(value: &Syntax) -> Syntax {
     }
 }
 
+/// `value`, what a select answers, with each form in it that is data said as
+/// a select of the stored rule says it, after a quote, `'(shop/fruit "pear")`.
+/// A row holds one as the bare value it is. A handler, which only a `view`
+/// holds, stays as it is written, with the options that may stand around it.
+fn as_answered(value: &Syntax, view: bool) -> Syntax {
+    match value {
+        Syntax::Constant(held @ Value::Composite(_)) => crate::compile::written(held),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, entry)| match key {
+                    Syntax::Reference(name) if view && name.starts_with("on") => {
+                        (key.clone(), entry.clone())
+                    }
+                    _ => (key.clone(), as_answered(entry, view)),
+                })
+                .collect(),
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| as_answered(item, view)).collect())
+        }
+        Syntax::Application(..) if !matches!(value.applies(), Some(QUOTE | QUASIQUOTE)) => value
+            .value()
+            .map_or_else(|_| value.clone(), |held| crate::compile::written(&held)),
+        other => other.clone(),
+    }
+}
+
 /// A handler's event, `(todo/rename! {:item ?t :title .target.value})`
 /// or the options map holding it under `:assert`, as an author writes
 /// it: `(:todo/rename! {:item ?t :title .target.value})`. What the
@@ -1552,6 +1587,7 @@ impl Shaped {
             warnings: Vec::new(),
             laid: Vec::new(),
             stored: Vec::new(),
+            stored_of: None,
             source: None,
             replaced: None,
             reads: BTreeSet::new(),
@@ -2245,7 +2281,8 @@ impl Subscription {
                         }
                     }
                 }
-                let filled = answered(&self.value, &bound);
+                let filled =
+                    as_answered(&answered(&self.value, &bound), is_view(&self.shaped.value));
                 if let Some(relation) = &self.said {
                     let relation = crate::syntax::entity(&format!("{relation}:"))
                         .map(Syntax::Constant)
@@ -2819,7 +2856,7 @@ fn fixes(premise: &Syntax, fixed: &BTreeSet<String>) -> Vec<String> {
 
 /// What `premises` determine from `fixed`: `fixed`, and every variable
 /// a premise fixes from them, again until nothing more is fixed.
-fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTreeSet<String> {
+pub(super) fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTreeSet<String> {
     let mut fixed = fixed.clone();
     loop {
         let before = fixed.len();
@@ -2999,6 +3036,7 @@ fn assign(
 ) -> Result<(), ShapeError> {
     let read: Vec<Vec<String>> = premises.iter().map(names).collect();
     let subject_names = names(subject);
+    let whole: Vec<Syntax> = premises.iter().chain(written.first()).cloned().collect();
     // The variables each part shows, outermost first.
     let mut shown: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
     let introduced = introduced(parts, written, premises);
@@ -3186,17 +3224,33 @@ fn assign(
         // apart comes first, since with it the read holds one value and
         // determines it (one row a layer, its value set in place), then
         // what the row shows, in the order of its holes, then what holds
-        // that, in the order of its names. An entity goes before a value it may hold.
+        // that, by where the premises read it ([`placed`]). An entity goes before a value it may hold.
         let entity = |name: &String| is_entity(&line_reads, name);
         let mut pending: Vec<String> = Vec::new();
         let hidden = given[at]
             .tells
             .iter()
             .filter(|name| !shown[at].contains(*name));
-        let introduced: BTreeSet<&String> = introduced[at].iter().collect();
+        // Each of these told by where it stands, not by what it is called: a
+        // rule is stored as this order says.
+        let mut before = subject_names.clone();
+        let mut above = Vec::new();
+        let mut line = parts[at].parent;
+        while let Some(part) = line {
+            above.push(part);
+            line = parts[part].parent;
+        }
+        for part in above.iter().rev().map(|part| &parts[*part]) {
+            before.extend(part.identity.iter().chain(&part.order).cloned());
+        }
+        before.extend(parts[at].holes.iter().cloned());
+        let introduced = placed(introduced[at].iter().cloned(), &before, &line_reads, &whole);
+        // Two of these may change places only as two of those do.
+        before.extend(introduced.iter().cloned());
+        let hidden = placed(hidden.cloned(), &before, &line_reads, &whole);
         for entities in [true, false] {
-            let order = parts[at].holes.iter().chain(introduced.iter().copied());
-            for name in order.chain(hidden.clone()) {
+            let order = parts[at].holes.iter().chain(&introduced);
+            for name in order.chain(&hidden) {
                 if own(name) && entity(name) == entities && !pending.contains(name) {
                     pending.push(name.clone());
                 }
