@@ -3,13 +3,9 @@
 //! first does.
 
 use anyhow::{Context as _, Result, bail};
-use dialog_common::{Held, Holds as _};
 use dialog_corpus::{
     Cardinality, Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
 };
-use dialog_credentials::{Credential, SignerCredential};
-use dialog_effects::credential::prelude::*;
-use dialog_effects::storage::{Directory, Location};
 use dialog_notation::apply::Installation;
 use dialog_notation::phase::{self, Macro, Refusal};
 use dialog_notation::syntax_rules::{
@@ -20,22 +16,16 @@ use dialog_notation::{
     Syntax, apply, read,
 };
 use dialog_peer::helpers::{test_session_with_peer, unique_name};
-use dialog_peer::{Peer, Session};
 use dialog_query::definition::syntax::{SyntaxRule, SyntaxRuleError};
 use dialog_query::definition::{Definition, Member, Premise, Shape, Term};
-use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::helpers::{Counting, Failing, Order};
-use dialog_repository::{
-    Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
-    helpers,
-};
-use dialog_storage::provider::FileSystem;
-use dialog_storage::provider::storage::VolatileSpace;
-use dialog_storage::resource::Resource as _;
-use dialog_varsig::Did as Principal;
+use dialog_repository::{Branch, RepositoryExt as _, helpers};
 use futures_util::TryStreamExt as _;
 use std::collections::BTreeSet;
-use std::sync::Arc;
+
+#[path = "support/replicas.rs"]
+mod replicas;
+use replicas::{Env, Origin};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -174,88 +164,6 @@ fn rules() -> Result<Vec<SyntaxRule>> {
     written
         .map(|rule| Ok(stored(&tree(rule)?, &claims)?))
         .collect()
-}
-
-/// The replica of `subject` that the peer at `address` serves, which is neither
-/// of the two that sync through it.
-async fn connect(
-    address: &SiteAddress,
-    subject: Principal,
-    session: &Peer<VolatileSpace, Session>,
-) -> Result<ConnectedReplica> {
-    let did: Principal = "did:web:origin.test".parse()?;
-    (contact(&did).add_address(address.clone()).name("origin"))
-        .perform(session)
-        .await?;
-    let replica = contact(&did).connect().repository(subject).open();
-    Ok(replica.perform(session).await?)
-}
-
-type Env = Peer<VolatileSpace, Session>;
-
-/// A branch that a second replica can follow through a folder.
-struct Origin {
-    /// Held by both replicas for as long as either is: no other test counts
-    /// the requests of this one as its own.
-    uncounted: Held,
-    writer: Env,
-    repository: Repository<SignerCredential>,
-    address: SiteAddress,
-    branch: Branch,
-}
-
-impl Origin {
-    async fn new() -> Result<Origin> {
-        let uncounted: Held = Arc::new(simulation::uncounted().await);
-        let (writer, profile) = test_session_with_peer().await;
-        writer.hold("uncounted".into(), uncounted.clone());
-        let repository = (profile.space(unique_name("syntax-rules")).create())
-            .perform(&writer)
-            .await?;
-        let location = Location::new(Directory::Temp, unique_name("syntax-rules"));
-        let site = FileSystem::open(&location).await?;
-        (repository.did().credential().key("self"))
-            .save(Credential::Signer(repository.credential().clone()))
-            .perform(&site)
-            .await?;
-        let address = SiteAddress::Fs(FsAddress::new(location));
-        let remote = connect(&address, repository.did(), &writer).await?;
-        let branch = repository.branch("main").open().perform(&writer).await?;
-        let served = remote.branch("main").open().perform(&writer).await?;
-        branch.set_upstream(served).perform(&writer).await?;
-        Ok(Origin {
-            uncounted,
-            writer,
-            repository,
-            address,
-            branch,
-        })
-    }
-
-    /// A replica at the head of the branch, holding none of its blocks.
-    async fn replica(&self) -> Result<(Env, Branch)> {
-        let writer = &self.writer;
-        (self.branch.push().perform(writer).await?).context("push")?;
-        let (reader, peer) = test_session_with_peer().await;
-        reader.hold("uncounted".into(), self.uncounted.clone());
-        let access = self.repository.access();
-        let granted = access.claim(&self.repository).delegate(peer.did());
-        peer.access()
-            .save(granted.perform(writer).await?)
-            .perform(&reader)
-            .await?;
-        let replica = (peer.space(unique_name("replica")).open())
-            .perform(&reader)
-            .await?;
-        let origin = connect(&self.address, self.repository.did(), &reader).await?;
-        let branch = replica.branch("main").open().perform(&reader).await?;
-        let tracked = origin.branch("main").open().perform(&reader).await?;
-        branch.set_upstream(tracked).perform(&reader).await?;
-        (branch.pull(Download::MinimalRanges).perform(&reader))
-            .await?
-            .context("the replica adopts the head")?;
-        Ok((reader, branch))
-    }
 }
 
 /// A replica at the head of an upstream that stores `rules`, holding none of
@@ -2904,6 +2812,78 @@ async fn it_answers_by_a_stored_rule_whose_text_is_now_refused() -> Result<()> {
             bail!("{on}: {answered:?}");
         };
         assert_eq!(rows.len(), 1, "{on}: {rows:?}");
+    }
+    Ok(())
+}
+
+/// A peer may store a fact of a rule under a `dialog.rule/` name that this
+/// release does not know, a later release's say, or a report that this
+/// release answers and does not store. The rule still works, and is still
+/// retracted by its entity and by the command it reads. What this release
+/// does not know stays, and nothing else of the rule does.
+#[dialog_common::test]
+async fn it_retracts_a_definition_that_a_peer_said_something_unknown_of() -> Result<()> {
+    const TOGGLE: &str = "(claim (:x/toggle {:item entity}) :demo.x/toggle)
+(claim :x/log :the demo.x/log :as text)";
+    const EFFECT: &str =
+        "(effect (_ :x/toggle! {:item ?i}) @name :x/flip (assert (?i :x/log \"on\")))";
+    let unknown = "dialog.rule/of-a-later-release";
+    let said = [unknown, "dialog.rule/invalid", "dialog.rule/set-aside"];
+
+    for (defines, by_command) in [(EFFECT, false), (EFFECT, true), (GREET, false)] {
+        let (env, peer) = test_session_with_peer().await;
+        let space = peer.space(unique_name("said-of-a-rule")).create();
+        let branch = space
+            .perform(&env)
+            .await?
+            .branch("main")
+            .open()
+            .perform(&env)
+            .await?;
+        let mut analyzer = Analyzer::new()?;
+        let text = format!("{TOGGLE}\n{CLAIM}\n{GREETING}\n{defines}");
+        let (_, applied) = run(&mut analyzer, &branch, &text, &env).await?;
+        let made = applied.report.forms.iter().flat_map(|form| &form.did);
+        let rule = made
+            .filter_map(|did| match did {
+                Did::Installed(_, Some(rule)) => Some(rule.clone()),
+                _ => None,
+            })
+            .next_back()
+            .expect("the document defines one");
+        let facts = said
+            .iter()
+            .map(|the| Ok((the.parse::<Relation>()?, Value::String("said".into()))))
+            .collect::<Result<Vec<_>>>()?;
+        arrive(&branch, &rule, facts, &env).await?;
+
+        let mut other = Analyzer::new()?;
+        run(&mut other, &branch, TOGGLE, &env).await?;
+        if defines == EFFECT {
+            run(&mut other, &branch, "(:x/toggle! {:item item:1})", &env).await?;
+            assert_eq!(
+                held(&branch, "demo.x/log", &env).await?.len(),
+                1,
+                "it fires"
+            );
+        }
+
+        let retracts = match by_command {
+            true => "(retract (effect :x/toggle! @name :x/flip))".to_string(),
+            false => format!("(retract {rule})"),
+        };
+        run(&mut other, &branch, &retracts, &env).await?;
+        let of = Selector::new().of(rule.clone());
+        let left = branch.claims().select(of).perform(&env).await?;
+        let left: Vec<_> = left.try_collect().await?;
+        let mut names = Vec::new();
+        for fact in left {
+            names.push(fact.to_owned()?.the.to_string());
+        }
+        // `dialog.rule/invalid` is answered, never stored by this release:
+        // one that a peer stored is as unknown as the first.
+        names.sort();
+        assert_eq!(names, ["dialog.rule/invalid", unknown], "{retracts}");
     }
     Ok(())
 }
