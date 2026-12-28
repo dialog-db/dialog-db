@@ -154,4 +154,58 @@ mod native {
             violations.join("\n")
         );
     }
+
+    /// The files that can declare `file` as a module of theirs: the root of
+    /// the directory it stands in.
+    fn declaring(file: &Path) -> Vec<PathBuf> {
+        let Some(dir) = file.parent() else {
+            return Vec::new();
+        };
+        let roots = ["lib.rs", "main.rs", "mod.rs"];
+        let mut found: Vec<_> = roots.iter().map(|root| dir.join(root)).collect();
+        found.push(dir.with_extension("rs"));
+        found
+    }
+
+    /// Whether a line of `source` declares the module `name`.
+    fn declares(source: &str, name: &str) -> bool {
+        source.lines().any(|line| {
+            let code = line.split("//").next().unwrap_or(line);
+            let mut words = code.split_whitespace().skip_while(|word| *word != "mod");
+            let declared = words.nth(1).unwrap_or_default();
+            let declared = declared.trim_end_matches([';', '{']);
+            declared.strip_prefix("r#").unwrap_or(declared) == name
+        })
+    }
+
+    /// A file no `mod` names is never compiled: tests in it do not run, and
+    /// nothing says so. The integration tests of a crate need no check here:
+    /// cargo finds each, or, in `dialog-notation`, `it_names_every_file` does.
+    #[dialog_macros::test]
+    async fn it_declares_every_source_file() {
+        let mut sources = Vec::new();
+        rust_sources(&workspace_dir(), &mut sources);
+        let undeclared: Vec<_> = sources
+            .iter()
+            .filter(|path| {
+                let within = |name: &str| path.iter().any(|part| part == name);
+                let root = path.ends_with("src/lib.rs") || path.ends_with("src/main.rs");
+                within("src") && !within("bin") && !root
+            })
+            .filter(|path| {
+                let name = path.file_stem().and_then(|name| name.to_str());
+                let name = name.unwrap_or_default();
+                !declaring(path).iter().any(|root| {
+                    let source = fs::read_to_string(root).unwrap_or_default();
+                    root != *path && declares(&source, name)
+                })
+            })
+            .map(|path| path.display().to_string())
+            .collect();
+        assert!(
+            undeclared.is_empty(),
+            "no `mod` names these files, so nothing in them is compiled or run:\n{}",
+            undeclared.join("\n")
+        );
+    }
 }
