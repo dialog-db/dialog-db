@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A chain of effects that only Dialog answers ends
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#2209](https://github.com/dialog-db/dialog-db/issues/2209).
+[#2215](https://github.com/dialog-db/dialog-db/pull/2215), for [#2209](https://github.com/dialog-db/dialog-db/issues/2209).
 
 A rule may answer the answer to a command with another command. One that
 answered `dialog.node.fetched/node` with another `dialog.node.fetch/node` never
