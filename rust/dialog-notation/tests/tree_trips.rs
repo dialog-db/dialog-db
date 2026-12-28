@@ -23,8 +23,8 @@ mod spellings;
 use spellings::orders;
 
 const CLAIMS: &str = "
-    (claim :look/open* :the xyz.look/open :as entity)
-    (claim :node/child* :the xyz.node/child :as {:of entity :kind text})
+    (claim :look/open :the xyz.look/open :as entity)
+    (claim :node/child :the xyz.node/child :as {:of entity :kind text})
     (claim :fill/v :the xyz.fill/v :as text)";
 
 /// A replica opens the root of a branch it does not follow, whose blocks only

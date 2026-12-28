@@ -184,9 +184,9 @@ Dialog can be the one who answers, too. The list is stored in a [search tree](./
 
 ```clj
 (claim :look/open :the demo.look/open :as entity)
-(claim :look/at* :the demo.look/at :as entity)
+(claim :look/at :the demo.look/at :as entity)
 (claim :node/kind :the demo.node/kind :as text)
-(claim :node/attribute* :the demo.node/attribute :as text)
+(claim :node/attribute :the demo.node/attribute :as text)
 
 ; Opening a node looks at it for as long as the app is open.
 (effect (_ :look/open! ?node)

@@ -27,13 +27,13 @@ use spellings::orders;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "
-    (claim :look/open* :the xyz.look/open :as entity)
+    (claim :look/open :the xyz.look/open :as entity)
     (claim :node/kind :the xyz.node/kind :as text)
     (claim :node/count :the xyz.node/count :as natural)
-    (claim :node/child* :the xyz.node/child :as entity)
+    (claim :node/child :the xyz.node/child :as entity)
     (claim :entry/state :the xyz.entry/state :as text)
-    (claim :entry/part* :the xyz.entry/part :as text)
-    (claim :span/part* :the xyz.span/part :as text)
+    (claim :entry/part :the xyz.entry/part :as text)
+    (claim :span/part :the xyz.span/part :as text)
     (claim :fill/v :the xyz.fill/v :as text)";
 
 /// The rules a tree is looked at through, each of the nodes open.

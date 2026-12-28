@@ -288,9 +288,9 @@ async fn it_asks_a_host_for_a_price_and_keeps_the_answer() -> Result<()> {
 /// The section on the tree: what is looked at, and what is read of it.
 const LOOKING: &str = r#"
 (claim :look/open :the demo.look/open :as entity)
-(claim :look/at* :the demo.look/at :as entity)
+(claim :look/at :the demo.look/at :as entity)
 (claim :node/kind :the demo.node/kind :as text)
-(claim :node/attribute* :the demo.node/attribute :as text)
+(claim :node/attribute :the demo.node/attribute :as text)
 
 ; Opening a node looks at it for as long as the app is open.
 (effect (_ :look/open! ?node)
