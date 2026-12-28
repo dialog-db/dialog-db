@@ -70,7 +70,7 @@ Between one and all, a read can pick by rank. `(max ?x)` in the place of the val
 
 The relation keeps every fact, and the read says which one it wants. [When Both Change Something](./converging.md#how-many) uses this for an amount two people both have a say in.
 
-A number is compared the way the relation's type reads it (see [Facts](./facts.md#numbers)). A question for a quantity of `2` through a relation claimed as `natural` also finds a stored `2.5`, because that is what a reader of the relation sees there.
+A number is compared the way the relation's type reads it (see [Facts](./facts.md#numbers)). A question for a quantity of `2` through a relation whose concept says `natural` also finds a stored `2.5`, because that is what a reader of the relation sees there.
 
 ## What may be missing
 
@@ -110,7 +110,7 @@ Storage never records that a relation has no value (see [Facts](./facts.md#nothi
 (item:4 :grocery/name "Flour")
 ```
 
-[Definitions](./definitions.md#what-may-be-missing) has the whole of it, with a claim that says a relation may be missing.
+[Definitions](./definitions.md#what-may-be-missing) has the whole of it, with a concept that says a relation may be missing.
 
 ## Planning
 
@@ -171,7 +171,7 @@ When one pattern is much narrower than the other, as `(?item :grocery/shop shop:
 
 ## Rules
 
-A rule derives facts from other facts. The data model has three, and a question reads what they conclude as if it were stored:
+A rule derives facts from other facts. The data model has three, and a question reads what they deduce as if it were stored:
 
 ```clj
 (select (?item :grocery/left true))
@@ -182,7 +182,7 @@ A rule derives facts from other facts. The data model has three, and a question 
 (item:4 :grocery/left true)
 ```
 
-Nothing stores `:grocery/left`. When the question is asked, Dialog finds the rules that conclude that relation, and their conditions become more patterns to plan: what is left reads a line of the list, and a line reads a name, a shop and whether the item is done. The answer is worked out from the stored facts each time, which is why it cannot fall out of step with them.
+Nothing stores `:grocery/left`. When the question is asked, Dialog finds the rules that deduce that relation, and their conditions become more patterns to plan: what is left reads a line of the list, and a line reads a name, a shop and whether the item is done. The answer is worked out from the stored facts each time, which is why it cannot fall out of step with them.
 
 What a rule derives is a fact in a relation, like the ones an app asserts. So any question or rule that reads the relation sees the derived values beside the stored ones, and not only the one the rule was written for.
 
@@ -190,13 +190,13 @@ Rules are stored as facts in the tree, under `dialog.rule/`. So a rule syncs wit
 
 A rule is named by a hash of what it means, not of the text its author wrote. Before hashing, its variables are renamed by where they appear and its patterns are put in order. Two people who write the same rule with different variable names store one rule. That canonical form is what is stored and run, and the names an author chose are no part of it (see [Definitions](./definitions.md#compiling)).
 
-These rules run when a question is asked. What runs when a commit is made, and writes, is an [effect](./commands.md), and the next chapter is about those.
+These rules deduce, and run when a question is asked. A rule can also write, when a commit is made, and the [next chapter](./commands.md) is about those.
 
 ### Rules that say "not"
 
 A rule can ask for something to be absent with `unless`. An optional read, and a pick like `max`, ask the same kind of question, since "the greatest one" means "this one, and nothing greater".
 
-Absence is only well defined once everything that could be there has been derived. Usually that is easy: Dialog derives what a rule tests in full before running the rule. It stops being possible when rules form a loop through such a test, where a rule tests for the absence of something that depends on the rule's own conclusion. No single author has to write that loop. Alice and Bob can each write rules that are fine alone and close a loop when their replicas merge.
+Absence is only well defined once everything that could be there has been derived. Usually that is easy: Dialog derives what a rule tests in full before running the rule. It stops being possible when rules form a loop through such a test, where a rule tests for the absence of something that depends on what the rule itself deduces. No single author has to write that loop. Alice and Bob can each write rules that are fine alone and close a loop when their replicas merge.
 
 Dialog does not refuse such a set of rules, because rules arrive by sync and something has to be done with whatever arrives. It sets one rule of the loop aside instead, and evaluates the rest. It picks the rule stored last. Last goes by the commits that stored the rules, not by when they reached a replica, so every replica picks the same one. So replicas with the same history set aside the same rule and agree on every answer. A rule that is set aside comes back by itself once the loop is broken, and a question can ask which rules are set aside by reading `dialog.rule/quarantined`.
 
@@ -252,7 +252,7 @@ let items: Vec<Item> = branch
 ```
 
 
-A concept is a way of reading facts, not a table. The facts do not know which concepts they belong to. Any entity with a `demo.grocery/name` and a `demo.grocery/done` is an `Item`, and a second app can declare its own concept over the same relations without asking the first. Writing an `Item` asserts its facts, one for each field. A rule written in Rust that concludes a concept derives one fact for each field too, where a rule in the notation concludes one relation, whose value may be a [record](./model.md#a-rule).
+A concept is a way of reading facts, not a table. The facts do not know which concepts they belong to. Any entity with a `demo.grocery/name` and a `demo.grocery/done` is an `Item`, and a second app can declare its own concept over the same relations without asking the first. Writing an `Item` asserts its facts, one for each field. A rule written in Rust that derives a concept derives one fact for each field too, where a `deduce` in the notation names one relation, whose value may be a [record](./model.md#a-rule).
 
 Attributes and concepts have identities of their own. An attribute is named by a hash of what it means: the relation it reads, its type and its cardinality. A concept is named by a hash of the attributes its fields hold, and whether each is optional. Descriptions and field names are left out, so rewording a description or renaming a field changes no name. The names are entities, written `the:…` and `concept:…`, so two apps that declare the same attribute have declared the same thing.
 

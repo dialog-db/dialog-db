@@ -68,7 +68,8 @@ fn writes() -> Vec<(String, &'static str, Vec<&'static str>)> {
         ),
         // An effect writes it too.
         (
-            r#"(rule (?i :grocery/bought _) (assert (?i :grocery/item {:name "Bought"})))
+            r#"(rule (?i :grocery/bought ?shop) (retract (?i :grocery/bought ?shop))
+                 (assert (?i :grocery/item {:name "Bought"})))
                (assert (item:milk :grocery/bought shop:x))"#
                 .into(),
             "Bought",

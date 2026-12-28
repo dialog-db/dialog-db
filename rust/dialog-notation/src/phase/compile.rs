@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use dialog_corpus::tree::APPROVED_WITH;
+use dialog_corpus::tree::{APPROVED_WITH, is_answered};
 use dialog_corpus::{Entity, Value};
 use dialog_query::rule::canonical::{Label, Trigger};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
@@ -142,8 +142,22 @@ fn kept(entity: &Entity, read: Result<Entity, String>) -> Result<(), Error> {
 /// `dialog.rule/invalid` would forge the reports a branch answers of its
 /// rules. In every layer, a session layer's included, where a branch keeps
 /// what it set aside (`dialog.rule/set-aside`).
+///
+/// An `induce` invokes the commands the engine answers for anyone
+/// ([`is_answered`]), a probe and a fetch of a node, into the channel, where
+/// the engine takes them. It asserts one, by its attribute: a retraction
+/// invokes nothing, and an entry of a dictionary over the domain,
+/// `{"node" ?n}`, is no command. Nothing else of `dialog.` is written there,
+/// nor these by anything else.
 fn dialog_owned(definition: &Definition) -> Result<(), Error> {
-    for fact in definition.assert.iter().chain(&definition.retract) {
+    let invoked = |fact: &Fact| {
+        definition.kind == Kind::Induce
+            && matches!(&fact.the, The::Attribute(attribute) if is_answered(attribute))
+            && fact.layer.as_label() == Some(primitive::CHANNEL)
+    };
+    let asserted = definition.assert.iter().map(|fact| (fact, invoked(fact)));
+    let retracted = definition.retract.iter().map(|fact| (fact, false));
+    for (fact, invokes) in asserted.chain(retracted) {
         let attribute = match &fact.the {
             The::Attribute(attribute) => attribute.clone(),
             The::Entry {
@@ -162,7 +176,7 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
             && attribute
                 .strip_prefix(dialog_query::notation::NAMESPACE)
                 .is_some_and(|rest| rest.starts_with('.'));
-        if crate::compile::writes_into_dialog(&attribute) && !notation {
+        if crate::compile::writes_into_dialog(&attribute) && !notation && !invokes {
             return Err(Error::DialogOwned(attribute));
         }
         // That two rules are approved together is a member's to write,

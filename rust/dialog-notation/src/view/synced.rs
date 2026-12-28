@@ -58,7 +58,7 @@ pub(crate) fn beside(rule: &DeductiveRule, source: &Value) -> Meta {
 
 /// The form and the relations it reads that `source` says.
 #[cfg(feature = "repository")]
-fn read(source: &Value) -> Result<(Syntax, Vec<String>), Error> {
+pub(crate) fn read(source: &Value) -> Result<(Syntax, Vec<String>), Error> {
     let unread = || Error::Read("what it is written as is no form of a view".into());
     let Value::Composite(held) = source else {
         return Err(unread());
