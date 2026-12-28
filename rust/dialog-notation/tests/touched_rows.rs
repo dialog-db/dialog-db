@@ -19,69 +19,69 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// Items with a key, two of them on, in lists of four with a rank, and a
 /// window `w:1` over either.
 const CLAIMS: &str = r#"
-    (claim :i/key :the xyz.i/key :as integer)
-    (claim :i/body :the xyz.i/body :as text)
-    (claim :i/a :the xyz.i/a :as text)
-    (claim :i/v :the xyz.i/v :as text)
-    (claim :i/list :the xyz.i/list :as entity)
-    (claim :l/rank :the xyz.l/rank :as integer)
-    (claim :l/body :the xyz.l/body :as text)
-    (claim :w/lo :the xyz.w/lo :as integer)
-    (claim :w/hi :the xyz.w/hi :as integer)
-    (claim :w/pre :the xyz.w/pre :as text)
-    (claim :o/fix* :the xyz.o/fix :as entity)
-    (claim :o/fixn* :the xyz.o/fixn :as text)
-    (claim :o/shown :the xyz.o/shown :as text)"#;
+    (concept :i/key :the xyz.i/key :as integer)
+    (concept :i/body :the xyz.i/body :as text)
+    (concept :i/a :the xyz.i/a :as text)
+    (concept :i/v :the xyz.i/v :as text)
+    (concept :i/list :the xyz.i/list :as entity)
+    (concept :l/rank :the xyz.l/rank :as integer)
+    (concept :l/body :the xyz.l/body :as text)
+    (concept :w/lo :the xyz.w/lo :as integer)
+    (concept :w/hi :the xyz.w/hi :as integer)
+    (concept :w/pre :the xyz.w/pre :as text)
+    (concept :o/fix :the xyz.o/fix :as entity)
+    (concept :o/fixn :the xyz.o/fixn :as text)
+    (concept :o/shown :the xyz.o/shown :as text)"#;
 
 /// The items in the window, as what one named page has.
 const PAGE: &str = r#"
-    (assert (p:1 :o/fix* ?i)
+    (rule (deduce (p:1 :o/fix* ?i))
       (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k)
       (?lo <= ?k) (?k < ?hi) (?i :i/body _))
     (select (?p :o/fix* ?i))"#;
 
 /// The items whose note is the body of one the page shows.
 const SHOWN_BY_PAGE: &str = r#"
-    (claim :o/row* :the xyz.o/row :as {:k integer :b text})
-    (assert (p:1 :o/fixn* ?b)
+    (concept :o/row :the xyz.o/row :as {:k integer :b text})
+    (rule (deduce (p:1 :o/fixn* ?b))
       (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k)
       (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))
-    (assert (?i :o/row* {:k ?k :b ?b})
+    (rule (deduce (?i :o/row* {:k ?k :b ?b}))
       (?i :i/key ?k) (?i :i/a ?b) (p:1 :o/fixn* ?b))
     (select (?i :o/row* {:k ?k :b ?b}))"#;
 
 /// The items whose body the page does not show.
 const HIDDEN_BY_PAGE: &str = r#"
-    (claim :o/row* :the xyz.o/row :as {:k integer :b text})
-    (assert (p:1 :o/fixn* ?b)
+    (concept :o/row :the xyz.o/row :as {:k integer :b text})
+    (rule (deduce (p:1 :o/fixn* ?b))
       (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k)
       (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))
-    (assert (?i :o/row* {:k ?k :b ?b})
+    (rule (deduce (?i :o/row* {:k ?k :b ?b}))
       (?i :i/key ?k) (?i :i/body ?b) (unless (p:1 :o/fixn* ?b)))
     (select (?i :o/row* {:k ?k :b ?b}))"#;
 
 /// The items that are on, each with one setting: few, and found by a query
 /// that begins with every item.
 const FEW_OF_MANY: &str = r#"
-    (claim :o/row* :the xyz.o/row :as {:k integer :b text})
-    (assert (?i :o/row* {:k ?k :b ?b})
+    (concept :o/row :the xyz.o/row :as {:k integer :b text})
+    (rule (deduce (?i :o/row* {:k ?k :b ?b}))
       (w:1 :w/pre ?p) (?i :i/v "on") (?i :i/key ?k) (?i :i/body ?b))
     (select (?i :i/key ?k) (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))"#;
 
 /// The same rows, by a query that begins with the few.
 const FEW_FIRST: &str = r#"
-    (claim :o/row* :the xyz.o/row :as {:k integer :b text})
-    (assert (?i :o/row* {:k ?k :b ?b})
+    (concept :o/row :the xyz.o/row :as {:k integer :b text})
+    (rule (deduce (?i :o/row* {:k ?k :b ?b}))
       (w:1 :w/pre ?p) (?i :i/key ?k) (?i :i/body ?b))
     (select (?i :i/v "on") (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))"#;
 
 /// The items of the lists in a window over the lists.
 const LISTS: &str = r#"
-    (claim :o/row* :the xyz.o/row :as {:k integer :b text :n text})
-    (assert (?l :o/shown ?t)
+    (concept :o/row :the xyz.o/row :as {:k integer :b text :n text})
+    (rule (deduce (?l :o/shown ?t))
       (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?l :l/rank ?r)
       (?lo <= ?r) (?r < ?hi) (?l :l/body ?t))
-    (assert (?i :o/row* {:k ?k :b ?t :n ?n})
+    (rule (deduce (?i :o/row* {:k ?k :b ?t :n ?n}))
       (?i :i/key ?k) (?i :i/a ?n) (?i :i/list ?l) (?l :o/shown ?t))
     (select (?i :o/row* {:k ?k :b ?t :n ?n}))"#;
 
