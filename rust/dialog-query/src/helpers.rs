@@ -635,6 +635,14 @@ impl<Env: ConditionalSync> Provider<dialog_corpus::AtHand> for JoinEnv<'_, Env> 
     }
 }
 
+// Asked only where an estimate waits, which none does here.
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::AtMost> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: Selector<Constrained>) -> Option<u64> {
+        None
+    }
+}
+
 // Preload hints have no listener in the bench env: refuse them so the
 // measured read counts stay exactly the demand reads.
 #[dialog_capability::provider]

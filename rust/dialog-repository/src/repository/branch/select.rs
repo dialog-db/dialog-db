@@ -325,6 +325,23 @@ impl Select<'_> {
         tree.estimate(store, self.selector).await.is_ok()
     }
 
+    /// At most how many facts this selector's range spans, told from what
+    /// this replica holds. Nothing is fetched.
+    pub(crate) async fn at_most<S>(self, store: S) -> Option<u64>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return Some(0);
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
+        tree.at_most(store, self.selector).await.ok().flatten()
+    }
+
     /// Reads every node on the way to this select's range and in it, where
     /// the range spreads over `limit` leaves or fewer. Each level is asked
     /// for at once. Where an index node shows that it spreads over more, no

@@ -353,6 +353,14 @@ pub(crate) mod test {
         }
     }
 
+    /// Asked only where an estimate waits, which none does without a remote.
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::AtMost> for TestEnv<'_> {
+        async fn execute(&self, _: Selector<Constrained>) -> Option<u64> {
+            None
+        }
+    }
+
     // Preload hints have no listener in the test env: refuse them so
     // evaluation stops composing hints after the first.
     #[dialog_capability::provider]

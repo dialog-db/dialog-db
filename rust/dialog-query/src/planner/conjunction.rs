@@ -17,7 +17,7 @@ use core::pin::{Pin, pin};
 use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    AtHand, Estimate, Likelihood, Preload, PreloadRequest, Select, Selector, Value,
+    AtHand, AtMost, Estimate, Likelihood, Preload, PreloadRequest, Select, Selector, Value,
 };
 use futures_util::future::{self, join_all, ready, try_join, try_join_all};
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
@@ -788,67 +788,92 @@ impl Conjunction {
     ///
     /// Where the plan computes, what either way reads is fetched meanwhile, so
     /// that over a cold replica the choice is no round trip of its own: such a
-    /// plan would loop at once if it were not weighed. The first read is made from its
-    /// beginning whichever way is chosen: a merge steps through it and the
-    /// loop drives from it. The estimates read the leaves its range begins and
-    /// ends on, and it reads those between. Where it ends before the estimates
-    /// do, it is narrow, and the loop is begun on it. Not where it is of one
-    /// number and more than [`LOOKED_AT`] rows hold it: such a plan is merged
-    /// unless the leaves of those rows are at hand, and a loop begun and
-    /// dropped leaves them held, so the next read would loop and fetch the
-    /// rest one row after another. Both are read for the blocks alone, and
-    /// where the estimates wait for none they are not begun.
+    /// plan would loop at once if it were not weighed. Where the estimates
+    /// wait for no block, nothing is begun.
+    ///
+    /// The first read is made from its beginning whichever way is chosen: a
+    /// merge steps through it and the loop drives from it. The estimates read
+    /// the leaves its range begins and ends on, and it reads those between.
+    /// Where it ends before the estimates do, it is narrow, and the loop is
+    /// begun over `rows`, the first of the run. Where what is held says
+    /// beforehand that it is ([`is_narrow`](Self::is_narrow)), the loop is
+    /// begun in its place, and looks up for its first rows while its last are
+    /// fetched. Neither is done where it is of one number and more than
+    /// [`LOOKED_AT`] rows hold it: such a plan is merged unless the leaves of
+    /// those rows are at hand, and a loop begun and dropped leaves them held,
+    /// so the next read would loop and fetch the rest one row after another.
     ///
     /// Handed back with the choice is what is still being read and the plan
     /// chosen reads too. Dropped, the request it waits for would bring nothing
-    /// and be made again.
+    /// and be made again. Where `rows` are the `whole` run, the loop begun is
+    /// the loop: a second one beside it would look up less at a time, since
+    /// what one evaluation holds ahead is shared by its reads
+    /// ([`Lookahead`](dialog_corpus::Lookahead)). Where it ends before the
+    /// estimates do, what it found is the answer, and nothing waits for them.
     ///
     /// Either way needs the first read's first row, so an error in place of it
     /// is the answer, and the block that failed is not asked for again.
     async fn decide<'a, Env>(
         &self,
-        row: &Match,
+        rows: &[Match],
+        whole: bool,
         env: &'a Env,
         descent: &Descent<'a>,
-    ) -> Result<(bool, Option<Pin<Box<dyn Selection + 'a>>>), EvaluationError>
+    ) -> Result<Choice<'a>, EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
+        let Some(row) = rows.first() else {
+            return Ok(Choice::Loop);
+        };
+        let chosen = |balanced: bool| match balanced {
+            true => Choice::Merge,
+            false => Choice::Loop,
+        };
         let mut estimates = pin!(self.scans_balanced_for(row, env));
         // Where nothing is estimated nothing is read ahead: a read begun and
         // dropped is a request that brings nothing.
         if let Some(balanced) = estimates.as_mut().now_or_never() {
-            return Ok((balanced, None));
+            return Ok(chosen(balanced));
         }
         if !self.steps.iter().any(is_computed) {
-            return Ok((estimates.await, None));
+            return Ok(chosen(estimates.await));
         }
         let mut reading: Option<Pin<Box<dyn Selection + 'a>>> = None;
-        let mut looping = false;
+        let mut looping: Option<Begun<'a>> = None;
         let balanced = {
             let fetching = async {
                 if let Some(first) = self.steps.iter().find(|step| !is_computed(step))
                     && !self.edges_at_hand(row, env).await
                 {
-                    let rows = first.clone().evaluate_boxed_within(
-                        row.clone().seed(),
-                        env,
-                        descent.clone(),
-                    );
-                    let begun = reading.insert(Box::pin(rows.take(READ_ON)));
-                    let found = match read_on(begun).await {
-                        Ok(found) => found,
-                        Err(error) => return error,
-                    };
-                    if found < READ_ON && (found <= LOOKED_AT || !self.asks_a_number(row)) {
-                        looping = true;
-                        let row = stream::iter([Ok(row.clone())]);
-                        let rows = self.clone().fold_within(row, env, descent.clone());
-                        let begun = reading.insert(Box::pin(rows.take(READ_ON)));
-                        // The plan that is chosen meets an error again.
-                        read_on(begun).await.ok();
+                    let number = self.asks_a_number(row);
+                    let mut narrow = !number && self.is_narrow(row, env).await;
+                    if !narrow {
+                        let begun = first.clone().evaluate_boxed_within(
+                            row.clone().seed(),
+                            env,
+                            descent.clone(),
+                        );
+                        let begun = reading.insert(Box::pin(begun.take(READ_ON)));
+                        let found = match read_on(begun).await {
+                            Ok(found) => found,
+                            Err(error) => return Err(error),
+                        };
+                        reading = None;
+                        narrow = found < READ_ON && (found <= LOOKED_AT || !number);
                     }
-                    reading = None;
+                    if narrow {
+                        let rows = stream::iter(rows.iter().cloned().map(Ok).collect::<Vec<_>>());
+                        let begun = looping.insert(Begun {
+                            found: Vec::new(),
+                            rest: self.clone().fold_within(rows, env, descent.clone()),
+                            ended: false,
+                        });
+                        begun.read_on().await;
+                        if begun.ended && whole {
+                            return Ok(());
+                        }
+                    }
                 }
                 future::pending().await
             };
@@ -856,12 +881,21 @@ impl Conjunction {
             // estimate wait for one block, an estimate that fails says nothing
             // of it.
             match future::select(pin!(fetching), estimates).await {
-                future::Either::Left((error, _)) => return Err(error),
+                future::Either::Left((ended, _)) => {
+                    ended?;
+                    false
+                }
                 future::Either::Right((balanced, _)) => balanced,
             }
         };
-        // A merge reads nothing of what the loop looks up.
-        Ok((balanced, reading.filter(|_| !(balanced && looping))))
+        Ok(match (balanced, looping, reading) {
+            // A merge reads nothing of what the loop looks up.
+            (true, Some(_), _) | (true, None, None) => Choice::Merge,
+            (false, Some(begun), _) if whole => Choice::Looping(begun),
+            (false, Some(begun), _) => Choice::Reading(false, Box::pin(begun.rest.take(READ_ON))),
+            (balanced, None, Some(reading)) => Choice::Reading(balanced, reading),
+            (false, None, None) => Choice::Loop,
+        })
     }
 
     /// Whether a rule may derive one of the relations the scans read. One of
@@ -888,6 +922,22 @@ impl Conjunction {
             Some(Plan::Scan(_, query)) => Some(query.as_ref()),
             _ => None,
         }
+    }
+
+    /// Whether the scan the loop drives from, given what `row` binds, gives
+    /// fewer than [`READ_ON`] rows by what is held locally.
+    async fn is_narrow<'a, Env>(&self, row: &Match, env: &'a Env) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some(query) = self.first_scan() else {
+            return false;
+        };
+        let Ok(selector) = query.resolved_selector(row) else {
+            return false;
+        };
+        let most = Provider::<AtMost>::execute(env, selector).await;
+        most.is_some_and(|most| most < READ_ON as u64)
     }
 
     /// Whether the loop drives from a scan of one number that does not check
@@ -1099,30 +1149,56 @@ impl Conjunction {
                     || optional
                         .iter()
                         .any(|optional| optional.query().resolved_selector(&first).is_err());
+                let mut run = vec![first];
                 let balanced = match decided {
                     _ if dependent => false,
                     Some(balanced) => balanced,
                     None => {
-                        let (balanced, reading) =
-                            Box::pin(self.decide(&first, env, &descent)).await?;
-                        if let Some(reading) = reading {
-                            let rows = self.clone().evaluate_maybe_merge_erased(
-                                Box::pin(stream::iter([Ok(first)]).chain(selection)),
-                                env,
-                                variable,
-                                descent,
-                                Some(balanced),
-                            );
-                            for await row in reading_beside(rows, reading) {
-                                yield row?;
+                        // The rows of the run that are here, and whether they
+                        // are all of it.
+                        let whole = loop {
+                            match selection.as_mut().peek().now_or_never() {
+                                Some(Some(Ok(next))) if fingerprint(next) == shape => {}
+                                Some(_) => break true,
+                                None => break false,
                             }
-                            return;
+                            if let Some(Some(Ok(next))) = selection.next().now_or_never() {
+                                run.push(next);
+                            }
+                        };
+                        match Box::pin(self.decide(&run, whole, env, &descent)).await? {
+                            Choice::Reading(balanced, reading) => {
+                                let run = stream::iter(run.into_iter().map(Ok));
+                                let rows = self.clone().evaluate_maybe_merge_erased(
+                                    Box::pin(run.chain(selection)),
+                                    env,
+                                    variable,
+                                    descent,
+                                    Some(balanced),
+                                );
+                                for await row in reading_beside(rows, reading) {
+                                    yield row?;
+                                }
+                                return;
+                            }
+                            Choice::Looping(begun) => {
+                                // One that ended first left the choice open.
+                                if !begun.ended {
+                                    decided = Some(false);
+                                }
+                                for row in begun.found {
+                                    yield row?;
+                                }
+                                for await row in begun.rest {
+                                    yield row?;
+                                }
+                                continue;
+                            }
+                            Choice::Merge => *decided.insert(true),
+                            Choice::Loop => *decided.insert(false),
                         }
-                        decided = Some(balanced);
-                        balanced
                     }
                 };
-                let mut run = vec![first];
                 loop {
                     let same = match selection.as_mut().peek().await {
                         Some(Ok(next)) => fingerprint(next) == shape,
@@ -1351,6 +1427,40 @@ impl Conjunction {
                 }
             }
         })
+    }
+}
+
+/// How a conjunction is read for a run of rows ([`Conjunction::decide`]).
+enum Choice<'a> {
+    /// By a merge of its reads.
+    Merge,
+    /// Each read looked up for the rows of the one before it.
+    Loop,
+    /// By a loop, which is begun over the whole run.
+    Looping(Begun<'a>),
+    /// By a merge, or else by a loop, beside a read that is under way and
+    /// brings blocks the plan reads.
+    Reading(bool, Pin<Box<dyn Selection + 'a>>),
+}
+
+/// A read that is begun, and what it found until now.
+struct Begun<'a> {
+    /// The rows found, an error last.
+    found: Vec<Result<Match, EvaluationError>>,
+    /// Those that follow.
+    rest: Pin<Box<dyn Selection + 'a>>,
+    /// Whether there is no more to read.
+    ended: bool,
+}
+
+impl Begun<'_> {
+    /// Reads on to the end, an error or [`READ_ON`] rows.
+    async fn read_on(&mut self) {
+        while !self.ended && self.found.len() < READ_ON {
+            let row = self.rest.next().await;
+            self.ended = !matches!(row, Some(Ok(_)));
+            self.found.extend(row);
+        }
     }
 }
 
