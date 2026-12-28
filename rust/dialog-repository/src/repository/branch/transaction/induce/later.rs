@@ -22,35 +22,50 @@
 //! replaced before the fact is one the fact calls for again.
 //!
 //! The history of what arrived says what was replaced ([`records`]), so it
-//! goes no further back: an edit made here before the pull is not in it. It is
-//! read beside the facts that arrived, where any effect is stored at all, and
-//! of a small pull it still waits in the root of the tree, which that read
-//! loads anyway. Revisions of two layers have no order, so what happened
-//! in one layer says nothing of a fact of another.
+//! goes no further back: an edit made here before the pull is not in it.
+//! Revisions of two layers have no order, so what happened in one layer says
+//! nothing of a fact of another.
+//!
+//! It lies in other blocks than the facts, so reading it can take a round
+//! trip of its own, and mostly nothing asks for it. Nothing is later than a
+//! fact of the newest revision that arrived, which the facts that arrived tell
+//! ([`Unread::newest`]). So it is read:
+//!
+//! - beside the facts, or beside what the effects read, where one of the facts
+//!   that arrived is older than that ([`Later::asks`]);
+//! - otherwise where an effect turns out to do something for an older fact,
+//!   such as one that was held already and answers since another left
+//!   ([`Order::learn`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::Version;
 use dialog_corpus::merge::history_scope;
 use dialog_corpus::{
-    Changes, Datum, Entity, Fact, Instruction, Key, Relation, State, Value, record_claim,
+    Changes, Datum, DialogCorpusError, Entity, Fact, Instruction, Key, Relation, State, Value,
+    record_claim,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::Match;
 use dialog_query::selection::Standing;
 use dialog_search_tree::{Change as TreeChange, Prefetch};
 use futures_util::TryStreamExt as _;
+use futures_util::future::try_join_all;
 
 use super::trigger::{Rows, Stimulus, Trigger};
 use crate::placement::{channel_layer, memory_layer};
 use crate::repository::branch::session::QueryEnv;
 use crate::stack::durable::standing;
+use crate::stack::durable::{Local, judge};
 use crate::{CommitError, Index, TreeEnv, TreeReference};
+
+/// When a value of each cell was last replaced or taken back.
+type Replaced = BTreeMap<Cell, BTreeMap<Hash, Standing>>;
 
 type Cell = (Entity, Relation);
 
@@ -64,10 +79,32 @@ pub(super) struct Later {
     written: BTreeMap<Cell, Vec<(Value, Standing)>>,
     /// The facts that left, by the versions they were written at.
     left: BTreeMap<Version, Vec<(Cell, Hash)>>,
-    /// When a value of each cell was last replaced or taken back.
-    replaced: BTreeMap<Cell, BTreeMap<Hash, Standing>>,
+    /// The newest revision that arrived and may have written something.
+    newest: Option<Standing>,
+    /// What the history that was read says.
+    replaced: Replaced,
+    /// The history that was not.
+    unread: Vec<Unread>,
     /// What the commit itself does to each cell.
     own: BTreeMap<Cell, Vec<(Hash, Own)>>,
+}
+
+/// The history of one tree since another, not read as no fact that arrived
+/// asks for it.
+pub(super) struct Unread {
+    then: Option<TreeReference>,
+    now: TreeReference,
+    left: BTreeMap<Version, Vec<(Cell, Hash)>>,
+    /// What [`Later::newest`] says of the two trees: the history says nothing
+    /// that is later. Where it is not known, any of it may be.
+    newest: Option<Standing>,
+}
+
+impl Unread {
+    /// Whether the history may say something later than `at`.
+    fn is_after(&self, at: &Standing) -> bool {
+        self.newest.as_ref().is_none_or(|newest| *newest > *at)
+    }
 }
 
 /// What a commit does with a value of a cell.
@@ -129,11 +166,40 @@ impl Later {
         }
     }
 
+    /// Note that a revision of `version` arrived, with whether it is a merge:
+    /// one brings together what its parents wrote and replaces nothing.
+    /// A peer's record can claim to be one and hide an edit: an effect then
+    /// writes over it, which that peer could do itself.
+    pub(super) fn revision(&mut self, version: Version, merges: bool) {
+        if !merges {
+            let at = Some(Standing::new(standing(&[version])));
+            self.newest = self.newest.take().max(at);
+        }
+    }
+
+    /// Whether something may have been done after a fact that arrived, so that
+    /// its history is to be read.
+    pub(super) fn asks(&self) -> bool {
+        let mut written = self.written.values().flatten();
+        written.any(|(_, at)| self.newest.as_ref().is_none_or(|newest| *newest > *at))
+    }
+
+    /// Leave the history of `now` since `then` for where it is asked for.
+    pub(super) fn leaving(&mut self, then: Option<&TreeReference>, now: &TreeReference) {
+        self.unread.push(Unread {
+            then: then.cloned(),
+            now: now.clone(),
+            left: take(&mut self.left),
+            newest: self.newest.clone(),
+        });
+    }
+
     /// Add what `other` says of the same layer.
     pub(super) fn absorb(&mut self, other: Later) {
+        self.unread.extend(other.unread);
         for (cell, values) in other.replaced {
             for (value, at) in values {
-                self.note(&cell, value, &at);
+                note(&mut self.replaced, &cell, value, &at);
             }
         }
         for (cell, values) in other.written {
@@ -159,7 +225,15 @@ impl Later {
 
     /// Whether the value `is` of the cell was replaced or taken back by a
     /// later revision than the one that wrote `cause`, or is by the commit.
-    fn replaced(&self, cause: &Cause, of: &Entity, the: &Relation, is: &Value) -> bool {
+    /// `learned` is what the history left unread says, where it was asked.
+    fn replaced(
+        &self,
+        learned: Option<&Replaced>,
+        cause: &Cause,
+        of: &Entity,
+        the: &Relation,
+        is: &Value,
+    ) -> bool {
         let value = is.to_reference();
         let here = |(held, did): &(Hash, Own)| match did {
             Own::Set => *held != value,
@@ -169,9 +243,12 @@ impl Later {
         if self.done(of, the).iter().any(here) {
             return true;
         }
-        let cell = self.replaced.get(&(of.clone(), the.clone()));
-        let at = cell.and_then(|cell| cell.get(&value));
-        at.is_some_and(|at| *at > cause.at)
+        let cell = (of.clone(), the.clone());
+        let mut said = [Some(&self.replaced), learned].into_iter().flatten();
+        said.any(|said| {
+            let at = said.get(&cell).and_then(|cell| cell.get(&value));
+            at.is_some_and(|at| *at > cause.at)
+        })
     }
 
     /// Whether the value `is` of the cell was written by a later revision
@@ -180,15 +257,6 @@ impl Later {
         let value = is.to_reference();
         let here = |(held, did): &(Hash, Own)| *did != Own::TakenBack && *held == value;
         self.done(of, the).iter().any(here) || self.at(of, the, is).is_some_and(|at| *at > cause.at)
-    }
-
-    /// Note that `value` of `cell` was replaced or taken back `at`.
-    fn note(&mut self, cell: &Cell, value: Hash, at: &Standing) {
-        let held = self.replaced.entry(cell.clone()).or_default();
-        let held = held.entry(value).or_insert_with(|| at.clone());
-        if *held < *at {
-            *held = at.clone();
-        }
     }
 
     /// Note what `records`, of the same two trees, say was replaced or
@@ -200,6 +268,24 @@ impl Later {
     /// does not parse says nothing.
     pub(super) fn replacing(&mut self, records: Records) {
         let left = take(&mut self.left);
+        records.replaced(&left, &mut self.replaced);
+    }
+}
+
+/// Note that `value` of `cell` was replaced or taken back `at`.
+fn note(replaced: &mut Replaced, cell: &Cell, value: Hash, at: &Standing) {
+    let held = replaced.entry(cell.clone()).or_default();
+    let held = held.entry(value).or_insert_with(|| at.clone());
+    if *held < *at {
+        *held = at.clone();
+    }
+}
+
+impl Records {
+    /// Note in `said` what these say was replaced or taken back, where `left`
+    /// are the facts that left.
+    fn replaced(self, left: &BTreeMap<Version, Vec<(Cell, Hash)>>, said: &mut Replaced) {
+        let records = self;
         let replacing = records.covering.iter().filter(|(.., taken)| !taken);
         let covered: BTreeSet<_> = replacing.flat_map(|(_, covered, _)| covered).collect();
         let mut written: BTreeMap<Version, Vec<(Cell, Hash)>> = BTreeMap::new();
@@ -218,7 +304,7 @@ impl Later {
             let cell = (of, the);
             let at = Standing::new(standing(&[version]));
             if *taken {
-                self.note(&cell, value, &at);
+                note(said, &cell, value, &at);
                 continue;
             }
             let claims = covered
@@ -228,7 +314,7 @@ impl Later {
                 .flatten();
             // A value written again over itself stands.
             for (_, was) in claims.filter(|(of, was)| *of == cell && *was != value) {
-                self.note(&cell, *was, &at);
+                note(said, &cell, *was, &at);
             }
         }
     }
@@ -409,10 +495,29 @@ pub(super) enum Brought<'o> {
     Of(Box<QueryEnv<'o>>, OnceLock<Rows>),
 }
 
+/// What the history [`Unread`] says of each layer an effect asked it for, for
+/// the effects after it.
+pub(super) struct History<'o> {
+    archive: ArchiveScope,
+    store: &'o dyn TreeEnv,
+    learned: Mutex<BTreeMap<Entity, Replaced>>,
+}
+
+impl<'o> History<'o> {
+    pub(super) fn new(archive: ArchiveScope, store: &'o dyn TreeEnv) -> Self {
+        History {
+            archive,
+            store,
+            learned: Mutex::default(),
+        }
+    }
+}
+
 /// What an effect is held to: what was done after the facts it fires on.
 pub(super) struct Order<'o> {
     /// What was done in each layer something arrived in.
     pub(super) later: &'o BTreeMap<Entity, Later>,
+    pub(super) history: &'o History<'o>,
     /// What the writes of the last round were for.
     pub(super) carried: &'o Carried,
     pub(super) trigger: &'o Trigger,
@@ -504,8 +609,72 @@ impl Order<'_> {
         }
     }
 
+    /// Read the history that was left unread where it may say that something
+    /// was done after one of `causes`: of each layer together.
+    ///
+    /// Where that of a durable layer does not read, it fails as any read of
+    /// the layer does, and the effect waits for it. Where it is damaged here,
+    /// or the store fails, it fails with that.
+    pub(super) async fn learn(&self, causes: Vec<&Cause>) -> Result<(), CommitError> {
+        let asked = causes.into_iter().filter(|cause| self.asks(cause));
+        let layers: BTreeSet<&Entity> = asked.map(|cause| &cause.layer).collect();
+        let read = layers.into_iter().map(|layer| self.learn_of(layer));
+        try_join_all(read).await?;
+        Ok(())
+    }
+
+    /// Whether history that was left unread may say that something was done
+    /// after `cause`.
+    fn asks(&self, cause: &Cause) -> bool {
+        let later = self.later.get(&cause.layer);
+        let unread = later.into_iter().flat_map(|later| &later.unread);
+        let mut newer = unread.filter(|unread| unread.is_after(&cause.at));
+        let learned = &self.history.learned;
+        newer.next().is_some()
+            && !learned
+                .lock()
+                .expect("history lock")
+                .contains_key(&cause.layer)
+    }
+
+    async fn learn_of(&self, layer: &Entity) -> Result<(), CommitError> {
+        let History {
+            archive,
+            store,
+            learned,
+        } = self.history;
+        let Some(later) = self.later.get(layer) else {
+            return Ok(());
+        };
+        let read = later.unread.iter().map(async |unread| {
+            let (then, now) = (unread.then.as_ref(), &unread.now);
+            let error = match Box::pin(records(archive, then, now, store, store)).await {
+                Ok(read) => return Ok(read),
+                Err(error) if *layer == memory_layer() => return Err(error),
+                Err(error) => error,
+            };
+            let local = Local(*store);
+            let locally = Box::pin(records(archive, then, now, &local, &local));
+            judge(error, locally).await?.map_err(|why| {
+                CommitError::Fact(DialogCorpusError::UnreadLayer {
+                    layer: layer.clone(),
+                    tree: now.to_string(),
+                    reason: why.reason,
+                })
+            })
+        });
+        let read = try_join_all(read).await?;
+        let mut said = Replaced::new();
+        for (read, unread) in read.into_iter().zip(&later.unread) {
+            read.replaced(&unread.left, &mut said);
+        }
+        let mut learned = learned.lock().expect("history lock");
+        learned.insert(layer.clone(), said);
+        Ok(())
+    }
+
     /// Whether the value `is` of the cell was replaced or taken back after
-    /// `cause`.
+    /// `cause`, of which the history has been asked ([`learn`](Self::learn)).
     pub(super) fn replaced_after(
         &self,
         cause: &Cause,
@@ -514,7 +683,9 @@ impl Order<'_> {
         is: &Value,
     ) -> bool {
         let later = self.later.get(&cause.layer);
-        later.is_some_and(|later| later.replaced(cause, of, the, is))
+        let learned = self.history.learned.lock().expect("history lock");
+        let learned = learned.get(&cause.layer);
+        later.is_some_and(|later| later.replaced(learned, cause, of, the, is))
     }
 
     /// Whether the value `is` of the cell was written after `cause`.

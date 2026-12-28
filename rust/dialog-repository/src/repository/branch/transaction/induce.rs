@@ -79,6 +79,7 @@
 
 use dialog_corpus::tree::CorpusNode;
 use dialog_effects::archive::Load as ArchiveLoad;
+use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
@@ -129,7 +130,7 @@ use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
-use later::{Brought, Carried, Cause, Later, Order};
+use later::{Brought, Carried, Cause, History, Later, Order};
 use std::fmt::Display;
 use std::iter::{empty, once};
 use std::mem::take;
@@ -469,7 +470,10 @@ where
         later: said,
     } = {
         let mut arrivals = arrivals(view, reads, changes, env).await?;
-        upgraded(view, reads, changes, &mut arrivals, env).await?;
+        // Boxed, so that a commit no rule was moved before does not carry it.
+        if arrivals.may_move(reads) {
+            Box::pin(upgraded(view, reads, changes, &mut arrivals, env)).await?;
+        }
         arrivals
     };
     if let Some((branch, head)) = view.branch().zip(view.revision()) {
@@ -677,6 +681,7 @@ where
     // revision something arrived by.
     let mut carried = Carried::default();
     let revisions = OnceLock::new();
+    let history = History::new(ArchiveScope::new(view.subject()), crate::erased(env));
     'rounds: while !every.stimulus.is_empty() || !behind.is_empty() {
         round += 1;
         if round > MAX_ROUNDS || rerun {
@@ -1336,6 +1341,7 @@ where
                 let order = effect.as_ref().map(|trigger| {
                     Box::new(Order {
                         later: &later,
+                        history: &history,
                         carried: &carried,
                         trigger,
                         stimulus,
@@ -3720,6 +3726,15 @@ async fn emit_matches<'a>(
         None => vec![None; heads.len()],
     };
     if let Some(order) = emits.order {
+        let asked = heads.iter().zip(&causes).filter_map(|(head, cause)| {
+            let (cells, cause) = (head.as_ref().ok()?, cause.as_ref()?);
+            let beside = |(polarity, .., layer): &WrittenCell| {
+                *polarity == Polarity::Assert && cause.is_of(layer.as_ref())
+            };
+            cells.iter().any(beside).then_some(cause)
+        });
+        // Boxed, so a firing nothing asks for does not carry the read.
+        Box::pin(order.learn(asked.collect())).await?;
         for (head, cause) in heads.iter_mut().zip(&causes) {
             if let (Ok(cells), Some(cause)) = (head, cause) {
                 cells.retain(|(polarity, of, the, is, _, _, layer)| {
