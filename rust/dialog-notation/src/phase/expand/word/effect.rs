@@ -1,4 +1,4 @@
-//! `effect`: what is written when the facts it reads come to hold.
+//! `rule`, an effect: what is written when the facts it reads come to hold.
 //!
 //! ```clj
 //! (rule (?todo :todo/toggle! {}) @name :app.todo/flip
@@ -93,7 +93,7 @@ pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
         ],
         &attributes,
     )?;
-    Ok(Made::one("effect", made))
+    Ok(Made::one("rule", made))
 }
 
 /// The parts of an effect, by what each is.

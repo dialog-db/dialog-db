@@ -311,7 +311,9 @@ fn concepts_of(trees: &[Syntax], words: &Words) -> (BTreeSet<String>, Vec<Claim>
 fn derives(tree: &Syntax, words: &Words) -> bool {
     // The steps up to a refusal, bounded as any expansion is.
     let (steps, _) = words.walk(tree);
-    steps.iter().any(|step| step.rule == "assert")
+    steps
+        .iter()
+        .any(|step| step.rule == super::expand::word::conclude::STEP)
 }
 
 /// A form a built-in macro expanded on the way from a tree: the macro,
@@ -454,7 +456,7 @@ fn stray(traced: &Traced, words: &Words) -> Option<crate::Error> {
 /// The claims a declaration expands to. A concept also expands to a rule,
 /// so its inferred relation is handled separately by `infer`.
 fn claims(tree: &Syntax, words: &Words) -> Vec<Syntax> {
-    if tree.applies() == Some("claim") {
+    if tree.applies() == Some("concept") {
         return vec![tree.clone()];
     }
     let Ok(steps) = words.steps(tree) else {
@@ -464,7 +466,7 @@ fn claims(tree: &Syntax, words: &Words) -> Vec<Syntax> {
         return Vec::new();
     };
     let forms = forms_of(&last.form);
-    if forms.iter().all(|form| form.applies() == Some("claim")) {
+    if forms.iter().all(|form| form.applies() == Some("concept")) {
         forms
     } else {
         Vec::new()
@@ -917,8 +919,8 @@ fn declare_concept(
                 ),
             };
             Err(crate::Error::Refused(format!(
-                "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
-                 declared: declare a claim for it, `{claim}`{in_full}"
+                "{tree} derives `:{name}`, and no concept of `:{name}` with its record is \
+                 declared: declare a concept for it, `{claim}`{in_full}"
             )))
         }
     }
@@ -1062,7 +1064,7 @@ fn equated_right(tree: &Syntax) -> Syntax {
 /// what a rule, an effect or a view reads. `None` of a form that reads nothing.
 fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Vec<Syntax>> {
     let operand = tree.operand()?;
-    let premises: Vec<Syntax> = match tree.word() {
+    let premises: Vec<Syntax> = match tree.applies() {
         Some("select") => operand.items.clone(),
         Some(WHILE | "deduce" | "induce") if operand.items.first().is_some_and(is_fact) => {
             operand.items.get(1..).unwrap_or_default().to_vec()
@@ -1119,7 +1121,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             continue;
         }
         let about_syntax = || {
-            let rule = matches!(tree.word(), Some("deduce" | WHILE));
+            let rule = matches!(tree.applies(), Some("deduce" | WHILE));
             (rule && reads_form(tree)).then(|| about_syntax(tree))
         };
         if let Some(error) = super::core::unwritten(tree).or_else(about_syntax) {
@@ -1155,7 +1157,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     if folding {
         for tree in &trees {
             for claim in claims(tree, words) {
-                if let Ok(claim) = Claim::read(&claim) {
+                if let Ok((claim, _)) = Claim::held(&claim) {
                     declared.declare(claim);
                 }
             }
@@ -1207,7 +1209,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                     relations.answer_fold(fold, domain, name);
                 }
                 for claim in &lifted.claims {
-                    match (Claim::read(claim), &fold) {
+                    // A fold's relation has the one name it is declared by,
+                    // which a document's claim is not written with.
+                    match (Claim::held(claim).map(|(claim, _)| claim), &fold) {
                         (Ok(claim), Some(fold)) if lifted.transient => {
                             relations.declare_transient(claim, fold.clone())
                         }
@@ -1251,7 +1255,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             .operand()
             .and_then(|operand| operand.items.first())
             .is_some_and(is_fact);
-        let closed = match tree.word() {
+        let closed = match tree.applies() {
             Some("select" | "deduce" | EFFECT) => true,
             Some(WHILE) => of_a_fact,
             Some("induce") => !of_a_fact,
@@ -1306,7 +1310,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             }
             continue;
         }
-        let defines = matches!(tree.word(), Some(WHILE | "deduce" | "induce"));
+        let defines = matches!(tree.applies(), Some(WHILE | "deduce" | "induce"));
         if !defines || refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
@@ -1333,7 +1337,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             .operand()
             .and_then(|operand| operand.items.first())
             .is_some_and(is_fact);
-        if agreed_head && matches!(tree.word(), Some(WHILE | "deduce")) {
+        if agreed_head && matches!(tree.applies(), Some(WHILE | "deduce")) {
             // A number written out tied to a variable read as two number
             // types is refused before the closure makes it the constant
             // of every read (`super::resolve::tied_across_number_types`).
@@ -1345,7 +1349,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                 let mut known = relations.clone();
                 for tree in written {
                     for claim in claims(tree, words) {
-                        if let Ok(claim) = Claim::read(&claim) {
+                        if let Ok((claim, _)) = Claim::held(&claim) {
                             known.declare(claim);
                         }
                     }
@@ -1561,7 +1565,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                     let named =
                         super::fold::named(&fold, &the, &mut claim, &mut laid, asked.as_mut())
                             .map_err(|error| (Path::new(), error))
-                            .and_then(|named| Ok((named, Claim::read(&claim)?)));
+                            .and_then(|named| Ok((named, Claim::held(&claim)?.0)));
                     match named {
                         Ok((named, claim)) => {
                             relations.declare_transient(claim, named.clone());
@@ -1624,7 +1628,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
 
 /// The word of an effect: `(rule head @name … premise… (assert …))`
 /// defines one (`expand/word/effect.rs`).
-pub(crate) const EFFECT: &str = "effect";
+pub(crate) const EFFECT: &str = "rule";
 
 /// The word that takes a stored definition out of force, by its entity,
 /// `(uninstall rule:…)`. Where none is in force under it, the document is

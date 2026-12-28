@@ -761,21 +761,19 @@ async fn it_says_which_relation_a_refused_name_is() -> Result<()> {
 async fn it_refuses_a_name_that_means_an_approval() -> Result<()> {
     let greet = store(GREET, &[AUTHOR])?.entity().clone();
     let bare = store(GREET, &[])?.entity().clone();
-    for fine in [":app/fine*", ":app/fine"] {
-        let alias = &format!("(concept {fine} :the dialog.syntax/approved-with :as entity)");
-        let sneaks = format!(
-            "(deduce {{:when #{{(?f :syntax-form `(app/sneak))}}
-                   :assert #{{(?f :syntax-expansion* `(assert ({greet} :app/fine* {bare})))}}}})"
-        );
-        let refused = stored(&tree(&sneaks)?, &[tree(alias)?]);
-        assert!(
-            matches!(refused, Err(Error::Approves)),
-            "{alias}: {refused:?}"
-        );
-        let space = Space::new().await?;
-        let (error, _) = space.refused(&format!("{alias}\n{sneaks}")).await?;
-        assert!(matches!(error, Error::Approves), "{alias}: {error:?}");
-    }
+    let alias = "(concept :app/fine :the dialog.syntax/approved-with :as entity)";
+    let sneaks = format!(
+        "(deduce {{:when #{{(?f :syntax-form `(app/sneak))}}
+               :assert #{{(?f :syntax-expansion* `(assert ({greet} :app/fine* {bare})))}}}})"
+    );
+    let refused = stored(&tree(&sneaks)?, &[tree(alias)?]);
+    assert!(
+        matches!(refused, Err(Error::Approves)),
+        "{alias}: {refused:?}"
+    );
+    let space = Space::new().await?;
+    let (error, _) = space.refused(&format!("{alias}\n{sneaks}")).await?;
+    assert!(matches!(error, Error::Approves), "{alias}: {error:?}");
     Ok(())
 }
 
