@@ -615,7 +615,7 @@ impl Order<'_> {
             self.carried.of(layer, fact)
         });
         if let Some(cause) = causes.reduce(both) {
-            return cause;
+            return cause.map(|cause| self.completed(cause, matched));
         }
         let brought = match &self.brought {
             Brought::Unknown => false,
@@ -691,6 +691,23 @@ impl Order<'_> {
         let mut learned = learned.lock().expect("history lock");
         learned.insert(layer.clone(), said);
         Ok(())
+    }
+
+    /// `cause`, a fact that arrived and `matched` reads, or the fact here
+    /// beside it that is newer: a match is as old as the newest of the facts
+    /// it fires on. Where the branch has several layers the two may have no
+    /// order, and it is the one that arrived.
+    fn completed(&self, cause: Cause, matched: &Match) -> Cause {
+        let newer = self
+            .trigger
+            .is_several()
+            .then(|| self.trigger.stands(matched))
+            .flatten()
+            .filter(|at| self.layers.is_none() && at.is_versioned() && *at > cause.at);
+        match newer {
+            Some(at) => Cause { at, ..cause },
+            None => cause,
+        }
     }
 
     /// Whether the value `is` of the cell was replaced or taken back after
