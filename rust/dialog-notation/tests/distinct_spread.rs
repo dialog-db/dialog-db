@@ -385,3 +385,68 @@ fn it_refuses_a_spread_that_says_no_rows_or_no_order() {
         "{refused:?}"
     );
 }
+
+/// A fold where a row stands, inside one, or in a member that gathers no such
+/// fold, is refused with what to write in its place. It was shown as the text
+/// that is written, `(count "pear")`.
+#[dialog_common::test]
+fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
+    let refused = |text: &str| -> Result<Option<Error>> {
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, &format!("{CLAIMED} {text}"));
+        Ok(checked.refusals().find_map(|found| found.refusal.clone()))
+    };
+    let read = "(?p :t/a _) (?p :t/rank* ?g) (?p :t/log* {?k _})";
+    let rule = |value: &str| {
+        format!("(claim :t/rows :the app.t/rows :as any) (assert (?p :t/rows {value}) {read})")
+    };
+    let view = |markup: &str| format!("(view/html (?p :t/view {markup}) {read})");
+    for word in ["count", "sum", "min", "max", "list", "distinct"] {
+        let fold = format!("({word} ?g)");
+        for rows in [
+            format!("... (distinct {fold})"),
+            format!("... #{{{fold}}}"),
+            format!("... {{?k {fold}}}"),
+            format!("... (distinct [?g {fold} [{fold}]])"),
+        ] {
+            // A part of a row gathers a count and a set, as a member does.
+            let gathers = rows.contains("[?g") && ["count", "distinct"].contains(&word);
+            for text in [
+                rule(&format!("{{:r [{rows}]}}")),
+                rule(&format!("{{:in {{:r [{rows}]}}}}")),
+            ] {
+                let refused = refused(&text)?;
+                let folded = matches!(&refused, Some(Error::Shape(ShapeError::Folded(said, by)))
+                    if *said == fold && by == word);
+                assert_eq!(folded, !gathers, "{text}: {refused:?}");
+            }
+            for text in [
+                view(&format!("[:ul {rows}]")),
+                view(&format!("[:main [:ul {rows}]]")),
+            ] {
+                let refused = refused(&text)?.with_context(|| text.clone())?;
+                assert!(
+                    refused.to_string().contains(" in a template: "),
+                    "{refused}"
+                );
+            }
+        }
+    }
+    // A field has its own error, and a member inside a row takes no more.
+    let field = refused(&rule("{:n (sum ?g)}"))?;
+    assert!(matches!(field, Some(Error::Unfolded(_))), "{field:?}");
+    let member = refused(&rule("{:r [... (distinct {:n (max ?g)})]}"))?;
+    assert!(
+        matches!(member, Some(Error::Shape(ShapeError::Folded(..)))),
+        "{member:?}"
+    );
+    // What is gathered, and a form that is quoted, are no such fold.
+    for text in [
+        rule("{:n (count ?g) :all (distinct ?g)}"),
+        rule("{:r [... (distinct [?g '(count ?g)])] :n (count ?g)}"),
+        rule("{:r [... (distinct `(count ?g))]}"),
+    ] {
+        assert_eq!(refused(&text)?, None, "{text}");
+    }
+    Ok(())
+}
