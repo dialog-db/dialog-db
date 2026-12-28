@@ -14,7 +14,9 @@ use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
 use dialog_common::Blake3Hash;
 use dialog_common::helpers::entropy;
-use dialog_corpus::{Cardinality, Changes, FetchBudget, Selector, Speculation, Update as _, Value};
+use dialog_corpus::{
+    Cardinality, Changes, FetchBudget, Selector, Speculation, Statement as _, Update as _, Value,
+};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::Seed;
@@ -23,6 +25,7 @@ use dialog_query::concept::descriptor::ConceptConclusion;
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::canonical::Label;
+use dialog_query::rule::statement::{RuleFact, index_attrs, on_attr};
 use dialog_query::{InductiveRule, Parameters, Term};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{
@@ -306,6 +309,86 @@ async fn cost(wakes: bool, ahead: bool) -> Result<(u64, usize)> {
     Ok((trips, waiting))
 }
 
+/// What the first commit after a pull asks the remote for, where an effect
+/// waits for a layer and a peer took the facts it is found by: all of them, as
+/// an uninstall does, all but one, or none. And whether it waits on.
+async fn unfiled(takes: Takes, ahead: bool) -> Result<(Asked, usize)> {
+    let document = |at: usize| {
+        let (of, is) = (format!("doc:{at}"), format!("{at:0>200}"));
+        let mut changes = text(None, "doc/body", &of, &is)?;
+        changes.merge(text(Some(LAYER), "doc/note", &of, &is)?);
+        Ok(changes)
+    };
+    let shared = share(ahead, document).await?;
+    let Shared {
+        site,
+        operator,
+        upstream,
+        session,
+        branch,
+        ..
+    } = &shared;
+    let stack = upstream.stack().perform(operator).await?;
+    let layer = stack.layer(&LAYER.parse()?).context("the layer")?;
+    let layer = layer.durable().context("a durable one")?;
+    let tree = layer.revision().context("it stands")?.tree.clone();
+    for block in stored(site.path().to_path_buf(), &tree)? {
+        rename(&block, block.with_extension("away"))?;
+    }
+    let pull = || branch.pull(Download::MinimalRanges).perform(session);
+    pull().await?.context("adopts")?;
+    let waiting = async || -> Result<usize> {
+        branch.refresh(session).await?;
+        let stack = branch.stack().perform(session).await?;
+        let waiting = stack.waiting().perform(session).await?;
+        Ok(waiting.iter().filter(|it| it.effect.is_some()).count())
+    };
+    branch.refresh(session).await?;
+    write(branch, session, text(None, "cmd/done", "doc:1", "a")?).await?;
+    assert_eq!(waiting().await?, 1, "it waits");
+
+    // Beside them the peer writes a document, so there is something to pull.
+    let mut changes = text(None, "other/note", "doc:900", "theirs")?;
+    let mut held = Changes::new();
+    effect()?.assert(&mut held);
+    let found_by = index_attrs();
+    let kept = Value::Entity("on:cmd/done".parse()?);
+    for (of, the, change) in held.iter().filter(|(_, the, _)| found_by.contains(the)) {
+        let is = change.value().clone();
+        let takes = match takes {
+            Takes::None => false,
+            Takes::AllButOne => *the == on_attr() && is != kept,
+            Takes::All => true,
+        };
+        if takes {
+            let fact = RuleFact {
+                the: the.clone(),
+                of: of.clone(),
+                is,
+            };
+            fact.retract(&mut changes);
+        }
+    }
+    let retracted = upstream.transaction().assert(changes);
+    retracted.commit().publish().perform(operator).await?;
+    upstream.refresh(operator).await?;
+    let push = upstream.push().perform(operator);
+    push.await?.context("pushes")?;
+    pull().await?.context("merges")?;
+    branch.refresh(session).await?;
+    let note = text(None, "other/note", "doc:7", "a")?;
+    let (_, took) = asked(async { Ok(write(branch, session, note).await?) }).await?;
+    Ok((took, waiting().await?))
+}
+
+/// The facts a peer takes of those an effect is found by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Takes {
+    None,
+    AllButOne,
+    All,
+}
+
 /// What a waiting effect lacks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Away {
@@ -574,6 +657,15 @@ async fn it_fires_an_effect_that_waited_beside_the_commits_own_reads() -> Result
             let case = format!("woken {wakes}, read-ahead {ahead}");
             assert_eq!(waiting, waits, "{case}");
             assert!(trips <= most, "{case}: {trips} round trips, at most {most}");
+        }
+    }
+    for ahead in [true, false] {
+        let (least, _) = unfiled(Takes::None, ahead).await?;
+        for (takes, waits) in [(Takes::AllButOne, 1), (Takes::All, 0)] {
+            let (took, waiting) = unfiled(takes, ahead).await?;
+            let case = format!("a peer takes {takes:?}, read-ahead {ahead}");
+            assert_eq!(waiting, waits, "{case}");
+            assert_eq!(took, least, "{case}: requests and round trips");
         }
     }
     it_costs_nothing_beside_an_effect_that_waits().await
