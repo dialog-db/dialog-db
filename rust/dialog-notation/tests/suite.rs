@@ -366,6 +366,8 @@ mod pages;
 mod passing_rule;
 #[path = "phases.rs"]
 mod phases;
+#[path = "pick_fits_its_claim.rs"]
+mod pick_fits_its_claim;
 #[path = "pick_of_one_value.rs"]
 mod pick_of_one_value;
 #[path = "places.rs"]
