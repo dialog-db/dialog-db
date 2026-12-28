@@ -1656,8 +1656,9 @@ pub enum Error {
     #[error(
         "this effect acted on {0}, and everything it reads holds as before: it would act again \
          for good. Have it retract a fact it reads, `(retract (?m :app/inbox ?text))`, or say \
-         when nothing is left to do, `(unless (?m :app/queued _))`. Where a fact is to hold \
-         while others do, write a rule, `(assert FACT condition)`"
+         when nothing is left to do, `(unless (?m :app/queued _))`. If a fact should \
+         hold only while others do, write `deduce` in place of `assert`, `(rule (deduce FACT) \
+         condition…)`"
     )]
     Unending(String),
     /// An effect's `:on` that names no relation, or a `:name` of a `deduce`

@@ -626,7 +626,7 @@ pub enum CommitError {
     #[error(
         "the effect {effect} acted on {}, and what it reads holds as before. An effect has to \
          end what it acts on: retract a fact it reads, or say in an `unless` when nothing is \
-         left to do. A fact that is to hold while others do is a rule's", said(.held)
+         left to do. A fact that should hold only while others do is deduced, not asserted", said(.held)
     )]
     EffectHolds {
         /// The effect.
