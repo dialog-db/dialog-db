@@ -3285,7 +3285,7 @@ A replica that holds none of the blocks a read needs waits for them level by lev
 What this changes for you:
 
 - A cold read of a few neighbouring rows takes as many round trips wherever the tree splits: one for each level of the tree and one for the rows.
-- A reader that stops in the first of the two blocks has asked for the second as well. A read over three blocks and more asks for the first alone, as before.
+- A reader that stops in the first of the two blocks may have asked for the second as well, and does not wait for it. Of a read over three blocks and more it asks for the first alone, as before, and may ask for index nodes further on in the range.
 
 Why: the nodes above say already that the range goes on, so the second wait bought nothing.
 
