@@ -7,10 +7,11 @@
 //! quantity that arrives late, and has to be written again.
 //!
 //! Nothing stored says who wrote a value. So where a cell holds a newer one,
-//! the effect is evaluated about the cell's entity over the state without what
-//! arrived: what it concluded there is its own, and any other value is
-//! somebody else's. Few writes ask: the cell has to hold a newer value than
-//! the fact, and another than the effect writes.
+//! the effect is evaluated about the cell's entity over each side as it stood
+//! before the merge, this replica's and the head the pull brought. What it
+//! concluded on either is its own, and any other value is somebody else's. Few
+//! writes ask: the cell has to hold a newer value than the fact, and another
+//! than the effect writes.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -42,8 +43,20 @@ pub(super) struct Before<'o> {
 /// A cell an effect writes one value into: its layer, or none for the primary.
 type Cell = (Option<Entity>, Entity, Relation);
 
+/// One write of an effect for a fact that arrived.
+struct Write<'w> {
+    /// Its place in the heads: the match, and the write of it.
+    at: (usize, usize),
+    cell: Cell,
+    is: &'w Value,
+    cause: &'w Cause,
+    /// Whether the value was replaced or taken back after the cause.
+    replaced: bool,
+}
+
 /// Take out of `heads`, what the matches of `rule` write each for its cause,
-/// every value whose cell holds a newer one that is not the rule's own.
+/// every value that was replaced or taken back after the cause, or whose cell
+/// holds a newer one, unless what stands in the cell is the rule's own.
 pub(super) async fn keep_newer(
     rule: &InductiveRule,
     view: &QueryEnv<'_>,
@@ -54,68 +67,97 @@ pub(super) async fn keep_newer(
     // What the store holds, without what this commit writes: the caller held
     // the effect to that already.
     let stored = view.restaged(Vec::new());
-    let mut written: Vec<(Cell, &Value, &Cause)> = Vec::new();
-    for (head, cause) in heads.iter().zip(causes) {
+    let mut left: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut written: Vec<Write<'_>> = Vec::new();
+    for (matched, (head, cause)) in heads.iter().zip(causes).enumerate() {
         let (Ok(cells), Some(cause)) = (head, cause) else {
             continue;
         };
-        for (polarity, of, the, is, cardinality, _, layer) in cells {
-            if *polarity == Polarity::Assert && cardinality.elects() && cause.is_of(layer.as_ref())
-            {
+        for (at, (polarity, of, the, is, cardinality, _, layer)) in cells.iter().enumerate() {
+            if *polarity == Polarity::Retract || !cause.is_of(layer.as_ref()) {
+                continue;
+            }
+            let (at, replaced) = ((matched, at), order.replaced_after(cause, of, the, is));
+            if cardinality.elects() {
                 let cell = (layer.clone(), of.clone(), the.clone());
-                written.push((cell, is, cause));
+                written.push(Write {
+                    at,
+                    cell,
+                    is,
+                    cause,
+                    replaced,
+                });
+            } else if replaced {
+                left.insert(at);
             }
         }
     }
-    let held = written.iter().map(async |((layer, of, the), is, cause)| {
-        let held = newest(&stored, the, of, layer.as_ref(), is).await?;
+    let held = written.iter().map(async |write| {
+        let (layer, of, the) = &write.cell;
+        let held = newest(&stored, the, of, layer.as_ref(), write.is).await?;
         let newer = |(value, at): &(Value, Option<Standing>)| {
-            !value.reads_as(is) && at.as_ref().is_some_and(|at| cause.is_before(at))
+            !value.reads_as(write.is) && at.as_ref().is_some_and(|at| write.cause.is_before(at))
         };
         Ok::<_, CommitError>(held.filter(newer).map(|(value, _)| value))
     });
     let held = try_join_all(held).await?;
-    let newer: Vec<(&Cell, Value)> = written
-        .iter()
-        .zip(held)
-        .filter_map(|((cell, ..), held)| Some((cell, held?)))
-        .collect();
-    if newer.is_empty() {
-        return Ok(());
+    let mut newer: Vec<(&Write<'_>, Value)> = Vec::new();
+    for (write, held) in written.iter().zip(held) {
+        match held {
+            Some(held) => newer.push((write, held)),
+            None if write.replaced => {
+                left.insert(write.at);
+            }
+            None => {}
+        }
     }
+    if !newer.is_empty() {
+        let about: BTreeSet<&Entity> = newer.iter().map(|(write, _)| &write.cell.1).collect();
+        let sides = sides(view, order.before);
+        let asked = sides
+            .iter()
+            .flat_map(|side| about.iter().map(move |of| concluded(rule, side, of)));
+        let concluded: Vec<(Cell, Value)> =
+            try_join_all(asked).await?.into_iter().flatten().collect();
+        for (write, held) in newer {
+            let mut own = concluded.iter().filter(|(cell, _)| *cell == write.cell);
+            if !own.any(|(_, is)| is.reads_as(&held)) {
+                left.insert(write.at);
+            }
+        }
+    }
+    for (matched, head) in heads.iter_mut().enumerate() {
+        if let Ok(cells) = head {
+            let mut at = 0..;
+            cells.retain(|_| at.next().is_none_or(|at| !left.contains(&(matched, at))));
+        }
+    }
+    Ok(())
+}
+
+/// The states a newer value may have been concluded over: this replica's
+/// without what arrived, and that of each head it was pulled from. The second
+/// has the durable layers as they stand here.
+fn sides<'a>(view: &QueryEnv<'a>, before: Before<'_>) -> Vec<QueryEnv<'a>> {
     let Before {
         composite,
         stimulus,
         arrived,
         dated,
-    } = order.before;
-    let before = arrivals_undone(view, composite, stimulus.placed(arrived), dated);
-    let about: BTreeSet<&Entity> = newer.iter().map(|((_, of, _), _)| of).collect();
-    let concluded = about.into_iter().map(|of| concluded(rule, &before, of));
-    let concluded: Vec<(Cell, Value)> = try_join_all(concluded)
-        .await?
-        .into_iter()
-        .flatten()
-        .collect();
-    let stays: BTreeSet<Cell> = newer
-        .into_iter()
-        .filter(|(cell, held)| {
-            let mut own = concluded.iter().filter(|(of, _)| of == *cell);
-            !own.any(|(_, is)| is.reads_as(held))
-        })
-        .map(|(cell, _)| cell.clone())
-        .collect();
-    for (head, cause) in heads.iter_mut().zip(causes) {
-        if let (Ok(cells), Some(cause)) = (head, cause) {
-            cells.retain(|(polarity, of, the, _, cardinality, _, layer)| {
-                *polarity == Polarity::Retract
-                    || !cardinality.elects()
-                    || !cause.is_of(layer.as_ref())
-                    || !stays.contains(&(layer.clone(), of.clone(), the.clone()))
-            });
+    } = before;
+    let here = arrivals_undone(view, composite, stimulus.placed(arrived), dated);
+    let mut sides = vec![here];
+    if let Some(line) = composite.sources.first()
+        && let Some(branch) = line.as_view().branch()
+    {
+        for head in branch.based().pulled() {
+            let mut there = composite.clone();
+            there.sources[0] = line.standing_at(head.clone());
+            there.memories.clear();
+            sides.push(view.recomposed(there, Vec::new()));
         }
     }
-    Ok(())
+    sides
 }
 
 /// What `rule` concludes about `of` over `view`, by the cell it writes it

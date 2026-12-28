@@ -158,18 +158,22 @@ impl Later {
         same.map(|(_, at)| at).max()
     }
 
-    /// Whether the value `is` of the cell was replaced or taken back by a
-    /// later revision than the one that wrote `cause`, or is by the commit.
-    fn replaced(&self, cause: &Cause, of: &Entity, the: &Relation, is: &Value) -> bool {
+    /// Whether the commit itself replaces or takes back the value `is` of the
+    /// cell.
+    fn replaces(&self, of: &Entity, the: &Relation, is: &Value) -> bool {
         let value = is.to_reference();
         let here = |(held, did): &(Hash, Own)| match did {
             Own::Set => *held != value,
             Own::Added => false,
             Own::TakenBack => *held == value,
         };
-        if self.done(of, the).iter().any(here) {
-            return true;
-        }
+        self.done(of, the).iter().any(here)
+    }
+
+    /// Whether the value `is` of the cell was replaced or taken back by a
+    /// later revision than the one that wrote `cause`.
+    fn replaced(&self, cause: &Cause, of: &Entity, the: &Relation, is: &Value) -> bool {
+        let value = is.to_reference();
         let cell = self.replaced.get(&(of.clone(), the.clone()));
         let at = cell.and_then(|cell| cell.get(&value));
         at.is_some_and(|at| *at > cause.at)
@@ -495,8 +499,21 @@ impl Order<'_> {
         Some(Cause { layer, at })
     }
 
+    /// Whether the commit itself replaces or takes back the value `is` of the
+    /// cell, in the layer of `cause`.
+    pub(super) fn replaced_here(
+        &self,
+        cause: &Cause,
+        of: &Entity,
+        the: &Relation,
+        is: &Value,
+    ) -> bool {
+        let later = self.later.get(&cause.layer);
+        later.is_some_and(|later| later.replaces(of, the, is))
+    }
+
     /// Whether the value `is` of the cell was replaced or taken back after
-    /// `cause`.
+    /// `cause`, before the commit.
     pub(super) fn replaced_after(
         &self,
         cause: &Cause,

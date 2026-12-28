@@ -565,6 +565,14 @@ impl Source {
         }
     }
 
+    /// The line of this source pinned at `revision`.
+    pub(crate) fn standing_at(&self, revision: Revision) -> Self {
+        Source {
+            held: self.held.clone(),
+            revision: Some(revision),
+        }
+    }
+
     /// `snapshot` pinned at `revision`, whatever head it holds: how a
     /// durable layer, a [`Snapshot::detached`] line, is read at the
     /// revision its primary points at. `None` reads the empty tree.

@@ -3735,7 +3735,7 @@ async fn emit_matches<'a>(
                 cells.retain(|(polarity, of, the, is, _, _, layer)| {
                     *polarity == Polarity::Retract
                         || !cause.is_of(layer.as_ref())
-                        || !order.replaced_after(cause, of, the, is)
+                        || !order.replaced_here(cause, of, the, is)
                 });
             }
         }

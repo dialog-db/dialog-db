@@ -2403,7 +2403,7 @@ impl PreparedPull<'_> {
                 .record_base::<_, PullError>(
                     target,
                     tree,
-                    (merges.version(), doubts),
+                    (merges.version(), doubts, Some(&merges)),
                     new_revision.version(),
                     dropped.as_ref(),
                     env,
