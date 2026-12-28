@@ -122,7 +122,7 @@ Why: a key is who its holder is, and nobody chose to share it.
   same user. A key it left readable by everyone is narrowed the first time its
   owner opens it with this one; there is nothing to run.
 
-### A rule that makes ever longer text ends its read instead of the process
+### A rule that doubles its own text without end fails its read, not the process
 
 For [#1375](https://github.com/dialog-db/dialog-db/issues/1375).
 
@@ -138,8 +138,10 @@ What this changes for you:
   32 MiB for each read (`MAX_TEXT`). Text a rule only passes on is not
   counted. A read that made more than that and ended before now fails.
 - A read of what such a rule concludes fails until the rule is retracted.
-- A chain of rules in which each doubles the text of the one before it, and
-  none reads its own, is not covered.
+- Only a rule that reads the text it concludes is held. A read can still
+  take all the memory there is, and end the process, where one rule joins a
+  text to itself some thirty times in its body, or where each rule of a chain
+  doubles the text of the one before it. Both are as in 0.5.0.
 
 Why: a rule a peer wrote must not stop a working replica.
 
