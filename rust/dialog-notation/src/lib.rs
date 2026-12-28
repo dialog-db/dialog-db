@@ -475,6 +475,7 @@ impl Error {
             Error::FormLayer(a, b) => Error::FormLayer(say(&a), b),
             Error::InNoLayer(relation, layer) => Error::InNoLayer(relation, layer),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
+            Error::Unspelled(a, b) => Error::Unspelled(a, b),
             Error::Contested(name, claims) => Error::Contested(name, claims),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
@@ -1431,6 +1432,11 @@ pub enum Error {
          channel by its `!` name, `({1} …)`"
     )]
     BangClaim(String, String, String),
+    /// A name a claim declares, its relation's or a member's of its record,
+    /// `:t/Todo` or `:tags*`, that is not spelled as a declared name is
+    /// ([`unspelled`](crate::syntax::unspelled)). The name, and why.
+    #[error("{0} is no name to declare: {1}")]
+    Unspelled(String, String),
     /// A name the document uses and does not claim, which the claims a
     /// database holds under it, with those the analyzer has been told,
     /// leave open: two of one type keep their facts under different
