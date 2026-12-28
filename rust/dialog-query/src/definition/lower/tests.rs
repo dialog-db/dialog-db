@@ -583,6 +583,109 @@ async fn concluded(rules: Vec<DeductiveRule>, facts: &[Value]) -> anyhow::Result
     Ok(found)
 }
 
+/// A deduction concludes in the layer its definition names, or in the one its
+/// premises bind (#1848). `:memory` is where one that names none concludes, and
+/// the stored form says it so. A channel, a name that is no layer and a variable
+/// that holds none are refused.
+#[dialog_common::test]
+fn it_lowers_the_layer_a_deduction_concludes_in() {
+    let placed = |layer: &str, when: &str| {
+        format!(
+            "(deduce {{:when #{{{when}}} :assert #{{({layer} dialog/claim-one {{:the :c/d :of ?0 :is ?1}})}}}})"
+        )
+    };
+    let read = "(?2 dialog/claim-one {:the :a/n :of ?0 :is ?1})";
+    let one = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})";
+    let layers = |rule: &DeductiveRule| {
+        let heads = rule.concluded().into_iter();
+        heads
+            .map(|field| field.descriptor().layer().cloned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(layers(&deduced(&placed("_", one))), [None]);
+    let mut said = definition(&placed("_", one));
+    if let Definition::Deduce(rule) = &mut said {
+        rule.assert[0].layer = Layer::Named(memory_layer());
+    }
+    assert_eq!(rule(&said).this(), deduced(&placed("_", one)).this());
+    for (layer, when, expected) in [
+        (
+            ":session",
+            one,
+            EngineTerm::from("session:".parse::<Entity>().unwrap()),
+        ),
+        (
+            "session:draft",
+            one,
+            EngineTerm::from("session:draft".parse::<Entity>().unwrap()),
+        ),
+        (
+            "memory:notes",
+            one,
+            EngineTerm::from("memory:notes".parse::<Entity>().unwrap()),
+        ),
+        ("?2", read, EngineTerm::<Entity>::var("?2")),
+    ] {
+        let form = definition(&placed(layer, when));
+        let rule = rule(&form);
+        assert_eq!(layers(&rule), [Some(expected)], "{layer}");
+        assert_eq!(
+            Definition::try_from(&rule).unwrap().canonical().unwrap(),
+            form.canonical().unwrap(),
+            "{layer}"
+        );
+    }
+    // The stored form holds no channel here, so it is said of a rule built.
+    for layer in ["channel:", "channel:mail", "app:draft"] {
+        if let Definition::Deduce(rule) = &mut said {
+            rule.assert[0].layer = Layer::Named(layer.parse().expect("an entity"));
+        }
+        let refused = said.lower();
+        assert!(
+            matches!(
+                refused,
+                Err(LowerError::Misplaced {
+                    place: Place::Layer,
+                    ..
+                })
+            ),
+            "{layer}: {refused:?}"
+        );
+    }
+    let text = format!("{one} (_ dialog/claim-one {{:the :a/t :of ?0 :is (text ?3)}})");
+    let refused = refused(&placed("?3", &text));
+    assert!(
+        matches!(&refused, LowerError::Misplaced { place: Place::Layer, found } if found == "?3"),
+        "{refused:?}"
+    );
+}
+
+/// The greatest and the least of a group are the engine's own folds, by the
+/// value itself or by another variable.
+#[dialog_common::test]
+async fn it_lowers_the_greatest_and_the_least() -> anyhow::Result<()> {
+    let facts = [3u128, 1, 2].map(Value::UnsignedInt);
+    let read = "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1})";
+    let form = |is: &str| {
+        format!(
+            "(deduce {{:when #{{{read}}} :assert #{{(_ dialog/claim-one {{:the :c/d :of a:1 :is {is}}})}}}})"
+        )
+    };
+    for (is, expected) in [
+        ("(max ?1)", 3),
+        ("(min ?1)", 1),
+        ("(max ?1 by ?1)", 3),
+        ("(min ?1 by ?1)", 1),
+    ] {
+        assert_eq!(
+            answers(&form(is), &facts).await?,
+            [Value::UnsignedInt(expected)],
+            "{is}"
+        );
+    }
+    Ok(())
+}
+
 /// A quotient divides floats, whatever numbers it is given, and a whole zero
 /// divides nothing.
 #[dialog_common::test]
@@ -649,6 +752,24 @@ fn it_lowers_a_whole_float_past_64_bits() {
         ),
         "{refused:?}"
     );
+}
+
+/// One past 64 bits is none a length can be: a rule that asks for it answers
+/// nothing, and one that leaves it out answers what it would without.
+#[dialog_common::test]
+async fn it_lowers_a_whole_float_past_64_bits_at_what_a_formula_makes() -> anyhow::Result<()> {
+    let facts = [Value::String("ab".into())];
+    let read = "(_ dialog/claim-one {:the :a/n :of ?0 :is (text ?1)})";
+    let form = |length: &str| concluding(&format!("{read} {length}"), "?1");
+    for (length, expected) in [
+        ("(?1 dialog/text-length 2)", &facts[..]),
+        ("(?1 dialog/text-length 1e30)", &[]),
+        ("(unless (?1 dialog/text-length 1e30))", &facts[..]),
+        ("(unless (?1 dialog/text-length 2))", &[]),
+    ] {
+        assert_eq!(answers(&form(length), &facts).await?, expected, "{length}");
+    }
+    Ok(())
 }
 
 /// A float with no fraction that a rule concludes is read as the whole number

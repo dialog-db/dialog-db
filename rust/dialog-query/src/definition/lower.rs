@@ -54,6 +54,7 @@ use crate::types::Any;
 use crate::{Aggregator, Cardinality};
 use dialog_corpus::Relation;
 use dialog_corpus::position::Position;
+use dialog_corpus::{is_channel, is_layer, memory_layer};
 
 pub(super) const QUOTIENT: &str = "math/quotient";
 
@@ -141,8 +142,8 @@ impl fmt::Display for Place {
         f.write_str(match self {
             Place::Entity => "the entity of a fact is a variable, `_` or an entity",
             Place::Layer => {
-                "a premise reads the layer its definition says; a deduction writes to none, and \
-                 an induction to one it names"
+                "a deduction concludes in a memory or a session layer, or in one its premises \
+                 bind, and an induction writes to a layer it names"
             }
             Place::Key => {
                 "the key of an entry is a variable or a text, and of one by position a position"
@@ -388,7 +389,7 @@ impl Deduce {
             return Err(LowerError::NoWrite);
         }
         let needs = needs(&self.when);
-        Ok(DeduceDescriptor {
+        let rule = DeduceDescriptor {
             deduce: write::Deduce {
                 when: body.when,
                 unless: body.unless,
@@ -396,7 +397,12 @@ impl Deduce {
                 needs,
             },
         }
-        .compile()?)
+        .compile()?;
+        // A layer that the premises bind to what is no entity.
+        if let Some(name) = rule.misplaced().and_then(EngineTerm::name) {
+            return misplaced(Place::Layer, Found(name.to_string()));
+        }
+        Ok(rule)
     }
 }
 
@@ -1101,7 +1107,23 @@ impl Body {
         for (cell, held) in cells {
             match &resolver {
                 Some(_) => parameters.insert(cell, self.operand(held, Place::Cell)?),
-                None => parameters.set(cell, self.side(held)?),
+                None => {
+                    let mut given = self.side(held)?;
+                    // A whole number no whole type of the engine holds is the
+                    // float it is, and stands apart where the formula takes or
+                    // gives whole numbers alone: it is no number of theirs.
+                    let kind = schema.get(&cell).and_then(|field| field.content_type());
+                    let floats = |kind: &Kind| kind.primitive_part().contains(ValueType::Float);
+                    if let Pattern::Term(constant @ EngineTerm::Constant(Value::Float(_))) = &given
+                        && matches!(held, Shape::Term(Term::Constant(number)) if whole(number))
+                        && kind.is_some_and(|kind| !floats(kind))
+                    {
+                        let apart = EngineTerm::<Any>::var(self.fresh());
+                        self.holds(Equality::new(apart.clone(), constant.clone()));
+                        given = apart.into();
+                    }
+                    parameters.set(cell, given)
+                }
             };
         }
         match resolver {
@@ -1328,9 +1350,12 @@ impl Body {
                 }
                 Some(EngineTerm::<Entity>::from(layer.clone()))
             }
-            (Layer::Variable(name), Verb::Assert | Verb::Retract) => {
-                Some(EngineTerm::var(named(name)))
+            // Where a conclusion that says no layer is.
+            (Layer::Named(layer), Verb::Conclude) if *layer == memory_layer() => None,
+            (Layer::Named(layer), Verb::Conclude) if is_layer(layer) && !is_channel(layer) => {
+                Some(EngineTerm::<Entity>::from(layer.clone()))
             }
+            (Layer::Variable(name), _) => Some(EngineTerm::var(named(name))),
             (layer, _) => return misplaced(Place::Layer, layer),
         };
         let cardinality = match write.pick {
@@ -1732,6 +1757,15 @@ fn held(value: &Value) -> Value {
         float
     } else {
         given
+    }
+}
+
+/// Whether `value` is a whole number, however it is held.
+fn whole(value: &Value) -> bool {
+    match value {
+        Value::UnsignedInt(_) | Value::SignedInt(_) => true,
+        Value::Float(float) => float.fract() == 0.0,
+        _ => false,
     }
 }
 

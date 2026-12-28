@@ -1011,6 +1011,9 @@ What this changes for you:
   value at once as `(?p :app/tag* (count ?n))`, the kind of a node as `(keyword
   ?part)`, a set of parts as `#{(assert ?fact)}`, `...` before a part as
   `(app/do ... (assert ?fact) ?last)`, and an entry of any key as `{?key ?value}`.
+- A deduction whose definition names a layer, or a variable its premises bind,
+  is lowered to one that concludes there. A channel, a name that is no layer
+  and a variable that holds no entity are refused, `LowerError::Misplaced`.
 
 Why: a rule is to be stored as its definition, and what is stored has to run.
 
