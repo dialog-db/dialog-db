@@ -1035,6 +1035,28 @@ What this changes for you:
 
 Why: an export is a backup, and it held what no import could read.
 
+### A document whose names the analyzer knows is applied in fewer round trips
+
+[#2229](https://github.com/dialog-db/dialog-db/pull/2229), for [#2136](https://github.com/dialog-db/dialog-db/issues/2136).
+
+What applying a document reads first is asked for together: the rules that
+watch what it reads and writes, the entities it writes, and what the commit
+reads. That was done only for a document that claims a name or had one looked
+up. A host that keeps one analyzer over many documents waited for these reads
+one after another.
+
+What this changes for you:
+
+- On a device that holds nothing yet, a write and a select by a known name wait
+  for 3 round trips, where they waited for 7, and sixteen of each for 8, where
+  they waited for 13. None of the documents measured waits longer.
+- A write by a name that is looked up takes one round trip less too. A document
+  that only reads by such names waits and asks as before.
+- Over a stack of three layers a document makes a few requests more, beside the
+  others.
+
+Why: on a cold replica each round trip is a wait for the network.
+
 ### A constant that several claims of one name hold is refused with advice that works
 
 [#2081](https://github.com/dialog-db/dialog-db/pull/2081), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
