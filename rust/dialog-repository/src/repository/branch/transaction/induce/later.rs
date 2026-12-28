@@ -46,6 +46,7 @@ use dialog_query::selection::Standing;
 use dialog_search_tree::{Change as TreeChange, Prefetch};
 use futures_util::TryStreamExt as _;
 
+use super::newer::Before;
 use super::trigger::{Rows, Stimulus, Trigger};
 use crate::placement::{channel_layer, memory_layer};
 use crate::repository::branch::session::QueryEnv;
@@ -304,6 +305,11 @@ pub(super) struct Cause {
 }
 
 impl Cause {
+    /// Whether something that stands since `at` was written after it.
+    pub(super) fn is_before(&self, at: &Standing) -> bool {
+        *at > self.at
+    }
+
     /// Whether a write naming `layer`, or none for the primary, lands beside
     /// the fact.
     pub(super) fn is_of(&self, layer: Option<&Entity>) -> bool {
@@ -420,6 +426,8 @@ pub(super) struct Order<'o> {
     /// The rows of `stimulus` that arrived.
     pub(super) arrived: Range<usize>,
     pub(super) brought: Brought<'o>,
+    /// The state without what arrived.
+    pub(super) before: Before<'o>,
     /// The layer of each revision something arrived by, where the branch has
     /// more than one: see [`layers`].
     pub(super) layers: Option<&'o OnceLock<Layers>>,

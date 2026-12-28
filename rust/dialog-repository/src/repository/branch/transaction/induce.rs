@@ -130,6 +130,7 @@ use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
 use later::{Brought, Carried, Cause, Later, Order};
+use newer::{Before, keep_newer};
 use std::fmt::Display;
 use std::iter::{empty, once};
 use std::mem::take;
@@ -803,6 +804,14 @@ where
                 dated,
                 ..
             } = pass;
+            // A later round is still for what the first one reacted to.
+            let began = first.as_ref().map_or(pass, |first| &first.every);
+            let before_arrivals = Before {
+                composite,
+                stimulus: &began.stimulus,
+                arrived: &began.arrived,
+                dated: &began.dated,
+            };
             // Probe keys straight off the instructions — no schema lookup.
             // The rows are kept too: assert/replace rows seed
             // delta-restricted evaluation; retract and replace *attributes*
@@ -1348,6 +1357,7 @@ where
                                 Brought::Of(Box::new(arrived), OnceLock::new())
                             }
                         },
+                        before: before_arrivals,
                         layers: (!held_layers.is_empty()).then_some(&revisions),
                     })
                 });
@@ -3729,6 +3739,10 @@ async fn emit_matches<'a>(
                 });
             }
         }
+        if causes.iter().any(Option::is_some) {
+            // Boxed, for a commit to stay small where nothing arrived.
+            Box::pin(keep_newer(rule, view, order, &mut heads, &causes)).await?;
+        }
     }
 
     // A seeded rule is evaluated once per stimulus row a premise names,
@@ -4467,6 +4481,7 @@ mod dormancy;
 pub(crate) mod held;
 mod lag;
 mod later;
+mod newer;
 mod trigger;
 
 #[cfg(test)]
