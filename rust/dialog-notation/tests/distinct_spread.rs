@@ -20,12 +20,12 @@ mod session;
 use session::Notebook;
 
 const CLAIMED: &str = "
-    (claim :t/a :the app.t/a :as text)
-    (claim :t/tag :the app.t/tag :as text)
-    (claim :t/rank :the app.t/rank :as integer)
-    (claim :t/log :the app.t.log :as {text entity})
-    (claim :t/n :the app.t/n :as integer)
-    (claim :t/view :the app.t/view :as {:html any})";
+    (concept :t/a :the app.t/a :as text)
+    (concept :t/tag :the app.t/tag :as text)
+    (concept :t/rank :the app.t/rank :as integer)
+    (concept :t/log :the app.t.log :as {text entity})
+    (concept :t/n :the app.t/n :as integer)
+    (concept :t/view :the app.t/view :as {:html any})";
 
 const FACTS: &str = r#"
     (assert (t:1 :t/a "one")) (assert (t:2 :t/a "two")) (assert (t:3 :t/a "three"))
@@ -373,7 +373,9 @@ fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
     };
     let read = "(?p :t/a _) (?p :t/rank* ?g) (?p :t/log* {?k _})";
     let rule = |value: &str| {
-        format!("(claim :t/rows :the app.t/rows :as any) (assert (?p :t/rows {value}) {read})")
+        format!(
+            "(concept :t/rows :the app.t/rows :as any) (rule (deduce (?p :t/rows {value})) {read})"
+        )
     };
     let view = |markup: &str| format!("(view/html (?p :t/view {markup}) {read})");
     for (word, fold, advised) in [
@@ -389,7 +391,7 @@ fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
         // The rule the error says to write is accepted, and is not said of a
         // fold that no rule takes.
         let alone = refused(&format!(
-            "(claim :my/{word} :the app.my/{word} :as any) (assert (?p :my/{word} {fold}) {read})"
+            "(concept :my/{word} :the app.my/{word} :as any) (rule (deduce (?p :my/{word} {fold})) {read})"
         ))?;
         assert_eq!(alone.is_none(), advised, "{fold}: {alone:?}");
         for rows in [
