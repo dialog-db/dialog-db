@@ -505,7 +505,7 @@ impl Definition {
     }
 
     /// The relations it fires on, `:on`: one, or the members of a set.
-    fn triggers(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn triggers(&self) -> impl Iterator<Item = &str> {
         let on = self.key("on").into_iter();
         on.flat_map(|on| super::members(on).unwrap_or_else(|| vec![on]))
             .filter_map(Syntax::as_label)

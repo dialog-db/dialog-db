@@ -82,7 +82,8 @@ use ::dialog_query::concept::query::ConceptRules;
 use ::dialog_query::error::EvaluationError;
 use ::dialog_query::recall::{BodyMemo, Memo};
 use ::dialog_query::source::{
-    AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Settled, Unsettled, Verdict,
+    AsideEpoch, DerivesRelation, MissedCycle, PassedOver, SelectRules, SetAside, Settled,
+    Unsettled, Verdict,
 };
 use ::dialog_query::unmade::{LeavesOut, LeftOut};
 use ::dialog_query::{Concept, ConceptDescriptor, Entity, Output, Query, RuleRegistry, Term};
@@ -586,6 +587,11 @@ impl<Env: ConditionalSync> Provider<Settled> for JoinEnv<'_, Env> {
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<Unsettled> for JoinEnv<'_, Env> {
     async fn execute(&self, _: Unsettled) {}
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<PassedOver> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: PassedOver) {}
 }
 
 impl<Env: ConditionalSync> Provider<AsideEpoch> for JoinEnv<'_, Env> {

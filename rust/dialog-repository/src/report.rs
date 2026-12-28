@@ -96,6 +96,14 @@ pub enum Entry {
         /// The limit it met.
         limit: ValueLimit,
     },
+    /// A stored definition that a search of the definitions passed over: the
+    /// others are answered without it.
+    PassedOver {
+        /// The definition's entity.
+        of: Entity,
+        /// Why it is not among the answers.
+        why: String,
+    },
     /// The commit landed without the whole check on whether its rules put
     /// a relation on a cycle typing it twice
     /// ([`RuleError::TypedRecursion`]): a rule they may recur through is

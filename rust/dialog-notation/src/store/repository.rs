@@ -181,6 +181,9 @@ pub(crate) fn left_out_of(entries: Vec<Entry>) -> Vec<LeftOut> {
                     "rows of the read itself, each for a value {limit}, which no value may be"
                 ),
             }),
+            Entry::PassedOver { of, why } => {
+                LeftOut::Other(format!("the definition `{of}`: {why}"))
+            }
             other => LeftOut::Other(format!("{other:?}")),
         })
         .collect()

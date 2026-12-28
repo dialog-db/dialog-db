@@ -35,7 +35,7 @@ use dialog_query::rule::statement::{Reach, derives_entities, finding_attrs, on_e
 use dialog_query::selection::Match;
 use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
 use dialog_query::source::{
-    AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Settled, Unsettled,
+    AsideEpoch, DerivesRelation, MissedCycle, PassedOver, SelectRules, SetAside, Settled, Unsettled,
 };
 use dialog_query::type_system::reads_concluded;
 use dialog_query::unmade::{self, LeavesOut, Question};
@@ -3866,6 +3866,14 @@ impl Provider<Unsettled> for QueryEnv<'_> {
         if let Some(skipped) = &skipped {
             Box::pin(self.report_skipped(skipped)).await;
         }
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<PassedOver> for QueryEnv<'_> {
+    async fn execute(&self, input: PassedOver) {
+        let PassedOver { of, why } = input;
+        self.record(Entry::PassedOver { of, why });
     }
 }
 
