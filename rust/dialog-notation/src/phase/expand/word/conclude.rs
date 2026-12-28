@@ -20,7 +20,7 @@ use super::super::super::{
 };
 use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, written, wrong};
 
-/// `(assert (?subject ?relation ?value) :key value… premise…)`, one step.
+/// `(rule (deduce (?subject ?relation ?value)) :key value… premise…)`, one step.
 ///
 /// A relation written in full, a dotted domain and a name, is its own
 /// attribute, and the rule declares the claim of it beside the rule, its
@@ -181,12 +181,12 @@ fn reference(name: &str) -> Syntax {
 /// the field is named: nothing here knows a display.
 ///
 /// ```clj
-/// (assert (?list :list/view {:html ?view})
+/// (rule (deduce (?list :list/view {:html ?view}))
 ///   (?list :list/item* ?todo)
 ///   (?todo :todo/title ?title)
 ///   (?view = [:ul ... #{[:li ?title]}]))
 ///
-/// (assert (?list :list/view {:html [:ul ... #{[:li ?title]}]})
+/// (rule (deduce (?list :list/view {:html [:ul ... #{[:li ?title]}]}))
 ///   (?list :list/item* ?todo)
 ///   (?todo :todo/title ?title))
 /// ```

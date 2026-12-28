@@ -77,8 +77,8 @@ async fn it_leaves_no_row_in_a_join_and_in_its_unless() -> Result<()> {
     for read in types {
         for hidden in types {
             let claims = format!(
-                "(claim :a/v :the xyz.a/v :as {read}) (claim :u/v :the xyz.u/v :as {hidden}) \
-                 (claim :d/v :the xyz.d/v :as any) (assert (?p :d/v ?v) (?p :u/v ?v))"
+                "(concept :a/v :the xyz.a/v :as {read}) (concept :u/v :the xyz.u/v :as {hidden}) \
+                 (concept :d/v :the xyz.d/v :as any) (rule (deduce (?p :d/v ?v)) (?p :u/v ?v))"
             );
             let facts: Vec<_> = numbers
                 .iter()
@@ -114,11 +114,11 @@ async fn it_leaves_no_row_in_a_join_and_in_its_unless() -> Result<()> {
 /// select, a `deduce` and a `concept` (#1081).
 #[dialog_common::test]
 async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
-    let claims = "(claim :a/n :the xyz.a/n :as natural) (claim :a/f :the xyz.a/f :as float) \
-                  (claim :a/u :the xyz.a/u :as any) (claim :a/t :the xyz.a/t :as text) \
-                  (claim :a/b :the xyz.a/b :as natural8) (claim :a/m :the xyz.a/m :as any) \
-                  (claim :c/u :the demo.c/u :as {:v any})
-                  (assert (?p :c/u {:v ?v}) (?p :a/u ?v))";
+    let claims = "(concept :a/n :the xyz.a/n :as natural) (concept :a/f :the xyz.a/f :as float) \
+                  (concept :a/u :the xyz.a/u :as any) (concept :a/t :the xyz.a/t :as text) \
+                  (concept :a/b :the xyz.a/b :as natural8) (concept :a/m :the xyz.a/m :as any) \
+                  (concept :c/u :the demo.c/u :as {:v any})
+                  (rule (deduce (?p :c/u {:v ?v})) (?p :a/u ?v))";
     let past = Value::UnsignedInt(9_007_199_254_740_993);
     let mut facts = Vec::new();
     for (of, is) in [
@@ -186,10 +186,10 @@ async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
             if !body.contains("(unless (?p :c/u") && !body.contains("(unless (?p :a/m") {
                 let (_, said) = notebook
                     .submit(&format!(
-                        "(claim :r{at}/x :the xyz.r{at}/x :as any) (assert (?p :r{at}/x ?x) {body}) \
-                         (claim :c{at}/x :the xyz.c{at}/x :as any) \
-                         (claim :c{at}/k :the xyz.c{at}/k :as {{:x any}})
-                         (assert (?p :c{at}/k {{:x ?x}}) {body})"
+                        "(concept :r{at}/x :the xyz.r{at}/x :as any) (rule (deduce (?p :r{at}/x ?x)) {body}) \
+                         (concept :c{at}/x :the xyz.c{at}/x :as any) \
+                         (concept :c{at}/k :the xyz.c{at}/k :as {{:x any}})
+                         (rule (deduce (?p :c{at}/k {{:x ?x}})) {body})"
                     ))
                     .await?;
                 if let Some(refused) = said.iter().find_map(|said| said.refusal.as_ref()) {
@@ -238,8 +238,8 @@ async fn it_asks_a_type_of_the_number_whichever_read_binds_it() -> Result<()> {
                             facts.reverse();
                         }
                         let mut documents = vec![format!(
-                            "(claim :a/any :the z.a/any :as any) (claim :b/n :the z.b/n :as {claimed}) \
-                             (claim :o/r :the z.o/r :as any) (claim :o/d :the z.o/d :as any) \
+                            "(concept :a/any :the z.a/any :as any) (concept :b/n :the z.b/n :as {claimed}) \
+                             (concept :o/r :the z.o/r :as any) (concept :o/d :the z.o/d :as any) \
                              (induce {{:when #{{{body}}} :assert #{{(?p :o/r* ?v)}}}}) \
                              (deduce {{:when #{{{body}}} :assert #{{(?p :o/d* ?v)}}}})"
                         )];
@@ -347,8 +347,8 @@ async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()>
             ]
         })
         .collect();
-    let claims = "(claim :a/u :the xyz.a/u :as any) (claim :x/s :the xyz.x/s :as float) \
-                  (claim :o/r :the xyz.o/r :as any) (claim :c/z :the xyz.c/z :as {:r any})";
+    let claims = "(concept :a/u :the xyz.a/u :as any) (concept :x/s :the xyz.x/s :as float) \
+                  (concept :o/r :the xyz.o/r :as any) (concept :c/z :the xyz.c/z :as {:r any})";
     let (any, float) = ("(?p :a/u ?v)", "(?p :x/s ?v)");
     let mut wrong = Vec::new();
     for (last, made) in [
@@ -365,7 +365,7 @@ async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()>
     ] {
         let rule = |body: &str| {
             [
-                format!("(assert (?p :o/r {made}) {body})"),
+                format!("(rule (deduce (?p :o/r {made})) {body})"),
                 "(select (?p :o/r ?r))".to_string(),
             ]
         };
@@ -393,7 +393,7 @@ async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()>
                     "select" => vec![format!("(select {body})")],
                     "deduce" => rule(&body).to_vec(),
                     _ => vec![
-                        format!("(assert (?p :c/z {{:r {made}}}) {body})"),
+                        format!("(rule (deduce (?p :c/z {{:r {made}}})) {body})"),
                         "(select (?p :c/z ?r))".to_string(),
                     ],
                 };
@@ -438,19 +438,19 @@ async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()>
 #[dialog_common::test]
 async fn it_meets_two_reads_that_round_by_the_number_each_reads() -> Result<()> {
     let claims =
-        "(claim :a/n8 :the xyz.a/n8 :as natural8) (claim :a/i8 :the xyz.a/i8 :as integer8) \
-                  (claim :a/f :the xyz.a/f :as float) (claim :a/u :the xyz.a/u :as any) \
-                  (claim :a/n :the xyz.a/n :as natural) \
-                  (claim :k/n8 :the demo.k/n8 :as {:v natural8})
-                  (assert (?p :k/n8 {:v ?v}) (?p :a/n8 ?v)) \
-                  (claim :k/i8 :the demo.k/i8 :as {:v integer8})
-                  (assert (?p :k/i8 {:v ?v}) (?p :a/i8 ?v)) \
-                  (claim :k/f :the demo.k/f :as {:v float})
-                  (assert (?p :k/f {:v ?v}) (?p :a/f ?v)) \
-                  (claim :k/u :the demo.k/u :as {:v any})
-                  (assert (?p :k/u {:v ?v}) (?p :a/u ?v)) \
-                  (claim :k/n :the demo.k/n :as {:v natural})
-                  (assert (?p :k/n {:v ?v}) (?p :a/n ?v))";
+        "(concept :a/n8 :the xyz.a/n8 :as natural8) (concept :a/i8 :the xyz.a/i8 :as integer8) \
+                  (concept :a/f :the xyz.a/f :as float) (concept :a/u :the xyz.a/u :as any) \
+                  (concept :a/n :the xyz.a/n :as natural) \
+                  (concept :k/n8 :the demo.k/n8 :as {:v natural8})
+                  (rule (deduce (?p :k/n8 {:v ?v})) (?p :a/n8 ?v)) \
+                  (concept :k/i8 :the demo.k/i8 :as {:v integer8})
+                  (rule (deduce (?p :k/i8 {:v ?v})) (?p :a/i8 ?v)) \
+                  (concept :k/f :the demo.k/f :as {:v float})
+                  (rule (deduce (?p :k/f {:v ?v})) (?p :a/f ?v)) \
+                  (concept :k/u :the demo.k/u :as {:v any})
+                  (rule (deduce (?p :k/u {:v ?v})) (?p :a/u ?v)) \
+                  (concept :k/n :the demo.k/n :as {:v natural})
+                  (rule (deduce (?p :k/n {:v ?v})) (?p :a/n ?v))";
     let mut facts = Vec::new();
     for (of, is) in [
         ("x:1", Value::Float(1.5)),
@@ -488,7 +488,7 @@ async fn it_meets_two_reads_that_round_by_the_number_each_reads() -> Result<()> 
                 at += 1;
                 let (_, said) = notebook
                     .submit(&format!(
-                        "(claim :r{at}/x :the xyz.r{at}/x :as any) (assert (?p :r{at}/x ?x) {body})"
+                        "(concept :r{at}/x :the xyz.r{at}/x :as any) (rule (deduce (?p :r{at}/x ?x)) {body})"
                     ))
                     .await?;
                 if let Some(refused) = said.iter().find_map(|said| said.refusal.as_ref()) {

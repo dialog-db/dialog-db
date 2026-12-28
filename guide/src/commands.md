@@ -11,7 +11,7 @@ Dialog splits the two. Whoever sees the tap says only that it happened. What it 
 That something happened is a fact like any other, in a relation with a claim:
 
 ```clj
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 ```
 
 Its value is a record that says which item was tapped. The page writes the fact with a `!` after the relation's name:
@@ -44,7 +44,7 @@ An **effect** listens:
 
 ```clj
 ; Toggling an item flips whether it is done.
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
@@ -55,7 +55,7 @@ The command it reads is its **trigger**: what it waits for. The next two parts a
 The parts may stand in any order. This is the same effect, and Dialog stores the two as one:
 
 ```clj
-(effect (assert (?item :grocery/done ?flipped))
+(rule (assert (?item :grocery/done ?flipped))
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (_ :grocery/toggle! {:item ?item}))
@@ -100,7 +100,7 @@ A rule and an effect look alike, and they differ in the one way that matters.
 
 | | A rule | An effect |
 |---|---|---|
-| Written | `(assert FACT condition…)` | `(effect COMMAND condition… (assert FACT))` |
+| Written | `(rule (deduce FACT) condition…)` | `(rule COMMAND condition… (assert FACT))` |
 | Says | the fact holds *while* the conditions are met | *when* the command arrives and the conditions are met, write the fact |
 | Its fact | is stored nowhere, and goes when a condition does | is stored, and stays until something retracts it |
 | Can it retract? | no | yes |
@@ -114,14 +114,14 @@ An effect may also read a stored relation and no command. It runs whenever that 
 Where it takes several facts together, a rule says what they come to, and the effect waits for that one fact. Bob wants to keep where he last bought a thing, once it is in the basket and has a shop:
 
 ```clj
-(claim :grocery/bought :the demo.grocery/bought :as {:shop entity})
-(claim :grocery/last-shop :the demo.grocery/last-shop :as entity)
+(concept :grocery/bought :the demo.grocery/bought :as {:shop entity})
+(concept :grocery/last-shop :the demo.grocery/last-shop :as entity)
 
-(assert (?item :grocery/bought {:shop ?shop})
+(rule (deduce (?item :grocery/bought {:shop ?shop}))
   (?item :grocery/done true)
   (?item :grocery/shop ?shop))
 
-(effect (?item :grocery/bought {:shop ?shop})
+(rule (?item :grocery/bought {:shop ?shop})
   (assert (?item :grocery/last-shop ?shop)))
 ```
 
@@ -130,7 +130,7 @@ It makes no difference which came first, the tick or the shop. An effect that re
 Such an effect must not write what it reads. "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its own write makes it run again:
 
 ```clj
-(effect (?item :grocery/done ?done)
+(rule (?item :grocery/done ?done)
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 ```
@@ -142,10 +142,10 @@ Dialog warns of it where it is defined. Applied to a list with an item to flip, 
 Typing `item:4` for the flour was Bob choosing an entity by hand. The page has a text field and a shop picker, and no idea what the next free number is. It only knows what Bob typed:
 
 ```clj
-(claim :grocery/add :the demo.grocery/add :as {:name text :shop entity})
+(concept :grocery/add :the demo.grocery/add :as {:name text :shop entity})
 
 ; Adding puts an item on the list, not yet in the basket.
-(effect (?item :grocery/add! {:name ?name :shop ?shop})
+(rule (?item :grocery/add! {:name ?name :shop ?shop})
   (assert (?item :grocery/name ?name :grocery/shop ?shop :grocery/done false)))
 ```
 
@@ -175,10 +175,10 @@ Butter at the bakery has another value, so it is another item.
 Bob wants to fix a name without typing an `assert`:
 
 ```clj
-(claim :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
+(concept :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
 
 ; Renaming gives an item on the list another name.
-(effect (_ :grocery/rename! {:item ?item :name ?name})
+(rule (_ :grocery/rename! {:item ?item :name ?name})
   (?item :grocery/name _)
   (assert (?item :grocery/name ?name)))
 ```
@@ -197,10 +197,10 @@ The bread is rye bread now, and there is no ghost.
 Leaving the market, Bob wants everything he got there off the list in one go:
 
 ```clj
-(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
+(concept :grocery/clear :the demo.grocery/clear :as {:shop entity})
 
 ; Clearing takes what is in the basket from a shop off the list.
-(effect (_ :grocery/clear! {:shop ?shop})
+(rule (_ :grocery/clear! {:shop ?shop})
   (?item :grocery/shop ?shop :grocery/done true)
   (retract (?item :grocery/name _))
   (retract (?item :grocery/shop _))
@@ -234,28 +234,28 @@ All the writes of one turn land in one commit (see [Commits and History](./histo
 Four commands, each a claim and an effect, beside the data model:
 
 ```clj
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
-(claim :grocery/add :the demo.grocery/add :as {:name text :shop entity})
-(claim :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
-(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(concept :grocery/add :the demo.grocery/add :as {:name text :shop entity})
+(concept :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
+(concept :grocery/clear :the demo.grocery/clear :as {:shop entity})
 
 ; Toggling an item flips whether it is done.
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 
 ; Adding puts an item on the list, not yet in the basket.
-(effect (?item :grocery/add! {:name ?name :shop ?shop})
+(rule (?item :grocery/add! {:name ?name :shop ?shop})
   (assert (?item :grocery/name ?name :grocery/shop ?shop :grocery/done false)))
 
 ; Renaming gives an item on the list another name.
-(effect (_ :grocery/rename! {:item ?item :name ?name})
+(rule (_ :grocery/rename! {:item ?item :name ?name})
   (?item :grocery/name _)
   (assert (?item :grocery/name ?name)))
 
 ; Clearing takes what is in the basket from a shop off the list.
-(effect (_ :grocery/clear! {:shop ?shop})
+(rule (_ :grocery/clear! {:shop ?shop})
   (?item :grocery/shop ?shop :grocery/done true)
   (retract (?item :grocery/name _))
   (retract (?item :grocery/shop _))
@@ -272,8 +272,8 @@ So far Bob still invokes them by typing. The next chapter draws the list, and pu
 | Form | What it does |
 |---|---|
 | `(:name! VALUE)` | Invokes a command: a fact that is there for one turn and is not stored |
-| `(effect COMMAND condition… write…)` | When the command arrives, does its writes once for each way the conditions are met. Its parts stand in any order |
-| `(effect FACT write…)` | The same, whenever the relation of that fact is written |
+| `(rule COMMAND condition… write…)` | When the command arrives, does its writes once for each way the conditions are met. Its parts stand in any order |
+| `(rule FACT write…)` | The same, whenever the relation of that fact is written |
 | `(assert FACT)` in an effect | Writes one fact |
 | `(retract FACT)` in an effect | Takes a fact back. A `_` as its value takes back whatever is there |
 

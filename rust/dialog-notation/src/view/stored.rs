@@ -3,7 +3,7 @@
 //! A rule whose head holds rows, or gathers them,
 //!
 //! ```clj
-//! (assert (?l :grocery/list {:name ?n :items [... (distinct ?t)]})
+//! (rule (deduce (?l :grocery/list {:name ?n :items [... (distinct ?t)]}))
 //!   (?l :list/name ?n) (?l :list/item* ?i) (?i :item/title ?t))
 //! ```
 //!

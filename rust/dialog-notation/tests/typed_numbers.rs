@@ -73,7 +73,7 @@ fn takes(kind: &str, number: &str) -> Result<bool> {
 }
 
 fn claims(kind: &str) -> String {
-    format!("(claim :c/v :the xyz.c/v :as {kind}) (claim :c/on :the xyz.c/on :as boolean)")
+    format!("(concept :c/v :the xyz.c/v :as {kind}) (concept :c/on :the xyz.c/on :as boolean)")
 }
 
 /// `value` written under `:c/v` as `kind`: in the relation's own name, and in
@@ -255,7 +255,7 @@ fn it_takes_no_typed_number_inside_a_record_or_a_collection() -> Result<()> {
 /// takes it, as the bare number is.
 #[dialog_common::test]
 fn it_chooses_the_claim_that_takes_a_typed_number() -> Result<()> {
-    let claims = "(claim :c/v :the xyz.c/v :as text) (claim :c/v :the xyz.c/w :as natural)";
+    let claims = "(concept :c/v :the xyz.c/v :as text) (concept :c/v :the xyz.c/w :as natural)";
     for value in ["1", "(natural 1)", "(integer 1)"] {
         let text = format!("{claims} (assert (c:1 :c/v {value}))");
         assert_eq!(refusals(&text)?, [], "{value}");

@@ -22,20 +22,20 @@ use session::Notebook;
 /// one picked.
 const CLAIMS: &str = r#"
 ; A grocery item's name.
-(claim :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/name :the demo.grocery/name :as text)
 
 ; Whether it has been picked up.
-(claim :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/done :the demo.grocery/done :as boolean)
 
 ; Labels. An item can have several.
-(claim :grocery/tag* :the demo.grocery/tag :as text)
+(concept :grocery/tag* :the demo.grocery/tag :as text)
 
 ; How an item is shown.
-(claim :grocery/card :the demo.grocery/card
+(concept :grocery/card :the demo.grocery/card
   :as {:title text :note (option text)})
 
 ; Marking an item done. A command: it wakes rules and is not kept.
-(claim :grocery/pick :the demo.grocery/pick :as {:item entity})
+(concept :grocery/pick :the demo.grocery/pick :as {:item entity})
 "#;
 
 /// The refusals `text`, after `CLAIMS`, meets.
@@ -64,7 +64,7 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
 (assert (item:1 :grocery/card {:title "Milk"}))
 
 ; Picking an item marks it done.
-(effect (_ :grocery/pick! {:item ?item})
+(rule (_ :grocery/pick! {:item ?item})
   @name :grocery/mark-picked
 
   (assert (?item :grocery/done true)))
@@ -136,7 +136,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     let agreed_rule = "(induce {:when   #{(_ :grocery/pick! {:item ?item})
                                           (?item :grocery/name ?name)}
                                 :assert #{(?item :grocery/done true)}})";
-    let agreed_effect = "(effect (_ :grocery/pick! {:item ?item})
+    let agreed_effect = "(rule (_ :grocery/pick! {:item ?item})
        @name :grocery/mark-picked
        (?item :grocery/name ?name)
        (assert (?item :grocery/done true)))";
@@ -153,7 +153,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     let older_deduce = r#"(deduce
          {:when   #{(:memory claim-one {:the :demo.grocery/done :of ?i :is true})}
           :assert #{(_ claim-many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
-    let agreed_deduce = "(assert (?i :grocery/tag* \"done\") (?i :grocery/done true))";
+    let agreed_deduce = "(rule (deduce (?i :grocery/tag* \"done\")) (?i :grocery/done true))";
     let older = rules(CLAIMS, older_deduce)?;
     assert_eq!(older.len(), 1, "{older:?}");
     assert!(older[0].starts_with("deduce rule:"), "{older:?}");
@@ -180,7 +180,7 @@ fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
     );
     let tag = rules(
         CLAIMS,
-        "(assert (?i :grocery/tag* \"done\") (?i :grocery/done true))",
+        "(rule (deduce (?i :grocery/tag* \"done\")) (?i :grocery/done true))",
     )?;
     assert_ne!(tag, both);
     Ok(())
@@ -268,12 +268,12 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
     // A member that may be missing is read `(option ?n)`
     // (`tests/phases.rs` reads one back, present and absent).
     assert!(refusals("(select (?i :grocery/card {:title ?t :note (option ?n)}))")?.is_empty());
-    let refused = refusals("(claim :grocery/aisles :the demo.grocery/aisles :as (list text))")?;
+    let refused = refusals("(concept :grocery/aisles :the demo.grocery/aisles :as (list text))")?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("(list …)")),
         "{refused:?}"
     );
-    let refused = refusals("(claim :grocery/size :the size :as text)")?;
+    let refused = refusals("(concept :grocery/size :the size :as text)")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("dotted domain")),
         "{refused:?}"
@@ -283,8 +283,8 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
     // each).
     assert!(
         refusals(
-            "(claim :grocery/size :the demo.grocery/size :as text)
-             (claim :grocery/size :the demo.grocery/size-n :as natural)",
+            "(concept :grocery/size :the demo.grocery/size :as text)
+             (concept :grocery/size :the demo.grocery/size-n :as natural)",
         )?
         .is_empty()
     );
@@ -331,28 +331,28 @@ fn it_shows_a_claim_back_in_its_head() -> Result<()> {
 const CLAIM_HEADS: [(&str, &str); 6] = [
     (
         "grocery/done",
-        "(claim :grocery/done :the demo.grocery/done :as boolean)",
+        "(concept :grocery/done :the demo.grocery/done :as boolean)",
     ),
     (
         "grocery/card",
-        "(claim :grocery/card :the demo.grocery/card
+        "(concept :grocery/card :the demo.grocery/card
            :as {:note (option text) :title text})",
     ),
     (
         "doc/meta",
-        "(claim :doc/meta :the demo.doc/meta :as {:text text})",
+        "(concept :doc/meta :the demo.doc/meta :as {:text text})",
     ),
     (
         "list/item",
-        "(claim :list/item :the app.list.item :as {text entity})",
+        "(concept :list/item :the app.list.item :as {text entity})",
     ),
     (
         "todo/status",
-        "(claim :todo/status :the app.todo/status :as [:todo :done])",
+        "(concept :todo/status :the app.todo/status :as [:todo :done])",
     ),
     (
         "html/render*",
-        "(claim :html/render* :the app.html/render :as any)",
+        "(concept :html/render* :the app.html/render :as any)",
     ),
 ];
 
@@ -363,14 +363,14 @@ const CLAIM_HEADS: [(&str, &str); 6] = [
 /// and a document that writes such a claim writes nothing.
 #[dialog_common::test]
 async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
-    for claim in ["(claim :demo.grocery/done :the demo.grocery/done :as boolean)"] {
+    for claim in ["(concept :demo.grocery/done :the demo.grocery/done :as boolean)"] {
         let refused = refusals(claim)?;
         assert!(
             matches!(refused.as_slice(), [Error::Refused(message)]
                 if message.contains("names the relation :demo.grocery/done in full")
                     && message.contains("a claim names a short relation")
                     && message.contains("`:the`")
-                    && message.contains("(claim :grocery/done :the demo.grocery/done :as boolean)")
+                    && message.contains("(concept :grocery/done :the demo.grocery/done :as boolean)")
                     && !message.contains("(entity")),
             "{refused:?}"
         );
@@ -414,8 +414,8 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
         );
         notebook
             .submit(
-                "(claim :grocery/done :the demo.grocery/done :as boolean)
-                 (claim :other/done :the demo.other/done :as boolean)",
+                "(concept :grocery/done :the demo.grocery/done :as boolean)
+                 (concept :other/done :the demo.other/done :as boolean)",
             )
             .await?;
         assert!(
@@ -437,8 +437,10 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
     // full name, and is not refused: the claim is the expansion's, not
     // one the document writes (`tests/phases.rs`).
     assert!(
-        refusals("(assert (?item :demo.grocery/entry {:name ?name}) (?item :grocery/name ?name))")?
-            .is_empty()
+        refusals(
+            "(rule (deduce (?item :demo.grocery/entry {:name ?name})) (?item :grocery/name ?name))"
+        )?
+        .is_empty()
     );
     Ok(())
 }

@@ -42,20 +42,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// What the model and the tests beside it read.
 pub const DOC: &str = r#"
-    (claim :s/title :the xyz.s/title :as text)
-    (claim :s/one :the xyz.s/one :as entity)
-    (claim :s/by :the xyz.s/by :as entity)
-    (claim :s/inside :the xyz.s/inside :as entity)
-    (claim :s/name :the xyz.s/name :as text)
-    (claim :s/at :the xyz.s/at :as text)
-    (claim :s/has :the xyz.s/has :as entity)
-    (claim :s/to :the xyz.s/to :as entity)
-    (claim :s/block :the xyz.s/block :as entity)
-    (claim :s/tag :the xyz.s/tag :as text)
-    (claim :s/log :the xyz.s.log :as {text entity})
-    (claim :s/label :the xyz.s.label :as {text text})
-    (claim :s/both :the xyz.s/both :as {:n (option text) :m (option text)})
-    (claim :s/view :the xyz.s/view :as {:html any})"#;
+    (concept :s/title :the xyz.s/title :as text)
+    (concept :s/one :the xyz.s/one :as entity)
+    (concept :s/by :the xyz.s/by :as entity)
+    (concept :s/inside :the xyz.s/inside :as entity)
+    (concept :s/name :the xyz.s/name :as text)
+    (concept :s/at :the xyz.s/at :as text)
+    (concept :s/has :the xyz.s/has :as entity)
+    (concept :s/to :the xyz.s/to :as entity)
+    (concept :s/block :the xyz.s/block :as entity)
+    (concept :s/tag :the xyz.s/tag :as text)
+    (concept :s/log :the xyz.s.log :as {text entity})
+    (concept :s/label :the xyz.s.label :as {text text})
+    (concept :s/both :the xyz.s/both :as {:n (option text) :m (option text)})
+    (concept :s/view :the xyz.s/view :as {:html any})"#;
 
 /// The view of the one page there is.
 const ASK: &str = "(select (page:1 :s/view {:html ?view}))";

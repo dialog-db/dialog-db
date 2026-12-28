@@ -229,7 +229,7 @@ fn it_counts_the_forms_that_have_keyword_pairs() -> Result<()> {
          of_those_apply_a_word={worded} a_keyword_twice={twice}"
     );
     // The calls with pairs that apply a word are the claims, one a form:
-    // `(claim :name :the domain/name :as type)`. Every other is a fact,
+    // `(concept :name :the domain/name :as type)`. Every other is a fact,
     // `(?e :name ?n)`: a keyword and its value after a subject that is no
     // word. What is said of a form,
     // `@name :app/flip`, is no part of the call, and not counted. The `(option …)` around

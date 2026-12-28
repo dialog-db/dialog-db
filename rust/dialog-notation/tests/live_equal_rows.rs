@@ -20,16 +20,16 @@ mod session;
 use session::Notebook;
 
 const CLAIMED: &str = "
-    (claim :z/title :the app.z/title :as text)
-    (claim :z/log :the app.z.log :as {text entity})
-    (claim :z/n :the app.z/n :as integer)
-    (claim :z/measure :the app.z/measure :as any)
-    (claim :z/on :the app.z/on :as entity)
-    (claim :z/entries :the app.z/entries :as natural)
-    (claim :z/view :the app.z/view :as {:html any})
-    (assert (?p :z/entries (count ?m)) (?p :z/log {?k ?m}))
-    (claim :z/top :the app.z/top :as {:n any})
-    (assert (?p :z/top {:n (max ?n)}) (?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n))";
+    (concept :z/title :the app.z/title :as text)
+    (concept :z/log :the app.z.log :as {text entity})
+    (concept :z/n :the app.z/n :as integer)
+    (concept :z/measure :the app.z/measure :as any)
+    (concept :z/on :the app.z/on :as entity)
+    (concept :z/entries :the app.z/entries :as natural)
+    (concept :z/view :the app.z/view :as {:html any})
+    (rule (deduce (?p :z/entries (count ?m))) (?p :z/log {?k ?m}))
+    (concept :z/top :the app.z/top :as {:n any})
+    (rule (deduce (?p :z/top {:n (max ?n)})) (?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n))";
 
 /// Views of a page that read its log without the key.
 const VIEWS: [&str; 8] = [

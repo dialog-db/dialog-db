@@ -106,7 +106,7 @@ pub enum Step {
     /// when the document is applied, so one stored in an earlier body
     /// format goes whole, which encoding the rule again would not find.
     Unrule(Entity),
-    /// The stored effects to revoke, `(retract (effect :todo/toggle!
+    /// The stored effects to revoke, `(retract (rule :todo/toggle!
     /// @name :app.todo/flip))`: every inductive rule stored firing on
     /// `trigger`, an attribute, that is called `name`, or every one firing
     /// on it where `name` is `None`, `@name _`. Each is retracted as
@@ -1744,7 +1744,7 @@ fn compiled_under(
         return match revoke {
             Some((trigger, name)) => Ok(vec![Step::Revoke { trigger, name }]),
             None => Err(Error::Refused(format!(
-                "{form}: an effect is revoked by its trigger and its name, `(retract (effect \
+                "{form}: an effect is revoked by its trigger and its name, `(retract (rule \
                  :todo/toggle! @name :app.todo/flip))`"
             ))),
         };
@@ -2736,7 +2736,7 @@ fn shape_as(
                 return Err(Error::Refused(format!(
                     "{node} folds where no read's whole value stands: an aggregator is a \
                      read's term, `(?s :domain/name {node})`, or a field of a rule's head, \
-                     `(assert (?s :domain/name {{:n {node}}}) …)`"
+                     `(rule (deduce (?s :domain/name {{:n {node}}})) …)`"
                 )));
             }
             Syntax::Application(..)
