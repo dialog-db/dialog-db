@@ -3,6 +3,7 @@
 
 use dialog_corpus::DialogCorpusError;
 
+use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::rule::canonical::Trigger;
 use dialog_query::rule::statement::{RuleFact, index_attrs, on_attr};
 
@@ -10,7 +11,9 @@ use super::behind::{LOG, commit_without, root};
 use super::once::{NEXT, go_on, minted_as};
 use super::*;
 use crate::helpers::Interposing;
+use crate::repository::archive::erased;
 use crate::rules::source_attr;
+use crate::stack::durable::on_entity;
 use crate::{CommitError, WaitingEffect};
 
 const CHANNEL: &str = "channel:";
@@ -1222,6 +1225,123 @@ async fn loses_one<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
     Ok(())
 }
 
+/// The blocks a read of the facts `effect` is found by asks for at the head of
+/// `branch`, and how many facts that read finds.
+async fn finds<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    effect: &Entity,
+) -> Result<(HashSet<Blake3Hash>, usize)> {
+    HeldCaches::of(operator).clear();
+    let asked = Failing::new(operator.clone());
+    let head = branch.revision().context("the branch has a head")?;
+    let archive = ArchiveScope::new(branch.subject());
+    let on = on_attr();
+    let found = on_entity(&archive, &head.tree, &on, effect, erased(&asked)).await?;
+    Ok((asked.asked(), found.len()))
+}
+
+/// The facts an effect is found by may lie in more than one leaf, and a
+/// replica need not hold the ones that did not change. A save beside which one
+/// of those facts leaves lands all the same. The effect waits until the leaf
+/// reads, also where the layer it waited for is back before that, and then
+/// fires, as it is found by others still. A replica that takes such a fact
+/// itself reads all the effect holds, so this is of one a peer took.
+async fn neighbour<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let whole = effect(None, None)?;
+    let on = |at: usize| -> Result<RuleFact> {
+        let is: Entity = format!("on:other/r{at}").parse()?;
+        Ok(RuleFact {
+            the: on_attr(),
+            of: whole.this(),
+            is: Value::Entity(is),
+        })
+    };
+    for alone in [false, true] {
+        let case = &format!("neighbour-{alone}");
+        let branch = holding(&repo, &operator, case, vec![whole.clone()], &minted).await?;
+        let mut many = Changes::new();
+        for at in 0..1500 {
+            on(at)?.assert(&mut many);
+        }
+        stacked!(branch, &operator, many);
+        let twin = repo.branch(format!("{case}-twin"));
+        let twin = twin.open().perform(&operator).await?;
+        let pull = twin.pull(Download::MinimalRanges).from(&branch);
+        pull.perform(&operator).await?;
+        stacked!(twin, &operator, note("doc:90")?);
+        let layer = [(root(&minted), Fault::Away)];
+        commit_without(&repo, &operator, case, &layer, done(&["doc:2"])?).await?;
+        branch.refresh(&operator).await?;
+
+        let theirs = repo.branch(format!("{case}-peer"));
+        let theirs = theirs.open().perform(&operator).await?;
+        let pull = theirs.pull(Download::MinimalRanges).from(&branch);
+        pull.perform(&operator).await?;
+        let (before, _) = finds(&theirs, &operator, &whole.this()).await?;
+        let mut one = Changes::new();
+        on(700)?.retract(&mut one);
+        alone!(theirs, &operator, one);
+        let (after, held) = finds(&theirs, &operator, &whole.this()).await?;
+        assert!(held > 1000, "{case}: it is found by others");
+        // Some of the leaves they lie in are ones a commit does not read
+        // where no effect waits.
+        let pull = twin.pull(Download::MinimalRanges).from(&theirs);
+        pull.perform(&operator).await?;
+        HeldCaches::of(&operator).clear();
+        let reads = Failing::new(operator.clone());
+        let through = twin.name().to_string();
+        let through = repo.branch(through).open().perform(&reads).await?;
+        stacked!(through, &reads, note("doc:91")?);
+        let reads = reads.asked();
+        let leaves = after.intersection(&before);
+        let leaves = leaves.filter(|leaf| !reads.contains(*leaf)).cloned();
+        let leaves: Vec<_> = leaves.map(|leaf| (leaf, Fault::Away)).collect();
+        assert!(!leaves.is_empty(), "{case}: a commit reads every leaf");
+        let both: Vec<_> = leaves.iter().cloned().chain(layer).collect();
+
+        let pull = branch.pull(Download::MinimalRanges).from(&theirs);
+        pull.perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        if alone {
+            HeldCaches::of(&operator).clear();
+            let failing = Failing::new(operator.clone());
+            for (block, fault) in &both {
+                failing.fault(block.clone(), *fault);
+            }
+            let through = repo.branch(case).open().perform(&failing).await?;
+            alone!(through, &failing, note("doc:70")?);
+        } else {
+            commit_without(&repo, &operator, case, &both, note("doc:70")?).await?;
+        }
+        for (at, away) in [&both, &leaves].into_iter().enumerate() {
+            let note = note(&format!("doc:8{at}"))?;
+            commit_without(&repo, &operator, case, away, note).await?;
+            let listed = waiting(&repo, &operator, case, away).await?;
+            let listed: Vec<_> = listed.into_iter().filter_map(|it| it.effect).collect();
+            assert_eq!(listed, [whole.this()], "{case}: {at}");
+        }
+        HeldCaches::of(&operator).clear();
+        assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: not yet");
+        assert_eq!(
+            after_two(&branch, &operator).await?,
+            [row("doc:2", "a")],
+            "{case}: once"
+        );
+    }
+    Ok(())
+}
+
+/// What fires at the next two commits.
+async fn after_two<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+) -> Result<Vec<String>> {
+    Ok(after(branch, operator).await?.concat())
+}
+
 /// An effect fires on whichever fact completes its row, so one completed while
 /// a layer is away, by the fact it is not named for, fires once it is back.
 async fn completed<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
@@ -1484,6 +1604,9 @@ on_both_providers! {
     loses_one:
         it_waits_on_while_one_fact_finds_it_on_a_volatile_replica,
         it_waits_on_while_one_fact_finds_it_on_a_filesystem_replica;
+    neighbour:
+        it_waits_on_where_the_facts_it_is_found_by_do_not_read_on_a_volatile_replica,
+        it_waits_on_where_the_facts_it_is_found_by_do_not_read_on_a_filesystem_replica;
     completed:
         it_fires_what_was_completed_while_a_layer_was_away_on_a_volatile_replica,
         it_fires_what_was_completed_while_a_layer_was_away_on_a_filesystem_replica;

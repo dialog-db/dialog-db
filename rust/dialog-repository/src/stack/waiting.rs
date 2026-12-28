@@ -24,7 +24,8 @@ pub struct WaitingEffect {
     pub held_in: Entity,
     /// The layers it waits for, by name: those that do not read, and the one
     /// that lacks a block or a large value the effect asked for and no store
-    /// answered.
+    /// answered. The primary is one where a peer took a fact the effect is
+    /// found by and the leaf that tells whether it holds another is not here.
     ///
     /// Where a layer did not read, it fires at the first commit through a stack
     /// at which every one does. Where one lacks what it asked for, that is the

@@ -173,6 +173,11 @@ pub(crate) struct Behind {
     /// Where every rule of it not named here stands: with the others where
     /// there is none. A layer that does not read holds rules nobody can name.
     pub(crate) rest: Option<Stand>,
+    /// Those named as behind that lost a fact they are found by, where whether
+    /// they hold another did not read here: they wait until that is known, and
+    /// are gone where they hold none.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) leaving: BTreeSet<Entity>,
 }
 
 /// Rules that last ran at one mark.
@@ -235,6 +240,7 @@ impl Behind {
             marks: Vec::new(),
             level: BTreeSet::new(),
             rest: None,
+            leaving: BTreeSet::new(),
         }
     }
 
@@ -274,6 +280,7 @@ impl Behind {
     /// Forget where `rules` stood.
     fn forget(&mut self, rules: &BTreeSet<Entity>) {
         self.level.retain(|rule| !rules.contains(rule));
+        self.leaving.retain(|rule| !rules.contains(rule));
         for mark in &mut self.marks {
             mark.rules.retain(|rule| !rules.contains(rule));
             mark.moved.retain(|rule| !rules.contains(rule));
@@ -557,6 +564,36 @@ impl Outstanding {
             self.restart(layer, rules);
         }
         self.withdrawn.extend(withdrawn);
+    }
+
+    /// The rules of the primary named as behind that may have left
+    /// ([`Behind::leaving`]).
+    pub(crate) fn leaving(&self) -> BTreeSet<Entity> {
+        let own = memory_layer();
+        let own = self.behind.iter().filter(|it| it.behind.layer == own);
+        own.flat_map(|it| it.behind.leaving.iter().cloned())
+            .collect()
+    }
+
+    /// Say of `rule` of the primary, named as behind, whether it may have left
+    /// ([`Behind::leaving`]).
+    pub(crate) fn may_leave(&mut self, rule: &Entity, may: bool) {
+        let own = memory_layer();
+        let own = self.behind.iter_mut().filter(|it| it.behind.layer == own);
+        for lagging in own {
+            match may {
+                true => lagging.behind.leaving.insert(rule.clone()),
+                false => lagging.behind.leaving.remove(rule),
+            };
+        }
+    }
+
+    /// The mark of the primary's that names `rule`, one that did not run.
+    pub(crate) fn mark_of(&self, rule: &Entity) -> Option<&Mark> {
+        let own = memory_layer();
+        let own = self.behind.iter().filter(|it| it.behind.layer == own);
+        let mut marks = own.flat_map(|it| &it.behind.marks);
+        marks.find(|mark| mark.rules.contains(rule))
     }
 
     /// Leave `rule` of `layer`, whose firing met a layer that does not read,
