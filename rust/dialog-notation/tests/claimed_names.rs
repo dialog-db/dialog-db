@@ -282,7 +282,6 @@ async fn a_second_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         MILK,
         LOUD,
         "(assert (?t :todo/title ?x) (?t :todo/loud ?x))",
-        "(retract (effect :todo/title @name _))",
         "(select (?t :todo/title (text ?x)))",
     ] {
         assert_eq!(desk.refused(text).await?, open, "{text}");
@@ -484,10 +483,10 @@ async fn writes_a_claim_once<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert_eq!(desk.branch.revision(), third);
     let this = stored(renamed)?.this;
     // Retracted and claimed again in one document, all of it stands.
-    desk.submit(&format!("(retract {this}) {said}")).await?;
+    desk.submit(&format!("(uninstall {this}) {said}")).await?;
     let what = "(select (?t :todo/what ?x))";
     no_refusal(&desk.check(what).await?);
-    desk.submit(&format!("(retract {this})")).await?;
+    desk.submit(&format!("(uninstall {this})")).await?;
     assert!(matches!(desk.refused(what).await?, Error::Undeclared(_)));
     desk.submit(renamed).await?;
     assert_eq!(desk.submit("(select (?t :task/label ?x))").await?.len(), 0);
@@ -1027,7 +1026,7 @@ async fn stores_under_its_relation<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         places(&desk, &claim).await?,
         [relation, "task/label:", name]
     );
-    let retract = format!("(retract {})", claim.this);
+    let retract = format!("(uninstall {})", claim.this);
     desk.submit(&retract).await?;
     assert_eq!(places(&desk, &claim).await?, Vec::<String>::new());
     let alone = at(relation)?;
@@ -1059,9 +1058,9 @@ async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         .await?;
     let own = "(claim :todo/title :the app.todo/title :as text)";
     let this = stored(own)?.this;
-    desk.submit(&format!("(retract {this}) {own}")).await?;
+    desk.submit(&format!("(uninstall {this}) {own}")).await?;
     assert_eq!(desk.submit(TITLES).await?.len(), 1);
-    desk.submit_with(&mut session, &format!("(retract {this})"))
+    desk.submit_with(&mut session, &format!("(uninstall {this})"))
         .await?;
     assert!(matches!(desk.refused(TITLES).await?, Error::Undeclared(_)));
     let told = check_on(&session, desk.branch, TITLES, desk.operator).await?;
@@ -1086,7 +1085,7 @@ async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     .await?;
     let label = "(select (?t :peer/label ?x) (?t :task/label ?x))";
     no_refusal(&desk.check(label).await?);
-    desk.submit(&format!("(retract {this})")).await?;
+    desk.submit(&format!("(uninstall {this})")).await?;
     for name in ["peer/label", "task/label"] {
         let refused = desk.refused(&format!("(select (?t :{name} ?x))")).await?;
         assert!(matches!(&refused, Error::Undeclared(_)), "{refused:?}");
