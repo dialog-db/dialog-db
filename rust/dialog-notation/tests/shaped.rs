@@ -241,7 +241,7 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
 /// `BOARDS` with `before` written before the shaped rule.
 fn boards_with(before: &str) -> String {
     let at = BOARDS
-        .find("(assert (?b :board/view")
+        .find("(rule (deduce (?b :board/view")
         .expect("the shaped rule");
     format!("{}{before}\n{}", &BOARDS[..at], &BOARDS[at..])
 }

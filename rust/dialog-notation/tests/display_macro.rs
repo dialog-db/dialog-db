@@ -93,16 +93,23 @@ impl Macro for Lines {
             };
             value.push((key.clone(), text));
         }
-        let mut items = vec![Syntax::Application(
+        let drawn = Syntax::Application(
             subject.clone(),
             Parameters {
                 items: vec![relation.clone(), Syntax::Map(value)],
                 terms: Default::default(),
             },
+        );
+        let mut items = vec![Syntax::Application(
+            Box::new(Syntax::Reference("deduce".into())),
+            Parameters {
+                items: vec![drawn],
+                terms: Default::default(),
+            },
         )];
         items.extend(operand.items[1..].iter().cloned());
         Ok(Syntax::Application(
-            Box::new(Syntax::Reference("assert".into())),
+            Box::new(Syntax::Reference("rule".into())),
             Parameters {
                 items,
                 terms: operand.terms.clone(),
@@ -235,7 +242,7 @@ fn a_view_expands_to_a_concept_whose_claim_is_one_value_a_subject() -> Result<()
         .into_iter()
         .map(|step| step.rule)
         .collect();
-    assert_eq!(steps, ["view/html", "assert"]);
+    assert_eq!(steps, ["view/html", "deduce"]);
     let declared = dialog_notation::phase::Words::new()
         .declared(&view)
         .map_err(|(_, error)| error)?
@@ -243,7 +250,7 @@ fn a_view_expands_to_a_concept_whose_claim_is_one_value_a_subject() -> Result<()
     assert!(
         declared
             .as_deref()
-            .is_some_and(|claim| claim.contains(":cardinality :one")),
+            .is_some_and(|claim| claim.starts_with("(concept :demo.app/page :the demo.app/page")),
         "{declared:?}"
     );
     Ok(())
@@ -597,7 +604,7 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
             r#"(concept :app/title :the demo.app/title :as text)
                (concept :app/page :the demo.app/page :as {:html any})
                (deduce {:when   #{(?f :syntax-form `(app/go-page ?p ?t ?m))}
-                        :assert #{(?f :syntax-expansion* `(claim (:app/go {:page entity}) :demo.app/go))
+                        :assert #{(?f :syntax-expansion* `(concept :app/go :the demo.app/go :as {:page entity}))
                                   (?f :syntax-expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))}} @name :go-page)
                (assert (app:main :app/title "Home"))
                (app/go-page app:main ?t [:h1 {:onclick (:app/go! {:page app:main})} ?t])"#,
@@ -630,7 +637,7 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
     ).await?;
     assert!(
         matches!(refusals.as_slice(), [(Error::Refused(why), _)]
-            if why.contains("app/gone!") && why.contains("no claim in the channel")),
+            if why.contains("app/gone!") && why.contains("no concept in the channel")),
         "{refusals:?}"
     );
     Ok(())
@@ -680,7 +687,7 @@ async fn a_concept_binding_its_markup_by_a_premise_draws_as_the_view_does() -> R
 #[dialog_common::test]
 async fn it_refuses_markup_bound_twice_in_a_concept_and_a_view() -> Result<()> {
     for head in [
-        "assert (?p :app/page {:html ?h})",
+        "rule (deduce (?p :app/page {:html ?h}))",
         "view/html (?p :app/page ?h)",
     ] {
         let refusals = refusals_of(&format!(
@@ -810,8 +817,8 @@ async fn a_document_may_name_a_rule_anything() -> Result<()> {
     for name in ["command", "concept", "bound", "view/html"] {
         let refusals = refusals_of(&format!(
             r#"(deduce {{:when #{{(?f :syntax-form `(app/frob ?r ?the))}}
-                        :assert #{{(?f :syntax-expansion* `(claim (?r {{:page entity}}) {{:the ?the}}))}}}} @name :{name})
-               (app/frob :app/go :demo.app/go)"#
+                        :assert #{{(?f :syntax-expansion* `(concept ?r :the ?the :as {{:page entity}}))}}}} @name :{name})
+               (app/frob :app/go demo.app/go)"#
         ))
         .await?;
         assert!(refusals.is_empty(), "{name}: {refusals:?}");
@@ -829,8 +836,8 @@ async fn a_claim_a_document_rule_writes_as_a_command_is_a_command() -> Result<()
     let document = format!(
         r#"{PAGES}
            (deduce {{:when #{{(?f :syntax-form `(app/frob ?r ?the))}}
-                     :assert #{{(?f :syntax-expansion* `(claim (?r {{:page entity}}) {{:the ?the}}))}}}} @name :frob)
-           (app/frob :app/go :demo.app/go)
+                     :assert #{{(?f :syntax-expansion* `(concept ?r :the ?the :as {{:page entity}}))}}}} @name :frob)
+           (app/frob :app/go demo.app/go)
            (assert (app:main :app/title "Home"))
            (view/html (?p :app/page [:h1 {{:onclick (:app/go! {{:page ?p}})}} ?t]) (?p :app/title ?t))"#
     );
@@ -880,7 +887,7 @@ fn it_refuses_a_macro_for_a_word_the_notation_gives_meaning() -> Result<()> {
         }
     }
     for word in [
-        "claim",
+        "concept",
         "select",
         "induce",
         "deduce",

@@ -394,7 +394,6 @@ fn word(error: &Error) -> &str {
         Error::Unsettled(..) => "unsettled",
         Error::Cycle(..) => "cycle",
         Error::Endless(_) => "endless",
-        Error::Cardinality(..) => "cardinality",
         Error::Mistyped(..) => "mistyped",
         Error::EventType(..) => "event-type",
         Error::Starred(_) => "starred",
@@ -403,16 +402,16 @@ fn word(error: &Error) -> &str {
         Error::UnstarredPosition(..) => "unstarred-position",
         Error::ElectsOne(..) => "elects-one",
         Error::Unranked(..) => "unranked",
-        Error::ClaimLayer(..) => "claim-layer",
+        Error::ClaimLayer(..) => "concept-layer",
         Error::FormLayer(..) => "form-layer",
         Error::InNoLayer(..) => "in-no-layer",
-        Error::BangClaim(..) => "bang-claim",
+        Error::BangClaim(..) => "bang-concept",
         Error::Unspelled(..) => "unspelled",
         Error::Contested(..) => "contested",
         Error::Misnamed(..) => "misnamed",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
-        Error::ClaimlessConcept(..) => "claimless-concept",
+        Error::ClaimlessConcept(..) => "undeclared-conclusion",
         Error::RetractedPart(..) => "retracted-part",
         Error::ByName(..) => "by-name",
         Error::Uninstalls(..) => "uninstalls",
@@ -601,7 +600,7 @@ mod tests {
             .map(|row| (cell(row, "code").clone(), cell(row, "path").clone()))
             .collect())
         };
-        let rule = "(assert (?t :t/loud ?x) (?t :t/name ?x)";
+        let rule = "(rule (deduce (?t :t/loud ?x)) (?t :t/name ?x)";
         let path = |of: &str| {
             data::tuple(vec![Value::String(of.into())]).expect("a path of one segment encodes")
         };
