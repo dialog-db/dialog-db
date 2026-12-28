@@ -1634,7 +1634,7 @@ pub(crate) fn install(
     match hydrated {
         Hydrated::Deductive(deductive) => deductive.assert(&mut changes),
         Hydrated::Inductive(inductive) => {
-            refuse_heads(rule.clone(), body, cache)?;
+            refuse_heads(rule, &inductive)?;
             inductive.assert(&mut changes);
         }
     }
