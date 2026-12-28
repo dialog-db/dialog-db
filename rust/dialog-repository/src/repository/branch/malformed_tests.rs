@@ -29,7 +29,7 @@ use super::context::region_agrees;
 #[cfg(not(target_arch = "wasm32"))]
 use super::twin_tests::directory;
 use super::twin_tests::{Disk, Replica, World, note, volatile};
-use crate::helpers::test_repo;
+use crate::helpers::{Counting, Order, test_repo};
 use crate::repository::archive::{erased, persist};
 use crate::{
     Download, Index, PullError, PushError, RepositoryMemoryExt as _, Revision, TreeReference,
@@ -749,6 +749,74 @@ async fn it_never_replaces_a_head_whose_records_another_release_wrote() -> Resul
             assert_eq!(us.head()?, head, "{case}: the head stays");
             assert_eq!(us.stored().await?, stored, "{case}: the remote stays");
         }
+    }
+    Ok(())
+}
+
+/// The round trips and the blocks of a merge over a head of our own, which is
+/// sound without `damage`. Otherwise its context is malformed, and its records
+/// tell what it has seen, or are forged. Then those of the merge after it, over
+/// the head that the first one minted.
+async fn merges_over(damage: Option<Option<Forged>>) -> Result<[(usize, usize); 2]> {
+    let world = World::new(2).await?;
+    let writer = world.replica("writer", volatile().await?).await?;
+    let peer = world.replica("peer", volatile().await?).await?;
+    let us = world.replica("us", volatile().await?).await?;
+    let sound = world.replica("sound", volatile().await?).await?;
+    writer.write("gone").await?;
+    let hidden = writer.head()?.version();
+    writer.push(0).await?;
+    peer.pull(0).await?;
+    sound.pull(0).await?;
+    // Long enough a history that we do not hold all of it by writing.
+    for at in 0..200 {
+        peer.write(&format!("{at}-{}", "x".repeat(150))).await?;
+    }
+    peer.retract("gone").await?;
+    if let Some(forged) = damage {
+        if let Some(forged) = forged {
+            peer.forget(hidden, forged).await?;
+        }
+        peer.malform(Malformed::Count).await?;
+    }
+    peer.push(0).await?;
+    us.pull(0).await?;
+    us.write("ours").await?;
+
+    let env = Counting::new(us.session.clone());
+    let mut took = [(0, 0); 2];
+    for (took, theirs) in took.iter_mut().zip(["theirs", "more"]) {
+        sound.write(theirs).await?;
+        sound.push(1).await?;
+        env.reset();
+        let pull = us.branch.pull(Download::MinimalRanges);
+        let pull = pull.from(&us.remotes[1]).perform(&env);
+        let (merged, trips) = env.rounds(Order::Together, pull).await;
+        merged?.context("the pull merges")?;
+        *took = (trips.len(), env.fetched().len());
+        us.push(1).await?;
+        sound.pull(1).await?;
+    }
+    let notes = us.notes().await?;
+    assert!(!notes.contains(&"gone".into()), "{damage:?}: {notes:?}");
+    Ok(took)
+}
+
+/// The history of a damaged head is read for what it covered, once: a sound
+/// head pays nothing for it, nor does the merge after the one that mended it.
+#[dialog_common::test]
+async fn it_reads_the_history_of_a_damaged_head_once() -> Result<()> {
+    let most = [
+        (None, (5, 7)),
+        (Some(None), (7, 8)),
+        (Some(Some(Forged::Unsigned)), (6, 16)),
+        (Some(Some(Forged::Gone)), (6, 16)),
+    ];
+    for (damage, (trips, blocks)) in most {
+        let [first, next] = merges_over(damage).await?;
+        let within = first.0 <= trips && first.1 <= blocks;
+        assert!(within, "{damage:?}: {first:?}, not {trips} and {blocks}");
+        assert_eq!(next, (1, 1), "{damage:?}: the merge after it");
     }
     Ok(())
 }
