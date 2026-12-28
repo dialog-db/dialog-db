@@ -196,9 +196,9 @@ pub struct Induce {
     /// `:retract`: the facts it retracts. Left out where there is none. One
     /// of the two holds a fact.
     pub retract: Vec<Write>,
-    /// `:on`: of the relations its premises read, the one whose arrival fires
-    /// the rule.
-    pub on: Option<Relation>,
+    /// `:on`: of the relations its premises read, those whose arrival fires
+    /// the rule: one, or a set of several. Empty where it is not written.
+    pub on: Vec<Relation>,
 }
 
 /// A member of `:when`.

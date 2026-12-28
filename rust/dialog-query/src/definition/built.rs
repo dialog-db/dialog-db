@@ -124,13 +124,14 @@ impl TryFrom<&InductiveRule> for Definition {
         let on = rule
             .label()
             .trigger
-            .as_deref()
+            .iter()
+            .flat_map(|trigger| trigger.relations())
             .map(|trigger| {
                 trigger
                     .parse::<Relation>()
                     .map_err(|_| BuildError::Rule(Unsayable::Trigger(trigger.to_string())))
             })
-            .transpose()?;
+            .collect::<Result<_, _>>()?;
         Ok(Definition::Induce(Induce {
             when,
             assert,

@@ -184,6 +184,8 @@ define_formulas! {
     "text/like"               => Like(Like, super::string::LikeQuery),
 
     "collection/member"       => CollectionMember(super::collection::Member, super::collection::MemberQuery),
+    "collection/concatenate"  => CollectionConcatenate(super::collection::Concatenate, super::collection::ConcatenateQuery),
+    "collection/firsts"       => CollectionFirsts(super::collection::Firsts, super::collection::FirstsQuery),
 
     "boolean/and"             => And(And, super::logic::AndQuery),
     "boolean/or"              => Or(Or, super::logic::OrQuery),
