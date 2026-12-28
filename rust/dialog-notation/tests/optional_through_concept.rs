@@ -63,8 +63,9 @@ const DIRECT: &str = "(rule (deduce (?t :concept.c/read {:x ?x :y (option ?y)}))
 const WITH: &str = r#"(t:1 :concept.c/read {:x "with" :y "f"})"#;
 const WITHOUT: &str = r#"(t:2 :concept.c/read {:x "without"})"#;
 
-/// Every spelling of the read answers what the direct one does: the variables named otherwise, the
-/// members and the premises in another order, and through a chain.
+/// Every spelling of the read answers what the direct one does: the variables
+/// named otherwise, the members and the premises in another order, and through
+/// a chain.
 #[dialog_common::test]
 async fn it_keeps_a_row_missing_the_field_another_concept_may_miss() -> Result<()> {
     let direct = answers(DIRECT).await?;
@@ -402,7 +403,9 @@ async fn it_reads_a_stored_rule_whose_head_says_a_field_that_may_be_missing() ->
         }
         // The peer's rule is one the check takes, less the premise it takes
         // it for: what a release before this check stored.
-        let taken = rule.replace("BODY", &format!("{} (?t :todo/flag ?y)", OPTIONAL[4]));
+        let body = "(?t :concept.c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y})
+                    (?t :todo/flag ?y)";
+        let taken = rule.replace("BODY", body);
         let checked = main.check(&taken);
         let mut stored = other.branch.transaction();
         let mut stripped = 0;

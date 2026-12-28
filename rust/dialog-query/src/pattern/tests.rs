@@ -61,6 +61,46 @@ pub(super) fn unify(pattern: &Pattern, value: &Value) -> Option<Match> {
         .then_some(row)
 }
 
+/// A pattern of blanks reads a value as its types read each part, in a map, a
+/// tuple and a run, and leaves what no type says anything of as it is.
+#[dialog_common::test]
+fn it_reads_each_part_as_its_type_does() {
+    let kind = || Kind::from(dialog_corpus::ValueDataType::UnsignedInt);
+    let natural = || Pattern::Term(Term::blank().with_kind(kind()));
+    let tuple = |items: &[Value]| Value::from(Composite::tuple(items.to_vec()).expect("a tuple"));
+    let (half, whole) = (Value::Float(4.5), Value::UnsignedInt(4));
+    let record = |n: &Value, m: &Value| map(&[("n", n.clone()), ("m", m.clone())]);
+    let read = |pattern: &Pattern, value: &Value| pattern.reading(value).expect("reads or not");
+
+    let named = Pattern::Map(shape(&[
+        ("n", natural()),
+        ("m", Pattern::Term(Term::blank())),
+    ]));
+    assert_eq!(
+        read(&named, &record(&half, &half)),
+        Some(record(&whole, &half))
+    );
+    assert_eq!(read(&named, &record(&Value::Float(-1.5), &half)), None);
+    let open = Pattern::Map(shape(&[("n", natural())]).with_rest(Term::blank()));
+    assert_eq!(
+        read(&open, &record(&half, &half)),
+        Some(record(&whole, &half))
+    );
+
+    let pair = Pattern::tuple([natural(), Pattern::Term(Term::blank())]);
+    let halves = tuple(&[half.clone(), half.clone()]);
+    assert_eq!(
+        read(&pair, &halves),
+        Some(tuple(&[whole.clone(), half.clone()]))
+    );
+    assert_eq!(read(&pair, &tuple(&[text("one")])), None);
+    let ends = ListPattern::tuple([natural()]).with_run(Term::blank());
+    let ends = Pattern::List(ends.with_after([natural()]));
+    let many = tuple(&[half.clone(), half.clone(), half.clone()]);
+    let expected = tuple(&[whole.clone(), half.clone(), whole.clone()]);
+    assert_eq!(read(&ends, &many), Some(expected));
+}
+
 /// Inside a map or a list a number matches by the number it is, and
 /// not as a scan reads one, through a type. Read that way `{n: 4}`
 /// would match a record that holds 4.3 and build one that holds 4, so
