@@ -85,6 +85,10 @@ struct Kept {
     standing: Option<Standing>,
     /// Whether the root alone has been said, for a chain of no level.
     said: bool,
+    /// Whether it has said something since the last frame that was given:
+    /// a poll that failed, or was dropped, took it from the chain and gave
+    /// it to nobody.
+    owes: bool,
     /// What the chain holds, where it shares levels: what a row of a
     /// shared level that goes had under it.
     held: Option<LevelReplica>,
@@ -130,6 +134,7 @@ impl Leveled {
                 once,
                 standing,
                 said: false,
+                owes: false,
                 held: None,
             });
             chains.push(line.chain);
@@ -153,8 +158,13 @@ impl Leveled {
         &self.chains
     }
 
-    /// What changed since the last poll, as one frame: every chain's
-    /// snapshot the first time, then a batch of each chain that changed.
+    /// What changed since the last frame, as one: every chain's snapshot
+    /// the first time, then a batch of each chain that changed.
+    ///
+    /// A poll that fails, or is dropped before it ends, gives no frame.
+    /// Where a chain had said something by then, the next frame is every
+    /// chain's snapshot, so a receiver that applies each frame it is given
+    /// holds the whole page and has nothing else to ask for.
     pub async fn poll<E: Reader>(&mut self, env: &E) -> Result<Frame, LiveError> {
         self.poll_at_once(env, CHAINS_AT_ONCE).await
     }
@@ -197,6 +207,7 @@ impl Leveled {
         at_once: usize,
         mut between: impl AsyncFnMut(usize),
     ) -> Result<Frame, LiveError> {
+        let owed = self.kept.iter().any(|kept| kept.owes);
         let mut frame = Vec::new();
         loop {
             let before = self.stamps();
@@ -220,6 +231,12 @@ impl Leveled {
                 return Err(error);
             }
             if self.stamps() == before {
+                if owed {
+                    frame = self.snapshot()?;
+                }
+                for kept in &mut self.kept {
+                    kept.owes = false;
+                }
                 return Ok(frame);
             }
         }
@@ -287,6 +304,9 @@ impl Leveled {
 
 impl Kept {
     /// What the chain, `chain` by its id, says since its last poll.
+    ///
+    /// It owes what it says as soon as the subscription has said it: a poll
+    /// dropped later, while another chain's is awaited, has lost it.
     async fn poll<E: Reader>(
         &mut self,
         chain: &str,
@@ -294,11 +314,15 @@ impl Kept {
     ) -> Result<Option<Broadcast>, LiveError> {
         match &mut self.standing {
             Some(standing) => match each!(standing, s => s.poll(env).await)? {
-                Some(broadcast) => self.said(chain, broadcast).map(Some),
+                Some(broadcast) => {
+                    self.owes = true;
+                    self.said(chain, broadcast).map(Some)
+                }
                 None => Ok(None),
             },
             None if !self.said => {
                 self.said = true;
+                self.owes = true;
                 Ok(Some(Broadcast::Snapshot(self.alone(chain))))
             }
             None => Ok(None),
