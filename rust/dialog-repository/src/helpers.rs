@@ -986,23 +986,6 @@ impl<P> Counting<P> {
         let read = requested
             .downcast_ref::<Capability<Get>>()
             .map(|request| Get::of(request).digest.clone());
-        if name.contains("hydrate::Hydrate") && std::env::var("DBG_TRACE").is_ok() {
-            let at = self.rounds.lock().answered;
-            if at >= 4 {
-                let trace = std::backtrace::Backtrace::force_capture().to_string();
-                let trace: Vec<&str> = trace
-                    .lines()
-                    .filter(|l| {
-                        l.contains("dialog_")
-                            && !l.contains("helpers")
-                            && !l.contains("Provider")
-                            && !l.contains("dialog_common")
-                    })
-                    .take(26)
-                    .collect();
-                eprintln!("DBG TRACE {at}\n{}", trace.join("\n"));
-            }
-        }
         let round = requested
             .downcast_ref::<crate::HydrationRequest>()
             .and_then(|request| InRound::fetching(&self.rounds, &request.digest));

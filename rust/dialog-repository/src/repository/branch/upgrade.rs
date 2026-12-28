@@ -186,7 +186,9 @@ use crate::rules::layer_names::{
 use crate::rules::{RULE_FACTS, transient_attr};
 use crate::{CommitError, Revision, TransactionBatch, Transient};
 use dialog_corpus::Instruction;
-use dialog_corpus::tree::{META_NAME, is_engine_written, is_reserved, is_rule_storage};
+use dialog_corpus::tree::{
+    META_NAME, is_engine_written, is_reserved, is_rule_storage, is_source_storage,
+};
 use dialog_corpus::{
     Cardinality, Change, Changes, Entity, Fact, FactView, Relation as CorpusRelation, Selector,
     Statement as _, Value,
@@ -881,7 +883,6 @@ pub(super) async fn convert<Env: MigrateEnv>(
             .await?;
         Ok::<_, CommitError>(marks)
     };
-    eprintln!("DBG facts");
     let (facts, marks) = try_join(facts, marks).await?;
     let mut facts: BTreeMap<Entity, Vec<Fact>> = facts.into_iter().collect();
     // Every rule to install, asserted only once every withdrawal is
@@ -978,7 +979,7 @@ pub(super) async fn convert<Env: MigrateEnv>(
                         continue;
                     }
                     said.push((stored.of.clone(), fact.the.clone(), fact.is.clone()));
-                    if is_reserved(the) && !is_engine_written(the) {
+                    if by_machinery(the) {
                         withdrawn.push(Instruction::Retract(fact));
                     } else {
                         transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
@@ -1021,10 +1022,10 @@ pub(super) async fn convert<Env: MigrateEnv>(
     }
     // Written once every withdrawal is in, as the rules are.
     for (from, the, is) in said {
-        let reserved = is_reserved(the.as_str()) && !is_engine_written(the.as_str());
+        let machinery = by_machinery(the.as_str());
         for (_, to) in upgraded.reinstalled.iter().filter(|(of, _)| *of == from) {
             let (the, of, is) = (the.clone(), to.clone(), is.clone());
-            if reserved {
+            if machinery {
                 let fact = Fact { the, of, is };
                 withdrawn.push(Instruction::Assert(fact, Cardinality::Many));
             } else {
@@ -1059,7 +1060,6 @@ pub(super) async fn convert<Env: MigrateEnv>(
             upgraded.remarked.push((earlier, current.clone()));
         }
     }
-    eprintln!("DBG commit");
     let mut batch = Box::pin(transaction.commit().perform(env)).await?;
     if !withdrawn.is_empty() {
         let view = batch.staged_view();
@@ -1082,6 +1082,13 @@ fn keyword(name: &Value) -> Option<Value> {
         return None;
     };
     format!("{name}:").parse().ok().map(Value::Entity)
+}
+
+/// Whether what is said of a rule by `the` is written past a commit's check:
+/// a name under `dialog.` no statement writes, and a source map, which a commit
+/// takes of a rule it installs alone.
+fn by_machinery(the: &str) -> bool {
+    is_source_storage(the) || is_reserved(the) && !is_engine_written(the)
 }
 
 /// A rule fact as a statement, written as the engine's own, under

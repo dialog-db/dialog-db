@@ -560,7 +560,7 @@ One branch for each device of a space. Each step is a commit or a pull.
 
 ## `v0.5.0-shared-20.json.zst` and `v0.5.0-shared-1000.json.zst`
 
-Not a replica, but the directory a space is shared in, as `v0.5.0` pushed to it
+The directory a space is shared in, as `v0.5.0` pushed to it
 through its filesystem remote. The key of the space is the Ed25519 key of 32
 bytes `7`. One device wrote it:
 
@@ -570,6 +570,9 @@ bytes `7`. One device wrote it:
    takes `app.in/r<n>` to `app.out/r<n>`: an even one derives it, an odd one
    asserts it.
 3. It writes `app.out/r1` `Edited`, and pushes.
+
+The files under `site/` are that directory. The fixture of 20 rules holds beside
+it, by their own paths, the files of the device that wrote it.
 
 `../../migrate_once_tests/joined.rs` joins it and migrates it.
 

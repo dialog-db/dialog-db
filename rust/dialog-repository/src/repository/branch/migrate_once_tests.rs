@@ -17,7 +17,8 @@ use dialog_peer::{Peer, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::canonical::Label;
 use dialog_query::{
-    Any, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters, Term,
+    Any, AttributeDescriptor, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule,
+    Parameters, Term,
 };
 use dialog_storage::provider::storage::NativeSpace;
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
@@ -958,7 +959,7 @@ async fn it_migrates_what_a_migrated_head_was_merged_into() -> Result<()> {
     store.holds(&new, &cat, "once migrated").await
 }
 
-/// A cell of many values held one 0.5.0 ran its rules over, and one came since.
+/// A cell declared to hold many values held one 0.5.0 ran its rules over, and one came since.
 /// The migration carries the first to its new name, and a rule fires for the
 /// second alone, as it does where nothing in the cell is carried.
 #[dialog_common::test]
@@ -983,7 +984,10 @@ async fn it_fires_for_what_came_beside_a_name_it_carries() -> Result<()> {
     })?;
     let begun = main.migration().perform(&store.session).await?;
     let batch = begun.expect("the branch has a head").batch;
-    let installed = batch.transaction().assert(rule).commit();
+    let many: AttributeDescriptor = serde_json::from_value(json!({
+        "the": "view/over", "as": "entity:", "cardinality": "many"
+    }))?;
+    let installed = batch.transaction().assert(rule).declare(&many)?.commit();
     let batch = installed.perform(&store.session).await?;
     batch.migrate().perform(&store.session).await?;
     main.refresh(&store.session).await?;

@@ -231,7 +231,6 @@ async fn it_migrates_in_as_few_round_trips_whatever_the_rules() -> Result<()> {
     let mut trips = Vec::new();
     for (rules, packed) in SHARED {
         let device = Joined::open(packed).await?;
-        eprintln!("DBG rules {rules}");
         assert!(device.branch.needs_migration(&device.env).await?);
         assert_eq!(device.env.round_trips(), 0, "{rules} rules: the question");
         let begun = device.branch.migration().perform(&device.env).await?;

@@ -281,13 +281,13 @@ impl TransactionBatch {
             .beside(branch.induction_cell(), Some(&tip), env);
         let mark = mark.await?.map(|(mark, _)| mark);
         let needed = awaits_migration(branch.owed(), mark.as_ref(), &tip);
+        let authority = Identify.perform(env).await?;
+        let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
         let arrived = arrivals(&view, reads, &Changes::new(), true, env).await?;
         let mut owing = arrived.owing;
         // A head a migration landed is one the rules ran up to, though the
         // process ends before the mark says so.
         owing.woke = true;
-        let authority = Identify.perform(env).await?;
-        let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
         let entries = branch.caches().limits.entry_capacity();
         let caches = Caches {
             causality: CausalityCache::deferred(entries),
@@ -2319,7 +2319,6 @@ where
         }
     }
     // A retraction is, from here on, of the facts it takes.
-    eprintln!("DBG   name_retracted");
     let through = Box::pin(succession::name_retracted(
         &composite,
         &shared_metadata(from_ref(&view), &operator),
@@ -2421,7 +2420,6 @@ where
         transients.merge(recorded.stimulus().into_layer(session_layer()));
         transients.merge(stack.received.clone());
     }
-    eprintln!("DBG   settle");
     let mut changes = Box::pin(succession::settle(
         composite.clone(),
         shared_metadata(from_ref(&view), &operator),
@@ -2450,7 +2448,6 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    eprintln!("DBG   induce");
     let (induced, rounds, ran, mut aside, asserted, owing) = induce(
         &view,
         Reads {
@@ -2653,7 +2650,6 @@ where
     };
     let mut told = Vec::new();
     let writes = owing.woke || !owing.alone.installed.is_empty();
-    eprintln!("DBG   mint");
     let outcome = Mint {
         view,
         changes: changes.into_stream(),

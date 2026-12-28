@@ -79,7 +79,7 @@ use dialog_query::attribute::declaration::{Declaration, identifier_attr};
 use dialog_query::rule::statement::name_attr;
 use dialog_search_tree::Manifest;
 use dialog_search_tree::nodes;
-use futures_util::future::{try_join_all, try_join3};
+use futures_util::future::{join, try_join_all, try_join3};
 use futures_util::{TryStreamExt as _, stream};
 use std::collections::BTreeMap;
 use std::mem::take;
@@ -88,6 +88,7 @@ use crate::placement::{Declared, branch_tree_attr, declared, layer_type_attr};
 use crate::repository::archive::persist;
 use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::commit::Commit;
+use crate::repository::branch::context::begin_successor;
 use crate::repository::branch::induction::MarkError;
 use crate::repository::branch::transaction::awaits_migration;
 use crate::repository::branch::upgrade::{Decoded, Read, convert};
@@ -489,6 +490,8 @@ impl BeginMigration<'_> {
 
     async fn begin<Env: MigrateEnv>(self, env: &Env) -> Result<Option<Migration>, CommitError> {
         let branch = self.branch;
+        let head = branch.revision();
+        let operator = Identify.perform(env).await?;
         let Some(mut batch) = Box::pin(TransactionBatch::migrating(branch, env)).await? else {
             return Ok(None);
         };
@@ -521,12 +524,21 @@ impl BeginMigration<'_> {
         }
         let archive = ArchiveScope::new(subject);
         let root = batch.revision().tree;
-        let (rules, layers, persona) = try_join3(
+        // What the first commit of the migration needs beside its rules, and
+        // waits for nothing in them.
+        let count = async {
+            if let Some(head) = &head {
+                let (_, origin) = branch.commit_identity(operator.profile(), &operator.did());
+                begin_successor(head, &origin, &branch.contexts(), &branch.subject(), &store).await;
+            }
+        };
+        let read = try_join3(
             stored_rules(&archive, &root, store),
             layer_rules(&archive, &root, store),
             persona(branch, env),
-        )
-        .await?;
+        );
+        let (read, ()) = join(read, count).await;
+        let (rules, layers, persona) = read?;
         if let Some(migrating) = &mut batch.migrating {
             migrating.persona = persona;
         }
@@ -706,7 +718,6 @@ impl EndMigration {
                 "this chain is no migration: begin one with `Branch::migration`".to_string(),
             ));
         }
-        eprintln!("DBG convert");
         let (mut batch, mut rules, concepts) = Box::pin(convert(batch, env)).await?;
         let persona = batch
             .migrating
@@ -727,7 +738,6 @@ impl EndMigration {
         });
         let names = moved.chain(concepts.iter()).chain(said);
         let renamed: BTreeMap<Entity, Entity> = names.cloned().collect();
-        eprintln!("DBG carry");
         let batch = Box::pin(carry_names(batch, &renamed, env)).await?;
         let (mut batch, needed, rows) = Box::pin(arrived(batch, &rules, &renamed, env)).await?;
         if let Some(migrating) = &mut batch.migrating {
@@ -741,11 +751,9 @@ impl EndMigration {
         if empty {
             last = last.allow_empty();
         }
-        eprintln!("DBG last");
         let mut batch = Box::pin(last.perform(env)).await?;
         batch.migrating = None;
         let unchanged = batch.is_unchanged();
-        eprintln!("DBG publish");
         let revision = Box::pin(batch.publish().perform(env)).await?;
         let revision = (!unchanged).then_some(revision);
         rules.revision = revision.clone();
