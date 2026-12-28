@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a definition is uninstalled, and `retract` takes facts alone
 
-[#0000](https://github.com/dialog-db/dialog-db/pull/0000), for [#1774](https://github.com/dialog-db/dialog-db/issues/1774).
+[#2208](https://github.com/dialog-db/dialog-db/pull/2208), for [#1774](https://github.com/dialog-db/dialog-db/issues/1774).
 
 `(uninstall rule:…)` takes a stored definition out of force, by its entity: a rule,
 an effect, a view or a rule about syntax. Its body stays, so it can still be read,
