@@ -75,18 +75,23 @@ async fn scanned(
         .await?;
     let reads = store.reads();
 
-    store.reset();
-    let cold = Corpus::at(test_subject(), tree.root().clone());
-    let whole: Vec<Fact> = cold
-        .scan_owned(
-            Holding::new(store),
-            spill_cache(),
-            selector.clone().taken_whole(),
-        )
-        .try_collect()
-        .await?;
-    assert_eq!(whole, rows, "taken whole, the rows are the same");
-    assert_eq!(store.reads(), reads, "and so are the blocks");
+    // The same whether or not the reader says that it takes every row, where
+    // what is read is kept.
+    let mut kept = Vec::new();
+    for selector in [selector.clone(), selector.clone().taken_whole()] {
+        store.reset();
+        let cold = Corpus::at(test_subject(), tree.root().clone());
+        let found: Vec<Fact> = cold
+            .scan_owned(Holding::new(store), spill_cache(), selector)
+            .try_collect()
+            .await?;
+        assert_eq!(found, rows);
+        kept.push(store.reads());
+    }
+    assert_eq!(
+        kept[1], kept[0],
+        "taken whole, a scan reads the same blocks"
+    );
 
     let cold = Corpus::at(test_subject(), tree.root().clone());
     let reverse: Vec<_> = cold
