@@ -139,3 +139,80 @@ async fn it_reads_a_member_of_any_type_whole() -> Result<()> {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
+
+/// A rule that names its relation in full is judged by no claim of it, and what
+/// it concludes of another type than a claim gives is no match of a read
+/// through that claim, whole, by its members, of one subject or of a listing
+/// (#2159). What the claim describes is.
+#[dialog_common::test]
+async fn it_leaves_out_what_a_head_in_full_concludes_of_another_type() -> Result<()> {
+    const MORE: &str = "(concept :s/n :the x.s/n :as natural)
+        (concept :s/c :the x.s/c :as [:a :b])
+        (concept :s/n-every :the x.s/n :as any)
+        (concept :s/c-every :the x.s/c :as any)";
+    let from = "(?s :s/in {:rank ?r :state ?c})";
+    let mut wrong = Vec::new();
+    for (head, rank, state, whole, by_name) in [
+        ("{:rank ?r :state ?c}", "\"p\"", ":a", false, false),
+        ("{:rank (min ?r) :state ?c}", "\"p\"", ":a", false, false),
+        // A member read by its name is of the listing's word, not its cases.
+        ("{:rank 1 :state ?c}", "\"p\"", ":z", false, true),
+        ("{:rank 1 :state ?c}", "\"p\"", ":b", true, true),
+        ("{:rank 1}", "\"p\"", ":a", false, false),
+        ("?r", "\"p\"", ":a", false, false),
+    ] {
+        let mut notebook = notebook().await?;
+        let written = format!(
+            "(rule (deduce (?s :x.s/pick {head})) {from})
+             (assert (s:1 :s/in {{:rank {rank} :state {state}}}))"
+        );
+        let (_, refused) = notebook
+            .submit(&written)
+            .await
+            .with_context(|| written.clone())?;
+        assert!(refused.is_empty(), "{written}: {refused:?}");
+        for (read, holds) in [
+            ("(select (?s :s/pick ?v))", whole),
+            ("(select (s:1 :s/pick ?v))", whole),
+            ("(select (?s :s/pick* ?v))", whole),
+            ("(select (?s :s/pick {:rank ?r :state ?c}))", by_name),
+            ("(select (?s :s/any ?v))", true),
+        ] {
+            let found = rows(&mut notebook, read).await?;
+            if found != usize::from(holds) {
+                wrong.push(format!("{head} of {rank} {state}: {read}: {found}"));
+            }
+        }
+    }
+    for (relation, value, holds) in [
+        ("n", "?r", false),
+        ("n", "4", true),
+        ("c", ":z", false),
+        ("c", ":b", true),
+        ("c", "?r", false),
+    ] {
+        let mut notebook = notebook().await?;
+        notebook.submit(MORE).await?;
+        let written = format!(
+            "(rule (deduce (?s :x.s/{relation} {value})) {from})
+             (assert (s:1 :s/in {{:rank \"p\" :state :a}}))"
+        );
+        notebook
+            .submit(&written)
+            .await
+            .with_context(|| written.clone())?;
+        for (read, holds) in [
+            (format!("(select (?s :s/{relation} ?v))"), holds),
+            (format!("(select (s:1 :s/{relation} ?v))"), holds),
+            (format!("(select (?s :s/{relation}* ?v))"), holds),
+            (format!("(select (?s :s/{relation}-every ?v))"), true),
+        ] {
+            let found = rows(&mut notebook, &read).await?;
+            if found != usize::from(holds) {
+                wrong.push(format!("{relation} {value}: {read}: {found}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
