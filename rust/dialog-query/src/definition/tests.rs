@@ -1092,6 +1092,36 @@ fn canonical_of(premises: &str, names: &[String]) -> Value {
     canonical
 }
 
+/// A cell of the tree's own nodes that is asked for and named nowhere else says
+/// nothing, as one that is not asked for. So such a premise is one definition
+/// however it is said, and is said once.
+#[dialog_common::test]
+fn it_says_a_cell_that_is_not_read_as_one_not_asked_for() {
+    let names = ["0", "1", "2", "3"].map(String::from);
+    let read = "({0} dialog/tree-node {:kind {1}}) (unless ({1} dialog/= \"index\"))";
+    let asked = |premises: &str| canonical_of(&format!("{read} {premises}"), &names);
+    let one = asked("({0} dialog/tree-value {})");
+    for same in [
+        "({0} dialog/tree-value {:bytes _})",
+        "({0} dialog/tree-value {:bytes {2}})",
+        "({0} dialog/tree-value {:bytes {2}}) ({0} dialog/tree-value {})",
+        "({0} dialog/tree-value {:bytes {2}}) ({0} dialog/tree-value {:bytes {3}})",
+    ] {
+        assert_eq!(asked(same), one, "{same}");
+    }
+    let kinds = "({0} dialog/tree-node {:kind {1}})";
+    assert_eq!(
+        asked(&format!("{kinds} ({{0}} dialog/tree-value {{}})")),
+        one
+    );
+    // Another cell is another question.
+    let two = |cell: &str| {
+        let premises = "({0} dialog/tree-node {:CELL {1}}) (unless ({1} dialog/= \"a\"))";
+        canonical_of(&premises.replace("CELL", cell), &names)
+    };
+    assert_ne!(two("kind"), two("version"));
+}
+
 /// A read of `is` of `of`, in the layer `layer`.
 fn fact(layer: &str, the: &str, of: &str, is: &str) -> String {
     format!("({layer} dialog/claim-one {{:the {the} :of {of} :is {is}}}) ")

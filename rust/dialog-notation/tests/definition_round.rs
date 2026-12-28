@@ -134,10 +134,13 @@ const RULES: &[&str] = &[
     "(assert (?p :out/n (max ?n)) (?p :c/n ?n) %)",
     "(assert (?p :out/a (min ?n)) (?p :c/n ?n) %)",
     "(assert (?p :out/a (max ?w :by ?n)) (?p :c/n ?n) (?p :c/i ?w) %)",
+    "(assert (?p :out/n ?n :in :session) (?p :c/n ?n) %)",
+    "(assert (?p :out/ns* (count ?n) :in :session) (?p :c/n ?n) %)",
+    "(assert (?p :out/n (max ?n) :in ?l) (?p :c/n ?n :in ?l) %)",
     "(assert (?p :out/r {:n ?n :l [?n 1]}) (?p :c/n ?n) %)",
     "(assert (?p :c/e* {:d ?n}) (?p :c/n ?n) %)",
     "(assert (?p :c/e* {:q ?n}) (?p :c/n ?n) %)",
-    "(effect (?p :out/go _) (?p :c/n ?n) % (assert (?p :out/n ?n)))",
+    "(effect (?p :out/go! _) (?p :c/n ?n) % (assert (?p :out/n ?n)))",
 ];
 
 /// Each premise in each rule, alone and beside each other one.

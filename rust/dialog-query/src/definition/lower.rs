@@ -1386,7 +1386,7 @@ impl Body {
                 return Err(LowerError::FoldInInduction);
             }
             Written::Fold(fold) => {
-                return self.folded(fold, the, key, cardinality, of);
+                return self.folded(fold, (the, layer), key, cardinality, of);
             }
         };
         let (is, kind) = match value {
@@ -1450,7 +1450,7 @@ impl Body {
     fn folded(
         &mut self,
         fold: &Fold,
-        the: Attribute,
+        (the, layer): (Attribute, Option<EngineTerm<Entity>>),
         key: Option<EngineTerm<Any>>,
         cardinality: Cardinality,
         of: EngineTerm<Any>,
@@ -1473,7 +1473,10 @@ impl Body {
         };
         let is = variable(of_each)?;
         let by = by.map(variable).transpose()?;
-        let attribute = AttributeDescriptor::over(the, "", cardinality, None);
+        let mut attribute = AttributeDescriptor::over(the, "", cardinality, None);
+        if let Some(layer) = layer {
+            attribute = attribute.in_layer(layer);
+        }
         let mut lowered = write::Write::new(attribute, of, is).folded(write::Fold { apply, by });
         lowered.key = key;
         Ok(lowered)
@@ -1503,6 +1506,18 @@ fn kind_of(said: &Said) -> Result<Kind, LowerError> {
             .with_among(cases.iter().cloned())
             .ok_or(LowerError::NoCase),
     }
+}
+
+/// The cells `formula` gives, where it gives several by name: those of the
+/// tree's own nodes do. None of what answers with one value, nor of a name the
+/// engine has no formula for.
+pub(super) fn given_by_name(formula: &Formula) -> Option<Vec<String>> {
+    let resolver = engine_name(formula).and_then(resolver)?;
+    let schema = resolver.schema();
+    let given = schema
+        .iter()
+        .filter(|(_, field)| !field.requirement().is_required());
+    Some(given.map(|(cell, _)| cell.clone()).collect())
 }
 
 /// The resolver `name`, of nothing yet. What the notation supplies is one no

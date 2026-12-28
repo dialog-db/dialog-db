@@ -187,6 +187,8 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(assert (?p :c/out ?n) (?p :c/n ?n))",
         "(assert (?p :c/out ?n :in :session) (?p :c/n ?n))",
         "(assert (?p :c/out ?n :in ?l) (?p :c/n ?n :in ?l))",
+        "(assert (?p :c/outn (max ?n) :in :session) (?p :c/n ?n))",
+        "(assert (?p :c/outn (count ?n) :in ?l) (?p :c/n ?n :in ?l))",
         "(assert (?p :c/out ?t) (?p :c/n 3) (?p :c/t ?t))",
         "(assert (?p :c/out 1) (?p :c/t _))",
         "(assert (?p :c/out -4) (?p :c/t _))",

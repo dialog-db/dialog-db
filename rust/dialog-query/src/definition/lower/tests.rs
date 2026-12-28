@@ -635,6 +635,17 @@ fn it_lowers_the_layer_a_deduction_concludes_in() {
             "{layer}"
         );
     }
+    // What is folded is concluded there as what is not.
+    for (layer, when) in [(":session", one), ("?2", read)] {
+        let each = rule(&definition(&placed(layer, when)));
+        for fold in ["count", "distinct", "max", "min"] {
+            let folding = placed(layer, when);
+            let at = folding.rfind(":is ?1").expect("a value written");
+            let folding = format!("{}:is ({fold} ?1){}", &folding[..at], &folding[at + 6..]);
+            let folding = rule(&definition(&folding));
+            assert_eq!(layers(&folding), layers(&each), "{fold} {layer}");
+        }
+    }
     // The stored form holds no channel here, so it is said of a rule built.
     for layer in ["channel:", "channel:mail", "app:draft"] {
         if let Definition::Deduce(rule) = &mut said {

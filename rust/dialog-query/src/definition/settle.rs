@@ -3,6 +3,7 @@
 //! author chose.
 
 use super::canonical::blanked;
+use super::lower::given_by_name;
 use super::once::once;
 use super::tie::untied;
 use super::write::{member_of_set, shape};
@@ -10,7 +11,7 @@ use super::{
     Comparison, Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Layer, Member,
     Premise, Shape, Term, The, Write, WriteError, Written,
 };
-use crate::corpus::Draft;
+use crate::corpus::{Draft, Value};
 use std::collections::BTreeSet;
 use std::mem::swap;
 
@@ -49,8 +50,25 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
             Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
         }
         settle_premise(premise)?;
+        // One that asks for a cell and names it nowhere else is one that does
+        // not ask, so each is held to all the cells while they are compared.
+        if let Some((entries, cells)) = given(premise) {
+            for cell in cells {
+                let cell = Value::String(cell);
+                if !entries.iter().any(|(held, _)| *held == cell) {
+                    let blank = Shape::Term(Term::Blank { kind: None });
+                    entries.push((cell, blank));
+                }
+            }
+            entries.sort_by_cached_key(|(cell, _)| format!("{cell:?}"));
+        }
     }
     once(when, &written)?;
+    for held in when.iter_mut() {
+        if let Some((entries, _)) = given(premise_of(held)) {
+            entries.retain(|(_, held)| !matches!(held, Shape::Term(Term::Blank { kind: None })));
+        }
+    }
     // Which side of an `=` is first goes by which of its variables are left.
     for held in when.iter_mut() {
         settle_premise(premise_of(held))?;
@@ -59,6 +77,23 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         super::names::settle(&mut rule.names, &rule.assert);
     }
     Ok(definition)
+}
+
+/// What `premise` asks of the cells of a formula that gives several, and all it
+/// gives.
+fn given(premise: &mut Premise) -> Option<(&mut Vec<(Value, Shape)>, Vec<String>)> {
+    let Premise::Formula(formula) = premise else {
+        return None;
+    };
+    let cells = given_by_name(formula)?;
+    match &mut formula.output {
+        Shape::Record {
+            entries,
+            each: None,
+            rest: None,
+        } => Some((entries, cells)),
+        _ => None,
+    }
 }
 
 /// Says a number with a type as the one the type has for it. One that it has
