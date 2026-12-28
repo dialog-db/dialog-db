@@ -31,6 +31,18 @@ use super::ShapeError;
 /// The operator of a repeat node: a name no text reads as.
 pub(crate) const ROWS: &str = "spread ...";
 
+/// The operator of the node of an element drawn once where a value it shows is
+/// there ([`super::elided`]): a repeat no author wrote. What it shows tells
+/// apart the rows it stands in, as if it stood there plainly
+/// ([`super::assign`]).
+pub(super) const ELEMENT: &str = "spread element";
+
+/// Whether `tree` is the repeat of an element no author wrote as one.
+pub(super) fn is_element(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Application(operator, _)
+        if matches!(&**operator, Syntax::Reference(name) if name == ELEMENT))
+}
+
 /// What a field gathers of the rows of its own level, written `(distinct
 /// ?x)` or `(count ?x)` where a value stands
 /// (`design/views/differential-subscriptions.md`, §3.6): the set of the
@@ -106,6 +118,7 @@ impl Gather {
 /// gathering's.
 fn rows(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Reference(name) if name == ROWS
+        || name == ELEMENT
         || name == Gather::Distinct.operator()
         || name == Gather::Count.operator())
 }
