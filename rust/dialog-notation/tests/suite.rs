@@ -230,6 +230,10 @@ mod laid_families;
 mod landed;
 #[path = "large_picked.rs"]
 mod large_picked;
+#[path = "landed_together.rs"]
+mod landed_together;
+#[path = "landed_words.rs"]
+mod landed_words;
 #[path = "last_installed_goes.rs"]
 mod last_installed_goes;
 #[path = "layer_after_commit.rs"]
