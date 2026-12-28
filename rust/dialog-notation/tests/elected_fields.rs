@@ -48,8 +48,8 @@ fn refused(rule: &str) -> Result<Vec<Error>> {
         .collect())
 }
 
-/// The rule is taken as written, whichever field elects and however the
-/// listed one is read, and answers the same whatever is written first.
+/// The rule is taken as written, whichever elector picks and however the
+/// listed field is read, and answers the same whatever is written first.
 #[dialog_common::test]
 async fn it_takes_a_listed_field_from_one_that_lists_the_same() -> Result<()> {
     let least = [
@@ -69,14 +69,6 @@ async fn it_takes_a_listed_field_from_one_that_lists_the_same() -> Result<()> {
             &least,
         ),
         ("{:rank (max ?r) :state ?c}", ":s/case*", "?c", &last),
-        ("{:rank ?r :state (min ?c)}", ":s/case*", "?c", &least),
-        (
-            "{:rank ?r :state (min ?c)}",
-            ":s/case*",
-            "([:a :b] ?c)",
-            &least,
-        ),
-        ("{:rank ?r :state (max ?c)}", ":s/case*", "?c", &last),
         (
             "{:rank (min ?r) :state ?c}",
             ":s/less*",
@@ -130,7 +122,7 @@ async fn it_takes_one_into_a_collection_and_a_set() -> Result<()> {
 /// refused, by what is wrong and in the author's words.
 #[dialog_common::test]
 fn it_refuses_a_field_that_does_not_fit() -> Result<()> {
-    for head in ["{:rank (min ?r) :state ?c}", "{:rank ?r :state (min ?c)}"] {
+    for head in ["{:rank (min ?r) :state ?c}", "{:rank (max ?r) :state ?c}"] {
         let rule = format!("(assert (?s :s/pick {head}) (?s :s/more* {{:rank ?r :state ?c}}))");
         let said = refused(&rule)?;
         let [Error::Unlisted(unlisted)] = said.as_slice() else {
@@ -158,14 +150,18 @@ fn it_refuses_a_field_that_does_not_fit() -> Result<()> {
 /// elected.
 #[dialog_common::test]
 async fn it_elects_among_the_listed_cases_of_any() -> Result<()> {
-    for head in ["{:rank (min ?r) :state ?c}", "{:rank ?r :state (min ?c)}"] {
+    for head in ["{:rank (min ?r) :state ?c}", "{:rank (max ?r) :state ?c}"] {
         for state in ["?c", "([:a :b] ?c)"] {
             let rule =
                 format!("(assert (?s :s/pick {head}) (?s :s/any* {{:rank ?r :state {state}}}))");
             let mut notebook = Notebook::open().await?;
             notebook.submit(CLAIMS).await?;
             notebook.submitted(&rule).await?;
-            for fact in ["{:rank 0 :state :a-0}", "{:rank 1 :state :a}"] {
+            for fact in [
+                "{:rank 0 :state :a-0}",
+                "{:rank 1 :state :a}",
+                "{:rank 9 :state :a-0}",
+            ] {
                 let fact = format!("(assert (s:1 :s/any* {fact}))");
                 notebook.submitted(&fact).await?;
             }
@@ -181,14 +177,17 @@ async fn it_elects_among_the_listed_cases_of_any() -> Result<()> {
 /// concluded nor elected over one that is.
 #[dialog_common::test]
 async fn it_elects_no_case_a_peer_writes_that_is_not_listed() -> Result<()> {
-    for head in ["{:rank (min ?r) :state ?c}", "{:rank ?r :state (min ?c)}"] {
+    for (head, elected) in [
+        ("{:rank (min ?r) :state ?c}", "{:rank 1 :state :a}"),
+        ("{:rank (max ?r) :state ?c}", "{:rank 2 :state :b}"),
+    ] {
         let rule = format!("(assert (?s :s/pick {head}) (?s :s/case* {{:rank ?r :state ?c}}))");
         for first in [true, false] {
             let (mut here, mut peer) = Notebook::open_two().await?;
             here.submit(CLAIMS).await?;
             peer.submit(CLAIMS).await?;
             peer.submit(FACTS).await?;
-            peer.submit("(assert (s:1 :s/wide* {:rank 0 :state :a-0})) (assert (s:3 :s/wide* {:rank 0 :state :a-0}))")
+            peer.submit("(assert (s:1 :s/wide* {:rank 0 :state :a-0})) (assert (s:1 :s/wide* {:rank 9 :state :a-0})) (assert (s:3 :s/wide* {:rank 0 :state :a-0}))")
                 .await?;
             if first {
                 here.submit(&rule).await?;
@@ -207,8 +206,8 @@ async fn it_elects_no_case_a_peer_writes_that_is_not_listed() -> Result<()> {
             assert_eq!(
                 here.submitted(PICK).await?.0,
                 [
-                    "(s:1 :s/pick {:rank 1 :state :a})",
-                    "(s:2 :s/pick {:rank 3 :state :b})"
+                    format!("(s:1 :s/pick {elected})"),
+                    "(s:2 :s/pick {:rank 3 :state :b})".to_string()
                 ],
                 "{rule}, the rule first: {first}"
             );

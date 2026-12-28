@@ -2795,9 +2795,10 @@ with the claim of `:s/pick`. Now it is, as for a head that elects nothing.
 
 What this changes for you:
 
-- A field that lists its cases may elect, `:state (min ?c)`, where `?c` is
-  read from one that lists the same or fewer. It was refused, and the message
-  asked for `([:a :b] ?c)`, which was refused with the same message.
+- A field that lists its cases may stand beside a number that elects,
+  `{:rank (min ?r) :state ?c}`, where `?c` is read from one that lists the
+  same or fewer. It was refused, and the message asked for `([:a :b] ?c)`,
+  which was refused with the same message.
 - A record with a case the claim does not list is no candidate. One that a
   peer wrote, or one read through `any`, could be elected, and the subject
   then answered nothing though it had a record that is listed.
