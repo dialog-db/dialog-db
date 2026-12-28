@@ -18,7 +18,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const CLAIMS: &str = r#"
     (claim :k/lvl :the xyz.k/lvl :as text)
     (claim :n/v :the xyz.n/v :as integer)
-    (claim :m/tag* :the xyz.m/tag :as text)
+    (claim :m/tag :the xyz.m/tag :as text)
     (claim :k/bump :the xyz.k/bump :as {:subject entity})
     (induce {:when   #{(_ :k/bump! {:subject ?t})}
              :assert #{(?t :k/lvl "high")}})"#;
@@ -204,7 +204,7 @@ async fn it_reports_the_select_a_select_repeats() -> Result<()> {
             let mut document = Document::open().await?;
             let claims = check_forms(
                 &document.analyzer,
-                "(claim :q/v* :the xyz.q/v :as integer)
+                "(claim :q/v :the xyz.q/v :as integer)
                  (claim :o/m :the xyz.o/m :as integer)
                  (claim :o/again :the xyz.o/m :as integer)",
             );
@@ -243,7 +243,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
     let document = Document::open().await?;
     let checked = check_forms(
         &document.analyzer,
-        r#"(claim :q/v* :the xyz.q/v :as integer)
+        r#"(claim :q/v :the xyz.q/v :as integer)
            (assert (x:1 :n/v 1))
            (select (?t :m/tag* ?g))
            (induce {:when   #{(?t :n/v 2)}
@@ -272,6 +272,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
                     Did::Related(meta) => format!("said {} of {}", meta.the, meta.of),
                     Did::Retracted(statement) => format!("retracted {:?}", statement.this),
                     Did::NotStored(statement) => format!("not stored {:?}", statement.this),
+                    Did::NotLast(statement) => format!("not last {:?}", statement.this),
                     Did::Issued(_) => "issued".into(),
                     Did::Installed(kind, entity) => {
                         format!("installed {kind:?} {}", entity.is_some())

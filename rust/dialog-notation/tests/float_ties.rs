@@ -371,7 +371,7 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
         ] {
             let head = head.replace(":j/v*", &format!(":j{at}{order}/v*"));
             let install = format!(
-                "(claim :j{at}{order}/v* :the xyz.j{at}{order}/v :as any)\n(assert ({head}) {body})"
+                "(claim :j{at}{order}/v :the xyz.j{at}{order}/v :as any)\n(assert ({head}) {body})"
             );
             let (_, said) = notebook.submit(&install).await?;
             assert!(
@@ -443,7 +443,7 @@ async fn it_coalesces_a_number_alike_in_either_premise_order() -> Result<()> {
         ])
         .await?;
         let claims = "(claim :a/t :the xyz.a/t :as text)\n(claim :a/n :the xyz.a/n :as natural)\n\
-                      (claim :h/v* :the xyz.h/v :as any)\n(claim :h/w* :the xyz.h/w :as any)";
+                      (claim :h/v :the xyz.h/v :as any)\n(claim :h/w :the xyz.h/w :as any)";
         let read = "(?p :a/t ?t) (?p :a/f (option ?o))";
         for (head, body) in [
             (":h/v*", format!("{read} (?p :a/n ?x) {coalesce}")),
@@ -511,7 +511,7 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(claim :d{at}/v* :the xyz.d{at}/v :as any)\n(deduce {{:when #{{{body}}} :assert #{{(?p :d{at}/v* ?p)}}}})\n\
+                "(claim :d{at}/v :the xyz.d{at}/v :as any)\n(deduce {{:when #{{{body}}} :assert #{{(?p :d{at}/v* ?p)}}}})\n\
                  (claim :c{at}/k :the demo.c{at}/k :as {{:x entity}})
                  (assert (?p :c{at}/k {{:x ?p}}) {body})"
             ))
@@ -567,7 +567,7 @@ async fn it_reads_a_decimal_as_the_float_nearest_it_in_every_premise_order() -> 
             let name = format!("j{at}{order}");
             let (_, said) = notebook
                 .submit(&format!(
-                    "(claim :{name}/v* :the xyz.{name}/v :as any)\n\
+                    "(claim :{name}/v :the xyz.{name}/v :as any)\n\
                      (assert (?p :{name}/v* ?p) {body})\n\
                      (claim :{name}/k :the xyz.{name}/k :as {{:x entity}})
                      (assert (?p :{name}/k {{:x ?p}}) {body})"
@@ -601,7 +601,7 @@ async fn it_concludes_the_float_a_concept_reads_and_a_fallback_as_written() -> R
     let k = "9007199254740993";
     let (_, said) = notebook
         .submit(&format!(
-            "(claim :a/t :the xyz.a/t :as text)\n(claim :h/v* :the xyz.h/v :as any)\n\
+            "(claim :a/t :the xyz.a/t :as text)\n(claim :h/v :the xyz.h/v :as any)\n\
              (claim :k/d :the xyz.k/d :as {{:x entity :v any}})\n\
              (assert (?p :k/d {{:x ?p :v ?v}}) (?p :a/f ?v) (?v = {k}))\n\
              (deduce {{:when #{{(?p :a/f ?v) (?v = {k})}} :assert #{{(?p :h/v* ?v)}}}})"
@@ -681,7 +681,7 @@ async fn it_joins_no_natural_with_the_float_nearest_it_through_an_entity() -> Re
             let mut notebook = Notebook::open().await?;
             for line in [
                 "(claim :c/n :the mt.c/n :as natural)\n(claim :c/f :the mt.c/f :as float)\n\
-                 (claim :c/on :the mt.c/on :as entity)\n(claim :r/k* :the mt.r/k :as natural)"
+                 (claim :c/on :the mt.c/on :as entity)\n(claim :r/k :the mt.r/k :as natural)"
                     .to_string(),
                 format!(
                     "(assert (c:3 :c/n {natural}))\n(assert (c:3 :c/f 9007199254740992.0))\n\
@@ -724,9 +724,9 @@ async fn it_ranks_a_whole_number_beside_a_fraction_on_a_cycle_too() -> Result<()
                     }
                     let mut notebook = Notebook::open().await?;
                     let mut lines = vec![format!(
-                        "(claim :k/r* :the mn.k/r :as {typed})\n(claim :c/up* :the mn.c/up :as entity)\n\
-                         (claim :o/e* :the mn.o/e :as any)\n(claim :o/max* :the mn.o/max :as any)\n\
-                         (claim :o/min* :the mn.o/min :as any)"
+                        "(claim :k/r :the mn.k/r :as {typed})\n(claim :c/up :the mn.c/up :as entity)\n\
+                         (claim :o/e :the mn.o/e :as any)\n(claim :o/max :the mn.o/max :as any)\n\
+                         (claim :o/min :the mn.o/min :as any)"
                     )];
                     if cycle {
                         lines.push("(assert (?x :k/r* ?v) (?x :c/up* ?y) (?y :k/r* ?v))".into());

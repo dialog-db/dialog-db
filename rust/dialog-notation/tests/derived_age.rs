@@ -35,7 +35,7 @@ const COUNT: &str = "
 /// The same, of the items that have a tag, whatever it is.
 const TAGGED: &str = r#"
 (claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :grocery/tag* :the demo.grocery/tag :as text)
+(claim :grocery/tag :the demo.grocery/tag :as text)
 (claim :grocery/total :the demo.grocery/total :as natural)
 (assert (item:a :grocery/shop shop:x)) (assert (item:a :grocery/tag* "m"))
 (assert (item:b :grocery/shop shop:x)) (assert (item:b :grocery/tag* "m"))
@@ -88,7 +88,7 @@ const MILK: &str = "(select (item:milk :grocery/label ?l))";
 
 /// The greatest bid is the best one.
 const BIDS: &str = "
-(claim :grocery/bid* :the demo.grocery/bid :as natural)
+(claim :grocery/bid :the demo.grocery/bid :as natural)
 (claim :grocery/best :the demo.grocery/best :as natural)
 (assert (item:milk :grocery/bid* 5))
 (assert (item:milk :grocery/bid* 9))

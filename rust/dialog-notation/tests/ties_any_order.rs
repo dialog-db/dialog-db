@@ -39,7 +39,7 @@ const TYPES: [(&str, &str); 8] = [
 fn claims() -> String {
     let mut claims = String::from(
         "(claim :app/button :the xyz.app/button :as {:html any}) (claim :c/label :the xyz.c/label :as text)
-         (claim :c/s* :the xyz.c/s :as text)",
+         (claim :c/s :the xyz.c/s :as text)",
     );
     for (name, kind) in TYPES {
         claims.push_str(&format!(
@@ -844,7 +844,7 @@ fn it_refuses_a_tie_alike_whichever_claim_came_first() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_an_accepted_tie_once_a_peers_claim_arrives() -> Result<()> {
     let (mut here, mut there) = Notebook::open_two().await?;
-    let shared = "(claim :c/tag* :the xyz.c/tag :as text) (claim :out/a* :the xyz.out/a :as any)";
+    let shared = "(claim :c/tag :the xyz.c/tag :as text) (claim :out/a :the xyz.out/a :as any)";
     here.submit(&format!("{shared} {}", TWO[1])).await?;
     here.submit(
         "(assert (?c :out/a* ?b) (?c :d/x ?a) (?c :c/tag* (count ?b)) (?a = ?b))
@@ -884,7 +884,7 @@ async fn it_keeps_an_accepted_tie_once_a_peers_claim_arrives() -> Result<()> {
 fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
     let claims = "(claim :w/any :the mt.w/any :as any) (claim :w/text :the mt.w/text :as text)
          (claim :w/one :the mt.w/one :as keyword) (claim :w/n :the mt.w/n :as natural)
-         (claim :w/out* :the mt.w/out :as any)";
+         (claim :w/out :the mt.w/out :as any)";
     for body in [
         ["(?t :w/any (text ?v))", "(?v = :done)", "(?t :w/one ?k)"],
         ["(?t :w/text ?v)", "(?v = ?w)", "(?t :w/one ?w)"],
@@ -954,14 +954,15 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
             continue;
         }
         let found = refusal(&analyzer, &document)?;
-        let Some((Error::Refused(_), message)) = found else {
+        let Some((Error::Unsupported(_), message)) = found else {
             bail!("{document}: {found:?}");
         };
         said.insert(renamed(&message, &as_written));
     }
     assert_eq!(said.len(), 1, "{said:#?}");
     assert!(
-        said.iter().all(|said| said.contains("read ?a as a float")),
+        said.iter()
+            .all(|said| said.contains("({:of ?a :with 1} math-sum ?b) reads 1.5 as integer")),
         "{said:?}"
     );
 
@@ -1008,14 +1009,15 @@ fn it_names_a_variable_called_as_a_column_is() -> Result<()> {
         }
         let document = format!("(select {})", order.join(" "));
         let found = refusal(&analyzer, &document)?;
-        let Some((Error::Refused(_), message)) = found else {
+        let Some((Error::Unsupported(_), message)) = found else {
             bail!("{document}: {found:?}");
         };
         said.insert(message);
     }
     assert_eq!(said.len(), 1, "{said:#?}");
     assert!(
-        said.iter().all(|said| said.contains("read ?c0 as a float")),
+        said.iter()
+            .all(|said| said.contains("({:of ?c0 :with 1} math-sum ?c3) reads 1.5 as integer")),
         "{said:?}"
     );
     Ok(())

@@ -19,9 +19,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// The collection, the concept reading it at every key, a to-do and the
 /// rule reading the collection into `todo/done`.
 const READER: &str = r#"
-(claim :list/item* :the xyz.list.item :as {text entity})
+(claim :list/item :the xyz.list.item :as {text entity})
 (claim :todo/title :the xyz.todo/title :as text)
-(claim :list/keyed* :the xyz.list/keyed :as {:key text :member entity})
+(claim :list/keyed :the xyz.list/keyed :as {:key text :member entity})
 (assert (?l :list/keyed* {:key ?k :member ?r})
   (?l :list/item* {?k ?r}))
 (claim :todo/done :the xyz.todo/done :as text)
@@ -40,9 +40,9 @@ const CONCLUDER: &str = r#"
 
 /// [`READER`] reading the collection by a text key.
 const READER_AT_KEY: &str = r#"
-(claim :list/item* :the xyz.list.item :as {text entity})
+(claim :list/item :the xyz.list.item :as {text entity})
 (claim :todo/title :the xyz.todo/title :as text)
-(claim :list/keyed* :the xyz.list/keyed :as {:key text :member entity})
+(claim :list/keyed :the xyz.list/keyed :as {:key text :member entity})
 (assert (?l :list/keyed* {:key ?k :member ?r})
   (?l :list/item* {?k ?r}))
 (claim :todo/done :the xyz.todo/done :as text)
@@ -53,9 +53,9 @@ const READER_AT_KEY: &str = r#"
 
 /// [`READER`] reading the collection optionally.
 const READER_OPTIONAL: &str = r#"
-(claim :list/item* :the xyz.list.item :as {text entity})
+(claim :list/item :the xyz.list.item :as {text entity})
 (claim :todo/title :the xyz.todo/title :as text)
-(claim :list/keyed* :the xyz.list/keyed :as {:key text :member entity})
+(claim :list/keyed :the xyz.list/keyed :as {:key text :member entity})
 (assert (?l :list/keyed* {:key ?k :member ?r})
   (?l :list/item* {?k ?r}))
 (claim :todo/done :the xyz.todo/done :as text)
@@ -180,7 +180,7 @@ async fn a_negation_cycle_closed_by_a_reader_after_the_concluder_is_set_aside() 
     submitted(&mut notebook, UNRELATED).await?;
     submitted(
         &mut notebook,
-        r#"(claim :list/item* :the xyz.list.item :as {text entity})
+        r#"(claim :list/item :the xyz.list.item :as {text entity})
            (claim :todo/title :the xyz.todo/title :as text)
            (claim :todo/done :the xyz.todo/done :as text)"#,
     )
@@ -206,7 +206,7 @@ async fn a_negation_cycle_a_peer_closes_through_a_keyed_read_is_set_aside() -> R
     submitted(&mut main, READER).await?;
     submitted(
         &mut other,
-        r#"(claim :list/item* :the xyz.list.item :as {text entity})
+        r#"(claim :list/item :the xyz.list.item :as {text entity})
            (claim :todo/title :the xyz.todo/title :as text)
            (claim :todo/done :the xyz.todo/done :as text)"#,
     )
@@ -249,10 +249,10 @@ async fn a_negation_cycle_through_a_named_relation_is_set_aside() -> Result<()> 
     submitted(&mut notebook, UNRELATED).await?;
     submitted(
         &mut notebook,
-        r#"(claim :list/item* :the xyz.list.item :as {text entity})
-           (claim :list/next* :the xyz.list/next :as entity)
+        r#"(claim :list/item :the xyz.list.item :as {text entity})
+           (claim :list/next :the xyz.list/next :as entity)
            (claim :todo/title :the xyz.todo/title :as text)
-           (claim :list/keyed* :the xyz.list/keyed :as {:key text :member entity})
+           (claim :list/keyed :the xyz.list/keyed :as {:key text :member entity})
            (assert (?l :list/keyed* {:key ?k :member ?r})
              (?l :list/item* {?k ?r}))
            (claim :todo/done :the xyz.todo/done :as text)
@@ -279,7 +279,7 @@ async fn a_recursion_through_a_named_relation_reaches_its_fixpoint() -> Result<(
     let mut notebook = Notebook::open().await?;
     submitted(
         &mut notebook,
-        r#"(claim :list/member* :the xyz.list/member :as entity)
+        r#"(claim :list/member :the xyz.list/member :as entity)
            (claim :list/next :the xyz.list/next :as entity)
            (assert (list:a :list/member* todo:a))
            (assert (list:a :list/next list:b))
@@ -339,10 +339,10 @@ async fn identities(notebook: &mut Notebook) -> Result<[Vec<String>; 3]> {
 #[dialog_common::test]
 async fn it_reports_a_rule_set_aside_under_its_stored_identity() -> Result<()> {
     const CLAIMS: &str = r#"
-(claim :doc/tags* :the xyz.doc.tags :as {text text})
+(claim :doc/tags :the xyz.doc.tags :as {text text})
 (claim :doc/label :the xyz.doc/label :as text)
 (claim :doc/key :the xyz.doc/key :as text)
-(claim :doc/seen* :the xyz.doc/seen :as text)
+(claim :doc/seen :the xyz.doc/seen :as text)
 "#;
     const A: &str = r#"
 (assert (?d :doc/tags* {?key ?label})
