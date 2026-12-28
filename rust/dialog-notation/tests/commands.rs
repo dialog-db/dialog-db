@@ -1016,9 +1016,13 @@ async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named(
 async fn it_sends_a_payload_bound_whole() -> Result<()> {
     let requests = r#"(claim :grocery/request :the demo.grocery/request
                         :as {:item entity})
-                      ; A request toggles its item: its payload is sent whole.
+                      (claim :grocery/sent :the demo.grocery/sent :as boolean)
+                      ; A request toggles its item, once: its payload is sent
+                      ; whole.
                       (effect (?request :grocery/request* ?payload)
                         @name :grocery/requested
+                        (unless (?request :grocery/sent true))
+                        (assert (?request :grocery/sent true))
                         (assert (:grocery/toggle! ?payload)))"#;
     let relations = relations(&format!("{GROCERY}\n{requests}"))?;
     assert_eq!(

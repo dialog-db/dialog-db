@@ -116,12 +116,15 @@ An effect may also read stored relations and no command. It runs when all its co
 
 (effect (?item :grocery/done true)
   (?item :grocery/shop ?shop)
+  (unless (?item :grocery/last-shop ?shop))
   (assert (?item :grocery/last-shop ?shop)))
 ```
 
-It makes no difference which came first, the tick or the shop.
+It makes no difference which came first, the tick or the shop. The `unless` says when there is nothing left to do: once the shop is written down, the conditions no longer match.
 
-An effect usually writes something that ends the match, or reads a command, which is gone after its turn. So "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its conditions match again after each flip:
+Every effect has to end its match in one of three ways. It reads a command, which is gone after its turn. It retracts something it reads. Or it has an `unless` for what it writes. One that does none of them would act on the same match for good, so the commit fails and the error names the match.
+
+So "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its conditions match again after each flip:
 
 ```clj
 (effect (?item :grocery/done ?done)

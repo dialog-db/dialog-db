@@ -1109,10 +1109,13 @@ pub(super) async fn still_holds(
         trigger,
         matches,
     } = acted;
-    // Of each variable but those named here, for a blank, or by the engine,
-    // for the cell a retraction reads (`app.x/y#0`): neither is said in the
-    // effect. A variable of a stored rule is `#0`.
-    let is_said = |name: &str| !name.contains(['~', '#']) || name.starts_with('#');
+    // Of each variable but those named by the engine, for a blank a trigger
+    // reads (`~is#0`), for a row of a query (`~is`) or for the cell a
+    // retraction reads (`app.x/y#0`): none is said in the effect. A variable of
+    // a stored rule is `#0`, and one of a rule being installed may be `~0`.
+    let is_said = |name: &str| {
+        name.starts_with('#') || !(name.contains('#') || matches!(name, "~of" | "~is"))
+    };
     let bound = |matched: &Match| -> Vec<(String, Value)> {
         let variables = matched.environment();
         let mut bound: Vec<_> = variables
@@ -1140,11 +1143,9 @@ pub(super) async fn still_holds(
             return Ok(Holding::Unread(evaluation(rule, SETTLED, error)?));
         }
     };
-    if now.is_empty() {
-        return Ok(Holding::Nothing);
-    }
-    let now: HashSet<_> = now.iter().map(bound).collect();
-    let held = matches.iter().find(|matched| now.contains(&bound(matched)));
+    // Said by the match read now: it names what the effect reads as a blank.
+    let acted: HashSet<_> = matches.iter().map(bound).collect();
+    let held = now.iter().find(|matched| acted.contains(&bound(matched)));
     Ok(match held {
         Some(matched) => Holding::Match(trigger.facts(matched)),
         None => Holding::Nothing,

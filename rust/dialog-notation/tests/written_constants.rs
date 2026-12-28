@@ -66,12 +66,14 @@ async fn it_elects_among_the_values_of_a_written_constants_kind_in_every_form() 
                         "(claim :k/v :the xyz.k/v :as {{:g any}})
                              (assert (?t :k/v {{:g ?g}}) (?t :c/go ?g) {read})"
                     ),
-                    format!("(effect {read} @name :app/h (assert (?t :out/head* true)))"),
+                    format!(
+                        "(effect {read} @name :app/h (unless (?t :out/head* true)) (assert (?t :out/head* true)))"
+                    ),
                     format!(
                         "(effect (?t :c/go! ?g) @name :app/e {read} (assert (?t :out/effect* true)))"
                     ),
                     format!(
-                        "(induce {{:when #{{(?t :c/go ?g) {read}}} :assert #{{(?t :out/induce* true)}}}})"
+                        "(induce {{:when #{{(?t :c/go ?g) {read} (unless (?t :out/induce* true))}} :assert #{{(?t :out/induce* true)}}}})"
                     ),
                     "(assert (t:1 :c/go 1)) (assert (t:1 :c/go! 1))".to_string(),
                 ] {
@@ -169,7 +171,8 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
                          (assert (?t :k/v{at} {{:t ?t}}) {read})
                          (effect (?t :c/go! ?g) @name :app/e{at} {read}
                            (assert (?t :out/effect{at}* true)))
-                         (induce {{:when #{{(?t :c/go ?g) {read}}}
+                         (induce {{:when #{{(?t :c/go ?g) {read}
+                                            (unless (?t :out/induce{at}* true))}}
                                    :assert #{{(?t :out/induce{at}* true)}}}})"
                     );
                     selects.push(format!("(select {read})"));

@@ -157,7 +157,7 @@ where
     let [why] = why.as_slice() else {
         anyhow::bail!("one is set aside: {why:?}");
     };
-    for said in ["(i:milk app.g/title \"Milk\")", "holds as before", "unless"] {
+    for said in ["(i:milk app.g/title", "holds as before", "unless"] {
         assert!(why.contains(said), "{said}: {why}");
     }
     Ok(())

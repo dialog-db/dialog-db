@@ -564,7 +564,7 @@ where
          (claim :todo/asked :the app.todo/asked :as boolean)
          (claim :todo/count :the app.todo/count :as integer)
          (effect (assert (?t :todo/label ?n)) (?t :todo/title ?n) (?t :todo/status true)
-            (unless (?t :todo/hidden true)))
+            (unless (?t :todo/hidden true)) (unless (?t :todo/label _)))
          (effect (?t :todo/asked true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
             (assert (?t :todo/count ?m)) (retract (?t :todo/asked true)))",
     )
@@ -596,7 +596,11 @@ where
         .await?;
     desk.apply("(assert (todo:4 :todo/status true))").await?;
     desk.apply("(retract (todo:4 :todo/hidden true))").await?;
-    assert!(label(&mut desk, "todo:4").await?.is_empty());
+    assert_eq!(
+        label(&mut desk, "todo:4").await?,
+        ["(todo:4 :todo/label \"d\")"],
+        "a guard that is lifted completes the match"
+    );
     assert_eq!(label(&mut desk, "todo:1").await?, edited);
 
     let counted = "(select (todo:1 :todo/count ?n))";
@@ -680,8 +684,11 @@ where
             _ => None,
         })
         .collect();
-    desk.apply("(effect (?t :todo/status true) (?t :todo/count _) (assert (?t :todo/seen true)))")
-        .await?;
+    desk.apply(
+        "(effect (?t :todo/status true) (?t :todo/count _) (unless (?t :todo/seen true))
+            (assert (?t :todo/seen true)))",
+    )
+    .await?;
     desk.apply("(assert (todo:1 :todo/status true))").await?;
     assert_eq!(
         desk.rows("(select (todo:1 :todo/status ?s))").await?,
@@ -720,7 +727,8 @@ where
     let mut desk = Desk::new(operator, branch)?;
     desk.apply(CLAIMS).await?;
     let older = "(induce {:on :todo/title
-        :when #{(?todo :todo/title _) (?todo :todo/status true)}
+        :when #{(?todo :todo/title _) (?todo :todo/status true)
+                (unless (?todo :todo/seen true))}
         :assert #{(?todo :todo/seen true)}} @name :app.todo/titled)";
     let old = desk.install(older).await?;
     desk.apply("(assert (todo:1 :todo/title \"a\"))").await?;
@@ -745,7 +753,8 @@ where
         "(claim :todo/ready :the app.todo/ready :as {:title text})
          (claim :todo/label :the app.todo/label :as text)
          (assert (?t :todo/ready {:title ?n}) (?t :todo/title ?n) (?t :todo/status true))
-         (effect (?t :todo/ready {:title ?n}) (assert (?t :todo/label ?n)))",
+         (effect (?t :todo/ready {:title ?n}) (unless (?t :todo/label _))
+            (assert (?t :todo/label ?n)))",
     )
     .await?;
     let label = async |desk: &mut Desk<S>, todo: &str| {

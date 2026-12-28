@@ -264,6 +264,7 @@ async fn it_waits_for_all_it_reads() -> Result<()> {
 
 (effect (?item :grocery/done true)
   (?item :grocery/shop ?shop)
+  (unless (?item :grocery/last-shop ?shop))
   (assert (?item :grocery/last-shop ?shop)))
 "#;
     let mut notebook = Notebook::open().await?;
