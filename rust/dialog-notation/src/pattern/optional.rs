@@ -5,7 +5,7 @@
 //! says so where it writes the variable, by the same mark:
 //!
 //! ```clj
-//! (concept (?f :syntax-expansion* `(assert (?p :app/name ?name
+//! (assert (?f :syntax-expansion* `(assert (?p :app/name ?name
 //!                                              :app/nick (option ?nick))))
 //!   (?f :syntax-form `(app/person ?p {:name ?name :nick (option ?nick)})))
 //! ```

@@ -21,7 +21,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 async fn open() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit("(claim (:t/pair any) :xyz.t/pair) (claim (:t/first any) :xyz.t/first)")
+        .submit("(claim :t/pair :the xyz.t/pair :as any) (claim :t/first :the xyz.t/first :as any)")
         .await?;
     notebook
         .submit("(assert (x:tuple :t/pair [1 2 3]))")
@@ -45,8 +45,8 @@ async fn it_refuses_unquoted_parentheses_as_data() -> Result<()> {
         "(select (?x :t/pair (?a ... ?more)))",
         "(select (?x :t/pair (... ?all)))",
         "(select (?x :t/pair [(?a ?b) ?c]))",
-        "(deduce (?x :t/first ?more) (?x :t/pair (_ ... ?more)))",
-        "(deduce (?x :t/first (?a ?b)) (?x :t/pair [?a ?b _]))",
+        "(assert (?x :t/first ?more) (?x :t/pair (_ ... ?more)))",
+        "(assert (?x :t/first (?a ?b)) (?x :t/pair [?a ?b _]))",
     ] {
         let refusal = notebook
             .submit(document)
@@ -114,9 +114,9 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(
-                "(claim (:t/g any) :xyz.t/g) (claim (:t/k any) :xyz.t/k) \
-                 (claim (:t/p any) :xyz.t/p) (claim (:o/u any) :xyz.o/u) \
-                 (deduce (?g :o/u (list ?v :by ?k)) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
+                "(claim :t/g :the xyz.t/g :as any) (claim :t/k :the xyz.t/k :as any) \
+                 (claim :t/p :the xyz.t/p :as any) (claim :o/u :the xyz.o/u :as any) \
+                 (assert (?g :o/u (list ?v :by ?k)) (?x :t/g ?g) (?x :t/k ?k) (?x :t/p ?v))",
             )
             .await?;
         for (at, item) in items.iter().enumerate() {

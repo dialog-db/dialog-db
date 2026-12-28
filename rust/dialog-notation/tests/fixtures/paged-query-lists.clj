@@ -1,14 +1,14 @@
 ; Two lists that join paged-query.clj: each brings the rule that joins
 ; its members, the view its list names for its rows, and that view.
 
-(claim (:todo/title text) :xyz.todo/title)
+(claim :todo/title :the xyz.todo/title :as text)
 
 ; A to-do joins the list list:todos under its title, drawn by todo/row.
-(deduce (list:todos :list/item* {?title ?t})
+(assert (list:todos :list/item* {?title ?t})
   (?t :todo/title ?title))
 (assert (list:todos :list/view "todo/row"))
 
-(claim (:todo/row {:html any}) :xyz.todo/row)
+(claim :todo/row :the xyz.todo/row :as {:html any})
 (view/html (?t :todo/row ?row)
   (?t :todo/title ?title)
   (?row = [:li ?title]))
@@ -18,15 +18,15 @@
 ; time is written as text that sorts as the time does, zero-padded,
 ; `"0020"`, as a chat's log keys its messages by a position that sorts
 ; as they were posted.
-(claim (:message/at text) :xyz.message/at)
-(claim (:message/body text) :xyz.message/body)
+(claim :message/at :the xyz.message/at :as text)
+(claim :message/body :the xyz.message/body :as text)
 
 ; A message joins list:messages under its time, drawn by message/row.
-(deduce (list:messages :list/item* {?at ?m})
+(assert (list:messages :list/item* {?at ?m})
   (?m :message/at ?at))
 (assert (list:messages :list/view "message/row"))
 
-(claim (:message/row {:html any}) :xyz.message/row)
+(claim :message/row :the xyz.message/row :as {:html any})
 (view/html (?m :message/row ?row)
   (?m :message/at ?at :message/body ?body)
   (?row = [:p [:time ?at] " " ?body]))

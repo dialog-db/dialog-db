@@ -18,9 +18,9 @@ use rkyv::{
 
 use crate::nodes::{Preload, Read};
 use crate::{
-    DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest, NodeBody,
-    NoveltyOp, PersistentNode, Prefetch, Reading, SearchOptions, SearchResult, TreeDifference,
-    TreeWalker, Value, into_owned,
+    Change, DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest,
+    NodeBody, NoveltyOp, PersistentNode, Prefetch, Reading, Relevance, SearchOptions, SearchResult,
+    TreeDifference, TreeWalker, Value, Wanted, into_owned,
 };
 use dialog_capability::{Provider, Subject};
 
@@ -637,11 +637,14 @@ where
     /// [`KeyHandle`](crate::KeyHandle) instead of the typed `Key`: warm
     /// leaves' entries borrow the memoized decoded-keys arena with no
     /// per-entry key copy. For consumers that work directly on the raw key
-    /// bytes (the fact scan paths).
-    pub fn stream_range_handles<R, Env>(
+    /// bytes (the fact scan paths). Subtrees that hold no key `sought` is
+    /// after ([`Relevance`]) are passed over, not read; `()` is after every
+    /// key.
+    pub fn stream_range_handles<R, Env, Sought>(
         &self,
         range: R,
         storage: &Env,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<crate::KeyHandle, Value>, DialogSearchTreeError>>
     + ConditionalSend
     where
@@ -649,11 +652,13 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
         R: RangeBounds<Key> + ConditionalSend,
+        Sought: Relevance,
     {
         TreeWalker::<Key, Value>::new(self.stored_root().cloned()).stream_handles(
             range,
             storage,
             self.reading.clone(),
+            sought,
         )
     }
 
@@ -681,10 +686,11 @@ where
 
     /// [`stream_range_handles`](Self::stream_range_handles) in reverse, as
     /// [`stream_range_reverse`](Self::stream_range_reverse) reads.
-    pub fn stream_range_handles_reverse<R, Env>(
+    pub fn stream_range_handles_reverse<R, Env, Sought>(
         &self,
         range: R,
         storage: &Env,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<crate::KeyHandle, Value>, DialogSearchTreeError>>
     + ConditionalSend
     where
@@ -692,11 +698,13 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
         R: RangeBounds<Key> + ConditionalSend,
+        Sought: Relevance,
     {
         TreeWalker::<Key, Value>::new(self.stored_root().cloned()).stream_handles_reverse(
             range,
             storage,
             self.reading.clone(),
+            sought,
         )
     }
 
@@ -784,18 +792,53 @@ where
         Value: PartialEq + ConditionalSync,
         D: ConditionalSync,
     {
+        self.compare_within(
+            other,
+            scope,
+            self_storage,
+            other_storage,
+            prefetch,
+            Wanted::Difference,
+        )
+    }
+
+    /// The changes [`differentiate_within_with`](Self::differentiate_within_with)
+    /// streams, or, of `wanted` [`Additions`](Wanted::Additions), those that
+    /// add what `other` holds to this tree. One function, so a caller that
+    /// is asked for either has one stream of them.
+    pub fn compare_within<'a, Env>(
+        &'a self,
+        other: &'a Self,
+        scope: &'a [core::ops::RangeInclusive<Key>],
+        self_storage: &'a Env,
+        other_storage: &'a Env,
+        prefetch: Prefetch,
+        wanted: Wanted,
+    ) -> impl Differential<Key, Value> + ConditionalSend + 'a
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Key: ConditionalSync,
+        Value: PartialEq + ConditionalSync,
+        D: ConditionalSync,
+    {
         async_stream::try_stream! {
-            let difference = TreeDifference::compute_within_with(
+            let difference = TreeDifference::compute_wanted(
                 self,
                 other,
-                self_storage,
-                other_storage,
+                (self_storage, other_storage),
                 scope,
                 prefetch,
+                wanted,
             )
             .await?;
             for await change in difference.changes_within(scope) {
-                yield change?;
+                // Looked at where it lies: to take it out first would move
+                // every change of a pull once more.
+                if wanted == Wanted::Difference || !matches!(change, Ok(Change::Remove(_))) {
+                    yield change?;
+                }
             }
         }
     }

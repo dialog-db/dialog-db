@@ -50,6 +50,10 @@ mod check_state;
 mod claim_spelling;
 #[path = "claim_takes.rs"]
 mod claim_takes;
+#[path = "claimed_names.rs"]
+mod claimed_names;
+#[path = "claimed_names_cost.rs"]
+mod claimed_names_cost;
 #[path = "closure.rs"]
 mod closure;
 #[path = "collection_member.rs"]
@@ -68,10 +72,14 @@ mod conformance;
 mod core_form;
 #[path = "core_writes.rs"]
 mod core_writes;
+#[path = "counts_in_layers.rs"]
+mod counts_in_layers;
 #[path = "cycle_beside_number.rs"]
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "declared_names.rs"]
+mod declared_names;
 #[path = "deep_chain.rs"]
 mod deep_chain;
 #[path = "deep_keyed_chain.rs"]
@@ -106,6 +114,8 @@ mod election;
 mod engine_rules;
 #[path = "equalities.rs"]
 mod equalities;
+#[path = "evaluation_trips.rs"]
+mod evaluation_trips;
 #[path = "every_problem.rs"]
 mod every_problem;
 #[path = "fallback_types.rs"]
@@ -124,6 +134,8 @@ mod float_members;
 mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
+#[path = "folds_over_the_head.rs"]
+mod folds_over_the_head;
 #[path = "form_values.rs"]
 mod form_values;
 #[path = "forms.rs"]
@@ -136,10 +148,28 @@ mod fresh;
 mod gaps;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "guarded_cases.rs"]
+mod guarded_cases;
+#[path = "guide_adapting.rs"]
+mod guide_adapting;
+#[path = "guide_channels.rs"]
+mod guide_channels;
+#[path = "guide_commands.rs"]
+mod guide_commands;
+#[path = "guide_converging.rs"]
+mod guide_converging;
 #[path = "guide_definitions.rs"]
 mod guide_definitions;
+#[path = "guide_layers.rs"]
+mod guide_layers;
 #[path = "guide_macros.rs"]
 mod guide_macros;
+#[path = "guide_model.rs"]
+mod guide_model;
+#[path = "guide_sharing.rs"]
+mod guide_sharing;
+#[path = "guide_view.rs"]
+mod guide_view;
 #[path = "h2_review.rs"]
 mod h2_review;
 #[path = "handlers.rs"]
@@ -226,10 +256,14 @@ mod live;
 mod live_equal_rows;
 #[path = "live_in_layers.rs"]
 mod live_in_layers;
+#[path = "live_recursion_in_layers.rs"]
+mod live_recursion_in_layers;
 #[path = "lone_of_member.rs"]
 mod lone_of_member;
 #[path = "lower.rs"]
 mod lower;
+#[path = "made_numbers.rs"]
+mod made_numbers;
 #[path = "many_negated.rs"]
 mod many_negated;
 #[path = "match_bound.rs"]
@@ -384,12 +418,16 @@ mod shared_reads;
 mod signature;
 #[path = "sized.rs"]
 mod sized;
+#[path = "sized_conclusions.rs"]
+mod sized_conclusions;
 #[path = "sized_members.rs"]
 mod sized_members;
 #[path = "sized_numbers.rs"]
 mod sized_numbers;
 #[path = "star.rs"]
 mod star;
+#[path = "star_at_use.rs"]
+mod star_at_use;
 #[path = "store.rs"]
 mod store;
 #[path = "stored_pick.rs"]

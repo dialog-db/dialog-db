@@ -16,12 +16,12 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const FACTS: &str = r#"
-(claim (:a/t text) :xyz.a/t)
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/n8 natural8) :xyz.a/n8)
-(claim (:a/b boolean) :xyz.a/b)
-(claim (:k/r any) :xyz.k/r)
-(claim (:o/v any) :xyz.o/v)
+(claim :a/t :the xyz.a/t :as text)
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/n8 :the xyz.a/n8 :as natural8)
+(claim :a/b :the xyz.a/b :as boolean)
+(claim :k/r :the xyz.k/r :as any)
+(claim :o/v :the xyz.o/v :as any)
 (assert (x:1 :a/t "a"))
 (assert (x:1 :a/n 3))
 (assert (x:1 :k/r {:m 1}))
@@ -136,7 +136,7 @@ async fn it_answers_alike_whichever_fact_a_select_shows() -> Result<()> {
             let body = order.join(" ");
             let ask = Some("(select (?p :o/v ?v))");
             let mut forms = vec![
-                (format!("(deduce (?p :o/v true) {body})"), ask),
+                (format!("(assert (?p :o/v true) {body})"), ask),
                 (
                     format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v true)}}}})"),
                     ask,

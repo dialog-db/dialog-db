@@ -328,7 +328,7 @@ mod load;
 pub use load::Load;
 
 /// Errors that can occur during archive operations.
-#[derive(Debug, Error, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Error, serde::Serialize, serde::Deserialize)]
 pub enum ArchiveError {
     /// The request was not authorized.
     ///
