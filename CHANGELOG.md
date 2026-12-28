@@ -3476,6 +3476,47 @@ What this changes for you:
 
 Why: which children take writes is known before any of them is read.
 
+### Breaking: a relation and the collection entry under its name are read alike
+
+[#1294](https://github.com/dialog-db/dialog-db/pull/1294), for
+[#1082](https://github.com/dialog-db/dialog-db/issues/1082).
+
+`todo/tag` and the entry `"tag"` of the collection `:todo/meta*` are one
+fact under two names. A read under either name now answers the facts
+written, what the rules concluding the relation derive and what the rules
+concluding the collection derive: at the top, in a rule's body, under
+`unless`, in a subscription and in a rule that fires on a commit. Most
+reads found the rules of the one name they were written with, and nothing
+said that rows were missing.
+
+What this changes for you:
+
+- A read of a collection at a variable key, `(?t :todo/meta* {?k ?v})`, also
+  answers the relations of its domain that rules derive one by one, each
+  under its key. A read of `todo/tag` also answers the entries a rule of the
+  collection concludes under `"tag"`. Counts, sums and `unless` over either
+  see those rows too.
+- A value that rules of both names derive is one row.
+- A rule that fires on `todo/tag` fires where a rule of the collection
+  derives it, and a subscription to either follows the rules of both.
+- A rule can read its own conclusion under the other name: one concluding
+  `todo/tag` from a read of every entry of the collection does. Where it only
+  adds facts it is a recursion and answers. Where the loop goes through an
+  `unless`, or types the relation twice, a rule of it is set aside or refused
+  as on any such loop, and reported under `dialog.rule/quarantined`. So a
+  program that answered can lose a rule: one that reads an entry as an
+  integer and concludes the same relation as a text, for example.
+- A collection with a loop through one entry is still told apart by its
+  entries, so a negation from one entry to another of it sets no rule aside.
+- `rule::statement::Reach` has `filed_under`, which gives the index keys the
+  rules of a relation or a collection lie under, and `of_entries`.
+  `DeductiveRule::facing` gives a rule of one name as a rule of the other.
+- `ProgramAnalysis::reads_derived` asks one question of a relation or a
+  collection, whether a rule derives it, where it asked one of each.
+
+Why: what a read answered depended on which of two names the reader and the
+author of a rule had picked for one fact.
+
 ### A report on the rules says which layer it could not read
 
 [#1808](https://github.com/dialog-db/dialog-db/pull/1808), for [#1637](https://github.com/dialog-db/dialog-db/issues/1637).
@@ -9009,47 +9050,6 @@ to, and what is sent is what the `coalesce` gives.
   retracted.
 - Nothing is rewritten. An older build reads the new rule, and a row whose
   value does not fit fails the read there.
-
-### Breaking: a relation and the collection entry under its name are read alike
-
-[#1294](https://github.com/dialog-db/dialog-db/pull/1294), for
-[#1082](https://github.com/dialog-db/dialog-db/issues/1082).
-
-`todo/tag` and the entry `"tag"` of the collection `:todo/meta*` are one
-fact under two names. A read under either name now answers the facts
-written, what the rules concluding the relation derive and what the rules
-concluding the collection derive: at the top, in a rule's body, under
-`unless`, in a subscription and in a rule that fires on a commit. Most
-reads found the rules of the one name they were written with, and nothing
-said that rows were missing.
-
-What this changes for you:
-
-- A read of a collection at a variable key, `(?t :todo/meta* {?k ?v})`, also
-  answers the relations of its domain that rules derive one by one, each
-  under its key. A read of `todo/tag` also answers the entries a rule of the
-  collection concludes under `"tag"`. Counts, sums and `unless` over either
-  see those rows too.
-- A value that rules of both names derive is one row.
-- A rule that fires on `todo/tag` fires where a rule of the collection
-  derives it, and a subscription to either follows the rules of both.
-- A rule can read its own conclusion under the other name: one concluding
-  `todo/tag` from a read of every entry of the collection does. Where it only
-  adds facts it is a recursion and answers. Where the loop goes through an
-  `unless`, or types the relation twice, a rule of it is set aside or refused
-  as on any such loop, and reported under `dialog.rule/quarantined`. So a
-  program that answered can lose a rule: one that reads an entry as an
-  integer and concludes the same relation as a text, for example.
-- A collection with a loop through one entry is still told apart by its
-  entries, so a negation from one entry to another of it sets no rule aside.
-- `rule::statement::Reach` has `filed_under`, which gives the index keys the
-  rules of a relation or a collection lie under, and `of_entries`.
-  `DeductiveRule::facing` gives a rule of one name as a rule of the other.
-- `ProgramAnalysis::reads_derived` asks one question of a relation or a
-  collection, whether a rule derives it, where it asked one of each.
-
-Why: what a read answered depended on which of two names the reader and the
-author of a rule had picked for one fact.
 
 ### Breaking: what an effect is called is a fact beside it, `@name`
 
