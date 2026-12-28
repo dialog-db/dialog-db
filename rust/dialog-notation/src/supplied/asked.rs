@@ -342,6 +342,13 @@ fn of(pattern: &Syntax) -> Result<Of, Error> {
         Syntax::Blank | Syntax::Variable(_) => of_parts(),
         Syntax::Reference(name) => match name.as_str() {
             "rule" => {
+                let deduces = |item: &&Syntax| item.applies() == Some("deduce");
+                if items.iter().filter(deduces).count() > 1 {
+                    return Err(Error::Unsupported(format!(
+                        "{pattern}: a rule with several `(deduce …)` is stored as one rule for \
+                         each; ask for one of them at a time"
+                    )));
+                }
                 let parts = of_parts()?;
                 concludes(pattern, &parts)?;
                 Ok(parts)

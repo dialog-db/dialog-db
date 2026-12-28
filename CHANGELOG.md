@@ -35,6 +35,8 @@ What this changes for you:
   take anything and a variable takes what stands there. The parts of a rule
   and the premises of a rule fit in any order, since a stored body keeps an
   order of its own, so one that needs two commands is found by either.
+  A rule with several `deduce`s is stored as one rule for each, so a pattern
+  names one of them.
 - `'_` and `'...` in a pattern are a `_` and a `...` of the form itself. A
   macro's `:syntax-form` reads them so too. There, `'_` fitted any form after a
   quote, and `'... _` any quoted list.

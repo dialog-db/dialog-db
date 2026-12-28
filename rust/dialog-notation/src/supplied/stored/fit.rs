@@ -1,7 +1,8 @@
 //! How a definition fits a pattern.
 //!
-//! The parts of a rule fit in any order. A stored body keeps its premises in an order of its own, which
-//! the author of a pattern does not know and which means nothing.
+//! The parts of a rule fit in any order. A stored body keeps its premises in
+//! an order of its own, which the author of a pattern does not know and which
+//! means nothing.
 //!
 //! A part of a definition is held to a part of the pattern as the pattern
 //! spells it ([`Member::spelled`]): by the name the pattern calls its relation,

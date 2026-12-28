@@ -85,7 +85,6 @@ use crate::view::{shape, synced};
 use crate::{Error, data, primitive};
 
 mod fit;
-
 mod kept;
 use fit::{Member, Rule, Said, Written, ways};
 
