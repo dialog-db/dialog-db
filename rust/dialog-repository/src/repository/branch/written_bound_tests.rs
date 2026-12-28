@@ -898,6 +898,153 @@ async fn it_keeps_by_a_bound_what_its_type_reads() -> Result<()> {
     Ok(())
 }
 
+/// A type on what is read of a field that declares none is held and elects
+/// as the same type in a premise beside the read does: in a rule, of a
+/// variable or a blank, asked by itself, and under `unless` (#2271).
+#[dialog_common::test]
+async fn it_holds_a_type_where_the_field_declares_none() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let values = [
+        Value::String("0.5".into()),
+        Value::SignedInt(-5),
+        Value::UnsignedInt(3),
+        Value::Float(5.5),
+        Value::Float(2.0),
+        Value::Boolean(true),
+        Value::Entity("t:other".parse()?),
+    ];
+    let mut wrong = Vec::new();
+    for cardinality in ["one", "many"] {
+        let repo = test_repo(&session, &peer).await;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        let concept =
+            json!({ "with": { "value": { "the": "demo.t/value", "cardinality": cardinality } } });
+        let this = json!({ "?": { "name": "this" } });
+        let read = |value: Json| json!({ "assert": concept, "where": { "this": this, "value": value } });
+        let conclude = |the: String, body: Json| {
+            let mut rule = json!({
+                "deduce": { "with": { "value": { "the": the, "cardinality": cardinality } } }
+            });
+            for (part, premises) in body.as_object().expect("a body") {
+                rule[part] = premises.clone();
+            }
+            anyhow::Ok(serde_json::from_value::<DeductiveRuleDescriptor>(rule)?.compile()?)
+        };
+        let sets = [
+            vec!["uint"],
+            vec!["int"],
+            vec!["float"],
+            vec!["text"],
+            vec!["int", "uint"],
+            vec!["float", "uint"],
+            vec!["int", "text"],
+            vec!["text", "uint"],
+            vec!["bool", "entity"],
+        ];
+        let kinds: Vec<Json> = sets
+            .iter()
+            .map(|set| {
+                let set: serde_json::Map<String, Json> = set
+                    .iter()
+                    .map(|word| (word.to_string(), json!({})))
+                    .collect();
+                json!({ "type": set })
+            })
+            .collect();
+        let bare = json!({ "?": { "name": "value" } });
+        let mut rules = branch.transaction();
+        for (at, kind) in kinds.iter().enumerate() {
+            let typed = json!({ "?": { "name": "value", "type": kind } });
+            let blank = json!({ "?": { "type": kind } });
+            for (form, body) in [
+                ("premise", json!({ "when": [read(bare.clone()), of_type(kind.clone())] })),
+                ("typed", json!({ "when": [read(typed.clone())] })),
+                ("blank", json!({ "when": [read(bare.clone()), read(blank.clone())] })),
+                ("unless", json!({ "when": [read(bare.clone())], "unless": [read(blank)] })),
+            ] {
+                let rule = conclude(format!("demo.t/{form}-{at}"), body)?;
+                rules = rules.assert(&rule);
+            }
+        }
+        rules.commit().publish().perform(&session).await?;
+        let cells: Vec<[&Value; 2]> = values
+            .iter()
+            .flat_map(|first| values.iter().map(move |second| [first, second]))
+            .collect();
+        for round in 0..2 {
+            let mut transaction = branch.transaction();
+            for (at, cell) in cells.iter().enumerate() {
+                transaction = transaction.assert(AttributeStatement {
+                    the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+                    of: format!("t:{at}").parse::<Entity>()?,
+                    is: cell[round].clone(),
+                    cardinality: Some(match cardinality {
+                        "one" => Cardinality::One,
+                        _ => Cardinality::Many,
+                    }),
+                });
+            }
+            transaction.commit().publish().perform(&session).await?;
+        }
+        let asked = async |the: &str, value: &Json| {
+            let mut query = reading(the, json!({ "name": "value" }))?;
+            query.predicate = serde_json::from_value(
+                json!({ "with": { "value": { "the": the, "cardinality": cardinality } } }),
+            )?;
+            query
+                .terms
+                .insert("value".into(), serde_json::from_value(value.clone())?);
+            let answers = branch
+                .query()
+                .select(query)
+                .perform(&session)
+                .try_vec()
+                .await?;
+            let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for row in &answers {
+                let value = row.source().value_of("value").context("a value")?;
+                let of = found.entry(row.entity().to_string()).or_default();
+                of.insert(format!("{value:?}"));
+            }
+            anyhow::Ok(found)
+        };
+        let all = asked("demo.t/value", &bare).await?;
+        for (at, (set, kind)) in sets.iter().zip(&kinds).enumerate() {
+            let kept = asked(&format!("demo.t/premise-{at}"), &bare).await?;
+            let mut holding = all.clone();
+            holding.retain(|this, _| kept.contains_key(this));
+            let mut lacking = all.clone();
+            lacking.retain(|this, _| !kept.contains_key(this));
+            let typed = json!({ "?": { "name": "value", "type": kind } });
+            for (form, answer, expected) in [
+                ("typed", asked(&format!("demo.t/typed-{at}"), &bare).await?, &kept),
+                ("asked", asked("demo.t/value", &typed).await?, &kept),
+                ("blank", asked(&format!("demo.t/blank-{at}"), &bare).await?, &holding),
+                ("unless", asked(&format!("demo.t/unless-{at}"), &bare).await?, &lacking),
+            ] {
+                let names: BTreeSet<_> = answer.keys().chain(expected.keys()).collect();
+                for this in names {
+                    let (is, should) = (answer.get(this), expected.get(this));
+                    if is != should {
+                        let cell: usize = this[2..].parse()?;
+                        wrong.push(format!(
+                            "{cardinality} {set:?}, {form}, of {:?}: {is:?} for {should:?}",
+                            cells[cell]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
 /// A bound in a head that folds is of what is folded, and one of a value a
 /// match may lack leaves the head's other writes to a match without it.
 #[dialog_common::test]
