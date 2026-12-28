@@ -22,6 +22,7 @@ const CLAIMS: &str = r#"
 (claim :item/price :the app.item/price :as natural)
 (claim :item/tag :the app.item/tag :as text)
 (claim :item/rank :the app.item/rank :as any)
+(claim :item/note :the app.item/note :as text)
 (claim :list/shape :the app.list/shape :as any)
 (claim :list/read :the app.list/read :as any)
 "#;
@@ -33,6 +34,7 @@ const FACTS: &str = r#"
 (assert (i:1 :item/list l:1 :item/title "Milk" :item/price 3))
 (assert (i:2 :item/list l:1 :item/title "Eggs" :item/price 4))
 (assert (i:3 :item/list l:2 :item/title "Nails" :item/price 3))
+(assert (i:1 :item/note "fat"))
 (assert (i:1 :item/tag* "cold"))
 (assert (i:1 :item/tag* "white"))
 (assert (i:2 :item/tag* "white"))
@@ -46,13 +48,15 @@ const FACTS: &str = r#"
 
 /// What is written after the first answers, one document at a time: a row
 /// changes, comes, goes and moves, and a list gains its first.
-const CHANGES: [&str; 6] = [
+const CHANGES: [&str; 8] = [
     r#"(assert (i:1 :item/title "Oat milk"))"#,
     r#"(assert (i:4 :item/list l:3 :item/title "Salt" :item/price 1))"#,
     r#"(assert (i:3 :item/tag* "sharp"))"#,
     r#"(retract (i:1 :item/tag* "white"))"#,
     r#"(assert (i:2 :item/list l:2))"#,
     r#"(assert (l:1 :list/name "Food"))"#,
+    r#"(assert (i:2 :item/note "free range"))"#,
+    r#"(retract (i:1 :item/note "fat"))"#,
 ];
 
 /// The premises every shape reads.
@@ -93,6 +97,11 @@ fn shapes() -> Vec<String> {
         of("{:all [... #{?a}]}", "(?l :list/name _) (?m :list/name ?a)"),
         "(assert (all:lists :list/shape {:many (count ?l)}) (?l :list/name _))".into(),
         "(assert (all:lists :list/shape {:names [... #{?n}]}) (?l :list/name ?n))".into(),
+        // A count and rows of every item, beside rows of those with a note.
+        of(
+            "{:many (count ?i) :all [... #{?t}] :noted [... #{[?i ?o]}]}",
+            &format!("{ITEMS} (?i :item/note (option ?o))"),
+        ),
     ]
 }
 
@@ -161,6 +170,12 @@ const STORED: &[&[&str]] = &[
     &[
         "rule:A6MbraDXr2hQvyTy2L1Hsd8MxpBYpL32iDDJBgLf5Xgi",
         "rule:3qFCiZHvDrMwvKdRbdHUQWTpwVJyfyCnXQBXZR1ruRpZ",
+    ],
+    &[
+        "rule:3iBsecxCHfLmqAEgUdoAfVer9yS4zGXVAPYjCqkFDDqu",
+        "rule:EborWS4VopW96NDo1NJdmmwRck8Ycczri8ZaQDQGCkCo",
+        "rule:BNNCRNTSJ2FszG9bepfny97g4rNHNHo22P8zBzDLUY57",
+        "rule:DpGk388yZSkZi4pNwYyYqqoUD6iVLLzpbcs52pRe2rfc",
     ],
 ];
 
@@ -358,6 +373,53 @@ async fn it_reads_a_stored_shape_in_a_rule_of_its_own() -> Result<()> {
             }
         }
         assert!(holds(&names(&shown), &then), "{rule}: {shown:?}");
+    }
+    Ok(())
+}
+
+/// A count, a set and rows say of a list what they say alone, whatever rows
+/// beside them show and whether an item has a value for it: only the rows
+/// that show a missing value are left out, and a record holds it absent.
+#[dialog_common::test]
+async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<()> {
+    let noted = format!("{ITEMS} (?i :item/note (option ?o))");
+    let every = "(select (l:1 :list/shape {:x ?x}))";
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    for (at, (field, expected)) in [
+        ("(count ?i)", "2"),
+        ("(distinct ?t)", "#{\"Eggs\" \"Milk\"}"),
+        ("[... {?t ?t}]", "[\"Eggs\" \"Milk\"]"),
+        ("[... {?t {:v ?o}}]", "[{} {:v \"fat\"}]"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (nth, rows) in ["[... #{[?o]}]", "[... #{[?i ?o]}]", "[... #{[?t ?o]}]"]
+            .into_iter()
+            .enumerate()
+        {
+            let branch = repo.branch(format!("noted{at}-{nth}")).open();
+            let branch = branch.perform(&env).await?;
+            let mut author = Program::open(&branch, &env).await?;
+            author.write(FACTS).await?;
+            author
+                .write(&format!(
+                    "(assert (?l :list/shape {{:rows {rows} :x {field}}}) {noted})"
+                ))
+                .await?;
+            // What is stored says it, to a program that never read the form.
+            let reader = Program::open(&branch, &env).await?;
+            let checked = reader.check(every).await?;
+            let mut said = Vec::new();
+            for form in answer(&branch, &checked, &env).await.forms {
+                said.extend(form.answered?.iter().map(ToString::to_string));
+            }
+            assert!(
+                matches!(&said[..], [row] if row.contains(&format!(":x {expected}"))),
+                "{field} beside {rows}: {said:?}"
+            );
+        }
     }
     Ok(())
 }

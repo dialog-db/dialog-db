@@ -327,6 +327,44 @@ async fn it_draws_a_view_that_came_by_a_sync() -> Result<()> {
     Ok(())
 }
 
+/// A list told apart by a value some rows do not have, here a member of
+/// records a list has many of, is drawn on a replica as its author draws it.
+#[dialog_common::test]
+async fn it_draws_a_list_of_records_that_lack_a_member_after_a_sync() -> Result<()> {
+    const CARDS: &str = r#"
+(claim :list/cards :the app.list/cards :as {:text text :note (option text)})
+"#;
+    let origin = Origin::new().await?;
+    let mut author = Program::open(&origin.branch, &origin.writer).await?;
+    author.write(CARDS).await?;
+    author
+        .write(
+            r#"(view/html (?l :list/view [:ul ... #{[:li ?t [:b ?n]]}])
+                 (?l :list/name _) (?l :list/cards* {:text ?t :note (option ?n)}))"#,
+        )
+        .await?;
+    author.write(FACTS).await?;
+    author
+        .write(
+            r#"(assert (l:1 :list/cards* {:text "Milk" :note "fat"})
+                       (l:1 :list/cards* {:text "Eggs"}))"#,
+        )
+        .await?;
+
+    let (env, branch) = origin.replica().await?;
+    let mut reader = Program::open(&branch, &env).await?;
+    reader.write(CARDS).await?;
+    let (rows, drawn, said) = reader.ask(SHOWN).await?;
+    assert!(drawn && said.is_empty(), "{said:?}");
+    assert_eq!(rows, author.ask(SHOWN).await?.0);
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0].contains(r#"[:li "Milk" [:b "fat"]]"#) && rows[0].contains(r#"[:li "Eggs"]"#),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
 /// The rules of [`it_answers_a_live_query_by_a_rule_that_syncs_later`], one of
 /// each kind of value,
 /// and the name of the relation it concludes.

@@ -592,8 +592,17 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
 /// repeats is still an element of its layer for the next ([`LIFTED`]). An
 /// element that shows two of them is left out where either has no value, in
 /// whatever order the premises stand and the members of a record are named.
-pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<Syntax>) {
+///
+/// What it gives last are the variables of the reads it made required. Such
+/// a read says which elements are drawn, and nothing of what stands beside
+/// them: a count there counts the thing without the value too
+/// ([`Shaped::new`]).
+pub(crate) fn elided(
+    value: &Syntax,
+    mut premises: Vec<Syntax>,
+) -> (Syntax, Vec<Syntax>, BTreeSet<String>) {
     let mut value = value.clone();
+    let mut required = BTreeSet::new();
     let written = premises.clone();
     for (at, premise) in written.iter().enumerate() {
         for read in Optional::of(premise) {
@@ -605,15 +614,20 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
             let shared = read.is_shared(at, &written) || sends(&value, variable);
             // The page's own element shows it: the page has no row without
             // it, whatever else reads it.
-            if (shared || ordered) && !is_own(&value, variable) {
+            if !is_own(&value, variable) {
                 let renamed = BTreeMap::from([(
                     variable.clone(),
                     Syntax::Variable(crate::syntax::tagged(variable, "shown")),
                 )]);
                 let (shown, touched) = lifted(&value, variable, true, &renamed);
-                if touched == Some(Touched::Repeated) || (shared && touched.is_some()) {
+                // A record beside what shows it holds it too, missing or not.
+                let shared = shared || mentions(&shown, variable);
+                if (shared || ordered) && touched == Some(Touched::Repeated)
+                    || shared && touched.is_some()
+                {
                     value = shown;
                     premises.push(read.again(premise, &renamed));
+                    required.extend(renamed.values().flat_map(names));
                     continue;
                 }
             }
@@ -623,9 +637,10 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
             }
             value = shown;
             premises[at] = read.required(&premises[at], &BTreeMap::new());
+            required.insert(variable.clone());
         }
     }
-    (laid(&value), premises)
+    (laid(&value), premises, required)
 }
 
 /// A field a premise reads optional, `(r {:of ?x :field (:optional (:one
@@ -1284,12 +1299,15 @@ impl Shaped {
     }
 
     /// The rule `name` of `subject` whose value is `value`, over
-    /// `premises`, each as the engine reads one.
+    /// `premises`, each as the engine reads one. `required` are the
+    /// variables that may have no value and are read required for the rows
+    /// that show them ([`elided`]): no other part reads those premises.
     pub fn new(
         name: &str,
         subject: &Syntax,
         value: &Syntax,
         premises: Vec<Syntax>,
+        required: &BTreeSet<String>,
     ) -> Result<Self, ShapeError> {
         let entity = match subject {
             Syntax::Variable(name) => name.clone(),
@@ -1315,7 +1333,7 @@ impl Shaped {
         for part in &mut parts {
             shown(&part.row.clone(), &mut part.holes);
         }
-        assign(&mut parts, &reading.written, subject, &premises)?;
+        assign(&mut parts, &reading.written, subject, &premises, required)?;
         let mut layers = Vec::new();
         for index in 0..parts.len() {
             let mut line = vec![index];
@@ -2806,6 +2824,7 @@ fn assign(
     written: &[Syntax],
     subject: &Syntax,
     premises: &[Syntax],
+    required: &BTreeSet<String>,
 ) -> Result<(), ShapeError> {
     let read: Vec<Vec<String>> = premises.iter().map(names).collect();
     let subject_names = names(subject);
@@ -2841,7 +2860,7 @@ fn assign(
             writes
         })
         .collect();
-    let given = Ways::new(premises, &read).give(parts, &shown, &writes, &subject_names);
+    let given = Ways::new(premises, &read, required).give(parts, &shown, &writes, &subject_names);
     if let Some(crossed) = (0..premises.len())
         .find(|premise| !given.iter().any(|reads| reads.premises.contains(premise)))
     {
@@ -3525,6 +3544,7 @@ mod tests {
             &Syntax::Variable("b".into()),
             &spread::collapsed(&one(value))?,
             premises.iter().map(|premise| one(premise)).collect(),
+            &BTreeSet::new(),
         )
     }
 

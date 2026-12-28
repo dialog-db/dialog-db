@@ -4130,6 +4130,145 @@ async fn it_leaves_out_an_element_whatever_else_reads_its_value() -> Result<()> 
     .await
 }
 
+/// A count and a list say what they say alone, whatever a list beside them
+/// shows and whether a member has a value for it. The list leaves out what
+/// shows a missing value, and nothing else does.
+#[dialog_common::test]
+async fn it_counts_what_has_no_value_that_a_list_beside_shows() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    write(
+        &mut notebook,
+        r#"(assert (?p :s/card {:t (option ?t) :n (option ?n) :m (option ?m)})
+             (?p :s/at ?t) (?p :s/name (option ?n)) (?p :s/tag (option ?m)))
+           (assert (page:1 :s/title "T")) (assert (e:1 :s/title "I"))
+           (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2))
+           (assert (e:1 :s/block* e:1)) (assert (e:1 :s/block* e:2))
+           (assert (e:1 :s/at "A")) (assert (e:2 :s/at "B"))"#,
+    )
+    .await?;
+    let field = [
+        "(?p :s/title _)",
+        "(?p :s/has* ?a)",
+        "(?a :s/name (option ?n))",
+    ];
+    let texts = [&field[..], &["(?a :s/at ?t)"]].concat();
+    let record = [
+        &field[..2],
+        &["(?a :s/card {:t (option ?t) :n (option ?n)})"],
+    ]
+    .concat();
+    let inner = [
+        "(?p :s/title _)",
+        "(?p :s/has* ?a)",
+        "(?a :s/title _)",
+        "(?a :s/block* ?b)",
+        "(?b :s/name (option ?n))",
+    ];
+    // What stands before the list, and what the list shows.
+    let page =
+        |before: &str, row: &str| format!("(?view = [:main {before} [:ul ... (distinct {row})]])");
+    let views: [(&[&str], String, &str, [&str; 2]); 8] = [
+        (
+            &field,
+            page("[:p (count ?a)]", "[:li ?a [:b ?n]]"),
+            "<p>2</p>",
+            ["<li>e:1<b>N</b></li>", "<li>e:2</li>"],
+        ),
+        (
+            &field,
+            page("[:p (count ?a)]", "[:li ?a ?n]"),
+            "<p>2</p>",
+            ["<li>e:1N</li>", ""],
+        ),
+        (
+            &field,
+            page("[:ol ... (distinct [:i ?a])]", "[:li ?a [:b ?n]]"),
+            "<ol><i>e:1</i><i>e:2</i></ol>",
+            ["<li>e:1<b>N</b></li>", "<li>e:2</li>"],
+        ),
+        (
+            &texts,
+            page("[:p (count ?t)]", "[:li ?t ?n]"),
+            "<p>2</p>",
+            ["<li>AN</li>", ""],
+        ),
+        (
+            &texts,
+            page("[:ol ... (distinct [:i ?t])]", "[:li ?a [:b ?n]]"),
+            "<ol><i>A</i><i>B</i></ol>",
+            ["<li>e:1<b>N</b></li>", "<li>e:2</li>"],
+        ),
+        (
+            &record,
+            page("[:p (count ?a)]", "[:li ?a [:b ?n]]"),
+            "<p>2</p>",
+            ["<li>e:1<b>N</b></li>", "<li>e:2</li>"],
+        ),
+        // A handler is given the value, missing or not.
+        (
+            &field,
+            page(
+                "[:p (count ?a)]",
+                "[:li {:onclick (:s/both! {:n ?n :m ?n})} ?a [:b ?n]]",
+            ),
+            "<p>2</p>",
+            ["<li>e:1<b>N</b></li>", "<li>e:2</li>"],
+        ),
+        // The same of a list in a row.
+        (
+            &inner,
+            "(?view = [:main ... (distinct [:div ?a [:p (count ?b)] \
+               [:ul ... (distinct [:li ?b ?n])]])])"
+                .into(),
+            "<div>e:1<p>2</p>",
+            ["<li>e:1N</li>", ""],
+        ),
+    ];
+    let mut open = Vec::new();
+    for (premises, view, before, rows) in &views {
+        for order in orders_of(&premises[1..]) {
+            let written = premises[..1].iter().chain(&order);
+            let mut body: Vec<String> = written.map(ToString::to_string).collect();
+            body.push(view.clone());
+            let live = model::page(&notebook, &body)
+                .map_err(|refused| anyhow::anyhow!("{body:?}: {refused}"))?;
+            open.push((body, live, before, rows));
+        }
+    }
+    for (has, change) in [
+        (true, r#"(assert (e:1 :s/name "N"))"#),
+        (false, r#"(retract (e:1 :s/name "N"))"#),
+        (true, r#"(assert (e:1 :s/name "N"))"#),
+    ] {
+        write(&mut notebook, change).await?;
+        for (body, live, before, [with, without]) in &mut open {
+            live.step(&notebook).await?;
+            let mut fresh = model::page(&notebook, body).map_err(|told| anyhow::anyhow!(told))?;
+            fresh.step(&notebook).await?;
+            // Without its value the first member is as the second is.
+            let first = match has {
+                true => with.to_string(),
+                false => without.replace("e:2", "e:1"),
+            };
+            let end = if before.starts_with("<div>") {
+                "</div>"
+            } else {
+                ""
+            };
+            let drawn = format!("<main>{before}<ul>{first}{without}</ul>{end}</main>");
+            for (page, how) in [(&*live, "live"), (&fresh, "fresh")] {
+                assert_eq!(
+                    model::canon(&page.html()),
+                    model::canon(&drawn),
+                    "{how}, after {change:?}: {body:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Of three values that may be missing, two shown in one element and one of
 /// those in another too, each is taken by itself.
 #[dialog_common::test]

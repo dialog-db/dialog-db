@@ -132,10 +132,17 @@ pub(super) struct Ways<'a> {
     binds: Vec<bool>,
     /// The premises that bind each variable.
     of: BTreeMap<&'a str, Vec<usize>>,
+    /// The variables that may have no value, read required for the rows that
+    /// show them.
+    required: &'a BTreeSet<String>,
 }
 
 impl<'a> Ways<'a> {
-    pub fn new(premises: &'a [Syntax], read: &'a [Vec<String>]) -> Self {
+    pub fn new(
+        premises: &'a [Syntax],
+        read: &'a [Vec<String>],
+        required: &'a BTreeSet<String>,
+    ) -> Self {
         let binds: Vec<bool> = premises
             .iter()
             .map(|premise| !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">=")))
@@ -151,6 +158,7 @@ impl<'a> Ways<'a> {
             read,
             binds,
             of,
+            required,
         }
     }
 
@@ -349,7 +357,10 @@ impl<'a> Ways<'a> {
     /// - one that is one more way between things, by the innermost part that
     ///   goes through one of them.
     ///
-    /// What is beside a part is not on its line, and makes no difference.
+    /// What is beside a part is not on its line, and makes no difference. So
+    /// a read of a value that may be missing is the rows' that show it, and
+    /// of what stands in them: read by a count beside them, it would leave
+    /// out of the count what has no such value.
     pub fn give(
         &self,
         parts: &[Part],
@@ -432,6 +443,12 @@ impl<'a> Ways<'a> {
                 let open = open.filter_map(|name| self.of.get(name.as_str()));
                 premises.extend(open.flatten().copied().collect::<Vec<_>>());
             }
+            premises.retain(|premise| {
+                let mut required = self.read[*premise]
+                    .iter()
+                    .filter(|name| self.required.contains(*name));
+                required.all(|name| line.iter().any(|part| writes[*part].contains(name)))
+            });
             if at == 0 && premises.is_empty() {
                 premises = self.nearest(parts, shown, &own);
             }
