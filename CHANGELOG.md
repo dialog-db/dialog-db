@@ -33,7 +33,8 @@ What this changes for you:
 - Two reads that say types no value is both of, a natural and a text, on one
   variable are refused where the rule is compiled
   (`TypeError::TypeInference`), as they are where a `type` premise says one.
-- The notation is not affected: it writes such a read as one of the attribute.
+- The notation is not affected: it says a type it reads by on the field itself,
+  which so declares one. This is of rules and queries built in Rust or JSON.
 
 Why: a type that is accepted and then not held is neither refused nor kept.
 
@@ -141,13 +142,6 @@ took two kinds of thing.
 
 #### Compatibility and migration
 
-- A stored rule that says a type on what it reads of a field that declares none
-  (#2271) keeps its body and its identity, and answers only what is of the
-  type; nothing is rewritten, and `Branch::upgrade_rules` has nothing to do for
-  it. The release before reads the same body and ignores the type, so two
-  replicas on different releases answer such a rule apart. One whose types no
-  value is both of is set aside, reported under `dialog.rule/invalid`; it
-  concluded what it should not have.
 - Nothing stored is rewritten. An older release finds a definition by the same facts, so
   it stops there too, and it reads a body that is left as that of a rule nothing finds.
 - A rule that an older release stored and `Branch::upgrade_rules` has not moved yet is
@@ -21168,6 +21162,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A stored rule that says a type on what it reads of a field that declares none
+  (#2271) keeps its body and its identity, and answers only what is of the
+  type; nothing is rewritten, and `Branch::upgrade_rules` has nothing to do for
+  it. The release before reads the same body and ignores the type, so two
+  replicas on different releases answer such a rule apart. One whose types no
+  value is both of is set aside, reported under `dialog.rule/invalid`; it
+  concluded what it should not have.
 - A stored rule that states a bound in a type (#1255) keeps its body and its
   identity, and answers only what lies within the bound; nothing is rewritten,
   and `Branch::upgrade_rules` has nothing to do for it. The release before
