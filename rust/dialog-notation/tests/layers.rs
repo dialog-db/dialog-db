@@ -25,7 +25,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const CONCEPTS: &str = r#"
     (claim :note/text :the xyz.note/text :as text)
     (claim :draft/text :the xyz.draft/text :as text)
-    (claim :seen/layer* :the xyz.seen/layer :as entity)
+    (claim :seen/layer :the xyz.seen/layer :as entity)
     (claim :seen/in :the xyz.seen/in :as entity)"#;
 
 /// Every row the selects of `text` answer on `branch`, as text, sorted.

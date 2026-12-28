@@ -15,7 +15,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"(claim :t/name :the xyz.t/name :as text)
     (claim :t/rec :the xyz.t/rec :as {:name text :a integer :c (option text)})
-    (claim :t/tag* :the xyz.t/tag :as text)"#;
+    (claim :t/tag :the xyz.t/tag :as text)"#;
 
 const HELD: &[&str] = &[
     r#"(assert (x:1 :t/name "A"))"#,

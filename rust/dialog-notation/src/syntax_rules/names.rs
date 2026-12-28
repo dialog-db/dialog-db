@@ -376,6 +376,14 @@ pub(super) fn unclaimed(read: &Read, relations: &Relations) -> Option<Error> {
     })
 }
 
+/// Why the text that defines the rule `read` is refused for how a claim of a
+/// name its templates write is spelled, its own `:names` or one `relations`
+/// has. A rule already stored is not asked: it means what its claims say.
+pub(super) fn unspelled(read: &Read, relations: &Relations) -> Option<Error> {
+    let claims = of_author(&read.core, relations);
+    (read.names.iter().chain(&claims)).find_map(Claim::unspelled)
+}
+
 /// The claims `relations` has of `name` that a document wrote.
 fn own<'a>(relations: &'a Relations, name: &str) -> impl Iterator<Item = &'a Claim> {
     let claims = relations.claims(name).iter();
@@ -398,7 +406,7 @@ pub(super) fn said(core: &Core) -> Result<Option<Vec<Claim>>, Error> {
     let written = templates(core);
     let mut said = Vec::new();
     for claim in claims {
-        let claim = Claim::read(claim).map_err(|(_, error)| error)?;
+        let (claim, _) = Claim::marked(claim).map_err(|(_, error)| error)?;
         let names = claim.names().into_iter();
         let used: Vec<_> = names.filter(|of| written.contains(&of.name)).collect();
         match used.is_empty() {
@@ -439,14 +447,17 @@ pub(super) fn read(names: &Names) -> Result<Vec<Claim>, Error> {
                 ))
             };
             let claim = of(name, held)
-                .and_then(|form| Claim::read(&form).ok())
+                .and_then(|form| Claim::marked(&form).ok())
+                .map(|(claim, _)| claim)
                 .ok_or_else(unread)?;
             // One claim is written in one way, and is one line to write.
             let line = crate::parse(&claim.form.to_string()).map_err(|_| unread())?;
             let [line] = line.as_slice() else {
                 return Err(unread());
             };
-            let again = Claim::read(line).ok().and_then(|line| claimed(&line).ok());
+            let again = Claim::marked(line)
+                .ok()
+                .and_then(|(line, _)| claimed(&line).ok());
             if again.as_ref() != Some(held) {
                 return Err(unread());
             }
@@ -1029,7 +1040,7 @@ impl Meanings {
                 let form = renamed(&claim.form, &mut |of| {
                     (of == claim.name).then(|| name.clone())
                 });
-                Claim::read(&form).ok()
+                Claim::marked(&form).ok().map(|(claim, _)| claim)
             })
         })
     }
