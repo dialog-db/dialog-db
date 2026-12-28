@@ -579,8 +579,8 @@ fn concluded(
         return Err((
             member.written(&[]),
             Error::Refused(format!(
-                "{pick} says `:as` what its value is, and the claim of the relation says that: \
-                 leave it out. To pick among the values of one type, read them by a claim of \
+                "{pick} says `:as` what its value is, and the concept of the relation says that: \
+                 leave it out. To pick among the values of one type, read them by a concept of \
                  that type"
             )),
         ));
