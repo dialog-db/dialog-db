@@ -4723,6 +4723,50 @@ read 3 and its `max` read 5, also after 4 was written over it.
   answers, and an older release reads what this one writes. A document that
   holds such a premise is refused when it is submitted again.
 
+### Breaking: a live query follows the rules of every layer
+
+[#2173](https://github.com/dialog-db/dialog-db/pull/2173) with
+[#1708](https://github.com/dialog-db/dialog-db/pull/1708), for [#1636](https://github.com/dialog-db/dialog-db/issues/1636) and
+[#1739](https://github.com/dialog-db/dialog-db/issues/1739).
+
+A live query through a stack watched the layers it read facts in. A rule may
+lie in another layer: when one arrived there, the query missed the rows it
+derives, and when one left, the query kept them. It now holds what a fresh read
+answers, also for a layer declared after the query was opened.
+
+What this changes for you:
+
+- Rows a rule in another layer derives arrive and leave with the rule.
+- A write of facts into a layer the query reads no fact in evaluates nothing
+  again, and the poll after it reads nothing of the layer. A commit that writes
+  a rule into a layer, or takes one back, notes so beside the layer's pointer in
+  the primary (`dialog.branch/rules`), and a poll reads the note. A poll that
+  finds no rule changed waits for no round trip more than it did.
+- A poll that finds a rule waits as long as a new query that finds it does:
+  after a pull of the primary alone one round trip more than the poll that missed
+  the rule, and after `Stack::sync` none.
+- A note that a faulty peer wrote wrong, or that an older release did not
+  write, can hide a rule for a while.
+  `Stack::settle` looks into it once it has delivered, without waiting for it,
+  and schedules a poll where a rule was hidden. A host that settles only when
+  something happens to it waits for that with the new `Stack::poll_due`, or it
+  shows the rule at its next event. A host that polls a
+  `Subscription` by hand can call the new `Subscription::check` when nobody
+  waits.
+
+Why: a live query and a fresh read are the same question.
+
+#### Compatibility and migration
+
+- A primary holds a fact it did not hold before: `dialog.branch/rules` of a
+  durable layer's entity, the revision that last changed a rule there. It is
+  written with the next commit that changes a rule of the layer. Nothing is
+  rewritten, and a layer without the fact reads as one whose rules never
+  changed since.
+- An older release keeps and syncs the fact and does not write it. A rule that
+  such a replica writes into a layer arrives in a live query here with the look
+  after the poll, not with the poll. A fresh read sees it at once.
+
 ### A fact written with no subject says its layer
 
 [#1539](https://github.com/dialog-db/dialog-db/pull/1539), for [#1503](https://github.com/dialog-db/dialog-db/issues/1503).
