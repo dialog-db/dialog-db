@@ -66,7 +66,7 @@ use crate::placement::{channel_layer, memory_layer};
 use crate::repository::branch::session::{Composite, QueryEnv};
 use crate::stack::durable::standing;
 use crate::stack::durable::{Local, judge};
-use crate::{CommitError, Index, TreeEnv, TreeReference};
+use crate::{CommitError, Index, Revision, TreeEnv, TreeReference};
 
 /// When a value of each cell was last replaced or taken back.
 type Replaced = BTreeMap<Cell, BTreeMap<Hash, Standing>>;
@@ -597,6 +597,16 @@ async fn unread<T>(
     })
 }
 
+/// The head of `layer` as `composite` holds it.
+fn head_of<'c>(composite: &'c Composite, layer: &Entity) -> Option<&'c Revision> {
+    let mut lines = composite.sources.iter().zip(&composite.names);
+    let line = lines.find(|(_, name)| match name {
+        Some(name) => name == layer,
+        None => *layer == memory_layer(),
+    });
+    line.and_then(|(line, _)| line.revision())
+}
+
 /// Who wrote into `layer` as `composite` holds it, by what its tree says.
 pub(super) async fn writers(
     archive: &ArchiveScope,
@@ -604,12 +614,7 @@ pub(super) async fn writers(
     layer: &Entity,
     store: &dyn TreeEnv,
 ) -> Result<Vec<Origin>, CommitError> {
-    let mut lines = composite.sources.iter().zip(&composite.names);
-    let line = lines.find(|(_, name)| match name {
-        Some(name) => name == layer,
-        None => *layer == memory_layer(),
-    });
-    let Some(head) = line.and_then(|(line, _)| line.revision()) else {
+    let Some(head) = head_of(composite, layer) else {
         return Ok(Vec::new());
     };
     let read = async |store: &dyn TreeEnv| {
@@ -652,6 +657,18 @@ impl Order<'_> {
             let asserts = head.iter().flatten().filter_map(|(polarity, .., layer)| {
                 (*polarity == Polarity::Assert).then_some(layer.as_ref())
             });
+            // The head of a layer says who wrote it, and mostly the fact too.
+            let cause = match cause {
+                Fired::Old(at) => match self.later.keys().find(|layer| self.is_by_head(layer, &at))
+                {
+                    Some(layer) => Fired::For(Cause {
+                        layer: layer.clone(),
+                        at,
+                    }),
+                    None => Fired::Old(at),
+                },
+                cause => cause,
+            };
             match &cause {
                 Fired::For(cause) => {
                     let mut asserts = asserts;
@@ -702,6 +719,12 @@ impl Order<'_> {
             }
         }
         Ok(causes)
+    }
+
+    /// Whether who wrote the head of `layer` wrote what stands since `at`.
+    fn is_by_head(&self, layer: &Entity, at: &Standing) -> bool {
+        let head = head_of(self.before.composite, layer);
+        head.is_some_and(|head| at.is_by(&head.origin()))
     }
 
     /// Read who wrote into each of `layers`, as it stands.
