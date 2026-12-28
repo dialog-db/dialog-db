@@ -920,7 +920,8 @@ async fn it_holds_a_type_where_the_field_declares_none() -> Result<()> {
         let concept =
             json!({ "with": { "value": { "the": "demo.t/value", "cardinality": cardinality } } });
         let this = json!({ "?": { "name": "this" } });
-        let read = |value: Json| json!({ "assert": concept, "where": { "this": this, "value": value } });
+        let read =
+            |value: Json| json!({ "assert": concept, "where": { "this": this, "value": value } });
         let conclude = |the: String, body: Json| {
             let mut rule = json!({
                 "deduce": { "with": { "value": { "the": the, "cardinality": cardinality } } }
@@ -957,10 +958,19 @@ async fn it_holds_a_type_where_the_field_declares_none() -> Result<()> {
             let typed = json!({ "?": { "name": "value", "type": kind } });
             let blank = json!({ "?": { "type": kind } });
             for (form, body) in [
-                ("premise", json!({ "when": [read(bare.clone()), of_type(kind.clone())] })),
+                (
+                    "premise",
+                    json!({ "when": [read(bare.clone()), of_type(kind.clone())] }),
+                ),
                 ("typed", json!({ "when": [read(typed.clone())] })),
-                ("blank", json!({ "when": [read(bare.clone()), read(blank.clone())] })),
-                ("unless", json!({ "when": [read(bare.clone())], "unless": [read(blank)] })),
+                (
+                    "blank",
+                    json!({ "when": [read(bare.clone()), read(blank.clone())] }),
+                ),
+                (
+                    "unless",
+                    json!({ "when": [read(bare.clone())], "unless": [read(blank)] }),
+                ),
             ] {
                 let rule = conclude(format!("demo.t/{form}-{at}"), body)?;
                 rules = rules.assert(&rule);
@@ -1017,10 +1027,22 @@ async fn it_holds_a_type_where_the_field_declares_none() -> Result<()> {
             lacking.retain(|this, _| !kept.contains_key(this));
             let typed = json!({ "?": { "name": "value", "type": kind } });
             for (form, answer, expected) in [
-                ("typed", asked(&format!("demo.t/typed-{at}"), &bare).await?, &kept),
+                (
+                    "typed",
+                    asked(&format!("demo.t/typed-{at}"), &bare).await?,
+                    &kept,
+                ),
                 ("asked", asked("demo.t/value", &typed).await?, &kept),
-                ("blank", asked(&format!("demo.t/blank-{at}"), &bare).await?, &holding),
-                ("unless", asked(&format!("demo.t/unless-{at}"), &bare).await?, &lacking),
+                (
+                    "blank",
+                    asked(&format!("demo.t/blank-{at}"), &bare).await?,
+                    &holding,
+                ),
+                (
+                    "unless",
+                    asked(&format!("demo.t/unless-{at}"), &bare).await?,
+                    &lacking,
+                ),
             ] {
                 let names: BTreeSet<_> = answer.keys().chain(expected.keys()).collect();
                 for this in names {
@@ -1194,6 +1216,22 @@ fn it_stores_a_bound_as_it_is_written() -> Result<()> {
     Ok(())
 }
 
+/// A type on what is read of a field that declares none is of the rule as it
+/// is written: holding it (#2271) gives the rule no other body or identity.
+#[dialog_common::test]
+fn it_stores_a_type_on_an_open_field_as_it_is_written() -> Result<()> {
+    let rule = keeping(None, Some(json!({ "type": { "uint": {} } })), json!({}))?;
+    let read = DeductiveRule::decode(&rule.encode()).expect("the body reads back");
+    assert_eq!(read.this(), rule.this());
+    assert_eq!(read.encode(), rule.encode());
+    assert_eq!(
+        rule.this().to_string(),
+        "rule:unpinned",
+        "the identity the rule had before its type was held"
+    );
+    Ok(())
+}
+
 /// `body` with a bound, at least 5, put in each type it holds: what a build
 /// before this one stored of a rule this one refuses to compile.
 fn bounding(body: &[u8]) -> Result<Vec<u8>> {
@@ -1301,10 +1339,10 @@ async fn it_sets_aside_a_peers_bound_nothing_can_check_on_a_filesystem_branch() 
     refused_body_scenario(&session, &peer).await
 }
 
-/// What the rule asking `is` of each value answers over a replica that
-/// adopted a head of `count` values and holds none of its tree: its rows, the
+/// What the read of a field that declares no type into a variable `value`,
+/// and the premises `more` beside it, answer over a replica that adopted a head of `count` values and holds none of its tree: its rows, the
 /// blocks fetched, and the longest run of fetches one after another.
-async fn cold(is: Json, count: usize) -> Result<(usize, u64, usize)> {
+async fn cold(value: Json, more: Vec<Premise>, count: usize) -> Result<(usize, u64, usize)> {
     let (session, peer) = test_session_with_peer().await;
     // One seed for every read, so that each is over a tree of one shape.
     let seed = Seed::new(1255);
@@ -1370,18 +1408,12 @@ async fn cold(is: Json, count: usize) -> Result<(usize, u64, usize)> {
         .perform(&env)
         .await?
         .context("the replica adopts the head")?;
-    let value = || Term::<Any>::var("value");
-    let kind = serde_json::from_value(is)?;
-    let query = PremiseQuery::new(
-        vec![
-            Premise::Assert(Proposition::Concept(reading(
-                "demo.t/value",
-                json!({ "name": "value" }),
-            )?)),
-            value().typed_as(kind),
-        ],
-        ["value"],
-    )?;
+    let mut premises = vec![Premise::Assert(Proposition::Concept(reading(
+        "demo.t/value",
+        value,
+    )?))];
+    premises.extend(more);
+    let query = PremiseQuery::new(premises, ["value"])?;
     env.reset();
     let rows = branch.query().select(query).perform(&env).try_vec().await?;
     Ok((
@@ -1391,14 +1423,46 @@ async fn cold(is: Json, count: usize) -> Result<(usize, u64, usize)> {
     ))
 }
 
+/// The premise that `value` is of `is`.
+fn is_of(is: Json) -> Result<Vec<Premise>> {
+    Ok(vec![
+        Term::<Any>::var("value").typed_as(serde_json::from_value(is)?),
+    ])
+}
+
+/// A type written on what is read of a field that declares none costs a cold
+/// read no block and no round trip more than the same type in a premise.
+#[dialog_common::test]
+async fn it_fetches_for_a_type_on_an_open_field_what_its_premise_fetches() -> Result<()> {
+    let natural = json!({ "type": { "uint": {} } });
+    let bare = json!({ "name": "value" });
+    let (rows, fetched, serial) = cold(bare, is_of(natural.clone())?, 2_000).await?;
+    assert_eq!(rows, 2_000);
+    assert!(fetched > 1, "the read is cold: {fetched} blocks");
+    let typed = json!({ "name": "value", "type": natural });
+    let (rows, more, longer) = cold(typed, Vec::new(), 2_000).await?;
+    assert_eq!(rows, 2_000);
+    assert!(more <= fetched, "{more} blocks, {fetched} by the premise");
+    assert!(
+        longer <= serial,
+        "{longer} in a row, {serial} by the premise"
+    );
+    Ok(())
+}
+
 /// A bound costs a cold read no block and no round trip.
 #[dialog_common::test]
 async fn it_fetches_for_a_bound_what_its_type_fetches() -> Result<()> {
-    let (rows, fetched, serial) = cold(json!({ "type": { "int": {} } }), 2_000).await?;
+    let (rows, fetched, serial) = cold(
+        json!({ "name": "value" }),
+        is_of(json!({ "type": { "int": {} } }))?,
+        2_000,
+    )
+    .await?;
     assert_eq!(rows, 2_000);
     assert!(fetched > 1, "the read is cold: {fetched} blocks");
     let bounded = json!({ "type": { "int": {} }, ">=": 1_990 });
-    let (rows, more, longer) = cold(bounded, 2_000).await?;
+    let (rows, more, longer) = cold(json!({ "name": "value" }), is_of(bounded)?, 2_000).await?;
     assert_eq!(rows, 10);
     assert!(
         more <= fetched,
