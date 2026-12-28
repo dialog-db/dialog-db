@@ -154,10 +154,10 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
 }
 
 /// Two forms that differ in what is said of them are one rule, and it has
-/// what both say, in one document and across documents; a rule retracted
-/// leaves no name behind.
+/// what both say, in one document and across documents. Uninstalled, it keeps
+/// its names, as it keeps its body.
 #[dialog_common::test]
-async fn it_keeps_what_two_forms_say_of_one_rule_and_drops_it_with_the_rule() -> Result<()> {
+async fn it_keeps_what_two_forms_say_of_one_rule() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -174,23 +174,17 @@ async fn it_keeps_what_two_forms_say_of_one_rule_and_drops_it_with_the_rule() ->
         submit(&mut analyzer, &branch, &operator, NAMES).await?,
         [row("n/a"), row("n/b"), row("n/c")]
     );
-    submit(
-        &mut analyzer,
-        &branch,
-        &operator,
-        &format!("(retract {rule})"),
-    )
-    .await?;
-    assert_eq!(
-        submit(&mut analyzer, &branch, &operator, NAMES).await?,
-        Vec::<String>::new()
-    );
-    let and_gone = format!("{} (retract {rule})", named("n/a"));
-    submit(&mut analyzer, &branch, &operator, &and_gone).await?;
-    assert_eq!(
-        submit(&mut analyzer, &branch, &operator, NAMES).await?,
-        Vec::<String>::new()
-    );
+    let gone = format!("(uninstall {rule})");
+    for text in [gone.clone(), format!("{} {gone}", named("n/a"))] {
+        submit(&mut analyzer, &branch, &operator, &text).await?;
+        assert_eq!(
+            submit(&mut analyzer, &branch, &operator, NAMES).await?,
+            [row("n/a"), row("n/b"), row("n/c")]
+        );
+        let title = "(assert (x:1 :todo/title \"a\")) (select (?t :todo/loud ?x))";
+        let loud = submit(&mut analyzer, &branch, &operator, title).await?;
+        assert_eq!(loud, Vec::<String>::new(), "{text}");
+    }
     Ok(())
 }
 
@@ -351,7 +345,7 @@ fn it_keeps_the_names_of_the_rules_a_document_does_not_retract() -> Result<()> {
     let [rule] = rules(&loud)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("one"))?;
-    let text = format!("{loud} {seen} (retract {rule})");
+    let text = format!("{loud} {seen} (uninstall {rule})");
     for checked in [check(&analyzer()?, &text), check_forms(&analyzer()?, &text)] {
         assert_eq!(checked.refusals().next(), None);
         let said: Vec<usize> = checked
@@ -366,11 +360,11 @@ fn it_keeps_the_names_of_the_rules_a_document_does_not_retract() -> Result<()> {
     Ok(())
 }
 
-/// A document says all of it at once: a rule it names, retracts, and writes
+/// A document says all of it at once: a rule it names, uninstalls, and writes
 /// again without a name has its name wherever it stands, whichever of the
-/// forms comes first. Retracted last, it is gone and its name with it. Three
-/// documents say it one after another, and the last leaves the rule without
-/// a name.
+/// forms comes first. Uninstalled last, it is out of force and keeps its name,
+/// as it keeps its body. So it does where three documents say it one after
+/// another.
 #[dialog_common::test]
 async fn it_keeps_the_name_of_a_rule_written_again_without_it() -> Result<()> {
     let named = format!("{DEDUCE} @name :n/loud)");
@@ -378,23 +372,26 @@ async fn it_keeps_the_name_of_a_rule_written_again_without_it() -> Result<()> {
     let [rule] = rules(&named)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("one"))?;
-    let gone = format!("(retract {rule})");
+    let gone = format!("(uninstall {rule})");
     let [named, gone, bare] = [named.as_str(), gone.as_str(), bare.as_str()];
-    for (documents, stands, has_name) in [
-        (vec![[named, gone, bare].join(" ")], true, true),
-        (vec![[gone, named, bare].join(" ")], true, true),
-        (vec![[gone, bare, named].join(" ")], true, true),
-        (vec![[bare, gone, named].join(" ")], true, true),
-        (vec![[named, bare, gone].join(" ")], false, false),
-        (vec![[bare, named, gone].join(" ")], false, false),
-        (vec![named.into(), gone.into(), bare.into()], true, false),
+    let one = |forms: [&str; 3]| forms.join(" ");
+    for (documents, stands) in [
+        (vec![one([named, gone, bare])], true),
+        (vec![bare.into(), one([gone, named, bare])], true),
+        (vec![bare.into(), one([gone, bare, named])], true),
+        (vec![one([bare, gone, named])], true),
+        (vec![one([named, bare, gone])], false),
+        (vec![one([bare, named, gone])], false),
+        (vec![named.into(), gone.into(), bare.into()], true),
     ] {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
         let mut analyzer = analyzer()?;
         for text in &documents {
-            submit(&mut analyzer, &branch, &operator, text).await?;
+            submit(&mut analyzer, &branch, &operator, text)
+                .await
+                .with_context(|| format!("{documents:?}"))?;
         }
         let title = "(assert (x:1 :todo/title \"a\"))";
         submit(&mut analyzer, &branch, &operator, title).await?;
@@ -403,7 +400,7 @@ async fn it_keeps_the_name_of_a_rule_written_again_without_it() -> Result<()> {
         let names = submit(&mut analyzer, &branch, &operator, NAMES).await?;
         assert_eq!(
             (loud.len(), names.len()),
-            (usize::from(stands), usize::from(has_name)),
+            (usize::from(stands), 1),
             "{documents:?}"
         );
     }
