@@ -15,124 +15,124 @@ use dialog_repository::{Branch, helpers};
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "
-(claim :task/any :the demo.task/any :as any)
-(claim :task/at* :the demo.task.at :as {text entity})
-(claim :task/best :the demo.task/best :as {:rank natural :title text})
-(claim :task/card :the demo.task/card :as {:title text :note (option text)})
-(claim :task/done :the demo.task/done :as boolean)
-(claim :task/groups* :the demo.task/groups :as any)
-(claim :task/half :the demo.task/half :as float)
-(claim :task/kept* :the demo.task.kept :as {text text})
-(claim :task/mark* :the demo.task/mark :as any)
-(claim :task/next :the demo.task/next :as entity)
-(claim :task/note :the demo.task/note :as (option text))
-(claim :task/pair :the demo.task/pair :as any)
-(claim :task/place :the demo.task/place :as text)
-(claim :task/rank :the demo.task/rank :as natural)
-(claim :task/state :the demo.task/state :as [:open :closed])
-(claim :task/tag* :the demo.task/tag :as keyword)
-(claim :task/title :the demo.task/title :as text)
-(claim :task/total :the demo.task/total :as natural)
-(claim :task/rename :the demo.task/rename :as {:task entity})
-(claim :task/toggle :the demo.task/toggle :as {:task entity :by (option text)})
-(claim :task/word* :the demo.task/word :as text)
-(claim :look/open* :the demo.look/open :as entity)
-(claim :entry/text* :the demo.entry/text :as text)
-(claim :list/first :the demo.list/first :as {:rank natural})";
+(concept :task/any :the demo.task/any :as any)
+(concept :task/at :the demo.task.at :as {text entity})
+(concept :task/best :the demo.task/best :as {:rank natural :title text})
+(concept :task/card :the demo.task/card :as {:title text :note (option text)})
+(concept :task/done :the demo.task/done :as boolean)
+(concept :task/groups :the demo.task/groups :as any)
+(concept :task/half :the demo.task/half :as float)
+(concept :task/kept :the demo.task.kept :as {text text})
+(concept :task/mark :the demo.task/mark :as any)
+(concept :task/next :the demo.task/next :as entity)
+(concept :task/note :the demo.task/note :as (option text))
+(concept :task/pair :the demo.task/pair :as any)
+(concept :task/place :the demo.task/place :as text)
+(concept :task/rank :the demo.task/rank :as natural)
+(concept :task/state :the demo.task/state :as [:open :closed])
+(concept :task/tag :the demo.task/tag :as keyword)
+(concept :task/title :the demo.task/title :as text)
+(concept :task/total :the demo.task/total :as natural)
+(concept :task/rename :the demo.task/rename :as {:task entity})
+(concept :task/toggle :the demo.task/toggle :as {:task entity :by (option text)})
+(concept :task/word :the demo.task/word :as text)
+(concept :look/open :the demo.look/open :as entity)
+(concept :entry/text :the demo.entry/text :as text)
+(concept :list/first :the demo.list/first :as {:rank natural})";
 
 /// Of each kind: every premise, conclusion and layer that is stored in a shape
 /// of its own.
 const DEFINITIONS: &[&str] = &[
     // Effects.
-    "(effect (_ :task/toggle! {:task ?t}) (?t :task/done ?is) (?is boolean-not ?not) \
+    "(rule (_ :task/toggle! {:task ?t}) (?t :task/done ?is) (?is boolean-not ?not) \
      (assert (?t :task/done ?not)))",
-    "(effect (_ :task/toggle! {:task ?t :by (option ?who)}) (text ?who) \
+    "(rule (_ :task/toggle! {:task ?t :by (option ?who)}) (text ?who) \
      (assert (?t :task/place ?who)))",
-    "(effect (_ :task/toggle! {:task ?t}) (?t :task/rank ?r) (?r > 3) (unless (?t :task/title \"x\")) \
+    "(rule (_ :task/toggle! {:task ?t}) (?t :task/rank ?r) (?r > 3) (unless (?t :task/title \"x\")) \
      (assert (?t :task/note \"big\" :in :session)) (retract (?t :task/tag* :small)))",
-    "(effect (?t :task/done true) (_ :task/toggle! {:task ?t}) (_ :task/rename! {:task ?t}) \
+    "(rule (?t :task/done true) (_ :task/toggle! {:task ?t}) (_ :task/rename! {:task ?t}) \
      (assert (?t :task/done false)))",
     "(induce {:on _ :when #{(?t :task/done true) (_ :task/toggle! {:task ?t})} \
      :assert #{(?t :task/tag* :done)}})",
     "(induce {:on :task/title :when #{(?t :task/title ?x) (?t :task/done true)} \
      :assert #{(?t :task/place ?x)}})",
     // One that fires on each of several relations, and one on two of three.
-    "(effect (?t :task/title ?x) (?t :task/done true) (assert (?t :task/note ?x)))",
+    "(rule (?t :task/title ?x) (?t :task/done true) (assert (?t :task/note ?x)))",
     "(induce {:on #{:task/title :task/done} \
      :when #{(?t :task/title ?x) (?t :task/done true) (?t :task/rank 4)} \
      :assert #{(?t :task/place ?x)}})",
-    "(effect (?t :task/rank ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
+    "(rule (?t :task/rank ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
      (assert (?t :task/total ?b)))",
-    "(effect (?t :task/half ?h) (?h = 1.5) (assert (?t :task/done true)))",
-    "(effect (?t :task/title ?x :in ?layer) (assert (?t :task/place ?x :in ?layer)))",
+    "(rule (?t :task/half ?h) (?h = 1.5) (assert (?t :task/done true)))",
+    "(rule (?t :task/title ?x :in ?layer) (assert (?t :task/place ?x :in ?layer)))",
     "(induce {:when #{(?t :task/title ?x)} :assert #{(?t :task/place ?x) (?t :task/any ?x)}})",
     "(induce {:when #{(_ :task/toggle! {:task ?t})} :retract #{(?t :task/tag* :new)}})",
     // Rules, by what they conclude.
-    "(assert (?t :task/place ?x) (?t :task/title ?x) (?t :task/rank 4))",
-    "(assert (?t :task/card {:title ?x :note (option ?n)}) (?t :task/title ?x) \
+    "(rule (deduce (?t :task/place ?x)) (?t :task/title ?x) (?t :task/rank 4))",
+    "(rule (deduce (?t :task/card {:title ?x :note (option ?n)})) (?t :task/title ?x) \
      (?t :task/note (option ?n)))",
-    "(assert (?t :task/total (count ?g)) (?t :task/tag* ?g))",
-    "(assert (?t :task/groups* (distinct ?g)) (?t :task/tag* ?g))",
-    "(assert (?t :task/best {:rank (max ?r) :title ?x}) (?t :task/next ?o) (?o :task/rank ?r) \
+    "(rule (deduce (?t :task/total (count ?g))) (?t :task/tag* ?g))",
+    "(rule (deduce (?t :task/groups* (distinct ?g))) (?t :task/tag* ?g))",
+    "(rule (deduce (?t :task/best {:rank (max ?r) :title ?x})) (?t :task/next ?o) (?o :task/rank ?r) \
      (?o :task/title ?x))",
-    "(assert (cfg:list :list/first {:rank (min ?r)}) (_ :task/rank ?r))",
-    "(assert (?t :task/kept* {\"title\" ?x}) (?t :task/title ?x))",
-    "(assert (?t :task/at* {?x ?o}) (?t :task/next ?o) (?o :task/title ?x))",
-    "(assert (?t :task/pair [?x #{?p \"y\"}]) (?t :task/title ?x) (?t :task/place ?p))",
-    "(assert (?t :task/any {:a {\"two words\" ?x \"Bad\" {\"x y\" ?t}}}) (?t :task/title ?x))",
-    "(assert (?t :task/title ?x) (?t :task/any {\"two words\" ?x ... _}))",
-    "(assert (?t :task/title ?x) (?t :task/any {\"Bad\" {\"two words\" ?x}}))",
-    "(assert (?t :task/any {\"text\" ?x \"\" ?t}) (?t :task/title ?x))",
-    "(assert (?t :task/mark* '(text \"a\")) (?t :task/title \"a\"))",
-    "(assert (?t :task/mark* '_) (?t :task/title \"b\"))",
-    "(assert (?t :task/any ?x) (?t :task/title ?x :in :session))",
-    "(assert (?t :task/any ?x :in :memory) (?t :task/place ?x))",
+    "(rule (deduce (cfg:list :list/first {:rank (min ?r)})) (_ :task/rank ?r))",
+    "(rule (deduce (?t :task/kept* {\"title\" ?x})) (?t :task/title ?x))",
+    "(rule (deduce (?t :task/at* {?x ?o})) (?t :task/next ?o) (?o :task/title ?x))",
+    "(rule (deduce (?t :task/pair [?x #{?p \"y\"}])) (?t :task/title ?x) (?t :task/place ?p))",
+    "(rule (deduce (?t :task/any {:a {\"two words\" ?x \"Bad\" {\"x y\" ?t}}})) (?t :task/title ?x))",
+    "(rule (deduce (?t :task/title ?x)) (?t :task/any {\"two words\" ?x ... _}))",
+    "(rule (deduce (?t :task/title ?x)) (?t :task/any {\"Bad\" {\"two words\" ?x}}))",
+    "(rule (deduce (?t :task/any {\"text\" ?x \"\" ?t})) (?t :task/title ?x))",
+    "(rule (deduce (?t :task/mark* '(text \"a\"))) (?t :task/title \"a\"))",
+    "(rule (deduce (?t :task/mark* '_)) (?t :task/title \"b\"))",
+    "(rule (deduce (?t :task/any ?x)) (?t :task/title ?x :in :session))",
+    "(rule (deduce (?t :task/any ?x :in :memory)) (?t :task/place ?x))",
     // Rules, by what they read.
-    "(assert (?t :task/done true) (?t :task/title _ :in _) (?t :task/tag* :new))",
-    "(assert (?t :task/title ?x) (?t :task/any ?x))",
-    "(assert (?t :task/half ?h) (?t :task/rank ?r) ({:of ?r :by 2} math-quotient ?h))",
-    "(assert (?t :task/half ?h) (?t :task/rank ?r) (?t :task/total ?n) \
+    "(rule (deduce (?t :task/done true)) (?t :task/title _ :in _) (?t :task/tag* :new))",
+    "(rule (deduce (?t :task/title ?x)) (?t :task/any ?x))",
+    "(rule (deduce (?t :task/half ?h)) (?t :task/rank ?r) ({:of ?r :by 2} math-quotient ?h))",
+    "(rule (deduce (?t :task/half ?h)) (?t :task/rank ?r) (?t :task/total ?n) \
      ({:of ?r :by ?n} math-quotient ?h))",
-    "(assert (?t :task/rank ?n) (?t :task/title ?x) (?x text-length ?n))",
-    "(assert (?t :task/title ?x) (?t :task/place _) (?t :task/note (option ?n)) \
+    "(rule (deduce (?t :task/rank ?n)) (?t :task/title ?x) (?x text-length ?n))",
+    "(rule (deduce (?t :task/title ?x)) (?t :task/place _) (?t :task/note (option ?n)) \
      ({:source ?n :fallback \"none\"} coalesce ?x))",
-    "(assert (?t :task/next ?o) (?t :task/title ?x) ({:title ?x} entity-from ?o))",
-    "(assert (?t :task/done true) (?t :task/state :open :task/rank ?r) (?r >= 2) (?r <= 8))",
-    "(assert (?t :task/done false) (?t :task/title ?x) (?x text-lower-case \"a\") \
+    "(rule (deduce (?t :task/next ?o)) (?t :task/title ?x) ({:title ?x} entity-from ?o))",
+    "(rule (deduce (?t :task/done true)) (?t :task/state :open :task/rank ?r) (?r >= 2) (?r <= 8))",
+    "(rule (deduce (?t :task/done false)) (?t :task/title ?x) (?x text-lower-case \"a\") \
      (unless (?t :task/state :open)) (unless (?t :task/tag* _) (?t :task/rank 3)))",
-    "(assert (?t :task/place ?x) (?t :task/card {:title ?x}))",
-    "(assert (?t :task/place ?x) (?t :task/any [\"at\" ?x]))",
-    "(assert (?t :task/groups* #{... ?x}) (?t :task/any #{... [\"at\" ?x] ...}))",
-    "(assert (?t :task/groups* [... ?x]) (?t :task/any [... [\"at\" ?x]]))",
+    "(rule (deduce (?t :task/place ?x)) (?t :task/card {:title ?x}))",
+    "(rule (deduce (?t :task/place ?x)) (?t :task/any [\"at\" ?x]))",
+    "(rule (deduce (?t :task/groups* #{... ?x})) (?t :task/any #{... [\"at\" ?x] ...}))",
+    "(rule (deduce (?t :task/groups* [... ?x])) (?t :task/any [... [\"at\" ?x]]))",
     "(deduce {:when #{(_ claim-many {:the :demo.task/title :of ?t :is (text ?x)})} \
      :assert #{(_ claim-many {:the :demo.task/word :of ?t :is ?x})}})",
     // Rules that read a form by a pattern, their variables of a type another
     // part says, or one of their own.
-    "(assert (?t :task/next ?o) (?t :task/any `(task/buy ?o ... _)))",
-    "(assert (?t :task/next ?o) (?t :task/any `(task/buy ?o)))",
-    "(assert (?t :task/title ?x) (?t :task/any `(task/call [_ ?x] {:a _})))",
-    "(assert (?t :task/done true) (?t :task/any `(task/call [_ ?x] {:a _ :b ?r})) (text ?x) \
+    "(rule (deduce (?t :task/next ?o)) (?t :task/any `(task/buy ?o ... _)))",
+    "(rule (deduce (?t :task/next ?o)) (?t :task/any `(task/buy ?o)))",
+    "(rule (deduce (?t :task/title ?x)) (?t :task/any `(task/call [_ ?x] {:a _})))",
+    "(rule (deduce (?t :task/done true)) (?t :task/any `(task/call [_ ?x] {:a _ :b ?r})) (text ?x) \
      (natural ?r))",
-    "(assert (?t :task/mark* `(task/sell ?o ?x)) (?t :task/next ?o) (?o :task/title ?x))",
-    "(effect (_ :task/toggle! {:task ?t}) (?t :task/any `(task/do ?x ... ?rest)) \
+    "(rule (deduce (?t :task/mark* `(task/sell ?o ?x))) (?t :task/next ?o) (?o :task/title ?x))",
+    "(rule (_ :task/toggle! {:task ?t}) (?t :task/any `(task/do ?x ... ?rest)) \
      (assert (?t :task/title ?x)))",
     // Rules that read the search tree.
-    "(assert (?e :entry/text* ?text) (_ :look/open* ?n) (?n tree-entry {:entry ?e :key ?key}) \
+    "(rule (deduce (?e :entry/text* ?text)) (_ :look/open* ?n) (?n tree-entry {:entry ?e :key ?key}) \
      (?key key-part {:kind \"attribute\" :text ?text}))",
-    "(assert (?s :entry/text* ?kind) (_ :look/open* ?n) (?n tree-span {:span ?s :separator ?from}) \
+    "(rule (deduce (?s :entry/text* ?kind)) (_ :look/open* ?n) (?n tree-span {:span ?s :separator ?from}) \
      (?from separator-part {:kind ?kind}))",
-    "(assert (?n :look/open* ?child) (_ :look/open* ?n) (?n tree-node {:kind \"index\"}) \
+    "(rule (deduce (?n :look/open* ?child)) (_ :look/open* ?n) (?n tree-node {:kind \"index\"}) \
      (?n tree-span {:node ?child}))",
     // Macros.
-    "(assert (?f :syntax-expansion* `(assert (?who :task/done true))) \
+    "(rule (deduce (?f :syntax-expansion* `(assert (?who :task/done true)))) \
      (?f :syntax-form `(task/finish ?who)))",
-    "(assert (?f :syntax-expansion* `(?t :task/done true :task/rank ?r)) \
+    "(rule (deduce (?f :syntax-expansion* `(?t :task/done true :task/rank ?r))) \
      (?f :syntax-form `(task/ranked ?t ?r)))",
-    "(assert (?f :syntax-expansion* `(task/each #{... ?part} ... {?key ?value})) \
+    "(rule (deduce (?f :syntax-expansion* `(task/each #{... ?part} ... {?key ?value}))) \
      (?f :syntax-form `(task/all ... {?key ?value} ... ?part)))",
-    "(assert (?f :syntax-expansion* `(task/one ?one)) (?f :syntax-form `(task/any #{... ?all})) \
+    "(rule (deduce (?f :syntax-expansion* `(task/one ?one))) (?f :syntax-form `(task/any #{... ?all})) \
      (?all collection-member ?one) (keyword ?one))",
-    "(assert (?f :syntax-error* {:at ?x :reason \"a title is text\"}) \
+    "(rule (deduce (?f :syntax-error* {:at ?x :reason \"a title is text\"})) \
      (?f :syntax-form `(task/named ?x)) (unless (text ?x)))",
 ];
 
@@ -235,7 +235,7 @@ async fn it_gives_each_kind_of_definition_as_a_form_that_saves_and_finds_it() ->
     // has nothing to say of how a claim is written.
     for (_, form) in &all {
         let checked = check_on(&Analyzer::new()?, desk.branch, form, desk.operator).await?;
-        if form.starts_with("(claim") {
+        if form.starts_with("(concept") {
             assert_eq!(checked.diagnostics().len(), 0, "{form}");
         }
         desk.submit(form).await?;
@@ -256,10 +256,13 @@ async fn it_says_which_form_cannot_be_saved_as_shown() -> Result<()> {
         branch: &branch,
         operator: &operator,
     };
-    let written = "(assert (?t :task/half 5.0) (?t :task/title ?x))";
+    let written = "(rule (deduce (?t :task/half 5.0)) (?t :task/title ?x))";
     desk.submit(&format!("{CLAIMS} {written}")).await?;
     let def = desk.entity(written).await?.to_string();
-    for pattern in ["`(assert (_ :task/half _) ... _)", &format!("`{written}")] {
+    for pattern in [
+        "`(rule (deduce (_ :task/half _)) ... _)",
+        &format!("`{written}"),
+    ] {
         let found = desk.found(pattern).await?;
         let [(of, form)] = found.as_slice() else {
             panic!("{pattern}: {found:?}");
@@ -289,18 +292,18 @@ async fn it_gives_what_is_named_as_no_document_may_as_a_refusal() -> Result<()> 
     };
     let value = dialog_notation::parse(r#"{"the" demo.task/title "type" "text"}"#)?[0].value()?;
     let mut changes = Changes::new();
-    let claim = "dialog.claim/value".parse::<Relation>()?;
+    let claim = "dialog.concept/value".parse::<Relation>()?;
     changes.associate(claim, "task/Title:".parse()?, value, Cardinality::Many);
     let written = "(deduce {:when #{(?f :syntax-form `(task/greet ?who ?text))} \
          :assert #{(?f :syntax-expansion* `(assert (?who :task/to_do ?text)))} \
-         :names #{(claim :task/to_do :the demo.task/greeting :as text)}})";
+         :names #{(concept :task/to_do :the demo.task/greeting :as text)}})";
     let rule = stored(&dialog_notation::parse(written)?[0], &[])?;
     for (the, is) in rule.facts() {
         changes.record(the, rule.entity().clone(), is, Cardinality::Many);
     }
     helpers::arrive(desk.branch, desk.operator, changes).await?;
     let found = desk
-        .found("`(assert _ (_ :syntax-form `(task/greet _ _)) ... _)")
+        .found("`(rule (deduce _) (_ :syntax-form `(task/greet _ _)) ... _)")
         .await?;
     let [(_, form)] = found.as_slice() else {
         panic!("{found:?}");
@@ -328,11 +331,11 @@ async fn it_answers_the_others_where_one_fits_in_too_many_ways() -> Result<()> {
         branch: &branch,
         operator: &operator,
     };
-    let plain = "(assert (?t :task/place \"small\") (?t :task/groups* #{1 2 3}))";
+    let plain = "(rule (deduce (?t :task/place \"small\")) (?t :task/groups* #{1 2 3}))";
     desk.submit(&format!("{CLAIMS} {plain}")).await?;
     let numbers: Vec<String> = (1..100).map(|number| number.to_string()).collect();
     let large = format!(
-        "(assert (?t :task/place \"large\") (?t :task/groups* #{{{}}}))",
+        "(rule (deduce (?t :task/place \"large\")) (?t :task/groups* #{{{}}}))",
         numbers.join(" ")
     );
     let checked = check_on(&Analyzer::new()?, desk.branch, &large, desk.operator).await?;
@@ -344,7 +347,7 @@ async fn it_answers_the_others_where_one_fits_in_too_many_ways() -> Result<()> {
     helpers::arrive(desk.branch, desk.operator, changes).await?;
 
     let select = "(select (?def :found/two {:one ?x :other ?y})
-        (?def :syntax `(assert _ (_ :task/groups* #{?x ?y ... _}))))";
+        (?def :syntax `(rule (deduce _) (_ :task/groups* #{?x ?y ... _}))))";
     let mut analyzer = Analyzer::new()?;
     let checked = check_on(&analyzer, desk.branch, select, desk.operator).await?;
     let applied = apply(&mut analyzer, desk.branch, &checked, desk.operator).await?;
@@ -362,11 +365,11 @@ async fn it_answers_the_others_where_one_fits_in_too_many_ways() -> Result<()> {
         form.left_out
     );
     // Asked for less, it is among the answers.
-    let found = desk.found("`(assert _ (_ :task/groups* _))").await?;
+    let found = desk.found("`(rule (deduce _) (_ :task/groups* _))").await?;
     assert_eq!(found.len(), 2);
     assert_eq!(
         desk.found("?form").await?.len(),
-        desk.found("`(claim ... _)").await?.len() + 2
+        desk.found("`(concept ... _)").await?.len() + 2
     );
     Ok(())
 }

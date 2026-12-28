@@ -16,7 +16,7 @@
 //! no markup, and a variable no premise binds to markup,
 //! `Error::Unmarked`. It expands to the concept whose premise binds the
 //! markup, each handler lowered to the event of a template,
-//! `(assert (cfg:list :todo/list {:html ?html}) (?todo :todo/title
+//! `(rule (deduce (cfg:list :todo/list {:html ?html})) (?todo :todo/title
 //! ?title) (?html = [:ul ... (distinct [:li {:on/click (todo/pick! {:item ?todo})}
 //! ?title])]))`, which the concept's `markup` rule puts in its head, and
 //! from there on it is a concept like any other: its claim is of
@@ -41,7 +41,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::syntax::{CONCEPT, Parameters, Syntax};
+use crate::syntax::{Parameters, Syntax, WHILE};
 use crate::written::{Path, Segment};
 
 use super::claim::{Claim, Relations, Type};
@@ -83,13 +83,8 @@ impl Macro for Html {
         // The markup stays where it is written: a rule puts a list an
         // `=` binds a field of its head to in the head (`syntax-bound`),
         // a rule written by hand as much as this.
-        let word = match operand.premised() {
-            true => "assert",
-            // An `assert` of a head alone is a write.
-            false => CONCEPT,
-        };
         Ok(Syntax::Application(
-            Box::new(Syntax::Reference(word.into())),
+            Box::new(Syntax::Reference(WHILE.into())),
             operand,
         ))
     }
@@ -3325,8 +3320,8 @@ fn posted(
         }
         if claimed.is_empty() {
             refused.push(at(Error::Refused(format!(
-                ":on{} posts {}, which is no claim in the channel: a page posts a claim in the \
-                 channel by its `!` name, `(claim :{bare} :the … :as {{…}})` sent as `(:{bare}! {{…}})`",
+                ":on{} posts {}, which is no concept in the channel: a page posts a concept in the \
+                 channel by its `!` name, `(concept :{bare} :the … :as {{…}})` sent as `(:{bare}! {{…}})`",
                 event.kind,
                 command,
                 bare = command.trim_end_matches('!'),

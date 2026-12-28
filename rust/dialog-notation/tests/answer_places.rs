@@ -13,9 +13,9 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = r#"(claim :t/name :the xyz.t/name :as text)
-    (claim :t/rec :the xyz.t/rec :as {:name text :a integer :c (option text)})
-    (claim :t/tag :the xyz.t/tag :as text)"#;
+const CLAIMS: &str = r#"(concept :t/name :the xyz.t/name :as text)
+    (concept :t/rec :the xyz.t/rec :as {:name text :a integer :c (option text)})
+    (concept :t/tag :the xyz.t/tag :as text)"#;
 
 const HELD: &[&str] = &[
     r#"(assert (x:1 :t/name "A"))"#,
@@ -92,8 +92,8 @@ async fn a_view_reading_several_relations_with_a_pattern_answers_as_the_select()
 async fn a_subscription_over_several_relations_with_a_pattern_answers_as_the_select() -> Result<()>
 {
     let definitions = format!(
-        "(claim :t/card :the xyz.t/card :as {{:name text :tags any}})
-                 (assert (?x :t/card {{:name ?a :tags (distinct ?g)}}) {FACT} (?x :t/tag* ?g))"
+        "(concept :t/card :the xyz.t/card :as {{:name text :tags any}})
+                 (rule (deduce (?x :t/card {{:name ?a :tags (distinct ?g)}})) {FACT} (?x :t/tag* ?g))"
     );
     let mut notebook = holding(&definitions).await?;
     let plain = plain(&mut notebook).await?;

@@ -3,18 +3,18 @@
 //! `select`.
 //!
 //! ```clj
-//! (claim :meta/name :the dialog.meta/name :as any)
+//! (concept :meta/name :the dialog.meta/name :as any)
 //! (select (?def :syntax ?form)
 //!   (?def :meta/name :todo/toggled))
 //! ```
 //!
 //! | stored | its form |
 //! |---|---|
-//! | an effect | `(effect premise… (assert FACT) (retract FACT))` |
-//! | a rule | `(assert HEAD premise…)` |
+//! | a rule that writes | `(rule premise… (assert FACT) (retract FACT))` |
+//! | a rule that concludes | `(rule (deduce FACT) premise…)` |
 //! | a macro | the same, over `:syntax-form` |
 //! | a view | the form its author wrote, `(view/html (?l :app/list [:h1 ?name]) premise…)` |
-//! | a claim | `(claim :todo/title :the app.todo/title :as text)`, one for each short name it has |
+//! | a concept | `(concept :todo/title :the app.todo/title :as text)`, one for each short name it has |
 //!
 //! A stored rule names each relation in full and no variable, so its
 //! relations are called by the claims the branch stores and its variables
@@ -39,7 +39,7 @@
 //! # Asking for some
 //!
 //! ```clj
-//! (select (?def :syntax `(effect (_ :todo/toggle! _) ... _)))
+//! (select (?def :syntax `(rule (_ :todo/toggle! _) ... _)))
 //! ```
 //!
 //! What follows the backtick is a pattern ([`super::asked`]), read as one of
@@ -48,7 +48,7 @@
 //! `'... _` take a `_` and a `...` of the form alone. Parts fit in any order
 //! ([`fit`]), without `... _` every one is said, and a relation is found by its
 //! short name or its full one. A view is found by either word, `(view/html (_
-//! :app/list [:ul ... _]) ... _)` or `(assert (_ :app/list {:html _}) ... _)`.
+//! :app/list [:ul ... _]) ... _)` or `(rule (deduce (_ :app/list {:html _})) ... _)`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -177,7 +177,7 @@ fn views() -> Result<Selector<Constrained>, EvaluationError> {
     Ok(Selector::new().the(the))
 }
 
-/// The definitions asked for, `` `(effect (_ :todo/toggle! _) ... _) ``.
+/// The definitions asked for, `` `(rule (_ :todo/toggle! _) ... _) ``.
 struct Wanted {
     /// The pattern as it is written.
     pattern: Syntax,

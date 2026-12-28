@@ -15,7 +15,7 @@ use dialog_query::formula::name::short;
 use crate::Error;
 use crate::compile::{ENGINE_FORMULAS, cells};
 use crate::pattern::{REST, parts, rest, rest_of};
-use crate::phase::claim::{bare, respelled};
+use crate::phase::claim::bare;
 use crate::phase::expand::SHAPES;
 use crate::phase::primitive::{CONSTRAINTS, Selector};
 use crate::phase::{
@@ -41,9 +41,8 @@ pub(crate) struct Asked {
 pub(crate) enum Of {
     /// Any form this fits: `_`, `?form`, `(refusal ?why)`.
     Form(Syntax),
-    /// One of a word and its parts: `(effect premise…)`, in any order, and
-    /// `(assert HEAD premise…)` and `(claim NAME :key value…)`, in any order
-    /// after the first.
+    /// One of a word and its parts: `(rule part…)`, in any order, and
+    /// `(concept NAME :key value…)`, in any order after the first.
     Parts { word: Syntax, parts: Vec<Syntax> },
     /// A rule by its sets, `(deduce {:when #{…} :assert #{…}})`.
     Sets {
@@ -274,7 +273,7 @@ fn in_part(part: &Syntax, once: &dyn Fn(&String) -> bool) -> Syntax {
     if let Some(each) = rest_of(part) {
         return rest(in_part(each, once));
     }
-    for word in ["assert", "retract", "unless"] {
+    for word in ["deduce", "assert", "retract", "unless"] {
         if let Some(held) = wrapped(part, word) {
             return apply(word, vec![in_part(held, once)]);
         }
@@ -331,8 +330,8 @@ fn of(pattern: &Syntax) -> Result<Of, Error> {
         _ => return Err(no_form(pattern)),
     };
     let word = operator.clone();
-    let of_parts = |writes| {
-        let parts = all(items, writes)?;
+    let of_parts = || {
+        let parts = all(items, true)?;
         says_something(pattern, &parts)?;
         Ok(Of::Parts {
             word: word.clone(),
@@ -340,11 +339,14 @@ fn of(pattern: &Syntax) -> Result<Of, Error> {
         })
     };
     match operator {
-        Syntax::Blank | Syntax::Variable(_) => of_parts(true),
+        Syntax::Blank | Syntax::Variable(_) => of_parts(),
         Syntax::Reference(name) => match name.as_str() {
-            "effect" => of_parts(true),
-            "assert" => of_parts(false),
-            "claim" => Ok(Of::Parts {
+            "rule" => {
+                let parts = of_parts()?;
+                concludes(pattern, &parts)?;
+                Ok(parts)
+            }
+            "concept" => Ok(Of::Parts {
                 word,
                 parts: claim(pattern, items)?,
             }),
@@ -358,17 +360,46 @@ fn of(pattern: &Syntax) -> Result<Of, Error> {
 
 fn no_form(pattern: &Syntax) -> Error {
     Error::Unsupported(format!(
-        "{pattern}: no definition is given as such a form. One is `(effect premise… (assert \
-         FACT))`, `(assert HEAD premise…)` for a rule or a macro, `(view/html HEAD premise…)`, or `(claim :todo/title :the \
-         app.todo/title :as text)`"
+        "{pattern}: no definition is given as such a form. One is `(rule (deduce FACT) \
+         premise…)`, a macro too, `(rule premise… (assert FACT) (retract FACT))`, `(view/html \
+         HEAD premise…)`, or `(concept :todo/title :the app.todo/title :as text)`"
     ))
 }
 
-/// The parts `items` of an effect or a rule are. Only an effect `writes`.
-fn all(items: &[Syntax], writes: bool) -> Result<Vec<Syntax>, Error> {
+/// Refuses a rule `pattern` that none fits for what its `parts` say of a
+/// conclusion: every rule has one, a `deduce` or what it writes, and never both.
+fn concludes(pattern: &Syntax, parts: &Of) -> Result<(), Error> {
+    let Of::Parts { parts, .. } = parts else {
+        return Ok(());
+    };
+    let each = |part: &'_ Syntax| rest_of(part).unwrap_or(part).clone();
+    let any = |words: &[&str]| {
+        let is = |part: Syntax| part.applies().is_some_and(|word| words.contains(&word));
+        parts.iter().map(each).any(is)
+    };
+    let open = |part: Syntax| matches!(part, Syntax::Blank | Syntax::Variable(_));
+    let (deduces, writes) = (any(&["deduce"]), any(&["assert", "retract"]));
+    if deduces && writes {
+        return Err(Error::Unsupported(format!(
+            "{pattern}: a rule has a `(deduce …)`, or an `(assert …)` or a `(retract …)`, and \
+             never both"
+        )));
+    }
+    if !deduces && !writes && !parts.iter().map(each).any(open) {
+        return Err(Error::Unsupported(format!(
+            "{pattern}: every rule has a `(deduce …)`, an `(assert …)` or a `(retract …)`; write \
+             one, or `... _`"
+        )));
+    }
+    Ok(())
+}
+
+/// The parts `items` of a rule are. Those of a set of the primitive form are
+/// not `worded`: the set's key says whether they are concluded.
+fn all(items: &[Syntax], worded: bool) -> Result<Vec<Syntax>, Error> {
     let mut all = Vec::new();
     for item in items {
-        all.extend(part(item, writes)?);
+        all.extend(part(item, worded)?);
     }
     for part in &all {
         parts::check(part).map_err(|error| Error::SetPattern(part.to_string(), error))?;
@@ -387,25 +418,15 @@ fn several(all: Vec<Syntax>) -> Result<Vec<Syntax>, Error> {
     Ok(all)
 }
 
-/// Refuses a `... x` of `parts` that says nothing, `(effect ... (assert _) ...
+/// Refuses a `... x` of `parts` that says nothing, `(rule ... (assert _) ...
 /// _)`: it takes none as well as several, so with `... _` beside it each form
-/// fits. One before every other part would be held to the head too, where the
-/// form has one: an effect has none.
+/// fits.
 fn says_something(pattern: &Syntax, parts: &[Syntax]) -> Result<(), Error> {
     let each = |part: &Syntax| {
         rest_of(part)
             .filter(|held| **held != Syntax::Blank)
             .cloned()
     };
-    if let Some(held) = parts.first().and_then(each)
-        && pattern.applies() != Some("effect")
-        && !matches!(held, Syntax::Variable(_))
-    {
-        return Err(Error::Unsupported(format!(
-            "{pattern}: `... {held}` before the head asks that the head is `{held}` too; write \
-             `_` for the head, `(assert _ {held} ... _)`"
-        )));
-    }
     let open = parts
         .iter()
         .any(|part| rest_of(part) == Some(&Syntax::Blank));
@@ -423,13 +444,13 @@ fn says_something(pattern: &Syntax, parts: &[Syntax]) -> Result<(), Error> {
 }
 
 /// The parts one written `item` is.
-fn part(item: &Syntax, writes: bool) -> Result<Vec<Syntax>, Error> {
+fn part(item: &Syntax, worded: bool) -> Result<Vec<Syntax>, Error> {
     let as_is = || Ok(vec![item.clone()]);
     if matches!(item, Syntax::Reference(name) if name == REST) {
         return Ok(vec![rest(Syntax::Blank)]);
     }
     if let Some(each) = rest_of(item) {
-        return match part(each, writes)?.as_slice() {
+        return match part(each, worded)?.as_slice() {
             [one] if equality(one).is_none() => Ok(vec![rest(one.clone())]),
             _ => Err(Error::Unsupported(format!(
                 "{item}: what stands after `...` is one fact, of one relation, or one formula"
@@ -445,11 +466,12 @@ fn part(item: &Syntax, writes: bool) -> Result<Vec<Syntax>, Error> {
         return as_is();
     }
     if let (Syntax::Reference(word), [held]) = (operator, items)
-        && matches!(word.as_str(), "assert" | "retract" | "unless")
+        && matches!(word.as_str(), "deduce" | "assert" | "retract" | "unless")
     {
-        if word != "unless" && !writes {
+        if word != "unless" && !worded {
             return Err(Error::Unsupported(format!(
-                "{item}: a rule concludes its head and writes nothing; an effect does"
+                "{item}: the sets of `(deduce {{…}})` and `(induce {{…}})` hold facts, and their \
+                 keys say which are concluded"
             )));
         }
         let held = match rest_of(held) {
@@ -590,12 +612,8 @@ fn facts(item: &Syntax, subject: &Syntax, items: &[Syntax]) -> Result<Vec<Syntax
     }
 }
 
-/// The parts of a claim: its name, and each key with its value.
+/// The parts of a concept: its name, and each key with its value.
 fn claim(pattern: &Syntax, items: &[Syntax]) -> Result<Vec<Syntax>, Error> {
-    let now = respelled(pattern).map(|now| now.structured());
-    let items = (now.as_ref())
-        .and_then(Syntax::operand)
-        .map_or(items, |operand| operand.items.as_slice());
     let mut parts = Vec::new();
     let mut left = items.iter();
     while let Some(item) = left.next() {
@@ -610,7 +628,8 @@ fn claim(pattern: &Syntax, items: &[Syntax]) -> Result<Vec<Syntax>, Error> {
             .filter(|value| known && rest_of(value).is_none())
         else {
             return Err(Error::Unsupported(format!(
-                "{pattern}: a claim is given as `(claim :todo/title :the app.todo/title :as text)`"
+                "{pattern}: a concept is given as `(concept :todo/title :the app.todo/title :as \
+                 text)`"
             )));
         };
         parts.push(Syntax::Tuple(vec![item.clone(), value.clone()]));
@@ -627,7 +646,7 @@ fn sets(pattern: &Syntax, word: Syntax, items: &[Syntax]) -> Result<Of, Error> {
         _ => {
             return Err(Error::Unsupported(format!(
                 "{pattern}: `{word}` is given its sets, `({word} {{:when #{{premise…}} :assert \
-                 #{{fact…}}}})`; a rule by its head is `(assert HEAD premise…)`"
+                 #{{fact…}}}})`; a rule by its parts is `(rule (deduce FACT) premise…)`"
             )));
         }
     };
@@ -647,7 +666,7 @@ fn sets(pattern: &Syntax, word: Syntax, items: &[Syntax]) -> Result<Of, Error> {
         let name = match member(key) {
             Some("names") => {
                 return Err(Error::Unsupported(format!(
-                    "{pattern}: a search does not ask which claims a macro says of its own; write \
+                    "{pattern}: a search does not ask which concepts a macro says of its own; write \
                      `... _` for `:names`"
                 )));
             }
@@ -666,9 +685,7 @@ fn sets(pattern: &Syntax, word: Syntax, items: &[Syntax]) -> Result<Of, Error> {
             Some(written) => {
                 let written: Vec<Syntax> = written.into_iter().cloned().collect();
                 let parts = all(&written, false)?;
-                // A set has no head.
-                let after = [vec![Syntax::Blank], parts.clone()].concat();
-                says_something(pattern, &after)?;
+                says_something(pattern, &parts)?;
                 Entry::Set(parts)
             }
             _ if name == "on" || matches!(value, Syntax::Blank | Syntax::Variable(_)) => {

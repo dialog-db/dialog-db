@@ -1,7 +1,6 @@
 //! How a definition fits a pattern.
 //!
-//! The parts of an effect fit in any order, and so does what follows the head
-//! of a rule. A stored body keeps its premises in an order of its own, which
+//! The parts of a rule fit in any order. A stored body keeps its premises in an order of its own, which
 //! the author of a pattern does not know and which means nothing.
 //!
 //! A part of a definition is held to a part of the pattern as the pattern
@@ -685,18 +684,12 @@ impl Fitting<'_> {
                 }
             }
             Of::Parts { word, parts } => match rule {
-                Some(rule) if rule.writes => {
+                Some(rule) => {
                     let parts = Group {
                         members: rule.parts(),
                         parts: parts.iter().collect(),
                     };
-                    self.whole(&[(Syntax::Reference("effect".into()), word)], vec![parts]);
-                }
-                Some(rule) => {
-                    for head in &rule.assert {
-                        let head = vec![head.clone()];
-                        self.headed("assert", word, head, rule.when.clone(), parts);
-                    }
+                    self.whole(&[(Syntax::Reference("rule".into()), word)], vec![parts]);
                 }
                 // A claim, or why a definition is not read.
                 None => {
@@ -706,7 +699,7 @@ impl Fitting<'_> {
                     };
                     let mut members = operand.items.as_slice();
                     let mut held = Vec::new();
-                    if name == "claim"
+                    if name == "concept"
                         && let Some((first, pairs)) = members.split_first()
                     {
                         let asked = parts.first().and_then(Syntax::as_label);
@@ -966,7 +959,8 @@ impl Fitting<'_> {
 }
 
 impl Rule {
-    /// The parts of an effect, what fires it first. They stand in any order.
+    /// The parts of a rule, which stand in any order: what it deduces first, or
+    /// what fires it first and what it writes last.
     fn parts(&self) -> Vec<Member> {
         let said = |word, facts: &[Member]| {
             let said = |fact: &Member| Member {
@@ -981,6 +975,11 @@ impl Rule {
         };
         let (mut parts, others): (Vec<_>, Vec<_>) = self.when.iter().cloned().partition(fires);
         parts.extend(others);
+        if !self.writes {
+            let mut deduced = said("deduce", &self.assert);
+            deduced.extend(parts);
+            return deduced;
+        }
         parts.extend(said("assert", &self.assert));
         parts.extend(said("retract", &self.retract));
         parts
@@ -1026,16 +1025,15 @@ impl Rule {
     /// Its form as an author writes it; `None` where a part of it has none, or
     /// it concludes several relations, or nothing says what fires it.
     pub(super) fn form(&self) -> Option<Syntax> {
-        let (word, parts) = match (self.writes, self.assert.as_slice()) {
-            (true, _) if !self.on.is_empty() => ("effect", self.parts()),
-            (false, [head]) => {
-                let head = std::iter::once(head.clone());
-                ("assert", head.chain(self.when.iter().cloned()).collect())
-            }
-            _ => return None,
+        let says = match self.writes {
+            true => !self.on.is_empty(),
+            false => self.assert.len() == 1,
         };
+        if !says {
+            return None;
+        }
         let written = |member: Member| member.written.is_some().then(|| member.form())?;
-        let items = parts.into_iter().map(written);
-        Some(apply(word, items.collect::<Option<_>>()?))
+        let items = self.parts().into_iter().map(written);
+        Some(apply("rule", items.collect::<Option<_>>()?))
     }
 }

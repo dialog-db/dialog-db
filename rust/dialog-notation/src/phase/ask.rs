@@ -52,7 +52,7 @@ pub(crate) fn asks_stored(item: &Syntax) -> bool {
 /// by, `(:syntax-stored {:of ?def :is ?form})`.
 ///
 /// A form in the place of `?form` says which definitions are asked for.
-/// `` `(effect (_ :todo/toggle! _) ... _) `` is a pattern, read as one of
+/// `` `(rule (_ :todo/toggle! _) ... _) `` is a pattern, read as one of
 /// `:syntax-form` is: `_` and `... _` take anything, and a variable takes
 /// what stands there ([`supplied::asked`]).
 fn stored_definition(tree: &Syntax) -> Result<Syntax, Error> {
@@ -65,7 +65,7 @@ fn stored_definition(tree: &Syntax) -> Result<Syntax, Error> {
     let shape = || {
         Error::Refused(format!(
             "{tree}: `:syntax` gives a definition's form to a variable, `(?def :syntax ?form)`, \
-             or finds those a pattern fits, `` (?def :syntax `(effect (_ :todo/toggle! _) ... \
+             or finds those a pattern fits, `` (?def :syntax `(rule (_ :todo/toggle! _) ... \
              _)) ``"
         ))
     };
@@ -724,8 +724,8 @@ impl Asking<'_> {
                 Error::Unsupported(format!(
                     "(?{count} count ?{counted}) in a select: a count is a read's term, \
                      `(?l :list/item* (count ?{count}))`, binding ?{count} to how many \
-                     items ?l has, or a field of a rule's head, `(assert (?l :list/size {{:n \
-                     (count ?t)}}) (?l :list/item* ?t))`"
+                     items ?l has, or a field of a rule's head, `(rule (deduce (?l :list/size {{:n \
+                     (count ?t)}})) (?l :list/item* ?t))`"
                 )),
             )
                 .into());

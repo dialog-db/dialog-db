@@ -19,22 +19,22 @@ says how to cut a release.
 [#2166](https://github.com/dialog-db/dialog-db/pull/2166), for [#2147](https://github.com/dialog-db/dialog-db/issues/2147).
 
 ```clj
-(select (?def :syntax `(effect (_ :grocery/toggle! _) ... _)))
+(select (?def :syntax `(rule (_ :grocery/toggle! _) ... _)))
 ```
 
-Finds each effect on `:grocery/toggle!`, and gives its entity and its form as
+Finds each rule that fires on `:grocery/toggle!`, and gives its entity and its form as
 an author writes it. The entity is what `(uninstall rule:…)` takes, so an edit is
 two steps: find the definition, then uninstall it and write the new one in one
 document.
 
 What this changes for you:
 
-- `(?def :syntax ?form)` in a `select` gives every rule, effect, macro, view and
-  claim the database holds. It joins with other premises, such as a definition's name.
+- `(?def :syntax ?form)` in a `select` gives every rule, macro, view and concept
+  the database holds. It joins with other premises, such as a definition's name.
 - A form after a backtick is a pattern, as in `:syntax-form`: `_` and `... _`
-  take anything and a variable takes what stands there. The parts of an effect
+  take anything and a variable takes what stands there. The parts of a rule
   and the premises of a rule fit in any order, since a stored body keeps an
-  order of its own, so an effect that needs two commands is found by either.
+  order of its own, so one that needs two commands is found by either.
 - `'_` and `'...` in a pattern are a `_` and a `...` of the form itself. A
   macro's `:syntax-form` reads them so too. There, `'_` fitted any form after a
   quote, and `'... _` any quoted list.
@@ -44,7 +44,7 @@ What this changes for you:
   stored as, a use of a macro or an `@name`, is refused with the reason.
 - A form given back, written in a document, is saved as the same definition.
   Its variables are named anew, `?0`, since a stored rule keeps no names. A rule
-  that concludes several relations, or reads one the database holds no claim of,
+  that concludes several relations, or reads one the database holds no concept of,
   is given as its primitive `deduce` or `induce`.
 - A few definitions no document says again, such as one whose head writes `5.0`.
   Each is given as `(refusal "this is what is stored, and it can't be saved as
@@ -55,14 +55,14 @@ What this changes for you:
 - A view, and a rule stored as several rules because it counts or lists, is one
   answer: the form its author wrote. The rules it is stored as beside its own
   are not given. A view is given as `(view/html (?i :item/row [:li ?t]) …)`, and
-  a pattern finds it by that word or as the `assert` it is.
+  a pattern finds it by that word or as the `rule` it is.
 - A definition that is uninstalled is left out. Its body is still read as
   `dialog.rule/source`.
-- What a peer stored that is no definition or no claim is given as
+- What a peer stored that is no definition or no concept is given as
   `(refusal "why")`, and the others are given as before.
 - A definition that fits a pattern in more ways than a search goes through is
   left out, and the select's report names it. The others are answered.
-- `:syntax` in a rule, an effect or a write is refused, and so is a layer on it.
+- `:syntax` in a rule or a write is refused, and so is a layer on it.
 - A `select` that asks `syntax-read`, `syntax-expand` or `:syntax` reports each
   row once. It gave one for each way its premises held.
 - New in `dialog_query::supplied`: `STORED`, the trait `SyntaxStored`,
@@ -75,6 +75,58 @@ What this changes for you:
 Why: a definition is stored under a name made from its content, which says
 nothing to a person or an assistant who wants to change it. What they know is
 what it does.
+
+### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
+
+For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
+[#2247](https://github.com/dialog-db/dialog-db/issues/2247).
+
+```clj
+(concept :todo/title :the app.todo/title :as text)
+(concept :todo/seen :the app.todo/seen :as boolean)
+(concept :todo/new :the app.todo/new :as text)
+(concept :todo/see :the app.todo/see :as {:item entity})
+
+(rule (deduce (?item :todo/new ?title))
+  (?item :todo/title ?title)
+  (unless (?item :todo/seen true)))
+
+(rule (_ :todo/see! {:item ?item})
+  (?item :todo/title _)
+  (assert (?item :todo/seen true)))
+```
+
+A `concept` declares a relation: its short name, the attribute its facts are kept
+under and the type of its value. A `rule` has conditions. With a `deduce` it
+concludes a fact while they hold; with an `assert` or a `retract` it writes when they
+come to hold. Its parts stand in any order.
+
+What this changes for you:
+
+- **Refused**, as any word that is none: `(claim …)`, `(effect …)`, and
+  `(concept (?t :a/b ?x) premise…)`.
+- **Refused**, showing the rule it was: `(assert HEAD premise…)`, which is
+  `(rule (deduce HEAD) premise…)`. `(assert FACT)` stores the fact, wherever it is.
+- A rule may hold several `deduce`s, and is then as many rules, one a conclusion. One
+  that has a `deduce` beside an `assert` or a `retract` is refused, and so is one with
+  no condition: `(assert FACT)` stores what always holds.
+- **Refused** as well are the older spellings of a claim: its name applied to its
+  type, `(claim (:todo/title text) :app.todo/title)`, a star on its name, and a
+  keyword after `:the`. A use still says the star, `:todo/tag*`.
+- A macro gives a concept with `:syntax-concept*`, before `:syntax-claim*`.
+- The codes `claim-layer` and `bang-claim` are `concept-layer` and `bang-concept`,
+  and `claimless-concept` is `undeclared-conclusion`.
+- `python3 scripts/rename-words.py PATH…` rewrites documents, and the notation in
+  programs and in Markdown. It rewrites the older spellings too and lists what it
+  leaves. It may be run again.
+- `claim-one`, `claim-many`, `claim-max` and `claim-min` stay, and so do the names
+  of the Rust API.
+
+Why: "concept" was the word for two things, and "claim" named neither what it
+declares nor what it is for. An `assert` stored a fact in one place and held it for a
+while in another, and the two kinds of rule had two words that said nothing of what
+they share. Now `assert` always stores, and what a rule concludes says which kind it
+is.
 
 ### Breaking: a definition is uninstalled, and `retract` takes facts alone
 
@@ -21104,6 +21156,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **The renamed words** (#2130, #2247). A fact, a rule and an effect that an unreleased build
+  stored go on working: none holds the word. A macro keeps its template as it was
+  written. One that writes an older word is refused where it is used, and one that
+  gave a claim gives nothing: define it again, and retract the old one. Short names
+  are kept under `dialog.concept/value` and no longer `dialog.claim/value`, so apply
+  a document that declares them again. No release has stored either, and nothing is
+  rewritten.
 - **A record with a member such as `Bad` or `tags*`** that an older release or
   a peer stored is kept and read as before; nothing is rewritten. No claim of
   this release can declare the member, so it is read through a claim typed

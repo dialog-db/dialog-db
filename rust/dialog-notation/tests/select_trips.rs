@@ -38,7 +38,7 @@ fn relation(at: usize, of: usize) -> usize {
 
 fn claims() -> String {
     (0..HELD).fold(String::new(), |mut claims, at| {
-        let _ = writeln!(claims, "(claim :k{at}/v :the app.k{at}/v :as text)");
+        let _ = writeln!(claims, "(concept :k{at}/v :the app.k{at}/v :as text)");
         claims
     })
 }
@@ -63,14 +63,14 @@ impl Kind {
                     Kind::Plain => writeln!(text, "(select (?t :k{at}/v* ?x))"),
                     Kind::View => writeln!(
                         text,
-                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
+                        "(concept :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* ?x)
                            (?line = [:li ... (distinct [:b ?x]) ... (distinct [:i ?x])]))
                          (select (?t :v{at}/line {{:html ?line}}))"
                     ),
                     Kind::Page => writeln!(
                         text,
-                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
+                        "(concept :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (app:main :v{at}/line ?line)
                            (?a :k{at}/v* ?x) (?b :k{other}/v* ?y)
                            (?line = [:li ... (distinct [:b {{:id ?a}} ?x]) ... (distinct [:i {{:id ?b}} ?y])]))
@@ -79,7 +79,7 @@ impl Kind {
                     ),
                     Kind::Folding => writeln!(
                         text,
-                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
+                        "(concept :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* (count ?n))
                            (?line = [:li ?n]))
                          (select (?t :v{at}/line {{:html ?line}}))"
@@ -344,7 +344,7 @@ async fn it_reads_definitions_beside_their_claims() -> Result<()> {
     let stored = (0..EFFECTS).fold(claims(), |mut stored, at| {
         let _ = writeln!(
             stored,
-            "(effect (?t :k{at}/v ?x) (assert (?t :k{}/v ?x)))",
+            "(rule (?t :k{at}/v ?x) (assert (?t :k{}/v ?x)))",
             at + EFFECTS
         );
         stored
@@ -352,7 +352,7 @@ async fn it_reads_definitions_beside_their_claims() -> Result<()> {
     let texts = [
         "(select (?t :k7/v* ?x))",
         "(select (?def :syntax ?form))",
-        "(select (?def :syntax `(effect (_ :k7/v _) ... _)))",
+        "(select (?def :syntax `(rule (_ :k7/v _) ... _)))",
     ];
     let runs = texts.map(|text| (text, 0..0));
     let costs = costs_over(&stored, &runs, 1).await?;
@@ -386,7 +386,7 @@ async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result
             let _ = write!(shown, " ... (distinct [:b {{:id ?t{at}}} ?x{at}])");
         }
         format!(
-            "(claim :page/line :the app.page/line :as {{:html any}})
+            "(concept :page/line :the app.page/line :as {{:html any}})
              (view/html (app:main :page/line ?line){premises} (?line = [:li{shown}]))
              (select (?t :page/line {{:html ?line}}))"
         )

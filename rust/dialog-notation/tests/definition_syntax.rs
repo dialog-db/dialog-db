@@ -23,24 +23,24 @@ mod filesystem;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = "
-(claim :item/bought :the grocery.item/bought :as boolean)
-(claim :item/name :the grocery.item/name :as text)
-(claim :item/price :the grocery.item/price :as integer)
-(claim :item/tag* :the grocery.item/tag :as keyword)
-(claim :item/label :the grocery.item/label :as text)
-(claim :item/card :the grocery.item/card :as {:name text :price (option integer)})
-(claim :item/count :the grocery.item/count :as natural)
-(claim :grocery/share :the demo.grocery/share :as {:item entity})
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity :by (option text)})";
+(concept :item/bought :the grocery.item/bought :as boolean)
+(concept :item/name :the grocery.item/name :as text)
+(concept :item/price :the grocery.item/price :as integer)
+(concept :item/tag :the grocery.item/tag :as keyword)
+(concept :item/label :the grocery.item/label :as text)
+(concept :item/card :the grocery.item/card :as {:name text :price (option integer)})
+(concept :item/count :the grocery.item/count :as natural)
+(concept :grocery/share :the demo.grocery/share :as {:item entity})
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity :by (option text)})";
 
 /// The effect most of the patterns look for.
-const TOGGLE: &str = "(effect (_ :grocery/toggle! {:item ?item}) \
+const TOGGLE: &str = "(rule (_ :grocery/toggle! {:item ?item}) \
      (?item :item/bought ?is) (?is boolean-not ?not) (assert (?item :item/bought ?not)))";
 /// A second one on the same command, which takes no note of the item's state.
-const RENAME: &str = "(effect (_ :grocery/toggle! {:item ?item :by (option ?who)}) (text ?who) \
+const RENAME: &str = "(rule (_ :grocery/toggle! {:item ?item :by (option ?who)}) (text ?who) \
      (assert (?item :item/label ?who)))";
-const LABEL: &str = "(assert (?i :item/label ?n) (?i :item/name ?n) (?i :item/price 4))";
-const MARK: &str = "(assert (?f :syntax-expansion* `(assert (?who :item/bought true))) \
+const LABEL: &str = "(rule (deduce (?i :item/label ?n)) (?i :item/name ?n) (?i :item/price 4))";
+const MARK: &str = "(rule (deduce (?f :syntax-expansion* `(assert (?who :item/bought true)))) \
      (?f :syntax-form `(item/mark ?who)))";
 
 /// Definitions of each kind, and of each part a premise may have.
@@ -49,12 +49,12 @@ const DEFINITIONS: [&str; 9] = [
     RENAME,
     LABEL,
     MARK,
-    "(effect (_ :grocery/share! {:item ?i}) (?i :item/price ?p) (?p > 3) \
+    "(rule (_ :grocery/share! {:item ?i}) (?i :item/price ?p) (?p > 3) \
      (unless (?i :item/name \"x\")) (assert (?i :item/label \"big\" :in :session)) (retract (?i :item/tag* :small)))",
-    "(assert (?i :item/card {:name ?n :price (option ?p)}) (?i :item/name ?n) \
+    "(rule (deduce (?i :item/card {:name ?n :price (option ?p)})) (?i :item/name ?n) \
      (?i :item/price (option ?p)))",
-    "(assert (?s :item/count (count ?i)) (?i :item/label ?n) (?s :item/name ?n))",
-    "(effect (?i :item/price ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
+    "(rule (deduce (?s :item/count (count ?i))) (?i :item/label ?n) (?s :item/name ?n))",
+    "(rule (?i :item/price ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
      (assert (?i :item/price ?b)))",
     "(deduce {:when #{(?i :item/name ?n :in _) (?i :item/tag* ?t)} \
      :assert #{(?i :item/label ?n)}})",
@@ -177,7 +177,7 @@ async fn gives_each_as_its_form<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     for (def, form) in &all {
         let word = form.split(' ').next();
         assert!(
-            matches!(word, Some("(effect" | "(assert" | "(claim")),
+            matches!(word, Some("(rule" | "(concept")),
             "{def} is given as {form}"
         );
         assert!(
@@ -219,35 +219,35 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let mut both = vec![toggle.clone(), rename.clone()];
     both.sort();
     for (pattern, expected) in [
-        ("`(effect (_ :grocery/toggle! _) ... _)", both.clone()),
+        ("`(rule (_ :grocery/toggle! _) ... _)", both.clone()),
         // A relation is called by either of its names.
         (
-            "`(effect (_ :grocery/toggle! {:item _}) ... _)",
+            "`(rule (_ :grocery/toggle! {:item _}) ... _)",
             vec![toggle.clone()],
         ),
         (
-            "`(effect (_ :grocery/toggle! {:item _ :by _}) ... _)",
+            "`(rule (_ :grocery/toggle! {:item _ :by _}) ... _)",
             vec![rename.clone()],
         ),
         (
-            "`(effect (_ :grocery/toggle! {:item _ :by (option _)}) ... _)",
+            "`(rule (_ :grocery/toggle! {:item _ :by (option _)}) ... _)",
             both,
         ),
         // The premises come back in an order of their own.
         (
-            "`(effect (_ :grocery/toggle! _) (_ :item/bought _) ... _)",
+            "`(rule (_ :grocery/toggle! _) (_ :item/bought _) ... _)",
             vec![toggle.clone()],
         ),
         (
-            "`(effect (_ :grocery/toggle! _) (assert (_ :item/bought _)) ... _)",
+            "`(rule (_ :grocery/toggle! _) (assert (_ :item/bought _)) ... _)",
             vec![toggle.clone()],
         ),
         (
-            "`(assert (?i :item/label ?n) (?i :item/price 4) (?i :item/name ?n))",
+            "`(rule (deduce (?i :item/label ?n)) (?i :item/price 4) (?i :item/name ?n))",
             vec![label.clone()],
         ),
         (
-            "`(assert (?i :grocery.item/label ?n) (?i :item/price 4) ... _)",
+            "`(rule (deduce (?i :grocery.item/label ?n)) (?i :item/price 4) ... _)",
             vec![label.clone()],
         ),
         (
@@ -255,10 +255,13 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             vec![primitive.clone()],
         ),
         // Without the dots every premise is said.
-        ("`(assert (?i :item/label ?n) (?i :item/price 4))", vec![]),
+        (
+            "`(rule (deduce (?i :item/label ?n)) (?i :item/price 4))",
+            vec![],
+        ),
         // One variable is one thing.
         (
-            "`(assert (?i :item/label ?n) (?i :item/price 4) (?n :item/name ?i))",
+            "`(rule (deduce (?i :item/label ?n)) (?i :item/price 4) (?n :item/name ?i))",
             vec![],
         ),
         ("`(refusal _)", vec![]),
@@ -266,13 +269,13 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         assert_eq!(desk.entities(pattern).await?, expected, "{pattern}");
     }
     let marks = desk
-        .found("`(assert _ (_ :syntax-form `(item/mark ... _)))")
+        .found("`(rule (deduce _) (_ :syntax-form `(item/mark ... _)))")
         .await?;
     assert_eq!(marks.len(), 1);
     assert!(marks[0].0.starts_with("deduce:1:"), "{marks:?}");
     // An effect that needs two commands is found by either, and by what it
     // reads beside them: its parts stand in no order.
-    let sent = "(effect (?i :item/bought true) (_ :grocery/toggle! {:item ?i :by \"you\"}) \
+    let sent = "(rule (?i :item/bought true) (_ :grocery/toggle! {:item ?i :by \"you\"}) \
          (_ :grocery/share! {:item ?i}) (assert (?i :item/label \"sent\")))";
     desk.submit(sent).await?;
     let sent = desk.entity(sent).await?.to_string();
@@ -282,19 +285,19 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(_ :item/bought true)",
         "(assert (_ :item/label \"sent\"))",
     ] {
-        let found = desk.entities(&format!("`(effect {part} ... _)")).await?;
+        let found = desk.entities(&format!("`(rule {part} ... _)")).await?;
         assert!(found.contains(&sent), "{part}: {found:?}");
     }
     desk.submit(&format!("(uninstall {sent})")).await?;
     // What a variable takes is joined with the rest of the select.
     let rows = desk
         .submit(
-            "(claim :meta/name :the dialog.meta/name :as any)
-             (effect (_ :grocery/toggle! {:item ?item}) @name :grocery/flip
+            "(concept :meta/name :the dialog.meta/name :as any)
+             (rule (_ :grocery/toggle! {:item ?item}) @name :grocery/flip
                (?item :item/bought ?is) (?is boolean-not ?not) (assert (?item :item/bought ?not)))
              (select (?def :found/by {:name ?name :then ?then})
                (?def :meta/name ?name)
-               (?def :syntax `(effect (assert ?then) ... _)))",
+               (?def :syntax `(rule (assert ?then) ... _)))",
         )
         .await?;
     let [row] = rows.as_slice() else {
@@ -308,7 +311,7 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let ways = desk
         .submit(
             "(select (?def :found/reads ?relation)
-               (?def :syntax `(effect (_ :grocery/toggle! {:item _}) (_ ?relation _) ... _)))",
+               (?def :syntax `(rule (_ :grocery/toggle! {:item _}) (_ ?relation _) ... _)))",
         )
         .await?;
     assert_eq!(ways.len(), 2, "{ways:?}");
@@ -325,9 +328,8 @@ on_both!(
 /// and `...` alone take anything. A pattern of `:syntax-form` reads them so
 /// too.
 async fn quotes_what_a_pattern_reads_otherwise<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    let blank =
-        "(effect (_ :grocery/toggle! _) (?i :item/price _) (assert (?i :item/label \"t\")))";
-    let open = "(assert (?f :syntax-expansion* `(assert (?who :item/bought true))) \
+    let blank = "(rule (_ :grocery/toggle! _) (?i :item/price _) (assert (?i :item/label \"t\")))";
+    let open = "(rule (deduce (?f :syntax-expansion* `(assert (?who :item/bought true)))) \
          (?f :syntax-form `(item/open ?who ... _)))";
     desk.submit(CLAIMS).await?;
     desk.submit(&[TOGGLE, MARK, blank, open].join("\n")).await?;
@@ -336,28 +338,25 @@ async fn quotes_what_a_pattern_reads_otherwise<E: Writer>(desk: Desk<'_, E>) -> 
     let mut both = vec![toggle, blank.clone()];
     both.sort();
     for (pattern, expected) in [
-        ("`(effect (_ :grocery/toggle! _) ... _)", both),
-        (
-            "`(effect (_ :grocery/toggle! '_) ... _)",
-            vec![blank.clone()],
-        ),
-        ("`(effect _ (_ :item/price '_) ... _)", vec![blank]),
+        ("`(rule (_ :grocery/toggle! _) ... _)", both),
+        ("`(rule (_ :grocery/toggle! '_) ... _)", vec![blank.clone()]),
+        ("`(rule _ (_ :item/price '_) ... _)", vec![blank]),
     ] {
         assert_eq!(desk.entities(pattern).await?, expected, "{pattern}");
     }
     let dots = [
-        ("`(assert _ (_ :syntax-form `(_ ?who ... _)))", 2),
-        ("`(assert _ (_ :syntax-form `(_ ?who '... _)))", 1),
-        ("`(assert _ (_ :syntax-form `(_ ?who '...)))", 1),
+        ("`(rule (deduce _) (_ :syntax-form `(_ ?who ... _)))", 2),
+        ("`(rule (deduce _) (_ :syntax-form `(_ ?who '... _)))", 1),
+        ("`(rule (deduce _) (_ :syntax-form `(_ ?who '...)))", 1),
     ];
     for (pattern, expected) in dots {
         assert_eq!(desk.entities(pattern).await?.len(), expected, "{pattern}");
     }
 
     desk.submit(
-        "(assert (?f :syntax-expansion* `(assert (e:1 :item/name \"blank\"))) \
+        "(rule (deduce (?f :syntax-expansion* `(assert (e:1 :item/name \"blank\")))) \
            (?f :syntax-form `(item/said '_)))
-         (assert (?f :syntax-expansion* `(assert (e:1 :item/label \"dots\"))) \
+         (rule (deduce (?f :syntax-expansion* `(assert (e:1 :item/label \"dots\")))) \
            (?f :syntax-form `(item/said x '... _)))",
     )
     .await?;
@@ -386,7 +385,7 @@ on_both!(
 /// the two steps an edit takes.
 async fn replaces_one_found<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit(&format!("{CLAIMS} {TOGGLE}")).await?;
-    let pattern = "`(effect (_ :grocery/toggle! _) ... _)";
+    let pattern = "`(rule (_ :grocery/toggle! _) ... _)";
     let [old] = &desk.entities(pattern).await?[..] else {
         panic!("one effect");
     };
@@ -406,12 +405,15 @@ on_both!(
 /// though its body is still stored, and written again it is.
 async fn leaves_out_what_is_uninstalled<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit(CLAIMS).await?;
-    let word = "(assert (?f :syntax-expansion* `(assert (?i :item/label \"marked\"))) \
+    let word = "(rule (deduce (?f :syntax-expansion* `(assert (?i :item/label \"marked\")))) \
          (?f :syntax-form `(item/marked ?i)))";
     for (text, pattern) in [
-        (LABEL, "`(assert (_ :item/label _) ... _)"),
-        (TOGGLE, "`(effect (_ :grocery/toggle! _) ... _)"),
-        (word, "`(assert _ (_ :syntax-form `(item/marked ... _)))"),
+        (LABEL, "`(rule (deduce (_ :item/label _)) ... _)"),
+        (TOGGLE, "`(rule (_ :grocery/toggle! _) ... _)"),
+        (
+            word,
+            "`(rule (deduce _) (_ :syntax-form `(item/marked ... _)))",
+        ),
     ] {
         desk.submit(text).await?;
         let found = desk.entities(pattern).await?;
@@ -424,7 +426,7 @@ async fn leaves_out_what_is_uninstalled<E: Writer>(desk: Desk<'_, E>) -> Result<
         assert_eq!(desk.entities(pattern).await?, [""; 0], "{pattern}");
         assert_eq!(desk.submit(&by_entity).await?.len(), 0, "{pattern}");
         let body = format!(
-            "(claim :rule/source :the dialog.rule/source :as any)
+            "(concept :rule/source :the dialog.rule/source :as any)
              (select ({this} :rule/source ?body))"
         );
         assert_eq!(desk.submit(&body).await?.len(), 1, "{pattern}");
@@ -445,21 +447,21 @@ on_both!(
 /// The rules that work them out are no rows of their own.
 async fn gives_what_is_stored_as_several_rules<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit(
-        "(claim :view/item :the demo.view/item :as {:html any})
-         (claim :view/list :the demo.view/list :as {:html any})
-         (claim :view/button :the demo.view/button :as {:html any})
-         (claim :card/list :the demo.card/list :as any)
-         (claim :item/list :the demo.item/list :as entity)
-         (claim :list/name :the demo.list/name :as text)",
+        "(concept :view/item :the demo.view/item :as {:html any})
+         (concept :view/list :the demo.view/list :as {:html any})
+         (concept :view/button :the demo.view/button :as {:html any})
+         (concept :card/list :the demo.card/list :as any)
+         (concept :item/list :the demo.item/list :as entity)
+         (concept :list/name :the demo.list/name :as text)",
     )
     .await?;
     desk.submit(CLAIMS).await?;
     let claims = desk.found("?form").await?.len();
     let views = [
         "(view/html (?i :view/item [:li ?t]) (?i :item/name ?t))",
-        "(assert (?l :view/list {:html [:ul ... (distinct ?row)]})
+        "(rule (deduce (?l :view/list {:html [:ul ... (distinct ?row)]}))
            (?l :list/name _) (?i :item/list ?l) (?i :view/item {:html ?row}))",
-        "(assert (?l :card/list {:name ?n :many (count ?i)})
+        "(rule (deduce (?l :card/list {:name ?n :many (count ?i)}))
            (?l :list/name ?n) (?i :item/list ?l))",
         "(view/html (?i :view/button [:button
              {:onclick (:grocery/toggle! {:item ?i :by .target.value})} ?t])
@@ -487,7 +489,7 @@ async fn gives_what_is_stored_as_several_rules<E: Writer>(desk: Desk<'_, E>) -> 
         let (_, form) = (all.iter().find(|(this, _)| this == of)).context("a view is given")?;
         // One whose value is markup alone is a view.
         let word = match *of == stored[2] {
-            true => "(assert ",
+            true => "(rule ",
             false => "(view/html ",
         };
         assert!(form.starts_with(word), "{form}");
@@ -507,11 +509,14 @@ async fn gives_what_is_stored_as_several_rules<E: Writer>(desk: Desk<'_, E>) -> 
     }
     assert_eq!(saved, stored, "{forms:?}");
     for (pattern, of) in [
-        ("`(assert (_ :view/list _) ... _)", &stored[1]),
-        ("`(assert _ (_ :view/item _) ... _)", &stored[1]),
-        ("`(assert (_ :view/item _) (_ :item/name _))", &stored[0]),
+        ("`(rule (deduce (_ :view/list _)) ... _)", &stored[1]),
+        ("`(rule (deduce _) (_ :view/item _) ... _)", &stored[1]),
         (
-            "`(assert (_ :card/list {:many (count _) ... _}) ... _)",
+            "`(rule (deduce (_ :view/item _)) (_ :item/name _))",
+            &stored[0],
+        ),
+        (
+            "`(rule (deduce (_ :card/list {:many (count _) ... _})) ... _)",
             &stored[2],
         ),
         (
@@ -519,7 +524,7 @@ async fn gives_what_is_stored_as_several_rules<E: Writer>(desk: Desk<'_, E>) -> 
             &stored[3],
         ),
         ("`(view/html (_ _ [:li _]) ... _)", &stored[0]),
-        ("`(assert (_ _ {:html [:li _]}) ... _)", &stored[0]),
+        ("`(rule (deduce (_ _ {:html [:li _]})) ... _)", &stored[0]),
     ] {
         assert_eq!(
             desk.entities(pattern).await?,
@@ -537,7 +542,7 @@ async fn gives_what_is_stored_as_several_rules<E: Writer>(desk: Desk<'_, E>) -> 
 
     // A view that shows another is still given once that one has a second
     // view beside it, and once it is uninstalled.
-    let second = r#"(assert (?i :view/item {:html [:p "item" ?t]}) (?i :item/name ?t))"#;
+    let second = r#"(rule (deduce (?i :view/item {:html [:p "item" ?t]})) (?i :item/name ?t))"#;
     let mut analyzer = policies()?;
     let checked = check_on(&analyzer, desk.branch, second, desk.operator).await?;
     assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
@@ -563,7 +568,7 @@ async fn says_what_does_not_read<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let elsewhere: Entity = "rule:9hS2qTQ5YzR7Vw3x".parse()?;
     let garbage: Entity = "rule:4mD8kLp1WcXb6Jn2".parse()?;
     let text: Entity = "deduce:1:7tFq2Rk9".parse()?;
-    let rows = "(claim :rule/source :the dialog.rule/source :as any)
+    let rows = "(concept :rule/source :the dialog.rule/source :as any)
                 (select (?rule :rule/source ?body))";
     let bodies = desk.submit(rows).await?.len();
     let before = desk.found("?form").await?;
@@ -597,7 +602,8 @@ async fn says_what_does_not_read<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         assert!(after.contains(row), "{row:?}");
     }
     assert_eq!(
-        desk.entities("`(assert (_ :item/label _) ... _)").await?,
+        desk.entities("`(rule (deduce (_ :item/label _)) ... _)")
+            .await?,
         [label.to_string()]
     );
     Ok(())
@@ -613,7 +619,7 @@ on_both!(
 /// once it is uninstalled.
 async fn is_kept_current<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit(CLAIMS).await?;
-    let select = "(select (?def :syntax `(effect (_ :grocery/toggle! _) ... _)))";
+    let select = "(select (?def :syntax `(rule (_ :grocery/toggle! _) ... _)))";
     let checked = check_on(&Analyzer::new()?, desk.branch, select, desk.operator).await?;
     let [Step::Query(query)] = checked.steps() else {
         panic!("{:?}", checked.steps());
@@ -643,19 +649,22 @@ async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit(CLAIMS).await?;
     let before = desk.found("?form").await?;
     for text in [
-        "(assert (?i :item/label \"a\") (?i :syntax ?form))",
-        "(effect (?i :item/name _) (?def :syntax ?form) (assert (?i :item/label \"a\")))",
-        "(select (?def :syntax `(effect (_ :grocery/toggle! _) @name :grocery/flip ... _)))",
+        "(rule (deduce (?i :item/label \"a\")) (?i :syntax ?form))",
+        "(rule (?i :item/name _) (?def :syntax ?form) (assert (?i :item/label \"a\")))",
+        "(select (?def :syntax `(rule (_ :grocery/toggle! _) @name :grocery/flip ... _)))",
         // Each of these would fit nothing, or everything.
-        "(select (?def :syntax `(effect _ (app/flip _) ... _)))",
-        "(select (?def :syntax `(effect _ (:grocery/toggle! {:item _}) ... _)))",
-        "(select (?def :syntax `(assert ... (_ :item/name _))))",
-        "(select (?def :syntax `(effect _ ... (assert _) ... _)))",
-        "(select (?def :syntax `(effect (_ :grocery/toggle! {?key _ ... _}) ... _)))",
-        "(select (?def :syntax `(assert _ (retract _) ... _)))",
+        "(select (?def :syntax `(rule _ (app/flip _) ... _)))",
+        "(select (?def :syntax `(rule _ (:grocery/toggle! {:item _}) ... _)))",
+        "(select (?def :syntax `(rule ... (_ :item/name _))))",
+        "(select (?def :syntax `(rule (_ :item/name _))))",
+        "(select (?def :syntax `(assert (_ :item/label _) ... _)))",
+        "(select (?def :syntax `(effect (_ :grocery/toggle! _) ... _)))",
+        "(select (?def :syntax `(rule _ ... (assert _) ... _)))",
+        "(select (?def :syntax `(rule (_ :grocery/toggle! {?key _ ... _}) ... _)))",
+        "(select (?def :syntax `(rule (deduce _) (retract _) ... _)))",
         "(select (?def :syntax `(view/html ?head ... _)))",
         "(select (?def :syntax `(deduce {:names _ ... _})))",
-        "(select (?def :syntax `(assert _ (_ :syntax-form `(_ {... ?x} ?x)) ... _)))",
+        "(select (?def :syntax `(rule (deduce _) (_ :syntax-form `(_ {... ?x} ?x)) ... _)))",
     ] {
         let refused = desk.refused(text).await?;
         assert!(
@@ -664,10 +673,10 @@ async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         );
     }
     for text in [
-        "(select (?def :syntax (effect ?head)))",
-        "(select (?def :syntax \"effect\"))",
+        "(select (?def :syntax (rule ?head)))",
+        "(select (?def :syntax \"rule\"))",
         "(select (?def :syntax ?form :in :session))",
-        "(select (?def :syntax '(effect ?head)))",
+        "(select (?def :syntax '(rule ?head)))",
     ] {
         let refused = desk.refused(text).await?;
         assert!(matches!(refused, Error::Refused(_)), "{text}: {refused:?}");
