@@ -58,7 +58,8 @@ use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, Revoked, SetAsideDeclaration};
 
-/// A rule writing `head`'s text from a document's title.
+/// A rule writing `head`'s text from a document's title, where it is not
+/// there.
 fn from_title(head: &str) -> InductiveRule {
     serde_json::from_value(json!({
         "assert!": {
@@ -71,6 +72,15 @@ fn from_title(head: &str) -> InductiveRule {
             "where": {
                 "this": { "?": { "name": "this" } },
                 "title": { "?": { "name": "tag" } }
+            }
+        }],
+        "unless": [{
+            "assert": {
+                "with": { "tag": { "the": head, "as": "text:" } }
+            },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "tag": { "?": { "name": "tag" } }
             }
         }]
     }))
