@@ -2629,8 +2629,8 @@ What this changes for you:
 - A device that holds a part of the space fetches the rest of what the
   migration needs as it migrates. It waits once for each level of the tree,
   for the rules, for the leaves they are written to and for the leaves beside
-  those, however many rules there are. So does any commit that writes to many
-  leaves the device does not hold: it waited for them one by one.
+  those, however many rules there are. A commit that empties many leaves the
+  device does not hold gains the same: it waited for them one by one.
 - `RulesUpgraded::layered` (new) lists the deductions whose head names a layer:
   0.5.0 answered them in every layer, this release in that one.
 
