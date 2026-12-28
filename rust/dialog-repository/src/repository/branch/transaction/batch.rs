@@ -1947,25 +1947,25 @@ fn facts(share: &Changes) -> impl Iterator<Item = (&CorpusRelation, &Change)> {
 pub(super) fn refuse_unwritable<'a>(
     changes: impl Iterator<Item = &'a Change>,
 ) -> Result<(), CommitError> {
-    for change in changes {
-        match change.asserted() {
-            Some(dialog_corpus::Value::Float(float)) if float.is_nan() => {
-                return Err(dialog_corpus::DialogCorpusError::InvalidValue(
-                    "NaN is not a value".into(),
-                )
-                .into());
-            }
-            Some(dialog_corpus::Value::Decimal(decimal)) if decimal.exceeds_decimal_places() => {
-                return Err(dialog_corpus::DialogCorpusError::InvalidValue(format!(
-                    "a decimal has at most {} places after the point",
-                    dialog_corpus::MAX_DECIMAL_PLACES
-                ))
-                .into());
-            }
-            _ => {}
-        }
+    for value in changes.filter_map(Change::asserted) {
+        refuse_unwritable_value(value)?;
     }
     Ok(())
+}
+
+/// Refuse a `value` no commit writes, as [`refuse_unwritable`] does.
+pub(in crate::repository::branch) fn refuse_unwritable_value(
+    value: &dialog_corpus::Value,
+) -> Result<(), CommitError> {
+    let reason = match value {
+        dialog_corpus::Value::Float(float) if float.is_nan() => "NaN is not a value".to_string(),
+        dialog_corpus::Value::Decimal(decimal) if decimal.exceeds_decimal_places() => format!(
+            "a decimal has at most {} places after the point",
+            dialog_corpus::MAX_DECIMAL_PLACES
+        ),
+        _ => return Ok(()),
+    };
+    Err(dialog_corpus::DialogCorpusError::InvalidValue(reason).into())
 }
 
 /// Mint one staged link on `view`, the line at the revision the link

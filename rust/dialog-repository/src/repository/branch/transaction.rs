@@ -24,6 +24,7 @@ mod retractions;
 mod succession;
 mod transact;
 mod withdraw;
+pub(in crate::repository::branch) use batch::refuse_unwritable_value;
 pub use batch::*;
 use batch::{apply_shares, mint_link, retract_from_overlay};
 pub use query::{TransactionQuery, TransactionSelectQuery};
