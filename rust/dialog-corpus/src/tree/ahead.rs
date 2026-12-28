@@ -2,10 +2,9 @@
 //! fetched ahead.
 //!
 //! `StreamExt::buffered` does the same, but makes a future of every row and
-//! allocates a task for it. Nearly every row is finished as it is read, and a
-//! scan of such rows spent about a third of its instructions on that. Here a
-//! finished row waits in line as it is, and a row that has to be fetched for
-//! costs an allocation.
+//! allocates a task for it, though nearly every row is finished as it is read.
+//! Here a finished row waits in line as it is, and a row that has to be fetched
+//! for costs an allocation.
 
 use std::collections::VecDeque;
 use std::pin::Pin;
