@@ -3426,9 +3426,9 @@ What this changes for you:
 - One lookup still reads the whole derived relation, as before. A relation that
   is stored is read by the value alone.
 
-Why: the lookups share a question that depends on none of them. Under one value
-a thing the last value is elected among all of its values, so the relation has to
-be read whole, but once is enough.
+Why: the lookups ask one question that depends on none of them. Where a relation
+holds one value, that value is elected among all a thing was given, so the
+relation has to be read whole; for all the lookups together, not for each.
 
 ### A cold read of a stack asks its layers together
 
