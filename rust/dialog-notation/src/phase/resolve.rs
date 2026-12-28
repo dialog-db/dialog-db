@@ -643,7 +643,7 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
 }
 
 /// `relations` as an `:on` names them: one alone, several as a set.
-fn firing(relations: BTreeSet<String>) -> Syntax {
+pub(crate) fn firing(relations: BTreeSet<String>) -> Syntax {
     let mut named: Vec<Syntax> = relations.iter().map(|the| keyword(the)).collect();
     match named.len() {
         1 => named.remove(0),
@@ -3363,6 +3363,15 @@ fn resolved(
             )),
         ));
     };
+    if name == crate::supplied::SYNTAX {
+        return Err((
+            member.written(&relation_at),
+            Error::Unsupported(format!(
+                "{form} asks for the form of a definition, which is asked in a `select` alone: \
+                 its code is the notation's, and no stored rule can hold it"
+            )),
+        ));
+    }
     let claim = relations
         .fitting(name, subject, value, role == Role::Retract)
         .map_err(|(part, error)| {

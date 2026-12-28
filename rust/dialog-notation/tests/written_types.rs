@@ -117,7 +117,8 @@ async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
                     "(concept :k/v :the xyz.k/v :as {{:a any}})
                      (rule (deduce (?x :k/v* {{:a ?v}})) (?x :c/v* ({one} ?v)))
                      (rule (deduce (?t :out/v* ?v)) (?t :c/v* ({one} ?v)))
-                     (rule (?t :c/v* ({one} ?v)) @name :app/e (assert (?t :out/w* ?v)))"
+                     (rule (?t :c/v* ({one} ?v)) @name :app/e
+                       (unless (?t :out/w* ?v)) (assert (?t :out/w* ?v)))"
                 ))
                 .await
                 .map_err(|error| error.context(format!("{one} {other}")))?;

@@ -376,6 +376,18 @@ pub enum TypeError {
         concept: String,
     },
 
+    /// A premise under `unless` that is more than one: a read or a formula
+    /// that holds a pattern, or a read by a key it binds, runs as a read and
+    /// what takes its value apart, and a negation is of one premise.
+    #[error(
+        "{premise} is negated: a read or a formula holding a pattern, or a read by a key it \
+         binds, is more than one premise, and a negation is of one"
+    )]
+    NegatedPattern {
+        /// The premise, as the engine writes one.
+        premise: String,
+    },
+
     /// Type inference over a rule's premises produced a
     /// contradiction (a variable appears in slots with conflicting
     /// kinds). The planner cannot proceed because the rule has no
