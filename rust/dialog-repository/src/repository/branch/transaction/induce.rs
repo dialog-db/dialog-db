@@ -129,7 +129,8 @@ use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
-use later::{Brought, Carried, Cause, Demand, History, Later, Order};
+pub(crate) use later::Demand;
+use later::{Brought, Carried, Cause, History, Later, Order};
 use std::fmt::Display;
 use std::iter::{empty, once};
 use std::mem::take;
@@ -184,14 +185,14 @@ pub(crate) struct Reads<'a> {
     /// its author asked ([`Staged::report`]).
     pub(crate) report: Option<&'a Report>,
     /// The histories to read with the facts, once the induction has begun.
-    pub(crate) demand: Option<&'a Demand>,
+    pub(crate) demand: &'a Demand,
 }
 
 impl Reads<'_> {
     /// Whether the history of `layer` is read with its facts, whether or not
     /// one asks for it.
     fn told(&self, layer: &Entity) -> bool {
-        self.demand.is_some_and(|demand| demand.is_of(layer))
+        self.demand.is_of(layer)
     }
 }
 
@@ -316,6 +317,55 @@ impl Pass {
     }
 }
 
+/// [`induce`] again, after it failed with `error`, for as long as it fails
+/// because a history an effect asks for does not read ([`Demand`]). Any other
+/// error is given back.
+///
+/// The caller awaits the first try itself: a wrapper around every one would
+/// move all of its state once more in each commit.
+pub(crate) async fn induce_again<Env>(
+    mut error: CommitError,
+    view: &View<'_>,
+    reads: Reads<'_>,
+    changes: &mut Changes,
+    layers: Option<Held<'_>>,
+    env: &Env,
+) -> Result<Induced, CommitError>
+where
+    Env: Provider<BlobRead>
+        + Provider<Get>
+        + Provider<Put>
+        + Provider<Resolve>
+        + Provider<Identify>
+        + Provider<ArchiveLoad>
+        + Provider<nodes::Write<CorpusNode>>
+        + ConditionalSync
+        + Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + ConditionalSync
+        + Provider<BlobLoad>
+        + Provider<dialog_corpus::Preload>
+        + Provider<dialog_corpus::Speculation>
+        + Provider<Fork<RemoteSite, Resolve>>
+        + Holds
+        + ConditionalSync
+        + 'static,
+{
+    let mut asked = 0;
+    while reads.demand.asked() > asked
+        && let Some((writes, transients)) = reads.demand.again()
+    {
+        tracing::debug!(%error, "a history an effect asks for does not read: it is read with the facts");
+        asked = reads.demand.asked();
+        *changes = writes;
+        match induce(view, reads, changes, transients, layers, env).await {
+            Err(met) => error = met,
+            induced => return induced,
+        }
+    }
+    Err(error)
+}
+
 /// Run commit-time induction over `changes` + `transients`, folding
 /// durable novelty into `changes`. Transients never enter `changes`;
 /// they are visible to rule bodies for exactly one round, as rows of
@@ -364,59 +414,6 @@ where
         + ConditionalSync
         + 'static,
 {
-    let demand = Demand::default();
-    let reads = Reads {
-        demand: Some(&demand),
-        ..reads
-    };
-    let mut asked = 0;
-    loop {
-        let run = run(view, reads, changes, transients, layers, asked > 0, env).await;
-        let Err(error) = run else {
-            return run;
-        };
-        if demand.asked() == asked {
-            return Err(error);
-        }
-        asked = demand.asked();
-        let Some(started) = demand.again() else {
-            return Err(error);
-        };
-        tracing::debug!(%error, "a history an effect asks for does not read: it is read with the facts");
-        (*changes, transients) = started;
-    }
-}
-
-/// [`induce`], once. `again` says that the commands are marked already.
-async fn run<Env>(
-    view: &View<'_>,
-    reads: Reads<'_>,
-    changes: &mut Changes,
-    mut transients: Changes,
-    layers: Option<Held<'_>>,
-    again: bool,
-    env: &Env,
-) -> Result<Induced, CommitError>
-where
-    Env: Provider<BlobRead>
-        + Provider<Get>
-        + Provider<Put>
-        + Provider<Resolve>
-        + Provider<Identify>
-        + Provider<ArchiveLoad>
-        + Provider<nodes::Write<CorpusNode>>
-        + ConditionalSync
-        + Provider<nodes::Read<CorpusNode>>
-        + Provider<nodes::Preload<CorpusNode>>
-        + ConditionalSync
-        + Provider<BlobLoad>
-        + Provider<dialog_corpus::Preload>
-        + Provider<dialog_corpus::Speculation>
-        + Provider<Fork<RemoteSite, Resolve>>
-        + Holds
-        + ConditionalSync
-        + 'static,
-{
     let composite = reads.composite;
     let reads_layers = reads.stacked;
     let held_layers = reads.durables;
@@ -435,7 +432,7 @@ where
     // Through a stack, every command is marked in the round it is
     // stimulus of: the first, for the ones dispatched.
     let marks = composite.channels.contains(&channel_layer());
-    if marks && !again {
+    if marks && reads.demand.asked() == 0 {
         let marked = invoked(&transients, 1);
         transients.merge(marked);
     }
@@ -518,9 +515,7 @@ where
             moved,
         });
     }
-    if let Some(demand) = reads.demand {
-        demand.keep(&later, (changes, &transients));
-    }
+    reads.demand.keep(&later, (changes, &transients));
     Later::own(&mut later, stimulus.placed(&(0..arrived)));
     for (layer, rows) in rows {
         stimulus.land_in(layer, rows);
@@ -615,11 +610,10 @@ where
     // revision something arrived by.
     let mut carried = Carried::default();
     let revisions = OnceLock::new();
-    let unasked = Demand::default();
     let history = History::new(
         ArchiveScope::new(view.subject()),
         crate::erased(env),
-        reads.demand.unwrap_or(&unasked),
+        reads.demand,
     );
     while !every.stimulus.is_empty() || !behind.is_empty() {
         round += 1;
@@ -6543,7 +6537,7 @@ mod tests {
                 restates: false,
                 report: None,
                 declarations: &super::Declarations::none(),
-                demand: None,
+                demand: &super::Demand::default(),
             },
             &mut changes,
             transients,

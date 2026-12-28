@@ -527,7 +527,7 @@ impl Demand {
     }
 
     /// How many layers' histories did not read when they were asked for.
-    pub(super) fn asked(&self) -> usize {
+    pub(crate) fn asked(&self) -> usize {
         self.layers.lock().expect("demand lock").len()
     }
 
