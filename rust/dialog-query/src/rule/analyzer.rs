@@ -43,7 +43,7 @@ use crate::reduce::{Aggregator, ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
 use crate::rule::Rule;
 use crate::rule::RuleKind;
-use crate::rule::canonical::{Identity, Label};
+use crate::rule::canonical::{Identity, Label, Trigger};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
 use crate::supplied::{ANALYZE, EXPAND, READ};
@@ -324,10 +324,10 @@ impl AnalyzedRule {
     /// it is so already. The trigger is a relation's name, and only a rule
     /// its writer compiles, whose head is a set of writes, has one.
     pub(crate) fn labeled(&self, label: Label) -> Result<Option<Self>, TypeError> {
-        if let Some(name) = &label.trigger {
+        for name in label.trigger.iter().flat_map(Trigger::relations) {
             name.parse::<Relation>()
                 .map_err(|_| TypeError::InvalidAttributeSyntax {
-                    actual: name.clone(),
+                    actual: name.to_string(),
                 })?;
         }
         let Some(identity) = self

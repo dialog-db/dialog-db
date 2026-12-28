@@ -12,14 +12,12 @@
 //! rule, whichever is first. What is said of it, `:description "…"`, follows
 //! the first part.
 //!
-//! What fires it is told from its premises, not from their order: the
-//! command it reads, or the one relation it reads where it reads none
-//! (`resolve.rs`, `told`).
+//! It fires when its premises all match, whichever fact completes the match.
+//! Its `:on` is told from them and not from their order: the command it reads,
+//! or each relation it reads where it reads none (`resolve.rs`, `told`).
 //!
-//! Its trigger is part of what the rule is. Its name is not: `@name` is
-//! said of the rule and is no part of the form (`relate.rs`). It is revoked
-//! by that relation and the name, `(retract (effect :todo/toggle!
-//! @name :app.todo/flip))`.
+//! Its `:on` is part of what the rule is. Its name is not: `@name` is
+//! said of the rule and is no part of the form (`relate.rs`).
 
 use crate::Error;
 use crate::syntax::Syntax;
@@ -65,6 +63,15 @@ pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
         assert,
         retract,
     } = writes(members).map_err(|error| refused(form, error))?;
+    let uninstalls =
+        |premise: &Syntax| premise.applies() == Some(crate::phase::document::UNINSTALL);
+    if premises.iter().any(uninstalls) {
+        return Err(wrong(
+            form,
+            "uninstalls a definition: `(uninstall rule:…)` stands on its own in a document, and no \
+             effect does it",
+        ));
+    }
     if assert.is_empty() && retract.is_empty() {
         return Err(wrong(
             form,

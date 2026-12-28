@@ -46,6 +46,9 @@ use std::iter;
 use std::mem;
 use std::slice::from_ref;
 
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
@@ -135,15 +138,86 @@ pub struct Identity {
     pub label: Label,
 }
 
-/// The attribute an inductive rule written as an effect fires on,
-/// `trigger`, a relation's name, `domain/name`: what a writer finds it by
-/// to revoke it. It is not set for a rule written without one, whose
+/// What an inductive rule written as an effect fires on, `trigger`. It is not set for a rule written without one, whose
 /// identity is what it was. What an effect is called is no part of it: a
 /// name is a fact beside the rule, `dialog.meta/name`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Label {
-    /// The attribute the rule fires on, by its identifier.
-    pub trigger: Option<String>,
+    /// What the rule fires on.
+    pub trigger: Option<Trigger>,
+}
+
+/// The relations an effect fires on, each by its name, `domain/name`: one or
+/// several, sorted. It fires when all its premises match and a fact of one of
+/// these is new to the round, whichever that is.
+///
+/// One alone is written as its name, in a rule's stored body and in its
+/// identity, and several as the list of them, so an effect that fires on one
+/// is the rule it was while a trigger was one name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Trigger(BTreeSet<String>);
+
+impl Trigger {
+    /// The trigger of `relations`, or `None` where there is none.
+    pub fn new(relations: impl IntoIterator<Item = String>) -> Option<Self> {
+        let relations: BTreeSet<String> = relations.into_iter().collect();
+        (!relations.is_empty()).then_some(Trigger(relations))
+    }
+
+    /// The relations' names, sorted.
+    pub fn relations(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+
+    /// Whether `relation` is one of them.
+    pub fn contains(&self, relation: &str) -> bool {
+        self.0.contains(relation)
+    }
+
+    /// The relation, where it is one alone.
+    pub fn alone(&self) -> Option<&str> {
+        match self.0.len() {
+            1 => self.relations().next(),
+            _ => None,
+        }
+    }
+}
+
+impl From<&str> for Trigger {
+    fn from(relation: &str) -> Self {
+        Trigger(BTreeSet::from([relation.to_string()]))
+    }
+}
+
+impl From<String> for Trigger {
+    fn from(relation: String) -> Self {
+        Trigger(BTreeSet::from([relation]))
+    }
+}
+
+impl Serialize for Trigger {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.alone() {
+            Some(relation) => relation.serialize(serializer),
+            None => self.0.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Trigger {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            One(String),
+            Several(Vec<String>),
+        }
+        let relations = match Written::deserialize(deserializer)? {
+            Written::One(relation) => return Ok(relation.into()),
+            Written::Several(relations) => relations,
+        };
+        Trigger::new(relations).ok_or_else(|| D::Error::custom("a trigger names a relation"))
+    }
 }
 
 impl Label {

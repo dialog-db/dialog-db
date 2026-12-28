@@ -1183,18 +1183,20 @@ mod tests {
                 };
                 when.extend(field(draw.below(4), at, of, &is));
             }
-            let plan = |when: &[Json]| {
-                let rule = compiled(when, &[])?;
-                Some(rule.plan(&Environment::new()))
-            };
-            let Some(known) = plan(&when) else {
+            let Some(rule) = compiled(&when, &[]) else {
                 continue;
             };
+            let analysis = rule.analysis();
+            let mut premises: Vec<Premise> = analysis.premises().cloned().collect();
+            let plan = |premises: Vec<Premise>| {
+                Planner::with_types(premises, analysis.types.clone()).plan(&Environment::new())
+            };
+            let known = plan(premises.clone())?;
             for _ in 0..3 {
-                for at in (1..when.len()).rev() {
-                    when.swap(at, draw.below(at + 1));
+                for at in (1..premises.len()).rev() {
+                    premises.swap(at, draw.below(at + 1));
                 }
-                assert_eq!(plan(&when), Some(known.clone()), "{when:?}");
+                assert_eq!(plan(premises.clone())?, known, "{when:?}");
                 compared += 1;
             }
         }
