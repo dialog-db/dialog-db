@@ -63,7 +63,7 @@ A shop's part of the page is a heading and the rows of its items:
 ; A shop: the items to get there, a field to add one, and a button to clear.
 (view/html (?shop :shop/list [:section
                               [:h2 ?where]
-                              [:ul ... #{?row}]
+                              [:ul ... (distinct ?row)]
                               [:form {:onsubmit {:assert (:grocery/add! {:name .currentTarget.elements.name.value
                                                                          :shop ?shop})
                                                  :prevent-default true}}
@@ -78,7 +78,7 @@ Three things are new.
 
 **A view reads a view.** The last condition asks for each item's row, as it would ask for any fact, and takes the markup out of the record. The row is defined once, and every list that shows an item uses it.
 
-**`... #{?row}` spreads.** The conditions are met once for each item of the shop, and each time `?row` is another row. The spread puts all of them inside the `<ul>`, one after another. A shop with no items still has its section, with an empty list: a condition that binds nothing outside the spread, as the two about `?item` do, decides how many rows there are, and not whether there is a shop.
+**`... (distinct ?row)` spreads.** The conditions are met once for each item of the shop, and each time `?row` is another row. The spread puts all of them inside the `<ul>`, one after another. A shop with no items still has its section, with an empty list: a condition that binds nothing outside the spread, as the two about `?item` do, decides how many rows there are, and not whether there is a shop.
 
 **A handler can read what was typed.** The form's handler gives the command's `:shop` from the row and its `:name` from the event: `.currentTarget.elements.name.value` is the text in the field called `name`. A handler may read a short, fixed set of such paths, the value of a field among them, and any other is refused. A view is data that someone else's device may have written, and it cannot read a cookie. `:prevent-default true` keeps the browser from sending the form anywhere.
 
@@ -86,7 +86,7 @@ The page is the shops, spread the same way:
 
 ```clj
 ; The whole page.
-(view/html (app:grocery :grocery/page [:main [:h1 "Groceries"] ... #{?list}])
+(view/html (app:grocery :grocery/page [:main [:h1 "Groceries"] ... (distinct ?list)])
   (?shop :shop/list {:html ?list}))
 ```
 
@@ -189,6 +189,8 @@ A view is a rule that concludes a tree. The view layer is whatever keeps a selec
 
 So the app is not a program that walks the data and paints it. It is the rules that say what follows from the groceries, three of them concluding markup, the effects that say what a request means, and a page that applies edits.
 
+A view is stored and synced as every rule is. A phone that never read Bob's text can ask for the list and draw it, once the view's relation has a [claim that travelled too](./sharing.md#what-arrives): the view layer finds the view among the synced facts, checks its markup and its handlers as it checks one written there, and draws it with the same edits. A view with markup the page does not allow is not drawn, and the select says why.
+
 So far there is one phone and one person. The next chapter brings in Alice.
 
 ## The forms so far
@@ -197,7 +199,7 @@ So far there is one phone and one person. The next chapter brings in Alice.
 |---|---|
 | `(view/html (?e :name MARKUP) condition…)` | A rule whose fact holds markup, checked as HTML, under `:html` |
 | `[:tag {attributes} inside…]` | An element. The record of attributes may be left out |
-| `... #{?x}` in markup | Every `?x` the conditions give, one after another |
+| `... (distinct ?x)` in markup | Every `?x` the conditions give, one after another |
 | `(?e :name {:html ?x})` as a condition | The markup of another view |
 | `:onclick (:command! {…})` | When the event happens, invoke the command, built from this row |
 | `:onsubmit {:assert (:command! {…}) :prevent-default true}` | The same, and keep the browser from doing what it would |

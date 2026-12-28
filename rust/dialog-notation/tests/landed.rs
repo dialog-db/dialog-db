@@ -9,7 +9,6 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::{Context, Result, bail};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::{check, check_forms, check_trees};
-use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, ApplyError, Checked, Error, Step, answer, apply, parse, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::{Branch, CommitError};
@@ -215,38 +214,37 @@ async fn it_refuses_a_use_of_what_never_landed() -> Result<()> {
 }
 
 /// A rule the branch still holds is not forgotten by a retraction only
-/// checked: a shape of what it reads as stored is refused, and is kept
-/// once the retraction lands.
+/// checked: a send of the command it reads is said nothing of, and is
+/// warned of once the retraction lands.
 #[dialog_common::test]
 async fn it_forgets_a_rule_once_its_retraction_lands() -> Result<()> {
-    const VIEW: &str = "(assert (?t :task/view {:name ?n :subs [... #{{:name ?l}}]})
-  (?t :task/name ?n) (?s :sub/task ?t) (?s :sub/name ?l))";
+    const CLOSES: &str = "(claim :task/close :the app.task/close :as {:task entity})
+(induce {:when   #{(_ :task/close! {:task ?t})}
+         :assert #{(?t :task/done true)}})";
+    const SENDS: &str = "(:task/close! {:task t:1})";
+    let unread = |analyzer: &Analyzer| {
+        check(analyzer, SENDS)
+            .diagnostics()
+            .iter()
+            .any(|said| said.unread.as_deref() == Some("app.task/close"))
+    };
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
     let mut kept = Kept::open(branch, &env, &[CLAIMS]).await?;
-    let busy = kept
-        .write("(assert (?t :task/busy true) (?t :task/view ?v))")
-        .await?;
-    let rule = busy
+    let closes = kept.write(CLOSES).await?;
+    let rule = closes
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this()),
+            Step::Induce(rule) => Some(rule.this()),
             _ => None,
         })
         .context("the rule")?;
     let retraction = taken(check(&kept.analyzer, &format!("(retract {rule})")))?;
-    let refused = refusals(&check(&kept.analyzer, VIEW));
-    assert!(
-        matches!(
-            refused.as_slice(),
-            [Error::Shape(ShapeError::Stored { .. })]
-        ),
-        "{refused:?}"
-    );
+    assert!(!unread(&kept.analyzer), "the branch holds the rule");
     kept.land(&retraction).await?;
-    taken(check(&kept.analyzer, VIEW))?;
+    assert!(unread(&kept.analyzer), "nothing reads the command");
     Ok(())
 }
 
@@ -643,7 +641,7 @@ fn it_puts_a_document_only_warned_of_in_force() -> Result<()> {
 }
 
 /// A task's view, kept as a shape.
-const VIEW: &str = "(assert (?t :task/view {:name ?n :subs [... #{{:name ?l}}]})
+const VIEW: &str = "(assert (?t :task/view {:name ?n :subs [... (distinct {:name ?l})]})
   (?t :task/name ?n) (?s :sub/task ?t) (?s :sub/name ?l))";
 
 /// A rule that reads the view as stored.
@@ -652,8 +650,8 @@ const BUSY: &str = "(assert (?t :task/busy true) (?t :task/view ?v))";
 /// [`VIEW`] and [`BUSY`] checked before either landed are each accepted.
 /// The one applied second is refused as out of date, whichever it is: by
 /// `apply`, and by `stage` on the branch and through a stack. Nothing is
-/// written and nothing is put in force. Checked again it is refused for the
-/// clash itself. A document checked before facts alone landed is applied.
+/// written and nothing is put in force. Checked again it is applied. A
+/// document checked before facts alone landed is applied.
 async fn refuses_what_was_checked_before_another_landed<E: Writer>(
     branch: Branch,
     env: &E,
@@ -684,20 +682,9 @@ async fn refuses_what_was_checked_before_another_landed<E: Writer>(
     assert_eq!(kept.branch.revision(), before, "nothing is written");
     assert!(kept.analyzer.is_current(&current), "nothing is in force");
 
-    let again = check(&kept.analyzer, second);
-    assert!(
-        matches!(
-            refusals(&again).as_slice(),
-            [Error::Unsupported(_)] | [Error::Shape(ShapeError::Stored { .. })]
-        ),
-        "{:?}",
-        refusals(&again)
-    );
-    let applied = kept.land(&again).await;
-    assert!(
-        matches!(applied, Err(ApplyError::Refused(_))),
-        "{applied:?}"
-    );
+    let again = taken(check(&kept.analyzer, second))?;
+    kept.land(&again).await?;
+    let current = taken(check(&kept.analyzer, OPEN))?;
     kept.land(&current).await?;
     assert_eq!(
         kept.rows("(select (?t :app.task/open ?n))").await?,

@@ -30,11 +30,11 @@ const AUTHORED: &str = r#"
     (view/html (?t :todo/byline ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li ?title ... #{[:span ?name]}]))
+      (?line = [:li ?title ... (distinct [:span ?name])]))
     (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]} [:hr]]))"#;
+      (?line = [:li {:title ?title} ... (distinct [:b ?name]) ... (distinct [:i ?name]) [:hr]]))"#;
 
 /// Notebooks, each a section of its cards.
 const NOTEBOOKS: &str = r#"
@@ -50,7 +50,7 @@ const NOTEBOOKS: &str = r#"
       (?n :notebook/name ?name)
       (?c :card/notebook ?n)
       (?c :card/item {:html ?item})
-      (?view = [:section [:h2 ?name] [:ul ... #{?item}]]))"#;
+      (?view = [:section [:h2 ?name] [:ul ... (distinct ?item)]]))"#;
 
 /// A host that keeps a tree as a page does: each node's children in
 /// order, a node placed again moved, not copied.
@@ -587,7 +587,7 @@ const ACCOUNTS: &str = r#"
     (view/html (?a :account/row ?row)
       (?a :account/name ?n)
       (?a :account/retired-at ?r)
-      (?row = [:li ?n ... #{[:span {:title ?r} ?r]}]))"#;
+      (?row = [:li ?n ... (distinct [:span {:title ?r} ?r])]))"#;
 
 /// A field an account may not have, with no value, draws as nothing:
 /// the element that mentions it, in its text or an attribute, repeated
