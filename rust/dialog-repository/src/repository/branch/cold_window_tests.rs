@@ -29,52 +29,85 @@ use crate::{Download, RepositoryExt as _, SiteAddress};
 
 const WINDOW: &str = "window:0";
 
+const PAGE: &str = "page:0";
+
 /// How many messages the window shows.
 const WIDTH: u64 = 6;
+
+/// What the live query asks for.
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    /// Each message of the window, with the mood of the one it answers.
+    Messages,
+    /// The moods of the window's messages, gathered on one page, for each
+    /// reader of that page. It has none, so a move changes the page and no
+    /// row, and what looked for the change is all that reads the window.
+    Readers,
+}
 
 /// How a window goes on from poll to poll, over how many messages, and how
 /// many of them a peer edits each time.
 struct Walk {
     name: &'static str,
+    asked: Asked,
     messages: u64,
     edits: u64,
     /// Where the window is after so many moves, from a random number.
     to: fn(u64, u64) -> u64,
-    /// The trips of each poll before the change, as [`trips`] counts them on
-    /// the code of the integration branch.
-    before: [usize; POLLS],
+    /// The trips of the first poll before the change, for each of
+    /// [`Order::ALL`], as [`trips`] counts them on the integration branch.
+    first: [usize; 4],
+    /// And of the polls after it, whatever the order.
+    before: [usize; POLLS - 1],
 }
 
 const POLLS: usize = 16;
 
-const WALKS: [Walk; 4] = [
+const WALKS: [Walk; 5] = [
     Walk {
         name: "jumps",
+        asked: Asked::Messages,
         messages: 2_500,
         edits: 0,
         to: |_, random| random % 2_480,
-        before: [0; POLLS],
+        first: [13, 13, 14, 13],
+        before: [9, 3, 3, 3, 3, 3, 3, 3, 2, 1, 1, 1, 2, 1, 1],
     },
     Walk {
         name: "jumps, with edits",
+        asked: Asked::Messages,
         messages: 2_500,
         edits: 5,
         to: |_, random| random % 2_480,
-        before: [0; POLLS],
+        first: [13, 13, 14, 13],
+        before: [9, 3, 3, 3, 2, 3, 3, 2, 2, 4, 1, 1, 4, 1, 2],
     },
     Walk {
         name: "goes on, with edits",
+        asked: Asked::Messages,
         messages: 600,
         edits: 150,
         to: |nth, _| 100 + 3 * nth,
-        before: [0; POLLS],
+        first: [12, 12, 12, 12],
+        before: [2, 4, 3, 3, 4, 4, 2, 2, 2, 2, 4, 4, 2, 2, 2],
     },
     Walk {
         name: "swings, with edits",
+        asked: Asked::Messages,
         messages: 600,
         edits: 150,
         to: |nth, _| [100, 400][nth as usize % 2],
-        before: [0; POLLS],
+        first: [12, 12, 12, 12],
+        before: [2, 4, 3, 4, 5, 3, 2, 2, 2, 2, 2, 5, 2, 2, 2],
+    },
+    Walk {
+        name: "jumps, on a page nobody reads",
+        asked: Asked::Readers,
+        messages: 2_500,
+        edits: 5,
+        to: |_, random| random % 2_480,
+        first: [4, 4, 4, 4],
+        before: [1, 1, 1, 1, 1, 1, 2, 1, 1, 2, 1, 1, 3, 1, 1],
     },
 ];
 
@@ -112,35 +145,60 @@ fn place(changes: &mut Changes, at: u64) -> Result<()> {
     put(changes, "window/to", WINDOW, natural(at + WIDTH))
 }
 
-/// Each message of the window with the mood of the one it answers, and the
-/// query of it.
-fn shown() -> Result<(DeductiveRule, ConceptQuery)> {
+/// The rules of what is asked for, and the query of it.
+fn shown(asked: Asked) -> Result<(Vec<DeductiveRule>, ConceptQuery)> {
     let var = |name: &str| json!({ "?": { "name": name } });
-    let one = |the: &str, of: serde_json::Value, is: &str| {
-        json!({ "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+    let read = |the: &str, cardinality: &str, of: &serde_json::Value, is: &str| {
+        json!({ "assert": { "the": { "symbol:": the }, "cardinality": cardinality },
                 "where": { "of": of, "is": var(is) } })
     };
-    let attribute = json!({ "the": "page/mood", "cardinality": "one" });
+    let one = |the: &str, of: &str, is: &str| read(the, "one", &var(of), is);
     let window = json!({ "entity:": WINDOW });
-    let rule: DeduceDescriptor = serde_json::from_value(json!({
-        "deduce": [{ "attribute": attribute, "of": var("message"), "is": var("mood") }],
-        "when": [
-            one("window/from", window.clone(), "from"),
-            one("window/to", window, "to"),
-            one("message/at", var("message"), "at"),
-            { "assert": ">=", "where": { "of": var("at"), "with": var("from") } },
-            { "assert": "<", "where": { "of": var("at"), "with": var("to") } },
-            one("message/answers", var("message"), "answered"),
-            one("message/mood", var("answered"), "mood")
-        ]
-    }))?;
-    let predicate: ConceptDescriptor =
-        serde_json::from_value(json!({ "with": { "mood": attribute } }))?;
+    let within = [
+        read("window/from", "one", &window, "from"),
+        read("window/to", "one", &window, "to"),
+        one("message/at", "message", "at"),
+        json!({ "assert": ">=", "where": { "of": var("at"), "with": var("from") } }),
+        json!({ "assert": "<", "where": { "of": var("at"), "with": var("to") } }),
+    ];
+    let rule = |the: &str, cardinality: &str, of: &str, when: Vec<serde_json::Value>| {
+        let rule: DeduceDescriptor = serde_json::from_value(json!({
+            "deduce": [{ "attribute": { "the": the, "cardinality": cardinality },
+                         "of": var(of), "is": var("mood") }],
+            "when": when
+        }))?;
+        anyhow::Ok(rule.compile()?)
+    };
+    let (rules, field) = match asked {
+        Asked::Messages => {
+            let mut when = within.to_vec();
+            when.push(one("message/answers", "message", "answered"));
+            when.push(one("message/mood", "answered", "mood"));
+            let shown = rule("shown/mood", "one", "message", when)?;
+            (vec![shown], ("shown/mood", "one"))
+        }
+        Asked::Readers => {
+            let mut when = within.to_vec();
+            when.push(one("message/mood", "message", "mood"));
+            when.push(json!({ "assert": "==",
+                "where": { "this": var("page"), "is": { "entity:": PAGE } } }));
+            let page = rule("page/mood", "many", "page", when)?;
+            let reads = vec![
+                one("reader/page", "reader", "page"),
+                read("page/mood", "many", &var("page"), "mood"),
+            ];
+            let readers = rule("reader/mood", "many", "reader", reads)?;
+            (vec![page, readers], ("reader/mood", "many"))
+        }
+    };
+    let predicate: ConceptDescriptor = serde_json::from_value(
+        json!({ "with": { "mood": { "the": field.0, "cardinality": field.1 } } }),
+    )?;
     let mut terms = Parameters::new();
     for name in ["this", "mood"] {
         terms.insert(name.into(), Term::var(name));
     }
-    Ok((rule.compile()?, ConceptQuery { predicate, terms }))
+    Ok((rules, ConceptQuery { predicate, terms }))
 }
 
 /// The round trips each poll of `walk` waits for, the answers of a trip given
@@ -170,21 +228,33 @@ async fn trips(walk: &Walk, order: Order) -> Result<Vec<usize>> {
     upstream.set_upstream(served).perform(&author).await?;
 
     let mut random = Random(0x9e37_79b9);
-    let (rule, query) = shown()?;
+    let (rules, query) = shown(walk.asked)?;
     let mut changes = Changes::new();
+    for rule in &rules {
+        rule.assert(&mut changes);
+    }
     for at in 0..walk.messages {
         let this = format!("message:{at}");
         let answered: Entity = format!("message:{}", random.next() % walk.messages).parse()?;
         put(&mut changes, "message/at", &this, natural(at))?;
-        put(&mut changes, "message/mood", &this, natural(random.next() % 6))?;
-        put(&mut changes, "message/answers", &this, Value::Entity(answered))?;
+        put(
+            &mut changes,
+            "message/mood",
+            &this,
+            natural(random.next() % 6),
+        )?;
+        put(
+            &mut changes,
+            "message/answers",
+            &this,
+            Value::Entity(answered),
+        )?;
         let text = Value::String(format!("{at:.<200}"));
         put(&mut changes, "message/text", &this, text)?;
     }
     place(&mut changes, 2)?;
     upstream
         .transaction()
-        .assert(&rule)
         .integrate(changes)
         .commit()
         .publish()
@@ -222,7 +292,12 @@ async fn trips(walk: &Walk, order: Order) -> Result<Vec<usize>> {
             place(&mut changes, at)?;
             for _ in 0..walk.edits {
                 let this = format!("message:{}", random.next() % walk.messages);
-                put(&mut changes, "message/mood", &this, natural(random.next() % 6))?;
+                put(
+                    &mut changes,
+                    "message/mood",
+                    &this,
+                    natural(random.next() % 6),
+                )?;
             }
             upstream
                 .transaction()
@@ -237,7 +312,11 @@ async fn trips(walk: &Walk, order: Order) -> Result<Vec<usize>> {
         branch.refresh(&env).await?;
         let (polled, rounds) = env.rounds(order, kept.poll(&env)).await;
         polled?;
-        assert_eq!(kept.results().len(), WIDTH as usize, "{} {nth}", walk.name);
+        let rows = match walk.asked {
+            Asked::Messages => WIDTH as usize,
+            Asked::Readers => 0,
+        };
+        assert_eq!(kept.results().len(), rows, "{} {nth}", walk.name);
         taken.push(rounds.len());
     }
     Ok(taken)
@@ -248,20 +327,22 @@ async fn trips(walk: &Walk, order: Order) -> Result<Vec<usize>> {
 /// for more in all.
 #[dialog_common::test]
 async fn it_is_never_behind_in_all_where_one_poll_waits_a_trip_longer() -> Result<()> {
+    let mut worse = Vec::new();
     for walk in &WALKS {
-        for order in [Order::Together, Order::LastFirst] {
+        for (order, first) in Order::ALL.into_iter().zip(walk.first) {
+            let before = [&[first], walk.before.as_slice()].concat();
             let taken = trips(walk, order).await?;
-            let said = format!(
-                "{}, {order:?}: {taken:?}, and before {:?}",
-                walk.name, walk.before
-            );
             let (mut now, mut then) = (0, 0);
-            for (taken, before) in taken.iter().zip(walk.before) {
+            let kept = taken.iter().zip(&before).all(|(taken, before)| {
                 (now, then) = (now + taken, then + before);
-                assert!(*taken <= before + 1, "{said}");
-                assert!(now <= then, "{said}");
+                *taken <= before + 1 && now <= then
+            });
+            if !kept {
+                let name = walk.name;
+                worse.push(format!("{name}, {order:?}: {taken:?} for {before:?}"));
             }
         }
     }
+    assert!(worse.is_empty(), "{}", worse.join("\n"));
     Ok(())
 }

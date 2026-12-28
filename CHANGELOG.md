@@ -9208,7 +9208,10 @@ alone, where a frame is 16.7 ms.
 
 Where a rule fixes its head to one entity by an equality, a change can only
 touch that entity. The rest of the rule was joined with the change in full,
-to find the same entity in every row. The join now stops at its first row.
+to find the same entity in every row. The join now stops at its first row,
+where what it reads is in memory. A join that has to wait for a store or a
+remote is read to its end, as before: stopping it would drop blocks already
+on their way, and a later poll would wait for them again.
 
 What this changes for you:
 
@@ -9216,6 +9219,7 @@ What this changes for you:
   a window that one named page shows reads its list once, where it read it
   about five times. A change that reaches nothing the page shows costs the
   few rows it did.
+- A poll that has to wait for what it reads costs what it did.
 
 Why: each fact that changed cost as much as two reads of the whole rule,
 for an entity the rule already names.

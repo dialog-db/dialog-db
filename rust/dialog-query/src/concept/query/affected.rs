@@ -53,15 +53,18 @@
 //! re-evaluation, which is always sound.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::future::poll_fn;
 use std::mem;
 use std::pin::pin;
 use std::slice;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
-use futures_util::TryStreamExt as _;
 use futures_util::future::{try_join, try_join_all};
 use futures_util::stream::FuturesUnordered;
+use futures_util::{Stream as _, StreamExt as _, TryStreamExt as _};
 
 use crate::attribute::LayersRead;
 use crate::attribute::{Cardinality, Relation};
@@ -1784,9 +1787,14 @@ impl Plans {
     }
 }
 
-/// Whether one of `joins` has a row: which of them does not matter, so what
-/// is left is not read once one has answered. They are asked for together,
-/// as [`States::joined`] asks for all.
+/// Whether any of `joins` answers a row, some of them asked at once. The
+/// first row says so, and what has not begun by then is not asked.
+///
+/// A join that had to wait is read to its end, row or not. It waits for a
+/// store or a remote, and asks for many blocks at once: what is on its way
+/// when it is dropped is dropped with it, and a later poll waits for it
+/// again. Where all that is read is held no join waits, and the first row
+/// ends them all.
 async fn any_row<'a, Env>(
     joins: Vec<(Side, Conjunction, Match, &'a Env)>,
 ) -> Result<bool, EvaluationError>
@@ -1795,21 +1803,45 @@ where
 {
     let mut joins = joins.into_iter();
     loop {
+        let found = &AtomicBool::new(false);
         let mut together: FuturesUnordered<_> = joins
             .by_ref()
             .take(TOGETHER)
             .map(|(_, plan, matched, env)| async move {
+                if found.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
                 let mut rows = pin!(plan.evaluate(matched.seed(), env));
-                rows.try_next().await.map(|row| row.is_some())
+                let mut next =
+                    poll_fn(|context| Poll::Ready(rows.as_mut().poll_next(context))).await;
+                let waits = next.is_pending();
+                loop {
+                    let row = match next {
+                        Poll::Ready(row) => row,
+                        Poll::Pending => rows.next().await,
+                    };
+                    match row {
+                        Some(Ok(_)) => found.store(true, Ordering::Relaxed),
+                        // Once a row is found, what fails did not have to be
+                        // asked.
+                        Some(Err(error)) if !found.load(Ordering::Relaxed) => return Err(error),
+                        _ => return Ok(()),
+                    }
+                    if !waits {
+                        return Ok(());
+                    }
+                    next = Poll::Pending;
+                }
             })
             .collect();
         if together.is_empty() {
             return Ok(false);
         }
-        while let Some(found) = together.try_next().await? {
-            if found {
-                return Ok(true);
-            }
+        while let Some(answered) = together.next().await {
+            answered?;
+        }
+        if found.load(Ordering::Relaxed) {
+            return Ok(true);
         }
     }
 }
