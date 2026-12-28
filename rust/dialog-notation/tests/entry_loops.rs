@@ -336,6 +336,34 @@ async fn it_runs_a_loop_over_every_key() -> Result<()> {
     Ok(())
 }
 
+/// A rule of every key that rewrites what the entry at that key holds is a
+/// loop over every key, and an entry only stored, which no rule names, is on
+/// it: a read of that entry by its key answers what a read of the collection
+/// whole does.
+#[dialog_common::test]
+async fn it_reads_an_entry_no_rule_names_by_a_loop_over_every_key() -> Result<()> {
+    for star in ["", "*"] {
+        for forms in [
+            &[
+                "(rule (deduce (?p @? \"yes\")) (?p @? \"open\"))",
+                "(assert (p:1 @c \"open\"))",
+                "(assert (p:2 @a \"shut\"))",
+            ],
+            &[
+                "(assert (p:1 @c \"open\"))",
+                "(assert (p:2 @a \"shut\"))",
+                "(rule (deduce (?p @? \"yes\")) (?p @? \"open\"))",
+            ],
+        ] {
+            let answered = Program { star, forms }.agrees().await?;
+            for row in ["p:1 c yes", "p:2 a shut"] {
+                ensure!(answered.contains(row), "{star}: {row} in {answered:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A rule deciding `"d"` by a value of `"a"` that rests on `"d"` is on a loop
 /// of the two, and no rewrite of the entry it concludes: it is set aside, as
 /// one between two relations is, and the rest answers.

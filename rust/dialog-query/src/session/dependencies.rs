@@ -1072,7 +1072,8 @@ struct EntryLoops {
 impl EntryLoops {
     /// The cycle that yields the entry `entry`: the one it is on or, where
     /// the rules concluding entries at a key they bind are on one that
-    /// reads the entry, theirs.
+    /// reads the entry, theirs. One that reads the collection whole reads
+    /// every entry, those no rule names among them.
     fn of(&self, entry: &Entity, collection: &Entity) -> Option<usize> {
         let beside = || {
             self.any.filter(|on| {
@@ -1080,7 +1081,7 @@ impl EntryLoops {
                     collection: collection.clone(),
                     key: entry.clone(),
                 };
-                self.read.contains(&(*on, node))
+                self.whole == Some(*on) || self.read.contains(&(*on, node))
             })
         };
         self.entries.get(entry).copied().or_else(beside)
