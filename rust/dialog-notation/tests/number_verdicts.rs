@@ -444,9 +444,7 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
 
 /// `formula` of `?x` makes `made` for the rows of `of`, and says so of a
 /// constant tied to it, written in its place and under `unless`, in every
-/// form. `facts` has `:s/v` of `x:1` and `x:2`. A `deduce` map is not asked
-/// for a whole number past 64 bits: it keeps the tie, and there the number is
-/// a float to the engine, which no sum of whole numbers meets (#1992).
+/// form. `facts` has `:s/v` of `x:1` and `x:2`.
 async fn makes(facts: &str, formula: &str, made: &str, of: &[&str]) -> Result<()> {
     let tied = format!("(?y = {made})");
     let bodies = [
@@ -476,10 +474,6 @@ async fn makes(facts: &str, formula: &str, made: &str, of: &[&str]) -> Result<()
                 Some("(select (?p :o/k ?v))"),
             ),
         ] {
-            if form.starts_with("(deduce") && made.ends_with(".0") && !formula.contains("quotient")
-            {
-                continue;
-            }
             let found = answered_of(facts, &form, ask).await;
             assert!(
                 matches!(&found, Ok(found) if *found == expected),
@@ -502,23 +496,14 @@ fn sized(word: &str, most: &str, least: &str) -> String {
     )
 }
 
-/// `made` as a document writes it: past 64 bits a whole number is written with
-/// a point, and only one a float holds can be.
-fn written(made: i128) -> Option<String> {
-    if u64::try_from(made).is_ok() || i64::try_from(made).is_ok() {
-        return Some(made.to_string());
-    }
-    (made as f64 as i128 == made).then(|| format!("{made}.0"))
-}
-
 /// The size a number is read as never limits what is made of it: each
 /// operator makes of the largest and of the smallest number of each sized
 /// type what it makes of that number.
 #[dialog_common::test]
 async fn it_makes_of_a_sized_number_what_it_makes_of_the_number() -> Result<()> {
     for size in [8u32, 16, 32, 64, 128] {
-        // A document writes a whole number of 64 bits at most.
-        let bits = size.min(64);
+        // What each operator makes of the numbers here is one of 128 bits.
+        let bits = size.min(126);
         for signed in [false, true] {
             let (word, most, least) = match signed {
                 false => (format!("natural{size}"), (1i128 << bits) - 1, 0),
@@ -541,21 +526,17 @@ async fn it_makes_of_a_sized_number_what_it_makes_of_the_number() -> Result<()> 
             }
             for (formula, first, second) in whole {
                 for made in BTreeSet::from([first, second]) {
-                    let Some(written) = written(made) else {
-                        continue;
-                    };
                     let of: Vec<&str> = [("x:1", first), ("x:2", second)]
                         .into_iter()
                         .filter(|(_, result)| *result == made)
                         .map(|(row, _)| row)
                         .collect();
-                    makes(&facts, formula, &written, &of).await?;
+                    // Past 64 bits with a point too: it is one number.
+                    makes(&facts, formula, &made.to_string(), &of).await?;
+                    if u64::try_from(made.unsigned_abs()).is_err() {
+                        makes(&facts, formula, &format!("{made}.0"), &of).await?;
+                    }
                 }
-            }
-            // A quotient is one of floats, and has no result past the whole
-            // numbers every float holds, whatever the size.
-            if most > 1 << 53 {
-                continue;
             }
             let quotient = "{:of ?x :by 2} math-quotient";
             for (row, of) in [("x:1", most), ("x:2", least)] {

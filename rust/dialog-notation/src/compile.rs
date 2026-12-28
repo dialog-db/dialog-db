@@ -2250,42 +2250,55 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     // A sized number is parsed as its type, and the engine fits it to
     // the size, or refuses it.
     match kind.map(|kind| (kind, sized(kind).0)) {
-        Some((word, "natural")) => text
-            .parse::<u64>()
-            .ok()
-            .or_else(|| match whole(word)? {
-                Value::UnsignedInt(natural) => u64::try_from(natural).ok(),
-                _ => None,
-            })
-            .map(Json::from)
-            .ok_or_else(|| not("natural")),
-        Some((word, "integer")) => text
-            .parse::<i64>()
-            .ok()
-            .or_else(|| match whole(word)? {
-                Value::SignedInt(integer) => i64::try_from(integer).ok(),
-                _ => None,
-            })
-            .map(|number| json!({ "integer:": number }))
-            .ok_or_else(|| not("integer")),
+        Some((word, "natural")) => match whole(word) {
+            Some(Value::UnsignedInt(natural)) => match u64::try_from(natural) {
+                Ok(natural) => Ok(Json::from(natural)),
+                Err(_) => Ok(decimal(natural)),
+            },
+            _ => Err(not("natural")),
+        },
+        Some((word, "integer")) => match whole(word) {
+            Some(Value::SignedInt(integer)) => match i64::try_from(integer) {
+                Ok(integer) => Ok(json!({ "integer:": integer })),
+                Err(_) => Ok(decimal(integer)),
+            },
+            _ => Err(not("integer")),
+        },
         Some((_, "float")) => text
             .parse::<f64>()
             .map(Json::from)
             .map_err(|_| not("float")),
         Some((other, _)) => Err(not(other)),
-        None if text.contains(['.', 'e', 'E']) => text
-            .parse::<f64>()
-            .map(Json::from)
-            .map_err(|_| not("a number")),
-        None if text.starts_with('-') => text
-            .parse::<i64>()
-            .map(Json::from)
-            .map_err(|_| not("a number")),
-        None => text
-            .parse::<u64>()
-            .map(Json::from)
-            .map_err(|_| not("a number")),
+        None => Ok(match syntax::number(text)? {
+            Value::UnsignedInt(natural) => match u64::try_from(natural) {
+                Ok(natural) => Json::from(natural),
+                Err(_) => decimal(natural),
+            },
+            Value::SignedInt(integer) => match i64::try_from(integer) {
+                Ok(integer) => Json::from(integer),
+                Err(_) => decimal(integer),
+            },
+            Value::Float(float) => Json::from(float),
+            written => match syntax::digits(&written) {
+                Some(digits) => decimal(digits),
+                None => return Err(not("a number")),
+            },
+        }),
     }
+}
+
+/// A number no JSON number is, a whole one past 64 bits or one of more digits
+/// than a float holds, by its digits: `{"decimal:": "18446744073709551616"}`.
+/// A stored rule holds a number so too, and it is one number with the same
+/// one of another type.
+fn decimal(digits: impl std::fmt::Display) -> Json {
+    json!({ "decimal:": digits.to_string() })
+}
+
+/// Whether `written`, a term as Dialog-DB reads it, is a number written by its
+/// digits ([`decimal`]).
+fn is_decimal(written: &Json) -> bool {
+    written.get("decimal:").is_some()
 }
 
 /// The pattern a struct or a tuple, written `[a b]`, is, and a
@@ -3501,8 +3514,10 @@ impl Scope {
             };
             let divisor = written(by_term)?;
             let result = written(is_term)?;
-            let finite = matches!(result, Some(Value::UnsignedInt(_) | Value::SignedInt(_)))
-                || matches!(result, Some(Value::Float(float)) if float.is_finite());
+            let finite = matches!(
+                result,
+                Some(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Decimal(_))
+            ) || matches!(result, Some(Value::Float(float)) if float.is_finite());
             if divisor.is_none() && !finite {
                 return Err(Error::Unsupported(unaskable_quotient(by_term, is_term)));
             }
@@ -3519,27 +3534,44 @@ impl Scope {
         self.arithmetic(QUOTIENT, vec![("of".into(), of), ("by".into(), by)], is)
     }
 
-    /// The number `is`, written `text`, at what a formula making `kind`
-    /// makes. One the type holds and the descriptor has no whole number for,
-    /// `1.0e30`, is tied to a variable there, as `(?k = 1.0e30)` ties it: the
-    /// tie stands among what must hold, where the formula is under `unless`
-    /// too, since it is of a constant.
+    /// The number `is`, written `text`, where a formula takes or makes a
+    /// `kind`. A whole number past 64 bits, which a rule holds by its digits
+    /// ([`decimal`]), is tied to a variable there, as `(?k = 1.0e30)` ties it,
+    /// so the formula computes with it as a number of its type: the tie stands
+    /// among what must hold, where the formula is under `unless` too, since it
+    /// is of a constant. A fraction of more digits than a float holds flows
+    /// into arithmetic as it does into any float, as the float nearest it.
     fn number_given(&mut self, is: &Term, text: &str, kind: Option<&str>) -> Result<Json, Error> {
-        let written = self.term(is, kind);
-        let held = |kind| {
-            let number = syntax::number(text).ok()?;
-            crate::phase::claim::as_number(kind, &number)
-        };
-        if written.is_ok() || kind.and_then(held).is_none() {
-            return written;
+        let written = self.term(is, kind)?;
+        if !is_decimal(&written) {
+            return Ok(written);
+        }
+        if let Value::Decimal(number) = syntax::number(text)? {
+            let float = number.to_f64();
+            return match float.is_finite() {
+                true => Ok(Json::from(float)),
+                false => Err(Error::Refused(format!(
+                    "{text} is past every number a formula computes with"
+                ))),
+            };
         }
         let place = self.fresh();
-        let number = self.term(is, None)?;
         self.when.push(json!({
             "assert": "==",
-            "where": { "this": variable(&place), "is": number }
+            "where": { "this": variable(&place), "is": written }
         }));
         Ok(variable(&place))
+    }
+
+    /// `term`, an operand of the formula `engine`: what arithmetic computes
+    /// with is a number as [`Self::number_given`] gives it.
+    fn operand_given(&mut self, engine: &str, term: &Term) -> Result<Json, Error> {
+        match term {
+            Term::Number(text) if engine == QUOTIENT || ARITHMETIC.contains(&engine) => {
+                self.number_given(term, text, None)
+            }
+            _ => self.term(term, None),
+        }
     }
 
     fn body(&mut self, rule: &Rule) -> Result<(), Error> {
@@ -4128,7 +4160,8 @@ impl Scope {
                                 .join(" ")
                         )));
                     };
-                    cells.insert(input.to_string(), self.term(subject, None)?);
+                    let term = self.operand_given(engine, subject)?;
+                    cells.insert(input.to_string(), term);
                 }
                 for (label, term) in &formula.labelled {
                     if label == "is" {
@@ -4140,7 +4173,8 @@ impl Scope {
                             inputs.join(", ")
                         )));
                     }
-                    cells.insert(label.clone(), self.term(term, None)?);
+                    let term = self.operand_given(engine, term)?;
+                    cells.insert(label.clone(), term);
                 }
                 if let Some(missing) = inputs.iter().find(|input| !cells.contains_key(**input)) {
                     return Err(Error::Refused(format!(

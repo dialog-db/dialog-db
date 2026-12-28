@@ -458,7 +458,10 @@ impl Type {
                     (Type::Word(word), Value::Entity(_)) => word == "entity",
                     (
                         Type::Word(word),
-                        Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_),
+                        Value::UnsignedInt(_)
+                        | Value::SignedInt(_)
+                        | Value::Float(_)
+                        | Value::Decimal(_),
                     ) => as_number(word, constant).is_some(),
                     (Type::Keyword, Value::Entity(_)) => true,
                     (Type::Enum(cases), Value::Entity(_)) => value
@@ -576,15 +579,16 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
         ("float", Value::UnsignedInt(natural)) => finite(*natural as f64),
         ("float", Value::SignedInt(integer)) => finite(*integer as f64),
         ("float", Value::Float(float)) => finite(*float),
+        ("float", Value::Decimal(decimal)) => finite(decimal.to_f64()),
         // A number written with a point is the number it is: `5.0` is 5,
         // one number with `5`, so a whole-number field holds it.
-        ("natural" | "integer", Value::Float(float))
-            if float.is_finite() && float.fract() == 0.0 =>
-        {
-            let whole = *float as i128;
-            (whole as f64 == *float)
-                .then(|| as_number(word, &Value::SignedInt(whole)))
-                .flatten()
+        ("natural" | "integer", Value::Float(_) | Value::Decimal(_)) => {
+            let number = value.number()?;
+            match (number.to_u128(), number.to_i128()) {
+                (Some(natural), _) => as_number(word, &Value::UnsignedInt(natural)),
+                (None, Some(integer)) => as_number(word, &Value::SignedInt(integer)),
+                (None, None) => None,
+            }
         }
         _ => None,
     }

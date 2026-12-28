@@ -124,13 +124,8 @@ async fn it_types_a_literal_in_a_rule_head_by_where_it_flows() -> Result<()> {
 /// written; `7` into a float and `5.0` into a natural are accepted, and
 /// `2.5` into an integer is refused.
 ///
-/// What the reader cannot write: a whole number past 64 bits, `2^128 -
-/// 1` (within a 64-bit float's range) or `2^128`, is
-/// refused as it is read ("past what 64 bits hold", d8d807cb3), before
-/// any field's type is asked, so `u64::MAX` stands for a whole number a
-/// float holds only to its nearest value; and a literal past a 64-bit
-/// float's range, `1e309`, is refused as it is read too ("not a number a
-/// float holds").
+/// A whole number is read whatever its size, `2^128 - 1` and `2^128` too,
+/// and one past a 64-bit float's range, `1e309`, is no float (#2177).
 #[dialog_common::test]
 async fn it_takes_the_nearest_float_of_a_literal_within_the_types_range() -> Result<()> {
     for (write, refused_expected) in [
@@ -148,11 +143,11 @@ async fn it_takes_the_nearest_float_of_a_literal_within_the_types_range() -> Res
         ("(assert (x:1 :dst/i 2.5))", true),
         (
             "(assert (x:1 :dst/f 340282366920938463463374607431768211455))",
-            true,
+            false,
         ),
         (
             "(assert (x:1 :dst/f2 340282366920938463463374607431768211456))",
-            true,
+            false,
         ),
     ] {
         let refused = refusals(write);

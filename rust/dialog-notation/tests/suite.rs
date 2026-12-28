@@ -312,6 +312,8 @@ mod number_meet;
 mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
+#[path = "numbers_as_written.rs"]
+mod numbers_as_written;
 #[path = "older_reports.rs"]
 mod older_reports;
 #[path = "one_answer.rs"]
