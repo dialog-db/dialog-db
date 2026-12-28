@@ -217,7 +217,7 @@ async fn it_fills_in_the_variables_of_a_form() -> Result<()> {
     for document in [
         format!("(rule (deduce (?p :t/form {form})) (?p :t/name ?name))"),
         format!("(deduce {{:when #{{(?p :t/name ?name)}} :assert #{{(?p :t/form {form})}}}})"),
-        format!("(rule (?p :t/name ?name) (assert (?p :t/form {form})))"),
+        format!("(rule (?p :t/name ?name) (unless (?p :t/form _)) (assert (?p :t/form {form})))"),
         format!("(induce {{:when #{{(?p :t/name ?name)}} :assert #{{(?p :t/form {form})}}}})"),
         format!("(rule (deduce (?p :t/form ?form)) (?p :t/name ?name) (?form = {form}))"),
         format!("(rule (deduce (?p :t/form ?form)) (?p :t/name ?name) ({form} = ?form))"),

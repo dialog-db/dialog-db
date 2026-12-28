@@ -276,7 +276,10 @@ fn it_refuses_a_read_of_no_node_named() -> Result<()> {
         );
     }
     let alone = refused("(select (?n tree-node {:kind ?k}))")?;
-    assert!(matches!(alone.as_slice(), [Error::Unknown(_)]), "{alone:?}");
+    assert!(
+        matches!(alone.as_slice(), [Error::Unshown(_, None)]),
+        "{alone:?}"
+    );
     for text in [
         "(rule (deduce (look:1 :node/kind ?k)) (_ tree-node {:kind ?k}))",
         "(rule (deduce (look:1 :node/kind ?k)) ({:of _} tree-node {:kind ?k}))",

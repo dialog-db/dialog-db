@@ -73,6 +73,18 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
         open.extend(said.flat_map(|said: &Said| &said.values));
         while let Some(part) = open.pop() {
             match part {
+                _ if crate::phase::ask::asks_stored(part) && says(part) => {
+                    misplaced.push(Diagnostic::refused(
+                        Some(part.clone()),
+                        way(at, tree, relations.get(&at), part),
+                        Error::Unsupported(format!(
+                            "{part}: what is said of a definition, `@name :todo/toggled`, is a \
+                             fact of its entity and no part of its form: ask for it beside the \
+                             pattern, `(?def :meta/name :todo/toggled)`, by a concept, `(concept \
+                             :meta/name :the dialog.meta/name :as any)`"
+                        )),
+                    ));
+                }
                 Syntax::Said(form, said) => {
                     for said in said {
                         misplaced.push(Diagnostic::refused(
@@ -98,6 +110,19 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
         }
     }
     (relations, misplaced)
+}
+
+/// Whether anything is said of a form inside `tree`.
+fn says(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Said(..) => true,
+        Syntax::Application(operator, operand) => {
+            says(operator) || operand.items.iter().chain(operand.terms.values()).any(says)
+        }
+        Syntax::Map(entries) => entries.iter().any(|(key, value)| says(key) || says(value)),
+        Syntax::Tuple(items) => items.iter().any(says),
+        _ => false,
+    }
 }
 
 /// The way to the first node alike `part` in the form `tree` at `at` or among
