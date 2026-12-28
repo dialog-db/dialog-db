@@ -599,7 +599,7 @@ async fn an_uninstall_takes_what_is_beside_a_rule_and_leaves_other_rules() -> Re
 
         uninstall(&branch, &operator, &rule.this()).await?;
         let bodies = stored(&branch, &operator, "dialog.rule/source", &rule.this()).await?;
-        assert_eq!(bodies, [own.clone()], "{at}");
+        assert_eq!(bodies, vec![own.clone()], "{at}");
         let mut left = Vec::new();
         for the in index_attrs() {
             let of = stored(&branch, &operator, the.as_str(), &rule.this()).await?;

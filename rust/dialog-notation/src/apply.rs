@@ -761,7 +761,8 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 }
                 // A body that is no rule of the entity, a peer's, is reported
                 // whatever is stored beside it, so it goes with the index. Where
-                // the entity holds no other, all a rule is stored as goes. One
+                // the entity holds no other, all a rule is stored as goes, and
+                // what was said of the entity stays: it may be more than a rule. One
                 // of a newer release is a definition this one cannot read, out
                 // of force already.
                 let known =

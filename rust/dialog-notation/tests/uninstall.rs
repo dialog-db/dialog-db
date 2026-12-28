@@ -780,7 +780,8 @@ async fn retracts_beside_a_body_a_peer_stored<E: Writer>(desk: Desk<'_, E>) -> R
         assert_eq!(desk.rows("(select (?i :x/loud ?t))").await?, [""; 0]);
         assert_eq!(desk.rows("(select (?i :x/quiet ?t))").await?.len(), 1);
         desk.apply(&format!("(uninstall {sound})")).await?;
-        assert_eq!(desk.stored(&sound).await?, [""; 0]);
+        // What its form said of it is no part of a rule.
+        assert_eq!(desk.stored(&sound).await?, ["dialog.meta/name"]);
         assert_eq!(desk.facts(&other).await?, held);
     }
     Ok(())

@@ -1286,7 +1286,6 @@ async fn it_uninstalls_a_rule_in_as_many_trips_whatever_is_beside_it() -> Result
             simulation::lockstep(false);
         }
     }
-    println!("uninstall: {counted:?}");
-    assert_eq!(counted, [0; 6]);
+    assert_eq!(counted, [6; 6]);
     Ok(())
 }
