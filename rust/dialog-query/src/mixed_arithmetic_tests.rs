@@ -16,6 +16,7 @@ use crate::types::Any;
 use crate::{Cardinality, ConceptQuery, Entity, Match, Parameters, Term, Value};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use serde_json::json;
+use std::iter::once;
 
 fn var(name: &str) -> serde_json::Value {
     json!({ "?": { "name": name } })
@@ -137,4 +138,203 @@ async fn a_formula_over_a_whole_number_and_a_float_computes_as_floats() -> anyho
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     Ok(())
+}
+
+/// One rule and what it is asked over: the formula and its three cells, each
+/// a number stored and the type it is read as, and whether the body holds.
+type Case = (&'static str, [(f64, Option<&'static str>); 3], bool);
+
+const NATURAL: Option<&str> = Some("natural:");
+const EIGHT: Option<&str> = Some("natural:8");
+
+/// Of each formula, its two operands and its result.
+const CASES: &[Case] = &[
+    // The result is read as a whole number: no operand is made one.
+    (
+        "math/sum",
+        [(1.5, None), (0.5, None), (1.0, NATURAL)],
+        false,
+    ),
+    ("math/sum", [(2.5, None), (0.5, None), (2.0, EIGHT)], false),
+    (
+        "math/sum",
+        [(1.5, None), (0.5, None), (1.0, Some("integer:"))],
+        false,
+    ),
+    (
+        "math/difference",
+        [(2.5, None), (1.0, None), (1.0, NATURAL)],
+        false,
+    ),
+    (
+        "math/product",
+        [(1.5, None), (2.0, None), (2.0, NATURAL)],
+        false,
+    ),
+    (
+        "math/quotient",
+        [(4.5, None), (2.0, None), (2.0, NATURAL)],
+        false,
+    ),
+    // One operand is read as a whole number: the other is not made one.
+    (
+        "math/sum",
+        [(1.0, NATURAL), (0.5, None), (1.0, None)],
+        false,
+    ),
+    (
+        "math/sum",
+        [(0.5, None), (1.0, NATURAL), (1.0, None)],
+        false,
+    ),
+    (
+        "math/difference",
+        [(2.5, None), (1.0, NATURAL), (1.0, None)],
+        false,
+    ),
+    (
+        "math/product",
+        [(2.0, NATURAL), (1.5, None), (2.0, None)],
+        false,
+    ),
+    (
+        "math/quotient",
+        [(4.0, NATURAL), (1.5, None), (4.0, None)],
+        false,
+    ),
+    // Nor is the result, where the formula makes an operand.
+    (
+        "math/sum",
+        [(1.0, NATURAL), (2.0, NATURAL), (3.5, None)],
+        false,
+    ),
+    (
+        "math/product",
+        [(2.0, NATURAL), (3.0, NATURAL), (6.5, None)],
+        false,
+    ),
+    // One read through its own type is what that type reads.
+    (
+        "math/sum",
+        [(1.5, NATURAL), (0.5, NATURAL), (1.0, None)],
+        true,
+    ),
+    ("math/sum", [(1.5, NATURAL), (2.0, None), (3.0, None)], true),
+    ("math/sum", [(1.0, None), (1.0, None), (2.5, NATURAL)], true),
+    // Numbers the type holds are taken, a stored `2.0` among them.
+    ("math/sum", [(1.0, None), (1.0, None), (2.0, NATURAL)], true),
+    ("math/sum", [(1.0, NATURAL), (1.0, None), (2.0, None)], true),
+    (
+        "math/difference",
+        [(3.0, None), (1.0, None), (2.0, NATURAL)],
+        true,
+    ),
+    (
+        "math/difference",
+        [(300.0, None), (299.0, None), (1.0, EIGHT)],
+        true,
+    ),
+    (
+        "math/product",
+        [(2.0, None), (3.0, None), (6.0, NATURAL)],
+        true,
+    ),
+    (
+        "math/quotient",
+        [(6.0, None), (3.0, None), (2.0, NATURAL)],
+        true,
+    ),
+    // Nothing says a type: the numbers stored.
+    ("math/sum", [(1.5, None), (0.5, None), (2.0, None)], true),
+    ("math/sum", [(1.5, None), (0.5, None), (1.0, None)], false),
+    (
+        "math/product",
+        [(1.5, None), (2.0, None), (3.0, None)],
+        true,
+    ),
+];
+
+/// A type an operand gets from what stands beside it keeps the numbers out
+/// that the type does not hold, and converts none (#1992): whichever cell the
+/// formula makes and in every order of the premises.
+#[dialog_common::test]
+async fn it_converts_no_operand_to_the_type_beside_it() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut wrong = Vec::new();
+    for (formula, cells, holds) in CASES {
+        let second = match *formula {
+            "math/sum" => "with",
+            "math/difference" => "subtract",
+            "math/product" => "times",
+            _ => "by",
+        };
+        let who = Entity::new()?;
+        let mut held = branch.transaction();
+        let mut premises = Vec::new();
+        for (name, (number, kind)) in ["a", "b", "r"].into_iter().zip(cells) {
+            let the = format!("cell/{name}");
+            held = held.assert(statement(&the, &who, Value::Float(*number))?);
+            let mut field = json!({ "the": the, "cardinality": "many" });
+            if let Some(kind) = kind {
+                field["as"] = (*kind).into();
+            }
+            premises.push(json!({
+                "assert": { "with": { "v": field } },
+                "where": { "this": var("this"), "v": var(name) }
+            }));
+        }
+        held.commit().publish().perform(&operator).await?;
+        premises.push(json!({
+            "assert": formula,
+            "where": { "of": var("a"), second: var("b"), "is": var("r") }
+        }));
+        for order in orders(&premises) {
+            let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": { "with": { "holds": { "the": "cell/holds" } } },
+                "when": order.iter().cloned().chain(once(json!({
+                    "assert": "==", "where": { "this": var("holds"), "is": var("r") }
+                }))).collect::<Vec<_>>()
+            }))?;
+            let mut registry = RuleRegistry::new();
+            registry.register(rule.compile()?)?;
+            let source = TestEnv::new(&branch, &operator, registry);
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::Constant(Value::Entity(who.clone())));
+            terms.insert("holds".into(), Term::var("holds"));
+            let rows = ConceptQuery {
+                terms,
+                predicate: serde_json::from_value(
+                    json!({ "with": { "holds": { "the": "cell/holds" } } }),
+                )?,
+            }
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+            if rows.is_empty() == *holds {
+                let order: Vec<_> = order.iter().map(|it| it["assert"].to_string()).collect();
+                wrong.push(format!("{formula} of {cells:?}, in the order {order:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    Ok(())
+}
+
+/// Every order of `premises`.
+fn orders(premises: &[serde_json::Value]) -> Vec<Vec<serde_json::Value>> {
+    if premises.len() < 2 {
+        return vec![premises.to_vec()];
+    }
+    let mut every = Vec::new();
+    for at in 0..premises.len() {
+        let mut rest = premises.to_vec();
+        let first = rest.remove(at);
+        for mut order in orders(&rest) {
+            order.insert(0, first.clone());
+            every.push(order);
+        }
+    }
+    every
 }

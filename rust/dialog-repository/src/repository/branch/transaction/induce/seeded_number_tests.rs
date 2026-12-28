@@ -705,3 +705,53 @@ async fn it_writes_a_number_two_reads_agree_on_into_a_sized_field_whichever_comm
     }
     Ok(())
 }
+
+/// An effect whose head is a whole number and that computes it of two numbers
+/// of any type sends the sum of two whole ones, and nothing of a fraction: it
+/// does not cut one off first (#1992). The same whichever commit the rows came
+/// in and in every order of the premises.
+#[dialog_common::test]
+async fn it_sends_no_sum_of_numbers_cut_to_the_type_it_writes() -> Result<()> {
+    let typed = |name: &str| json!({ "?": { "name": name } });
+    for (head, first, second, expected) in [
+        ("natural:", 1.5, 0.5, None),
+        ("integer:", 1.5, 0.5, None),
+        ("natural:", 1.0, 0.5, None),
+        ("natural:", 1.0, 1.0, Some(Value::UnsignedInt(2))),
+        ("integer:", 1.0, 1.0, Some(Value::SignedInt(2))),
+        ("natural:8", 1.0, 1.0, Some(Value::UnsignedInt(2))),
+        // More than the head holds is not sent, as before.
+        ("natural:8", 299.0, 1.0, None),
+    ] {
+        for turn in 0..4 {
+            let mut body = vec![
+                json!({
+                    "assert": { "with": { "n": { "the": "cmd.number/n" } } },
+                    "where": { "this": typed("command"), "n": typed("a") }
+                }),
+                json!({
+                    "assert": { "with": { "w": { "the": "cmd.number/w" } } },
+                    "where": { "this": typed("command"), "w": typed("b") }
+                }),
+                rows(None).remove(2),
+                json!({
+                    "assert": "math/sum",
+                    "where": { "of": typed("a"), "with": typed("b"), "is": typed("n") }
+                }),
+            ];
+            body.rotate_left(turn);
+            let rule = sending(Some(head), body)?;
+            for commits in COMMITS {
+                let sent =
+                    sent_beside(&rule, commits, &[Value::Float(first)], Value::Float(second))
+                        .await?;
+                assert_eq!(
+                    sent.iter().collect::<Vec<_>>(),
+                    expected.iter().collect::<Vec<_>>(),
+                    "{first} + {second} into {head} in the commits {commits:?}, turned {turn}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

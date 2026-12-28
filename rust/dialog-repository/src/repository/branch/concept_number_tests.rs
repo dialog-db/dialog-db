@@ -737,3 +737,76 @@ async fn it_tells_a_subscription_of_a_number_read_down() -> Result<()> {
     }
     Ok(())
 }
+
+/// A rule that sums two numbers of any type into a natural concludes the sum
+/// of two whole ones, and nothing of a fraction (#1992); a subscription is
+/// told as the numbers change, and a fresh read answers the same.
+#[dialog_common::test]
+async fn it_follows_a_sum_of_numbers_its_head_does_not_convert() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repository = test_repo(&session, &peer).await;
+    let branch = repository.branch("main").open().perform(&session).await?;
+    let read = |the: &str, by: &str| {
+        json!({
+            "assert": { "with": { "n": { "the": the } } },
+            "where": { "this": var("this"), "n": var(by) }
+        })
+    };
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "sum": typed("pair/sum", Some("natural:")) } },
+        "when": [
+            read("pair/first", "first"),
+            { "assert": "math/sum",
+              "where": { "of": var("first"), "with": var("second"), "is": var("sum") } },
+            read("pair/second", "second")
+        ]
+    }))?;
+    branch
+        .transaction()
+        .assert(&descriptor.compile()?)
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    let asking = || -> Result<ConceptQuery> {
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("sum".into(), Term::var("sum"));
+        let predicate = serde_json::from_value(
+            json!({ "with": { "sum": typed("pair/sum", Some("natural:")) } }),
+        )?;
+        Ok(ConceptQuery { predicate, terms })
+    };
+    let mut kept = branch.subscribe(asking()?);
+    for (first, second, expected) in [
+        (1.5, 0.5, None),
+        (1.0, 1.0, Some(2)),
+        (1.0, 1.5, None),
+        (2.0, 1.0, Some(3)),
+        (2.5, 0.5, None),
+    ] {
+        let mut facts = Vec::new();
+        for (the, is) in [("pair/first", first), ("pair/second", second)] {
+            let (the, of, is) = (the.parse()?, "pair:1".parse()?, Value::Float(is));
+            facts.push(Instruction::Assert(Fact { the, of, is }, Cardinality::One));
+        }
+        branch
+            .transaction()
+            .integrate(facts.into_iter().collect::<Changes>())
+            .commit()
+            .publish()
+            .perform(&session)
+            .await?;
+        kept.poll(&session).await?;
+        let fresh = branch.select(asking()?).perform(&session).try_vec().await?;
+        let expected: Vec<_> = expected.into_iter().map(Value::UnsignedInt).collect();
+        for rows in [kept.results().to_vec(), fresh] {
+            let mut found = Vec::new();
+            for row in &rows {
+                found.push(row.view("sum").flatten().expect("a sum").to_value()?);
+            }
+            assert_eq!(found, expected, "{first} + {second}");
+        }
+    }
+    Ok(())
+}
