@@ -1436,11 +1436,11 @@ pub enum Error {
     /// variant of its own, `:in (max ?layer)`.
     #[error("{0} is {1}, which is not built")]
     Unbuilt(String, String),
-    /// A listing at a variable in what is written, `(rule (deduce (?t :out/v
-    /// ([:done :todo] ?v))) …)`, or in a view's markup: it says which cases
-    /// are read, and a write reads nothing. The listing, and what to write
-    /// instead.
-    #[error("{0} says which cases a value is read as, and nothing is read where it stands: {1}")]
+    /// A listing or a record at a variable in what is written, `(rule (deduce (?t :out/v
+    /// ([:done :todo] ?v))) …)`, or in a view's markup: it says which
+    /// values are read, and a write reads nothing. The type as written, and what
+    /// to write instead.
+    #[error("{0} says what a value is read as, and nothing is read where it stands: {1}")]
     TypesNoRead(String, String),
     /// A claim that says a layer, `(concept :x/y … :in :session)`: a claim
     /// says no layer (R46–R48;

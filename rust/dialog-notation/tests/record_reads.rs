@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 
 #[path = "support/session.rs"]
 mod session;
+use dialog_notation::Error;
 use session::Notebook;
 
 const CLAIMS: &str = "(concept :s/pick :the x.s/pick :as {:rank natural :state [:a :b]})
@@ -214,5 +215,38 @@ async fn it_leaves_out_what_a_head_in_full_concludes_of_another_type() -> Result
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Where nothing is read a record types nothing, and is refused as a listing is;
+/// and where a constant or a record of another type is what it types, the rule
+/// would hold of nothing.
+#[dialog_common::test]
+async fn it_refuses_a_record_that_types_no_read() -> Result<()> {
+    let typed = "({:rank text} ?v)";
+    for text in [
+        "(rule (deduce (?s :s/any TYPED)) (?s :s/in ?v))",
+        "(deduce {:when #{(?s :s/in ?v)} :assert #{(?s :s/any TYPED)}})",
+        "(induce {:when #{(?s :s/in ?v)} :assert #{(?s :s/any TYPED)}} @name :app.s/i)",
+        "(rule (?s :s/in ?v) (assert (?s :s/any TYPED)) @name :app.s/e)",
+        "(assert (s:1 :s/any TYPED))",
+    ] {
+        let mut notebook = notebook().await?;
+        let text = text.replace("TYPED", typed);
+        let refused = notebook.submitted(&text).await.expect_err(&text);
+        assert!(
+            matches!(refused.downcast_ref::<Error>(), Some(Error::TypesNoRead(form, _))
+                if form == typed),
+            "{text}: {refused:?}"
+        );
+    }
+    let mut notebook = notebook().await?;
+    let tied = format!("(rule (deduce (?s :s/pick* 1)) (?s :s/any {typed}) (?v = 5))");
+    let refused = notebook.submitted(&tied).await.expect_err(&tied);
+    assert!(
+        matches!(refused.downcast_ref::<Error>(), Some(Error::Refused(why))
+            if why.contains("would hold of nothing")),
+        "{refused:?}"
+    );
     Ok(())
 }
