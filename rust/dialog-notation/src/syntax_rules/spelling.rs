@@ -315,21 +315,12 @@ pub(super) fn spelled(parts: &[Vec<&Syntax>], kept: &Kept) -> Result<Option<Stri
         lines.sort();
         lines.join("\n")
     };
-    let names = labelling(
-        &locals,
-        &atoms,
-        |classes| {
-            Ok::<_, Error>(
-                classes
-                    .iter()
-                    .flatten()
-                    .enumerate()
-                    .map(|(at, local)| (local.clone(), at.to_string()))
-                    .collect(),
-            )
-        },
-        |names| Ok(text(names).into_bytes()),
-    )?;
+    let names = labelling(&locals, &atoms).map(|order| {
+        let numbered = order.into_iter().enumerate();
+        numbered
+            .map(|(at, local)| (local, at.to_string()))
+            .collect()
+    });
     Ok(names.map(|names| text(&names)))
 }
 

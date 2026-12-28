@@ -7,7 +7,6 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 
 use dialog_query::TypeError;
 use dialog_query::rule::DeductiveRuleDescriptor;
@@ -38,16 +37,6 @@ fn locals(atoms: &[Atom]) -> Vec<String> {
     locals
 }
 
-/// Names in class order: `v0`, `v1`, ...
-fn named(classes: &[Vec<String>]) -> Result<BTreeMap<String, String>, Infallible> {
-    Ok(classes
-        .iter()
-        .flatten()
-        .enumerate()
-        .map(|(index, local)| (local.clone(), format!("v{index}")))
-        .collect())
-}
-
 /// `atoms` under `names`, each atom its shape and its renamed slots in
 /// order, the atoms sorted, so the order they were given in says nothing.
 fn spelled(atoms: &[Atom], names: &BTreeMap<String, String>) -> Vec<String> {
@@ -72,23 +61,22 @@ fn spelled(atoms: &[Atom], names: &BTreeMap<String, String>) -> Vec<String> {
     spelled
 }
 
-/// The canonical spelling of `atoms`: labelled, then spelled.
-fn canonical(atoms: &[Atom]) -> Vec<String> {
-    let names = labelled(atoms).0.expect("a labelling within the bound");
-    spelled(atoms, &names)
+/// The names `atoms` are numbered by, `v0`, `v1`, ...; none past the bound.
+fn labelled(atoms: &[Atom]) -> Option<BTreeMap<String, String>> {
+    let numbered = labelling(&locals(atoms), atoms)?.into_iter().enumerate();
+    Some(
+        numbered
+            .map(|(at, name)| (name, format!("v{at}")))
+            .collect(),
+    )
 }
 
-/// The labelling of `atoms`, none when the search would pass its bound,
-/// and how many spellings it asked for.
-fn labelled(atoms: &[Atom]) -> (Option<BTreeMap<String, String>>, usize) {
-    let locals = locals(atoms);
-    let mut spellings = 0;
-    let names = labelling(&locals, atoms, named, |names| {
-        spellings += 1;
-        Ok::<_, Infallible>(spelled(atoms, names).join(";").into_bytes())
-    })
-    .unwrap_or_else(|never: Infallible| match never {});
-    (names, spellings)
+/// The canonical spelling of `atoms`: labelled, then spelled.
+fn canonical(atoms: &[Atom]) -> Vec<String> {
+    spelled(
+        atoms,
+        &labelled(atoms).expect("a labelling within the bound"),
+    )
 }
 
 /// Two spellings of one structure, its variables named apart and its
@@ -144,49 +132,10 @@ fn it_breaks_symmetric_ties_the_same_way_for_every_spelling() {
     );
 }
 
-/// With no variable, nothing is renamed and the caller's functions are
-/// not asked.
+/// With no variable, there is nothing to number.
 #[dialog_common::test]
-fn it_renames_nothing_where_there_is_no_variable() {
-    let names = labelling(
-        &[],
-        &[atom("ground", &[])],
-        |_| -> Result<BTreeMap<String, String>, &'static str> { Err("not asked") },
-        |_| -> Result<Vec<u8>, &'static str> { Err("not asked") },
-    );
-    assert_eq!(names, Ok(Some(BTreeMap::new())));
-}
-
-/// An error the caller's spelling gives ends the labelling with that
-/// error. The spelling is asked only to compare two candidate namings,
-/// so the variables here are interchangeable.
-#[dialog_common::test]
-fn it_ends_with_the_error_its_spelling_gives() {
-    let atoms = [
-        atom("edge", &[("from", "a")]),
-        atom("edge", &[("from", "b")]),
-    ];
-    let result = labelling(
-        &locals(&atoms),
-        &atoms,
-        |classes| named(classes).map_err(|never| match never {}),
-        |_| -> Result<Vec<u8>, &'static str> { Err("cannot spell") },
-    );
-    assert_eq!(result, Err("cannot spell"));
-}
-
-/// An error the caller's naming gives ends the labelling with that
-/// error.
-#[dialog_common::test]
-fn it_ends_with_the_error_its_naming_gives() {
-    let atoms = [atom("edge", &[("from", "a"), ("to", "b")])];
-    let result = labelling(
-        &locals(&atoms),
-        &atoms,
-        |_| -> Result<BTreeMap<String, String>, &'static str> { Err("cannot name") },
-        |_| -> Result<Vec<u8>, &'static str> { Ok(Vec::new()) },
-    );
-    assert_eq!(result, Err("cannot name"));
+fn it_numbers_nothing_where_there_is_no_variable() {
+    assert_eq!(labelling(&[], &[atom("ground", &[])]), Some(Vec::new()));
 }
 
 /// A name an atom holds that is not among the locals is fixed: it is
@@ -202,17 +151,21 @@ fn it_keeps_a_name_not_among_the_locals_fixed() {
         .iter()
         .map(|name| name.to_string())
         .collect();
-    let names = labelling(&locals, &atoms, named, |names| {
-        Ok::<_, Infallible>(spelled(&atoms, names).join(";").into_bytes())
-    })
-    .unwrap_or_else(|never: Infallible| match never {})
-    .expect("a labelling within the bound");
-    assert!(!names.contains_key("this"), "a fixed name is not renamed");
-    assert_ne!(
-        names.get("n"),
-        names.get("m"),
+    let mut order = labelling(&locals, &atoms).expect("a labelling within the bound");
+    let renamed = [("this", "this"), ("name", "a")];
+    let other = [
+        atom("person", &[("this", "z"), ("name", "b")]),
+        atom("person", &renamed),
+    ];
+    let other = labelling(&["a", "b", "z"].map(String::from), &other).expect("a labelling");
+    let at = |order: &[String], name: &str| order.iter().position(|held| held == name);
+    assert_eq!(
+        at(&order, "n"),
+        at(&other, "a"),
         "the name beside the fixed one is told apart from the other"
     );
+    order.sort();
+    assert_eq!(order, locals, "a fixed name is not numbered");
 }
 
 /// Two slots of one atom under one key, as a caller gives for places
@@ -237,9 +190,9 @@ fn it_names_variables_under_one_key_apart_from_their_spelling() {
 
 /// Sixteen variables nothing tells apart, each in one place of a set
 /// and each in an atom of its own, swap pairwise without changing the
-/// spelling: the search tries one of each class and skips the rest, so
-/// it asks for a few hundred spellings, not the sixteen factorial its
-/// leaves number, and every spelling of the structure is spelled alike.
+/// spelling: one of each class is tried and the rest skipped, not each of
+/// the sixteen factorial orders, and every spelling of the structure is
+/// spelled alike.
 #[dialog_common::test]
 fn it_tries_one_of_members_that_swap() {
     let symmetric = |names: &[String]| -> Vec<Atom> {
@@ -250,9 +203,6 @@ fn it_tries_one_of_members_that_swap() {
     };
     let forward: Vec<String> = (0..16).map(|at| format!("x{at:02}")).collect();
     let backward: Vec<String> = (0..16).map(|at| format!("y{:02}", 15 - at)).collect();
-    let (names, spellings) = labelled(&symmetric(&forward));
-    assert!(names.is_some(), "a labelling within the bound");
-    assert!(spellings <= 200, "{spellings} spellings asked for");
     assert_eq!(
         canonical(&symmetric(&forward)),
         canonical(&symmetric(&backward))
@@ -260,10 +210,8 @@ fn it_tries_one_of_members_that_swap() {
 }
 
 /// Four directed three-cycles nothing tells apart take 12 * 9 * 6 * 3 =
-/// 1944 leaves to tell apart, but the cycles swap with each other and
-/// turn in place: the search finds those symmetries in the leaves it
-/// visits and visits a few dozen, and every spelling of the cycles is
-/// spelled alike.
+/// 1944 orders to tell apart as one; each is a part of its own, and every
+/// spelling of the cycles is spelled alike.
 #[dialog_common::test]
 fn it_tries_one_of_branches_that_swap() {
     let cycles = |order: &dyn Fn(usize) -> usize| -> Vec<Atom> {
@@ -276,31 +224,9 @@ fn it_tries_one_of_branches_that_swap() {
             .collect()
     };
     let given = cycles(&|at| at);
-    let (names, spellings) = labelled(&given);
-    assert!(names.is_some(), "a labelling within the bound");
-    assert!(spellings <= 100, "{spellings} spellings asked for");
     for order in [|at: usize| 11 - at, |at: usize| (at * 5 + 7) % 12] {
         assert_eq!(canonical(&given), canonical(&cycles(&order)));
     }
-}
-
-/// Branches nothing tells apart, each two variables joined by an atom, are
-/// shown to swap by two spellings of the whole however many they are, not by
-/// one for each: a rule of a thousand quotients is a thousand such branches
-/// (#2249).
-#[dialog_common::test]
-fn it_asks_for_no_more_spellings_of_more_branches_that_swap() {
-    let spellings = |branches: usize| {
-        let names: Vec<(String, String)> = (0..branches)
-            .map(|at| (format!("x{at}"), format!("y{at}")))
-            .collect();
-        let read = |(x, y): &(String, String)| atom("read", &[("of", x), ("is", y)]);
-        let atoms: Vec<Atom> = names.iter().map(read).collect();
-        let (names, spellings) = labelled(&atoms);
-        assert!(names.is_some(), "a labelling within the bound");
-        spellings
-    };
-    assert_eq!(spellings(8), spellings(64));
 }
 
 /// A Steiner triple system on `points`: triples of them, every two in
@@ -383,9 +309,9 @@ fn triples(system: &[[usize; 3]], order: &dyn Fn(usize) -> usize) -> Vec<Atom> {
 
 /// A Steiner triple system on fifteen points: refinement tells no
 /// point apart from another until three are fixed, and few permutations
-/// of the points keep it, so its leaves spell more ways than the bound. There is no labelling, and the search finds that out
-/// whatever the points are named: each spelling of the leaves is found
-/// whichever leaves the search skips, so every naming finds as many.
+/// of the points keep it, so it has more forms to choose from than the
+/// bound. There is no labelling, whatever the points are named: every naming
+/// finds as many.
 #[dialog_common::test]
 fn it_gives_no_labelling_past_its_bound() {
     let system = steiner(15, 0x5eed);
@@ -395,9 +321,7 @@ fn it_gives_no_labelling_past_its_bound() {
         |at: usize| 14 - at,
         |at: usize| (at * 7 + 3) % 15,
     ] {
-        let (names, spellings) = labelled(&triples(&system, &order));
-        assert_eq!(names, None);
-        assert!(spellings > 1024, "{spellings} spellings asked for");
+        assert_eq!(labelled(&triples(&system, &order)), None);
     }
 }
 
@@ -407,8 +331,7 @@ fn it_gives_no_labelling_past_its_bound() {
 /// they hold, so the rule is the triple system, and it is refused as it
 /// compiles, whatever its points are named and its premises ordered: 35
 /// premises over 15 variables. (The triple systems on 7, 9 and 13 points
-/// compile.) It is not the smallest rule refused: see
-/// `it_refuses_a_rule_of_alike_parts_each_spelled_many_ways`.
+/// compile.)
 #[dialog_common::test]
 fn it_refuses_a_rule_whose_leaves_spell_past_its_bound() {
     let system = steiner(15, 0x5eed);
@@ -459,17 +382,14 @@ fn it_refuses_a_rule_whose_leaves_spell_past_its_bound() {
 /// attributes, `p/a` taking each to the next and `p/b` permuting them,
 /// beside a premise binding the head; each premise is a concept of one
 /// field. Refinement tells no variable of a ring apart from another, and
-/// once one is fixed every other is, so each ring spells six ways, all
-/// different: no permutation of a ring but the identity keeps it. A
-/// search must try each of the six in every ring, and the rings are
-/// alike, so `copies` of them spell `6^copies` ways: what bounds a rule is
-/// not its size but the product of the ways its alike, rigid parts can
-/// each be spelled. Four rings, 24 variables and 49 premises, spell 1296
-/// ways, past the bound of 1024, and the rule is refused whatever its
-/// variables are named and its premises ordered; three rings, 216 ways,
-/// compile.
+/// once one is fixed every other is, so each ring has six forms, all
+/// different: no permutation of a ring but the identity keeps it. Each ring is
+/// a part of its own, so forty of them are six forms to choose from forty
+/// times, where a search over the whole had six to the fortieth. Such a rule
+/// was refused from four rings on; it compiles, to one identity whatever its
+/// variables are named and its premises ordered.
 #[dialog_common::test]
-fn it_refuses_a_rule_of_alike_parts_each_spelled_many_ways() {
+fn it_compiles_a_rule_of_alike_parts_each_of_many_forms() {
     const NEXT: [usize; 6] = [1, 2, 3, 4, 5, 0];
     const PERMUTED: [usize; 6] = [2, 0, 4, 5, 1, 3];
     let rule = |copies: usize, order: &dyn Fn(usize) -> usize, reversed: bool| {
@@ -504,17 +424,15 @@ fn it_refuses_a_rule_of_alike_parts_each_spelled_many_ways() {
         .expect("descriptor parses");
         descriptor.compile()
     };
-    let three = rule(3, &|at| at, false).expect("three rings compile");
-    let respelled = rule(3, &|at| 17 - at, true).expect("three rings compile");
-    assert_eq!(three.this(), respelled.this());
-    for refused in [
-        rule(4, &|at| at, false),
-        rule(4, &|at| 23 - at, true),
-        rule(4, &|at| (at * 5 + 7) % 24, false),
-    ] {
-        assert!(
-            matches!(refused, Err(TypeError::Unlabellable { bound: 1024 })),
-            "{refused:?}"
-        );
+    for copies in [1, 4, 40] {
+        let count = copies * 6;
+        let known = rule(copies, &|at| at, false).expect("the rings compile");
+        // No count is a multiple of seven, so its steps reach every variable.
+        for respelled in [
+            rule(copies, &|at| count - 1 - at, true),
+            rule(copies, &|at| (at * 7 + 5) % count, false),
+        ] {
+            assert_eq!(known.this(), respelled.expect("it compiles").this());
+        }
     }
 }
