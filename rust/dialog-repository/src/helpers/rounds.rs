@@ -219,7 +219,9 @@ impl Gate {
             // A read of the round that is being made keeps its turn. One that
             // never began is waited for by nobody who runs.
             let made = round.is_some_and(|all| all.iter().any(Held::is_made));
-            let alone = round.is_none() && !waiting && state.held.is_empty();
+            // A read that its reader dropped is held for nobody.
+            let nobody = state.held.iter().all(|read| read.give.is_closed());
+            let alone = round.is_none() && !waiting && nobody;
             enough = match state.running {
                 0 if alone => STILL_ALONE,
                 0 => STILL,
@@ -379,6 +381,20 @@ mod tests {
         let gate = Gate::default();
         let unseen = sleep(Duration::from_millis(200));
         let ((), rounds) = gate.rounds(Order::Together, unseen).await;
+        assert_eq!(rounds, Vec::<usize>::new());
+    }
+
+    /// Nor does a read that was asked for and dropped hold anything.
+    #[dialog_common::test]
+    async fn it_waits_for_what_it_does_not_see_beside_a_read_that_was_dropped() {
+        let gate = Gate::default();
+        let work = async {
+            let mut read = Box::pin(gate.begin(Some(Blake3Hash::hash(b"dropped"))));
+            assert!(poll!(&mut read).is_pending());
+            drop(read);
+            sleep(Duration::from_millis(200)).await;
+        };
+        let ((), rounds) = gate.rounds(Order::Together, work).await;
         assert_eq!(rounds, Vec::<usize>::new());
     }
 
