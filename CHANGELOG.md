@@ -272,6 +272,52 @@ What this changes for you:
 Why: whether an element is drawn must depend on its value alone, not on how the
 value is read or on what else reads it.
 
+### A rule that rewrites the value it reads is kept
+
+[#2121](https://github.com/dialog-db/dialog-db/pull/2121), for [#2098](https://github.com/dialog-db/dialog-db/issues/2098) and
+[#1824](https://github.com/dialog-db/dialog-db/issues/1824).
+
+```clj
+(assert (?p :n/e "yes") (?p :n/e "open"))
+```
+
+This rule was set aside as one that closes a cycle through an absence test, and
+`:n/e` read `"open"`. It is kept, and `:n/e` reads `"yes"`.
+
+What this changes for you:
+
+- A rule that decides on the value of the cell it concludes answers: the same
+  relation of the same entity and, in a keyed collection, at the same key. That
+  holds for a rule saved alone, one beside rules that do close a cycle, and one
+  from a peer.
+- A value written after the one it read wins over what it concludes, as before.
+- Set aside as before: a rule that makes a new value of the one it reads, one
+  that decides on another entity's value, and one that reads its own relation
+  under `unless`.
+- A rule that decides on another entry of the collection it writes is set aside
+  however it writes the entry's key. It was kept where the key it reads is a
+  variable or `_`: `(assert (?p :n/s {"k" "b"}) (?p :n/s {_ "a"}))`.
+- Rules that lead back to their own relation read it as any rule does: `:x` the
+  last value of the claimed type, `:x*` every one, also where the relation is
+  claimed under several types or read both ways. All of them took the values the
+  first read found, so a rule could miss one that a select of the same name
+  answered.
+- What a rule concludes from premises of constants alone counts as new as the
+  newest of them. It counted as having read nothing.
+
+Why: such a rule was meant to be kept, and was where it reads a concept.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule that was set aside for this answers once
+  the replica runs this release. An older release still sets it aside.
+- A stored rule that decides on another entry through a variable key or `_`
+  answered and is set aside on upgrade, reported under
+  `dialog.rule/quarantined`. An older release goes on answering it. Name the
+  key it writes in what it reads, or conclude under another relation.
+- A stored rule on a cycle over a relation read by several types, or both as `:x`
+  and as `:x*`, can conclude what an older release does not from the same facts.
+
 ### Breaking: a view, and a rule with a count, a set or a list in its value, are stored and synced
 
 [#2138](https://github.com/dialog-db/dialog-db/pull/2138), for [#2041](https://github.com/dialog-db/dialog-db/issues/2041).
