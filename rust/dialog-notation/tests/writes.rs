@@ -63,7 +63,7 @@ fn refused(text: &str) -> Result<Option<Error>> {
 fn warned(diagnostics: &[Diagnostic]) -> Option<String> {
     diagnostics.iter().find_map(|said| {
         let (_, bound) = said.message.split_once("known here bind as ")?;
-        let (bound, _) = bound.split_once(", where its claim takes ")?;
+        let (bound, _) = bound.split_once(", where its concept takes ")?;
         assert_eq!(said.severity(), Severity::Warning);
         Some(bound.to_string())
     })
@@ -302,19 +302,20 @@ fn it_refuses_a_name_among_the_parts_of_a_deduce() -> Result<()> {
 /// A claim's `:description` is held to what any form's is: text, once.
 #[dialog_common::test]
 fn it_refuses_a_description_of_a_claim_that_is_not_text() -> Result<()> {
-    for said in [":description 5", ":description", ":description :a/b"] {
-        for form in [
-            format!("(claim (:n/one text) :xyz.n/one {said})"),
-            format!("(claim (:n/one text) {{:the :xyz.n/one}} {said})"),
-        ] {
-            let error = refused(&form)?;
-            assert!(
-                matches!(&error, Some(Error::Unread(unread)) if unread == &["`:description`"]),
-                "{form}: {error:?}"
-            );
-        }
+    let nothing = refused("(concept :n/one :the xyz.n/one :as text :description)")?;
+    assert!(
+        matches!(&nothing, Some(Error::Refused(said)) if said.contains("says nothing")),
+        "{nothing:?}"
+    );
+    for said in [":description 5", ":description :a/b"] {
+        let form = format!("(concept :n/one :the xyz.n/one :as text {said})");
+        let error = refused(&form)?;
+        assert!(
+            matches!(&error, Some(Error::Unread(unread)) if unread == &["`:description`"]),
+            "{form}: {error:?}"
+        );
     }
-    let twice = r#"(claim (:n/one text) :xyz.n/one :description "a" :description "b")"#;
+    let twice = r#"(concept :n/one :the xyz.n/one :as text :description "a" :description "b")"#;
     let error = refused(twice)?;
     assert!(
         matches!(&error, Some(Error::Refused(said)) if said.contains("says `:description` twice")),
@@ -1487,8 +1488,8 @@ fn judges_a_write_of_a_recursive_concept(part: usize) -> Result<()> {
         for step in steps {
             let mut group = vec![step, base.as_str()];
             group.extend(back.iter().filter(|back| {
-                (step.contains(":app.k/b") && back.contains(":app.k/b {:n ?v}) (?x"))
-                    || (step.contains(":app.k/p") && back.contains(":app.k/p ?v) (?x"))
+                (step.contains(":app.k/b") && back.contains("(deduce (?x :app.k/b {:n ?v}))"))
+                    || (step.contains(":app.k/p") && back.contains("(deduce (?x :app.k/p ?v))"))
             }));
             groups.push(group.clone());
             for other in &bases[at + 1..] {
@@ -1727,8 +1728,8 @@ async fn stores_values_of_the_type_written<E: Writer>(
                     let many = if star.is_empty() { "one" } else { "many" };
                     let name = format!("{target}-{read}-{many}-{word}");
                     claims.push_str(&format!(
-                        "(concept :out/{name}{star} :the xyz.out/{name} :as {kind})
-                         (concept :raw/{name}{star} :the xyz.out/{name} :as any)"
+                        "(concept :out/{name} :the xyz.out/{name} :as {kind})
+                         (concept :raw/{name} :the xyz.out/{name} :as any)"
                     ));
                     let fact = format!("(?y :out/{name}{star} ?v)");
                     let premises = one_valued(premises, star);
@@ -2018,7 +2019,7 @@ fn unmet(checked: &Checked) -> Vec<String> {
 
 /// The warning at the retraction is the one the rule is given written after
 /// it, word for word after what names the rule retracted: of a `deduce` and
-/// of an `effect`, which keeps a number written with its type, into every
+/// of a `rule`, which keeps a number written with its type, into every
 /// type of number and into text.
 #[dialog_common::test]
 async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Result<()> {
@@ -2156,7 +2157,7 @@ async fn it_warns_at_the_retraction_that_leaves_only_cases_not_listed() -> Resul
 /// How a premise opens that reads the relation `claim` declares, `:k/r`, by
 /// its name in full, `:app.k/r `, and by the one the claim gives it, `:k/r `.
 fn names(claim: &str) -> (String, String) {
-    let named = claim.split(' ').nth(1).expect("a claim names a relation");
+    let named = claim.split(' ').nth(1).expect("a concept names a relation");
     (
         format!("{} ", named.replace(":k/", ":app.k/")),
         format!("{named} "),
@@ -2218,14 +2219,14 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
             let mut notebook = Notebook::open().await?;
             notebook.submit(LISTINGS).await?;
             notebook.submit(BESIDE).await?;
-            let error = notebook.submit(&program).await.expect_err("no claim");
+            let error = notebook.submit(&program).await.expect_err("no concept");
             assert!(
                 matches!(error.downcast_ref::<Error>(), Some(Error::Unlisted(unlisted))
                     if unlisted.claim.as_deref() == Some(claim)),
                 "{program}: {error:?}"
             );
             let said = format!(
-                "no claim says the type of the relation ?v is read through: write one before its \
+                "no concept says the type of the relation ?v is read through: write one before its \
                  rule, `{claim}`"
             );
             assert!(format!("{error:#}").contains(&said), "{error:#}");
@@ -2376,7 +2377,8 @@ async fn it_takes_a_value_computed_from_a_concepts() -> Result<()> {
 /// binds is `any`, tied or concluded.
 #[dialog_common::test]
 async fn it_checks_each_value_a_variable_is_tied_to() -> Result<()> {
-    let concepts = "(concept :out/n :the xyz.out/n :as natural) (concept :c/any :the xyz.c/any :as any)
+    let concepts =
+        "(concept :out/n :the xyz.out/n :as natural) (concept :c/any :the xyz.c/any :as any)
                     (rule (deduce (?x :app.k/n ?v)) (?x :c/n ?v)) (rule (deduce (?x :app.k/m ?v)) (?x :c/n ?v))
                     (rule (deduce (?x :app.k/t ?v)) (?x :c/t ?v))";
     for (premises, direct, through) in [

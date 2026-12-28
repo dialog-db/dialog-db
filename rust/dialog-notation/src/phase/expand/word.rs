@@ -1,5 +1,4 @@
-//! Dialog's own written forms, `assert` with premises, `effect` and
-//! `deduce`, each expanded by Rust: one module a word, one function a
+//! Dialog's own written forms, `rule` and `deduce`, each expanded by Rust: one module a word, one function a
 //! step.
 //!
 //! The rules about syntax a library or a document writes are evaluated by
@@ -8,8 +7,8 @@
 //!
 //! | word | what keeps it from being a rule about syntax |
 //! |---|---|
-//! | `assert` with premises | A rule about syntax is itself written as one, or as a `deduce`, so one of the two is expanded before any rule is there to do it. A rule gives the `deduce` and no claim, and a relation with no claim is refused, `Undeclared`. Its two electors, `(max ?rank)` and `(min ?rank)` in a head, name relations by a hash of the one it concludes, which no rule computes ([#1413](https://github.com/dialog-db/dialog-db/issues/1413)). |
-//! | `effect` | A rule for it is written and passes, but for the engine evaluating alone, which does not read a gathered set beside the other members of a set. |
+//! | `rule` with a `deduce` | A rule about syntax is itself written as one, or as a `deduce`, so one of the two is expanded before any rule is there to do it. A rule gives the `deduce` and no claim, and a relation with no claim is refused, `Undeclared`. Its two electors, `(max ?rank)` and `(min ?rank)` in a head, name relations by a hash of the one it concludes, which no rule computes ([#1413](https://github.com/dialog-db/dialog-db/issues/1413)). |
+//! | `rule` that writes | A rule for it is written and passes, but for the engine evaluating alone, which does not read a gathered set beside the other members of a set. |
 //! | `deduce` with its head first, `deduce*` | They are refused ([#1625](https://github.com/dialog-db/dialog-db/issues/1625)). |
 //! | `view/html` | It checks a tree of any depth, which no rule does ([#1238](https://github.com/dialog-db/dialog-db/issues/1238)): a [`Macro`](super::Macro), in `phase/view.rs`. |
 //!
@@ -24,7 +23,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::Error;
-use crate::syntax::{CONCEPT, Parameters, Syntax, WHILE, numbered};
+use crate::rule::RULE;
+use crate::syntax::{Parameters, Syntax, WHILE, numbered};
 
 use super::super::member_key;
 use super::is_shaped;
@@ -36,7 +36,8 @@ mod effect;
 /// What a word makes of a form in one step.
 #[derive(Clone, Debug)]
 pub(super) struct Made {
-    /// What the step is called, `assert`, or `bound` for the step of a rule
+    /// What the step is called, `rule`, `deduce` for the one that concludes a
+    /// rule's head, or `bound` for the step of a rule
     /// that puts a list in its head.
     pub(super) step: &'static str,
     /// The forms it becomes, in order.
@@ -66,19 +67,34 @@ const WORDS: [(&str, Expand); 4] = [
     (WHILE, conclude::expand),
     ("deduce", deduce::expand),
     ("deduce*", deduce::expand),
-    ("effect", effect::expand),
+    (RULE, rule),
 ];
 
-/// Whether `word` is one of [`WORDS`], or the older word of one.
+/// `(rule …)`: one that deduces, which a rule about syntax gave, as the
+/// later phases read it, and one that writes as the `induce` it is.
+fn rule(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> {
+    let Some(read) = crate::rule::read(form).map_err(|error| refused(form, error))? else {
+        return effect::expand(form, tag);
+    };
+    Ok(Some(Made {
+        step: RULE,
+        forms: match super::several(&read) {
+            Some(rules) => rules.to_vec(),
+            None => vec![read],
+        },
+    }))
+}
+
+/// Whether `word` is one of [`WORDS`].
 pub(super) fn is_word(word: &str) -> bool {
-    word == CONCEPT || WORDS.iter().any(|(own, _)| *own == word)
+    WORDS.iter().any(|(own, _)| *own == word)
 }
 
 /// What the word `form` applies makes of it in one step; `None` where it
 /// applies none of [`WORDS`], or stands as it is.
 pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> {
     let Some((_, expand)) = form
-        .word()
+        .applies()
         .and_then(|word| WORDS.iter().find(|(own, _)| *own == word))
     else {
         return Ok(None);
