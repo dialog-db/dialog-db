@@ -466,8 +466,8 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
 /// deduction and a view, and answers what the other clause holds.
 #[dialog_common::test]
 async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<()> {
-    let claims = "(claim :x/pair* :the demo.x/pair :as {:a any :b any})
-(claim :x/seen* :the demo.x/seen :as any)";
+    let claims = "(claim :x/pair :the demo.x/pair :as {:a any :b any})
+(claim :x/seen :the demo.x/seen :as any)";
     let holding =
         "(assert (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
     let agreeing = "(assert (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = ?t) (?b = ?t))";
@@ -509,7 +509,7 @@ async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<
 /// refused, `Error::Circular`.
 #[dialog_common::test]
 async fn a_read_of_a_concept_is_answered_warm_as_cold() -> Result<()> {
-    let claim = "(claim :x/pair* :the demo.x/pair :as {:a any :b any})";
+    let claim = "(claim :x/pair :the demo.x/pair :as {:a any :b any})";
     let read = "(select (?p :x/pair* {:a ?h :b ?h}))";
     let mut warm = Notebook::open_with(dialog_html::policies()).await?;
     warm.submit(PAGES).await?;
