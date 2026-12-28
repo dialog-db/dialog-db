@@ -33,19 +33,19 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// A list with a name, and its to-dos, each with a title and a state,
 /// and the claims a view reads them by.
 const CONCEPTS: &str = r#"
-    (claim :list/name :the xyz.list/name :as text)
-    (claim :todo/list :the xyz.todo/list :as entity)
-    (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/state :the xyz.todo/state :as [:open :done])"#;
+    (concept :list/name :the xyz.list/name :as text)
+    (concept :todo/list :the xyz.todo/list :as entity)
+    (concept :todo/title :the xyz.todo/title :as text)
+    (concept :todo/state :the xyz.todo/state :as [:open :done])"#;
 
 /// The card of a list: its name, and an item a to-do, each a view of its
 /// own, the card placing each item in a repeat.
 const CARD: &str = r#"
-    (claim :todo/item :the app.todo/item :as {:html any})
+    (concept :todo/item :the app.todo/item :as {:html any})
     (view/html (?t :todo/item ?item)
       (?t :todo/title ?title :todo/state ?s)
       (?item = [:li {:class ?s} ?title]))
-    (claim :list/card :the app.list/card :as {:html any})
+    (concept :list/card :the app.list/card :as {:html any})
     (view/html (?l :list/card ?card)
       (?l :list/name ?name)
       (?t :todo/list ?l)
@@ -648,13 +648,13 @@ async fn it_evaluates_each_level_of_the_card_whole_once() -> Result<()> {
 
 /// Tasks with a title, and tags of many values, and the claims a view reads them by.
 const TASKS: &str = r#"
-    (claim :task/title :the xyz.task/title :as text)
-    (claim :task/tag :the xyz.task/tag :as text)"#;
+    (concept :task/title :the xyz.task/title :as text)
+    (concept :task/tag :the xyz.task/tag :as text)"#;
 
 /// The row takes all its tags, a chip each, in a repeat: none is no
 /// chip, and the row stays.
 const TAGGED: &str = r#"
-    (claim :task/row :the app.task/row :as {:html any})
+    (concept :task/row :the app.task/row :as {:html any})
     (view/html (?t :task/row ?row)
       (?t :task/title ?title)
       (?t :task/tag* ?g)
@@ -662,7 +662,7 @@ const TAGGED: &str = r#"
 
 /// A row for each tag, the tag shown outside a repeat.
 const FLAT: &str = r#"
-    (claim :task/flat :the app.task/flat :as {:html any})
+    (concept :task/flat :the app.task/flat :as {:html any})
     (view/html (?t :task/flat ?row)
       (?t :task/title ?title)
       (?t :task/tag* ?g)
@@ -811,18 +811,18 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
 /// A board of lists, its lists each a card of lines, each line with its
 /// chips: a view nested two levels below its root.
 const BOARD: &str = r#"
-    (claim :task/list :the xyz.task/list :as entity)
-    (claim :task/title :the xyz.task/title :as text)
-    (claim :task/tag :the xyz.task/tag :as text)
-    (claim :shelf/name :the xyz.shelf/name :as text)"#;
+    (concept :task/list :the xyz.task/list :as entity)
+    (concept :task/title :the xyz.task/title :as text)
+    (concept :task/tag :the xyz.task/tag :as text)
+    (concept :shelf/name :the xyz.shelf/name :as text)"#;
 
 const BOARD_VIEWS: &str = r#"
-    (claim :task/line :the app.task/line :as {:html any})
+    (concept :task/line :the app.task/line :as {:html any})
     (view/html (?t :task/line ?line)
       (?t :task/title ?title)
       (?t :task/tag* ?g)
       (?line = [:li ?title ... (distinct [:span {:class "tag"} ?g])]))
-    (claim :shelf/card :the app.shelf/card :as {:html any})
+    (concept :shelf/card :the app.shelf/card :as {:html any})
     (view/html (?l :shelf/card ?card)
       (?l :shelf/name ?name)
       (?t :task/list ?l)
@@ -893,7 +893,7 @@ async fn it_maintains_a_view_nested_two_levels_deep() -> Result<()> {
 
 /// The list card with a count of what is open, and an item a to-do.
 const SUMMARY: &str = r#"
-    (claim :list/summary :the app.list/summary :as {:html any})
+    (concept :list/summary :the app.list/summary :as {:html any})
     (view/html (?l :list/summary ?card)
       (?l :list/name ?name)
       (?t :todo/list ?l :todo/state :open)
@@ -944,8 +944,8 @@ async fn it_shows_a_count_in_a_view() -> Result<()> {
 #[dialog_common::test]
 async fn it_counts_in_a_concepts_field() -> Result<()> {
     const OPEN: &str = r#"
-        (claim :list/open :the app.list/open :as {:n any})
-        (assert (?l :list/open {:n (count ?open)})
+        (concept :list/open :the app.list/open :as {:n any})
+        (rule (deduce (?l :list/open {:n (count ?open)}))
           (?l :list/name _)
           (?open :todo/list ?l :todo/state :open))"#;
     let mut notebook = Notebook::open().await?;
@@ -1265,7 +1265,7 @@ async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
 #[dialog_common::test]
 async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
     let link = r##"
-        (claim :list/link :the app.list/link :as {:html any})
+        (concept :list/link :the app.list/link :as {:html any})
         (view/html (?l :list/link ?link)
           (?l :list/name ?name)
           (?link = [:a {:href ["/lists/" ?name "#top"] :class "list"} ?name]))"##;
@@ -1293,7 +1293,7 @@ async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_markup_that_collects_a_query_no_document_defines() {
     let board = r#"
-        (claim :list/board :the app.list/board :as {:html any})
+        (concept :list/board :the app.list/board :as {:html any})
         (view/html (?l :list/board ?board)
           (?l :list/name ?name)
           (?t :todo/list ?l)
@@ -1351,8 +1351,8 @@ type Refuses = fn(&Error) -> bool;
 #[dialog_common::test]
 async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
     let command = r#"
-        (claim :todo/toggle :the app.todo/toggle :as {:todo entity})
-        (claim :list/x :the app.list/x :as {:html any})"#;
+        (concept :todo/toggle :the app.todo/toggle :as {:todo entity})
+        (concept :list/x :the app.list/x :as {:html any})"#;
     let cases: [(&str, Refuses); 5] = [
         (
             "(view/html todo :row [:li ?title] (?t :todo/title ?title))",
@@ -1370,7 +1370,7 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
                (?x = [:h2 {:onclick (:todo/nothing! {:todo ?l})} ?name]))",
             |error| {
                 matches!(error, Error::Refused(why)
-                    if why.contains("todo/nothing!") && why.contains("no claim in the channel"))
+                    if why.contains("todo/nothing!") && why.contains("no concept in the channel"))
             },
         ),
         (
@@ -1402,7 +1402,7 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
 /// the word written.
 #[dialog_common::test]
 fn a_view_in_a_template_is_what_any_other_word_is() -> Result<()> {
-    let command = "(claim :list/x :the app.list/x :as {:html any})";
+    let command = "(concept :list/x :the app.list/x :as {:html any})";
     let outcome = |word: &str, template: &str| -> (usize, Vec<String>) {
         let template = template.replace("WORD", word);
         let text = format!(
@@ -1467,10 +1467,10 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (report, diagnostics) = notebook
         .submit(
-            r#"(claim :card/title :the xyz.card/title :as text)
-               (claim :card/heading :the xyz.card/heading :as {:title text})
+            r#"(concept :card/title :the xyz.card/title :as text)
+               (concept :card/heading :the xyz.card/heading :as {:title text})
                (deduce {:when #{(?f :syntax-form `(app/view ?head ?premise))}
-                        :assert #{(?f :syntax-expansion* `(assert ?head ?premise))}} @name :app/view)
+                        :assert #{(?f :syntax-expansion* `(rule (deduce ?head) ?premise))}} @name :app/view)
                (app/view (?c :card/heading {:title ?t}) (?c :card/title ?t))
                (assert (card:a :card/title "one"))
                (select (?c :card/heading {:title ?t}))"#,
@@ -1529,20 +1529,20 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
 
 /// To-dos with a title and authors of many values, and the claims a view reads them by.
 const AUTHORS: &str = r#"
-    (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author :the xyz.todo/author :as text)"#;
+    (concept :todo/title :the xyz.todo/title :as text)
+    (concept :todo/author :the xyz.todo/author :as text)"#;
 
 /// Each view holding the author in its own markup, in a repeat.
 const AUTHORED: &str = r#"
     ; Only the span holds the author: the span repeats.
-    (claim :todo/byline :the app.todo/byline :as {:html any})
+    (concept :todo/byline :the app.todo/byline :as {:html any})
     (view/html (?t :todo/byline ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
       (?line = [:li ?title ... (distinct [:span ?name])]))
 
     ; The li holds it too, in an attribute: the li repeats.
-    (claim :todo/each :the app.todo/each :as {:html any})
+    (concept :todo/each :the app.todo/each :as {:html any})
     (view/html (?t :todo/each ?line)
       (?t :todo/title _)
       (?t :todo/title ?title)
@@ -1550,7 +1550,7 @@ const AUTHORED: &str = r#"
       (?line = [:ul ... (distinct [:li {:data-for ?name} ?title [:span ?name]])]))
 
     ; Two places apart hold it: each repeats, the li once.
-    (claim :todo/apart :the app.todo/apart :as {:html any})
+    (concept :todo/apart :the app.todo/apart :as {:html any})
     (view/html (?t :todo/apart ?line)
       (?t :todo/title _)
       (?t :todo/author* ?name)
@@ -1714,14 +1714,14 @@ async fn it_renders_the_same_for_both_orders_of_the_author_rows() -> Result<()> 
 /// values, and the claims a view reads them by, the label's of many
 /// values and the title's of one.
 const PEOPLE: &str = r#"
-    (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/by :the xyz.todo/by :as entity)
-    (claim :person/name :the xyz.person/name :as text)
-    (claim :todo/label :the xyz.todo/label :as text)"#;
+    (concept :todo/title :the xyz.todo/title :as text)
+    (concept :todo/by :the xyz.todo/by :as entity)
+    (concept :person/name :the xyz.person/name :as text)
+    (concept :todo/label :the xyz.todo/label :as text)"#;
 
 const PEOPLE_VIEWS: &str = r#"
     ; The author is another entity, and the span shows its name.
-    (claim :todo/credits :the app.todo/credits :as {:html any})
+    (concept :todo/credits :the app.todo/credits :as {:html any})
     (view/html (?t :todo/credits ?line)
       (?t :todo/title ?title)
       (?t :todo/by* ?a)
@@ -1729,18 +1729,18 @@ const PEOPLE_VIEWS: &str = r#"
       (?line = [:li ?title ... (distinct [:span ?name])]))
 
     ; A label read by its claim of many values.
-    (claim :todo/labels :the app.todo/labels :as {:html any})
+    (concept :todo/labels :the app.todo/labels :as {:html any})
     (view/html (?t :todo/labels ?line)
       (?t :todo/title ?title)
       (?t :todo/label* ?label)
       (?line = [:li ?title ... (distinct [:em ?label])]))
 
     ; The greatest label, elected in a concept's head.
-    (claim :todo/top-label :the xyz.todo/top-label :as {:label any})
-    (assert (?t :todo/top-label {:label (max ?label)})
+    (concept :todo/top-label :the xyz.todo/top-label :as {:label any})
+    (rule (deduce (?t :todo/top-label {:label (max ?label)}))
       (?t :todo/title _)
       (?t :todo/label* ?label))
-    (claim :todo/top :the app.todo/top :as {:html any})
+    (concept :todo/top :the app.todo/top :as {:html any})
     (view/html (?t :todo/top ?line)
       (?t :todo/title ?title)
       (?t :todo/top-label {:label ?label})
@@ -1872,12 +1872,12 @@ async fn it_shows_one_value_of_a_field_read_by_max() -> Result<()> {
 /// read: `(min ?label)` and `(max ?label)` in a read term elect one value
 /// a subject, so the label is determined by the todo and shown once.
 const ELECTED: &str = r#"
-    (claim :todo/least :the app.todo/least :as {:html any})
+    (concept :todo/least :the app.todo/least :as {:html any})
     (view/html (?t :todo/least ?line)
       (?t :todo/title ?title)
       (?t :todo/label* (min ?label))
       (?line = [:li ?title [:em ?label]]))
-    (claim :todo/greatest :the app.todo/greatest :as {:html any})
+    (concept :todo/greatest :the app.todo/greatest :as {:html any})
     (view/html (?t :todo/greatest ?line)
       (?t :todo/title ?title)
       (?t :todo/label* (max ?label))
@@ -1926,9 +1926,9 @@ async fn it_shows_one_value_of_a_field_read_in_the_view_by_max() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
     let whole = r#"
-        (claim :list/x :the app.list/x :as {:html any})
-        (claim :list/every :the xyz.list/every :as {:todos any})
-        (assert (?l :list/every {:todos [... (distinct ?t)]}) (?l :list/name _) (?t :todo/list ?l))
+        (concept :list/x :the app.list/x :as {:html any})
+        (concept :list/every :the xyz.list/every :as {:todos any})
+        (rule (deduce (?l :list/every {:todos [... (distinct ?t)]})) (?l :list/name _) (?t :todo/list ?l))
         (view/html (?l :list/x ?x) (?l :list/every {:todos ?all}) (?x = [:ul ?all]))"#;
     let refused = refusal(&[CONCEPTS], whole);
     assert!(
@@ -1957,16 +1957,16 @@ async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
 /// A page that shows a channel, and the channel's messages: in a log by
 /// key, and as a set.
 const CHANNELS: &str = r#"
-    (claim :page/shows :the xyz.page/shows :as entity)
-    (claim :page/title :the xyz.page/title :as text)
-    (claim :page/room :the xyz.page.room :as {text entity})
-    (claim :room/name :the xyz.room/name :as text)
-    (claim :room/log :the xyz.room.log :as {text entity})
-    (claim :room/message :the xyz.room/message :as entity)
-    (claim :message/text :the xyz.message/text :as text)
-    (claim :message/by :the xyz.message/by :as entity)
-    (claim :message/tag :the xyz.message/tag :as text)
-    (claim :page/view :the xyz.page/view :as {:html any})"#;
+    (concept :page/shows :the xyz.page/shows :as entity)
+    (concept :page/title :the xyz.page/title :as text)
+    (concept :page/room :the xyz.page.room :as {text entity})
+    (concept :room/name :the xyz.room/name :as text)
+    (concept :room/log :the xyz.room.log :as {text entity})
+    (concept :room/message :the xyz.room/message :as entity)
+    (concept :message/text :the xyz.message/text :as text)
+    (concept :message/by :the xyz.message/by :as entity)
+    (concept :message/tag :the xyz.message/tag :as text)
+    (concept :page/view :the xyz.page/view :as {:html any})"#;
 
 /// A branch with two rooms on a page, the second empty, and the first
 /// shown: its log holds "two", "one" and "two" by key.
@@ -2479,6 +2479,30 @@ in_parts! {
         it_asks_a_row_of_a_key_what_is_said_of_its_entry_third,
         it_asks_a_row_of_a_key_what_is_said_of_its_entry_fourth,
     ],
+    asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write: [
+        it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write_first,
+        it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write_second,
+        it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write_third,
+        it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write_fourth,
+    ],
+    draws_a_row_once_that_can_be_reached_without_the_list_inside: [
+        it_draws_a_row_once_that_can_be_reached_without_the_list_inside_first,
+        it_draws_a_row_once_that_can_be_reached_without_the_list_inside_second,
+        it_draws_a_row_once_that_can_be_reached_without_the_list_inside_third,
+        it_draws_a_row_once_that_can_be_reached_without_the_list_inside_fourth,
+    ],
+    asks_each_list_every_way_to_what_the_page_determines: [
+        it_asks_each_list_every_way_to_what_the_page_determines_first,
+        it_asks_each_list_every_way_to_what_the_page_determines_second,
+        it_asks_each_list_every_way_to_what_the_page_determines_third,
+        it_asks_each_list_every_way_to_what_the_page_determines_fourth,
+    ],
+    draws_the_rows_that_the_four_sentences_say: [
+        it_draws_the_rows_that_the_four_sentences_say_first,
+        it_draws_the_rows_that_the_four_sentences_say_second,
+        it_draws_the_rows_that_the_four_sentences_say_third,
+        it_draws_the_rows_that_the_four_sentences_say_fourth,
+    ],
 }
 
 /// Which rows a set has does not depend on the order of the premises, and
@@ -2863,8 +2887,9 @@ async fn it_draws_a_row_once_that_a_list_inside_it_loops_back_to() -> Result<()>
 /// A row that is reached without what a list inside it goes through stands
 /// once, and with nothing inside too, though each message leads to its room
 /// as well.
-#[dialog_common::test]
-async fn it_draws_a_row_once_that_can_be_reached_without_the_list_inside() -> Result<()> {
+async fn draws_a_row_once_that_can_be_reached_without_the_list_inside(
+    mut part: Part,
+) -> Result<()> {
     let facts = format!("{OWNED} (assert (m:1 :s/block* r:1)) (assert (m:2 :s/block* r:1))");
     let mut body = vec![
         "(?p :s/title _)",
@@ -2881,7 +2906,7 @@ async fn it_draws_a_row_once_that_can_be_reached_without_the_list_inside() -> Re
             if reversed {
                 body.reverse();
             }
-            finds_in(
+            part.finds_in(
                 &facts,
                 &body,
                 r#"<main><div><p of="r:1"><div><p>one</p><p>two</p></div></p><p of="r:2"><div></div></p></div></main>"#,
@@ -3284,8 +3309,7 @@ async fn it_keeps_the_page_whatever_stands_inside_an_empty_list() -> Result<()> 
 /// the lists around it, and what is written inside its own row; what stands
 /// beside it changes nothing; and what the page or a row determines is asked
 /// by that page or row, unless a list inside shows what it leads to.
-#[dialog_common::test]
-async fn it_draws_the_rows_that_the_four_sentences_say() -> Result<()> {
+async fn draws_the_rows_that_the_four_sentences_say(mut part: Part) -> Result<()> {
     // Two rooms, one with a message; the first is the page's one channel,
     // which has no members, and nobody's note.
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one e:1))
@@ -3374,7 +3398,7 @@ async fn it_draws_the_rows_that_the_four_sentences_say() -> Result<()> {
             "" => String::new(),
             drawn => format!("<main>{drawn}</main>"),
         };
-        finds_in(facts, &body, &drawn).await?;
+        part.finds_in(facts, &body, &drawn).await?;
     }
     Ok(())
 }
@@ -4069,7 +4093,7 @@ async fn it_leaves_out_what_a_record_of_many_lacks() -> Result<()> {
     page.step(&notebook).await?;
     assert_eq!(
         model::canon(&page.html()),
-        model::canon("<main><li>T<u>A</u></li><li>T<b>B</b></li></main>")
+        model::canon("<main><li>T<b>B</b></li><li>T<u>A</u></li></main>")
     );
     Ok(())
 }
@@ -4156,7 +4180,7 @@ async fn it_counts_what_has_no_value_that_a_list_beside_shows() -> Result<()> {
     write(&mut notebook, model::DOC).await?;
     write(
         &mut notebook,
-        r#"(assert (?p :s/card {:t (option ?t) :n (option ?n) :m (option ?m)})
+        r#"(rule (deduce (?p :s/card {:t (option ?t) :n (option ?n) :m (option ?m)}))
              (?p :s/at ?t) (?p :s/name (option ?n)) (?p :s/tag (option ?m)))
            (assert (page:1 :s/title "T")) (assert (e:1 :s/title "I"))
            (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2))
@@ -4344,7 +4368,7 @@ async fn leaves_out_the_same(premises: &[&str], shown: &[(&str, [&str; 4])]) -> 
     write(&mut notebook, model::DOC).await?;
     write(
         &mut notebook,
-        r#"(assert (?p :s/card {:t (option ?t) :n (option ?n) :m (option ?m)})
+        r#"(rule (deduce (?p :s/card {:t (option ?t) :n (option ?n) :m (option ?m)}))
              (?p :s/title ?t) (?p :s/name (option ?n)) (?p :s/at (option ?m)))"#,
     )
     .await?;
@@ -4420,9 +4444,9 @@ fn orders_of<'a>(premises: &[&'a str]) -> Vec<Vec<&'a str>> {
 /// An `unless` between two lists that stand beside each other takes away the
 /// rows it is about, whether or not the page writes the room that the second
 /// list is reached through, and however far away that room is.
-#[dialog_common::test]
-async fn it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write() -> Result<()>
-{
+async fn asks_an_unless_between_two_lists_through_a_room_the_page_does_not_write(
+    mut part: Part,
+) -> Result<()> {
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/tag* "t"))
         (assert (page:1 :s/has* a:1)) (assert (page:1 :s/has* a:2))
         (assert (page:1 :s/one r:1)) (assert (r:1 :s/one q:1)) (assert (r:1 :s/has* q:1))
@@ -4453,7 +4477,7 @@ async fn it_asks_an_unless_between_two_lists_through_a_room_the_page_does_not_wr
             body.extend(way);
             body.push("(unless (?a :s/by ?b))");
             body.push(&view);
-            finds_in(facts, &body, &drawn).await?;
+            part.finds_in(facts, &body, &drawn).await?;
         }
     }
     Ok(())
@@ -4784,8 +4808,7 @@ async fn asks_nothing_of_a_row_that_only_a_list_inside_it_needs(mut part: Part) 
 /// asked by each of them, one or two, so the page stands with them empty. A
 /// condition on what a list shows is that list's, also where the page counts
 /// its rows.
-#[dialog_common::test]
-async fn it_asks_each_list_every_way_to_what_the_page_determines() -> Result<()> {
+async fn asks_each_list_every_way_to_what_the_page_determines(mut part: Part) -> Result<()> {
     let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one c:1))
         (assert (c:1 :s/by a:1)) (assert (a:1 :s/name "ann")) (assert (a:1 :s/by b:1))
         (assert (c:1 :s/has* m:1)) (assert (c:1 :s/to* t:1))"#;
@@ -4808,8 +4831,9 @@ async fn it_asks_each_list_every_way_to_what_the_page_determines() -> Result<()>
     ] {
         let body = [&premises[..count], &[view]].concat();
         let drawn = format!("<main>{drawn}</main>");
-        finds_in(facts, &body, &format!("<main>{empty}</main>")).await?;
-        finds_in(&owned, &body, &drawn).await?;
+        part.finds_in(facts, &body, &format!("<main>{empty}</main>"))
+            .await?;
+        part.finds_in(&owned, &body, &drawn).await?;
     }
     // Nobody is above the owner of who owns the author the list shows.
     let own = [
@@ -4826,7 +4850,8 @@ async fn it_asks_each_list_every_way_to_what_the_page_determines() -> Result<()>
     for (count, drawn) in [("", ""), ("[:i (count ?n)]", "<i>0</i>")] {
         let view = format!("(?view = [:main {count} {list}])");
         let drawn = format!("<main>{drawn}<div></div></main>");
-        finds_in(facts, &[&own[..], &[&view]].concat(), &drawn).await?;
+        part.finds_in(facts, &[&own[..], &[&view]].concat(), &drawn)
+            .await?;
     }
     Ok(())
 }
@@ -5789,12 +5814,12 @@ async fn it_draws_the_rows_the_facts_give_of_many_views() -> Result<()> {
 #[dialog_common::test]
 async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
     let document = r#"
-        (claim :s/title :the xyz.s/title :as text)
-        (claim :s/has :the xyz.s/has :as entity)
-        (claim :s/to :the xyz.s/to :as entity)
-        (claim :s/block :the xyz.s/block :as entity)
-        (claim :s/log :the xyz.s.log :as {text entity})
-        (claim :s/view :the xyz.s/view :as {:html any})"#;
+        (concept :s/title :the xyz.s/title :as text)
+        (concept :s/has :the xyz.s/has :as entity)
+        (concept :s/to :the xyz.s/to :as entity)
+        (concept :s/block :the xyz.s/block :as entity)
+        (concept :s/log :the xyz.s.log :as {text entity})
+        (concept :s/view :the xyz.s/view :as {:html any})"#;
     let cases = [
         // One of a second list of the row leaves.
         (

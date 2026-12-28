@@ -17,21 +17,21 @@ use session::Notebook;
 
 /// Bob's list, from the chapter on definitions, and his second flag.
 const LIST: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
-(claim :grocery/weekly :the demo.grocery/weekly :as boolean)
-(claim :grocery/toggle-weekly :the demo.grocery/toggle-weekly :as {:item entity})
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(concept :grocery/weekly :the demo.grocery/weekly :as boolean)
+(concept :grocery/toggle-weekly :the demo.grocery/toggle-weekly :as {:item entity})
 "#;
 
 /// The effect Bob has, and the copy he makes of it.
 const COPIED: &str = r#"
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/done ?done)
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 
-(effect (_ :grocery/toggle-weekly! {:item ?item})
+(rule (_ :grocery/toggle-weekly! {:item ?item})
   (?item :grocery/weekly ?weekly)
   (?weekly boolean-not ?flipped)
   (assert (?item :grocery/weekly ?flipped)))
@@ -45,25 +45,25 @@ const LINE: &str = "(app/toggle :grocery/toggle-weekly! :grocery/weekly)";
 
 /// A form kept in a note, and a rule that makes another form of it.
 const NOTES: &str = r#"
-(claim :note/form :the demo.note/form :as any)
+(concept :note/form :the demo.note/form :as any)
 
 (assert (note:1 :note/form `(app/toggle :grocery/toggle-weekly! :grocery/weekly)))
 
-(claim :note/meaning :the demo.note/meaning :as any)
+(concept :note/meaning :the demo.note/meaning :as any)
 
-(assert (?note :note/meaning `(flip ?flag on ?command))
+(rule (deduce (?note :note/meaning `(flip ?flag on ?command)))
   (?note :note/form `(app/toggle ?command ?flag)))
 "#;
 
 /// Bob's rule about syntax, and the name the chapter shows it stored under.
 const TOGGLE: &str = r#"
-(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
-                                     (?item ?flag ?value)
-                                     (?value boolean-not ?flipped)
-                                     (assert (?item ?flag ?flipped))))
+(rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
+                                           (?item ?flag ?value)
+                                           (?value boolean-not ?flipped)
+                                           (assert (?item ?flag ?flipped)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
-const TOGGLE_IS: &str = "deduce:1:BRa1cPks7EMB3BoYUwR7wMPv5VcARrUnxcArffmanxvj";
+const TOGGLE_IS: &str = "deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp";
 
 const TOGGLED: &str = r#"
 (app/toggle :grocery/toggle! :grocery/done)
@@ -72,8 +72,8 @@ const TOGGLED: &str = r#"
 
 /// Alice's flag, written with Bob's word.
 const LOW: &str = r#"
-(claim :grocery/low :the demo.grocery/low :as boolean)
-(claim :grocery/toggle-low :the demo.grocery/toggle-low :as {:item entity})
+(concept :grocery/low :the demo.grocery/low :as boolean)
+(concept :grocery/toggle-low :the demo.grocery/toggle-low :as {:item entity})
 
 (app/toggle :grocery/toggle-low! :grocery/low)
 "#;
@@ -81,26 +81,26 @@ const LOW: &str = r#"
 /// The error of a use with the wrong number of parts, and of a flag that is
 /// a text.
 const PARTS: &str = r#"
-(assert (?form :syntax-error* {:at ?form :reason "app/toggle takes a command and a flag"})
+(rule (deduce (?form :syntax-error* {:at ?form :reason "app/toggle takes a command and a flag"}))
   (?form :syntax-form `(app/toggle ... _))
   (unless (?form :syntax-form `(app/toggle _ _))))
 "#;
 const NAMED: &str = r#"
-(assert (?form :syntax-error* {:at ?flag :reason "a flag is a relation's name, such as :grocery/weekly"})
+(rule (deduce (?form :syntax-error* {:at ?flag :reason "a flag is a relation's name, such as :grocery/weekly"}))
   (?form :syntax-form `(app/toggle _ ?flag))
   (text ?flag))
 "#;
 
 /// Alice's mended rule, and its name.
 const MENDED: &str = r#"
-(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
-                                     (?item ?flag (option ?value))
-                                     ({:source ?value :fallback false} coalesce ?now)
-                                     (?now boolean-not ?flipped)
-                                     (assert (?item ?flag ?flipped))))
+(rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
+                                           (?item ?flag (option ?value))
+                                           ({:source ?value :fallback false} coalesce ?now)
+                                           (?now boolean-not ?flipped)
+                                           (assert (?item ?flag ?flipped)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
-const MENDED_IS: &str = "deduce:1:6hyeJNkyaHBGaAgASBxRx2Y2BW3LDJZSYqAkTgnQZfUe";
+const MENDED_IS: &str = "deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3";
 
 /// The effect Bob's rule made of the weekly line, by the name the chapter
 /// retracts it by.
@@ -109,28 +109,28 @@ const OLD_EFFECT: &str = "rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742";
 /// A rule for the word whose effect differs visibly from Bob's: it sets the
 /// flag of an item that has a name.
 const SETS: &str = r#"
-(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
-                                     (?item :grocery/name _)
-                                     (assert (?item ?flag true))))
+(rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
+                                           (?item :grocery/name _)
+                                           (assert (?item ?flag true)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
 
 /// Bob's second rule for the word: who flipped the flag.
 const BY: &str = r#"
-(claim :grocery/user :the demo.grocery/user :as entity)
-(claim :grocery/by :the demo.grocery/by :as entity)
+(concept :grocery/user :the demo.grocery/user :as entity)
+(concept :grocery/by :the demo.grocery/by :as entity)
 
-(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
-                                     (_ :grocery/user ?who :in :session)
-                                     (assert (?item :grocery/by ?who))))
+(rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
+                                           (_ :grocery/user ?who :in :session)
+                                           (assert (?item :grocery/by ?who)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
 
-const BY_IS: &str = "deduce:1:4pGNTWXKr2gyLRCsez2GPSCsaRDi8y5jkDkhDXrqx84A";
+const BY_IS: &str = "deduce:1:4cWQSEFu4Ybzyb2hwMvaMf2mj2Td1qtpYkghLbWLm3jC";
 
 /// The rules of the chapter's section on patterns.
 const FLAG: &str = r#"
-(assert (?form :syntax-expansion* `(app/toggle ?command ?flag))
+(rule (deduce (?form :syntax-expansion* `(app/toggle ?command ?flag)))
   (?form :syntax-form `(app/flag {:command ?command :flag ?flag})))
 "#;
 
@@ -211,7 +211,7 @@ async fn it_keeps_a_form_and_makes_another_of_its_parts() -> Result<()> {
 async fn it_expands_the_line_to_the_effect() -> Result<()> {
     let shown = driven::one(
         r#"
-(effect (_ :grocery/toggle-weekly! {:item ?item})
+(rule (_ :grocery/toggle-weekly! {:item ?item})
   (?item :grocery/weekly ?value)
   (?value boolean-not ?flipped)
   (assert (?item :grocery/weekly ?flipped)))"#,
@@ -363,15 +363,15 @@ async fn it_mends_the_rule_by_a_new_one_and_a_retraction() -> Result<()> {
         assert!(
             warned.message.contains(&format!(
                 "the rules {} and {} conclude different forms of it, and every one of them is compiled",
-                short(MENDED_IS),
-                short(TOGGLE_IS)
+                short(TOGGLE_IS),
+                short(MENDED_IS)
             )),
             "{}",
             warned.message
         );
     }
 
-    run(&mut alice, &format!("(retract {TOGGLE_IS})")).await?;
+    run(&mut alice, &format!("(uninstall {TOGGLE_IS})")).await?;
     assert_eq!(run(&mut alice, &format!("{LIST} {TOGGLED}")).await?.1, 0);
     let marked = ["(item:2 :grocery/weekly true)"];
     assert_eq!(weekly(&mut alice, &["item:2"]).await?, marked);
@@ -385,7 +385,7 @@ async fn it_mends_the_rule_by_a_new_one_and_a_retraction() -> Result<()> {
 
     // The effect the old rule made is retracted by its name, and the
     // mended one goes on alone.
-    run(&mut alice, &format!("(retract {OLD_EFFECT})")).await?;
+    run(&mut alice, &format!("(uninstall {OLD_EFFECT})")).await?;
     assert_eq!(
         weekly(&mut alice, &["item:2"]).await?,
         ["(item:2 :grocery/weekly false)"]
@@ -410,14 +410,14 @@ async fn it_keeps_an_effect_that_a_retracted_rule_made() -> Result<()> {
     )
     .await?;
     run(&mut notebook, &format!("{LIST} {SETS}")).await?;
-    run(&mut notebook, &format!("(retract {TOGGLE_IS})")).await?;
+    run(&mut notebook, &format!("(uninstall {TOGGLE_IS})")).await?;
     assert_eq!(run(&mut notebook, &format!("{LIST} {LINE}")).await?.1, 0);
     // The line means "set" now, and the old effect still flips.
     assert_eq!(
         weekly(&mut notebook, &["item:1"]).await?,
         ["(item:1 :grocery/weekly false)"]
     );
-    run(&mut notebook, &format!("(retract {OLD_EFFECT})")).await?;
+    run(&mut notebook, &format!("(uninstall {OLD_EFFECT})")).await?;
     assert_eq!(
         weekly(&mut notebook, &["item:1", "item:1"]).await?,
         ["(item:1 :grocery/weekly true)"]
@@ -449,7 +449,7 @@ async fn it_approves_two_rules_that_are_both_meant() -> Result<()> {
     // A text that claims neither name of the second rule uses the word.
     run(
         &mut bob,
-        "(claim :grocery/user :the demo.grocery/user :as entity)
+        "(concept :grocery/user :the demo.grocery/user :as entity)
          (assert (device:1 :grocery/user person:bob :in :session))",
     )
     .await?;
@@ -460,7 +460,7 @@ async fn it_approves_two_rules_that_are_both_meant() -> Result<()> {
     .await?;
     run(&mut bob, "(:grocery/toggle! {:item item:2})").await?;
     let by =
-        "(claim :grocery/by :the demo.grocery/by :as entity) (select (?item :grocery/by ?who))";
+        "(concept :grocery/by :the demo.grocery/by :as entity) (select (?item :grocery/by ?who))";
     assert_eq!(
         run(&mut bob, by).await?.0,
         ["(item:2 :grocery/by person:bob)"]
