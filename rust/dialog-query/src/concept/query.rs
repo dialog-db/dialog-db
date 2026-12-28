@@ -760,10 +760,11 @@ impl ConceptQuery {
                 this.requirement = Requirement::Required(None);
             }
         }
-        // No field declares a listing of entities, so the variable of a
-        // premise written with one is typed by its term: left out, the
-        // rule's inference would type it by the field and lose the cases.
-        for (name, kind) in self.listed() {
+        // No field declares a listing of entities, and some declare no type,
+        // so the variable of a premise written with a type there is typed by
+        // its term: left out, the rule's inference would type it by the
+        // field and lose what the term says.
+        for (name, kind) in self.said() {
             if let Some(field) = schema.get_mut(name) {
                 field.content_type = Some(match field.content_type.take() {
                     Some(declared) if declared.is_optional() => {
@@ -778,9 +779,10 @@ impl ConceptQuery {
         schema
     }
 
-    /// Whether a term of this read is typed by a listing of entities.
-    pub(crate) fn lists(&self) -> bool {
-        self.listed().next().is_some()
+    /// Whether a term of this read says what its field does not
+    /// ([`said`](Self::said)).
+    pub(crate) fn says(&self) -> bool {
+        self.said().next().is_some()
     }
 
     /// Whether a term of this read is a variable whose name `asked` holds of.
@@ -790,16 +792,27 @@ impl ConceptQuery {
             .any(|(_, term)| term.name().is_some_and(&asked))
     }
 
-    /// Each parameter whose variable is typed by a listing of entities
-    /// ([`Kind::lists`]), with its type.
-    fn listed(&self) -> impl Iterator<Item = (&str, &Kind)> {
+    /// Each parameter whose variable or blank has a type its field does not
+    /// declare, with that type: a listing of entities ([`Kind::lists`]), and
+    /// any type narrower than every value where the field declares none.
+    fn said(&self) -> impl Iterator<Item = (&str, &Kind)> {
         self.terms.iter().filter_map(|(name, term)| match term {
             Term::Variable {
                 descriptor: Any(Some(kind)),
                 ..
-            } if kind.lists() => Some((name.as_str(), kind)),
+            } if kind.lists() || (!reads_any(kind) && self.is_open(name)) => {
+                Some((name.as_str(), kind))
+            }
             _ => None,
         })
+    }
+
+    /// Whether `name` is a field of the concept that declares no type.
+    fn is_open(&self, name: &str) -> bool {
+        self.predicate
+            .with()
+            .iter()
+            .any(|(field, descriptor)| field == name && descriptor.content_type().is_none())
     }
 
     /// What this read polls its rows under ([`Identity`]): its concept,
@@ -856,9 +869,10 @@ impl ConceptQuery {
         // this level's, and the compiler unrolled the recursion forty
         // levels deep (a 50 KB type term) in a workload's binary.
         //
-        // No relation declares a listing of entities, so a term of one
-        // narrows this read here, as a rule's plan narrows its premises.
-        let narrowing = match self.lists() {
+        // What a term says and its field does not narrows this read here, as
+        // a rule's plan narrows its premises: the value is elected among
+        // those of the type.
+        let narrowing = match self.says() {
             true => self.narrowing(),
             false => None,
         };
@@ -2495,15 +2509,17 @@ impl ConceptQuery {
     /// different kind. Returns `None` in the common case so evaluation pays
     /// only a pointer check.
     pub(crate) fn narrowing(&self) -> Option<Arc<ConceptNarrowing>> {
-        // Only a variable the surrounding rule typed narrows a field or
-        // asks for an exact one, and one of a listing, which its own term
-        // types, named or not: with none, nothing below is looked up.
-        let typed = |term: &Term<Any>| match term {
-            Term::Variable {
-                name,
-                descriptor: Any(Some(kind)),
-            } => name.is_some() || kind.lists(),
-            _ => false,
+        // Only a term with a type narrows a field or asks for an exact one,
+        // a variable the surrounding rule typed or one, named or not, that
+        // says its own: with none, nothing below is looked up.
+        let typed = |term: &Term<Any>| {
+            matches!(
+                term,
+                Term::Variable {
+                    descriptor: Any(Some(_)),
+                    ..
+                }
+            )
         };
         if !self.terms.iter().any(|(_, term)| typed(term)) {
             return None;
@@ -2519,7 +2535,7 @@ impl ConceptQuery {
             else {
                 continue;
             };
-            if named.is_none() && !kind.lists() {
+            if named.is_none() && !kind.lists() && field.content_type().is_some() {
                 continue;
             }
             // A listing is of fewer values than any type a field declares,
