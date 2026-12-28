@@ -701,9 +701,15 @@ pub(crate) fn fits(shaped: &Shaped, said: &Syntax) -> bool {
                 let (Ok(kind), true) = (kind_of(&field.kind), field.optional || !missing) else {
                     return false;
                 };
+                // The engine's rule calls its subject `this`, and any other
+                // variable as an author writes it.
+                let named = match *variable == shaped.entity {
+                    true => "this".to_string(),
+                    false => format!("?{variable}"),
+                };
                 any || inferred
                     .as_ref()
-                    .and_then(|inferred| inferred.get(variable))
+                    .and_then(|inferred| inferred.get(&named))
                     .is_some_and(|held| kind.includes(&held.clone().required()))
             }
             Syntax::Constant(value) => {

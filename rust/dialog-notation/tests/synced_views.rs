@@ -723,15 +723,25 @@ async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result
     let mut wrong = Vec::new();
     let mut at = 0;
     for (kind, holds) in [
-        ("any", true),
-        ("{:r any}", true),
-        ("{:r any :more (option text)}", true),
-        ("{:title text}", false),
-        ("{:r text}", false),
-        ("{:r any :title text}", false),
+        ("any", Some(true)),
+        ("{:r any}", Some(true)),
+        ("{:r any :more (option text)}", Some(true)),
+        ("{:name text}", Some(true)),
+        ("{:name text :of entity :at natural :r any}", Some(true)),
+        ("{:name any :r (option any)}", Some(true)),
+        ("{:title text}", Some(false)),
+        ("{:r text}", Some(false)),
+        ("{:r any :title text}", Some(false)),
+        ("{:name natural}", Some(false)),
+        ("{:name (option keyword)}", Some(false)),
+        ("{:at text}", Some(false)),
+        // Whether a natural is read as one is the engine's to say.
+        ("{:at integer}", None),
+        ("{:at float}", None),
     ] {
         let concepts = format!(
-            "(concept :list/shape :the app.list/shape :as {{:r any}})
+            "(concept :list/shape :the app.list/shape
+               :as {{:name text :of entity :at natural :r any}})
              (concept :list/free :the app.list/shape :as any)
              (concept :list/again :the app.list/again :as any)
              (concept :list/read :the app.list/shape :as {kind})"
@@ -769,8 +779,9 @@ async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result
                     author.write(FACTS).await?;
                     author
                         .write(
-                            "(rule (deduce (?l :list/shape {:r [... (distinct ?t)]}))
-                               (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t))",
+                            "(rule (deduce (?l :list/shape
+                                 {:name ?n :of ?l :at 1 :r [... (distinct ?t)]}))
+                               (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
                         )
                         .await?;
                     let mut other = Program::open(&branch, &env).await?;
@@ -788,7 +799,8 @@ async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result
                     answers.push(answered.await.map_err(|error| format!("{error:#}")));
                 }
                 let found = answers[0].as_ref().map(Vec::len);
-                if answers[0] != answers[1] || found != Ok(usize::from(holds)) {
+                let expected = holds.is_none_or(|holds| found == Ok(usize::from(holds)));
+                if answers[0] != answers[1] || !expected {
                     wrong.push(format!(
                         "{kind}: {rule:?} {asked}: its own {:?}, another {:?}",
                         answers[0], answers[1]
