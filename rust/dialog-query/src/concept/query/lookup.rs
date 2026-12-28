@@ -75,7 +75,7 @@ impl Lookup {
     /// The places of those of `rows` that `input` can meet by what it binds
     /// to `operand`, `None` where that tells no rows apart. A number written
     /// out is met by what a row was read from and not by what it holds, so no
-    /// row is found by one.
+    /// row is found by one. Of what the read itself names, an entity finds rows.
     fn places_met<T: Holds>(
         &mut self,
         rows: &[T],
@@ -83,8 +83,13 @@ impl Lookup {
         term: &Term<Any>,
         input: &Match,
     ) -> Option<&[usize]> {
-        let name = term.name().filter(|name| !input.written(name))?;
-        let bound = input.value_of(name)?.identity_key();
+        let bound = match term {
+            Term::Constant(entity @ Value::Entity(_)) => entity.identity_key(),
+            _ => {
+                let name = term.name().filter(|name| !input.written(name))?;
+                input.value_of(name)?.identity_key()
+            }
+        };
         let found = self.places(rows, operand, term)?.get(&bound);
         Some(found.map_or(&[], Vec::as_slice))
     }

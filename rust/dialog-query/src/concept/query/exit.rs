@@ -107,6 +107,9 @@ impl Exiting {
     }
 }
 
+/// The type each operand of a read is read by.
+type Kinds = Vec<(String, Option<Kind>)>;
+
 /// The rows that left a cycle of rules by one reading.
 #[derive(Debug)]
 pub(crate) struct Exit {
@@ -118,8 +121,8 @@ pub(crate) struct Exit {
     rows: Vec<Answer>,
     /// Whether some row reads as one before it.
     pub(crate) repeats: bool,
-    /// Where the rows are by what a read asks, by the terms it asks with.
-    lookups: Mutex<Vec<(Parameters, Arc<Mutex<Lookup>>)>>,
+    /// Where the rows are by what a read asks, for each way to read them.
+    lookups: Mutex<Vec<(Kinds, Arc<Mutex<Lookup>>)>>,
 }
 
 impl Exit {
@@ -226,14 +229,18 @@ impl Exit {
     }
 
     /// Where the rows are by what a read over `terms` asks, kept for every
-    /// read that asks so.
+    /// read that reads each operand by the same type: whichever entity a read
+    /// names, it finds its own rows in the same one.
     pub(super) fn lookup(&self, terms: &Parameters) -> Arc<Mutex<Lookup>> {
+        let kinds = terms.iter();
+        let kinds = kinds.map(|(operand, term)| (operand.clone(), term.kind()));
+        let kinds: Kinds = kinds.collect();
         let mut lookups = self.lookups.lock().expect("lookups lock");
-        if let Some((_, lookup)) = lookups.iter().find(|(asked, _)| asked == terms) {
+        if let Some((_, lookup)) = lookups.iter().find(|(asked, _)| *asked == kinds) {
             return lookup.clone();
         }
         let lookup = Arc::<Mutex<Lookup>>::default();
-        lookups.push((terms.clone(), lookup.clone()));
+        lookups.push((kinds, lookup.clone()));
         lookup
     }
 
@@ -591,6 +598,51 @@ mod tests {
         assert!(answers(0, true));
         assert!(answers(2, false));
         assert!(!answers(0, false) && !answers(1, false));
+        Ok(())
+    }
+
+    /// Each entity finds its own rows alone, by where they are as one read
+    /// after the other keeps it: bound by the row that asks, or named by the
+    /// read itself.
+    #[dialog_common::test]
+    fn it_finds_the_rows_of_an_entity_a_read_names_or_binds() -> Result<()> {
+        let of = |at: usize| Ok::<_, anyhow::Error>(Value::Entity(format!("doc:{at}").parse()?));
+        let mut rows = Vec::new();
+        for at in 0..FOLDERS {
+            for is in ["a", "b"] {
+                let is = Value::String(is.into());
+                let row = [("this".to_string(), of(at)?), ("is".to_string(), is)];
+                rows.push(Answer::new(row.into_iter().collect(), None));
+            }
+        }
+        let exit = Exit {
+            concept: serde_json::from_value(json!({ "with": { "is": text("doc/title") } }))?,
+            analysis: Arc::new(ProgramAnalysis::analyze([])),
+            reading: Exiting::Elected {
+                stored: false,
+                lens: None,
+            },
+            rows,
+            repeats: false,
+            lookups: Mutex::default(),
+        };
+        for named in [false, true] {
+            for at in 0..FOLDERS {
+                let mut terms = Parameters::new();
+                let mut input = Match::new();
+                let this = Term::<Any>::var("x");
+                input.bind(&this, of(at)?)?;
+                let this = if named { Term::Constant(of(at)?) } else { this };
+                terms.insert("this".into(), this);
+                terms.insert("is".into(), Term::var("is"));
+                let lookup = exit.lookup(&terms);
+                let found = exit.rows_for(&lookup, &terms, &input);
+                let found: Vec<_> = found.map(|row| row.row.get("this").cloned()).collect();
+                assert_eq!(found, [Some(of(at)?), Some(of(at)?)], "{named} {at}");
+            }
+            let kept = exit.lookups.lock().expect("lookups lock").len();
+            assert_eq!(kept, 1 + usize::from(named), "one for every entity");
+        }
         Ok(())
     }
 
