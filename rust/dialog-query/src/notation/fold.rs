@@ -4,7 +4,7 @@
 //! The notation stores the fold a premise reads, `(?b :board/score*
 //! (count ?n))`, as a rule of its own under `dialog.n.f.<hash>/count`,
 //! and every premise folding one read alike reads that relation. The rows
-//! a head holds, `(?l :app/list {:items [... #{?t}]})`, are stored so too,
+//! a head holds, `(?l :app/list {:items [... (distinct ?t)]})`, are stored so too,
 //! as the list or the set of them under each row above. The hash
 //! is of the rule's body with the name itself held out ([`name`]): what
 //! it reads, by which attribute, member, key, layer and type, and how it

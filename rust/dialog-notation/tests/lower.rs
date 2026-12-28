@@ -25,7 +25,7 @@ const APART: &str = r#"
     (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]}]))"#;
+      (?line = [:li {:title ?title} ... (distinct [:b ?name]) ... (distinct [:i ?name])]))"#;
 
 /// A tree of nodes, `depth` levels deep: a view of a node whose markup
 /// repeats its children, each repeating theirs, each shown by its own
@@ -33,7 +33,7 @@ const APART: &str = r#"
 fn tree(depth: usize) -> String {
     let mut markup = format!("[:li {{:data-id ?n{depth}}}]");
     for level in (1..depth).rev() {
-        markup = format!("[:li {{:data-id ?n{level}}} [:ul ... #{{{markup}}}]]");
+        markup = format!("[:li {{:data-id ?n{level}}} [:ul ... (distinct {markup})]]");
     }
     let mut text = String::from(
         r#"(claim :node/parent :the xyz.node/parent :as entity)

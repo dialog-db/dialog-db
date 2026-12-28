@@ -155,7 +155,7 @@ pub enum ApplyError {
     /// answer without it. Nothing of the document was applied.
     #[error(
         "{0} is a rule the notation stores for a fold a definition reads, `(?s :rel (count \
-         ?n))`: it is not retracted by itself; retract the definitions that read the fold"
+         ?n))`: it is not uninstalled by itself; uninstall the definitions that read the fold"
     )]
     Generated(Entity),
 }
@@ -448,51 +448,12 @@ pub enum Did {
     /// A rule, a concept or a query written again: it is the same as the
     /// one the form named here came to, installed once, at that form.
     Repeats(usize),
-    /// A stored rule or claim retracted, by its entity: every fact it was stored
-    /// as, as stored.
+    /// A stored definition uninstalled, by its entity: the facts it was found
+    /// by, or every fact of a claim.
     Uninstalled(Entity),
-    /// A rule's retraction that took nothing: no rule is stored under the
-    /// entity it names, one of other facts, or of a rule another replica
-    /// or an earlier form retracted. Nothing is written, which is no
-    /// error.
-    NoRule(Entity),
     /// A rule whose value is structured, kept as the shape its selects
     /// and subscriptions are kept by: nothing of it is written.
     Shaped,
-    /// A revoke, `(retract (effect :todo/toggle! @name :app.todo/flip))`:
-    /// the attribute it fires on, the name, `None` for `@name _`, the
-    /// effects it took, each retracted as [`Uninstalled`](Did::Uninstalled)
-    /// says, and those it took the name of alone. Both are empty where none
-    /// matched, which is no error.
-    Revoked {
-        /// The attribute the effects fire on.
-        trigger: String,
-        /// The name revoked, or `None` for every name.
-        name: Option<String>,
-        /// The effects taken: they had no other name.
-        rules: Vec<Entity>,
-        /// The effects that go by another name still, and stand.
-        kept: Vec<Entity>,
-    },
-    /// What a revoke found under the `dialog.rule/trigger` index that the
-    /// rule's body does not bear out, the rule and what: a peer's, or one a
-    /// release wrote that this one does not read. The revoke tells what an
-    /// effect fires on by its body alone and took no part of this into what
-    /// it matched; the rule stays as it is (`dialog.rule/invalid` reports a
-    /// body set aside). Said so that what is set aside is seen.
-    Strayed(Entity, Stray),
-}
-
-/// What a revoke found beside a rule that its body does not bear out
-/// ([`Did::Strayed`]).
-#[derive(Debug, Clone, PartialEq)]
-pub enum Stray {
-    /// The rule is found under the trigger revoked, and its body fires on
-    /// another, the one given, or on none.
-    Trigger(Option<String>),
-    /// The rule is found under the trigger revoked, and holds no body this
-    /// release decodes as an inductive rule: one set aside, or none.
-    Undecodable,
 }
 
 /// What a form installed.
@@ -549,6 +510,8 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
     checked: &Checked,
     env: &E,
 ) -> Result<(T, DocumentReport), ApplyError> {
+    // The views the document's own took the place of.
+    let mut replaced = BTreeSet::new();
     let mut forms: Vec<FormReport> = (0..read(checked))
         .map(|form| FormReport {
             form,
@@ -727,6 +690,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     for claim in facts.filter(|claim| goes_with_rule(&claim.the().to_string())) {
                         transaction = withdraw(transaction, claim);
                     }
+                    replaced.insert(rule.clone());
                     did.push(Did::Uninstalled(rule));
                 }
                 for rule in &shaped.stored {
@@ -769,22 +733,46 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     crate::claimed::entity(&claim.is).is_ok_and(|this| this == *rule)
                 });
                 let claimed: Vec<_> = claimed.collect();
-                if crate::claimed::is_claim(rule) && !(facts.is_empty() && claimed.is_empty()) {
+                // One that no commit has stored yet is in force as well.
+                let owes = owed.claims.iter().any(|claim| claim.this == *rule);
+                let stored = !(facts.is_empty() && claimed.is_empty());
+                if crate::claimed::is_claim(rule) && (stored || owes) {
                     for claim in claimed.into_iter().chain(facts) {
                         transaction = withdraw(transaction, &claim);
                     }
                     did.push(Did::Uninstalled(rule.clone()));
                     break 'step transaction;
                 }
-                if !facts.iter().any(|claim| {
-                        *claim.the()
-                            == dialog_query::Relation::from(
-                                dialog_query::rule::statement::source_attr(),
-                            )
-                    }) {
-                        did.push(Did::NoRule(rule.clone()));
-                        break 'step transaction;
-                    }
+                let indexes = dialog_query::rule::statement::index_attrs();
+                let indexes = indexes.map(dialog_query::Relation::from);
+                let found = facts.iter().filter(|claim| indexes.contains(claim.the()));
+                let mut found: Vec<_> = found.collect();
+                // An index of no body, which only a peer writes, names no
+                // definition unless a read would come to it.
+                let finding = dialog_query::rule::statement::finding_attrs();
+                let finding = finding.map(dialog_query::Relation::from);
+                let body = dialog_query::rule::statement::source_attr();
+                let body = dialog_query::Relation::from(body);
+                let bodied = facts.iter().any(|claim| *claim.the() == body);
+                if !bodied && !found.iter().any(|claim| finding.contains(claim.the())) {
+                    found.clear();
+                }
+                // A body that is no rule of the entity, a peer's, is found by
+                // nothing and reported. It goes whole.
+                if bodied && found.is_empty() && !facts.iter().any(|claim| is_rule(rule, claim)) {
+                    let stored = |claim: &&dialog_query::Claim| {
+                        claim.the().to_string().starts_with(RULE_FACTS)
+                    };
+                    found.extend(facts.iter().filter(stored));
+                }
+                // A view the document writes anew took its place, and what it
+                // was stored as went with it.
+                if found.is_empty() && replaced.contains(rule) {
+                    break 'step transaction;
+                }
+                if found.is_empty() {
+                    return Err(refused(checked, *at, Error::NotInstalled(rule.to_string())));
+                }
                 // A rule the notation derives a fold by is named after
                 // the fold's relation, under its own domain. One stored
                 // there that is not that fold answers nothing, and is
@@ -804,29 +792,11 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 }) {
                     return Err(ApplyError::Generated(rule.clone()));
                 }
-                for claim in facts {
-                    transaction = withdraw(transaction, &claim);
+                for claim in found {
+                    transaction = withdraw(transaction, claim);
                 }
                 did.push(Did::Uninstalled(rule.clone()));
                 transaction
-            }
-            // Read through the transaction, so an effect installed by a
-            // form before it in the document is found too.
-            Step::Revoke { trigger, name } => {
-                let (staged, taken) = revoke(transaction, trigger, name.as_deref(), env).await?;
-                did.extend(
-                    taken
-                        .strayed
-                        .into_iter()
-                        .map(|(rule, stray)| Did::Strayed(rule, stray)),
-                );
-                did.push(Did::Revoked {
-                    trigger: trigger.clone(),
-                    name: name.clone(),
-                    rules: taken.revoked,
-                    kept: taken.kept,
-                });
-                staged
             }
         };
         if let Some(report) = forms.get_mut(*at) {
@@ -862,6 +832,13 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
     ))
 }
 
+/// The refusal of the form at `at` for what the store holds, `error`.
+fn refused(checked: &Checked, at: usize, error: Error) -> ApplyError {
+    let mut refused = Diagnostic::refused(None, vec![Segment::Item(at)], error);
+    refused.span = refused.place(&checked.written);
+    ApplyError::Refused(Box::new(refused))
+}
+
 /// The namespace of the facts a rule is stored as.
 const RULE_FACTS: &str = "dialog.rule/";
 
@@ -878,6 +855,18 @@ fn goes_with_rule(the: &str) -> bool {
         || the.starts_with(dialog_corpus::tree::META)
 }
 
+/// Whether `claim` is the body of the rule `entity`.
+fn is_rule(entity: &Entity, claim: &dialog_query::Claim) -> bool {
+    match &claim.is {
+        Value::Bytes(body) => {
+            dialog_query::DeductiveRule::decode(body).is_ok_and(|rule| rule.this() == *entity)
+                || dialog_query::InductiveRule::decode(body)
+                    .is_ok_and(|rule| rule.this() == *entity)
+        }
+        body => dialog_query::definition::syntax::SyntaxRule::read(entity, body).is_ok(),
+    }
+}
+
 /// `transaction` with the fact `claim` of a rule withdrawn, as the
 /// engine's own.
 fn withdraw<T: Stage>(transaction: T, claim: &dialog_query::Claim) -> T {
@@ -886,126 +875,6 @@ fn withdraw<T: Stage>(transaction: T, claim: &dialog_query::Claim) -> T {
         true => transaction.retract(dialog_query::rule::statement::RuleFact { the, of, is }),
         false => transaction.retract(crate::Meta { the, of, is }),
     }
-}
-
-/// What a revoke came to ([`revoke`]).
-#[derive(Default)]
-struct Taken {
-    /// The effects retracted.
-    revoked: Vec<Entity>,
-    /// Those the name alone was taken of.
-    kept: Vec<Entity>,
-    /// The candidates whose body does not bear out the index ([`Stray`]): a
-    /// body firing on another trigger, or no body that decodes.
-    strayed: Vec<(Entity, Stray)>,
-}
-
-/// `transaction` with `name` taken of each effect stored firing on
-/// `trigger` that goes by it, and what that came to.
-///
-/// An effect that goes by another name stands, by that one: a name is a
-/// reference to it, and it goes with the last (R67). One with none left,
-/// and every effect on the trigger where `name` is `None`, is retracted as
-/// a rule's retraction retracts one: every `dialog.rule/*` fact stored
-/// under it, as stored, and what was said of it.
-///
-/// The candidates are the rules the `dialog.rule/trigger` index holds
-/// under `trigger`, which holds one that needs two commands under each;
-/// what each fires on is told by its body, decoded, never by the index,
-/// which a peer may have written beside a rule whose body says otherwise. What it is called is told by the `dialog.meta/name`
-/// facts beside it, whoever wrote them, any one of several; and by the
-/// `dialog.rule/name` an effect was stored with while its name was part of
-/// its body, until an upgrade moves it. A body that does not decode here is a rule
-/// set aside (`dialog.rule/invalid`), taken by no revoke and reported.
-/// Finding none is no error: a revoke takes what is there.
-async fn revoke<T: Stage + Read<E>, E: Reader>(
-    mut transaction: T,
-    trigger: &str,
-    name: Option<&str>,
-    env: &E,
-) -> Result<(T, Taken), ApplyError> {
-    use dialog_corpus::Value;
-    use dialog_query::Term;
-    use dialog_query::rule::statement::{name_attr, source_attr, trigger_attr};
-    let symbol = trigger
-        .parse::<dialog_corpus::Relation>()
-        .map_err(|error| Error::Refused(format!("{trigger} is no attribute: {error}")))?;
-    let index = dialog_query::attribute::query::all::AttributeQueryAll::new(
-        Term::from(dialog_query::Relation::from(trigger_attr())),
-        Term::var("rule"),
-        Term::Constant(Value::Symbol(symbol)),
-        Term::var("cause"),
-    );
-    let mut candidates: Vec<Entity> = Vec::new();
-    for claim in transaction.read(index, &[], env).await?.rows {
-        if !candidates.contains(&claim.of) {
-            candidates.push(claim.of.clone());
-        }
-    }
-    let source = dialog_query::Relation::from(source_attr());
-    let names = [
-        dialog_corpus::tree::META_NAME.to_string(),
-        name_attr().to_string(),
-    ];
-    let mut taken = Taken::default();
-    for rule in candidates {
-        let stored = transaction.read(rule_facts(&rule), &[], env).await?;
-        let facts: Vec<_> = stored
-            .rows
-            .into_iter()
-            .filter(|claim| goes_with_rule(&claim.the().to_string()))
-            .collect();
-        // The label of the entity's own body: a peer may have stored
-        // another beside it, which says nothing of this effect.
-        let bodies: Vec<_> = facts
-            .iter()
-            .filter_map(|claim| match &claim.is {
-                Value::Bytes(body) if *claim.the() == source => {
-                    dialog_query::InductiveRule::decode(body).ok()
-                }
-                _ => None,
-            })
-            .collect();
-        let own = bodies.iter().find(|body| body.stored_as(&rule));
-        let Some(body) = own.or(bodies.first()) else {
-            taken.strayed.push((rule, Stray::Undecodable));
-            continue;
-        };
-        if !body.triggers().any(|fires| fires == trigger) {
-            let fires = body.label().trigger.clone();
-            taken.strayed.push((rule, Stray::Trigger(fires)));
-            continue;
-        }
-        // What a peer wrote as a name that is none keeps no effect: no
-        // revoke could take it.
-        let called = |claim: &dialog_query::Claim| {
-            names
-                .contains(&claim.the().to_string())
-                .then(|| crate::relate::called(&claim.is))
-                .flatten()
-        };
-        if let Some(name) = name {
-            let of_name = |claim: &dialog_query::Claim| called(claim).as_deref() == Some(name);
-            if !facts.iter().any(of_name) {
-                continue;
-            }
-            if facts
-                .iter()
-                .any(|claim| called(claim).is_some() && !of_name(claim))
-            {
-                for claim in facts.iter().filter(|claim| of_name(claim)) {
-                    transaction = withdraw(transaction, claim);
-                }
-                taken.kept.push(rule);
-                continue;
-            }
-        }
-        for claim in facts {
-            transaction = withdraw(transaction, &claim);
-        }
-        taken.revoked.push(rule);
-    }
-    Ok((transaction, taken))
 }
 
 /// Every claim, under every name.
