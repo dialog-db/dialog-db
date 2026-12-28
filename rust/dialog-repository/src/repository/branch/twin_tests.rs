@@ -216,7 +216,7 @@ impl<S: PeerSpace> Replica<S> {
         Ok(())
     }
 
-    /// Commit an effect that copies each `cmd/done` into `log/seen`, and the
+    /// Commit an effect that copies each `cmd/done` into `log/seen` once, and the
     /// note `beside` it.
     async fn save_an_effect(&self, beside: &str) -> Result<()> {
         let text = |the: &str| json!({ "the": the, "as": "text:" });
@@ -226,6 +226,10 @@ impl<S: PeerSpace> Replica<S> {
             "when": [{
                 "assert": { "with": { "done": text("cmd/done") } },
                 "where": { "this": var("this"), "done": var("seen") }
+            }],
+            "unless": [{
+                "assert": { "with": { "seen": text("log/seen") } },
+                "where": { "this": var("this"), "seen": var("seen") }
             }]
         }))?;
         let trigger = Some("cmd/done".into());

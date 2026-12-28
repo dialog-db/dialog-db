@@ -46,7 +46,7 @@ async fn written(
         ),
         format!("(assert (?x :o/rule* {value}) {head} {rest})"),
         format!(
-            "(induce {{:on {on} :when #{{{head} {rest} (unless (?x :o/effect* {value}))}}
+            "(induce {{:on {on} :when #{{{head} {rest} (?written = {value}) (unless (?x :o/effect* ?written))}}
                 :assert #{{(?x :o/effect* {value})}}}}
                @name :ef.x/e)"
         ),

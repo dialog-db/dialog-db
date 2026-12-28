@@ -825,8 +825,7 @@ pub(super) async fn fire_lifted<'a>(
     transient_head: bool,
     stimulus: &Stimulus,
     (retracted, derived): (&BTreeSet<Relation>, &BTreeSet<Reach>),
-    view: &QueryEnv<'a>,
-    before: &QueryEnv<'a>,
+    (view, before): (&QueryEnv<'a>, &QueryEnv<'a>),
     emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
     let asserted: Vec<Fact> = stimulus.asserted().map(|(_, fact)| fact.clone()).collect();

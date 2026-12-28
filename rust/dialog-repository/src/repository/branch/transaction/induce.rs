@@ -547,18 +547,8 @@ where
                 break;
             }
             let settled = before(view, *landing);
-            let overlay = OverlayTriggers::scan(changes);
-            let mut holding = Vec::new();
-            for (entity, acted) in take(&mut acted) {
-                if dispatch.is_sent(&acted.rule, &overlay, env).await? {
-                    continue;
-                }
-                match Box::pin(still_holds(&acted, &settled)).await? {
-                    Holding::Nothing => {}
-                    Holding::Match(held) => holding.push((entity, acted.rule, held)),
-                    Holding::Unread(reason) => aside.push((entity, reason)),
-                }
-            }
+            let holding = dispatch.holding(take(&mut acted), &settled, changes, &mut aside, env);
+            let holding = Box::pin(holding).await?;
             if holding.is_empty() {
                 break;
             }
@@ -1230,8 +1220,7 @@ where
                         transient_head,
                         stimulus,
                         (&retract_attrs, &expanded),
-                        &view,
-                        &before,
+                        (&view, &before),
                         &mut emits,
                     ))
                     .await?;
@@ -2131,6 +2120,32 @@ impl<'a> Dispatch<'a> {
             .iter()
             .map(|(_, line)| line.committed_bodies(entity, env));
         Ok(together(read).await?.into_iter().find_map(own))
+    }
+
+    /// The effects of `acted` that a match they acted on holds for still in
+    /// `settled`, the state the commit leaves, each with the facts it fires
+    /// on. Why one could not be read joins `aside`.
+    async fn holding<Env: RuleEnv>(
+        &self,
+        acted: BTreeMap<Entity, Acted>,
+        settled: &QueryEnv<'_>,
+        changes: &Changes,
+        aside: &mut Vec<(Entity, String)>,
+        env: &Env,
+    ) -> Result<Vec<(Entity, InductiveRule, Vec<Fact>)>, CommitError> {
+        let overlay = OverlayTriggers::scan(changes);
+        let mut holding = Vec::new();
+        for (entity, acted) in acted {
+            if self.is_sent(&acted.rule, &overlay, env).await? {
+                continue;
+            }
+            match still_holds(&acted, settled).await? {
+                Holding::Nothing => {}
+                Holding::Match(held) => holding.push((entity, acted.rule, held)),
+                Holding::Unread(reason) => aside.push((entity, reason)),
+            }
+        }
+        Ok(holding)
     }
 
     /// Whether `rule` reads what is sent to it, a command or another row of
