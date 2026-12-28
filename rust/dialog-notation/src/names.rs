@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
 
 use dialog_corpus::tree::{CLAIM_VALUE, META_NAME};
-use dialog_corpus::{Changes, Entity, Relation, Value};
+use dialog_corpus::{Changes, Entity, Relation, Statement, Value};
 use dialog_query::Cardinality;
 use dialog_query::Term;
 use dialog_query::attribute::query::DynamicAttributeQuery;
@@ -60,6 +60,8 @@ use crate::phase::claim::{Claim, attribute_shape, bare, dialogs};
 use crate::store::Read;
 use crate::syntax::Syntax;
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
+use crate::view::shape::is_view;
+use crate::view::synced::shape_attr;
 use crate::written::Segment;
 
 /// [`check`] of `text` against `store`: a name it uses and does not claim
@@ -363,24 +365,74 @@ pub(crate) struct Standing {
     /// `@name`, and a description.
     pub(crate) said: Vec<crate::Meta>,
     /// The definitions stored as the document writes them, each by its
-    /// entity, with why it is not in force where it is not.
+    /// entity, with what its author has to know: that it is not in force and
+    /// why, or that other views of its relation are stored.
     pub(crate) definitions: BTreeMap<Entity, Option<String>>,
 }
 
-/// The facts the definition `step` writes is stored as, and its entity.
-pub(crate) fn definition(step: &Step) -> Option<(Entity, Vec<(Relation, Value)>)> {
-    let mut changes = Changes::new();
-    match step {
-        Step::Deduce(rule) => changes.assert(&**rule),
-        Step::Induce(rule) => changes.assert(&**rule),
-        Step::Syntax(rule) => changes.assert((**rule).clone()),
-        Step::Transient(concept) => changes.assert(Transient(concept.clone())),
-        _ => return None,
+/// The definitions `step` writes, each by its entity with the facts it is
+/// stored as.
+pub(crate) fn definitions(step: &Step) -> Vec<(Entity, Vec<(Relation, Value)>)> {
+    let stored = |write: &dyn Fn(&mut Changes)| {
+        let mut changes = Changes::new();
+        write(&mut changes);
+        let of = changes.iter().next()?.0.clone();
+        let facts = changes.iter();
+        let facts = facts.map(|(_, the, change)| (the.clone(), change.value().clone()));
+        Some((of, facts.collect()))
     };
-    let of = changes.iter().next()?.0.clone();
-    let facts = changes.iter();
-    let facts = facts.map(|(_, the, change)| (the.clone(), change.value().clone()));
-    Some((of, facts.collect()))
+    let one = match step {
+        Step::Deduce(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
+        Step::Induce(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
+        Step::Syntax(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
+        Step::Transient(concept) => stored(&|changes| Transient(concept.clone()).assert(changes)),
+        Step::Shaped(shaped) => {
+            let rules = shaped.stored.iter();
+            let mut rules: Vec<_> = rules
+                .filter_map(|rule| stored(&|changes| rule.clone().assert(changes)))
+                .collect();
+            // The form a page draws it by, which stands beside the author's.
+            if let (Some((_, facts)), Some(source)) = (rules.last_mut(), &shaped.source) {
+                facts.push((shape_attr(), source.clone()));
+            }
+            return rules;
+        }
+        _ => None,
+    };
+    one.into_iter().collect()
+}
+
+/// What the author of the view `of`, which is stored, has to know where other
+/// rules conclude its relation: a page draws the one stored last, and this one
+/// is not stored again. `None` where it is alone, or `of` is no view.
+async fn beside<S: Read<E>, E: Reader>(
+    views: &BTreeMap<Entity, &str>,
+    of: &Entity,
+    store: &S,
+    env: &E,
+) -> Option<String> {
+    let relation = *views.get(of)?;
+    let on = on_entity(&relation.parse().ok()?)?;
+    let deriving = AttributeQueryAll::new(
+        Term::from(dialog_query::Relation::from(derives_attr())),
+        Term::var("of"),
+        Term::from(Value::Entity(on)),
+        Term::var("cause"),
+    );
+    let rules = store.read(deriving, &[], env).await.ok()?.rows;
+    let others: BTreeSet<&Entity> = (rules.iter().map(|fact| &fact.of))
+        .filter(|rule| *rule != of && !views.contains_key(*rule))
+        .collect();
+    let retracts: Vec<String> = (others.iter())
+        .map(|rule| format!("`(retract {rule})`"))
+        .collect();
+    (!others.is_empty()).then(|| {
+        format!(
+            "and other rules conclude {relation}: the view stored last is drawn, and to \
+             apply this one again does not make it the last. To keep it alone, {}",
+            retracts.join(" and ")
+        )
+    })
 }
 
 /// The definitions `checked` writes that the primary of `store` holds, whole
@@ -388,7 +440,7 @@ pub(crate) fn definition(step: &Step) -> Option<(Entity, Vec<(Relation, Value)>)
 /// where it defines it again.
 async fn defined<S: Read<E>, E: Reader>(
     checked: &Checked,
-    retracted: &BTreeSet<&Entity>,
+    retracted: &BTreeSet<Entity>,
     primary: &Entity,
     store: &S,
     env: &E,
@@ -397,9 +449,18 @@ async fn defined<S: Read<E>, E: Reader>(
     let revokes = (checked.steps().iter()).any(|step| matches!(step, Step::Revoke { .. }));
     let written: BTreeMap<Entity, Vec<(Relation, Value)>> = (checked.steps().iter())
         .filter(|step| !(revokes && matches!(step, Step::Induce(_))))
-        .filter_map(definition)
+        .flat_map(definitions)
         .filter(|(of, _)| !retracted.contains(of))
         .collect();
+    let views: BTreeMap<Entity, &str> = (checked.steps().iter())
+        .filter_map(|step| match step {
+            Step::Shaped(shaped) if is_view(&shaped.value) => {
+                Some((shaped.rule()?.this(), shaped.name.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    let views = &views;
     let held = written.into_iter().map(|(of, facts)| async move {
         let stored = AttributeQueryAll::new(
             Term::var("the"),
@@ -414,9 +475,14 @@ async fn defined<S: Read<E>, E: Reader>(
             Term::var("is"),
             Term::var("cause"),
         );
+        let others = beside(&views, &of, store, env);
         // One held where the read fails is written.
-        let (stored, failed) =
-            join(store.read(stored, &[], env), store.read(failed, &[], env)).await;
+        let (stored, failed, others) = join3(
+            store.read(stored, &[], env),
+            store.read(failed, &[], env),
+            others,
+        )
+        .await;
         let stored = stored.ok()?.rows;
         let holds = facts.iter().all(|(the, is)| {
             let the = dialog_query::Relation::from(the.clone());
@@ -426,11 +492,11 @@ async fn defined<S: Read<E>, E: Reader>(
         });
         let why = failed.ok().and_then(|failed| {
             failed.rows.into_iter().find_map(|fact| match fact.is {
-                Value::String(why) => Some(why.to_string()),
+                Value::String(why) => Some(format!("and is not in force: {why}")),
                 _ => None,
             })
         });
-        holds.then_some((of, why))
+        holds.then_some((of, why.or(others)))
     });
     join_all(held).await.into_iter().flatten().collect()
 }
@@ -449,11 +515,13 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     store: &S,
     env: &E,
 ) -> Standing {
-    let retracted: BTreeSet<&Entity> = checked
+    let retracted: BTreeSet<Entity> = checked
         .steps()
         .iter()
         .filter_map(|step| match step {
-            Step::Unrule(of) => Some(of),
+            Step::Unrule(of) => Some(of.clone()),
+            // One that a later form of the document takes the place of.
+            Step::Shaped(shaped) => Some(shaped.replaced.as_ref()?.this()),
             _ => None,
         })
         .collect();
@@ -490,7 +558,8 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         holds.then(|| (stored.this.clone(), stored.name.clone()))
     }));
     let definitions: BTreeSet<Entity> = (checked.steps().iter())
-        .filter_map(|step| Some(definition(step)?.0))
+        .flat_map(definitions)
+        .map(|(of, _)| of)
         .collect();
     let said: Vec<&crate::Meta> = checked
         .steps()
@@ -535,12 +604,17 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     let written = checked
         .steps()
         .iter()
-        .filter_map(|step| match step {
-            Step::Assert(facts) | Step::Retract(facts) => Some(facts.this.clone()),
+        .flat_map(|step| match step {
+            Step::Assert(facts) | Step::Retract(facts) => vec![facts.this.clone()],
             // A rule is looked for where it is stored.
-            Step::Deduce(rule) => Some(rule.this()),
-            Step::Induce(rule) => Some(rule.this()),
-            _ => None,
+            Step::Deduce(rule) => vec![rule.this()],
+            Step::Induce(rule) => vec![rule.this()],
+            Step::Shaped(shaped) => {
+                let replaced = shaped.replaced.as_deref();
+                let rules = shaped.stored.iter().chain(replaced);
+                rules.map(|rule| rule.this()).collect()
+            }
+            _ => Vec::new(),
         })
         .collect();
     let asked = checked.steps().iter().filter_map(|step| match step {
@@ -575,7 +649,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     let ((claims, definitions), said) = match select(answered, commit).await {
         Either::Left(((held, said, _), commit)) => {
             let stands = held.0.iter().all(Option::is_some)
-                && (checked.steps().iter().filter_map(definition))
+                && (checked.steps().iter().flat_map(definitions))
                     .all(|(of, _)| held.1.contains_key(&of))
                 && said.iter().all(Option::is_some)
                 && !writes;
@@ -596,23 +670,20 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     }
 }
 
-/// Whether `step` writes a definition, which is written only where it is not
-/// stored.
+/// Whether `step` writes nothing but definitions, each written only where it is
+/// not stored. One that takes the place of an earlier one retracts that too.
 fn defines(step: &Step) -> bool {
-    matches!(
-        step,
-        Step::Deduce(_) | Step::Induce(_) | Step::Syntax(_) | Step::Transient(_)
-    )
+    match step {
+        Step::Deduce(_) | Step::Induce(_) | Step::Syntax(_) | Step::Transient(_) => true,
+        Step::Shaped(shaped) => shaped.replaced.is_none(),
+        _ => false,
+    }
 }
 
 /// Whether `step` writes whatever the store holds: what is said of a claim
-/// and a definition are written only where they do not stand.
+/// or a definition, and a definition, are written only where they do not stand.
 fn writes(step: &Step) -> bool {
-    !defines(step)
-        && !matches!(
-            step,
-            Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) | Step::Relate(_)
-        )
+    !defines(step) && !matches!(step, Step::Query(_) | Step::Subscribed(_) | Step::Relate(_))
 }
 
 /// The entities `trees` write or ask for facts of by their own name, each

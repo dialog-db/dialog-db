@@ -614,17 +614,17 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
     // One the branch stores is not written again: a text that is applied at
     // each start says nothing new, and a write would stand after a
     // retraction this replica has not heard of.
-    let stored = |of: &Entity| standing.definitions.contains_key(of);
+    let stored_already = |of: &Entity| standing.definitions.contains_key(of);
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
         transaction = claim(transaction, *at, &mut forms);
-        if let Some((of, Some(why))) = crate::names::definition(step)
-            .and_then(|(of, _)| standing.definitions.get_key_value(&of))
-        {
-            left.push(Diagnostic::warned(
-                None,
-                vec![Segment::Item(*at)],
-                format!("this is stored already, as {of}, and is not in force: {why}"),
-            ));
+        for (of, _) in crate::names::definitions(step) {
+            if let Some(Some(why)) = standing.definitions.get(&of) {
+                left.push(Diagnostic::warned(
+                    None,
+                    vec![Segment::Item(*at)],
+                    format!("this is stored already, as {of}, {why}"),
+                ));
+            }
         }
         let mut did = Vec::new();
         transaction = match step {
@@ -681,14 +681,14 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             // A rule is kept on the branch, one that holds a struct too.
             Step::Deduce(rule) => {
                 did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
-                match stored(&rule.this()) {
+                match stored_already(&rule.this()) {
                     true => transaction,
                     false => transaction.assert((**rule).clone()),
                 }
             }
             Step::Induce(rule) => {
                 did.push(Did::Installed(Installation::Induction, Some(rule.this())));
-                match stored(&rule.this()) {
+                match stored_already(&rule.this()) {
                     true => transaction,
                     false => transaction.assert((**rule).clone()),
                 }
@@ -696,7 +696,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             Step::Syntax(rule) => {
                 let entity = rule.entity().clone();
                 did.push(Did::Installed(Installation::Syntax, Some(entity)));
-                match stored(rule.entity()) {
+                match stored_already(rule.entity()) {
                     true => transaction,
                     false => transaction.assert((**rule).clone()),
                 }
@@ -706,7 +706,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     Installation::Transient,
                     Some(concept.clone()),
                 ));
-                match stored(concept) {
+                match stored_already(concept) {
                     true => transaction,
                     false => transaction.assert(Transient(concept.clone())),
                 }
@@ -715,8 +715,31 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 did.push(Did::Asked);
                 transaction
             }
-            Step::Shaped(_) => {
+            // The rules a shape is stored as, kept as any other rule is.
+            Step::Shaped(shaped) => {
                 did.push(Did::Shaped);
+                if let Some(superseded) = &shaped.replaced {
+                    // With what was said of it: its form and its names are
+                    // of the rule that takes its place.
+                    let rule = superseded.this();
+                    let stored = transaction.read(rule_facts(&rule), &[], env).await?;
+                    let facts = stored.rows.iter();
+                    for claim in facts.filter(|claim| goes_with_rule(&claim.the().to_string())) {
+                        transaction = withdraw(transaction, claim);
+                    }
+                    did.push(Did::Uninstalled(rule));
+                }
+                for rule in &shaped.stored {
+                    did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
+                    if !stored_already(&rule.this()) {
+                        transaction = transaction.assert(rule.clone());
+                    }
+                }
+                if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source)
+                    && !stored_already(&rule.this())
+                {
+                    transaction = transaction.assert(crate::view::synced::beside(rule, source));
+                }
                 transaction
             }
             // Read through the transaction, so a rule installed by a form
@@ -843,10 +866,16 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
 const RULE_FACTS: &str = "dialog.rule/";
 
 /// Whether a fact of `the` about a rule or a claim goes when it is
-/// retracted: what a rule is stored as, and what its form said of it under
-/// `dialog.meta/`, which no document can retract on its own.
+/// retracted: what a rule is stored as, what the engine reported of it, and
+/// what its form said of it under `dialog.meta/`, which no document can retract on its own.
+///
+/// A fact under a `dialog.rule/` name this release does not write is a
+/// peer's, of a later release say. It stays: a commit writes no such name,
+/// so taking it would refuse the retraction of the rule, and what it means
+/// is not known here.
 fn goes_with_rule(the: &str) -> bool {
-    the.starts_with(RULE_FACTS) || the.starts_with(dialog_corpus::tree::META)
+    (the.starts_with(RULE_FACTS) && dialog_corpus::tree::is_engine_written(the))
+        || the.starts_with(dialog_corpus::tree::META)
 }
 
 /// `transaction` with the fact `claim` of a rule withdrawn, as the
