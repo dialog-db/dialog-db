@@ -51,14 +51,20 @@ fn text(the: &str, of: &str, is: &str) -> Result<Instruction> {
     ))
 }
 
-/// The effect `at`: copies a fact of the relation `on` into `log.effect/n<at>`.
+/// The effect `at`: copies a fact of the relation `on` into `log.effect/n<at>`
+/// where it is not there.
 fn effect(at: usize, on: &str) -> Result<InductiveRule> {
     let var = |name: &str| json!({ "?": { "name": name } });
+    let seen = json!({ "with": { "seen": { "the": format!("log.effect/n{at}"), "as": "text:" } } });
     let rule: InductiveRule = serde_json::from_value(json!({
-        "assert!": { "with": { "seen": { "the": format!("log.effect/n{at}"), "as": "text:" } } },
+        "assert!": &seen,
         "when": [{
             "assert": { "with": { "done": { "the": on, "as": "text:" } } },
             "where": { "this": var("this"), "done": var("seen") }
+        }],
+        "unless": [{
+            "assert": seen,
+            "where": { "this": var("this"), "seen": var("seen") }
         }]
     }))?;
     Ok(rule.labeled(Label {

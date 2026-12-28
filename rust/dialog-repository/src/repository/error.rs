@@ -3,7 +3,7 @@ use crate::{Fetched, Revision, Target, TreeReference};
 use dialog_capability::access::{AuthorizationFailure, AuthorizeError};
 use dialog_capability::identity::IdentityError;
 use dialog_common::Blake3Hash;
-use dialog_corpus::{DialogCorpusError, Entity};
+use dialog_corpus::{DialogCorpusError, Entity, Fact, Value};
 use dialog_credentials::Ed25519SignerError;
 use dialog_effects::Rejection;
 use dialog_effects::archive::ArchiveError;
@@ -611,8 +611,29 @@ pub enum CommitError {
     /// itself. A rule an earlier commit installed, this replica's or a
     /// peer's, is set aside instead and reported under
     /// `dialog.rule/set-aside`, and the commit lands.
-    #[error("Inductive rules did not settle within {0} rounds")]
+    #[error(
+        "Inductive rules did not settle within {0} rounds. An effect that writes a new value \
+         over one it reads, as one that counts by adding one, has to read a command, or be a \
+         rule that counts"
+    )]
     InductionDivergence(u32),
+
+    /// An effect the commit installs acted on facts that meet it still, with
+    /// the same values, once the commit has settled: it would act on them
+    /// again for good. An effect an earlier commit installed, this replica's
+    /// or a peer's, is set aside for that match alone and reported under
+    /// `dialog.rule/set-aside`, and the commit lands.
+    #[error(
+        "the rule {effect} acted on {}, and what it reads holds as before. A rule that writes has to \
+         end what it acts on: retract a fact it reads, or say in an `unless` when nothing is \
+         left to do. A fact that should hold only while others do is deduced, not asserted", said(.held)
+    )]
+    EffectHolds {
+        /// The effect.
+        effect: Entity,
+        /// The facts it fires on, of one match.
+        held: Vec<Fact>,
+    },
 
     /// Evaluating or loading an inductive rule during commit failed.
     #[error("Commit-time induction failed: {0}")]
@@ -1598,4 +1619,18 @@ impl From<IdentityError> for CommitError {
     fn from(error: IdentityError) -> Self {
         Self::Fact(error.into())
     }
+}
+
+/// `facts` as an error says them: the entity, the relation and the value.
+fn said(facts: &[Fact]) -> String {
+    let facts = facts.iter().map(|fact| match &fact.is {
+        Value::Entity(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::String(is) => format!("({} {} {is:?})", fact.of, fact.the),
+        Value::Boolean(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::UnsignedInt(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::SignedInt(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::Float(is) => format!("({} {} {is})", fact.of, fact.the),
+        is => format!("({} {} {is:?})", fact.of, fact.the),
+    });
+    facts.collect::<Vec<_>>().join(" and ")
 }

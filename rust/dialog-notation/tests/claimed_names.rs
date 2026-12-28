@@ -396,7 +396,8 @@ on_both!(
 async fn a_narrower_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let ours = "(concept :m/in :the app.m/in :as any) (concept :m/note :the app.m/note :as any)
         (concept :m/size :the app.m/size :as integer)";
-    let effect = "(rule (?t :m/in (text ?x)) (assert (?t :m/note (text ?x))))";
+    let effect = "(rule (?t :m/in (text ?x)) \
+        (assert (?t :m/note (text ?x))) (retract (?t :m/in (text ?x))))";
     desk.submit(&format!("{ours} {effect}")).await?;
     desk.submit("(assert (m:1 :m/in \"a\")) (assert (m:1 :m/size 3))")
         .await?;
