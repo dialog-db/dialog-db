@@ -1593,9 +1593,8 @@ What this changes for you:
 - On a device that holds nothing yet, a write and a select by a known name wait
   for 3 round trips, where they waited for 7, and sixteen of each for 8, where
   they waited for 13. None of the documents measured waits longer.
-- A select of a relation that only a rule derives, by a name that is looked up,
-  waits for one round trip less.
-- A write by a name that is looked up takes one round trip less too.
+- A write by a name that is looked up takes one round trip less too. A document
+  that only reads by such names waits and asks as before.
 - Over a stack of three layers a document makes up to six requests more, beside
   the others.
 

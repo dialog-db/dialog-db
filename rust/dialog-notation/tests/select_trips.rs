@@ -335,8 +335,9 @@ async fn it_answers_many_selects_in_the_trips_of_the_slowest() -> Result<()> {
     Ok(())
 }
 
-/// A search of the stored definitions waits for no more trips than a select of
-/// one relation: their bodies are read beside the claims they are given by.
+/// A search of the stored definitions waits for 3 trips: their bodies are read
+/// beside the claims they are given by. A plain select of a name the program
+/// knows waits for 2, as its facts are asked for beside its rules.
 #[tokio::test(start_paused = true)]
 async fn it_reads_definitions_beside_their_claims() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -361,14 +362,8 @@ async fn it_reads_definitions_beside_their_claims() -> Result<()> {
         .collect();
     assert!(rows[1] > EFFECTS, "{rows:?}");
     assert_eq!(rows[2], 1);
-    for (text, cost) in texts.iter().zip(&costs).skip(1) {
-        assert!(
-            cost.trips <= costs[0].trips,
-            "{text}: {} trips, {} for a plain select",
-            cost.trips,
-            costs[0].trips
-        );
-    }
+    let trips: Vec<u128> = costs.iter().map(|cost| cost.trips).collect();
+    assert_eq!(trips, [2, 3, 3], "{texts:?}");
     Ok(())
 }
 

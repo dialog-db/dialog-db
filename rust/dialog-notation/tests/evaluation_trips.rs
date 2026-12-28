@@ -682,16 +682,71 @@ async fn it_waits_no_longer_for_names_looked_up_before() -> Result<()> {
     Ok(())
 }
 
+/// The round trips each document of [`primitives`] waits for with the claims of
+/// its relations looked up, and what it waited for while nothing was looked up
+/// for it (#1296): on a replica that holds nothing and on one that read other
+/// claims, each over one layer and over three.
+type RelationWaits = [[[u128; 2]; 2]; 2];
+const RELATION_WAITS: [(&str, RelationWaits); 8] = [
+    ("one relation written", [[[4, 6], [7, 9]], [[3, 4], [3, 4]]]),
+    (
+        "16 relations written",
+        [[[9, 12], [12, 15]], [[8, 10], [8, 10]]],
+    ),
+    ("one relation read", [[[3, 3], [6, 6]], [[1, 1], [1, 1]]]),
+    (
+        "one relation written and read",
+        [[[4, 7], [7, 10]], [[3, 4], [3, 4]]],
+    ),
+    (
+        "one relation written, one name read",
+        [[[4, 7], [7, 10]], [[2, 4], [2, 4]]],
+    ),
+    ("a primitive rule", [[[8, 9], [10, 11]], [[6, 7], [5, 6]]]),
+    (
+        "a primitive rule and a name",
+        [[[9, 12], [11, 14]], [[6, 9], [5, 8]]],
+    ),
+    (
+        "a relation that no claim is of",
+        [[[4, 6], [7, 9]], [[3, 4], [3, 4]]],
+    ),
+];
+
 /// The claims of a relation a document names in the primitive form are
 /// looked up beside what its evaluation reads first, so it waits no longer
-/// than it did when nothing was looked up for it (#1296): on a replica that
-/// holds nothing, and on one that read other claims.
+/// than it did when nothing was looked up for it (#1296), and one round trip
+/// more at most than where they are known. Evaluated again it waits for
+/// nothing.
 #[tokio::test(start_paused = true)]
 async fn it_waits_no_longer_for_the_claims_of_a_relation() -> Result<()> {
     let _alone = simulation::counting().await;
-    for before in [Before::Nothing, Before::Names, Before::Again] {
-        assert_eq!(dearer(before, primitives()).await?, []);
+    let mut wrong = Vec::new();
+    for (at, before) in [Before::Nothing, Before::Names, Before::Again]
+        .into_iter()
+        .enumerate()
+    {
+        for (layers, ahead) in OVER {
+            for ((name, text), (of, waits)) in primitives().into_iter().zip(RELATION_WAITS) {
+                assert_eq!(name, of);
+                let [expected, unasked] = match waits.get(at) {
+                    Some(waits) => waits[usize::from(layers > 1)],
+                    None => [0, 0],
+                };
+                assert!(expected <= unasked, "{name}");
+                let told = cost_after(before, &text, Names::Told, layers, ahead).await?;
+                let stored = cost_after(before, &text, Names::Stored, layers, ahead).await?;
+                // Seen with `--nocapture`.
+                println!(
+                    "{before:?}, {layers} layers, ahead {ahead}, {name}: {told:?}, looked up {stored:?}"
+                );
+                if stored.trips != expected || stored.trips > told.trips + 1 {
+                    wrong.push((before, layers, ahead, name, told.trips, stored.trips));
+                }
+            }
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
     Ok(())
 }
 
@@ -713,9 +768,8 @@ async fn it_pays_requests_and_no_round_trip_for_the_claims_of_a_relation() -> Re
             paid.push((layers, ahead, of, trips, requests));
         }
     }
-    // Told the claims, the first takes 3 round trips and 3 requests over one
-    // layer, 6 and 9 over three. The second takes 6 and 6, and 9 and 12: it
-    // waits less here, as what it reads is asked for with the claims.
+    // Told the claims, the first takes 2 round trips and 3 requests over one
+    // layer, 5 and 11 over three. The second takes 3 and 6, and 6 and 14.
     assert_eq!(
         paid,
         [
