@@ -436,7 +436,7 @@ async fn check_by_form<E: Reader>(
         &parsed.trees,
         &others,
         (&own, uninstalled),
-        stored.into(),
+        stored,
         env,
     )
     .await?;

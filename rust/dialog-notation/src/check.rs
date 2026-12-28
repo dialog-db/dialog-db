@@ -451,6 +451,16 @@ impl Checked {
                 }
             }
         }
+        // A view it writes takes the place of the one before it, though the
+        // document uninstalls it after: neither is in force.
+        let replaced = read.steps.iter().zip(&read.step_forms);
+        let replaced = replaced.filter_map(|(step, at)| match step {
+            Step::Shaped(view) if passed.contains(at) => Some(view.replaced.as_ref()?.this()),
+            _ => None,
+        });
+        for rule in replaced {
+            self.landing.supersede(rule);
+        }
         between(
             &mut self.steps,
             &mut self.step_forms,
@@ -2851,7 +2861,7 @@ mod tests {
         let plain = "(assert (?t :app.c/o ?o) (?t :b/o ?o))";
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.
-        let shape = "(assert (?t :app.c/v {:l [... #{?n}]}) (?t :b/m _) (?t :b/n ?n))";
+        let shape = "(assert (?t :app.c/v {:l [... (distinct ?n)]}) (?t :b/m _) (?t :b/n ?n))";
         let steps = |checked: &Checked, at: usize| -> Vec<String> {
             let steps = checked.steps.iter().zip(&checked.step_forms);
             let of = steps.filter(|(_, form)| **form == at);
