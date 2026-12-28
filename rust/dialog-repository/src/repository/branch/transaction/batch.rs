@@ -1325,7 +1325,7 @@ impl TransactionCommit<&Branch> {
             && stack.found()
         {
             stack.reread(base.as_ref(), env).await?;
-            stack.scheduled.store(true, Ordering::Release);
+            stack.scheduled.set();
         }
 
         // Version-keyed memos are batch-local (see the field docs on

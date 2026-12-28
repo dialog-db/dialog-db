@@ -3,6 +3,9 @@
 
 use dialog_corpus::DialogCorpusError;
 
+use dialog_query::rule::canonical::Trigger;
+use dialog_query::rule::statement::{RuleFact, index_attrs};
+
 use super::behind::{LOG, commit_without, root};
 use super::once::{NEXT, go_on, minted_as};
 use super::*;
@@ -341,6 +344,24 @@ async fn lacking<S: PeerSpace>(
 }
 
 /// `changes` as written into `layer`, or into the primary.
+/// What `(uninstall rule:…)` writes of a rule `gone` takes back: it takes the
+/// facts the rule is found by and leaves its body.
+fn uninstalled(gone: &Changes) -> Changes {
+    let found_by = index_attrs();
+    let mut changes = Changes::new();
+    for (of, the, change) in gone.iter() {
+        if found_by.contains(the) {
+            let found = RuleFact {
+                the: the.clone(),
+                of: of.clone(),
+                is: change.value().clone(),
+            };
+            found.retract(&mut changes);
+        }
+    }
+    changes
+}
+
 fn placed(layer: &str, changes: Changes) -> Result<Changes> {
     Ok(match layer {
         PRIMARY => changes,
@@ -389,7 +410,13 @@ async fn withdrawn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
     for (why, block, fault) in waits_for {
         let away = [(block, fault)];
         for holder in [PRIMARY, LOG] {
-            for how in ["taken-back", "replaced", "by-a-peer", "by-a-peer-alone"] {
+            for how in [
+                "taken-back",
+                "uninstalled",
+                "replaced",
+                "by-a-peer",
+                "by-a-peer-alone",
+            ] {
                 // What a peer writes into a layer arrives with the layer, and
                 // nothing is retracted from one while another does not read
                 // (see `refuses_apart`).
@@ -429,6 +456,7 @@ async fn withdrawn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> R
                 } else {
                     let changes = match how {
                         "replaced" => replaced.clone(),
+                        "uninstalled" => uninstalled(&gone),
                         _ => gone.clone(),
                     };
                     let changes = placed(holder, changes)?;
@@ -1043,7 +1071,105 @@ async fn ends<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<S>)
     Ok(())
 }
 
+/// An effect taken out while it waits, whether with its body or by an
+/// uninstall that leaves it, waits no more. Written again it starts over, as a
+/// new effect does: it runs over all that is stored then, and once.
+async fn uninstalls<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let whole = effect(None, None)?;
+    let (mut held, mut gone) = (Changes::new(), Changes::new());
+    whole.clone().assert(&mut held);
+    whole.clone().retract(&mut gone);
+    let named = |listed: Vec<WaitingEffect>| -> Vec<Option<Entity>> {
+        let effects = listed.into_iter().map(|it| it.effect);
+        effects.filter(Option::is_some).collect()
+    };
+    for (body, takes) in [("body", gone.clone()), ("uninstall", uninstalled(&gone))] {
+        for when in ["away", "back", "together", "never"] {
+            let case = &format!("{body}-{when}");
+            let branch = holding(&repo, &operator, case, vec![whole.clone()], &minted).await?;
+            stacked!(branch, &operator, done(&["doc:1"])?);
+            assert_eq!(
+                fired(&branch, &operator).await?,
+                [row("doc:1", "a")],
+                "{case}"
+            );
+            let away = [(root(&minted), Fault::Away)];
+            commit_without(&repo, &operator, case, &away, done(&["doc:2"])?).await?;
+            let listed = named(waiting(&repo, &operator, case, &away).await?);
+            assert_eq!(listed, [Some(whole.this())], "{case}");
+            commit_without(&repo, &operator, case, &away, takes.clone()).await?;
+            let taken = named(waiting(&repo, &operator, case, &away).await?);
+            assert_eq!(taken, [], "{case}: listed");
+            if when == "away" {
+                branch.refresh(&operator).await?;
+                alone!(branch, &operator, held.clone());
+            }
+            HeldCaches::of(&operator).clear();
+            branch.refresh(&operator).await?;
+            let all = [row("doc:1", "a"), row("doc:2", "a")];
+            let first = fired(&branch, &operator).await?;
+            match when {
+                "away" => assert_eq!(first, all, "{case}: written again"),
+                _ => assert_eq!(first, NONE, "{case}: out of force"),
+            }
+            if when == "back" {
+                assert_eq!(after(&branch, &operator).await?, [NONE, NONE], "{case}");
+            }
+            if when == "back" || when == "together" {
+                stacked!(branch, &operator, held.clone());
+                assert_eq!(
+                    fired(&branch, &operator).await?,
+                    all,
+                    "{case}: written again"
+                );
+            }
+            assert_eq!(
+                after(&branch, &operator).await?,
+                [NONE, NONE],
+                "{case}: once"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An effect fires on whichever fact completes its row, so one completed while
+/// a layer is away, by the fact it is not named for, fires once it is back.
+async fn completed<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let both = ["cmd/done".to_string(), "doc/title".to_string()];
+    let either = effect(None, None)?.labeled(Label {
+        trigger: Trigger::new(both),
+    })?;
+    for (case, faults) in [
+        ("here", vec![]),
+        ("away", vec![(root(&minted), Fault::Away)]),
+    ] {
+        let effects = vec![either.clone()];
+        let branch = holding(&repo, &operator, case, effects, &minted).await?;
+        let title = write(PRIMARY, "doc/title", "doc:4", "a")?;
+        for changes in [done(&["doc:4"])?, title] {
+            commit_without(&repo, &operator, case, &faults, changes).await?;
+        }
+        HeldCaches::of(&operator).clear();
+        branch.refresh(&operator).await?;
+        let mut fires = vec![fired(&branch, &operator).await?];
+        fires.extend(after(&branch, &operator).await?);
+        assert_eq!(fires.concat(), [row("doc:4", "a")], "{case}: {fires:?}");
+    }
+    Ok(())
+}
+
 on_both_providers! {
+    completed:
+        it_fires_what_was_completed_while_a_layer_was_away_on_a_volatile_replica,
+        it_fires_what_was_completed_while_a_layer_was_away_on_a_filesystem_replica;
+    uninstalls:
+        it_starts_an_uninstalled_effect_over_on_a_volatile_replica,
+        it_starts_an_uninstalled_effect_over_on_a_filesystem_replica;
     ends:
         it_finds_what_waits_after_a_writer_that_ended_on_a_volatile_replica,
         it_finds_what_waits_after_a_writer_that_ended_on_a_filesystem_replica;

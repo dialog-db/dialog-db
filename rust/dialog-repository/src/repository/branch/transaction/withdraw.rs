@@ -130,7 +130,7 @@ pub(crate) async fn withdraw_uninstalled_rules(
     source: &Source,
     entities: &[Entity],
     changes: &mut Changes,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<(), CommitError> {
     let body: &Relation = &SOURCE;
     for entity in entities {
@@ -183,7 +183,11 @@ pub(crate) async fn withdraw_uninstalled_rules(
 /// Where `rule` may be stored: its entity, and each entity indexed as
 /// concluding what it concludes, by the name its concept has now or had in an
 /// earlier release.
-async fn places(source: &Source, env: &Erased, rule: &Decoded) -> Result<Vec<Entity>, CommitError> {
+async fn places(
+    source: &Source,
+    env: &Erased<'_>,
+    rule: &Decoded,
+) -> Result<Vec<Entity>, CommitError> {
     let mut places = vec![rule.identity()];
     let mut facts = Changes::new();
     rule.assert_into(&mut facts);
