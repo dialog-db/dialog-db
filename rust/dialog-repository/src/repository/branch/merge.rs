@@ -35,7 +35,7 @@ use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::memory::{Publish, Resolve};
 
-use super::context::{Known, Whose, held, own_count, published_context};
+use super::context::{Known, Whose, held, own_count, published_context, recalled};
 use super::repair::repaired;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
@@ -106,11 +106,12 @@ where
                 .map_err(CommitError::from),
         )?;
         branch.load_dropped();
-        let Some(Known { context, sound }) = context else {
+        let Some(known) = context else {
             // A head minted before heads carried their context: its
             // ancestry is not known without a walk, so it is not merged.
             return Err(lost.into());
         };
+        let Known { context, sound, .. } = recalled(known, &theirs, &subject, store).await?;
         if context.observes(&mine.version()) {
             // The winner already holds this version: the same writer raced
             // itself, and the edition this commit minted is taken.

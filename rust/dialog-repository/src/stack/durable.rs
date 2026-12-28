@@ -109,12 +109,12 @@ use dialog_corpus::history::{
     CausalityCache, Context, ContextCache, Edition, REVISION_ATTRIBUTE, RevisionRecord,
     TreeHistory, Version, novelty,
 };
-use dialog_corpus::merge::{history_scope, screen_history, unacquainted};
+use dialog_corpus::merge::{screen_history, unacquainted};
 use dialog_corpus::tree::{CorpusNode, WriteScope, fetch_spilled};
 use dialog_corpus::{
-    ArchiveDelta, AttributeKey, AttributeKeyPart, Changes, Datum, DialogCorpusError, Entity,
-    EntityKey, EntityKeyPart, Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _,
-    Update as _, Value, make_reference,
+    ArchiveDelta, AttributeKey, AttributeKeyPart, Changes, DialogCorpusError, Entity, EntityKey,
+    EntityKeyPart, Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _, Update as _,
+    Value, make_reference,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveScope;
@@ -122,12 +122,10 @@ use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::blob::{Import as BlobImport, Load as BlobLoad, Read as BlobRead};
 use dialog_effects::memory::Resolve;
-use dialog_search_tree::{
-    Change, DialogSearchTreeError, NodeBody, NoveltyOp, Prefetch, Wanted, nodes,
-};
+use dialog_search_tree::{DialogSearchTreeError, NodeBody, NoveltyOp, nodes};
 use dialog_storage::DialogStorageError;
 use futures_util::future::{join, join_all, try_join};
-use futures_util::{StreamExt as _, pin_mut, stream};
+use futures_util::{StreamExt as _, TryFutureExt as _, stream};
 use parking_lot::RwLock;
 
 use dialog_capability::Fork;
@@ -136,7 +134,9 @@ use dialog_capability::identity::Fields;
 use crate::placement::{
     Pointer, SetAsideLayer, branch_revision_attr, branch_tree_attr, layer_type_attr, tree_value,
 };
-use crate::repository::branch::context::{Known, full_context, held};
+use crate::repository::branch::context::{
+    Known, covering_records, full_context, held, record_covered,
+};
 use crate::repository::branch::repair::repaired;
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
@@ -2134,43 +2134,6 @@ pub(crate) async fn integrate_difference(
     from(Some(&empty), ours).await
 }
 
-/// The history records of `tree` that cover a claim, a retraction's or a
-/// replacement's, where the head it is of may have seen more than `known`
-/// says. None where it says all: nothing is read.
-async fn covering_records(
-    empty: &Index,
-    tree: &Index,
-    known: &Known,
-    store: &dyn TreeEnv,
-) -> Result<Vec<Change<Key, State<Datum>>>, CommitError> {
-    let mut found = Vec::new();
-    if known.sound {
-        return Ok(found);
-    }
-    let scope = history_scope();
-    let (prefetch, wanted) = (Prefetch::Eager, Wanted::Difference);
-    let records = empty.compare_within(tree, &scope, &store, &store, prefetch, wanted);
-    pin_mut!(records);
-    while let Some(change) = records.next().await {
-        let change = change?;
-        if !covered_by(&change).is_empty() {
-            found.push(change);
-        }
-    }
-    Ok(found)
-}
-
-/// The versions of the claims that the record `change` adds covers.
-fn covered_by(change: &Change<Key, State<Datum>>) -> &[Version] {
-    match change {
-        Change::Add(entry) => match &entry.value {
-            State::Added(datum) => &datum.supersedes,
-            _ => &[],
-        },
-        _ => &[],
-    }
-}
-
 /// Merge `theirs` into `ours`, two revisions of one durable layer, as a
 /// branch pull merges an upstream head into its own: the side that has
 /// seen the other stands; otherwise every claim and record `theirs`
@@ -2239,9 +2202,15 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
         }
     };
     let covering = try_join(
-        Box::pin(covering_records(&empty, &own, &ours_context, store)),
-        Box::pin(covering_records(&empty, &upstream, &theirs_context, store)),
-    );
+        Box::pin(covering_records(&subject, &own, &ours_context, store)),
+        Box::pin(covering_records(
+            &subject,
+            &upstream,
+            &theirs_context,
+            store,
+        )),
+    )
+    .map_err(CommitError::from);
     let (integrated, (covering, named)) = Box::pin(try_join(merging, covering)).await?;
     let Integrated {
         mut merged,
@@ -2255,12 +2224,7 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
         // a record of either covers, whose writer the side had seen.
         context.merge(&theirs_context.context);
         for (records, head) in [(&covering, &ours), (&named, &theirs)] {
-            for version in records.iter().flat_map(covered_by) {
-                // A head has seen nothing of an edition above its own.
-                if version.edition <= head.version().edition {
-                    context.record(*version);
-                }
-            }
+            record_covered(&mut context, records, head);
         }
     }
     if !covering.is_empty() {
@@ -2310,6 +2274,7 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     let known = Known {
         context,
         sound: true,
+        told: true,
     };
     Ok((revision, known))
 }

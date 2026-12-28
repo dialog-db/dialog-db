@@ -29,7 +29,7 @@ use futures_util::{TryStreamExt as _, poll, stream};
 use tracing::warn;
 
 use super::context::{
-    Known, Whose, full_context, head_observes, held, own_count, published_context, rival,
+    Known, Whose, full_context, head_observes, held, own_count, published_context, recalled, rival,
 };
 use super::fetch::examine_one;
 use super::migrate::aligned;
@@ -646,6 +646,7 @@ async fn mended<Env: ResolveEnv>(branch: &Branch, env: &Env) -> Result<Option<Me
     if known.sound {
         return Ok(None);
     }
+    let known = recalled(known, &local, &subject, store).await?;
     let tree = Index::at(subject.clone(), NodeHash::from(*local.tree.hash()));
     let mut tree = repaired(&subject, tree, &local, &known.context, store, env).await?;
     let authority = Identify.perform(env).await?;
@@ -837,8 +838,9 @@ async fn reconcile<'a, Env: ResolveEnv>(
             match &local_revision {
                 Some(revision) => {
                     let history = branch.history(env);
-                    let mut known =
+                    let known =
                         full_context(revision, &contexts, &subject, &store, &history).await?;
+                    let mut known = recalled(known, revision, &subject, store).await?;
                     if let Some(doubts) = &ours_doubted {
                         known.context = Arc::new(doubts.believed(&known.context));
                     }
@@ -847,6 +849,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 None => Ok(Known {
                     context: Arc::new(Context::new()),
                     sound: true,
+                    told: true,
                 }),
             }
         };
@@ -974,7 +977,11 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // minted before heads carried a context, for which the paths that
         // compare contexts are skipped.
         let upstream_context = || async {
-            published_context(&upstream_revision, whose, &contexts, &subject, &store).await
+            let head = &upstream_revision;
+            match published_context(head, whose, &contexts, &subject, &store).await? {
+                Some(known) => recalled(known, head, &subject, store).await.map(Some),
+                None => Ok(None),
+            }
         };
 
         // Fast-forward adoption: we have no novelty of our own (our tree is
@@ -1026,6 +1033,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
         let Known {
             context: local_context,
             sound,
+            told,
         } = local_context().await?;
 
         // A side whose region does not hold its context gives the merges a
@@ -1046,6 +1054,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             _ => local_index,
         };
         let upstream_sound = upstream_known.as_ref().is_none_or(|known| known.sound);
+        let both_told = told && upstream_known.as_ref().is_none_or(|known| known.told);
         let upstream_tree = match &upstream_known {
             Some(known) if !known.sound => {
                 let (head, context) = (&upstream_revision, &known.context);
@@ -1171,8 +1180,10 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // leaf descent, before the integrate can begin. This is the
         // shape of a device joining an account it was seeded apart
         // from. Decided from the two watermarks; an upstream that
-        // published no watermark is screened as before.
-        let unacquainted = doubts.is_none()
+        // published no watermark is screened as before, and so is a side
+        // whose watermark may leave out an origin.
+        let unacquainted = both_told
+            && doubts.is_none()
             && upstream_context
                 .as_deref()
                 .is_some_and(|theirs| merge::unacquainted(&local_context, theirs));

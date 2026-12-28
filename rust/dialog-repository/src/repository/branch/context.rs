@@ -19,12 +19,15 @@ use dialog_corpus::history::{
     Context, ContextCache, Held, History, Origin, RevisionRecord, TreeHistory, Version, Watermark,
     context_of, region_entry, region_in, region_writes,
 };
+use dialog_corpus::merge::history_scope;
 use dialog_corpus::{Datum, DialogCorpusError, Key, State, context_entry};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
-use dialog_search_tree::Cache;
+use dialog_search_tree::{Cache, Change, Prefetch, Wanted};
+use futures_util::{StreamExt as _, pin_mut};
 use tracing::warn;
 
+use crate::repository::archive::TreeEnv;
 use crate::repository::branch::dropped::Dropped;
 use crate::{Index, Revision, Upstream};
 
@@ -43,6 +46,10 @@ pub(crate) struct Known {
     /// out from its records: a tree minted from that one starts from its
     /// repair (see [`repaired`](super::repair::repaired)).
     pub(crate) sound: bool,
+    /// Whether it is all the head has seen. Otherwise the records did not lead
+    /// to the end of the ancestry, and a writer may be left out that the head
+    /// had seen (see [`recalled`]).
+    pub(crate) told: bool,
 }
 
 /// Whose head a context is read of.
@@ -102,12 +109,14 @@ where
         return Ok(Some(Known {
             context,
             sound: true,
+            told: true,
         }));
     }
     let known = match head.inline_context() {
         Some(context) => Known {
             context: Arc::new(context.clone().believed_of(head.edition)),
             sound: true,
+            told: true,
         },
         None if !head.region => return Ok(None),
         None => {
@@ -166,6 +175,7 @@ where
                 return Ok(Known {
                     context: Arc::new(context),
                     sound: true,
+                    told: true,
                 });
             }
             Err(error) => error.to_string(),
@@ -216,6 +226,7 @@ where
     Ok(Known {
         context: Arc::new(context),
         sound: false,
+        told: !unknown,
     })
 }
 
@@ -343,7 +354,83 @@ where
         None => Ok(Known {
             context: contexts.context_of(&head.version(), history).await?,
             sound: true,
+            told: true,
         }),
+    }
+}
+
+/// `known`, the context of `head`, with the writers that the records of its
+/// tree tell of where its ancestry does not.
+///
+/// Whoever retracted or replaced a claim had seen its writer up to there. A
+/// head that leaves that writer out takes the claim for new where another side
+/// still holds it, and what was retracted comes back. Only a head whose
+/// context is not all [`told`](Known::told) is read for that: the records of
+/// its history, once, and the head a merge mints says it all again.
+pub(crate) async fn recalled(
+    mut known: Known,
+    head: &Revision,
+    subject: &Subject,
+    store: &dyn TreeEnv,
+) -> Result<Known, DialogCorpusError> {
+    if known.told {
+        return Ok(known);
+    }
+    let tree = Index::at(subject.clone(), NodeHash::from(*head.tree.hash()));
+    let records = covering_records(subject, &tree, &known, store).await?;
+    record_covered(Arc::make_mut(&mut known.context), &records, head);
+    Ok(known)
+}
+
+/// The history records of `tree` that cover a claim, a retraction's or a
+/// replacement's, where the head it is of may have seen more than `known`
+/// says. None where it says all: nothing is read.
+pub(crate) async fn covering_records(
+    subject: &Subject,
+    tree: &Index,
+    known: &Known,
+    store: &dyn TreeEnv,
+) -> Result<Vec<Change<Key, State<Datum>>>, DialogCorpusError> {
+    let mut found = Vec::new();
+    if known.sound {
+        return Ok(found);
+    }
+    let empty = Index::empty_in(subject.clone());
+    let scope = history_scope();
+    let (prefetch, wanted) = (Prefetch::Eager, Wanted::Difference);
+    let records = empty.compare_within(tree, &scope, &store, &store, prefetch, wanted);
+    pin_mut!(records);
+    while let Some(change) = records.next().await {
+        let change = change?;
+        if !covered_by(&change).is_empty() {
+            found.push(change);
+        }
+    }
+    Ok(found)
+}
+
+/// Record in `context` what `records`, those of `head`'s tree, cover.
+pub(crate) fn record_covered(
+    context: &mut Context,
+    records: &[Change<Key, State<Datum>>],
+    head: &Revision,
+) {
+    for version in records.iter().flat_map(covered_by) {
+        // A head has seen nothing of an edition above its own.
+        if version.edition <= head.edition {
+            context.record(*version);
+        }
+    }
+}
+
+/// The versions of the claims that the record `change` adds covers.
+fn covered_by(change: &Change<Key, State<Datum>>) -> &[Version] {
+    match change {
+        Change::Add(entry) => match &entry.value {
+            State::Added(datum) => &datum.supersedes,
+            _ => &[],
+        },
+        _ => &[],
     }
 }
 
@@ -513,10 +600,12 @@ where
     let Known {
         context: before,
         sound,
+        ..
     } = match remembered {
         Some(context) => Known {
             context,
             sound: true,
+            told: true,
         },
         None => full_context(parent, contexts, subject, store, &history()).await?,
     };

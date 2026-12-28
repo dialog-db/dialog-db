@@ -2095,6 +2095,118 @@ async fn it_merges_layers_that_both_hide_a_writer_on_the_filesystem() -> Result<
     Ok(())
 }
 
+/// Schedules in which a merge with a damaged side brought back what was
+/// retracted, each for a cause of its own, with what everyone reads at the
+/// end. The replicas are `a`, `b` and `c`. A step is a replica and what it
+/// does: `a+x` writes the note `x`, `a-x` retracts it, `a>` delivers, `a<`
+/// syncs, and `a?b` damages `a`'s layer so that nothing in it says that it has
+/// seen the writer `b` ([`malform_layer`]). `*` syncs all until they rest, as
+/// they do at the end.
+const DAMAGED: [(&str, &str, &str); 4] = [
+    (
+        "our own retraction is of a writer our context leaves out",
+        "c+c1 c+c2 c+c3 b+b1 * a-c1 a+a1 a?c b-c2 b+b2 b?c a> b<",
+        "a1 b1 b2 c3",
+    ),
+    (
+        "the two sides met, and their contexts name no writer in common",
+        "c+c1 c+c2 * a-c1 a+a1 b-c2 b+b1 b?c b> a<",
+        "a1 b1",
+    ),
+    (
+        "the merged context leaves out what their side had seen",
+        "b+b1 b> a< a+a1 c+c1 c< c+c2 c?b c> b< b-c2 c+c3 c+c4 c< b+b2 b?a",
+        "a1 b1 b2 c1 c3 c4",
+    ),
+    (
+        "only the record of the retraction names the writer",
+        "c+c1 c> a< b+b1 a+a1 b> a< c+c2 c> a?b a-b1 a?c c< b+b2 c+c3 b-b2 a<",
+        "a1 c1 c2 c3",
+    ),
+];
+
+async fn damaged_schedule<S: PeerSpace>(
+    (cause, steps, expected): (&str, &str, &str),
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<Vec<String>> {
+    let repository = repository(seed, operator, profile).await?;
+    let mut replicas = replicas(operator, &repository, 3).await?;
+    let mut origins: [Option<Origin>; 3] = [None; 3];
+    let at = |name: char| "abc".find(name).expect("a replica");
+    for step in steps.split(' ') {
+        if step == "*" {
+            quiesce(&replicas, operator).await?;
+            continue;
+        }
+        let mut read = step.chars();
+        let one = at(read.next().expect("a replica"));
+        let does = read.next().expect("what it does");
+        let of = read.as_str();
+        match does {
+            '+' => {
+                replicas[one].write(operator, of).await?;
+                let stands = replicas[one].stack.pointed(&notes());
+                origins[one] = stands.map(|stands| stands.origin());
+            }
+            '-' => replicas[one].retract(operator, of).await?,
+            '>' => replicas[one].deliver(operator).await?,
+            '<' => replicas[one].sync(operator).await?,
+            '?' => {
+                let hidden = origins[at(of.chars().next().expect("a writer"))];
+                malform_layer(&replicas[one], operator, hidden).await?;
+                let branch = repository.branch(replicas[one].name.as_str()).open();
+                let branch = branch.perform(operator).await?;
+                replicas[one].stack = branch.stack().perform(operator).await?;
+            }
+            _ => unreachable!("{step} is no step"),
+        }
+    }
+    quiesce(&replicas, operator).await?;
+    let expected: Vec<String> = expected.split(' ').map(str::to_string).collect();
+    let wrong = misreads(&replicas, &repository, operator, &expected).await?;
+    let wrong = wrong.into_iter();
+    Ok(wrong
+        .map(|wrong| format!("seed {}, {cause}: {wrong}", seed.value()))
+        .collect())
+}
+
+#[dialog_common::test]
+async fn it_brings_back_nothing_retracted_beside_a_damaged_layer() -> Result<()> {
+    let mut wrong = Vec::new();
+    for schedule in DAMAGED {
+        for value in 0..4 {
+            let seed = Seed::new(value);
+            let _entropy = seed.entropy();
+            let (operator, profile) = seed.session_with_peer().await;
+            wrong.extend(damaged_schedule(schedule, &seed, &operator, &profile).await?);
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// [`it_brings_back_nothing_retracted_beside_a_damaged_layer`] on the
+/// filesystem provider. Native only: the filesystem provider is the native
+/// one; the browser runs the other.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_brings_back_nothing_retracted_beside_a_damaged_layer_on_the_filesystem() -> Result<()> {
+    let mut wrong = Vec::new();
+    for schedule in DAMAGED {
+        for value in 0..4 {
+            let seed = Seed::new(value);
+            let _entropy = seed.entropy();
+            let root = tempfile::tempdir()?;
+            let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+            wrong.extend(damaged_schedule(schedule, &seed, &operator, &profile).await?);
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// Two replicas merge each other's layer at the same moment, a third takes
 /// the lesser merge before its writer settles on the greater, and both
 /// write on what they hold. Every history that comes of it holds the

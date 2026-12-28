@@ -20,6 +20,7 @@ use dialog_corpus::{
 };
 use dialog_effects::authority::Attest;
 use dialog_peer::PeerSpace;
+use dialog_peer::helpers::test_session_with_peer;
 use futures_util::stream;
 use ipld_core::ipld::Ipld;
 use std::collections::BTreeMap;
@@ -28,6 +29,7 @@ use super::context::region_agrees;
 #[cfg(not(target_arch = "wasm32"))]
 use super::twin_tests::directory;
 use super::twin_tests::{Disk, Replica, World, note, volatile};
+use crate::helpers::test_repo;
 use crate::repository::archive::{erased, persist};
 use crate::{
     Download, Index, PullError, PushError, RepositoryMemoryExt as _, Revision, TreeReference,
@@ -399,6 +401,199 @@ async fn it_goes_on_from_an_adopted_head_nothing_tells_the_context_of() -> Resul
                 let all = ["base", "more", "ours", "sound", "theirs"];
                 assert_eq!(replica.notes().await?, all, "{case}");
             }
+        }
+    }
+    Ok(())
+}
+
+/// A writer's note is retracted on one side of a merge, and the head we adopted
+/// from a peer neither says that it had seen the writer nor holds a record that
+/// tells: the note stays retracted. Ours to retract, before we adopt the head,
+/// or the sound side's.
+///
+/// `Malformed::Missing` is left out. The first commit on that head writes the
+/// one entry whose absence can be told, and a context that lacks another writer
+/// is then like any other. A merge of a head we have seen is left out as well:
+/// it brings nothing, so nothing mends ours, and others set it aside until one
+/// of them writes.
+async fn hidden_retraction_holds<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
+    disk: F,
+) -> Result<()> {
+    let mut wrong = Vec::new();
+    let cases = [Malformed::Count, Malformed::Key]
+        .into_iter()
+        .flat_map(|how| DAMAGED.map(|forged| (how, forged)))
+        .flat_map(|(how, forged)| {
+            [Retracts::Us, Retracts::Peer].map(|retracts| (how, forged, retracts))
+        });
+    for (how, forged, retracts) in cases {
+        for (ours, theirs) in [(1, 1), (1, 6), (6, 1), (6, 6)] {
+            let case = format!("{how:?}, {forged:?}, {retracts:?}, {ours} and {theirs}");
+            let world = World::new(2).await?;
+            let writer = world.replica("writer", disk().await?).await?;
+            let peer = world.replica("peer", disk().await?).await?;
+            let us = world.replica("us", disk().await?).await?;
+            let sound = world.replica("sound", disk().await?).await?;
+            writer.write("gone").await?;
+            let hidden = writer.head()?.version();
+            writer.push(0).await?;
+            peer.pull(0).await?;
+            sound.pull(0).await?;
+            match retracts {
+                Retracts::Us => peer.retract("gone").await?,
+                Retracts::Peer => sound.retract("gone").await?,
+            }
+            peer.write("peer").await?;
+            peer.forget(hidden, forged).await?;
+            let entry = context_key(&hidden.origin);
+            peer.replant(vec![], vec![entry]).await?;
+            peer.malform(how).await?;
+            peer.push(0).await?;
+
+            us.pull(0).await?;
+            let mut all = us.write_all("ours", ours).await?;
+            all.extend(sound.write_all("theirs", theirs).await?);
+            all.push("peer".into());
+            all.sort();
+            sound.push(1).await?;
+            us.sync(1).await?;
+            sound.sync(1).await?;
+            us.sync(1).await?;
+            for (name, replica) in [("us", &us), ("sound", &sound)] {
+                let notes = replica.notes().await?;
+                if notes != all {
+                    wrong.push(format!("{case}: {name} reads {notes:?}, not {all:?}"));
+                }
+            }
+        }
+    }
+    let count = wrong.len();
+    assert!(wrong.is_empty(), "{count} wrong:\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_retraction_of_a_writer_the_adopted_head_hides() -> Result<()> {
+    hidden_retraction_holds(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_keeps_a_retraction_of_a_writer_the_adopted_head_hides`
+/// pins the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_retraction_of_a_hidden_writer_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    hidden_retraction_holds(async || directory(&root).await).await
+}
+
+/// A pull that sets a head aside mints a sound one on top of ours, where ours
+/// is damaged too. That one is believed from then on, so it says that it has
+/// seen a writer whom only the record of a retraction names, and the note that
+/// was retracted stays so where a sound side still holds it.
+async fn mended_head_tells<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(disk: F) -> Result<()> {
+    let cases = [Malformed::Count, Malformed::Key]
+        .into_iter()
+        .flat_map(|how| DAMAGED.map(|forged| (how, forged)));
+    for (how, forged) in cases {
+        let case = format!("{how:?}, {forged:?}");
+        let world = World::new(3).await?;
+        let writer = world.replica("writer", disk().await?).await?;
+        let peer = world.replica("peer", disk().await?).await?;
+        let us = world.replica("us", disk().await?).await?;
+        let sound = world.replica("sound", disk().await?).await?;
+        writer.write("gone").await?;
+        let hidden = writer.head()?.version();
+        writer.push(0).await?;
+        peer.pull(0).await?;
+        sound.pull(0).await?;
+        peer.retract("gone").await?;
+        peer.write("peer").await?;
+        peer.forget(hidden, forged).await?;
+        let entry = context_key(&hidden.origin);
+        peer.replant(vec![], vec![entry]).await?;
+        peer.malform(how).await?;
+        peer.push(0).await?;
+        us.pull(0).await?;
+        assert!(!us.region().await?.malformed.is_empty(), "{case}: adopted");
+
+        let other = world.replica("other", disk().await?).await?;
+        other.pull(0).await?;
+        other.write("other").await?;
+        other.push(1).await?;
+        us.write("ours").await?;
+        us.pull(1).await?;
+        assert_eq!(us.branch.heads_set_aside().len(), 1, "{case}");
+        let region = us.region().await?;
+        assert!(region.malformed.is_empty(), "{case}: {region:?}");
+        assert!(region.context.observes(&hidden), "{case}: {region:?}");
+
+        sound.write("theirs").await?;
+        sound.push(2).await?;
+        us.sync(2).await?;
+        sound.sync(2).await?;
+        for replica in [&us, &sound] {
+            assert_eq!(replica.notes().await?, ["ours", "peer", "theirs"], "{case}");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_names_a_hidden_writer_in_the_head_that_mends_a_damaged_one() -> Result<()> {
+    mended_head_tells(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_names_a_hidden_writer_in_the_head_that_mends_a_damaged_one`
+/// pins the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_names_a_hidden_writer_in_the_head_that_mends_one_on_a_filesystem_replica() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    mended_head_tells(async || directory(&root).await).await
+}
+
+/// The same for the head that a commit mints which lost the race to a damaged
+/// one, and was merged with it.
+#[dialog_common::test]
+async fn it_names_a_hidden_writer_in_the_head_a_lost_race_mints() -> Result<()> {
+    for how in [Malformed::Count, Malformed::Key] {
+        for forged in DAMAGED {
+            let case = format!("{how:?}, {forged:?}");
+            let (session, peer) = test_session_with_peer().await;
+            let repository = test_repo(&session, &peer).await;
+            let draft = repository.branch("draft").open().perform(&peer).await?;
+            let commit = draft.commit(stream::iter(vec![note("gone")?]));
+            let hidden = commit.perform(&peer).await?.version();
+            let branch = repository.branch("main").open().perform(&session).await?;
+            let pull = branch.pull(Download::MinimalRanges).from(&draft);
+            pull.perform(&session).await?;
+            let late = repository.branch("main").open().perform(&peer).await?;
+
+            let us = Replica {
+                session,
+                branch,
+                remotes: vec![],
+            };
+            us.retract("gone").await?;
+            us.forget(hidden, forged).await?;
+            let entry = context_key(&hidden.origin);
+            us.replant(vec![], vec![entry]).await?;
+            us.malform(how).await?;
+            let commit = late.commit(stream::iter(vec![note("late")?])).merge();
+            commit.perform(&peer).await?;
+
+            us.branch.refresh(&us.session).await?;
+            let region = us.region().await?;
+            assert!(region.malformed.is_empty(), "{case}: {region:?}");
+            assert!(region.context.observes(&hidden), "{case}: {region:?}");
+            let commit = draft.commit(stream::iter(vec![note("theirs")?]));
+            commit.perform(&peer).await?;
+            let pull = us.branch.pull(Download::MinimalRanges).from(&draft);
+            pull.perform(&us.session).await?;
+            assert_eq!(us.notes().await?, ["late", "theirs"], "{case}");
         }
     }
     Ok(())
