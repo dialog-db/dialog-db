@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::Error;
-use crate::primitive::{QUASIQUOTE, QUOTE};
+use crate::primitive::QUASIQUOTE;
 use crate::supplied;
 use crate::syntax::{Parameters, Syntax};
 use crate::written::{Path, Segment};
@@ -43,7 +43,7 @@ fn found_form() -> Syntax {
 
 /// Whether `item` asks for the form of a definition the branch stores,
 /// `(?def :syntax ?form)`.
-fn asks_stored(item: &Syntax) -> bool {
+pub(crate) fn asks_stored(item: &Syntax) -> bool {
     super::fact_parts(item)
         .is_some_and(|(_, relation, _)| relation.as_label() == Some(crate::supplied::SYNTAX))
 }
@@ -54,7 +54,7 @@ fn asks_stored(item: &Syntax) -> bool {
 /// A form in the place of `?form` says which definitions are asked for.
 /// `` `(effect (_ :todo/toggle! _) ... _) `` is a pattern, read as one of
 /// `:syntax-form` is: `_` and `... _` take anything, and a variable takes
-/// what stands there. `'(effect …)` is the one definition that form is.
+/// what stands there ([`supplied::asked`]).
 fn stored_definition(tree: &Syntax) -> Result<Syntax, Error> {
     if super::applied_layer(tree).is_some() {
         return Err(Error::Refused(format!(
@@ -66,31 +66,22 @@ fn stored_definition(tree: &Syntax) -> Result<Syntax, Error> {
         Error::Refused(format!(
             "{tree}: `:syntax` gives a definition's form to a variable, `(?def :syntax ?form)`, \
              or finds those a pattern fits, `` (?def :syntax `(effect (_ :todo/toggle! _) ... \
-             _)) ``, or the one a form is, `(?def :syntax '(effect …))`"
+             _)) ``"
         ))
     };
     let Some((Some(of), _, asked)) = super::fact_parts(tree) else {
         return Err(shape());
     };
     let mut terms = BTreeMap::from([("of".to_string(), of.clone())]);
-    let quoted = |word| super::wrapped(&asked, word);
-    if let Some(pattern) = quoted(QUASIQUOTE) {
-        left_out(tree, pattern)?;
+    if let Some(pattern) = super::wrapped(&asked, QUASIQUOTE) {
+        supplied::asked::read(pattern)?;
         let found = (supplied::parts(pattern).into_iter().enumerate())
             .map(|(at, name)| (super::keyword(&supplied::part(at)), Syntax::Variable(name)))
             .collect::<Vec<_>>();
-        terms.insert(
-            "like".into(),
-            Syntax::Constant(supplied::like(pattern, true)?),
-        );
+        terms.insert("like".into(), Syntax::Constant(pattern.value()?));
         if !found.is_empty() {
             terms.insert("found".into(), Syntax::Map(found));
         }
-    } else if let Some(form) = quoted(QUOTE) {
-        terms.insert(
-            "like".into(),
-            Syntax::Constant(supplied::like(form, false)?),
-        );
     } else if matches!(asked, Syntax::Variable(_) | Syntax::Blank) {
         terms.insert("is".into(), asked.clone());
     } else {
@@ -103,36 +94,6 @@ fn stored_definition(tree: &Syntax) -> Result<Syntax, Error> {
             terms,
         },
     ))
-}
-
-/// Refuses a variable of `pattern` under a key that may be left out,
-/// `{:by (option ?by)}`: a row of a `select` holds a value for each variable
-/// it names, and there would be none.
-fn left_out(tree: &Syntax, pattern: &Syntax) -> Result<(), Error> {
-    let under = |value: &Syntax| {
-        let (true, inner) = super::under_key(value) else {
-            return left_out(tree, value);
-        };
-        match supplied::parts(inner).pop_first() {
-            None => Ok(()),
-            Some(name) => Err(Error::Unsupported(format!(
-                "{tree}: ?{name} is under a key a form may leave out, and would have no value; \
-                 write `(option _)`, or the key without `option`"
-            ))),
-        }
-    };
-    let held = |part: &Syntax| left_out(tree, part);
-    match pattern {
-        Syntax::Map(entries) => entries.iter().try_for_each(|(_, value)| under(value)),
-        Syntax::Tuple(items) => items.iter().try_for_each(held),
-        Syntax::Application(operator, operand) => {
-            held(operator)?;
-            operand.items.iter().try_for_each(held)?;
-            operand.terms.values().try_for_each(under)
-        }
-        Syntax::Said(form, _) => held(form),
-        _ => Ok(()),
-    }
 }
 
 /// Lowers an infix supplied formula `({:text ?s} syntax-read {:at ?n :tree ?t})`
@@ -395,7 +356,12 @@ fn lowered(
     // The report of a group is no read of what it reports: the premises bind
     // that, and are checked as those of a rule are.
     let check_from = usize::from(projected.is_some() || reports_a_group(&operand.items));
-    let checked = &operand.items[check_from..];
+    let checked: Vec<Syntax> = (operand.items[check_from..].iter())
+        // A pattern of a definition reads nothing it names.
+        .filter(|item| !asks_stored(item))
+        .cloned()
+        .collect();
+    let checked = checked.as_slice();
     // What the premises say together, as in a rule: the checks of
     // `super::resolve::resolve`, what the first to refuse refuses said.
     let checks: [&dyn Fn() -> Vec<(Syntax, Error)>; 6] = [
@@ -416,8 +382,9 @@ fn lowered(
         let refused: Vec<Refusal> = check()
             .into_iter()
             .map(|(form, error)| {
-                let at = checked.iter().position(|item| *item == form);
-                let way = at.map(|at| vec![Segment::Item(at + check_from)]);
+                let at = operand.items.iter().skip(check_from);
+                let at = at.zip(check_from..).find(|(item, _)| **item == form);
+                let way = at.map(|(_, at)| vec![Segment::Item(at)]);
                 (way.unwrap_or_default(), error)
             })
             .collect();

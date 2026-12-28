@@ -17,7 +17,7 @@ use dialog_corpus::{Cardinality, Changes, Statement as _, Update as _, Value};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_notation::compiler::check;
-use dialog_notation::{Analyzer, answer};
+use dialog_notation::{Analyzer, answer, apply};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{
@@ -115,6 +115,16 @@ async fn costs(texts: &[String], layers: usize) -> Result<Vec<Cost>> {
 
 /// [`costs`], the GETs of each text's run failing, counted from 1.
 async fn costs_failing(texts: &[(&str, Range<u64>)], layers: usize) -> Result<Vec<Cost>> {
+    costs_over("", texts, layers).await
+}
+
+/// [`costs_failing`], the database holding what the document `stored` defines
+/// too.
+async fn costs_over(
+    stored: &str,
+    texts: &[(&str, Range<u64>)],
+    layers: usize,
+) -> Result<Vec<Cost>> {
     simulation::configure(None);
     let seed = Seed::new(1682);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -173,6 +183,13 @@ async fn costs_failing(texts: &[(&str, Range<u64>)], layers: usize) -> Result<Ve
         .perform(&operator)
         .await?;
     upstream.refresh(&operator).await?;
+    if !stored.is_empty() {
+        let mut analyzer = Analyzer::new()?;
+        let stored = check(&analyzer, stored);
+        assert_eq!(stored.refusals().next(), None);
+        apply(&mut analyzer, &upstream, &stored, &operator).await?;
+        upstream.refresh(&operator).await?;
+    }
     for layer in 1..layers {
         let layer: dialog_corpus::Entity = format!("memory:l{layer}").parse()?;
         upstream
@@ -315,6 +332,43 @@ async fn it_answers_many_selects_in_the_trips_of_the_slowest() -> Result<()> {
         }
     }
     assert_eq!(dearer, []);
+    Ok(())
+}
+
+/// A search of the stored definitions waits for no more trips than a select of
+/// one relation: their bodies are read beside the claims they are given by.
+#[tokio::test(start_paused = true)]
+async fn it_reads_definitions_beside_their_claims() -> Result<()> {
+    let _alone = simulation::counting().await;
+    const EFFECTS: usize = 200;
+    let stored = (0..EFFECTS).fold(claims(), |mut stored, at| {
+        let _ = writeln!(
+            stored,
+            "(effect (?t :k{at}/v ?x) (assert (?t :k{}/v ?x)))",
+            at + EFFECTS
+        );
+        stored
+    });
+    let texts = [
+        "(select (?t :k7/v* ?x))",
+        "(select (?def :syntax ?form))",
+        "(select (?def :syntax `(effect (_ :k7/v _) ... _)))",
+    ];
+    let runs = texts.map(|text| (text, 0..0));
+    let costs = costs_over(&stored, &runs, 1).await?;
+    let rows: Vec<usize> = (costs.iter())
+        .map(|cost| cost.answers.iter().flatten().count())
+        .collect();
+    assert!(rows[1] > EFFECTS, "{rows:?}");
+    assert_eq!(rows[2], 1);
+    for (text, cost) in texts.iter().zip(&costs).skip(1) {
+        assert!(
+            cost.trips <= costs[0].trips,
+            "{text}: {} trips, {} for a plain select",
+            cost.trips,
+            costs[0].trips
+        );
+    }
     Ok(())
 }
 

@@ -49,7 +49,7 @@ pub enum Binding<'t> {
 impl Binding<'_> {
     /// The binding owning what it took, each tree it borrowed copied:
     /// what outlives the tree matched.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "repository"))]
     pub fn into_owned(self) -> Binding<'static> {
         let owned = |tree: Cow<'_, Syntax>| Cow::Owned(tree.into_owned());
         match self {

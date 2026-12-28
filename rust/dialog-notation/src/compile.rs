@@ -1341,7 +1341,7 @@ pub(crate) fn label(key: &str) -> bool {
 
 /// The quoted form that says `value`, `'(app/greet ?who)`: `None` where no
 /// text reads back as the value.
-fn quoted(value: &Value) -> Option<Syntax> {
+pub(crate) fn quoted(value: &Value) -> Option<Syntax> {
     let form = Syntax::try_from(value).ok()?;
     let read = crate::read(&form.to_string()).ok()?;
     let [read] = read.as_slice() else {

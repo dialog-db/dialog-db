@@ -37,12 +37,20 @@ What this changes for you:
 - `'_` and `'...` in a pattern are a `_` and a `...` of the form itself. A
   macro's `:syntax-form` reads them so too. There, `'_` fitted any form after a
   quote, and `'... _` any quoted list.
-- A form after `'` finds the one definition it is, whatever its variables are
-  called.
-- A form given back, written in a document, is stored as the same definition.
+- A pattern is matched against the definition in full, so it is found as its
+  author wrote it: by either name of a relation, with a type written or left
+  out, and with a value tied by `=` or put in place. What no definition is
+  stored as, a use of a macro or an `@name`, is refused with the reason.
+- A form given back, written in a document, is saved as the same definition.
   Its variables are named anew, `?0`, since a stored rule keeps no names. A rule
   that concludes several relations, or reads one the database holds no claim of,
   is given as its primitive `deduce` or `induce`.
+- A few definitions no document says again, such as one whose head writes `5.0`.
+  Each is given as `(refusal "this is what is stored, and it can't be saved as
+  shown" (deduce …))`, and a pattern finds it like any other.
+- What is said of a definition, `@name` and `@description`, is stored beside it
+  and is not in its form. An edit reads it by the entity, and writes it on the
+  new one.
 - What a peer stored that is no definition is given as `(refusal "why")`, and
   the others are given as before.
 - `:syntax` in a rule, an effect or a write is refused, and so is a layer on it.

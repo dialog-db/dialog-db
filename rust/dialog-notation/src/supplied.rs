@@ -57,6 +57,7 @@
 //! analysis that resolves what the forms use through `Facts`, so that
 //! what it reads is the query's demand.
 
+pub(crate) mod asked;
 #[cfg(feature = "repository")]
 pub(crate) mod stored;
 
@@ -126,18 +127,6 @@ pub fn supply(env: &(impl dialog_common::Holds + ?Sized), analyzer: &Analyzer) {
 pub(crate) fn supply_stored(env: &(impl dialog_common::Holds + ?Sized)) {
     let definitions = std::sync::Arc::new(stored::Definitions);
     dialog_query::supplied::supply_stored(env, definitions);
-}
-
-/// How [`like`] says which of the two it is.
-pub(crate) const PATTERN: &str = "pattern";
-/// How [`like`] says which of the two it is.
-pub(crate) const EXACTLY: &str = "exactly";
-
-/// The value that says a definition is to be like `form`: one that fits it
-/// as a pattern, or the one it is.
-pub(crate) fn like(form: &Syntax, pattern: bool) -> Result<Value, Error> {
-    let how = if pattern { PATTERN } else { EXACTLY };
-    data::tuple(vec![Value::String(how.into()), form.value()?])
 }
 
 /// The key of `found` for the variable at `at` among the

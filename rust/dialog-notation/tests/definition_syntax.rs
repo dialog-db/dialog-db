@@ -1,6 +1,5 @@
 //! The definitions a database stores, asked by `(?def :syntax ?form)`: each
-//! as the form an author writes, all of them, those a pattern fits, or the
-//! one a form is.
+//! as the form an author writes, all of them or those a pattern fits.
 //!
 //! Every scenario runs on the volatile and the filesystem provider. What a
 //! peer wrote is landed by [`arrive`](dialog_repository::helpers::arrive),
@@ -176,10 +175,9 @@ async fn gives_each_as_its_form<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             matches!(word, Some("(effect" | "(assert" | "(claim")),
             "{def} is given as {form}"
         );
-        assert_eq!(
-            desk.found(&format!("'{form}")).await?,
-            [(def.clone(), form.clone())],
-            "the form given is the one it finds"
+        assert!(
+            (desk.found(&format!("`{form}")).await?).contains(&(def.clone(), form.clone())),
+            "{form} fits itself"
         );
         // One known by its entity is read alone.
         let one = desk
@@ -248,7 +246,7 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             vec![label.clone()],
         ),
         (
-            "`(deduce {:when _ :assert #{... (_ claim-one {:the :grocery.item/label ... _}) ... _}})",
+            "`(deduce {:when _ :assert #{(_ claim-many {:the :grocery.item/tag ... _}) ... _}})",
             vec![primitive.clone()],
         ),
         // Without the dots every premise is said.
@@ -300,51 +298,6 @@ on_both!(
     finds_by_pattern,
     it_finds_the_definitions_a_pattern_fits_on_a_volatile_branch,
     it_finds_the_definitions_a_pattern_fits_on_a_filesystem_branch
-);
-
-/// `'` is the form as it is written, and finds the definition it is,
-/// whatever its variables are called and whatever order its premises are in.
-/// A `_` or a `...` in it is that of the form, and takes nothing.
-async fn finds_the_one_a_form_is<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    desk.submit(CLAIMS).await?;
-    desk.submit(&DEFINITIONS.join("\n")).await?;
-    let label = desk.entity(LABEL).await?.to_string();
-    let toggle = desk.entity(TOGGLE).await?.to_string();
-    for (form, expected) in [
-        (LABEL, vec![label.clone()]),
-        (
-            "(assert (?a :item/label ?b) (?a :item/price 4) (?a :item/name ?b))",
-            vec![label],
-        ),
-        (TOGGLE, vec![toggle]),
-        ("(effect (_ :grocery/toggle! _) ... _)", vec![]),
-        (
-            "(assert (?a :item/label _) (?a :item/price 4) (?a :item/name _))",
-            vec![],
-        ),
-        ("(no such form)", vec![]),
-    ] {
-        assert_eq!(
-            desk.entities(&format!("'{form}")).await?,
-            expected,
-            "{form}"
-        );
-    }
-    assert_eq!(desk.entities(&format!("'{MARK}")).await?.len(), 1);
-    let claim = "'(claim :item/name :the grocery.item/name :as text)";
-    assert_eq!(desk.entities(claim).await?.len(), 1);
-    assert_eq!(
-        desk.entities("'(claim :item/name :the grocery.item/name :as any)")
-            .await?,
-        Vec::<String>::new()
-    );
-    Ok(())
-}
-
-on_both!(
-    finds_the_one_a_form_is,
-    it_finds_the_definition_a_form_is_on_a_volatile_branch,
-    it_finds_the_definition_a_form_is_on_a_filesystem_branch
 );
 
 /// `'_` and `'...` in a pattern are a `_` and a `...` of the form, where `_`
@@ -473,10 +426,6 @@ async fn says_what_does_not_read<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         desk.entities("`(assert (_ :item/label _) ... _)").await?,
         [label.to_string()]
     );
-    assert_eq!(
-        desk.entities(&format!("'{LABEL}")).await?,
-        [label.to_string()]
-    );
     Ok(())
 }
 
@@ -522,7 +471,14 @@ async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     for text in [
         "(assert (?i :item/label \"a\") (?i :syntax ?form))",
         "(effect (?i :item/name _) (?def :syntax ?form) (assert (?i :item/label \"a\")))",
-        "(select (?def :syntax `(effect (_ :grocery/toggle! {:by (option ?by)}) ... _)))",
+        "(select (?def :syntax `(effect (_ :grocery/toggle! _) @name :grocery/flip ... _)))",
+        // Each of these would fit nothing, or everything.
+        "(select (?def :syntax `(effect _ (app/flip _) ... _)))",
+        "(select (?def :syntax `(effect _ (:grocery/toggle! {:item _}) ... _)))",
+        "(select (?def :syntax `(effect ... (assert _))))",
+        "(select (?def :syntax `(effect _ ... (assert _) ... _)))",
+        "(select (?def :syntax `(effect (_ :grocery/toggle! {?key _ ... _}) ... _)))",
+        "(select (?def :syntax `(assert _ (retract _) ... _)))",
     ] {
         let refused = desk.refused(text).await?;
         assert!(
@@ -534,6 +490,7 @@ async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(select (?def :syntax (effect ?head)))",
         "(select (?def :syntax \"effect\"))",
         "(select (?def :syntax ?form :in :session))",
+        "(select (?def :syntax '(effect ?head)))",
     ] {
         let refused = desk.refused(text).await?;
         assert!(matches!(refused, Error::Refused(_)), "{text}: {refused:?}");

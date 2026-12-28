@@ -3,6 +3,7 @@
 //! `select`.
 //!
 //! ```clj
+//! (claim :meta/name :the dialog.meta/name :as any)
 //! (select (?def :syntax ?form)
 //!   (?def :meta/name :todo/toggled))
 //! ```
@@ -17,11 +18,13 @@
 //! A stored rule names each relation in full and no variable, so its
 //! relations are called by the claims the branch stores and its variables
 //! come back as `?0`, `?1`. A form is given only where it says the same
-//! definition: it is expanded, resolved and compiled by those claims, as it
-//! would be if it were applied, and what comes out has to be stored under the
-//! same entity. Where the author's spelling does not come to that, or the
-//! branch claims none of a relation it names, the form given is the primitive
-//! one, `(induce {…})` or `(deduce {…})`, which names every relation in full.
+//! definition: its text is read and checked by those claims, as it would be if
+//! it were applied, and what comes out has to be stored under the same entity
+//! ([`Claims::saves`]). Where the author's spelling does not come to that, or
+//! the branch claims none of a relation it names, the form given is the
+//! primitive one, `(induce {…})` or `(deduce {…})`, which names every relation
+//! in full. Where that does not either, the row is `(refusal "why" (deduce
+//! {…}))`: it says what is stored, and that it is not to be written so.
 //!
 //! A body that does not read, or reads as another definition than the entity
 //! it is stored under, was not written by this release or was made up. Its
@@ -35,19 +38,14 @@
 //!
 //! ```clj
 //! (select (?def :syntax `(effect (_ :todo/toggle! _) ... _)))
-//! (select (?def :syntax '(assert (?t :todo/loud ?x) (?t :todo/title ?x))))
 //! ```
 //!
-//! A backtick is a pattern, read as one of `:syntax-form` is. `_` and `... _`
-//! take anything, and a variable takes what stands there: a stored variable
-//! and a `_` as well as a constant. `'_` and `'... _` take a `_` and a `...`
-//! of the form alone.
-//! Premises fit in any order ([`ways`]), without `... _` every one is said,
-//! and a relation is found by its short name or its full one.
-//!
-//! `'` is the form as it is written, and finds the one definition it is: by
-//! its entity, so what its variables are called and the order of its premises
-//! make no difference, and a `_` or a `...` in it is part of the form.
+//! What follows the backtick is a pattern ([`super::asked`]), read as one of
+//! `:syntax-form` is. `_` and `... _` take anything, and a variable takes what
+//! stands there: a stored variable and a `_` as well as a constant. `'_` and
+//! `'... _` take a `_` and a `...` of the form alone. Premises fit in any order
+//! ([`fit`]), without `... _` every one is said, and a relation is found by its
+//! short name or its full one.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,21 +57,27 @@ use dialog_query::error::EvaluationError;
 use dialog_query::rule::statement::source_attr;
 use dialog_query::supplied::{Facts, Output, Selected, SyntaxStored};
 use dialog_query::{DeductiveRule, InductiveRule};
+use futures_util::future::try_join;
 
+use crate::analyze::Analyzer;
+use crate::check::check;
 use crate::claimed;
 use crate::compile::Step;
-use crate::pattern::every::every;
-use crate::pattern::{
-    Binding, Bindings, Order, REST, bounded, burn, matches_in, replaced, rest_of, row_key,
-};
-use crate::phase::claim::{Claim, Field, Relations, Type, bare};
+use crate::pattern::{REST, bounded, replaced};
+use crate::phase::claim::{Claim, Field, Type, bare};
 use crate::phase::expand::FORM_WORK;
 use crate::phase::primitive::{Definition, Fact, Premise, Selector as Pick, The};
-use crate::phase::{self, Core, Kind, apply, keyword, member, option, written_type};
-use crate::supplied::{EXACTLY, PATTERN, part, parts};
-use crate::syntax::{Parameters, Syntax};
+use crate::phase::{
+    self, Core, Kind, apply, is_data, keyword, listing, member, option, typed_number, written_type,
+};
+use crate::supplied::{asked, parts};
+use crate::syntax::Syntax;
 use crate::syntax_rules;
 use crate::{Error, data, primitive};
+
+mod fit;
+mod kept;
+use fit::{Member, Rule, Said, Written, ways};
 
 /// `syntax-stored`: the definitions stored, read through the query.
 #[derive(Debug)]
@@ -87,37 +91,39 @@ impl SyntaxStored for Definitions {
         facts: &'s dyn Facts,
     ) -> Selected<'s> {
         Box::pin(async move {
-            let like = like.map(Like::read).transpose()?;
+            let wanted = like.map(Wanted::read).transpose()?;
             let source = Selector::new().the(source_attr());
-            let bodies = match of {
-                Some(of) if claimed::is_claim(of) => Vec::new(),
-                Some(of) => facts.select(source.of(of.clone())).await?,
-                None => facts.select(source).await?,
+            let (bodies, claims) = match of {
+                None => {
+                    let both = try_join(facts.select(source), facts.select(claims()?));
+                    both.await?
+                }
+                Some(of) => {
+                    let bodies = match claimed::is_claim(of) {
+                        true => Vec::new(),
+                        false => facts.select(source.of(of.clone())).await?,
+                    };
+                    // An entity that is no definition is asked nothing more of.
+                    if bodies.is_empty() && !claimed::is_claim(of) {
+                        return Ok(Vec::new());
+                    }
+                    (bodies, facts.select(claims()?).await?)
+                }
             };
-            // An entity that is no definition is asked nothing more of.
-            if bodies.is_empty() && of.is_some_and(|of| !claimed::is_claim(of)) {
-                return Ok(Vec::new());
-            }
-            let claims = Claims::of(facts.select(claims()?).await?);
-            let like = match like {
-                None => Wanted::Every,
-                Some(Like::Pattern(written)) => Wanted::Fitting {
-                    called: claims.spelled(&written),
-                    written,
-                },
-                Some(Like::Exactly(form)) => Wanted::One(claims.entity(&form)),
-            };
+            let claims =
+                Claims::of(claims).map_err(|error| EvaluationError::Store(error.to_string()))?;
             let mut rows = Vec::new();
             let mut read = BTreeSet::new();
             for body in bodies {
                 // One definition kept in two layers is one.
-                if like.may_be(&body.of) && read.insert((body.of.clone(), body.is.reference())) {
-                    rows.extend(like.rows(&body.of, claims.definition(&body)));
+                if read.insert((body.of.clone(), body.is.reference())) {
+                    rows.extend(claims.rows(&body, wanted.as_ref())?);
                 }
             }
             for (this, form) in claims.forms() {
-                if of.is_none_or(|of| *of == this) && like.may_be(&this) {
-                    rows.extend(like.rows(&this, Ok(form)));
+                if of.is_none_or(|of| *of == this) {
+                    let found = Wanted::found(wanted.as_ref(), &this, &form, &[], &claims)?;
+                    rows.extend(given(&this, &form, found));
                 }
             }
             Ok(rows)
@@ -133,204 +139,109 @@ fn claims() -> Result<Selector<Constrained>, EvaluationError> {
     Ok(Selector::new().the(the))
 }
 
-/// What a definition asked for is to be like, as [`super::like`] says it.
-enum Like {
-    /// `` `(effect (_ :todo/toggle! _) ... _) ``: a pattern its form fits.
-    Pattern(Syntax),
-    /// `'(effect …)`: the definition that form is.
-    Exactly(Syntax),
-}
-
-impl Like {
-    fn read(value: &Value) -> Result<Like, EvaluationError> {
-        let read = || {
-            let items = data::items(value).ok()??;
-            let [Value::String(how), form] = items.as_slice() else {
-                return None;
-            };
-            let form = Syntax::try_from(form).ok()?;
-            match how.as_str() {
-                PATTERN => Some(Like::Pattern(form.structured())),
-                EXACTLY => Some(Like::Exactly(form)),
-                _ => None,
-            }
-        };
-        read().ok_or_else(|| EvaluationError::Store(format!("{value:?} is like no definition")))
-    }
-}
-
-/// Each way `form` fits `pattern`, as what it holds where the pattern has a
-/// variable, by the variable's place among its [`parts`]: none where it does
-/// not fit, and each once.
-///
-/// What follows the head of a rule or an effect fits in any order. A stored
-/// body keeps its premises in an order of its own, which the author of a
-/// pattern does not know and which means nothing. A form with more ways than
-/// one form may cost ([`FORM_WORK`]) gives those found by then.
-fn ways(form: &Syntax, pattern: &Syntax) -> Vec<Value> {
-    let ordered = || Vec::from_iter(found(form, pattern));
-    let (Some((word, given)), Some((wanted_word, wanted))) = (body(form), body(pattern)) else {
-        return ordered();
-    };
-    let rests = Vec::from_iter((1..wanted.len()).filter(|at| rest_of(&wanted[*at]).is_some()));
-    let rest = match rests.as_slice() {
-        _ if word != wanted_word || given.len() < wanted.len() - rests.len() => return Vec::new(),
-        [] if given.len() > wanted.len() => return Vec::new(),
-        [] => wanted.len(),
-        [rest] => *rest,
-        _ => return ordered(),
-    };
-    // What each part written alone may take, by itself.
-    let mut may_take = Vec::new();
-    for part in (1..wanted.len()).filter(|at| *at != rest) {
-        let fits = |at: &usize| {
-            matches_in(&given[*at], &wanted[part], Bindings::new(), Order::Written).is_some()
-        };
-        may_take.push(Vec::from_iter((1..given.len()).filter(fits)));
-    }
-    let mut seen = BTreeSet::new();
-    let mut all = Vec::new();
-    let mut taken = Vec::with_capacity(may_take.len());
-    each_choice(&may_take, &mut taken, &mut |taken| {
-        let others = (1..given.len()).filter(|at| !taken.contains(at));
-        let (before, after) = taken.split_at(rest - 1);
-        let order = (before.iter().copied())
-            .chain(others)
-            .chain(after.iter().copied());
-        let items = std::iter::once(0).chain(order).map(|at| given[at].clone());
-        if let Some(way) = found(&apply(word, items.collect()), pattern)
-            && seen.insert(way.reference())
-        {
-            all.push(way);
-        }
-    });
-    all
-}
-
-/// The word of a rule or an effect, or of a pattern of one, and its parts,
-/// the head first.
-fn body(form: &Syntax) -> Option<(&str, &[Syntax])> {
-    match (form.applies()?, &form.operand()?.items) {
-        (word @ ("effect" | "assert"), items) if !items.is_empty() => Some((word, items)),
-        _ => None,
-    }
-}
-
-/// Calls `with` with each choice of one member for each of `may_take`, none
-/// chosen twice, until the budget of the run it is in is spent.
-fn each_choice(may_take: &[Vec<usize>], taken: &mut Vec<usize>, with: &mut impl FnMut(&[usize])) {
-    let Some(members) = may_take.get(taken.len()) else {
-        return with(taken);
-    };
-    for member in members {
-        if !burn(1) {
-            return;
-        }
-        if !taken.contains(member) {
-            taken.push(*member);
-            each_choice(may_take, taken, with);
-            taken.pop();
-        }
-    }
-}
-
-/// What `form` holds where `pattern` has a variable, its parts in the order
-/// written.
-fn found(form: &Syntax, pattern: &Syntax) -> Option<Value> {
-    let way = every(form, pattern, Order::Written).ok()?.pop()?;
-    let mut found = Vec::new();
-    for (at, name) in parts(pattern).iter().enumerate() {
-        let value = match way.get(&row_key(name)).or_else(|| way.get(name)) {
-            Some(Binding::One(tree)) => tree.value().ok()?,
-            Some(Binding::Many(trees) | Binding::Set(trees)) => {
-                let values = trees.iter().map(|tree| tree.value());
-                data::tuple(values.collect::<Result<Vec<_>, _>>().ok()?).ok()?
-            }
-            Some(Binding::Row(entries)) => {
-                let entries = (entries.iter())
-                    .map(|(label, tree)| Ok((label.clone(), tree.value()?)))
-                    .collect::<Result<Vec<_>, Error>>();
-                data::map(entries.ok()?).ok()?
-            }
-            Some(Binding::Nothing) | None => continue,
-        };
-        found.push((part(at), value));
-    }
-    data::map(found).ok()
-}
-
-/// The definitions asked for.
-enum Wanted {
-    Every,
-    /// Those whose form fits the pattern, as it is written and with its
-    /// relations called as the forms given call them.
-    Fitting {
-        written: Syntax,
-        called: Syntax,
-    },
-    /// The one, or none where the form asked for is no definition here.
-    One(Option<Entity>),
+/// The definitions asked for, `` `(effect (_ :todo/toggle! _) ... _) ``.
+struct Wanted {
+    /// The pattern as it is written.
+    pattern: Syntax,
+    /// What it asks for.
+    readings: Vec<asked::Asked>,
+    /// Its variables.
+    names: BTreeSet<String>,
 }
 
 impl Wanted {
-    /// Whether the definition `of` may be one, its form not read yet.
-    fn may_be(&self, of: &Entity) -> bool {
-        match self {
-            Wanted::One(one) => one.as_ref() == Some(of),
-            Wanted::Every | Wanted::Fitting { .. } => true,
-        }
+    /// Whether it asks of the form as it is given, and not of its parts alone.
+    fn of_the_form(&self) -> bool {
+        let whole = |asked: &asked::Asked| matches!(asked.of, asked::Of::Form(_));
+        self.readings.iter().any(whole)
     }
 
-    /// The rows of the definition `of`: its form, or why it has none, beside
-    /// what stands where a pattern has a variable, one for each way the form
-    /// fits it. A pattern may ask for those with no form, `(refusal ?why)`.
-    fn rows(&self, of: &Entity, form: Result<Syntax, Error>) -> Vec<Output> {
-        let form = form.unwrap_or_else(|error| {
-            let why = Syntax::Constant(Value::String(error.to_string()));
-            apply("refusal", vec![why])
-        });
-        let found = match self {
-            Wanted::Fitting { written, called } => {
-                // A primitive form names each relation in full, as data.
-                let pattern = match form.applies() {
-                    Some("induce" | "deduce") => written,
-                    _ => called,
-                };
-                let form = form.structured();
-                bounded(FORM_WORK, || ways(&form, pattern)).0
-            }
-            Wanted::Every | Wanted::One(_) => {
-                Vec::from_iter(data::map(Vec::<(String, Value)>::new()))
-            }
+    fn read(value: &Value) -> Result<Wanted, EvaluationError> {
+        let read = || {
+            let pattern = Syntax::try_from(value)?;
+            Ok(Wanted {
+                readings: asked::read(&pattern)?,
+                names: parts(&pattern),
+                pattern,
+            })
         };
-        let is = form
-            .value()
-            .unwrap_or_else(|_| Value::String("it has no form".into()));
-        let row = |found| {
-            vec![
-                ("of", Value::Entity(of.clone())),
-                ("is", is.clone()),
-                ("found", found),
-            ]
+        read().map_err(|error: Error| EvaluationError::Store(error.to_string()))
+    }
+
+    /// What the pattern has a variable for in the definition `of`, for each
+    /// way it fits: where none is asked for, nothing, once.
+    fn found(
+        wanted: Option<&Wanted>,
+        of: &Entity,
+        form: &Syntax,
+        rules: &[Rule],
+        claims: &Claims,
+    ) -> Result<Vec<Value>, EvaluationError> {
+        let Some(wanted) = wanted else {
+            return Ok(Vec::from_iter(
+                data::map(Vec::<(String, Value)>::new()).ok(),
+            ));
         };
-        found.into_iter().map(row).collect()
+        let run = || ways(form, rules, &wanted.readings, &wanted.names, claims);
+        bounded(FORM_WORK, run).0.map_err(|()| {
+            EvaluationError::Store(format!(
+                "{of} fits `{} in more ways than a search goes through; say more of its parts",
+                wanted.pattern
+            ))
+        })
     }
 }
+
+/// The rows of the definition `of`, one for each of `found`.
+fn given(of: &Entity, form: &Syntax, found: Vec<Value>) -> Vec<Output> {
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let is = form
+        .value()
+        .unwrap_or_else(|_| Value::String("it has no form".into()));
+    let row = |found| {
+        vec![
+            ("of", Value::Entity(of.clone())),
+            ("is", is.clone()),
+            ("found", found),
+        ]
+    };
+    found.into_iter().map(row).collect()
+}
+
+/// What `form` reads as where the value it is given as is printed, which has
+/// one spelling for each number.
+fn text(form: &Syntax) -> Option<String> {
+    Some(Syntax::try_from(&form.value().ok()?).ok()?.to_string())
+}
+
+/// Why a definition is not given as a form, `(refusal "why")`, with what is
+/// stored where it can be read.
+fn refusal(why: String, stored: Option<Syntax>) -> Syntax {
+    let why = Syntax::Constant(Value::String(why));
+    apply("refusal", std::iter::once(why).chain(stored).collect())
+}
+
+/// Why a stored definition is given as a refusal beside its body.
+const UNSAVED: &str = "this is what is stored, and it can't be saved as shown";
 
 /// The claims a branch stores.
 struct Claims {
     /// What each name means by them.
-    relations: Relations,
+    analyzer: Analyzer,
     /// The names of each relation, `todo/title` of `app.todo/title`.
     names: BTreeMap<String, BTreeSet<String>>,
     /// Each claim, by its entity.
     stored: Vec<(Entity, Claim)>,
+    /// Each claim as a document writes it.
+    lines: Vec<Syntax>,
 }
 
 impl Claims {
     /// Those `facts` are. One that reads as no claim is left out: a check
     /// that meets its name warns of it.
-    fn of(facts: Vec<Stored>) -> Claims {
+    fn of(facts: Vec<Stored>) -> Result<Claims, Error> {
         let mut stored: BTreeMap<(String, Entity), Claim> = BTreeMap::new();
         for fact in facts {
             let name = Syntax::Constant(Value::Entity(fact.of.clone()));
@@ -340,7 +251,7 @@ impl Claims {
                 stored.insert((name.to_string(), this), claim);
             }
         }
-        let mut relations = Relations::new();
+        let mut analyzer = Analyzer::new()?;
         let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut by_name: BTreeMap<&str, Vec<Claim>> = BTreeMap::new();
         for ((name, _), claim) in &stored {
@@ -351,16 +262,16 @@ impl Claims {
                 let called = names.entry(claim.the.clone()).or_default();
                 called.insert(name.to_string());
             }
-            relations.supply(name, claims);
+            analyzer.relations_mut().supply(name, claims);
         }
-        Claims {
-            relations,
+        Ok(Claims {
+            analyzer,
             names,
-            stored: stored
-                .into_iter()
+            lines: stored.values().filter_map(line).collect(),
+            stored: (stored.into_iter())
                 .map(|((_, this), claim)| (this, claim))
                 .collect(),
-        }
+        })
     }
 
     /// Each claim as a document writes it, by each short name it has, or by
@@ -378,261 +289,335 @@ impl Claims {
             .collect()
     }
 
-    /// The form of the definition whose body `stored` is.
-    fn definition(&self, stored: &Stored) -> Result<Syntax, Error> {
-        match &stored.is {
-            Value::Bytes(body) => self.rule(&stored.of, body),
-            value => self.about_syntax(&stored.of, value),
-        }
-    }
-
-    /// The form of a rule or an effect.
-    fn rule(&self, of: &Entity, body: &[u8]) -> Result<Syntax, Error> {
-        let shown = match InductiveRule::read(body) {
-            Ok(rule) if rule.stored_as(of) => {
-                let induce = rule.descriptor().induce;
-                let mut shown = phase::engine::shown(
-                    Kind::Induce,
-                    &induce.when,
-                    &induce.unless,
-                    &induce.assert,
-                    &induce.retract,
-                )?;
-                if let Some(on) = &rule.label().trigger {
-                    let on = keyword(&on.to_string());
-                    shown.keys.push(("on".into(), on));
+    /// The rows of the definition whose body `stored` is. Its form is worked
+    /// out where it is asked for alone.
+    fn rows(
+        &self,
+        stored: &Stored,
+        wanted: Option<&Wanted>,
+    ) -> Result<Vec<Output>, EvaluationError> {
+        let of = &stored.of;
+        let refused = |error: Error| (refusal(error.to_string(), None), Vec::new());
+        let (form, rules) = match &stored.is {
+            Value::Bytes(body) => match shown(of, body) {
+                Ok(shown) => {
+                    let spelled = spellings(tidy(shown));
+                    let mut rules: Vec<Rule> = (spelled.iter())
+                        .map(|shown| self.rule(shown, Types::Claimed))
+                        .collect();
+                    // Its constants in the place of what they are tied to,
+                    // which is how an author may write them.
+                    rules.extend(
+                        (spelled.first().and_then(in_place))
+                            .map(|shown| self.rule(&shown, Types::Claimed)),
+                    );
+                    // What it is given as is asked for only where it fits.
+                    let blank = Syntax::Blank;
+                    let whole = wanted.is_none_or(Wanted::of_the_form);
+                    if !whole && Wanted::found(wanted, of, &blank, &rules, self)?.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    (self.form(of, &spelled), rules)
                 }
-                shown
-            }
-            Ok(_) => return Err(misplaced(of)),
-            Err(unread) => match DeductiveRule::read(body) {
-                Ok(rule) if rule.stored_as(of) => {
-                    let rule = rule
-                        .definition()
-                        .ok_or_else(|| Error::Refused(format!("{of} is a rule with no form")))?
-                        .deduce;
-                    phase::engine::shown(Kind::Deduce, &rule.when, &rule.unless, &rule.assert, &[])?
-                }
-                Ok(_) => return Err(misplaced(of)),
-                Err(_) => {
-                    return Err(Error::Refused(format!(
-                        "the body stored under {of} does not read: {unread}"
-                    )));
-                }
+                Err(error) => refused(error),
+            },
+            value => match self.about_syntax(of, value) {
+                Ok((form, rule)) => (form, vec![rule]),
+                Err(error) => refused(error),
             },
         };
-        let written = [Types::Claimed, Types::Written]
-            .into_iter()
-            .filter_map(|types| self.authored(&shown, types))
-            .map(|form| numbered(&form))
-            .find(|form| self.says(form, of));
-        Ok(written.unwrap_or_else(|| shown.form()))
+        let found = Wanted::found(wanted, of, &form, &rules, self)?;
+        Ok(given(of, &form, found))
     }
 
-    /// The form of a macro.
-    fn about_syntax(&self, of: &Entity, value: &Value) -> Result<Syntax, Error> {
+    /// The form of the rule or the effect `of`, of which each of `spelled` is a
+    /// spelling: the first that is saved as the same, one an author writes
+    /// before a primitive one.
+    fn form(&self, of: &Entity, spelled: &[Definition]) -> Syntax {
+        let written = (spelled.iter())
+            .flat_map(|shown| [(shown, Types::Claimed), (shown, Types::Written)])
+            .filter_map(|(shown, types)| self.rule(shown, types).form());
+        (written.chain(spelled.iter().map(Definition::form)))
+            .find(|form| self.saves(form, of))
+            .unwrap_or_else(|| refusal(UNSAVED.into(), spelled.last().map(Definition::form)))
+    }
+
+    /// The form of the macro `of`, and its parts.
+    fn about_syntax(&self, of: &Entity, value: &Value) -> Result<(Syntax, Rule), Error> {
         let rule = SyntaxRule::read(of, value)
             .map_err(|error| Error::Refused(format!("what is stored under {of}: {error}")))?;
         let told = syntax_rules::told([&rule])?
             .pop()
             .ok_or_else(|| misplaced(of))?;
-        let written = self
-            .concluding(&told)
-            .filter(|form| self.compiled_macro(form).as_ref() == Some(of));
-        Ok(written.unwrap_or(told))
+        let core = Core::read(&told)
+            .map_err(|(_, error)| error)?
+            .ok_or_else(|| misplaced(of))?;
+        let rule = self.macro_rule(&core);
+        let form = (rule.form().into_iter().chain([told.clone()]))
+            .find(|form| self.saves_macro(form, of))
+            .unwrap_or_else(|| refusal(UNSAVED.into(), Some(told)));
+        Ok((form, rule))
     }
 
-    /// `pattern` with each relation called as the forms given call it, so that
-    /// a relation is found by any of its names, the full one among them.
-    fn spelled(&self, pattern: &Syntax) -> Syntax {
-        let each = |part: &Syntax| self.spelled(part);
-        match pattern {
-            Syntax::Constant(_) => (pattern.as_label())
-                .and_then(|label| {
-                    let name = bare(label);
-                    let the = match (self.names.get_key_value(name), self.relations.claims(name)) {
-                        (Some((the, _)), _) => the,
-                        (None, [claim, others @ ..])
-                            if others.iter().all(|other| other.the == claim.the) =>
-                        {
-                            &claim.the
-                        }
-                        _ => return None,
-                    };
-                    let marks = &label[name.len()..];
-                    Some(keyword(&format!("{}{marks}", self.called(the)?)))
-                })
-                .unwrap_or_else(|| pattern.clone()),
-            Syntax::Application(operator, operand) => Syntax::Application(
-                Box::new(each(operator)),
-                Parameters {
-                    items: operand.items.iter().map(each).collect(),
-                    terms: (operand.terms.iter())
-                        .map(|(label, term)| (label.clone(), each(term)))
-                        .collect(),
-                },
-            ),
-            Syntax::Map(entries) => Syntax::Map(
-                (entries.iter())
-                    .map(|(key, value)| (key.clone(), each(value)))
-                    .collect(),
-            ),
-            Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(each).collect()),
-            other => other.clone(),
+    /// Whether a document's `name`, short or in full, is of the relation `the`.
+    fn means(&self, name: &str, the: &str) -> bool {
+        name == the
+            || (self.names.get(the)).is_some_and(|names| names.contains(name))
+            || (self.kinds(name)).any(|claim| claim.the == the)
+    }
+
+    /// Each claim `name`, with `*` or without, means here.
+    fn kinds(&self, name: &str) -> impl Iterator<Item = &Claim> {
+        let relations = self.analyzer.relations();
+        let starred = relations.claims(&format!("{name}*"));
+        relations.claims(name).iter().chain(starred)
+    }
+
+    /// The name of a claim, `given` before `pairs`, as `asked` names it.
+    fn claim_name(&self, given: &Syntax, pairs: &[Syntax], asked: Option<&str>) -> Syntax {
+        let the = pairs.chunks(2).find_map(|pair| match pair {
+            [key, Syntax::Reference(the)] if key.as_label() == Some("the") => Some(the),
+            _ => None,
+        });
+        match (asked, the) {
+            (Some(asked), Some(the)) if bare(asked) == the => keyword(asked),
+            _ => given.clone(),
         }
+    }
+
+    /// The relation `on`, which fires an effect, as `pattern` names it.
+    fn fired_by(&self, on: &str, pattern: &Syntax) -> Syntax {
+        let name = pattern
+            .as_label()
+            .map(|name| name.trim_end_matches(['!', '*']));
+        match name.is_some_and(|name| self.means(name, on)) {
+            true => pattern.clone(),
+            false => keyword(on),
+        }
+    }
+
+    /// The type a use of `name` with `marks` gives its value.
+    fn kind(&self, name: &str, marks: &str) -> Option<&Type> {
+        let star = if marks.contains('*') { "*" } else { "" };
+        let claims = self.analyzer.relations().claims(&format!("{name}{star}"));
+        claims.first().map(|claim| &claim.value)
+    }
+
+    /// The names a form may call the relation `the` by.
+    fn names<'a>(&'a self, the: &'a str) -> impl Iterator<Item = &'a str> {
+        let names = self.names.get(the).into_iter().flatten();
+        names.map(String::as_str).filter(move |name| *name != the)
     }
 
     /// The name the forms given call the relation `the` by: a short one that
     /// means it alone, or the relation in full.
-    fn called(&self, the: &str) -> Option<&String> {
-        let names = self.names.get(the)?;
-        (names.iter().filter(|name| *name != the))
-            .chain(names.get(the))
-            .find(|name| self.relations.contested(name).is_none())
+    fn called<'a>(&'a self, the: &'a str) -> &'a str {
+        self.names(the)
+            .find(|name| self.analyzer.relations().contested(name).is_none())
+            .unwrap_or(the)
     }
 
-    /// The entity of the one definition `form` is, applied where the branch
-    /// holds these claims.
-    fn entity(&self, form: &Syntax) -> Option<Entity> {
-        if form.applies() == Some("claim") {
-            let claim = Claim::read(form).ok()?;
-            return claimed::StoredClaim::of(&claim)
-                .ok()
-                .map(|stored| stored.this);
-        }
-        self.compiled(form).or_else(|| self.compiled_macro(form))
-    }
-
-    /// The entity of the macro `form` is.
-    fn compiled_macro(&self, form: &Syntax) -> Option<Entity> {
-        let claims: Vec<Syntax> = (self.stored.iter())
-            .filter_map(|(_, claim)| line(claim))
-            .collect();
-        let stored = syntax_rules::stored(form, &claims).ok()?;
-        Some(stored.entity().clone())
-    }
-
-    /// Whether `form`, applied where the branch holds these claims, is the
-    /// one definition `of`.
-    fn says(&self, form: &Syntax, of: &Entity) -> bool {
-        self.compiled(form).as_ref() == Some(of)
-    }
-
-    /// The entity of the rule or the effect `form` is.
-    fn compiled(&self, form: &Syntax) -> Option<Entity> {
-        let core = phase::expand(form).ok()??;
-        let resolved = phase::resolve::resolve_written(&core, &self.relations).ok()?;
-        match phase::compile(&resolved.primitive).ok()?.steps.as_slice() {
-            [Step::Deduce(rule)] => Some(rule.this()),
-            [Step::Induce(rule)] => Some(rule.this()),
-            _ => None,
-        }
-    }
-
-    /// `(deduce {:when #{…} :assert #{HEAD}})` as `(assert HEAD …)`.
-    fn concluding(&self, told: &Syntax) -> Option<Syntax> {
-        let core = Core::read(told).ok()??;
-        let [head] = core.assert.as_slice() else {
-            return None;
+    /// Whether the text of `form`, applied where the branch holds these
+    /// claims, is stored as the one definition `of`. It is read and checked as
+    /// a document is.
+    fn saves(&self, form: &Syntax, of: &Entity) -> bool {
+        let Some(text) = text(form) else {
+            return false;
         };
-        let premises = core.when.iter().map(|premise| premise.form.clone());
-        let unless =
-            (core.unless.iter()).map(|premise| apply("unless", vec![premise.form.clone()]));
-        let mut items = vec![head.form.clone()];
-        items.extend(premises.chain(unless));
-        Some(apply("assert", items))
+        let checked = check(&self.analyzer, &text);
+        checked.refusals().next().is_none()
+            && match checked.steps() {
+                [Step::Deduce(rule)] => rule.this() == *of,
+                [Step::Induce(rule)] => rule.this() == *of,
+                _ => false,
+            }
     }
 
-    /// `shown` as its author would write it, or `None` where a part of it has
-    /// no such spelling.
-    fn authored(&self, shown: &Definition, types: Types) -> Option<Syntax> {
-        let mut premises = Vec::new();
-        for premise in &shown.when {
-            premises.push(self.premise(premise, types)?);
-        }
-        for premise in &shown.unless {
-            premises.push(apply("unless", vec![self.premise(premise, types)?]));
-        }
-        let facts = |facts: &[Fact], role| -> Option<Vec<Syntax>> {
-            (facts.iter())
-                .map(|fact| self.fact(fact, role, types))
-                .collect()
+    /// [`saves`](Self::saves), of a macro.
+    fn saves_macro(&self, form: &Syntax, of: &Entity) -> bool {
+        let read = text(form).and_then(|text| crate::parse(&text).ok());
+        let Some([read]) = read.as_deref() else {
+            return false;
         };
-        match shown.kind {
-            Kind::Deduce => {
-                // A rule written so concludes one relation.
-                let [head] = shown.assert.as_slice() else {
-                    return None;
-                };
-                let mut items = vec![self.fact(head, Role::Conclude, types)?];
-                items.extend(premises);
-                Some(apply("assert", items))
-            }
-            Kind::Induce => {
-                let on = shown.key("on")?.as_label()?;
-                // The head is the premise the effect is triggered by.
-                let head = (shown.when.iter()).position(|premise| {
-                    matches!(premise, Premise::Fact(fact)
-                        if matches!(&fact.the, The::Attribute(the) if the == on))
-                })?;
-                premises[..=head].rotate_right(1);
-                for (word, written) in [("assert", &shown.assert), ("retract", &shown.retract)] {
-                    let written = facts(written, Role::Write)?;
-                    premises.extend(written.into_iter().map(|fact| apply(word, vec![fact])));
-                }
-                Some(apply("effect", premises))
-            }
-            Kind::Assert | Kind::Retract => None,
+        syntax_rules::stored(read, &self.lines).is_ok_and(|stored| stored.entity() == of)
+    }
+
+    /// The parts of a rule or an effect.
+    fn rule(&self, shown: &Definition, types: Types) -> Rule {
+        let fact = |fact: &Fact, role| Member {
+            word: None,
+            written: self
+                .fact(fact, role, types)
+                .map(|said| Written::Fact(Box::new(said))),
+            primitive: Some(fact.form()),
+        };
+        let premise = |premise: &Premise| match premise {
+            Premise::Fact(held) => fact(held, Role::Read),
+            premise => Member::plain(premise.form()),
+        };
+        let unless = |held: &Premise| Member {
+            word: Some("unless"),
+            ..premise(held)
+        };
+        let writes = shown.kind == Kind::Induce;
+        let role = if writes { Role::Write } else { Role::Conclude };
+        Rule {
+            writes,
+            on: (shown.key("on"))
+                .and_then(Syntax::as_label)
+                .map(str::to_string),
+            when: (shown.when.iter().map(premise))
+                .chain(shown.unless.iter().map(unless))
+                .collect(),
+            assert: (shown.assert.iter()).map(|held| fact(held, role)).collect(),
+            retract: (shown.retract.iter())
+                .map(|held| fact(held, role))
+                .collect(),
         }
     }
 
-    fn premise(&self, premise: &Premise, types: Types) -> Option<Syntax> {
-        match premise {
-            Premise::Fact(fact) => self.fact(fact, Role::Read, types),
-            premise => Some(premise.form()),
+    /// The parts of a macro, whose facts are written by name.
+    fn macro_rule(&self, core: &Core) -> Rule {
+        let part = |held: &phase::core::Member, conclude: bool| {
+            let Some((Some(of), relation, is)) = phase::fact_parts(&held.form) else {
+                return Member::plain(held.form.clone());
+            };
+            let Some(name) = relation.as_label() else {
+                return Member::plain(held.form.clone());
+            };
+            let marks = name[bare(name).len()..].to_string();
+            let name = bare(name);
+            let claim = self.analyzer.relations().claims(name).first();
+            let layer = phase::applied_layer(&held.form);
+            let unsaid = match conclude {
+                true => Syntax::Blank,
+                false => keyword(primitive::MEMORY),
+            };
+            Member {
+                word: None,
+                written: Some(Written::Fact(Box::new(Said {
+                    of: of.clone(),
+                    the: claim.map_or(name, |claim| &claim.the).to_string(),
+                    name: name.to_string(),
+                    marks,
+                    is,
+                    layer: layer.cloned().unwrap_or(unsaid),
+                    unsaid: layer.is_none(),
+                    kind: claim.map(|claim| claim.value.clone()),
+                }))),
+                primitive: None,
+            }
+        };
+        let when = core.when.iter().map(|held| part(held, false));
+        let unless = core.unless.iter().map(|held| Member {
+            word: Some("unless"),
+            ..part(held, false)
+        });
+        Rule {
+            writes: false,
+            on: None,
+            when: when.chain(unless).collect(),
+            assert: core.assert.iter().map(|held| part(held, true)).collect(),
+            retract: Vec::new(),
         }
     }
 
     /// `(?todo :todo/status ?s :in :session)`: the fact by the short name of
-    /// its relation, its layer said where leaving it out says another.
-    fn fact(&self, fact: &Fact, role: Role, types: Types) -> Option<Syntax> {
-        let The::Attribute(the) = &fact.the else {
-            return None;
-        };
+    /// its relation, its layer said where leaving it out says another. `None`
+    /// where an author writes no such fact.
+    fn fact(&self, fact: &Fact, role: Role, types: Types) -> Option<Said> {
         if fact.deduced.is_some() {
             return None;
         }
-        let star = match fact.selector {
-            Pick::One => "",
-            Pick::Many => "*",
-            Pick::Max | Pick::Min => return None,
+        let (the, is) = match &fact.the {
+            The::Attribute(the) => (the, fact.is.clone()),
+            The::Entry { domain, key, .. } => {
+                let key = match key {
+                    Syntax::Constant(Value::String(name)) if member(&reference(name)).is_some() => {
+                        Syntax::Constant(Value::String(name.clone()))
+                    }
+                    key => key.clone(),
+                };
+                (domain, Syntax::Map(vec![(key, fact.is.clone())]))
+            }
+            The::Variable(_) => return None,
         };
-        let name = self.called(the)?;
+        let (star, elected) = match fact.selector {
+            Pick::One => ("", None),
+            Pick::Many => ("*", None),
+            Pick::Max => ("*", Some("max")),
+            Pick::Min => ("*", Some("min")),
+        };
         let layer = fact.layer.as_label();
         let sent = layer == Some(primitive::CHANNEL);
-        let bang = if sent { "!" } else { "" };
-        let is = match types {
-            Types::Written => fact.is.clone(),
-            Types::Claimed => {
-                let claim = self.relations.claims(&format!("{name}{star}")).first()?;
-                untyped(&fact.is, &claim.value)
-            }
+        // Where the claims of several names differ in the type, by one that
+        // says the type stored.
+        let typed = |name: &&str| match self.kind(name, star) {
+            Some(kind) => is != untyped(&is, kind),
+            None => false,
         };
-        let mut items = vec![keyword(&format!("{name}{star}{bang}")), is];
-        let unsaid = match role {
-            Role::Conclude => fact.layer == Syntax::Blank,
-            Role::Read | Role::Write => layer == Some(primitive::MEMORY),
+        let name = self.called(the);
+        let name = match typed(&name) {
+            true => name,
+            false => self.names(the).find(typed).unwrap_or(name),
         };
-        if !unsaid && !sent {
-            items.extend([keyword("in"), fact.layer.clone()]);
-        }
-        Some(Syntax::Application(
-            Box::new(fact.of.clone()),
-            Parameters {
-                items,
-                terms: BTreeMap::new(),
+        let kind = self.kind(name, star).cloned();
+        let is = match (types, &kind) {
+            (Types::Claimed, Some(kind)) => untyped(&is, kind),
+            _ => is.clone(),
+        };
+        Some(Said {
+            of: fact.of.clone(),
+            the: the.clone(),
+            name: name.to_string(),
+            marks: format!("{star}{}", if sent { "!" } else { "" }),
+            is: match elected {
+                Some(word) => apply(word, vec![is]),
+                None => is,
             },
-        ))
+            unsaid: sent
+                || match role {
+                    Role::Conclude => fact.layer == Syntax::Blank,
+                    Role::Read | Role::Write => layer == Some(primitive::MEMORY),
+                },
+            layer: fact.layer.clone(),
+            kind,
+        })
+    }
+}
+
+/// The rule or the effect whose body is stored under `of`.
+fn shown(of: &Entity, body: &[u8]) -> Result<Definition, Error> {
+    match InductiveRule::read(body) {
+        Ok(rule) if rule.stored_as(of) => {
+            let induce = rule.descriptor().induce;
+            let mut shown = phase::engine::shown(
+                Kind::Induce,
+                &induce.when,
+                &induce.unless,
+                &induce.assert,
+                &induce.retract,
+            )?;
+            if let Some(on) = &rule.label().trigger {
+                let on = keyword(&on.to_string());
+                shown.keys.push(("on".into(), on));
+            }
+            Ok(shown)
+        }
+        Ok(_) => Err(misplaced(of)),
+        Err(unread) => match DeductiveRule::read(body) {
+            Ok(rule) if rule.stored_as(of) => {
+                let rule = rule
+                    .definition()
+                    .ok_or_else(|| Error::Refused(format!("{of} is a rule with no form")))?
+                    .deduce;
+                phase::engine::shown(Kind::Deduce, &rule.when, &rule.unless, &rule.assert, &[])
+            }
+            Ok(_) => Err(misplaced(of)),
+            Err(_) => Err(Error::Refused(format!(
+                "the body stored under {of} does not read: {unread}"
+            ))),
+        },
     }
 }
 
@@ -660,9 +645,28 @@ fn misplaced(of: &Entity) -> Error {
     Error::Refused(format!("what is stored under {of} is another definition"))
 }
 
+fn reference(name: &str) -> Syntax {
+    Syntax::Reference(name.to_string())
+}
+
 /// `claim` as a document writes it.
 fn line(claim: &Claim) -> Option<Syntax> {
     crate::parse(&claim.line()).ok()?.pop()
+}
+
+/// Whether an entry of a record is `... _`, which lets the others be.
+fn is_open(key: &Syntax, value: &Syntax) -> bool {
+    matches!((key, value), (Syntax::Reference(key), Syntax::Blank) if key == REST)
+}
+
+/// Whether a claim of the type `kind` says what the type word `word` says.
+fn says(kind: &Type, word: &str) -> bool {
+    kind.word() == Some(word)
+        || match kind {
+            Type::Any => word == "any",
+            Type::Keyword | Type::Enum(_) => word == "keyword",
+            _ => false,
+        }
 }
 
 /// `is` with each type its claim, of the type `kind`, says already left out:
@@ -671,22 +675,34 @@ fn untyped(is: &Syntax, kind: &Type) -> Syntax {
     if let Some(inner) = option(is) {
         return apply("option", vec![untyped(inner, kind)]);
     }
-    if let Some((word, inner)) = written_type(is)
-        && (kind.word() == Some(word) || (*kind == Type::Any && word == "any"))
+    if let Some((cases, inner)) = listing(is) {
+        let claimed = |case: &&str| matches!(kind, Type::Enum(known) if known.iter().any(|known| known == case));
+        return match kind {
+            Type::Enum(known) if known.len() == cases.len() && cases.iter().all(claimed) => {
+                inner.clone()
+            }
+            _ => is.clone(),
+        };
+    }
+    if let Some((word, inner)) = written_type(is).or_else(|| typed_number(is))
+        && says(kind, word)
     {
         return inner.clone();
     }
     match (is, kind) {
+        (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => Syntax::Map(
+            (entries.iter())
+                .map(|(key, value)| (key.clone(), untyped(value, kind)))
+                .collect(),
+        ),
         (Syntax::Map(entries), Type::Record(fields)) if !crate::select::is_set(is) => Syntax::Map(
             entries
                 .iter()
                 // A record in a fact is open, said or not.
-                .filter(|(key, value)| {
-                    !matches!((key, value), (Syntax::Reference(key), Syntax::Blank) if key == REST)
-                })
+                .filter(|(key, value)| !is_open(key, value))
                 .map(|(key, value)| {
-                    let field = member(key)
-                        .and_then(|name| fields.iter().find(|(field, _)| field == name));
+                    let field =
+                        member(key).and_then(|name| fields.iter().find(|(field, _)| field == name));
                     let value = match field {
                         Some((_, Field { kind, .. })) => untyped(value, kind),
                         None => value.clone(),
@@ -699,16 +715,241 @@ fn untyped(is: &Syntax, kind: &Type) -> Syntax {
     }
 }
 
-/// `form` with the variables the engine numbers, `?~0`, named as a text can,
-/// `?0`.
-fn numbered(form: &Syntax) -> Syntax {
-    let named = parts(form);
-    let given = named
-        .iter()
+/// `shown` with each of its terms as a text can say it: a value of several
+/// parts written out, a layer without its type, and the variables the engine
+/// numbers, `?~0`, named `?0`.
+fn tidy(mut shown: Definition) -> Definition {
+    let named = parts(&shown.form());
+    let given = (named.iter())
         .filter_map(|name| {
             let number = name.strip_prefix('~')?.to_string();
             (!named.contains(&number)).then(|| (name.clone(), Syntax::Variable(number)))
         })
         .collect();
-    replaced(form, &given)
+    each_term(&mut shown, &mut |term| {
+        *term = replaced(&spelled_out(term), &given);
+    });
+    let premises = shown.when.iter_mut().chain(&mut shown.unless);
+    let read = premises.filter_map(|premise| match premise {
+        Premise::Fact(fact) => Some(&mut **fact),
+        _ => None,
+    });
+    for fact in read.chain(&mut shown.assert).chain(&mut shown.retract) {
+        if let Some((_, inner)) = written_type(&fact.layer) {
+            fact.layer = inner.clone();
+        }
+    }
+    shown
+}
+
+/// `each` of the terms of `shown`.
+fn each_term(shown: &mut Definition, each: &mut dyn FnMut(&mut Syntax)) {
+    fn of(fact: &mut Fact, each: &mut dyn FnMut(&mut Syntax)) {
+        for term in [&mut fact.layer, &mut fact.of, &mut fact.is] {
+            each(term);
+        }
+        if let The::Entry { key, .. } = &mut fact.the {
+            each(key);
+        }
+        fact.deduced.iter_mut().for_each(each);
+    }
+    for premise in shown.when.iter_mut().chain(&mut shown.unless) {
+        match premise {
+            Premise::Fact(fact) => of(fact, each),
+            Premise::Formula { input, output, .. } | Premise::Resolver { input, output, .. } => {
+                each(input);
+                each(output);
+            }
+            Premise::Constraint { left, right, .. } => {
+                each(left);
+                each(right);
+            }
+            Premise::Type { of, .. } => each(of),
+        }
+    }
+    for fact in shown.assert.iter_mut().chain(&mut shown.retract) {
+        of(fact, each);
+    }
+}
+
+/// `term` with each constant of several parts written out, `'(text "a")`.
+fn spelled_out(term: &Syntax) -> Syntax {
+    let each = |part: &Syntax| spelled_out(part);
+    match term {
+        Syntax::Constant(value @ Value::Composite(_)) => crate::compile::written(value),
+        Syntax::Constant(value @ Value::Symbol(_)) => {
+            crate::compile::quoted(value).unwrap_or_else(|| term.clone())
+        }
+        _ if is_data(term) => term.clone(),
+        Syntax::Application(operator, operand) => {
+            let mut operand = operand.clone();
+            operand.items.iter_mut().for_each(|item| *item = each(item));
+            Syntax::Application(operator.clone(), operand)
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            (entries.iter())
+                .map(|(key, value)| (key.clone(), each(value)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(each).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The spellings of `shown`, which may each be saved as the same: the one
+/// nearest to what an author writes first, and the one stored last.
+fn spellings(shown: Definition) -> Vec<Definition> {
+    let mut all = vec![shown];
+    for change in [unguarded, elected] {
+        all.extend(change(&all[all.len() - 1]));
+    }
+    all.reverse();
+    all
+}
+
+/// How many times `shown` names the variable `name`.
+fn uses(shown: &Definition, name: &str) -> usize {
+    let mut held = Vec::new();
+    shown.form().variables(&mut held);
+    held.iter().filter(|held| *held == name).count()
+}
+
+/// The variable and the value of `(?x = value)`.
+fn tie(premise: &Premise) -> Option<(&String, &Syntax)> {
+    match premise {
+        Premise::Constraint {
+            left: Syntax::Variable(variable),
+            name,
+            right,
+        } if name == "=" => Some((variable, right)),
+        _ => None,
+    }
+}
+
+/// `shown` with the constant the premise at `at` ties a variable to in the
+/// variable's place.
+fn put(shown: &Definition, at: usize) -> Option<Definition> {
+    let (name, value) = tie(&shown.when[at])?;
+    let given = BTreeMap::from([(name.clone(), value.clone())]);
+    let mut put = shown.clone();
+    put.when.remove(at);
+    each_term(&mut put, &mut |term| *term = replaced(term, &given));
+    Some(put)
+}
+
+/// Where a premise of `shown` ties a variable that `fits` to a constant.
+fn constant(shown: &Definition, fits: impl Fn(&String) -> bool) -> Option<usize> {
+    (shown.when.iter()).position(|premise| {
+        tie(premise).is_some_and(|(name, value)| {
+            (matches!(value, Syntax::Constant(_)) || is_data(value)) && fits(name)
+        })
+    })
+}
+
+/// `shown` with each constant in the place of the variable it is tied to:
+/// `None` where it has none.
+fn in_place(shown: &Definition) -> Option<Definition> {
+    let mut tied = None;
+    while let Some(next) = {
+        let shown = tied.as_ref().unwrap_or(shown);
+        constant(shown, |_| true).and_then(|at| put(shown, at))
+    } {
+        tied = Some(next);
+    }
+    tied
+}
+
+/// `shown` with the entity it is about in the head, and an elected record as
+/// an author writes it: `(?1 :list/last (max ?2 :by ?3)) (?1 = cfg:list) (?2 =
+/// {:at ?3})` is `(cfg:list :list/last {:at (max ?3)})`. `None` where it has
+/// neither.
+fn elected(shown: &Definition) -> Option<Definition> {
+    let mut plain = shown.clone();
+    let about = |shown: &Definition, name: &String| {
+        let facts = shown.assert.iter().chain(&shown.retract);
+        (facts.map(|fact| &fact.of)).any(|of| matches!(of, Syntax::Variable(held) if held == name))
+    };
+    while let Some(next) =
+        constant(&plain, |name| about(&plain, name)).and_then(|at| put(&plain, at))
+    {
+        plain = next;
+    }
+    for at in 0..plain.assert.len() {
+        let Some((word, whole, by)) = election(&plain.assert[at].is) else {
+            continue;
+        };
+        let record = (plain.when.iter().enumerate()).find_map(|(at, premise)| match tie(premise) {
+            Some((name, Syntax::Map(entries))) if *name == whole => Some((at, entries.clone())),
+            _ => None,
+        });
+        let Some((premise, mut entries)) = record.filter(|_| uses(&plain, &whole) == 2) else {
+            continue;
+        };
+        let by = Syntax::Variable(by);
+        let Some((_, value)) = entries.iter_mut().find(|(_, value)| *value == by) else {
+            continue;
+        };
+        *value = apply(&word, vec![by]);
+        plain.assert[at].is = Syntax::Map(entries);
+        plain.when.remove(premise);
+    }
+    (plain.form() != shown.form()).then_some(plain)
+}
+
+/// `(max ?0 :by ?1)`: the word, and the name of each variable.
+fn election(is: &Syntax) -> Option<(String, String, String)> {
+    let word = is.applies().filter(|word| matches!(*word, "max" | "min"))?;
+    match is.operand()?.items.as_slice() {
+        [Syntax::Variable(whole), key, Syntax::Variable(by)] if key.as_label() == Some("by") => {
+            Some((word.to_string(), whole.clone(), by.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// `shown` without each `({:of 1 :by ?n} math-quotient ?0)` the compile puts
+/// beside a quotient by `?n`, and with a number that only the quotient reads,
+/// `(?1 = 3)`, in its place there. `None` where it has none.
+fn unguarded(shown: &Definition) -> Option<Definition> {
+    let mut plain = shown.clone();
+    let quotient = |premise: &Premise| match premise {
+        Premise::Formula {
+            input: Syntax::Map(entries),
+            name,
+            output,
+        } if name == "math-quotient" => {
+            let one = Syntax::Constant(Value::UnsignedInt(1));
+            let of_one =
+                (entries.iter()).any(|(key, value)| member(key) == Some("of") && *value == one);
+            Some((of_one, output.clone()))
+        }
+        _ => None,
+    };
+    let quotients = shown.when.iter().filter_map(&quotient).count();
+    let guards = quotients / 2;
+    let mut left = guards;
+    plain.when.retain(|premise| match quotient(premise) {
+        Some((true, Syntax::Variable(name))) if left > 0 && uses(shown, &name) == 1 => {
+            left -= 1;
+            false
+        }
+        _ => true,
+    });
+    if left == guards {
+        return None;
+    }
+    let divided = |shown: &Definition, name: &String| {
+        uses(shown, name) == 2
+            && (shown.when.iter()).any(|premise| {
+                let mut held = Vec::new();
+                premise.form().variables(&mut held);
+                quotient(premise).is_some() && held.contains(name)
+            })
+    };
+    while let Some(next) =
+        constant(&plain, |name| divided(&plain, name)).and_then(|at| put(&plain, at))
+    {
+        plain = next;
+    }
+    Some(plain)
 }

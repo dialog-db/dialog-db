@@ -1,0 +1,234 @@
+//! A definition of each kind there is, as [`definition_syntax`] asks for it:
+//! the form it is given as is saved as the same definition, and both that form
+//! and the one its author wrote find it as a pattern.
+//!
+//! [`definition_syntax`]: super::definition_syntax
+
+use anyhow::{Context as _, Result, anyhow};
+use dialog_corpus::Entity;
+use dialog_notation::apply::Writer;
+use dialog_notation::{Analyzer, Step, apply, check_on};
+use dialog_repository::Branch;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+const CLAIMS: &str = "
+(claim :task/any :the demo.task/any :as any)
+(claim :task/at* :the demo.task.at :as {text entity})
+(claim :task/best :the demo.task/best :as {:rank natural :title text})
+(claim :task/card :the demo.task/card :as {:title text :note (option text)})
+(claim :task/done :the demo.task/done :as boolean)
+(claim :task/groups* :the demo.task/groups :as any)
+(claim :task/half :the demo.task/half :as float)
+(claim :task/kept* :the demo.task.kept :as {text text})
+(claim :task/mark* :the demo.task/mark :as any)
+(claim :task/next :the demo.task/next :as entity)
+(claim :task/note :the demo.task/note :as (option text))
+(claim :task/pair :the demo.task/pair :as any)
+(claim :task/place :the demo.task/place :as text)
+(claim :task/rank :the demo.task/rank :as natural)
+(claim :task/state :the demo.task/state :as [:open :closed])
+(claim :task/tag* :the demo.task/tag :as keyword)
+(claim :task/title :the demo.task/title :as text)
+(claim :task/total :the demo.task/total :as natural)
+(claim :task/toggle :the demo.task/toggle :as {:task entity :by (option text)})
+(claim :list/first :the demo.list/first :as {:rank natural})";
+
+/// Of each kind: every premise, conclusion and layer that is stored in a shape
+/// of its own.
+const DEFINITIONS: &[&str] = &[
+    // Effects.
+    "(effect (_ :task/toggle! {:task ?t}) (?t :task/done ?is) (?is boolean-not ?not) \
+     (assert (?t :task/done ?not)))",
+    "(effect (_ :task/toggle! {:task ?t :by (option ?who)}) (text ?who) \
+     (assert (?t :task/place ?who)))",
+    "(effect (?t :task/done true) (?t :task/rank ?r) (?r > 3) (unless (?t :task/title \"x\")) \
+     (assert (?t :task/note \"big\" :in :session)) (retract (?t :task/tag* :small)))",
+    "(effect (?t :task/rank ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
+     (assert (?t :task/total ?b)))",
+    "(effect (?t :task/half ?h) (?h = 1.5) (assert (?t :task/done true)))",
+    "(effect (?t :task/title ?x :in ?layer) (assert (?t :task/place ?x :in ?layer)))",
+    "(induce {:when #{(?t :task/title ?x)} :assert #{(?t :task/place ?x) (?t :task/any ?x)}})",
+    "(induce {:when #{(_ :task/toggle! {:task ?t})} :retract #{(?t :task/tag* :new)}})",
+    // Rules, by what they conclude.
+    "(assert (?t :task/place ?x) (?t :task/title ?x) (?t :task/rank 4))",
+    "(assert (?t :task/card {:title ?x :note (option ?n)}) (?t :task/title ?x) \
+     (?t :task/note (option ?n)))",
+    "(assert (?t :task/total (count ?g)) (?t :task/tag* ?g))",
+    "(assert (?t :task/groups* (distinct ?g)) (?t :task/tag* ?g))",
+    "(assert (?t :task/best {:rank (max ?r) :title ?x}) (?t :task/next ?o) (?o :task/rank ?r) \
+     (?o :task/title ?x))",
+    "(assert (cfg:list :list/first {:rank (min ?r)}) (_ :task/rank ?r))",
+    "(assert (?t :task/kept* {\"title\" ?x}) (?t :task/title ?x))",
+    "(assert (?t :task/at* {?x ?o}) (?t :task/next ?o) (?o :task/title ?x))",
+    "(assert (?t :task/pair [?x #{?p \"y\"}]) (?t :task/title ?x) (?t :task/place ?p))",
+    "(assert (?t :task/mark* '(text \"a\")) (?t :task/title \"a\"))",
+    "(assert (?t :task/mark* '_) (?t :task/title \"b\"))",
+    "(assert (?t :task/any ?x) (?t :task/title ?x :in :session))",
+    "(assert (?t :task/any ?x :in :memory) (?t :task/place ?x))",
+    // Rules, by what they read.
+    "(assert (?t :task/done true) (?t :task/title _ :in _) (?t :task/tag* :new))",
+    "(assert (?t :task/title ?x) (?t :task/any ?x))",
+    "(assert (?t :task/half ?h) (?t :task/rank ?r) ({:of ?r :by 2} math-quotient ?h))",
+    "(assert (?t :task/half ?h) (?t :task/rank ?r) (?t :task/total ?n) \
+     ({:of ?r :by ?n} math-quotient ?h))",
+    "(assert (?t :task/rank ?n) (?t :task/title ?x) (?x text-length ?n))",
+    "(assert (?t :task/title ?x) (?t :task/place _) (?t :task/note (option ?n)) \
+     ({:source ?n :fallback \"none\"} coalesce ?x))",
+    "(assert (?t :task/next ?o) (?t :task/title ?x) ({:title ?x} entity-from ?o))",
+    "(assert (?t :task/done true) (?t :task/state :open :task/rank ?r) (?r >= 2) (?r <= 8))",
+    "(assert (?t :task/done false) (?t :task/title ?x) (?x text-lower-case \"a\") \
+     (unless (?t :task/state :open)) (unless (?t :task/tag* _) (?t :task/rank 3)))",
+    "(assert (?t :task/place ?x) (?t :task/card {:title ?x}))",
+    "(assert (?t :task/place ?x) (?t :task/any [\"at\" ?x]))",
+    "(assert (?t :task/groups* #{... ?x}) (?t :task/any #{... [\"at\" ?x] ...}))",
+    "(assert (?t :task/groups* [... ?x]) (?t :task/any [... [\"at\" ?x]]))",
+    "(deduce {:when #{(_ claim-many {:the :demo.task/title :of ?t :is (text ?x)})} \
+     :assert #{(_ claim-many {:the :demo.task/word :of ?t :is ?x})}})",
+    // Macros.
+    "(assert (?f :syntax-expansion* `(assert (?who :task/done true))) \
+     (?f :syntax-form `(task/finish ?who)))",
+    "(assert (?f :syntax-expansion* `(?t :task/done true :task/rank ?r)) \
+     (?f :syntax-form `(task/ranked ?t ?r)))",
+    "(assert (?f :syntax-expansion* `(task/each #{... ?part} ... {?key ?value})) \
+     (?f :syntax-form `(task/all ... {?key ?value} ... ?part)))",
+    "(assert (?f :syntax-expansion* `(task/one ?one)) (?f :syntax-form `(task/any #{... ?all})) \
+     (?all collection-member ?one) (keyword ?one))",
+    "(assert (?f :syntax-error* {:at ?x :reason \"a title is text\"}) \
+     (?f :syntax-form `(task/named ?x)) (unless (text ?x)))",
+];
+
+struct Desk<'a, E> {
+    branch: &'a Branch,
+    operator: &'a E,
+}
+
+impl<E: Writer> Desk<'_, E> {
+    /// Apply `text`, and give the rows of its selects.
+    async fn submit(&self, text: &str) -> Result<Vec<String>> {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check_on(&analyzer, self.branch, text, self.operator).await?;
+        if let Some(refused) = checked.refusals().next() {
+            return Err(anyhow!("{text}: {:?}", refused.refusal));
+        }
+        let applied = apply(&mut analyzer, self.branch, &checked, self.operator).await?;
+        let mut rows = Vec::new();
+        for form in applied.answers.forms {
+            let answered = form.answered.map_err(|error| anyhow!("{text}: {error}"))?;
+            rows.extend(answered.iter().map(ToString::to_string));
+        }
+        Ok(rows)
+    }
+
+    /// The entity `definition` is saved under.
+    async fn entity(&self, definition: &str) -> Result<Entity> {
+        let checked = check_on(&Analyzer::new()?, self.branch, definition, self.operator).await?;
+        if let Some(refused) = checked.refusals().next() {
+            return Err(anyhow!("{definition}: {:?}", refused.refusal));
+        }
+        match checked.steps() {
+            [Step::Deduce(rule)] => Ok(rule.this()),
+            [Step::Induce(rule)] => Ok(rule.this()),
+            [Step::Syntax(rule)] => Ok(rule.entity().clone()),
+            _ => Err(anyhow!("{definition} is not one definition")),
+        }
+    }
+
+    /// The definitions `asked` finds, each as its entity and its form.
+    async fn found(&self, asked: &str) -> Result<Vec<(String, String)>> {
+        let rows = (self.submit(&format!("(select (?def :syntax {asked}))"))).await?;
+        (rows.iter())
+            .map(|row| {
+                let row = row.trim_start_matches('(').strip_suffix(')');
+                let (def, form) = (row.and_then(|row| row.split_once(" :syntax ")))
+                    .with_context(|| format!("{asked} gives {rows:?}"))?;
+                let form = form.trim_start_matches('\'').to_string();
+                Ok((def.to_string(), form))
+            })
+            .collect()
+    }
+}
+
+#[dialog_common::test]
+async fn it_gives_each_kind_of_definition_as_a_form_that_saves_and_finds_it() -> Result<()> {
+    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let desk = Desk {
+        branch: &branch,
+        operator: &operator,
+    };
+    desk.submit(CLAIMS).await?;
+    let claims = desk.found("?form").await?.len();
+    let mut wrong = Vec::new();
+    for written in DEFINITIONS {
+        let def = match desk.entity(written).await {
+            Ok(def) => def.to_string(),
+            Err(error) => {
+                wrong.push(error.to_string());
+                continue;
+            }
+        };
+        desk.submit(written).await?;
+        let one = desk
+            .submit(&format!("(select ({def} :syntax ?form))"))
+            .await?;
+        let all = desk.found("?form").await?;
+        let Some((_, form)) = all.into_iter().find(|(of, _)| *of == def) else {
+            wrong.push(format!("{written} is not given"));
+            continue;
+        };
+        assert_eq!(one, [format!("({def} :syntax '{form})")], "{written}");
+        match desk.entity(&form).await {
+            Ok(saved) if saved.to_string() == def => {}
+            saved => wrong.push(format!("{written} is given as {form}, saved as {saved:?}")),
+        }
+        for pattern in [form.as_str(), written] {
+            let found = desk.found(&format!("`{pattern}")).await;
+            if !matches!(&found, Ok(found) if found.iter().any(|(of, _)| *of == def)) {
+                wrong.push(format!("`{pattern} finds {found:?}, and not {def}, {form}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let all = desk.found("?form").await?;
+    assert_eq!(all.len(), claims + DEFINITIONS.len());
+    // Saved as they are given they are what is stored already.
+    for (_, form) in &all {
+        desk.submit(form).await?;
+    }
+    assert_eq!(desk.found("?form").await?, all);
+    Ok(())
+}
+
+/// A stored `5.0` is under a name of its own, and a document writes the number
+/// `5`. So its form is given as one that can't be saved, and is found as the
+/// others are.
+#[dialog_common::test]
+async fn it_says_which_form_cannot_be_saved_as_shown() -> Result<()> {
+    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let desk = Desk {
+        branch: &branch,
+        operator: &operator,
+    };
+    let written = "(assert (?t :task/half 5.0) (?t :task/title ?x))";
+    desk.submit(&format!("{CLAIMS} {written}")).await?;
+    let def = desk.entity(written).await?.to_string();
+    for pattern in ["`(assert (_ :task/half _) ... _)", &format!("`{written}")] {
+        let found = desk.found(pattern).await?;
+        let [(of, form)] = found.as_slice() else {
+            panic!("{pattern}: {found:?}");
+        };
+        assert_eq!(*of, def);
+        assert!(
+            form.starts_with(
+                "(refusal \"this is what is stored, and it can't be saved as shown\" (deduce {"
+            ),
+            "{form}"
+        );
+    }
+    Ok(())
+}
