@@ -33,7 +33,8 @@ use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::{Did, Principal as _};
-use futures_util::TryStreamExt as _;
+use futures_util::stream::iter;
+use futures_util::{StreamExt as _, TryStreamExt as _};
 use tempfile::TempDir;
 
 /// The documents upstream holds, each with a body in the primary and a note in
@@ -334,6 +335,8 @@ async fn asked<T>(step: impl Future<Output = Result<T>>) -> Result<(T, Asked)> {
 enum Back {
     /// A sync asks for it.
     Synced,
+    /// The stack replicates, and checks on its upstream once.
+    Replicated,
     /// A read of the application's fetches it.
     Read,
     /// It never comes: what woke the effect for it is retracted.
@@ -475,6 +478,15 @@ async fn beside(
             restore()?;
             sync(branch, session).await?;
         }
+        Back::Replicated => {
+            restore()?;
+            let stack = branch.stack().perform(session).await?;
+            let replication = stack.replicate(Download::MinimalRanges).pull();
+            let steps = replication.every(iter([()])).perform(session);
+            for step in steps.collect::<Vec<_>>().await {
+                step?;
+            }
+        }
         Back::Read => {
             restore()?;
             // Nobody asks where the branch is pulled by itself.
@@ -524,7 +536,7 @@ async fn it_costs_nothing_beside_an_effect_that_waits() -> Result<()> {
     for ahead in [true, false] {
         for away in [Away::Value, Away::Leaf] {
             let without = beside(away, false, Back::Synced, ahead).await?;
-            for back in [Back::Synced, Back::Read, Back::Retracted] {
+            for back in [Back::Synced, Back::Replicated, Back::Read, Back::Retracted] {
                 let with = beside(away, true, back, ahead).await?;
                 for (step, (requests, trips)) in with {
                     let case = format!("{away:?}, {back:?}, read-ahead {ahead}: {step}");
