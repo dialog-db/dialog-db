@@ -52,6 +52,8 @@ const EQUALITY_COST: usize = 1;
 /// // x must equal y
 /// let eq = Equality::new(Term::<Any>::var("x"), Term::<Any>::var("y"));
 /// ```
+// The sides are anyone's to write, and `sees` the engine's alone.
+#[allow(clippy::partial_pub_fields)]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Equality {
     /// The left-hand parameter of the equality constraint
