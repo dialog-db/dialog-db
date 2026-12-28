@@ -722,26 +722,35 @@ async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result
     let repo = test_repo(&env, &peer).await;
     let mut wrong = Vec::new();
     let mut at = 0;
-    for (kind, holds) in [
-        ("any", Some(true)),
-        ("{:r any}", Some(true)),
-        ("{:r any :more (option text)}", Some(true)),
-        ("{:name text}", Some(true)),
-        ("{:name text :of entity :at natural :r any}", Some(true)),
-        ("{:name any :r (option any)}", Some(true)),
-        ("{:title text}", Some(false)),
-        ("{:r text}", Some(false)),
-        ("{:r any :title text}", Some(false)),
-        ("{:name natural}", Some(false)),
-        ("{:name (option keyword)}", Some(false)),
-        ("{:at text}", Some(false)),
-        // Whether a natural is read as one is the engine's to say.
-        ("{:at integer}", None),
-        ("{:at float}", None),
-    ] {
+    for (noted, kind, holds) in [false, true].into_iter().flat_map(|noted| {
+        [
+            ("any", Some(true)),
+            ("{:r any}", Some(true)),
+            ("{:r any :more (option text)}", Some(true)),
+            ("{:name text}", Some(true)),
+            ("{:name text :of entity :at natural :r any}", Some(true)),
+            ("{:name any :r (option any)}", Some(true)),
+            ("{:title text}", Some(false)),
+            ("{:r text}", Some(false)),
+            ("{:r any :title text}", Some(false)),
+            ("{:name natural}", Some(false)),
+            ("{:name (option keyword)}", Some(false)),
+            ("{:at text}", Some(false)),
+            // Whether a natural is read as one is the engine's to say.
+            ("{:many natural :note (option text)}", Some(true)),
+            ("{:many text}", Some(false)),
+            ("{:note text}", Some(noted)),
+            ("{:note (option natural)}", Some(!noted)),
+            ("{:many integer}", None),
+            ("{:at integer}", None),
+            ("{:at float}", None),
+        ]
+        .map(|(kind, holds)| (noted, kind, holds))
+    }) {
         let concepts = format!(
-            "(concept :list/shape :the app.list/shape
-               :as {{:name text :of entity :at natural :r any}})
+            "(concept :list/note :the app.list/note :as text)
+             (concept :list/shape :the app.list/shape
+               :as {{:name text :of entity :at natural :r any :many natural :note (option text)}})
              (concept :list/free :the app.list/shape :as any)
              (concept :list/again :the app.list/again :as any)
              (concept :list/read :the app.list/shape :as {kind})"
@@ -777,11 +786,15 @@ async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result
                     let mut author = Program::open(&branch, &env).await?;
                     author.write(&concepts).await?;
                     author.write(FACTS).await?;
+                    if noted {
+                        author.write("(assert (l:1 :list/note \"n\"))").await?;
+                    }
                     author
                         .write(
                             "(rule (deduce (?l :list/shape
-                                 {:name ?n :of ?l :at 1 :r [... (distinct ?t)]}))
-                               (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
+                                 {:name ?n :of ?l :at 1 :r [... (distinct ?t)]
+                                  :many (count ?t) :note (option ?note)}))
+                               (?l :list/name ?n) (?l :list/note (option ?note)) (?i :item/list ?l) (?i :item/title ?t))",
                         )
                         .await?;
                     let mut other = Program::open(&branch, &env).await?;
@@ -802,7 +815,7 @@ async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result
                 let expected = holds.is_none_or(|holds| found == Ok(usize::from(holds)));
                 if answers[0] != answers[1] || !expected {
                     wrong.push(format!(
-                        "{kind}: {rule:?} {asked}: its own {:?}, another {:?}",
+                        "noted {noted}, {kind}: {rule:?} {asked}: its own {:?}, another {:?}",
                         answers[0], answers[1]
                     ));
                 }
