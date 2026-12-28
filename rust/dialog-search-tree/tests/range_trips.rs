@@ -242,31 +242,105 @@ async fn it_reads_over_the_end_of_a_block_in_as_many_trips_as_within_one() -> Re
     Ok(())
 }
 
-/// A reader that stops at its first row pays for the leaf after only where the
-/// range ends in it. In a range of more leaves it still asks for the way to
-/// the first alone.
+/// The blocks the way to each of `leaves` takes, the root among them.
+fn on_the_way(leaves: &[Leaf]) -> usize {
+    let nodes: HashSet<&[usize]> = leaves
+        .iter()
+        .flat_map(|leaf| (0..=leaf.path.len()).map(|depth| &leaf.path[..depth]))
+        .collect();
+    nodes.len()
+}
+
+/// A replica that holds the way to a range's first leaf and not to its second
+/// answers the first row without a trip, and reads on in no more than there
+/// are nodes on the way to the second.
+#[dialog_common::test]
+async fn it_waits_for_no_second_leaf_to_answer_from_the_first() -> Result<()> {
+    for (entries, seed) in [(12, 1), (12, 2), (100, 3), (400, 4)] {
+        let blocks = Blocks::new();
+        let (tree, leaves) = tree_of(entries, seed, &blocks).await?;
+        for pair in leaves.windows(2) {
+            let (this, next) = (&pair[0], &pair[1]);
+            let start = this.keys[0];
+            let far = Far::new(&blocks);
+            let held = Holding::new(&far);
+            let first = tree.stream_range(start..=start, &held);
+            far.drive(first.try_collect::<Vec<_>>()).0?;
+            far.asked.lock().clear();
+
+            let range = start..=next.keys[0];
+            let rows = tree
+                .stream_range(range.clone(), &held)
+                .take(this.keys.len());
+            let (rows, cost) = far.drive(rows.try_collect::<Vec<_>>());
+            assert_eq!(rows?.len(), this.keys.len());
+            let nothing = Cost {
+                trips: 0,
+                blocks: 0,
+            };
+            assert_eq!(cost, nothing, "from {:?} to {:?}", this.path, next.path);
+
+            let rows = tree.stream_range(range, &held);
+            let (rows, cost) = far.drive(rows.try_collect::<Vec<_>>());
+            assert_eq!(rows?.len(), this.keys.len() + 1);
+            let missing = on_the_way(pair) - on_the_way(&pair[..1]);
+            assert_eq!(cost.blocks, missing);
+            assert!(cost.trips <= missing, "{cost:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Whether a range holds more than two leaves is known on the way down, so a
+/// reader that stops at its first row may have asked for index nodes further on
+/// in the range, and for no leaf but the first. One that reads to the end asks
+/// for each block once.
 #[dialog_common::test]
 async fn it_reads_the_first_leaf_alone_where_the_range_holds_more_than_two() -> Result<()> {
     let blocks = Blocks::new();
     let (tree, leaves) = tree_of(400, 7, &blocks).await?;
-    for three in leaves.windows(3) {
-        let levels = three[0].path.len();
-        let start = three[0].keys[0];
-        let far = Far::new(&blocks);
-        let held = Holding::new(&far);
-        let rows = tree.stream_range(start..=three[2].keys[0], &held).take(1);
-        let (rows, cost) = far.drive(rows.try_collect::<Vec<_>>());
-        assert_eq!(rows?.len(), 1);
-        assert_eq!(cost.trips, levels + 1);
-        // No second leaf: at most the index nodes on the way to one.
-        assert!(cost.blocks <= 2 * levels, "{cost:?} at {levels} levels");
+    for width in [3, 4, 7] {
+        for some in leaves.windows(width) {
+            let levels = some[0].path.len();
+            let last = &some[width - 1];
+            let range = some[0].keys[0]..=last.keys[last.keys.len() - 1];
 
-        let far = Far::new(&blocks);
-        let held = Holding::new(&far);
-        let rows = tree.stream_range(start.., &held).take(1);
-        let (rows, cost) = far.drive(rows.try_collect::<Vec<_>>());
-        assert_eq!(rows?.len(), 1);
-        assert!(cost.blocks <= 2 * levels, "{cost:?} at {levels} levels");
+            let far = Far::new(&blocks);
+            let held = Holding::new(&far);
+            let rows = tree.stream_range(range.clone(), &held).take(1);
+            let (rows, cost) = far.drive(rows.try_collect::<Vec<_>>());
+            assert_eq!(rows?.len(), 1);
+            assert_eq!(cost.trips, levels + 1);
+            // The first leaf, and of the range's index nodes those on two ways.
+            let index = on_the_way(some) - width;
+            assert!(cost.blocks <= 1 + index.min(2 * levels - 1), "{cost:?}");
+
+            for ahead in [false, true] {
+                let far = Far::new(&blocks);
+                let (rows, cost) = if ahead {
+                    let held = Holding::new(&far);
+                    far.drive(
+                        tree.stream_range(range.clone(), &held)
+                            .try_collect::<Vec<_>>(),
+                    )
+                } else {
+                    far.drive(
+                        tree.stream_range(range.clone(), &far)
+                            .try_collect::<Vec<_>>(),
+                    )
+                };
+                let keys: Vec<Key> = rows?.into_iter().map(|row| row.key).collect();
+                assert_eq!(
+                    keys,
+                    some.iter()
+                        .flat_map(|leaf| leaf.keys.clone())
+                        .collect::<Vec<_>>()
+                );
+                if ahead {
+                    assert_eq!(cost.blocks, on_the_way(some));
+                }
+            }
+        }
     }
     Ok(())
 }

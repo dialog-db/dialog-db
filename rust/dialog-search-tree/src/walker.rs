@@ -5,13 +5,15 @@ use std::{
     future::Future,
     marker::PhantomData,
     ops::{Bound, RangeBounds},
+    pin::Pin,
+    sync::atomic::{AtomicBool, Ordering},
     task::Poll,
 };
 
 use async_stream::try_stream;
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use futures_core::Stream;
-use futures_util::{StreamExt as _, future::join, stream::FuturesUnordered};
+use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use nonempty::NonEmpty;
 use rkyv::{
     Deserialize,
@@ -709,6 +711,7 @@ where
             else {
                 return;
             };
+            let mut held: NamedNodes<Key, Value> = Vec::new();
             let mut entered_range = false;
             let mut warming = FuturesUnordered::new();
             let mut queued = HashSet::new();
@@ -798,8 +801,15 @@ where
                         if queued.contains(hash) {
                             until_warmed(hash, &mut warming, &mut queued).await;
                         }
-                        let next_node = match beside.iter().position(|(name, _)| name == hash) {
-                            Some(at) => beside.swap_remove(at).1,
+                        // The way to this child may have been read, or be on its
+                        // way, since the scan began.
+                        if beside.as_ref().is_some_and(|it| it.name == *hash)
+                            && let Some(way) = beside.take()
+                        {
+                            held = while_warming(way.nodes(), &mut warming, &mut queued).await;
+                        }
+                        let next_node = match held.iter().position(|(name, _)| name == hash) {
+                            Some(at) => held.swap_remove(at).1,
                             None => {
                                 while_warming(reading.node(env, hash), &mut warming, &mut queued)
                                     .await?
@@ -993,30 +1003,41 @@ where
     }
 
     /// Goes down to the leaf a scan from `start` begins in. Returns the path
-    /// to it, and the nodes read beside it on the way.
+    /// to it, and the reads still out beside it.
     ///
     /// Where the range goes on into the one leaf after it and no further, the
     /// way to that leaf is read beside the way to the first, level by level:
     /// the index nodes say already that both are in the range. Read one after
     /// the other, a range that holds two rows on either side of a block's end
     /// waits once more than one within a block, and once more again for each
-    /// level the two ways are apart.
+    /// level the two ways are apart. The first leaf does not wait for the
+    /// second: the scan goes on, and joins the second way where it comes to it.
     ///
-    /// A range that holds more leaves is left to the read-ahead of the walk,
-    /// which starts when its reader wants more than the first leaf.
-    async fn enter<Env, Sought>(
+    /// Whether the range holds more leaves is known only on the way down, so
+    /// one that does may have asked for index nodes further on in it. The
+    /// rest of it is left to the read-ahead of the walk, which starts when its
+    /// reader wants more than the first leaf.
+    async fn enter<'a, Env, Sought>(
         &self,
         start: &Key,
-        end: Bound<&[u8]>,
-        env: &Env,
-        reading: &Reading,
+        end: Bound<&'a [u8]>,
+        env: &'a Env,
+        reading: &'a Reading,
         mut passing: Option<&mut PassedOver<Sought>>,
-    ) -> Result<Option<Entered<Key, Value>>, DialogSearchTreeError>
+    ) -> Result<
+        Option<(
+            IndexedPath<Key, Value>,
+            Option<
+                Box<Beside<impl Future<Output = NamedNodes<Key, Value>> + ConditionalSend + 'a>>,
+            >,
+        )>,
+        DialogSearchTreeError,
+    >
     where
         Env: Provider<Read<PersistentNode<Key, Value>>>
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
-        Sought: Relevance,
+        Sought: Relevance + 'a,
     {
         let Some(root) = &self.root else {
             return Ok(None);
@@ -1025,11 +1046,8 @@ where
         const MAXIMUM_TREE_DEPTH: usize = 32;
 
         let mut path: IndexedPath<Key, Value> = Vec::new();
-        let mut beside = Vec::new();
         let mut node: PersistentNode<Key, Value> = reading.node(env, root).await?;
-        // The way to the leaf after, from where it parts from `path`: the
-        // nodes above and the one it has come to.
-        let mut second: Option<(IndexedPath<Key, Value>, PersistentNode<Key, Value>)> = None;
+        let mut beside = None;
         // Whether an ancestor's children told already how far the range goes.
         let mut parted = false;
 
@@ -1050,63 +1068,49 @@ where
             let child = index.route(start.as_ref())?;
             let hash = index.hash_at(child)?.clone();
 
-            // The node the second way goes on from, and which of its children.
-            let mut onward = None;
             if parted {
-                // Children after the one taken are in the range as well, and
-                // so may be more than the first below the second way: either
-                // way the range holds more leaves than two.
-                if child + 1 == index.len()
-                    && let Some((above, node)) = second.take()
-                    && let NodeBody::Index(other) = node.body()
-                    && other.children_within(end)? <= 1
+                // Children after the one taken are in the range as well, so
+                // it holds more leaves than two.
+                if child + 1 < index.len()
+                    && let Some(beside) = &beside
                 {
-                    onward = Some((above, node, 0));
+                    beside.narrow.store(false, Ordering::Relaxed);
                 }
             } else {
                 let within = index.children_within(end)?;
                 parted = within > child + 1;
                 if within == child + 2 {
-                    onward = Some((path.clone(), node.clone(), child + 1));
-                }
-            }
-            second = None;
-
-            let mut other = None;
-            if let Some((mut above, from, at)) = onward
-                && let NodeBody::Index(index) = from.body()
-                && at < index.len()
-            {
-                let hash = index.hash_at(at)?.clone();
-                let passed = match passing.as_deref_mut() {
-                    Some(passing) => {
-                        passing.judge(&above, index, at)?;
-                        passing.passes(&hash)
+                    let after = index.hash_at(child + 1)?.clone();
+                    let mut sought = None;
+                    if let Some(passing) = passing.as_deref_mut() {
+                        passing.judge(&path, index, child + 1)?;
+                        sought = Some(passing.sought.clone());
                     }
-                    None => false,
-                };
-                if !passed {
-                    above.push((from, Some(at)));
-                    other = Some((above, hash));
+                    if !passing.as_ref().is_some_and(|it| it.passes(&after)) {
+                        let narrow = Arc::new(AtomicBool::new(true));
+                        let above = match sought {
+                            Some(_) => {
+                                let mut above = path.clone();
+                                above.push((node.clone(), Some(child + 1)));
+                                above
+                            }
+                            None => Vec::new(),
+                        };
+                        beside = Some(Box::new(Beside {
+                            name: after.clone(),
+                            narrow: narrow.clone(),
+                            way: Box::pin(second_way(
+                                after, end, env, reading, narrow, sought, above,
+                            )),
+                            read: None,
+                        }));
+                    }
                 }
             }
 
-            let next = match other {
+            let next = match &mut beside {
                 None => reading.node(env, &hash).await?,
-                Some((above, name)) => {
-                    // Boxed, so that every scan is not larger by a second
-                    // read that few of them make.
-                    let (next, read) =
-                        Box::pin(join(reading.node(env, &hash), reading.node(env, &name))).await;
-                    // One that failed is read again if the walk comes to it,
-                    // and fails the scan there.
-                    if let Ok(read) = read {
-                        let read: PersistentNode<Key, Value> = read;
-                        beside.push((name, read.clone()));
-                        second = Some((above, read));
-                    }
-                    next?
-                }
+                Some(beside) => beside.drive(reading.node(env, &hash)).await?,
             };
             path.push((node, Some(child)));
             node = next;
@@ -1420,7 +1424,8 @@ where
 
 /// What a walk that is after some of its range's keys passes over.
 struct PassedOver<Sought> {
-    sought: Sought,
+    /// Shared with the way to a second leaf ([`second_way`]).
+    sought: Arc<Sought>,
     /// Whether each child asked about may hold one, asked once: a node is come
     /// back to for every child the walk reads below it.
     judged: HashMap<Blake3Hash, bool>,
@@ -1429,7 +1434,7 @@ struct PassedOver<Sought> {
 impl<Sought: Relevance> PassedOver<Sought> {
     fn new(sought: Sought) -> Self {
         PassedOver {
-            sought,
+            sought: Arc::new(sought),
             judged: HashMap::new(),
         }
     }
@@ -1450,7 +1455,7 @@ impl<Sought: Relevance> PassedOver<Sought> {
     {
         let hash = index.hash_at(at)?;
         if !self.judged.contains_key(hash) {
-            let held = may_hold(&self.sought, above, index, at)?;
+            let held = may_hold(&*self.sought, above, index, at)?;
             self.judged.insert(hash.clone(), held);
         }
         Ok(())
@@ -1509,12 +1514,109 @@ pub type SearchPath<Key, Value> = Vec<TreeLayer<Key, Value>>;
 /// An indexed path with nodes and their child indices.
 pub type IndexedPath<Key, Value> = Vec<(PersistentNode<Key, Value>, Option<usize>)>;
 
-/// What a scan enters with: the path to its first leaf, and the nodes read
-/// beside it, by name.
-type Entered<Key, Value> = (
-    IndexedPath<Key, Value>,
-    Vec<(Blake3Hash, PersistentNode<Key, Value>)>,
-);
+/// Nodes, each by its name.
+type NamedNodes<Key, Value> = Vec<(Blake3Hash, PersistentNode<Key, Value>)>;
+
+/// The reads on the way to a range's second leaf, out beside those of the
+/// first ([`TreeWalker::enter`]). Boxed where it is kept, so that a scan with
+/// no second way is hardly larger for it.
+struct Beside<Way: Future> {
+    /// The first node of the way.
+    name: Blake3Hash,
+    /// Whether the range may still hold two leaves alone. Once it does not,
+    /// the way ends with the node it is reading.
+    narrow: Arc<AtomicBool>,
+    way: Pin<Box<Way>>,
+    /// What the way read, once it is at its end.
+    read: Option<Way::Output>,
+}
+
+impl<Way: Future> Beside<Way> {
+    /// Awaits `first`, and drives the way for as long as it takes.
+    async fn drive<First: Future>(&mut self, first: First) -> First::Output {
+        let mut first = std::pin::pin!(first);
+        std::future::poll_fn(|context| {
+            if let Poll::Ready(output) = first.as_mut().poll(context) {
+                return Poll::Ready(output);
+            }
+            if self.read.is_none()
+                && let Poll::Ready(read) = self.way.as_mut().poll(context)
+            {
+                self.read = Some(read);
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    /// What the way reads, awaited to its end.
+    async fn nodes(self: Box<Self>) -> Way::Output {
+        match self.read {
+            Some(read) => read,
+            None => self.way.await,
+        }
+    }
+}
+
+/// Reads down to the first leaf below the node `name`, for as long as the
+/// range that ends at `end` is `narrow` and holds no other leaf below it.
+/// Children that hold nothing `sought` are not read; `above` is the path to
+/// `name` to tell that by, and empty where all is sought.
+///
+/// A read that fails ends it: the walk reads that node again if it comes to
+/// it, and fails there.
+async fn second_way<Key, Value, Env, Sought>(
+    name: Blake3Hash,
+    end: Bound<&[u8]>,
+    env: &Env,
+    reading: &Reading,
+    narrow: Arc<AtomicBool>,
+    sought: Option<Arc<Sought>>,
+    mut above: IndexedPath<Key, Value>,
+) -> NamedNodes<Key, Value>
+where
+    Key: self::Key + ConditionalSync + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value::Archived: for<'b> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'b>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+    Sought: Relevance,
+{
+    let mut nodes = Vec::new();
+    let mut name = name;
+    loop {
+        let Ok(node) = reading.node(env, &name).await else {
+            return nodes;
+        };
+        let node: PersistentNode<Key, Value> = node;
+        nodes.push((name, node.clone()));
+        let NodeBody::Index(index) = node.body() else {
+            return nodes;
+        };
+        if index.is_empty()
+            || !narrow.load(Ordering::Relaxed)
+            || !matches!(index.children_within(end), Ok(0..=1))
+        {
+            return nodes;
+        }
+        if let Some(sought) = &sought
+            && !matches!(may_hold(&**sought, &above, index, 0), Ok(true))
+        {
+            return nodes;
+        }
+        let Ok(first) = index.hash_at(0) else {
+            return nodes;
+        };
+        name = first.clone();
+        if sought.is_some() {
+            above.push((node, Some(0)));
+        }
+    }
+}
 
 /// The result of a tree search, containing the leaf node and the path taken to
 /// reach it.
