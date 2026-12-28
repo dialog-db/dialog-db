@@ -382,6 +382,7 @@ mod premise_folds;
 mod premise_layers;
 #[path = "premised.rs"]
 mod premised;
+mod primitive_writes;
 #[path = "query.rs"]
 mod query;
 #[path = "query_word.rs"]
