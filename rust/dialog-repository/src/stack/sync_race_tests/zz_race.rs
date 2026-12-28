@@ -246,9 +246,7 @@ async fn zz_random() -> Result<()> {
             *done.entry(what.into()).or_default() += 1;
             steps.push(format!("{} {what}", ["a", "b", "c"][who]));
         }
-        for i in 0..after { write!(a, format!("z{i}")); }
-    if after > 1 { if reopen { let anew = a.primary().stack().perform(env).await?; anew.sync(Download::MinimalRanges).perform(env).await?; } else { a.sync(Download::MinimalRanges).perform(env).await?; } write!(a, "y0".into()); write!(b, "y1".into()); }
-    for _ in 0..3 { for stack in &stacks { stack.sync(Download::MinimalRanges).perform(env).await?; } }
+        for _ in 0..3 { for stack in &stacks { stack.sync(Download::MinimalRanges).perform(env).await?; } }
         want.sort();
         for (at, stack) in stacks.iter().enumerate() {
             let anew = stack.primary().stack().perform(env).await?;
@@ -454,6 +452,8 @@ async fn ahead_case<S: PeerSpace>(env: &Peer<S, Session>, peer: &Peer<S>, ahead:
         if landed == 1000 { return Ok(None); }
         for i in 1000..landed { want.push(format!("n{i}")); }
     }
+    for i in 0..after { write!(a, format!("z{i}")); }
+    if after > 1 { if reopen { let anew = a.primary().stack().perform(env).await?; anew.sync(Download::MinimalRanges).perform(env).await?; } else { a.sync(Download::MinimalRanges).perform(env).await?; } write!(a, "y0".into()); write!(b, "y1".into()); }
     for _ in 0..3 { for stack in &stacks { stack.sync(Download::MinimalRanges).perform(env).await?; } }
     want.sort(); let mut lost = Vec::new();
     for stack in &stacks { let anew = stack.primary().stack().perform(env).await?; let holds = held_in(&anew, env, 0).await?; for note in &want { if !holds.contains(note) && !lost.contains(note) { lost.push(note.clone()); } } }
@@ -472,7 +472,8 @@ async fn zz_short() -> Result<()> {
 }
 
 async fn ahead_all<S: PeerSpace>(env: &Peer<S, Session>, peer: &Peer<S>, kind: &str, step: usize) -> Result<()> where Env<S>: Clone {
-    for ahead in [0usize, 1, 2, 4] { for behind in [0usize, 1, 3] {
+    let only: Option<usize> = std::env::var("ZH_ONLY").ok().and_then(|it| it.parse().ok());
+    for ahead in [0usize, 1, 2, 4] { if only.is_some_and(|only| only != ahead) { continue; } for behind in [0usize, 1, 3] {
         for (what, then) in [("one", 0u64), ("two", 9), ("two apart", 40)] {
             let (mut ran, mut lose) = (0, 0); let mut first = String::new();
             for at in (1..140u64).step_by(step) { for _ in 0..2 {
