@@ -41,34 +41,37 @@ use spellings::spellings;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :c/b :the xyz.c/b :as text)
-    (claim :c/go :the xyz.c/go :as text)
-    (claim :c/other :the xyz.c/other :as any)
-    (claim :c/s :the xyz.c/s :as text)
-    (claim :c/k :the xyz.c/k :as keyword)
-    (claim :c/n :the xyz.c/n :as integer)
-    (claim :c/m :the xyz.c/m :as integer)
-    (claim :c/r :the xyz.c/r :as {:x text})
-    (claim :c/card :the xyz.c/card :as {:name text :nick (option text)})
-    (claim :c/page :the xyz.c/page :as {:html any})
-    (claim :k/v :the xyz.k/v :as {:v text})
-    (claim :k/any :the xyz.k/any :as {:v any})
-    (claim :k/last :the xyz.k/last :as {:at any :item any})
-    (claim :k/all :the xyz.k/all :as {:k text :all any})
-    (claim :out/v :the xyz.out/v :as any)";
+const CLAIMS: &str = "(concept :c/b :the xyz.c/b :as text)
+    (concept :c/go :the xyz.c/go :as text)
+    (concept :c/other :the xyz.c/other :as any)
+    (concept :c/s :the xyz.c/s :as text)
+    (concept :c/k :the xyz.c/k :as keyword)
+    (concept :c/n :the xyz.c/n :as integer)
+    (concept :c/m :the xyz.c/m :as integer)
+    (concept :c/r :the xyz.c/r :as {:x text})
+    (concept :c/card :the xyz.c/card :as {:name text :nick (option text)})
+    (concept :c/page :the xyz.c/page :as {:html any})
+    (concept :k/v :the xyz.k/v :as {:v text})
+    (concept :k/any :the xyz.k/any :as {:v any})
+    (concept :k/last :the xyz.k/last :as {:at any :item any})
+    (concept :k/all :the xyz.k/all :as {:k text :all any})
+    (concept :out/v :the xyz.out/v :as any)";
 
 /// What a rule is written as, what it concludes at `VALUE` and its
 /// premises at `%`.
 const FORMS: [(&str, &str); 5] = [
-    ("assert", "(assert (?t :out/v* VALUE) %)"),
-    ("assert, a record", "(assert (?t :k/any* {:v VALUE}) %)"),
+    ("assert", "(rule (deduce (?t :out/v* VALUE)) %)"),
+    (
+        "assert, a record",
+        "(rule (deduce (?t :k/any* {:v VALUE})) %)",
+    ),
     (
         "deduce, core",
         "(deduce {:when #{%} :assert #{(?t :out/v* VALUE)}})",
     ),
     (
         "effect",
-        "(effect (?t :c/go! ?o) @name :app/e % (assert (?t :out/v* VALUE)))",
+        "(rule (?t :c/go! ?o) @name :app/e % (assert (?t :out/v* VALUE)))",
     ),
     (
         "induce, core",
@@ -225,17 +228,17 @@ fn rule(text: &str) -> Result<String> {
 /// Rules of the forms that a rule about layers, a named rule and a partial
 /// record take, each a list of spellings of one rule, a whole form with its
 /// premises at `%`. The row and the map of a rule are among them, and so are
-/// a `concept` and an `effect` with the primitive form each stands for.
+/// a `concept` and a `rule` with the primitive form each stands for.
 const WHOLE: &[Case] = &[
     (
         "a record picked by a field",
         &[
             (
-                "(assert (?t :k/last {:at (max ?o) :item ?b}) %)",
+                "(rule (deduce (?t :k/last {:at (max ?o) :item ?b})) %)",
                 &[B, "(?t :c/other* ?o)"],
             ),
             (
-                "(concept (?t :k/last {:at (max ?o) :item ?b}) %)",
+                "(rule (deduce (?t :k/last {:at (max ?o) :item ?b})) %)",
                 &[B, "(?t :c/other* ?o)"],
             ),
             (
@@ -252,11 +255,11 @@ const WHOLE: &[Case] = &[
         "a record picked with a constant in it",
         &[
             (
-                "(assert (?t :k/last {:at (max ?o) :item \"b\"}) %)",
+                "(rule (deduce (?t :k/last {:at (max ?o) :item \"b\"})) %)",
                 &["(?t :c/b \"b\")", "(?t :c/other* ?o)"],
             ),
             (
-                "(assert (?t :k/last {:at (max ?o) :item ?b}) %)",
+                "(rule (deduce (?t :k/last {:at (max ?o) :item ?b})) %)",
                 &[B, "(?t :c/other* ?o)", "(?b = \"b\")"],
             ),
             (
@@ -311,9 +314,12 @@ const WHOLE: &[Case] = &[
     (
         "a layer read",
         &[
-            ("(assert (?t :out/v* ?b) %)", &["(?t :c/b ?b :in :session)"]),
             (
-                "(assert (?t :out/v* ?b) %)",
+                "(rule (deduce (?t :out/v* ?b)) %)",
+                &["(?t :c/b ?b :in :session)"],
+            ),
+            (
+                "(rule (deduce (?t :out/v* ?b)) %)",
                 &["(?t :c/b ?b :in ?l)", "(?l = :session)"],
             ),
             (
@@ -329,8 +335,11 @@ const WHOLE: &[Case] = &[
     (
         "a layer concluded in",
         &[
-            ("(assert (?t :out/v* ?b :in :session) %)", &[B]),
-            ("(assert (?t :out/v* ?b :in ?l) %)", &[B, "(?l = :session)"]),
+            ("(rule (deduce (?t :out/v* ?b :in :session)) %)", &[B]),
+            (
+                "(rule (deduce (?t :out/v* ?b :in ?l)) %)",
+                &[B, "(?l = :session)"],
+            ),
             (
                 "(deduce {:when #{%} :assert #{(?t :out/v* ?b :in :session)}})",
                 &[B],
@@ -345,11 +354,11 @@ const WHOLE: &[Case] = &[
         "a layer an effect writes in",
         &[
             (
-                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b :in :session)))",
+                "(rule (?t :c/go! ?b) % (assert (?t :out/v* ?b :in :session)))",
                 &["(?t :c/k _)"],
             ),
             (
-                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b :in ?l)))",
+                "(rule (?t :c/go! ?b) % (assert (?t :out/v* ?b :in ?l)))",
                 &["(?t :c/k _)", "(?l = :session)"],
             ),
         ],
@@ -357,16 +366,19 @@ const WHOLE: &[Case] = &[
     (
         "a layer said to be memory",
         &[
-            ("(assert (?t :out/v* ?b :in :memory) %)", &[B]),
-            ("(assert (?t :out/v* ?b) %)", &[B]),
-            ("(assert (?t :out/v* ?b) %)", &["(?t :c/b ?b :in :memory)"]),
+            ("(rule (deduce (?t :out/v* ?b :in :memory)) %)", &[B]),
+            ("(rule (deduce (?t :out/v* ?b)) %)", &[B]),
+            (
+                "(rule (deduce (?t :out/v* ?b)) %)",
+                &["(?t :c/b ?b :in :memory)"],
+            ),
         ],
     ),
     (
         "a name said of it",
         &[
-            ("(assert (?t :out/v* :tui) @name :app/r %)", &[B]),
-            ("(assert (?t :out/v* ?v) %)", &[B, "(?v = :tui)"]),
+            ("(rule (deduce (?t :out/v* :tui)) @name :app/r %)", &[B]),
+            ("(rule (deduce (?t :out/v* ?v)) %)", &[B, "(?v = :tui)"]),
             (
                 "(deduce {:when #{%} :assert #{(?t :out/v* ?v)}} @name :app/s)",
                 &[B, "(?v = :tui)"],
@@ -376,9 +388,9 @@ const WHOLE: &[Case] = &[
     (
         "a concept and the map it stands for",
         &[
-            ("(assert (?t :k/v* {:v \"a\"}) %)", &[B]),
-            ("(assert (?t :k/v* {:v ?v}) %)", &[B, "(?v = \"a\")"]),
-            ("(assert (?t :k/v* {:v \"a\"}) %)", &[B]),
+            ("(rule (deduce (?t :k/v* {:v \"a\"})) %)", &[B]),
+            ("(rule (deduce (?t :k/v* {:v ?v})) %)", &[B, "(?v = \"a\")"]),
+            ("(rule (deduce (?t :k/v* {:v \"a\"})) %)", &[B]),
             (
                 "(deduce {:when #{%} :assert #{(?t :k/v* {:v \"a\"})}})",
                 &[B],
@@ -393,11 +405,11 @@ const WHOLE: &[Case] = &[
         "an effect and the map it stands for",
         &[
             (
-                "(effect (?t :c/go! ?b) % (assert (?t :out/v* :tui)))",
+                "(rule (?t :c/go! ?b) % (assert (?t :out/v* :tui)))",
                 &["(?t :c/k _)"],
             ),
             (
-                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?v)))",
+                "(rule (?t :c/go! ?b) % (assert (?t :out/v* ?v)))",
                 &["(?t :c/k _)", "(?v = :tui)"],
             ),
             (
@@ -410,11 +422,11 @@ const WHOLE: &[Case] = &[
         "what an effect retracts",
         &[
             (
-                "(effect (?t :c/go! ?b) % (retract (?t :c/s \"a\")))",
+                "(rule (?t :c/go! ?b) % (retract (?t :c/s \"a\")))",
                 &["(?t :c/k _)"],
             ),
             (
-                "(effect (?t :c/go! ?b) % (retract (?t :c/s ?s)))",
+                "(rule (?t :c/go! ?b) % (retract (?t :c/s ?s)))",
                 &["(?t :c/k _)", "(?s = \"a\")"],
             ),
         ],
@@ -423,7 +435,7 @@ const WHOLE: &[Case] = &[
         "a record read with more in it",
         &[
             (
-                "(assert (?t :out/v* ?b) %)",
+                "(rule (deduce (?t :out/v* ?b)) %)",
                 &[B, "(?t :c/r {:x \"a\" ... _})"],
             ),
             (
@@ -436,11 +448,11 @@ const WHOLE: &[Case] = &[
         "a member that may be missing, tied",
         &[
             (
-                "(assert (?t :out/v* ?b) %)",
+                "(rule (deduce (?t :out/v* ?b)) %)",
                 &["(?t :c/card {:name ?b :nick \"a\"})"],
             ),
             (
-                "(assert (?t :out/v* ?b) %)",
+                "(rule (deduce (?t :out/v* ?b)) %)",
                 &["(?t :c/card {:name ?b :nick (option ?n)})", "(?n = \"a\")"],
             ),
             (
@@ -452,9 +464,9 @@ const WHOLE: &[Case] = &[
     (
         "a fact that may be missing, tied",
         &[
-            ("(assert (?t :out/v* ?b) %)", &[B, "(?t :c/s \"a\")"]),
+            ("(rule (deduce (?t :out/v* ?b)) %)", &[B, "(?t :c/s \"a\")"]),
             (
-                "(assert (?t :out/v* ?b) %)",
+                "(rule (deduce (?t :out/v* ?b)) %)",
                 &[B, "(?t :c/s (option ?s))", "(?s = \"a\")"],
             ),
             (
@@ -467,11 +479,11 @@ const WHOLE: &[Case] = &[
         "two variables of a head tied",
         &[
             (
-                "(assert (?t :out/v* {:a ?b :b ?b}) %)",
+                "(rule (deduce (?t :out/v* {:a ?b :b ?b})) %)",
                 &[B, "(?t :c/s ?b)"],
             ),
             (
-                "(assert (?t :out/v* {:a ?b :b ?s}) %)",
+                "(rule (deduce (?t :out/v* {:a ?b :b ?s})) %)",
                 &[B, "(?t :c/s ?s)", "(?b = ?s)"],
             ),
             (
@@ -484,11 +496,11 @@ const WHOLE: &[Case] = &[
         "two writes of an effect tied",
         &[
             (
-                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?b)))",
+                "(rule (?t :c/go! ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?b)))",
                 &["(?t :c/s ?b)"],
             ),
             (
-                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?s)))",
+                "(rule (?t :c/go! ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?s)))",
                 &["(?t :c/s ?s)", "(?b = ?s)"],
             ),
         ],
@@ -497,11 +509,11 @@ const WHOLE: &[Case] = &[
         "a count of values of a constant",
         &[
             (
-                "(assert (?t :out/v* (count ?s)) %)",
+                "(rule (deduce (?t :out/v* (count ?s))) %)",
                 &["(?t :c/k :tui)", "(?t :c/other* ?s)"],
             ),
             (
-                "(assert (?t :out/v* (count ?s)) %)",
+                "(rule (deduce (?t :out/v* (count ?s))) %)",
                 &["(?t :c/k ?k)", "(?t :c/other* ?s)", "(?k = :tui)"],
             ),
             (
@@ -509,7 +521,7 @@ const WHOLE: &[Case] = &[
                 &["(?t :c/k ?k)", "(?t :c/other* ?s)", "(:tui = ?k)"],
             ),
             (
-                "(assert (?t :out/v* (count ?s)) %)",
+                "(rule (deduce (?t :out/v* (count ?s))) %)",
                 &["(?t :c/k ?k)", "(?t :c/other* ?s)", "(:tui = ?k)"],
             ),
         ],
@@ -518,15 +530,15 @@ const WHOLE: &[Case] = &[
         "a count of the values that are a constant",
         &[
             (
-                "(assert (?t :out/v* (count ?o)) %)",
+                "(rule (deduce (?t :out/v* (count ?o))) %)",
                 &["(?t :c/other* ?o)", "(?o = \"a\")"],
             ),
             (
-                "(assert (?t :out/v* (count ?o)) %)",
+                "(rule (deduce (?t :out/v* (count ?o))) %)",
                 &["(?t :c/other* ?o)", "(\"a\" = ?o)"],
             ),
             (
-                "(assert (?t :out/v* (count ?p)) %)",
+                "(rule (deduce (?t :out/v* (count ?p))) %)",
                 &["(?t :c/other* ?o)", "(\"a\" = ?o)", "(?o = ?p)"],
             ),
             (
@@ -539,11 +551,11 @@ const WHOLE: &[Case] = &[
         "a count in a layer",
         &[
             (
-                "(assert (?t :out/v* (count ?o) :in :session) %)",
+                "(rule (deduce (?t :out/v* (count ?o) :in :session)) %)",
                 &["(?t :c/other* ?o)"],
             ),
             (
-                "(assert (?t :out/v* (count ?o) :in ?l) %)",
+                "(rule (deduce (?t :out/v* (count ?o) :in ?l)) %)",
                 &["(?t :c/other* ?o)", "(?l = :session)"],
             ),
             (
@@ -556,15 +568,15 @@ const WHOLE: &[Case] = &[
         "a greatest beside the member it is of",
         &[
             (
-                "(assert (?t :k/last {:at (max ?n) :item ?o}) %)",
+                "(rule (deduce (?t :k/last {:at (max ?n) :item ?o})) %)",
                 &["(?t :c/n ?n)", "(?t :c/other* ?o)"],
             ),
             (
-                "(assert (?t :k/last {:at (max ?n) :item ?i}) %)",
+                "(rule (deduce (?t :k/last {:at (max ?n) :item ?i})) %)",
                 &["(?t :c/n ?n)", "(?t :c/other* ?o)", "(?o = ?i)"],
             ),
             (
-                "(assert (?t :k/last {:at (max ?m) :item ?o}) %)",
+                "(rule (deduce (?t :k/last {:at (max ?m) :item ?o})) %)",
                 &["(?t :c/n ?n)", "(?t :c/other* ?o)", "(?m = ?n)"],
             ),
         ],
@@ -637,7 +649,7 @@ const MACROS: &[(&str, &[&str])] = &[
             "(deduce {:when #{(?f :syntax-form `(app/p ?x :tui))} :assert #{(?f :syntax-expansion* `(app/q ?x))}})",
             "(deduce {:when #{(?f :syntax-form `(app/p ?x ?y)) (?y = :tui)} :assert #{(?f :syntax-expansion* `(app/q ?x))}})",
             "(deduce {:when #{(:tui = ?a) (?f :syntax-form `(app/p ?b ?a))} :assert #{(?f :syntax-expansion* `(app/q ?b))}})",
-            "(assert (?f :syntax-expansion* `(app/q ?x)) (?f :syntax-form `(app/p ?x ?y)) (?y = :tui))",
+            "(rule (deduce (?f :syntax-expansion* `(app/q ?x))) (?f :syntax-form `(app/p ?x ?y)) (?y = :tui))",
         ],
     ),
     (
@@ -653,7 +665,7 @@ const MACROS: &[(&str, &[&str])] = &[
         &[
             "(deduce {:when #{(?f :syntax-form `(app/p ?x))} :assert #{(?f :syntax-expansion* `(app/q ?x :tui))}})",
             "(deduce {:when #{(?f :syntax-form `(app/p ?x)) (?y = :tui)} :assert #{(?f :syntax-expansion* `(app/q ?x ?y))}})",
-            "(assert (?f :syntax-expansion* `(app/q ?x :tui)) (?f :syntax-form `(app/p ?x)))",
+            "(rule (deduce (?f :syntax-expansion* `(app/q ?x :tui))) (?f :syntax-form `(app/p ?x)))",
         ],
     ),
     (
@@ -661,7 +673,7 @@ const MACROS: &[(&str, &[&str])] = &[
         &[
             "(deduce {:when #{(?f :syntax-form `(app/p {:b ?b :a :tui}))} :assert #{(?f :syntax-expansion* `(app/q ?b))}})",
             "(deduce {:when #{(?f :syntax-form `(app/p {:b ?b :a (option ?a)})) (?a = :tui)} :assert #{(?f :syntax-expansion* `(app/q ?b))}})",
-            "(assert (?f :syntax-expansion* `(app/q ?b)) (?f :syntax-form `(app/p {:b ?b :a (option ?a)})) (:tui = ?a))",
+            "(rule (deduce (?f :syntax-expansion* `(app/q ?b))) (?f :syntax-form `(app/p {:b ?b :a (option ?a)})) (:tui = ?a))",
         ],
     ),
     (
@@ -682,17 +694,16 @@ const MACROS: &[(&str, &[&str])] = &[
 async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
-    let claims = "(claim :o/a :the xyz.o/a :as any) (claim :o/b :the xyz.o/b :as any) (claim :o/n :the xyz.o/n :as any) (claim :o/page :the xyz.o/page :as any)
-        (claim :c/item :the xyz.c.item :as {text text}) (assert (t:1 :c/item* {\"one\" \"x\" }))
+    let claims = "(concept :o/a :the xyz.o/a :as any) (concept :o/b :the xyz.o/b :as any) (concept :o/n :the xyz.o/n :as any) (concept :o/page :the xyz.o/page :as any)
+        (concept :c/item :the xyz.c.item :as {text text}) (assert (t:1 :c/item* {\"one\" \"x\" }))
         (assert (t:1 :c/item* {\"two\" \"y\"}))";
-    let gathered =
-        "(assert (?t :k/all {:k ?k :all (FOLD ?p)}) (?t :c/b ?k) (?t :c/other* ?p) (?k = ?p))";
+    let gathered = "(rule (deduce (?t :k/all {:k ?k :all (FOLD ?p)})) (?t :c/b ?k) (?t :c/other* ?p) (?k = ?p))";
     let tied = "(deduce {:when #{(?t :c/b ?b) (?t :c/s ?s) (?t :c/other* ?o) (?b = ?s)}
                          :assert #{(?t :o/a ?b) (?t :o/b ?s) (?t :o/n (count ?o))}})";
     let fixed = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/other* ?o) (?b = "x")}
                             :assert #{(?t :o/a ?b) (?t :o/n (count ?o))}})"#;
     let alone = "(deduce {:when #{(?t :c/other* ?o) (?t = t:1)} :assert #{(?t :o/n (count ?o))}})";
-    let row = "(assert (?t :o/n (count ?o)) (?t :c/other* ?o) (?t = t:1))";
+    let row = "(rule (deduce (?t :o/n (count ?o))) (?t :c/other* ?o) (?t = t:1))";
     let rows = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/other* ?x) (?x = "x")}
                            :assert #{(?t :o/page {:title ?b :items [... (distinct {:text ?x})]})}})"#;
     let keyed = "(deduce {:when #{(?t :c/b ?b) (?t :c/item* {?at ?x}) TIE}
@@ -765,7 +776,7 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
 async fn it_repeats_the_same_rows_in_every_spelling() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
-    let page = "(claim :o/page :the xyz.o/page :as any)";
+    let page = "(concept :o/page :the xyz.o/page :as any)";
     let head = "(?t :o/page {:title ?b :items [... (distinct {:text ?x :kind KIND})]})";
     let of = "(?t :o/page {:title ?b :items [... (distinct {:text ?x})]})";
     for (head, ways) in [
@@ -794,7 +805,7 @@ async fn it_repeats_the_same_rows_in_every_spelling() -> Result<()> {
         for (kind, premises) in ways {
             let head = head.replace("KIND", kind);
             for rule in [
-                format!("(assert {head} {premises})"),
+                format!("(rule (deduce {head}) {premises})"),
                 format!("(deduce {{:when #{{{premises}}} :assert #{{{head}}}}})"),
             ] {
                 let mut notebook = Notebook::open().await?;
@@ -818,14 +829,14 @@ async fn it_repeats_the_same_rows_in_every_spelling() -> Result<()> {
 fn it_puts_nothing_into_quoted_code() -> Result<()> {
     let mut entities = BTreeSet::new();
     for text in [
-        "(assert (?t :out/v* '(app/x ?b)) (?t :c/b \"a\"))",
-        "(assert (?t :out/v* '(app/x ?b)) (?t :c/b ?b) (?b = \"a\"))",
+        "(rule (deduce (?t :out/v* '(app/x ?b))) (?t :c/b \"a\"))",
+        "(rule (deduce (?t :out/v* '(app/x ?b))) (?t :c/b ?b) (?b = \"a\"))",
         "(deduce {:when #{(\"a\" = ?b) (?t :c/b ?b)} :assert #{(?t :out/v* '(app/x ?b))}})",
     ] {
         entities.insert(rule(text)?);
     }
     assert_eq!(entities.len(), 1, "{entities:?}");
-    let other = rule("(assert (?t :out/v* '(app/x \"a\")) (?t :c/b \"a\"))")?;
+    let other = rule("(rule (deduce (?t :out/v* '(app/x \"a\"))) (?t :c/b \"a\"))")?;
     assert!(!entities.contains(&other));
     Ok(())
 }

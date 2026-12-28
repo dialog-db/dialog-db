@@ -91,8 +91,8 @@ fn defined_by(form: &Syntax) -> BTreeSet<String> {
     let Some(operand) = form.operand() else {
         return written_in([form]);
     };
-    match (form.word(), operand.items.first()) {
-        (Some("select" | "assert" | "retract" | "uninstall" | "induce" | "effect"), _) => {
+    match (form.applies(), operand.items.first()) {
+        (Some("select" | "assert" | "retract" | "uninstall" | "induce" | "rule"), _) => {
             BTreeSet::new()
         }
         // A rule written as a struct reads what is under `when`.
@@ -107,7 +107,7 @@ fn defined_by(form: &Syntax) -> BTreeSet<String> {
         (Some(WHILE | "deduce"), head) => {
             written_in(head.into_iter().chain(operand.terms.values()))
         }
-        (Some("claim"), _) => written_in(claimed(operand)),
+        (Some("concept"), _) => written_in(claimed(operand)),
         // A macro's form may define whatever it writes.
         _ => written_in(operand.items.iter().chain(operand.terms.values())),
     }
@@ -139,7 +139,7 @@ fn written_in<'a>(parts: impl IntoIterator<Item = &'a Syntax>) -> BTreeSet<Strin
                 }));
                 open.extend(operand.terms.values());
             }
-            Syntax::Application(_, operand) if part.applies() == Some("claim") => {
+            Syntax::Application(_, operand) if part.applies() == Some("concept") => {
                 open.extend(claimed(operand));
             }
             Syntax::Application(operator, operand) => {
@@ -185,9 +185,9 @@ fn last(name: &str) -> String {
 mod tests {
     use super::*;
 
-    const DOCUMENT: &str = "(claim :c/base :the xyz.c/base :as text)
-        (assert (?x :c/one ?v) (?x :c/base ?v))
-        (assert (?x :c/two* ?v) (?x :c/one ?v))
+    const DOCUMENT: &str = "(concept :c/base :the xyz.c/base :as text)
+        (rule (deduce (?x :c/one ?v)) (?x :c/base ?v))
+        (rule (deduce (?x :c/two* ?v)) (?x :c/one ?v))
         (assert (x:1 :c/two* 1))
         (select (?x :other/one ?v))";
 
@@ -208,9 +208,9 @@ mod tests {
         // A refusal of a relation called `name` touches its readers alone.
         let named = Names::of(
             &crate::parse(
-                "(claim :c/name :the xyz.c/name :as text) (claim :c/age :the xyz.c/age :as natural)
-                 (assert (?x :c/one ?v) (?x :c/age ?v))
-                 (assert (?x :c/two ?v) (?x :c/name ?v))",
+                "(concept :c/name :the xyz.c/name :as text) (concept :c/age :the xyz.c/age :as natural)
+                 (rule (deduce (?x :c/one ?v)) (?x :c/age ?v))
+                 (rule (deduce (?x :c/two ?v)) (?x :c/name ?v))",
             )
             .expect("the document parses"),
             &Words::new(),

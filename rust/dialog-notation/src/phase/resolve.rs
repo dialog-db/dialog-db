@@ -5,8 +5,8 @@
 //!
 //! ```clj
 //! (?item :grocery/done ?done)
-//! ; resolves, through (claim (:grocery/done boolean)
-//! ;                     {:the :demo.grocery/done :cardinality :one}), to
+//! ; resolves, through
+//! ; (concept :grocery/done :the demo.grocery/done :as boolean), to
 //! (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //! ```
 //!
@@ -2558,7 +2558,7 @@ impl<'a> Giving<'a> {
                 Type::Word(word) if fit == Fit::Open => {
                     format!("read ?{name} as that type where it is read, `({word} ?{name})`")
                 }
-                _ => format!("read ?{name} through a claim of {}", declared.form()),
+                _ => format!("read ?{name} through a concept of {}", declared.form()),
             };
             found.insert(Misfit {
                 fit,
@@ -3155,7 +3155,7 @@ pub(crate) fn premise(
                 member.written(&[]),
                 Error::Refused(format!(
                     "{right} is not a term: a `coalesce` gives a variable, `?t`, of the type of \
-                     the claim it is written into"
+                     the concept it is written into"
                 )),
             ));
         }
@@ -3272,7 +3272,7 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
         "count" => Err(Error::Unsupported(format!(
             "{tree} counts the rows its premises match: a count of rows is a read's term, \
              `(?l :list/item* (count ?n))`, binding ?n to how many items ?l has, or a field of a \
-             rule's head, `(assert (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, \
+             rule's head, `(rule (deduce (?l :list/size {{:n (count ?t)}})) (?l :list/item* ?t))`, \
              grouped by the rest of its record"
         ))),
         asked if crate::supplied::NAMES.contains(&asked) => Err(Error::Unsupported(format!(
@@ -4273,9 +4273,9 @@ pub(crate) fn tied_across_number_types(
             refused.push((
                 (*premise).clone(),
                 Error::Refused(format!(
-                    "{premise} ties {constant} to ?{this}, which a claim of {word} reads, and \
+                    "{premise} ties {constant} to ?{this}, which a concept of {word} reads, and \
                      {constant} is no {word}: no value is both, so the premises would match \
-                     nothing. Write a number {word} holds, or read ?{this} through a claim \
+                     nothing. Write a number {word} holds, or read ?{this} through a concept \
                      that holds {constant}"
                 )),
             ));
@@ -4969,8 +4969,8 @@ fn optional_across_refused(
     let read = two_reads(premise, this, word, first, was, other);
     Error::Unsupported(format!(
         "{read}, one of them a fact that may be missing: a value read through a fact that may \
-         be missing and through a claim of another number type is not matched by its exact \
-         value yet (#1078); read it through claims of one number type"
+         be missing and through a concept of another number type is not matched by its exact \
+         value yet (#1078); read it through concepts of one number type"
     ))
 }
 
@@ -4998,8 +4998,8 @@ fn disjoint_refused(
 fn tie_refused(premise: &Syntax, this: &str, constant: &Syntax, read: &[Type]) -> Error {
     let types: Vec<String> = read.iter().map(|kind| kind.form().to_string()).collect();
     Error::Unsupported(format!(
-        "{premise} ties a number written out to {this}, which facts of claims of two number \
-         types read ({}): each read would match {constant} as its own claim holds it, while \
+        "{premise} ties a number written out to {this}, which facts of concepts of two number \
+         types read ({}): each read would match {constant} as its own concept holds it, while \
          the reads joined through {this} compare in the type they share, so the two need not \
          agree, and a value read as two number types is not compared with a number written \
          out in milestone 1",

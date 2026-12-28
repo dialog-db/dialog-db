@@ -43,13 +43,13 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// What both programs claim.
 const CLAIMS: &str = r#"
-(claim :list/name :the app.list/name :as text)
-(claim :item/list :the app.item/list :as entity)
-(claim :item/title :the app.item/title :as text)
-(claim :item/done :the app.item/done :as boolean)
-(claim :item/check :the app.item/check :as {:item entity})
-(claim :item/view :the app.item/view :as {:html any})
-(claim :list/view :the app.list/view :as {:html any})
+(concept :list/name :the app.list/name :as text)
+(concept :item/list :the app.item/list :as entity)
+(concept :item/title :the app.item/title :as text)
+(concept :item/done :the app.item/done :as boolean)
+(concept :item/check :the app.item/check :as {:item entity})
+(concept :item/view :the app.item/view :as {:html any})
+(concept :list/view :the app.list/view :as {:html any})
 "#;
 
 /// An item's row, which sends a command, and the list that shows each.
@@ -300,7 +300,7 @@ async fn it_draws_rows_of_a_member_that_may_be_missing() -> Result<()> {
     let branch = repo.branch("main").open().perform(&env).await?;
     let mut author = Program::open(&branch, &env).await?;
     author
-        .write("(claim :list/cards :the app.list/cards :as {:n (option text) :t text})")
+        .write("(concept :list/cards :the app.list/cards :as {:n (option text) :t text})")
         .await?;
     author.write(FACTS).await?;
     author
@@ -371,7 +371,7 @@ async fn it_draws_a_view_that_came_by_a_sync() -> Result<()> {
 #[dialog_common::test]
 async fn it_draws_a_list_of_records_that_lack_a_member_after_a_sync() -> Result<()> {
     const CARDS: &str = r#"
-(claim :list/cards :the app.list/cards :as {:text text :note (option text)})
+(concept :list/cards :the app.list/cards :as {:text text :note (option text)})
 "#;
     let views = [
         (
@@ -424,10 +424,10 @@ async fn it_draws_a_list_of_records_that_lack_a_member_after_a_sync() -> Result<
 #[dialog_common::test]
 async fn it_draws_a_view_that_reads_members_in_any_order() -> Result<()> {
     const CLAIMS: &str = r#"
-(claim :list/cards :the app.list/cards :as {:text text :note text :by text})
-(claim :list/notes :the app.list/notes :as {:text text :note (option text) :by (option text)})
-(claim :list/row :the app.list.row :as {text entity})
-(claim :row/card :the app.row/card :as {:text text :note text :by text})
+(concept :list/cards :the app.list/cards :as {:text text :note text :by text})
+(concept :list/notes :the app.list/notes :as {:text text :note (option text) :by (option text)})
+(concept :list/row :the app.list.row :as {text entity})
+(concept :row/card :the app.row/card :as {:text text :note text :by text})
 "#;
     let views = [
         "[:ul ... (distinct [:li ?t ?n])]",
@@ -485,30 +485,30 @@ async fn it_draws_a_view_that_reads_members_in_any_order() -> Result<()> {
 /// each kind of value,
 /// and the name of the relation it concludes.
 const LATER: [(&str, &str); 7] = [
-    ("plain", "(assert (?l :list/plain ?n) (?l :list/name ?n))"),
+    ("plain", "(rule (deduce (?l :list/plain ?n)) (?l :list/name ?n))"),
     (
         "many",
-        "(assert (?l :list/many {:name ?n :many (count ?i)})
+        "(rule (deduce (?l :list/many {:name ?n :many (count ?i)}))
            (?l :list/name ?n) (?i :item/list ?l))",
     ),
     (
         "titles",
-        "(assert (?l :list/titles {:name ?n :titles (distinct ?t)})
+        "(rule (deduce (?l :list/titles {:name ?n :titles (distinct ?t)}))
            (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
     ),
     (
         "rows",
-        "(assert (?l :list/rows {:name ?n :items [... (distinct {:title ?t})]})
+        "(rule (deduce (?l :list/rows {:name ?n :items [... (distinct {:title ?t})]}))
            (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
     ),
     (
         "deep",
-        "(assert (?l :list/deep {:name ?n :items [... (distinct {:title ?t :tags [... (distinct ?g)]})]})
+        "(rule (deduce (?l :list/deep {:name ?n :items [... (distinct {:title ?t :tags [... (distinct ?g)]})]}))
            (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t) (?i :item/tag* ?g))",
     ),
     (
         "read",
-        "(assert (?l :list/read ?m) (?l :list/many {:many ?m}) (?m > 1))",
+        "(rule (deduce (?l :list/read ?m)) (?l :list/many {:many ?m}) (?m > 1))",
     ),
     (
         "page",
@@ -525,8 +525,8 @@ const LATER: [(&str, &str); 7] = [
 async fn it_answers_a_live_query_by_a_rule_that_syncs_later() -> Result<()> {
     let claims: String = LATER
         .iter()
-        .map(|(name, _)| format!("(claim :list/{name} :the app.list/{name} :as any)\n"))
-        .chain(["(claim :item/tag :the app.item/tag :as text)".to_string()])
+        .map(|(name, _)| format!("(concept :list/{name} :the app.list/{name} :as any)\n"))
+        .chain(["(concept :item/tag :the app.item/tag :as text)".to_string()])
         .collect();
     let select = |name: &str| format!("(select (?l :list/{name} ?v))");
     let origin = Origin::new().await?;
@@ -606,6 +606,50 @@ fn values(rows: &[Syntax]) -> Result<Vec<Value>> {
         .collect::<Result<Vec<_>, _>>()?;
     values.sort_by_key(|value| value.reference().as_bytes().to_vec());
     Ok(values)
+}
+
+/// A row that is a form, or holds one, is one value whichever program is
+/// asked: the one that wrote the rule, which keeps its rows, or one that
+/// reads the rule from the branch.
+#[dialog_common::test]
+async fn it_answers_a_row_that_is_a_form_alike_in_every_program() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let claim = "(concept :list/shape :the app.list/shape :as any)";
+    for (at, value) in [
+        "{:r [... (distinct `(shop/f ?t))]}",
+        "{:r [... {?t `(shop/f ?t)}]}",
+        "{:r [... (distinct [`(shop/f ?t) ?t])]}",
+        "{:r [... (distinct {:onions `(shop/f ?t)})]}",
+        "{:r [... (distinct `(shop/f [?t {:a 1}]))]}",
+        "{:r [... (distinct ['(shop/f 1) ?t])]}",
+        "{:r `(shop/f ?n) :all [... (distinct ?t)]}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let branch = repo
+            .branch(format!("form{at}"))
+            .open()
+            .perform(&env)
+            .await?;
+        let mut author = Program::open(&branch, &env).await?;
+        author.write(claim).await?;
+        author.write(FACTS).await?;
+        author
+            .write(&format!(
+                "(rule (deduce (?l :list/shape {value})) (?l :list/name ?n) (?i :item/list ?l)
+                   (?i :item/title ?t))"
+            ))
+            .await?;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(claim).await?;
+        let asked = "(select (l:1 :list/shape ?shape))";
+        let own = author.whole(asked).await?;
+        assert_eq!(own.len(), 1, "{value}: {own:?}");
+        assert_eq!(own, reader.whole(asked).await?, "{value}");
+    }
+    Ok(())
 }
 
 /// A program that defines a view reading one it found on the branch puts
