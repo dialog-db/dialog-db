@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A concept that may have no value says so on every device
 
-Row 12 of [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+[#2329](https://github.com/dialog-db/dialog-db/pull/2329), for row 12 of [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
 
 `(concept :shop/note :the app.shop/note :as (option text))` says that a shop may
 have no note. The database kept the concept without the `option`. So a program
