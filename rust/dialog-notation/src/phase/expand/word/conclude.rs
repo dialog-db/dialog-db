@@ -1,26 +1,29 @@
-//! `assert` with premises: a relation derived while they hold, `(assert
-//! (?item :grocery/item {:name ?name}) (?item :grocery/name ?name))`. The
-//! older word for it, `concept`, is the same rule.
+//! `rule` with a `deduce`: a relation derived while its premises hold, `(rule
+//! (deduce (?item :grocery/item {:name ?name})) (?item :grocery/name ?name))`.
 //!
 //! Two steps, each a form of its own that the next is taken of:
 //!
 //! | step | takes | gives |
 //! |---|---|---|
 //! | `bound` | a head whose field is a variable an `=` among the premises binds to a list written out | the rule whose head holds the list ([`bound`]) |
-//! | `assert` | any other | its `deduce`, and the claim of a relation written in full. Where a field of the head is `(max ?rank)` or `(min ?rank)`, the `deduce` picks the whole record by it, `(max {:rank ?rank …} :by ?rank)` ([`Election`]) |
+//! | `deduce` | any other | its `deduce`, and the claim of a relation written in full. Where a field of the head is `(max ?rank)` or `(min ?rank)`, the `deduce` picks the whole record by it, `(max {:rank ?rank …} :by ?rank)` ([`Election`]) |
 
 use std::collections::BTreeMap;
 
 use crate::Error;
 use crate::phase::claim::attribute_shape;
-use crate::syntax::{CONCEPT, Parameters, Syntax};
+use crate::syntax::{Parameters, Syntax, WHILE};
 
 use super::super::super::{
     apply, apply_parts, fact_parts, formula_parts, keyword, member, wrapped,
 };
 use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, written, wrong};
 
-/// `(assert (?subject ?relation ?value) :key value… premise…)`, one step.
+/// What the step that concludes a relation is called, by which a form that
+/// declares what it concludes is known from one that writes.
+pub(crate) const STEP: &str = "deduce";
+
+/// `(rule (deduce (?subject ?relation ?value)) :key value… premise…)`, one step.
 ///
 /// A relation written in full, a dotted domain and a name, is its own
 /// attribute, and the rule declares the claim of it beside the rule, its
@@ -89,10 +92,7 @@ pub(super) fn expand(form: &Syntax, _tag: &str) -> Result<Option<Made>, Refused>
                 forms.push(claim(relation, &claimed));
             }
             forms.push(rule);
-            return Ok(Some(Made {
-                step: "assert",
-                forms,
-            }));
+            return Ok(Some(Made { step: STEP, forms }));
         }
     }
     match is_fact(head) {
@@ -105,19 +105,9 @@ pub(super) fn expand(form: &Syntax, _tag: &str) -> Result<Option<Made>, Refused>
     }
 }
 
-/// The rule of `items`, a head, its attributes and its premises: `(assert
-/// HEAD premise…)`, or under the older word where there is no premise, since
-/// an `assert` of a head alone is a write.
+/// The rule of `items`, a head, its attributes and its premises.
 pub(crate) fn rule(items: Vec<Syntax>) -> Syntax {
-    let items = Parameters {
-        items,
-        ..Default::default()
-    };
-    let word = match items.premised() {
-        true => "assert",
-        false => CONCEPT,
-    };
-    apply(word, items.items)
+    apply(WHILE, items)
 }
 
 /// The subject, the relation and the value of `head`, written as one fact
@@ -152,24 +142,20 @@ fn fact(subject: &Syntax, relation: &Syntax, value: Syntax, layer: Option<&Synta
     )
 }
 
-/// `(claim (relation value) {:the relation :cardinality :one})`.
+/// `(concept relation :the relation :as value)`.
 fn claim(relation: &Syntax, value: &Syntax) -> Syntax {
-    let claimed = crate::pattern::called(Syntax::Application(
-        Box::new(relation.clone()),
-        Parameters {
-            items: vec![value.clone()],
-            terms: Default::default(),
-        },
-    ));
-    let attributes = Syntax::Map(vec![
-        (reference("the"), relation.clone()),
-        (reference("cardinality"), keyword("one")),
-    ]);
-    apply("claim", vec![claimed, attributes])
-}
-
-fn reference(name: &str) -> Syntax {
-    Syntax::Reference(name.to_string())
+    let the = match relation.as_label() {
+        Some(attribute) => Syntax::Reference(attribute.to_string()),
+        None => relation.clone(),
+    };
+    let items = vec![
+        relation.clone(),
+        keyword("the"),
+        the,
+        keyword("as"),
+        value.clone(),
+    ];
+    apply("concept", items)
 }
 
 /// What a concept whose head's record holds a field that is a variable one
@@ -181,12 +167,12 @@ fn reference(name: &str) -> Syntax {
 /// the field is named: nothing here knows a display.
 ///
 /// ```clj
-/// (assert (?list :list/view {:html ?view})
+/// (rule (deduce (?list :list/view {:html ?view}))
 ///   (?list :list/item* ?todo)
 ///   (?todo :todo/title ?title)
 ///   (?view = [:ul ... (distinct [:li ?title])]))
 ///
-/// (assert (?list :list/view {:html [:ul ... (distinct [:li ?title])]})
+/// (rule (deduce (?list :list/view {:html [:ul ... (distinct [:li ?title])]}))
 ///   (?list :list/item* ?todo)
 ///   (?todo :todo/title ?title))
 /// ```
