@@ -74,6 +74,7 @@
 
 use super::fixpoint::Answer;
 use crate::concept::descriptor::ConceptDescriptor;
+use crate::dependencies::Yielded;
 use crate::error::EvaluationError;
 use crate::memo::Memo;
 use crate::selection::Match;
@@ -202,10 +203,11 @@ struct State<'a> {
 }
 
 /// The rows a read of `predicate`, which is on a cycle of rules, finds once
-/// the cycle is settled: as they are stored where `as_stored`, and elected
+/// the cycles it reads by, `on`, are settled: as they are stored where `as_stored`, and elected
 /// among those `lens` reads where it is given.
 struct Settled {
     predicate: ConceptDescriptor,
+    on: Yielded,
     as_stored: bool,
     lens: Option<Kind>,
     rows: Arc<Vec<Answer>>,
@@ -334,13 +336,17 @@ impl<'a> Descent<'a> {
     pub(crate) fn settled(
         &self,
         predicate: &ConceptDescriptor,
+        on: &Yielded,
         as_stored: bool,
         lens: Option<&Kind>,
     ) -> Option<Arc<Vec<Answer>>> {
         let state = lock(self.0.as_ref()?);
         let mut kept = state.settled.as_ref()?.iter();
         let found = kept.find(|it| {
-            it.as_stored == as_stored && it.lens.as_ref() == lens && it.predicate == *predicate
+            it.as_stored == as_stored
+                && it.lens.as_ref() == lens
+                && it.on == *on
+                && it.predicate == *predicate
         });
         found.map(|it| it.rows.clone())
     }
@@ -350,6 +356,7 @@ impl<'a> Descent<'a> {
     pub(crate) fn settle(
         &self,
         predicate: &ConceptDescriptor,
+        on: &Yielded,
         as_stored: bool,
         lens: Option<Kind>,
         rows: &Arc<Vec<Answer>>,
@@ -358,6 +365,7 @@ impl<'a> Descent<'a> {
         if let Some(settled) = &mut lock(shared).settled {
             settled.push(Settled {
                 predicate: predicate.clone(),
+                on: on.clone(),
                 as_stored,
                 lens,
                 rows: rows.clone(),

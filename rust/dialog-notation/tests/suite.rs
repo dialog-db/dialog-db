@@ -120,6 +120,8 @@ mod elected_shapes;
 mod election;
 #[path = "engine_rules.rs"]
 mod engine_rules;
+#[path = "entry_loops.rs"]
+mod entry_loops;
 #[path = "equalities.rs"]
 mod equalities;
 #[path = "evaluation_trips.rs"]

@@ -20,6 +20,7 @@ pub mod rules;
 /// A long evaluation lets others run.
 mod turn;
 
+use crate::dependencies::Yielded;
 pub use plan_cache::{PLAN_CACHE_CAPACITY, PlanCache};
 pub use rules::{ConceptRules, Exact, Installed};
 
@@ -1159,6 +1160,9 @@ impl ConceptQuery {
             // does not hold the layers its fields are in.
             let several = app.predicate.attribute_field().is_none();
             let binds = several && LayersRead::of(&app.predicate, None).binds();
+            // An entry of a collection others of which are on a cycle evaluates
+            // as any relation, by the rules of the type it is read under.
+            let rules = app.off_every_cycle(rules);
             if let Some(analysis) = rules.recursion().filter(|_| !binds) {
                 let election = app.predicate.attribute_field().map(|(name, field)| {
                     (name.to_string(), field.content_type(), Election::of(field))
@@ -1173,7 +1177,8 @@ impl ConceptQuery {
                 };
                 let slot = layer_slot(&app.predicate);
                 let as_stored = ConceptNarrowing::reads_stored(narrowing.as_deref());
-                let kept = descent.settled(&app.predicate, as_stored, lens.as_ref());
+                let on = analysis.yielding(&app);
+                let kept = descent.settled(&app.predicate, &on, as_stored, lens.as_ref());
                 let table = if let Some(kept) = kept {
                     kept
                 } else {
@@ -1183,25 +1188,14 @@ impl ConceptQuery {
                     // these boxes that allocation would carry the fixpoint's two
                     // futures and the relation's stream, which a plain read
                     // never runs.
-                    let mut rows = match rules.continuation() {
-                        Some(continuation) => {
-                            // Below, the stored claims of the type are read
-                            // beside these: one may change where no row does.
-                            // So may what a read asks that keeps these rows:
-                            // whether a fact was deduced. It reads those of
-                            // every thing, too, and not of what moved alone.
-                            let continuation = match lens.is_some() || descent.keeps() {
-                                true => continuation.clone().whole(),
-                                false => continuation.clone(),
-                            };
-                            Box::pin(continuation.rows(&app.predicate, analysis, env, &descent))
-                                .await?
-                        }
-                        None => {
-                            Box::pin(fixpoint::evaluate_within(&app.predicate, analysis, env, &descent))
-                                .await?
-                        }
-                    };
+                    //
+                    // Below, the stored claims of the type are read beside
+                    // these: one may change where no row does. So may what a
+                    // read asks that keeps these rows: whether a fact was
+                    // deduced. It reads those of every thing, too, and not of
+                    // what moved alone.
+                    let whole = lens.is_some() || descent.keeps();
+                    let mut rows = Box::pin(app.cycles(&rules, whole, env, &descent)).await?;
                     // The component yields its candidates as a set; a read
                     // under cardinality one elects one of them at the exit,
                     // so a reader outside the component sees one value. Each
@@ -1216,6 +1210,9 @@ impl ConceptQuery {
                             rows, predicate, own, kind, env, &descent,
                         ))
                         .await?;
+                        if matches!(on, Yielded::InPart(_)) {
+                            rows.retain(|answer| app.on_cycle(&rules, answer));
+                        }
                     }
                     let mut table = Vec::new();
                     for mut rows in by_layer(rows, slot) {
@@ -1238,8 +1235,20 @@ impl ConceptQuery {
                         }
                         table.extend(rows);
                     }
+                    // What no cycle yields of a collection read whole.
+                    if let Some(rest) = app.beside_cycles(&rules) {
+                        let rest = Box::pin(app.read_off(rest, None, env, &descent)).await?;
+                        for mut rows in by_layer(rest, slot) {
+                            rows.retain(|answer| !app.on_cycle(&rules, answer));
+                            match as_stored {
+                                true => fixpoint::hold(&mut rows),
+                                false => fixpoint::mark_repeats(&mut rows),
+                            }
+                            table.extend(rows);
+                        }
+                    }
                     let table = Arc::new(table);
-                    descent.settle(&app.predicate, as_stored, lens.clone(), &table);
+                    descent.settle(&app.predicate, &on, as_stored, lens.clone(), &table);
                     table
                 };
                 let repeats = table.iter().any(|answer| answer.repeats);
@@ -1421,6 +1430,163 @@ impl ConceptQuery {
                 }
             }
         }
+    }
+
+    /// `rules` for this read where no cycle yields what it reads: those a
+    /// read off every cycle takes, of the type it is read under. The rules of
+    /// a concept on a cycle are of every type.
+    fn off_every_cycle(&self, rules: ConceptRules) -> ConceptRules {
+        let off =
+            (rules.recursion()).is_some_and(|analysis| analysis.yielding(self) == Yielded::TopDown);
+        match off {
+            true => self.of_type(rules).without_recursion(),
+            false => rules,
+        }
+    }
+
+    /// The rules of `rules` a read under this read's type takes.
+    fn of_type(&self, rules: ConceptRules) -> ConceptRules {
+        let field = self.predicate.attribute_field();
+        let read = field.and_then(|(_, field)| field.content_type());
+        rules.only(|rule| rule.concludes_for(read))
+    }
+
+    /// Every candidate the cycles yield for this read: of a collection read
+    /// whole, each entry's from the cycle that yields it. A standing query's
+    /// are those of the things its changes moved, unless `whole` or what no
+    /// cycle yields ([`beside_cycles`](Self::beside_cycles)) asks for all.
+    async fn cycles<'a, Env>(
+        &self,
+        rules: &ConceptRules,
+        whole: bool,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<Vec<fixpoint::Answer>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some(analysis) = rules.recursion() else {
+            return Ok(Vec::new());
+        };
+        let (cycles, part) = match analysis.yielding(self) {
+            Yielded::TopDown => (Vec::new(), false),
+            Yielded::By(on) => (vec![on], false),
+            Yielded::InPart(cycles) => (cycles, true),
+        };
+        let continuation = rules
+            .continuation()
+            .map(|continuation| match whole || part {
+                true => continuation.clone().whole(),
+                false => continuation.clone(),
+            });
+        let root = &self.predicate;
+        let mut table = Vec::new();
+        for on in cycles {
+            let mut rows = match &continuation {
+                Some(continuation) => {
+                    Box::pin(continuation.rows(root, analysis, on, env, descent)).await?
+                }
+                None => {
+                    Box::pin(fixpoint::evaluate_within(root, analysis, on, env, descent)).await?
+                }
+            };
+            if part {
+                rows.retain(|answer| {
+                    entry_named(answer).is_some_and(|key| analysis.yields(root, key, on))
+                });
+            }
+            table.extend(rows);
+        }
+        Ok(table)
+    }
+
+    /// The rules of the entries no cycle yields, for a read of a whole
+    /// collection that cycles yield some of; `None` for any other read.
+    fn beside_cycles(&self, rules: &ConceptRules) -> Option<ConceptRules> {
+        let analysis = rules.recursion()?;
+        let Yielded::InPart(cycles) = analysis.yielding(self) else {
+            return None;
+        };
+        let concluded = |rule: &DeductiveRule| match rule.origin()?.key.as_ref()? {
+            Term::Constant(Value::String(key)) => Some(key.clone()),
+            _ => None,
+        };
+        let rest = self.of_type(rules.clone()).only(|rule| {
+            concluded(rule).is_none_or(|key| {
+                !cycles
+                    .iter()
+                    .any(|on| analysis.yields(&self.predicate, &key, *on))
+            })
+        });
+        Some(rest.without_recursion())
+    }
+
+    /// Whether a cycle yields the entry `answer` is of.
+    fn on_cycle(&self, rules: &ConceptRules, answer: &fixpoint::Answer) -> bool {
+        let (Some(analysis), Some(key)) = (rules.recursion(), entry_named(answer)) else {
+            return false;
+        };
+        let key = Term::<Any>::Constant(Value::String(key.to_string()));
+        analysis.yielded(&self.predicate, Some(&key)) != Yielded::TopDown
+    }
+
+    /// Every entry this read reads by `rules` as a relation off every cycle
+    /// is read ([`relation`](Self::relation)). A `ranking` picks among the
+    /// candidates of each.
+    async fn read_off<'a, Env>(
+        &self,
+        rules: ConceptRules,
+        ranking: Option<Ranking>,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<Vec<fixpoint::Answer>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some((name, _)) = self.predicate.attribute_field() else {
+            return Ok(Vec::new());
+        };
+        let mut reduced = Vec::new();
+        for rule in rules.reducing() {
+            let own = ptr::eq(rule, rules.implicit());
+            reduced.push(reduce_rows(&rules, rule, &Parameters::new(), env, descent, own).await?);
+        }
+        let mut terms = Parameters::new();
+        for operand in ["this", entry_key()]
+            .into_iter()
+            .chain(layer_slot(&self.predicate))
+        {
+            terms.insert(operand.to_string(), Term::var(operand.to_string()));
+        }
+        let lens = lens(&self.terms);
+        let value = match &lens {
+            Some(kind) => Term::typed_var(name.to_string(), kind.clone()),
+            None => Term::var(name.to_string()),
+        };
+        terms.insert(name.to_string(), value);
+        let entries = ConceptQuery {
+            predicate: self.predicate.clone(),
+            terms,
+        };
+        // Each keeps the number it holds, which one written out is met by,
+        // unless the caller's own type is what reads it.
+        let declared = lens.is_none() || lens == declared(&self.predicate);
+        let (entries, narrowing) = match entries.holding_stored().filter(|_| declared) {
+            Some((entries, narrowing)) => (entries, Some(narrowing)),
+            None => (entries, None),
+        };
+        let rows: Vec<Match> = Box::pin(entries.relation(
+            rules,
+            reduced,
+            ranking,
+            stream::iter([Ok(Match::new())]),
+            env,
+            narrowing,
+            descent.clone(),
+        ))
+        .try_collect()
+        .await?;
+        Ok(fixpoint::answers_of(&self.predicate, &rows))
     }
 
     /// The key ranges a comparison with a constant gives this read's scans
@@ -2226,6 +2392,7 @@ impl ConceptQuery {
         // A read in a layer no rule concludes in is of stored facts alone, and
         // on no cycle.
         let rules = rules.concluding_in(&LayersRead::of(&self.predicate, Some(&self.terms)));
+        let rules = self.off_every_cycle(rules);
         let asks = self.terms.get(DEDUCED).is_some() || self.terms.get(CAUSE).is_some();
         let settled = rules.recursion().is_some();
         if settled && !asks {
@@ -2291,19 +2458,11 @@ impl ConceptQuery {
     {
         try_stream! {
             let mut selection = Box::pin(selection);
-            let (Some(first), Some(analysis)) = (selection.next().await, rules.recursion()) else {
+            let Some(first) = selection.next().await else {
                 return;
             };
             let first = first?;
-            let table = match rules.continuation() {
-                Some(continuation) => {
-                    Box::pin(continuation.rows(&self.predicate, analysis, env, &descent)).await?
-                }
-                None => {
-                    Box::pin(fixpoint::evaluate_within(&self.predicate, analysis, env, &descent))
-                        .await?
-                }
-            };
+            let table = Box::pin(self.cycles(&rules, false, env, &descent)).await?;
             // What the type of the field or of the caller's variable does
             // not read is a value of another attribute, and is no candidate.
             let slot = layer_slot(&self.predicate);
@@ -2318,6 +2477,10 @@ impl ConceptQuery {
                 });
                 fixpoint::rank_successions(&mut rows, ConceptDescriptor::VALUE);
                 picked.extend(pick_rows(rows, &ranking, declared(&self.predicate).as_ref()));
+            }
+            if let Some(rest) = self.beside_cycles(&rules) {
+                let rest = Box::pin(self.read_off(rest, Some(ranking), env, &descent)).await?;
+                picked.extend(rest.into_iter().filter(|answer| !self.on_cycle(&rules, answer)));
             }
             let widen = self.widens();
             let rows = stream::iter([Ok(first)]).chain(selection);
@@ -3795,6 +3958,14 @@ fn widened(input: &Match, terms: &Parameters) -> Result<Option<Match>, Evaluatio
         widened.bind_absent(term)?;
     }
     Ok(Some(widened))
+}
+
+/// The text key of the entry `answer` is a row of.
+fn entry_named(answer: &fixpoint::Answer) -> Option<&str> {
+    match answer.row.get(entry_key()) {
+        Some(Value::String(key)) => Some(key),
+        _ => None,
+    }
 }
 
 /// The bytes an election tells values apart by: one key per value, the
