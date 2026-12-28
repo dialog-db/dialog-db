@@ -57,6 +57,7 @@ pub const DOC: &str = r#"
     (concept :s/both :the xyz.s/both :as {:n (option text) :m (option text)})
     (concept :s/card :the xyz.s/card
       :as {:t (option text) :n (option text) :m (option text)})
+    (concept :s/full :the xyz.s/full :as {:t text :n text :m text})
     (concept :s/cards :the xyz.s/cards
       :as {:t text :n (option text) :m (option text)})
     (concept :s/full :the xyz.s/full :as {:t text :n text :m text})

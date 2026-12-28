@@ -4,12 +4,14 @@
 //! it as it reads any relation.
 
 use anyhow::{Context, Result, bail};
-use dialog_corpus::Value;
+use dialog_corpus::{Changes, Statement as _, Value};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::{Live, Standing};
-use dialog_notation::{Analyzer, Checked, Step, Syntax, answer, apply, check};
+use dialog_notation::{Analyzer, Checked, Error, Step, Syntax, answer, apply, check, phase};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_query::DeductiveRule;
 use dialog_repository::Branch;
+use dialog_repository::helpers::arrive;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -108,11 +110,6 @@ fn shapes() -> Vec<String> {
         "(rule (deduce (all:lists :list/shape {:many (count ?l)})) (?l :list/name _))".into(),
         "(rule (deduce (all:lists :list/shape {:names [... (distinct ?n)]})) (?l :list/name ?n))"
             .into(),
-        // A count and rows of every item, beside rows of those with a note.
-        of(
-            "{:many (count ?i) :all [... (distinct ?t)] :noted [... (distinct [?i ?o])]}",
-            &format!("{ITEMS} (?i :item/note (option ?o))"),
-        ),
         // Items grouped by what they share, with what those of a group have
         // inside: the item tells no group apart.
         of(
@@ -136,6 +133,11 @@ fn shapes() -> Vec<String> {
         of("{:name ?n :items [... (distinct [?n ?t])]}", ITEMS),
         // A count beside rows that show the item it reads the titles of.
         of("{:many (count ?t) :items [... (distinct [?t ?i])]}", ITEMS),
+        // A count and rows of every item, beside rows of the notes there are.
+        of(
+            "{:many (count ?i) :all [... (distinct ?t)] :noted [... (distinct ?o)]}",
+            &format!("{ITEMS} (?i :item/note (option ?o))"),
+        ),
     ]
 }
 
@@ -158,6 +160,20 @@ fn renamed(text: &str, name: impl Fn(char) -> String) -> String {
     }
     renamed
 }
+
+/// A shape an earlier release took, whose rows are tuples with a part that may
+/// be missing, and what it stored it as.
+const PAIRED: (&str, [&str; 4]) = (
+    "(rule (deduce (?l :list/shape {:many (count ?i) :all [... (distinct ?t)] \
+     :noted [... (distinct [?i ?o])]})) \
+     (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t) (?i :item/note (option ?o)))",
+    [
+        "rule:3iBsecxCHfLmqAEgUdoAfVer9yS4zGXVAPYjCqkFDDqu",
+        "rule:EborWS4VopW96NDo1NJdmmwRck8Ycczri8ZaQDQGCkCo",
+        "rule:BNNCRNTSJ2FszG9bepfny97g4rNHNHo22P8zBzDLUY57",
+        "rule:DpGk388yZSkZi4pNwYyYqqoUD6iVLLzpbcs52pRe2rfc",
+    ],
+);
 
 /// What each of [`shapes`] is stored as, the author's rule last. A form
 /// another program stored is drawn only where it still compiles to the very
@@ -220,12 +236,6 @@ const STORED: &[&[&str]] = &[
         "rule:3qFCiZHvDrMwvKdRbdHUQWTpwVJyfyCnXQBXZR1ruRpZ",
     ],
     &[
-        "rule:3iBsecxCHfLmqAEgUdoAfVer9yS4zGXVAPYjCqkFDDqu",
-        "rule:EborWS4VopW96NDo1NJdmmwRck8Ycczri8ZaQDQGCkCo",
-        "rule:BNNCRNTSJ2FszG9bepfny97g4rNHNHo22P8zBzDLUY57",
-        "rule:DpGk388yZSkZi4pNwYyYqqoUD6iVLLzpbcs52pRe2rfc",
-    ],
-    &[
         "rule:CuvDaCXCYQQnwrANcT92zC7SLD85xtq5NwUjLJX2zFbB",
         "rule:EiCEkfYCMBZqhLHWC2JjsBP7K2HvfmBqTRnyswBmQzUr",
         "rule:3e3V4geQpKmcGp3HkhG5PqxhDw8eQ1AXTdR9mCcyDEwp",
@@ -254,6 +264,12 @@ const STORED: &[&[&str]] = &[
         "rule:HizciP398Na38x6dMtgN6uHLm3Zmuy6MXWGkde69fLvV",
         "rule:HsQ53iZXSFMhM3ThJLyL8F6f4o3iuU3cdxsG8LMUDBSw",
         "rule:6T7q3AJkRsbRGnGLbef8bH7hGYNAC7yuraNorFjbPZ49",
+    ],
+    &[
+        "rule:45MDpiFfLr7xsuA7BR3EG2V3M8CHYmHF2SAYonXyBBnb",
+        "rule:ApwB5bvF9iYRTuHhtVxKQu912xbWP5GzrUVunNgs2Rh8",
+        "rule:72vbL5pjSwg2fudben58KSboZaTDhzLyFEVtF5iyccCJ",
+        "rule:8QZnpKeZ9jZRZTkdZU5Mpuxts1hK1JvYjnB5rfaB59wY",
     ],
 ];
 
@@ -344,6 +360,10 @@ fn it_stores_each_shape_as_it_did() -> Result<()> {
         );
     }
     assert_eq!(stored, STORED, "{FORMAT}");
+    let (paired, expected) = PAIRED;
+    let rules = unrefused(paired)?;
+    let stored: Vec<String> = rules.iter().map(|rule| rule.this().to_string()).collect();
+    assert_eq!(stored, expected, "{FORMAT}");
     Ok(())
 }
 
@@ -460,8 +480,8 @@ async fn it_reads_a_stored_shape_in_a_rule_of_its_own() -> Result<()> {
 }
 
 /// A count, a set and rows say of a list what they say alone, whatever rows
-/// beside them show and whether an item has a value for it: only the rows
-/// that show a missing value are left out, and a record holds it absent.
+/// beside them show and whether an item has a value for it: only a row that
+/// is a missing value is left out, and a record holds it absent.
 #[dialog_common::test]
 async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<()> {
     let noted = format!("{ITEMS} (?i :item/note (option ?o))");
@@ -478,9 +498,9 @@ async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<(
     .enumerate()
     {
         for (nth, rows) in [
-            "[... (distinct [?o])]",
-            "[... (distinct [?i ?o])]",
-            "[... (distinct [?t ?o])]",
+            "[... (distinct ?o)]",
+            "[... (distinct {:i ?i :o ?o})]",
+            "[... (distinct [?t {:o ?o}])]",
         ]
         .into_iter()
         .enumerate()
@@ -647,4 +667,325 @@ fn each(rows: &[Syntax]) -> Vec<String> {
         .collect();
     each.sort();
     each
+}
+
+/// Two members of a record that may be missing, and one that is always there.
+const LINES: &str = "
+(concept :list/lines :the app.list/lines
+  :as {:text text :note (option text) :price (option natural)})
+(concept :list/pair :the app.list/pair :as any)";
+
+/// Reads a line of a list.
+const LINE: &str = "(?l :list/name _)
+  (?l :list/lines* {:text ?t :note (option ?n) :price (option ?p)})";
+
+/// What a program that writes a rule answers of members that may be missing is
+/// what one that reads it answers, with each of them there, missing and taken
+/// back, asked once and live: a record leaves such a member out, and a list of
+/// single values has no entry for it.
+#[dialog_common::test]
+async fn it_leaves_out_a_member_that_is_missing_as_its_author_does() -> Result<()> {
+    const SELECT: &str = "(select (l:1 :list/shape ?v))";
+    let line = |rest: &str| format!(r#"(l:1 :list/lines* {{:text "Milk"{rest}}})"#);
+    let lines = [
+        line(""),
+        line(r#" :note "fat""#),
+        line(" :price 3"),
+        line(r#" :note "fat" :price 3"#),
+    ];
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    for (at, (value, of_none, of_note)) in [
+        (
+            "[... (distinct {:text ?t :note ?n :price ?p})]",
+            r#"[{:text "Milk"}]"#,
+            r#"[{:text "Milk" :note "fat"}]"#,
+        ),
+        (
+            "[... (distinct {:text ?t :notes [... (distinct ?n)]})]",
+            r#"[{:text "Milk" :notes []}]"#,
+            r#"[{:text "Milk" :notes ["fat"]}]"#,
+        ),
+        ("[... (distinct ?n)]", "[]", r#"["fat"]"#),
+        (
+            "[... (distinct [?t {:note ?n}])]",
+            r#"[["Milk" {}]]"#,
+            r#"[["Milk" {:note "fat"}]]"#,
+        ),
+        (
+            "[... {?t [... (distinct {:note ?n :price ?p})]}]",
+            "[[{}]]",
+            r#"[[{:note "fat"}]]"#,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let branch = repo
+            .branch(format!("left{at}"))
+            .open()
+            .perform(&env)
+            .await?;
+        let mut author = Program::open(&branch, &env).await?;
+        author.write(LINES).await?;
+        author
+            .write(&format!(
+                "(rule (deduce (?l :list/shape {{:all {value}}})) {LINE})"
+            ))
+            .await
+            .with_context(|| value.to_string())?;
+        author
+            .write(r#"(assert (l:1 :list/name "Groceries"))"#)
+            .await?;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(LINES).await?;
+        let mut live = reader.keep(SELECT).await?;
+        let mut shown = live.poll(&env).await?.unwrap_or_default();
+        // Each line alone, in turn, and then beside one another.
+        let alone = lines
+            .iter()
+            .flat_map(|line| [format!("(assert {line})"), format!("(retract {line})")]);
+        let beside = lines.iter().map(|line| format!("(assert {line})"));
+        for (step, change) in alone.chain(beside).enumerate() {
+            author.write(&change).await?;
+            let now = author.rows(SELECT).await?;
+            assert_eq!(
+                reader.ask(SELECT).await?,
+                values(&now)?,
+                "{value} after {change}"
+            );
+            if let Some(rows) = live.poll(&env).await? {
+                shown = rows;
+            }
+            assert_eq!(
+                values(&shown)?,
+                values(&now)?,
+                "{value} live after {change}"
+            );
+            let expected = match step {
+                0 => of_none,
+                2 => of_note,
+                _ => continue,
+            };
+            let said: Vec<String> = now.iter().map(ToString::to_string).collect();
+            let expected = format!("(l:1 :list/shape {{:all {expected}}})");
+            assert_eq!(
+                values(&now)?,
+                values(&[Syntax::try_from(&dialog_notation::read(&expected)?[0])?])?,
+                "{value}: {said:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A tuple cannot say that a part is missing, so one with a part that may be
+/// is refused where it is written, wherever it stands, and nothing is kept of
+/// it. What the refusal says to write is taken, and so is a part that another
+/// premise needs. An element of a page is no such tuple.
+#[dialog_common::test]
+async fn it_refuses_a_tuple_with_a_part_that_may_be_missing() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("pairs").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    author.write(LINES).await?;
+    let shape = |value: &str| format!("(rule (deduce (?l :list/shape {value})) {LINE})");
+    let head = branch.revision();
+    for (text, tuple, part) in [
+        (shape("{:all [... (distinct [?n ?t])]}"), "[?n ?t]", "?n"),
+        (shape("{:all [... {?t [?t ?p]}]}"), "[?t ?p]", "?p"),
+        (
+            shape("{:all [... (distinct {:in [?t [?n]]})]}"),
+            "[?n]",
+            "?n",
+        ),
+        (
+            format!("(rule (deduce (?l :list/pair* [?t ?n])) {LINE})"),
+            "[?t ?n]",
+            "?n",
+        ),
+        (
+            format!("(rule (deduce (?l :list/pair* [?t ?m])) {LINE} (?n = ?m))"),
+            "[?t ?m]",
+            "?m",
+        ),
+        (
+            format!("(rule (deduce (?l :list/pair* {{:in [?n ?t]}})) {LINE})"),
+            "[?n ?t]",
+            "?n",
+        ),
+        (
+            format!("(rule {LINE} (assert (?l :list/pair* [?t ?n])))"),
+            "[?t ?n]",
+            "?n",
+        ),
+    ] {
+        let checked = check(&author.analyzer, &branch, &text, &env).await?;
+        let refused: Vec<_> = checked.refusals().collect();
+        assert!(
+            matches!(&refused[..], [said] if matches!(&said.refusal,
+                Some(Error::PartMissing(found, of, _)) if found == tuple && of == part)),
+            "{text}: {refused:?}"
+        );
+        assert_eq!(branch.revision(), head, "{text}");
+    }
+
+    author.write(FACTS).await?;
+    author
+        .write(
+            r#"(assert (l:1 :list/lines* {:text "Milk"}))
+               (assert (l:1 :list/lines* {:text "Eggs" :note "free range"}))"#,
+        )
+        .await?;
+    let coalesced = r#"({:source ?n :fallback "none"} coalesce ?value)"#;
+    for (at, (value, more, expected)) in [
+        (
+            "{:all [... (distinct {:n (option ?n) :t ?t})]}",
+            "",
+            r#"{:all [{:t "Milk"} {:n "free range" :t "Eggs"}]}"#,
+        ),
+        (
+            "{:all [... {?t [?value ?t]}]}",
+            coalesced,
+            r#"{:all [["free range" "Eggs"] ["none" "Milk"]]}"#,
+        ),
+        (
+            "{:all [... (distinct [?n ?t])]}",
+            "(text ?n)",
+            r#"{:all [["free range" "Eggs"]]}"#,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        author
+            .write(&format!(
+                "(concept :to/shape{at} :the app.to/shape{at} :as any)
+                 (rule (deduce (?l :to/shape{at} {value})) {LINE} {more})"
+            ))
+            .await?;
+        let select = format!("(select (l:1 :to/shape{at} ?v))");
+        let written = author.rows(&select).await?;
+        let reader = Program::open(&branch, &env).await?;
+        assert_eq!(reader.ask(&select).await?, values(&written)?);
+        let said = |text: &str| {
+            let mut letters: Vec<char> = text.chars().collect();
+            letters.sort();
+            letters
+        };
+        assert!(
+            matches!(&written[..], [row] if said(&row.to_string())
+                == said(&format!("(l:1 :to/shape{at} {expected})"))),
+            "{value}: {written:?}"
+        );
+    }
+    // The pairs alone, beside a count of all: a rule of their own.
+    author
+        .write(&format!(
+            "(concept :item/noted :the app.item/noted :as any)
+             (rule (deduce (?i :item/noted [?t ?o])) (?i :item/title ?t) (?i :item/note ?o))
+             (rule (deduce (?l :list/shape {{:many (count ?i) :noted [... (distinct ?pair)]}}))
+               {ITEMS} (?i :item/noted (option ?pair)))"
+        ))
+        .await?;
+    let select = "(select (l:1 :list/shape {:many ?m :noted ?p}))";
+    let written = author.rows(select).await?;
+    let said: Vec<String> = written.iter().map(ToString::to_string).collect();
+    assert!(
+        matches!(&said[..], [row] if row.contains(":many 2")
+            && row.contains(r#":noted [["Milk" "fat"]]"#)),
+        "{said:?}"
+    );
+    let reader = Program::open(&branch, &env).await?;
+    assert_eq!(reader.ask(select).await?, values(&written)?);
+    author
+        .write(&format!(
+            "(view/html (?l :list/view [:ul ... (distinct [:li ?t [:b ?n]])]) {LINE})"
+        ))
+        .await
+}
+
+/// The rules `text` is stored as by a program that refuses no tuple.
+fn unrefused(text: &str) -> Result<Vec<DeductiveRule>> {
+    let mut relations = phase::Relations::new();
+    let forms = phase::read(&format!("{CLAIMS}{LINES}{text}"))?;
+    let refused = phase::declare(&forms, &mut relations);
+    anyhow::ensure!(refused.is_empty(), "{refused:?}");
+    let [form] = &phase::read(text)?[..] else {
+        bail!("one rule: {text}");
+    };
+    let core = phase::expand(form).map_err(|(_, error)| error)?;
+    let resolved = phase::resolve(&core.context("a core form")?, &relations);
+    let primitive = resolved.map_err(|(_, error)| error)?.primitive;
+    let mut stored = Vec::new();
+    for step in phase::compile(&primitive)?.steps {
+        match step {
+            Step::Shaped(shaped) => stored.extend(shaped.stored.iter().cloned()),
+            Step::Deduce(rule) => stored.push(*rule),
+            _ => {}
+        }
+    }
+    Ok(stored)
+}
+
+/// A rule a peer stored whose tuple has a part that may be missing is refused
+/// nowhere: the tuple is there where its parts are, and what else the branch
+/// holds answers as before.
+#[dialog_common::test]
+async fn it_answers_a_peers_tuple_with_a_part_that_may_be_missing() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    for (at, (value, relation, expected)) in [
+        (
+            "{:all [... (distinct [?n ?t])]}",
+            "shape",
+            r#"(l:1 :list/shape {:all [["fat" "Milk"]]})"#,
+        ),
+        ("[?n ?t]", "pair*", r#"(l:1 :list/pair* ["fat" "Milk"])"#),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let branch = repo
+            .branch(format!("peer{at}"))
+            .open()
+            .perform(&env)
+            .await?;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(LINES).await?;
+        reader.write(FACTS).await?;
+        reader
+            .write(
+                r#"(assert (l:1 :list/lines* {:text "Eggs"}))
+                   (assert (l:1 :list/lines* {:text "Milk" :note "fat"}))"#,
+            )
+            .await?;
+        let names = "(select (?l :list/name ?n))";
+        let before = reader.ask(names).await?;
+        let rules = unrefused(&format!(
+            "(rule (deduce (?l :list/{relation} {value})) {LINE})"
+        ))?;
+        assert!(!rules.is_empty(), "{value}");
+        let mut changes = Changes::new();
+        for rule in rules {
+            rule.assert(&mut changes);
+        }
+        arrive(&branch, &env, changes).await?;
+        let select = format!("(select (l:1 :list/{relation} ?v))");
+        for _ in 0..2 {
+            let rows: Vec<String> = reader
+                .rows(&select)
+                .await?
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(rows, [expected], "{value}");
+            assert_eq!(reader.ask(names).await?, before, "{value}");
+            // And in a program started after it arrived.
+            reader = Program::open(&branch, &env).await?;
+            reader.write(LINES).await?;
+        }
+    }
+    Ok(())
 }

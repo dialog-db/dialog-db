@@ -285,6 +285,8 @@ Writing follows the same rule. A rule or a macro that may have nothing to write 
 
 A record may have members that are missing, and the same rule holds for them. Declared `(concept :grocery/order :the demo.grocery/order :as {:item entity :note (option text)})`, an order is read `(?o :grocery/order {:item ?item :note (option ?note)})`, and a plain `?note` there is refused.
 
+A tuple has no way to leave a part out, so a rule cannot conclude `[?item ?note]` where the note may be missing. Conclude the record, `{:item ?item :note (option ?note)}`, or use `coalesce` to say what stands there instead.
+
 The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
 
 ## The primitive forms

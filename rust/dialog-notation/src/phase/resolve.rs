@@ -242,6 +242,7 @@ pub(crate) fn resolve_written_whole(
     let unfit = super::optional::unfit(core, relations);
     let mut said: Vec<Refusal> = unsaid.into_iter().map(premise).collect();
     said.extend(unfit.into_iter().map(written));
+    said.extend(super::optional::untold_parts(core).into_iter().map(written));
     let present = &super::optional::present(core);
     let resolved = Refusals::beside(said, resolve_whole(present, relations, judged))?;
     if judged == Judged::Whole {
@@ -2528,7 +2529,7 @@ pub(crate) fn unheld(
 
 /// The source and the fallback of `premise`, a `coalesce`, and the variable
 /// it gives.
-fn coalesced(premise: &Syntax) -> Option<(&Syntax, &Syntax, &str)> {
+pub(super) fn coalesced(premise: &Syntax) -> Option<(&Syntax, &Syntax, &str)> {
     let Some((Syntax::Map(entries), "coalesce", Syntax::Variable(result))) = formula_parts(premise)
     else {
         return None;
@@ -5195,7 +5196,7 @@ fn untyped(value: &Syntax, types: &mut Vec<(String, Type)>) -> Syntax {
 
 /// The two variables a positive equality of `premise` ties, `(?x = ?y)`
 /// or `(== {:of ?x :is ?y})`; none for any other premise.
-fn tied_variables(premise: &Syntax) -> Option<(&str, &str)> {
+pub(super) fn tied_variables(premise: &Syntax) -> Option<(&str, &str)> {
     match formula_parts(premise) {
         Some((Syntax::Variable(this), "=" | "==", Syntax::Variable(is))) => Some((this, is)),
         Some(_) => None,

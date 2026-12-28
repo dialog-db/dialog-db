@@ -4529,6 +4529,70 @@ async fn it_draws_no_member_of_another_record() -> Result<()> {
     .await
 }
 
+/// A list draws a value of a record once, whatever list stands beside it, in
+/// either order, and whichever other member that one shows. One member of a
+/// record does not hold another, so records that agree in it are one row. Two
+/// things with one name are two rows still, each held by its thing.
+#[dialog_common::test]
+async fn it_draws_a_value_of_a_record_once_beside_a_list_of_another() -> Result<()> {
+    let title = "(?p :s/title _)";
+    let (both, shared) = ("<p>A</p>", "<q>B</q><q>D</q>");
+    for (cards, field) in [
+        ("(?p :s/full* {:t _ :n ?n :m ?m})", "s/full"),
+        (
+            "(?p :s/cards* {:t _ :n (option ?n) :m (option ?m)})",
+            "s/cards",
+        ),
+    ] {
+        let record = |m: &str| format!(r#"(page:1 :{field}* {{:t "T" :n "A" :m "{m}"}})"#);
+        let writes = [
+            format!("(assert {})", record("B")),
+            format!("(assert {})", record("D")),
+            format!("(assert {})", record("E")),
+            format!("(retract {})", record("E")),
+        ];
+        let writes = writes.each_ref().map(String::as_str);
+        for (view, drawn) in [
+            (
+                "[:main ... (distinct [:p ?n]) ... (distinct [:q ?m])]",
+                format!("{both}{shared}"),
+            ),
+            (
+                "[:main ... (distinct [:q ?m]) ... (distinct [:p ?n])]",
+                format!("{shared}{both}"),
+            ),
+            (
+                "[:main ... (distinct [:p ?n ... (distinct [:q ?m])])]",
+                format!("<p>A{shared}</p>"),
+            ),
+            (
+                "[:main (count ?n) ... (distinct [:q ?m])]",
+                format!("1{shared}"),
+            ),
+        ] {
+            draws_in_every_order(&[title, cards], view, &writes, &[&drawn]).await?;
+        }
+        let cards = cards.replace(":t _", ":t ?t");
+        draws_in_every_order(
+            &[title, &cards],
+            "[:main ... (distinct [:li ?t ... (distinct [:p ?n]) ... (distinct [:q ?m])])]",
+            &writes,
+            &[&format!("<li>T{both}{shared}</li>")],
+        )
+        .await?;
+    }
+    draws_in_every_order(
+        &[title, "(?p :s/has* ?a)", "(?a :s/name ?n)", "(?a :s/at ?m)"],
+        "[:main ... (distinct [:p ?n]) ... (distinct [:q ?m])]",
+        &[
+            r#"(assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2))"#,
+            r#"(assert (e:1 :s/name "A" :s/at "B")) (assert (e:2 :s/name "A" :s/at "D"))"#,
+        ],
+        &["<p>A</p><p>A</p><q>B</q><q>D</q>"],
+    )
+    .await
+}
+
 /// A row is told apart by what it shows, and not by what a row inside it shows
 /// of the same record: records of one title stand under it once, with a row for
 /// each that has the members, as where the members are always there. A title

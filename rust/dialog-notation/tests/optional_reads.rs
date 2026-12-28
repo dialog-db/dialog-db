@@ -298,9 +298,26 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
         ("(count V)", Some("0")),
         ("V", None),
         ("[V]", None),
+        ("{:in [V]}", None),
     ] {
         let one = written(&head.replace('V', "?v"), read).await;
-        if head != "V" {
+        if head.contains("[V]") {
+            for (tie, name) in [
+                ("", "?v"),
+                ("(?v = ?w)", "?w"),
+                ("(?v = ?o) (?w = ?o)", "?w"),
+            ] {
+                let refused = written(&head.replace('V', name), &format!("{read} {tie}")).await;
+                let refused = refused.expect_err("a tuple with a part that may be missing");
+                assert!(
+                    matches!(
+                        refused.downcast_ref(),
+                        Some(Error::PartMissing(_, part, _)) if part == name
+                    ),
+                    "{head} {tie}: {refused:#}"
+                );
+            }
+        } else if head != "V" {
             let missing = second.map(|value| format!("(z:2 :out/r* {value})"));
             let found = one?;
             assert_eq!(

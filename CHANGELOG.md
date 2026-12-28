@@ -14,6 +14,55 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a value of a record is drawn once, and no tuple has a part that may be missing
+
+For [#2276](https://github.com/dialog-db/dialog-db/issues/2276) and [#2211](https://github.com/dialog-db/dialog-db/issues/2211).
+
+A list beside another list drew a value of a record once for each record that
+has it: over two records `{:n "A" :m "B"}` and `{:n "A" :m "D"}`, `[:div ...
+(distinct [:p ?n]) ... (distinct [:q ?m])]` drew `A` twice. And a rule could
+write a tuple with a part that may be missing, `[... (distinct [?note ?text])]`,
+which left out each item with no note and said nothing.
+
+What this changes for you:
+
+- A list draws a value once, whatever stands beside it. One member of a record
+  no longer tells apart the rows that show another. Two things with the same name
+  are two rows still.
+- A tuple with a part that may be missing is refused where it is written, with
+  `Error::PartMissing`, `part-missing` where refusals are named: in a list, on its
+  own and in what a rule asserts. Write the record the refusal shows,
+  `{:note (option ?note) :text ?text}`, or give `coalesce` a value for where
+  there is none. To list the items with a note alone, conclude the
+  pair in a rule of its own and show what it concludes, which leaves a count of
+  all the items beside it as it is:
+
+  ```clj
+  (rule (deduce (?item :item/noted [?text ?note]))
+    (?item :item/text ?text) (?item :item/note ?note))
+  (rule (deduce (?list :list/shown {:all (count ?item) :noted [... (distinct ?pair)]}))
+    (?item :item/list ?list) (?item :item/noted (option ?pair)))
+  ```
+
+  An element of a page is as before: it is left out where what it shows is
+  missing.
+- A record in a tuple of a list, `[... (distinct [?text {:note ?note}])]`, is
+  held without a member that is missing. The whole tuple was left out.
+
+Why: an element is drawn once for each value, and what a rule leaves out it does
+not leave out in silence.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten or refused. A rule stored with such a tuple answers
+  as it did on every device, without the tuples that lack a part, and is refused
+  when its text is applied again.
+- A view or a rule that shows two members of one record in lists beside each
+  other, or a record in a tuple of a list, is stored as other rules than before.
+  A view an unreleased build of 0.6 stored so is read whole and not drawn, with a
+  warning that says so, until its text is applied again. Uninstall the older one
+  then, or both answer.
+
 ### A pattern under `unless` in a rule is refused with what to write instead
 
 For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).

@@ -1005,6 +1005,29 @@ fn record_of(term: &Syntax) -> Option<&Syntax> {
     }
 }
 
+/// The variables of the other members of the record that `premise` reads
+/// `value` in, `?m` and `?a` of `?n` in `(?p :s/cards* {:n ?n :m ?m :by ?a})`.
+/// They stand beside it and none holds it: what does is what the record is
+/// of, its layer and, in a collection, its key.
+fn members_beside(premise: &Syntax, value: &str) -> BTreeSet<String> {
+    fn record<'a>(term: &'a Syntax, value: &str) -> Option<&'a Syntax> {
+        match term {
+            Syntax::Map(_) => mentions(term, value).then_some(term),
+            Syntax::Application(..) => {
+                let (_, held, _) = wrapper(term)?;
+                record(held, value)
+            }
+            _ => None,
+        }
+    }
+    let Some((_, _, term)) = read_parts(premise) else {
+        return BTreeSet::new();
+    };
+    let mut members: BTreeSet<String> = record(term, value).into_iter().flat_map(names).collect();
+    members.remove(value);
+    members
+}
+
 /// `premise` with the member `key` of the record its field `label` reads
 /// made required: its value `(option X)` given to `member`, which gives
 /// what stands there instead. The other members are read as written.
@@ -1238,11 +1261,14 @@ fn lifted(
 
 /// Whether `tree`, the top of a layer, shows `variable` in its own text or
 /// an attribute, and not in an element inside it alone. The top of a page is
-/// the element its record holds, `{:html [:main …]}`.
+/// the element its record holds, `{:html [:main …]}`. A tuple that is no
+/// element, `[?title {:note ?n}]`, has no attributes: its record holds an
+/// absent field absent, as any does.
 fn is_own(tree: &Syntax, variable: &str) -> bool {
     match tree {
         Syntax::Tuple(items) => items.iter().skip(1).any(|item| {
             !matches!(item, Syntax::Tuple(_))
+                && (items[0].as_label().is_some() || !matches!(item, Syntax::Map(_)))
                 && !is_lifted(item)
                 && !is_repeat(item)
                 && mentions(item, variable)

@@ -215,6 +215,128 @@ pub(crate) fn unfit(core: &Core, relations: &Relations) -> Vec<(usize, Error)> {
     refused.collect()
 }
 
+/// The refusal of each fact `core` concludes or writes whose value holds a
+/// tuple with a part that may be missing, with its place among those
+/// asserted. An element of a page is no such tuple: it is left out where what
+/// it shows is missing, and the page shows as much.
+pub(crate) fn untold_parts(core: &Core) -> Vec<(usize, Error)> {
+    let premises: Vec<&Syntax> = core.when.iter().map(|member| &member.form).collect();
+    let may_be_missing = missing(&premises);
+    if may_be_missing.is_empty() {
+        return Vec::new();
+    }
+    let written = core.assert.iter().enumerate();
+    let refused = written.filter_map(|(at, written)| {
+        let (_, _, value) = fact_parts(&written.form)?;
+        Some((at, untold_part(&value, &may_be_missing)?))
+    });
+    refused.collect()
+}
+
+/// The variables that `premises`, all of which hold together, read only
+/// where they may be missing. One that any of them needs is there. A
+/// `coalesce` needs none of its source, and an `=` of two variables neither:
+/// what may be missing of one may be of the other.
+fn missing(premises: &[&Syntax]) -> BTreeSet<String> {
+    fn marked(tree: &Syntax, into: &mut Vec<String>) {
+        match tree {
+            _ if option(tree).is_some() => tree.variables(into),
+            Syntax::Application(_, operand) => {
+                let held = operand.items.iter().chain(operand.terms.values());
+                held.for_each(|held| marked(held, into));
+            }
+            Syntax::Map(entries) => entries.iter().for_each(|(_, held)| marked(held, into)),
+            Syntax::Tuple(items) => items.iter().for_each(|item| marked(item, into)),
+            _ => {}
+        }
+    }
+    let (mut optional, mut needed) = (BTreeSet::new(), BTreeSet::new());
+    let ties: Vec<(&str, &str)> = premises
+        .iter()
+        .filter_map(|premise| super::resolve::tied_variables(premise))
+        .collect();
+    for premise in premises {
+        if super::resolve::tied_variables(premise).is_some() {
+            continue;
+        }
+        let (mut named, mut may) = (Vec::new(), Vec::new());
+        premise.variables(&mut named);
+        match super::resolve::coalesced(premise) {
+            Some((source, _, _)) => source.variables(&mut may),
+            None => {
+                marked(premise, &mut may);
+                optional.extend(may.iter().cloned());
+            }
+        }
+        // One named plainly as well is needed.
+        for name in may {
+            if let Some(at) = named.iter().position(|named| *named == name) {
+                named.remove(at);
+            }
+        }
+        needed.extend(named);
+    }
+    for names in [&mut optional, &mut needed] {
+        loop {
+            let before = names.len();
+            for (one, other) in &ties {
+                if names.contains(*one) || names.contains(*other) {
+                    names.extend([one.to_string(), other.to_string()]);
+                }
+            }
+            if names.len() == before {
+                break;
+            }
+        }
+    }
+    &optional - &needed
+}
+
+/// The refusal of the first tuple in `value` with a part of `missing`.
+fn untold_part(value: &Syntax, missing: &BTreeSet<String>) -> Option<Error> {
+    let part = |part: &Syntax| match option(part).unwrap_or(part) {
+        Syntax::Variable(name) => missing.contains(name).then(|| name.clone()),
+        _ => None,
+    };
+    match value {
+        Syntax::Tuple(items) => {
+            let is_element = items.first().and_then(Syntax::as_label).is_some();
+            match items.iter().find_map(part) {
+                Some(name) if !is_element => {
+                    let members =
+                        items
+                            .iter()
+                            .filter_map(|item| match option(item).unwrap_or(item) {
+                                Syntax::Variable(name) if missing.contains(name) => {
+                                    Some(format!(":{name} (option ?{name})"))
+                                }
+                                Syntax::Variable(name) => Some(format!(":{name} ?{name}")),
+                                _ => None,
+                            });
+                    let members: Vec<String> = members.collect();
+                    Some(Error::PartMissing(
+                        value.to_string(),
+                        format!("?{name}"),
+                        format!("{{{}}}", members.join(" ")),
+                    ))
+                }
+                _ => items.iter().find_map(|item| untold_part(item, missing)),
+            }
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .find_map(|(_, held)| untold_part(held, missing)),
+        // A form as data is no tuple.
+        Syntax::Application(..) if super::is_data(value) => None,
+        Syntax::Application(_, operand) => operand
+            .items
+            .iter()
+            .chain(operand.terms.values())
+            .find_map(|held| untold_part(held, missing)),
+        _ => None,
+    }
+}
+
 /// The refusal of `core` where all it writes may be missing: it would write
 /// nothing where it is, and says so of no row.
 pub(crate) fn writes_nothing(core: &Core) -> Option<Error> {
