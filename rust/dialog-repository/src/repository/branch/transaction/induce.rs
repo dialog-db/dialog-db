@@ -1449,8 +1449,8 @@ struct OverlayTriggers {
     transient: BTreeSet<Entity>,
     /// Concepts whose transient marker the primary's writes retract.
     unmarked: BTreeSet<Entity>,
-    /// Rule entities whose own `dialog.rule/source` is retracted, each
-    /// from its holder: excluded from dispatch there, even if the
+    /// Rule entities uninstalled or whose own `dialog.rule/source` is
+    /// retracted, each from its holder: excluded from dispatch there, even if the
     /// committed slice still lists them. Withdrawing another body from
     /// beside a rule's own leaves the rule, and so does saving it again
     /// after it is withdrawn.
@@ -1470,7 +1470,47 @@ impl OverlayTriggers {
                 slice.note(&holder, entity, attribute, change);
             }
         }
+        slice.uninstall(changes);
         slice
+    }
+
+    /// Take the rules `changes` uninstalls as removed: those it takes a fact
+    /// from that they are filed by, with nothing written of the body. Where a
+    /// body goes too, which rule goes is told by it ([`note`](Self::note)).
+    fn uninstall(&mut self, changes: &Changes) {
+        let mut taken: BTreeSet<(Holder, Entity)> = BTreeSet::new();
+        let mut note = |holder: Holder, entity: &Entity, the: &Relation, change: &Change| {
+            let files = *the == *ON || *the == *READS;
+            if files && matches!(change, Change::Retract(_)) {
+                taken.insert((holder, entity.clone()));
+            }
+        };
+        for (entity, the, change) in changes.iter() {
+            note(None, entity, the, change);
+        }
+        for (layer, entity, the, change) in changes.iter_in() {
+            if let Some(holder) = holder(layer) {
+                note(holder, entity, the, change);
+            }
+        }
+        if taken.is_empty() {
+            return;
+        }
+        let mut kept = |holder: Holder, entity: &Entity, the: &Relation, change: &Change| {
+            let files = *the == *ON || *the == *READS;
+            if *the == *SOURCE || (files && matches!(change, Change::Assert(..))) {
+                taken.remove(&(holder, entity.clone()));
+            }
+        };
+        for (entity, the, change) in changes.iter() {
+            kept(None, entity, the, change);
+        }
+        for (layer, entity, the, change) in changes.iter_in() {
+            if let Some(holder) = holder(layer) {
+                kept(holder, entity, the, change);
+            }
+        }
+        self.removed.extend(taken);
     }
 
     /// The rule facts the lines' session overlays and the session layers
@@ -2324,9 +2364,10 @@ impl<'a> Dispatch<'a> {
 /// Whether induction drops facts under `the`: version-control records
 /// (which every commit writes) are excluded from the lag, so catching
 /// up over N commits stimulates rules with the *data* those commits
-/// changed, not their bookkeeping. The carved-out rule and marker
-/// prefixes pass through, so a rule arriving by pull or raw commit
-/// installs at this instant.
+/// changed, not their bookkeeping. What a rule is stored as and a command's
+/// marker pass through, so a rule arriving by pull or raw commit
+/// installs at this instant. A relation the notation declares
+/// (`dialog.concept/value`) is no marker, and wakes no rule.
 ///
 /// A commit whose every fact this drops is an inducing instant with an
 /// empty delta; [`Branch::commit`](crate::Branch::commit) carries the
@@ -2334,7 +2375,7 @@ impl<'a> Dispatch<'a> {
 pub(crate) fn induction_ignores(the: &str) -> bool {
     the.starts_with("dialog.")
         && !the.starts_with("dialog.rule/")
-        && !the.starts_with("dialog.concept/")
+        && the != "dialog.concept/transient"
 }
 
 /// What `reads` give, in their order, read together. One alone, as in most
@@ -4113,6 +4154,21 @@ mod tests {
             ]
         }))
         .expect("increment rule compiles")
+    }
+
+    /// What a relation of the notation is declared by wakes no rule, and what
+    /// marks a command does: both are kept under `dialog.concept/`.
+    #[dialog_common::test]
+    fn it_wakes_no_rule_for_a_declaration() {
+        for (the, ignored) in [
+            ("dialog.concept/value", true),
+            ("dialog.meta/name", true),
+            ("dialog.concept/transient", false),
+            ("dialog.rule/deduce", false),
+            ("app.todo/title", false),
+        ] {
+            assert_eq!(super::induction_ignores(the), ignored, "{the}");
+        }
     }
 
     /// The trigger index covers every attribute the body names — the

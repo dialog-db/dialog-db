@@ -43,10 +43,10 @@ use crate::reduce::{Aggregator, ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
 use crate::rule::Rule;
 use crate::rule::RuleKind;
-use crate::rule::canonical::{Identity, Label};
+use crate::rule::canonical::{Identity, Label, Trigger};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
-use crate::supplied::{ANALYZE, EXPAND, READ};
+use crate::supplied::{ANALYZE, EXPAND, READ, STORED};
 use crate::term::Term;
 use crate::type_system::decimal::{Decimal, Expression};
 use crate::type_system::unifier::Context;
@@ -322,10 +322,10 @@ impl AnalyzedRule {
     /// it is so already. The trigger is a relation's name, and only a rule
     /// its writer compiles, whose head is a set of writes, has one.
     pub(crate) fn labeled(&self, label: Label) -> Result<Option<Self>, TypeError> {
-        if let Some(name) = &label.trigger {
+        for name in label.trigger.iter().flat_map(Trigger::relations) {
             name.parse::<Relation>()
                 .map_err(|_| TypeError::InvalidAttributeSyntax {
-                    actual: name.clone(),
+                    actual: name.to_string(),
                 })?;
         }
         let Some(identity) = self
@@ -787,6 +787,11 @@ pub(crate) fn analyze_head(
                 if matches!(**resolver, ResolverQuery::SyntaxAnalyze(_)) =>
             {
                 Some(ANALYZE)
+            }
+            Proposition::Resolver(resolver)
+                if matches!(**resolver, ResolverQuery::SyntaxStored(_)) =>
+            {
+                Some(STORED)
             }
             _ => None,
         }

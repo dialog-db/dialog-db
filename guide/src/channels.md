@@ -11,7 +11,7 @@ The `!` is a short way to name a layer. These two lines write the same fact:
 (assert (:grocery/toggle {:item item:3} :in :channel))
 ```
 
-A command is a fact in `:channel`, and there is nothing more to it. Its relation is claimed like any other, by its plain name. An effect receives either spelling, and a turn that holds both holds one fact.
+A command is a fact in `:channel`, and there is nothing more to it. Its relation has a concept like any other, under its plain name. A rule receives either spelling, and a turn that holds both holds one fact.
 
 That gives the full table of what a fact means when it does not spell its layer out, the same for reading and for writing:
 
@@ -28,7 +28,7 @@ A fact cannot have both a `!` and an `:in`. `(assert (:grocery/toggle! {:item it
 A fact in a channel lasts one **turn**. A turn begins when something arrives, a tap or a text that is applied, and it ends when everything that follows from it has been written.
 
 <figure class="dg">
-<svg class="dg" viewBox="0 0 640 176" width="640" height="176" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="During one turn a command is in the channel and an effect writes a fact to memory; after the turn the channel is empty and the fact remains">
+<svg class="dg" viewBox="0 0 640 176" width="640" height="176" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="During one turn a command is in the channel and a rule writes a fact to memory; after the turn the channel is empty and the fact remains">
 <defs><marker id="chan-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
 <text class="title" x="110" y="20">before</text>
 <text class="title" x="290" y="20">during the turn</text>
@@ -46,8 +46,8 @@ A fact in a channel lasts one **turn**. A turn begins when something arrives, a 
 <rect class="value" x="470" y="102" width="160" height="34"/>
 <text class="small" x="550" y="123" text-anchor="middle">item:3 done true</text>
 <line x1="335" y1="72" x2="335" y2="100" marker-end="url(#chan-arrow)"/>
-<text class="label small" x="345" y="90">effect</text>
-<text class="small muted" x="320" y="162" text-anchor="middle">The command is gone when the turn ends. What an effect wrote is in one commit, and stays.</text>
+<text class="label small" x="345" y="90">rule</text>
+<text class="small muted" x="320" y="162" text-anchor="middle">The command is gone when the turn ends. What a rule wrote is in one commit, and stays.</text>
 </svg>
 </figure>
 
@@ -60,14 +60,14 @@ Afterwards no question finds the command, whichever layer it asks in:
 
 Both answer nothing. Three things follow from a command being this short-lived.
 
-**A command is never synced.** Alice's laptop does not learn that Bob tapped. It learns that the bread is done, which is what the tap came to. An effect on a command therefore runs once, on the device where the command was invoked, and never again when the result reaches another device.
+**A command is never synced.** Alice's laptop does not learn that Bob tapped. It learns that the bread is done, which is what the tap came to. A rule on a command therefore runs once, on the device where the command was invoked, and never again when the result reaches another device.
 
 **Nothing has to clean up.** A request that was written to `:memory` would stay there as a fact, and something would have to retract it once it was handled, on every device it synced to.
 
-**A rule cannot invoke one.** What a rule concludes holds for as long as its conditions do, and a fact in a channel lasts a turn. The two cannot both be true, so a rule that concludes a command is refused:
+**A rule cannot deduce one.** What a rule deduces holds for as long as its conditions do, and a fact in a channel lasts a turn. The two cannot both be true, so a rule that deduces a command is refused:
 
 ```clj
-(assert (_ :grocery/toggle! {:item ?item})
+(rule (deduce (_ :grocery/toggle! {:item ?item}))
   (?item :grocery/done true))
 ```
 
@@ -76,23 +76,23 @@ Both answer nothing. Three things follow from a command being this short-lived.
 while its premises hold, and a channel fact lasts one invocation
 ```
 
-Only something that happens can put a fact in a channel: a person, the app, or an effect.
+Only something that happens can put a fact in a channel: a person, the app, or a rule that writes.
 
-## An effect that asks for more
+## A rule that asks for more
 
 The list would be more use at the shop if it said what things cost. Dialog cannot know the price of butter. Something outside it can: a price service, which the app reaches over the network. The list needs a way to say "someone find out what this costs" without knowing who will.
 
-That is a command again, with one difference. `:channel` is the channel an app's own effects listen on. A channel can also have a name of its own, and such a channel has an **outside end**, where the program that embeds Dialog reads what was written. An effect writes there by naming the layer, with no `!`:
+That is a command again, with one difference. `:channel` is the channel an app's own rules listen on. A channel can also have a name of its own, and such a channel has an **outside end**, where the program that embeds Dialog reads what was written. A rule writes there by naming the layer, with no `!`:
 
 ```clj
-(claim :shop/quote :the demo.shop/quote :as {:item entity :name text})
+(concept :shop/quote :the demo.shop/quote :as {:item entity :name text})
 
 ; Adding an item also asks what it costs.
-(effect (?item :grocery/add! {:name ?name :shop ?shop})
+(rule (?item :grocery/add! {:name ?name :shop ?shop})
   (assert (:shop/quote {:item ?item :name ?name} :in channel:prices)))
 ```
 
-This is a second effect with the trigger the first `add` effect has. Several effects can receive one command, and all of them run: one puts the item on the list, and this one asks for its price. Neither knows of the other, so the price lookup was added to the app without touching what was there.
+This is a second rule that reads the command the first rule for `add` reads. Several rules can receive one command, and all of them run: one puts the item on the list, and this one asks for its price. Neither knows of the other, so the price lookup was added to the app without touching what was there.
 
 Bob adds butter. The item is on the list as before. On the outside end of `channel:prices` one fact has landed:
 
@@ -125,11 +125,11 @@ loop {
 The host does its work, which here is a request to a price service, and then it does *not* write the price into the repository. It says what happened, the way a page says that a checkbox changed: it invokes a command.
 
 ```clj
-(claim :grocery/priced :the demo.grocery/priced :as {:item entity :cents natural})
-(claim :grocery/price :the demo.grocery/price :as natural)
+(concept :grocery/priced :the demo.grocery/priced :as {:item entity :cents natural})
+(concept :grocery/price :the demo.grocery/price :as natural)
 
 ; A price that comes back is kept with the item.
-(effect (_ :grocery/priced! {:item ?item :cents ?cents})
+(rule (_ :grocery/priced! {:item ?item :cents ?cents})
   (?item :grocery/name _)
   (assert (?item :grocery/price ?cents)))
 ```
@@ -146,10 +146,10 @@ The host does its work, which here is a request to a price service, and then it 
 (id:2m1Z397bT2Ztft1fLQMocbw6VDzCRjc3Ar7m2RFdeMdq :grocery/price 249)
 ```
 
-What the price means for the list is in the list, as an effect, and not in Rust. The condition guards the write as it did for a [rename](./commands.md#a-condition-guards-a-write): a price that comes back for something cleared in the meantime is dropped. The price itself is a fact in `:memory`, so it syncs. Alice sees what the butter costs though her laptop never asked anyone.
+What the price means for the list is in the list, as a rule, and not in Rust. The condition guards the write as it did for a [rename](./commands.md#a-condition-guards-a-write): a price that comes back for something cleared in the meantime is dropped. The price itself is a fact in `:memory`, so it syncs. Alice sees what the butter costs though her laptop never asked anyone.
 
 <figure class="dg">
-<svg class="dg" viewBox="0 0 640 150" width="640" height="150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="An add command fires two effects; one writes a quote to channel:prices, the host reads it, asks a price service, and invokes a priced command whose effect stores the price">
+<svg class="dg" viewBox="0 0 640 150" width="640" height="150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="An add command fires two rules; one writes a quote to channel:prices, the host reads it, asks a price service, and invokes a priced command whose rule stores the price">
 <defs><marker id="out-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
 <rect class="attribute" x="10" y="20" width="96" height="34" rx="4"/>
 <text class="small" x="58" y="41" text-anchor="middle">add!</text>
@@ -169,14 +169,14 @@ What the price means for the list is in the list, as an effect, and not in Rust.
 <line x1="454" y1="45" x2="408" y2="45" marker-end="url(#out-arrow)"/>
 <line x1="358" y1="54" x2="358" y2="94" marker-end="url(#out-arrow)"/>
 <line x1="310" y1="113" x2="262" y2="113" marker-end="url(#out-arrow)"/>
-<text class="label small" x="127" y="28" text-anchor="middle">effect</text>
+<text class="label small" x="127" y="28" text-anchor="middle">rule</text>
 <text class="label small" x="285" y="28" text-anchor="middle">reads</text>
-<text class="label small" x="285" y="104" text-anchor="middle">effect</text>
+<text class="label small" x="285" y="104" text-anchor="middle">rule</text>
 <text class="label small" x="368" y="78">invokes</text>
 </svg>
 </figure>
 
-Everything an app does to the world can take this shape: sending a mail, showing a notification, printing the list. An effect says that it should happen, into a channel. The host does it. If there is something to report, the host invokes a command, and an effect decides what the report means.
+Everything an app does to the world can take this shape: sending a mail, showing a notification, printing the list. A rule says that it should happen, into a channel. The host does it. If there is something to report, the host invokes a command, and a rule decides what the report means.
 
 ## The entity of a command
 

@@ -1,7 +1,7 @@
-//! `effect`: what is written when the facts it reads come to hold.
+//! `rule`, an effect: what is written when the facts it reads come to hold.
 //!
 //! ```clj
-//! (effect (?todo :todo/toggle! {}) @name :app.todo/flip
+//! (rule (?todo :todo/toggle! {}) @name :app.todo/flip
 //!   (?todo :todo/status ?s) (?s boolean-not ?next)
 //!   (assert (?todo :todo/status ?next)))
 //! ```
@@ -12,28 +12,26 @@
 //! rule, whichever is first. What is said of it, `:description "…"`, follows
 //! the first part.
 //!
-//! What fires it is told from its premises, not from their order: the
-//! command it reads, or the one relation it reads where it reads none
-//! (`resolve.rs`, `told`).
+//! It fires when its premises all match, whichever fact completes the match.
+//! Its `:on` is told from them and not from their order: the command it reads,
+//! or each relation it reads where it reads none (`resolve.rs`, `told`).
 //!
-//! Its trigger is part of what the rule is. Its name is not: `@name` is
-//! said of the rule and is no part of the form (`relate.rs`). It is revoked
-//! by that relation and the name, `(retract (effect :todo/toggle!
-//! @name :app.todo/flip))`.
+//! Its `:on` is part of what the rule is. Its name is not: `@name` is
+//! said of the rule and is no part of the form (`relate.rs`).
 
 use crate::Error;
 use crate::syntax::Syntax;
 
 use super::{Made, Parts, Refused, core, parts, refused, set, unnamed, wrong};
 
-const EMPTY: &str = "reads nothing and writes nothing: an effect is written `(effect (_ \
+const EMPTY: &str = "reads nothing and writes nothing: an effect is written `(rule (_ \
                      :todo/toggle! {:todo ?todo}) (?todo :todo/status ?s) (assert …))`, its parts \
                      in any order";
 
 const UNREAD: &str = "reads nothing, so nothing fires it: write the command or the fact it answers \
                       beside what it writes, `(_ :todo/toggle! {:todo ?todo})`";
 
-/// `(effect part :key value… part…)` as the `induce` it is.
+/// `(rule part :key value… part…)` as the `induce` it is.
 ///
 /// ```clj
 /// (induce {:when    #{(?todo :todo/toggle! {}) (?todo :todo/status ?s) (?s boolean-not ?next)}
@@ -65,6 +63,15 @@ pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
         assert,
         retract,
     } = writes(members).map_err(|error| refused(form, error))?;
+    let uninstalls =
+        |premise: &Syntax| premise.applies() == Some(crate::phase::document::UNINSTALL);
+    if premises.iter().any(uninstalls) {
+        return Err(wrong(
+            form,
+            "uninstalls a definition: `(uninstall rule:…)` stands on its own in a document, and no \
+             effect does it",
+        ));
+    }
     if assert.is_empty() && retract.is_empty() {
         return Err(wrong(
             form,
@@ -86,7 +93,7 @@ pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
         ],
         &attributes,
     )?;
-    Ok(Made::one("effect", made))
+    Ok(Made::one("rule", made))
 }
 
 /// The parts of an effect, by what each is.

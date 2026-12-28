@@ -17,7 +17,7 @@ use dialog_corpus::{Cardinality, Changes, Statement as _, Update as _, Value};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_notation::compiler::check;
-use dialog_notation::{Analyzer, answer};
+use dialog_notation::{Analyzer, answer, apply};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{
@@ -38,7 +38,7 @@ fn relation(at: usize, of: usize) -> usize {
 
 fn claims() -> String {
     (0..HELD).fold(String::new(), |mut claims, at| {
-        let _ = writeln!(claims, "(claim :k{at}/v :the app.k{at}/v :as text)");
+        let _ = writeln!(claims, "(concept :k{at}/v :the app.k{at}/v :as text)");
         claims
     })
 }
@@ -63,23 +63,23 @@ impl Kind {
                     Kind::Plain => writeln!(text, "(select (?t :k{at}/v* ?x))"),
                     Kind::View => writeln!(
                         text,
-                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
+                        "(concept :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* ?x)
-                           (?line = [:li ... #{{[:b ?x]}} ... #{{[:i ?x]}}]))
+                           (?line = [:li ... (distinct [:b ?x]) ... (distinct [:i ?x])]))
                          (select (?t :v{at}/line {{:html ?line}}))"
                     ),
                     Kind::Page => writeln!(
                         text,
-                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
+                        "(concept :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (app:main :v{at}/line ?line)
                            (?a :k{at}/v* ?x) (?b :k{other}/v* ?y)
-                           (?line = [:li ... #{{[:b {{:id ?a}} ?x]}} ... #{{[:i {{:id ?b}} ?y]}}]))
+                           (?line = [:li ... (distinct [:b {{:id ?a}} ?x]) ... (distinct [:i {{:id ?b}} ?y])]))
                          (select (?t :v{at}/line {{:html ?line}}))",
                         other = (at + HELD / 2) % HELD,
                     ),
                     Kind::Folding => writeln!(
                         text,
-                        "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
+                        "(concept :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* (count ?n))
                            (?line = [:li ?n]))
                          (select (?t :v{at}/line {{:html ?line}}))"
@@ -115,6 +115,16 @@ async fn costs(texts: &[String], layers: usize) -> Result<Vec<Cost>> {
 
 /// [`costs`], the GETs of each text's run failing, counted from 1.
 async fn costs_failing(texts: &[(&str, Range<u64>)], layers: usize) -> Result<Vec<Cost>> {
+    costs_over("", texts, layers).await
+}
+
+/// [`costs_failing`], the database holding what the document `stored` defines
+/// too.
+async fn costs_over(
+    stored: &str,
+    texts: &[(&str, Range<u64>)],
+    layers: usize,
+) -> Result<Vec<Cost>> {
     simulation::configure(None);
     let seed = Seed::new(1682);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -173,6 +183,13 @@ async fn costs_failing(texts: &[(&str, Range<u64>)], layers: usize) -> Result<Ve
         .perform(&operator)
         .await?;
     upstream.refresh(&operator).await?;
+    if !stored.is_empty() {
+        let mut analyzer = Analyzer::new()?;
+        let stored = check(&analyzer, stored);
+        assert_eq!(stored.refusals().next(), None);
+        apply(&mut analyzer, &upstream, &stored, &operator).await?;
+        upstream.refresh(&operator).await?;
+    }
     for layer in 1..layers {
         let layer: dialog_corpus::Entity = format!("memory:l{layer}").parse()?;
         upstream
@@ -318,6 +335,43 @@ async fn it_answers_many_selects_in_the_trips_of_the_slowest() -> Result<()> {
     Ok(())
 }
 
+/// A search of the stored definitions waits for no more trips than a select of
+/// one relation: their bodies are read beside the claims they are given by.
+#[tokio::test(start_paused = true)]
+async fn it_reads_definitions_beside_their_claims() -> Result<()> {
+    let _alone = simulation::counting().await;
+    const EFFECTS: usize = 200;
+    let stored = (0..EFFECTS).fold(claims(), |mut stored, at| {
+        let _ = writeln!(
+            stored,
+            "(rule (?t :k{at}/v ?x) (assert (?t :k{}/v ?x)))",
+            at + EFFECTS
+        );
+        stored
+    });
+    let texts = [
+        "(select (?t :k7/v* ?x))",
+        "(select (?def :syntax ?form))",
+        "(select (?def :syntax `(rule (_ :k7/v _) ... _)))",
+    ];
+    let runs = texts.map(|text| (text, 0..0));
+    let costs = costs_over(&stored, &runs, 1).await?;
+    let rows: Vec<usize> = (costs.iter())
+        .map(|cost| cost.answers.iter().flatten().count())
+        .collect();
+    assert!(rows[1] > EFFECTS, "{rows:?}");
+    assert_eq!(rows[2], 1);
+    for (text, cost) in texts.iter().zip(&costs).skip(1) {
+        assert!(
+            cost.trips <= costs[0].trips,
+            "{text}: {} trips, {} for a plain select",
+            cost.trips,
+            costs[0].trips
+        );
+    }
+    Ok(())
+}
+
 /// A page of lists that share nothing waits for the trips of the slowest
 /// of them, each on a page of its own.
 #[tokio::test(start_paused = true)]
@@ -329,10 +383,10 @@ async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result
         for at in lists {
             let held = relation(at, 16);
             let _ = write!(premises, " (?t{at} :k{held}/v* ?x{at})");
-            let _ = write!(shown, " ... #{{[:b {{:id ?t{at}}} ?x{at}]}}");
+            let _ = write!(shown, " ... (distinct [:b {{:id ?t{at}}} ?x{at}])");
         }
         format!(
-            "(claim :page/line :the app.page/line :as {{:html any}})
+            "(concept :page/line :the app.page/line :as {{:html any}})
              (view/html (app:main :page/line ?line){premises} (?line = [:li{shown}]))
              (select (?t :page/line {{:html ?line}}))"
         )

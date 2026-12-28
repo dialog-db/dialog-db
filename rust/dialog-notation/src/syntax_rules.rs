@@ -5,7 +5,7 @@
 //! concludes, about the form `?f`, either
 //!
 //! - its results, each a core form given by a template:
-//!   `:syntax-claim*`, `:syntax-induction*` and `:syntax-deduction*`,
+//!   `:syntax-concept*`, `:syntax-induction*` and `:syntax-deduction*`,
 //!   reached through whatever relations of the author's own; an error,
 //!   `:syntax-error*`, which refuses the form, or a warning,
 //!   `:syntax-warning*`; or
@@ -209,6 +209,7 @@ mod names;
 mod node;
 pub(crate) use names::is_marked;
 pub(crate) use node::quoted_as_nodes;
+pub(crate) use stored::saved;
 mod reading;
 mod record;
 mod spelling;
