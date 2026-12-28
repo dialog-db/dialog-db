@@ -193,8 +193,8 @@ pub(crate) fn unmarked_written(core: &Core, relations: &Relations) -> Vec<(bool,
     refused
 }
 
-/// The refusal of `form` for each member of the record `written` that holds
-/// one of `missing` in a plain variable. `kind` is what the record is typed.
+/// The refusal of `form` for each member of the record `written`, or of one
+/// within it, that holds one of `missing` in a plain variable. `kind` is what the record is typed.
 fn omitted(
     form: &Syntax,
     written: &Syntax,
@@ -210,10 +210,18 @@ fn omitted(
     };
     let refused = entries.iter().filter_map(|(key, value)| {
         let key = member(key)?;
-        let name = plain(value).filter(|name| missing.contains(*name))?;
         let field = members.iter().find(|(named, _)| named == key);
         let field = field.map(|(_, field)| field);
-        Some(Error::WritesUnmarked(Box::new(Omitted {
+        if let Syntax::Map(_) = value {
+            return Some(omitted(
+                form,
+                value,
+                field.map(|field| &field.kind),
+                missing,
+            ));
+        }
+        let name = plain(value).filter(|name| missing.contains(*name))?;
+        Some(vec![Error::WritesUnmarked(Box::new(Omitted {
             form: form.to_string(),
             member: format!(":{key}"),
             value: value.to_string(),
@@ -224,9 +232,9 @@ fn omitted(
             needed: field
                 .filter(|field| !field.optional)
                 .map(|field| super::apply("option", vec![field.kind.form()]).to_string()),
-        })))
+        }))])
     });
-    refused.collect()
+    refused.flatten().collect()
 }
 
 /// The refusal of each of `premises` that reads what may be missing of a

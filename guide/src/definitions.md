@@ -292,7 +292,7 @@ A record that a rule writes says it too. The same goes for a command that a rule
 
 (rule (_ :grocery/order! {:item ?item})
   (?item :grocery/name ?name :grocery/quantity (option ?n))
-  (:grocery/print! {:name ?name :quantity (option ?n)}))
+  (assert (:grocery/print! {:name ?name :quantity (option ?n)})))
 ```
 
 The eggs are printed without a quantity. A plain `?n` in the command is refused, because the premise says that there may be none. If `:grocery/print` needed a quantity, there would be nothing to send for the eggs. The rule would then ask for the items that have one, with the premise `(natural ?n)`, and write `?n` plainly.

@@ -123,7 +123,7 @@ async fn it_sends_a_command_that_says_what_may_be_missing() -> Result<()> {
         .await?;
     let rule = "(rule (_ :grocery/order! {:item ?item})
   (?item :grocery/name ?name :grocery/quantity (option ?n))
-  (:grocery/print! {:name ?name :quantity (option ?n)}))";
+  (assert (:grocery/print! {:name ?name :quantity (option ?n)})))";
     let plain = rule.replace(":quantity (option ?n)}", ":quantity ?n}");
     let error = refusal(&mut notebook, &plain).await?;
     assert!(matches!(error, Error::WritesUnmarked(_)), "{error:?}");
