@@ -29,7 +29,7 @@ use crate::corpus::Entity;
 use crate::corpus::Type as ValueType;
 use crate::corpus::Value;
 use crate::corpus::{decode_value, encode_value_owned};
-use crate::pattern::Pattern;
+use crate::pattern::{MapPatternError, Pattern};
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use shape::ValueShape;
@@ -1593,11 +1593,16 @@ impl Type {
         Some(Type::Refined(membership, refinement))
     }
 
-    /// Whether this type lists the entities its values are among
-    /// ([`Refinement::among`]).
+    /// Whether this type says which values it is of, beyond their kind, as
+    /// it is written: it lists the entities they are among
+    /// ([`Refinement::among`]) or states a record ([`Self::record`]). A shape
+    /// that a rule's premises say is not written.
     pub(crate) fn lists(&self) -> bool {
-        self.refinement()
-            .is_some_and(|refined| matches!(refined.among.as_deref(), Some(Among::Entities(_))))
+        match self.refinement().and_then(|held| held.among.as_deref()) {
+            Some(Among::Entities(_)) => true,
+            Some(Among::Shapes(shapes)) => shapes.iter().any(|shape| !shape.stated().is_empty()),
+            None => false,
+        }
     }
 
     /// Constrain this type's values to the entities of `listed`.
@@ -1619,6 +1624,35 @@ impl Type {
             Type::Primitive(_) => Refinement::among(listed),
         };
         Some(Type::Refined(membership, refinement))
+    }
+
+    /// The type of the records that hold, under each key of `members`, a
+    /// value of its type, or none where that type admits absence. A record
+    /// with entries besides these is one too.
+    pub fn record(
+        members: impl IntoIterator<Item = (Value, Type)>,
+    ) -> Result<Type, MapPatternError> {
+        let shape = ValueShape::record(members)?;
+        let map = Primitive::from(ValueType::Map);
+        let shapes = BTreeSet::from([Arc::new(shape)]);
+        Ok(Type::Refined(
+            map,
+            Refinement {
+                among: Some(Arc::new(Among::Shapes(shapes))),
+                ..Refinement::default()
+            },
+        ))
+    }
+
+    /// The members of the record this type states ([`Self::record`]), in the
+    /// order a map holds their keys. `None` where it states none, or several.
+    pub fn stated_record(&self) -> Option<&[(Value, Type)]> {
+        let Some(Among::Shapes(shapes)) = self.refinement()?.among.as_deref() else {
+            return None;
+        };
+        let mut stated = shapes.iter().filter(|shape| !shape.stated().is_empty());
+        let one = stated.next()?;
+        stated.next().is_none().then(|| one.stated())
     }
 
     /// Constrain this type's values to those of `shape`. `None` where this

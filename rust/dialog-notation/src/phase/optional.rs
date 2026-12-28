@@ -168,7 +168,7 @@ fn unmarked_members(premise: &Syntax, written: &Syntax, kind: &Type) -> Vec<Erro
 /// The name of the variable that `value` is, typed or not. One the notation
 /// made is no word of the author's.
 fn plain(value: &Syntax) -> Option<&str> {
-    let term = match (listing(value), written_type(value)) {
+    let term = match (super::stating(value), written_type(value)) {
         (Some((_, term)), _) | (None, Some((_, term))) => term,
         (None, None) => value,
     };

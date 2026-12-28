@@ -372,6 +372,8 @@ mod query;
 mod query_word;
 #[path = "quotient.rs"]
 mod quotient;
+#[path = "record_reads.rs"]
+mod record_reads;
 #[path = "recursion_over_derived.rs"]
 mod recursion_over_derived;
 #[path = "recursive_retraction.rs"]

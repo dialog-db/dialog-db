@@ -79,7 +79,7 @@ use crate::written::{Path, Segment};
 
 use super::resolve::{self, Fit};
 use super::view::Bound;
-use super::{Refusal, is_type_word, listing, member, option, typed, written_type};
+use super::{Refusal, is_type_word, listing, member, option, recorded, typed, written_type};
 
 /// The type of a relation's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -339,6 +339,12 @@ impl Type {
                 if own.iter().map(String::as_str).collect::<BTreeSet<_>>()
                     == cases.into_iter().collect()));
         }
+        if let Some((written, _)) = recorded(value) {
+            return Some(
+                matches!(self, Type::Record(_))
+                    && Type::read(written).is_ok_and(|written| written == *self),
+            );
+        }
         if let Some((written, _)) = written_type(value) {
             return Some(match self {
                 Type::Any => written == "any",
@@ -391,6 +397,31 @@ impl Type {
                 .into_iter()
                 .find(unheld)
                 .map(|case| format!("{value} lists `:{case}`, and the value is {}", self.form()));
+        }
+        if let Some((written, _)) = recorded(value) {
+            let said = match Type::read(written) {
+                Ok(Type::Record(said)) => said,
+                Ok(other) => {
+                    return Some(format!("{value} is typed {}, no record", other.form()));
+                }
+                Err(error) => return Some(error.to_string()),
+            };
+            // Each member is asked as one typed where it is read by name.
+            let members = said
+                .iter()
+                .filter(|(_, field)| field.kind != Type::Any)
+                .map(|(name, field)| {
+                    let term = super::stated(&field.kind, Syntax::Blank);
+                    (super::keyword(name), term)
+                });
+            return match self {
+                Type::Any => None,
+                Type::Record(_) => self.misfit(&Syntax::Map(members.collect())),
+                _ => Some(format!(
+                    "{value} is typed a record, and the value is {}",
+                    self.form()
+                )),
+            };
         }
         if let Some(("any", _)) = written_type(value) {
             return (*self != Type::Any)

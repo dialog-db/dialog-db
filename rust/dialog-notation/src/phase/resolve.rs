@@ -1284,7 +1284,7 @@ fn guarded(
     guards: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     of: Guard,
 ) -> Syntax {
-    if guards.is_empty() || listing(is).is_some() {
+    if guards.is_empty() || super::stating(is).is_some() {
         return is.clone();
     }
     for word in ["option", "distinct"] {
@@ -1519,8 +1519,9 @@ fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
             return Ok(super::apply(word, vec![narrowed(inner, kind, always)?]));
         }
     }
-    // One read as a listing is of less than any type written asks.
-    if listing(is).is_some() {
+    // One read as a listing, or as a record, is of less than any type
+    // written asks.
+    if super::stating(is).is_some() {
         return Ok(is.clone());
     }
     Ok(match (is, kind) {
@@ -3659,6 +3660,12 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
         return super::apply("distinct", vec![annotate(inner, kind, role)]);
     }
     match (value, kind) {
+        // What is read whole is of all its claim says, where a word does not
+        // say it: one of the cases listed, or a record of its members.
+        (Syntax::Variable(_) | Syntax::Blank, Type::Enum(_)) => super::stated(kind, value.clone()),
+        (Syntax::Variable(_) | Syntax::Blank, Type::Record(members)) if !members.is_empty() => {
+            super::stated(kind, value.clone())
+        }
         (Syntax::Variable(_) | Syntax::Blank, kind) => match kind.word() {
             Some(word) => super::apply(word, vec![value.clone()]),
             None => value.clone(),
@@ -3677,7 +3684,15 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                         (false, Syntax::Constant(_)) => {
                             (key.clone(), nearest(member_value, &field))
                         }
-                        (false, _) => (key.clone(), annotate(member_value, &field, role)),
+                        // One read by name is of the word its claim gives it,
+                        // an entity where that lists its cases.
+                        (false, _) => {
+                            let field = match field {
+                                Type::Enum(_) => Type::Word("entity".into()),
+                                field => field,
+                            };
+                            (key.clone(), annotate(member_value, &field, role))
+                        }
                     }
                 })
                 .collect();
@@ -4795,8 +4810,8 @@ pub(crate) fn tied_to_what_no_unless_holds(
 /// by its variable.
 fn untyped(value: &Syntax, types: &mut Vec<(String, Type)>) -> Syntax {
     if let Some((word, variable @ Syntax::Variable(name))) = written_type(value) {
-        let kind = match (listing(value), word) {
-            (Some((cases, _)), _) => Type::Enum(cases.into_iter().map(str::to_string).collect()),
+        let kind = match (super::stating(value), word) {
+            (Some((said, _)), _) => said,
             (None, "keyword") => Type::Keyword,
             (None, "any") => Type::Any,
             (None, word) => Type::Word(word.to_string()),
@@ -5017,11 +5032,10 @@ fn claimed(
         if let Some(inner) = option(value) {
             return bind(inner, kind, true, known);
         }
-        // One read as a listing is one of its cases, whatever the claim
-        // it is read by holds.
-        if let Some((cases, inner)) = listing(value) {
-            let cases = Type::Enum(cases.into_iter().map(str::to_string).collect());
-            return bind(inner, &cases, optional, known);
+        // One read as a listing is one of its cases, and one read as a record
+        // is one, whatever the claim it is read by holds.
+        if let Some((said, inner)) = super::stating(value) {
+            return bind(inner, &said, optional, known);
         }
         if let Some((_, inner)) = written_type(value) {
             // Where the claim gives no type, the one written is it, and
@@ -5146,9 +5160,8 @@ fn typed_members(
         if let Some(inner) = option(value) {
             return learn(inner, true, known);
         }
-        if let Some((cases, Syntax::Variable(name))) = listing(value) {
-            let cases = cases.into_iter().map(str::to_string).collect();
-            known.push((name.clone(), Type::Enum(cases), optional));
+        if let Some((said, Syntax::Variable(name))) = super::stating(value) {
+            known.push((name.clone(), said, optional));
         } else if let Some((word, Syntax::Variable(name))) = typed(value) {
             known.push((name.clone(), Type::Word(word.to_string()), optional));
         }
