@@ -99,9 +99,10 @@ pub struct Cache<T, Codec: Clone = CborEncoder> {
     /// as their answers tell it. Locked before `state`, which is written
     /// while it is held.
     pub order: Arc<Mutex<RequestOrder>>,
-    /// The cache several cells of one name tell what the store answered
-    /// them, beside what each holds for itself (see [`Cell::telling`]).
-    told: Option<Arc<Cache<T, Codec>>>,
+    /// The cache that several cells of one name tell what the store
+    /// answered them, beside what each holds for itself. `None` for a cell
+    /// that tells no other.
+    pub told: Option<Arc<Cache<T, Codec>>>,
 }
 
 /// What a cell knows of the order its store applied its requests in.
