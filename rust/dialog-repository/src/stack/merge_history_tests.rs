@@ -1880,9 +1880,19 @@ async fn malform_layer<S: PeerSpace>(
     operator: &Peer<S, Session>,
     hidden: Option<Origin>,
 ) -> Result<()> {
-    let stood = replica.stack.pointed(&notes()).expect("the layer stands");
+    malform_layer_of(&replica.stack, &notes(), operator, hidden).await
+}
+
+/// [`malform_layer`] of the `layer` of any `stack`.
+pub(super) async fn malform_layer_of<S: PeerSpace>(
+    stack: &Stack,
+    layer: &Entity,
+    operator: &Peer<S, Session>,
+    hidden: Option<Origin>,
+) -> Result<()> {
+    let stood = stack.pointed(layer).expect("the layer stands");
     let store = crate::erased(operator);
-    let subject = replica.stack.primary().subject();
+    let subject = stack.primary().subject();
     let tree = Index::at(subject.clone(), NodeHash::from(*stood.tree.hash()));
     let watermark = Watermark {
         edition: Edition::new(3),
@@ -1914,15 +1924,14 @@ async fn malform_layer<S: PeerSpace>(
     let mut malformed = stood.clone();
     malformed.tree = TreeReference::from(*edited.root().as_bytes());
     let mut changes = Changes::new();
-    let layer = &notes();
     let [before, after] = [&stood, &malformed].map(|revision| Pointer { layer, revision });
     // The two name one revision, so what the second says of it stands.
     before.retract(&mut changes);
     after.assert(&mut changes);
-    let head = replica.stack.primary().revision();
-    let pointed = replica.stack.pointing(changes, head);
+    let head = stack.primary().revision();
+    let pointed = stack.pointing(changes, head);
     pointed.perform(operator).await?;
-    let stands = replica.stack.pointed(&notes()).expect("the layer stands");
+    let stands = stack.pointed(layer).expect("the layer stands");
     assert_eq!(
         stands.tree, malformed.tree,
         "it stands at the malformed tree"
