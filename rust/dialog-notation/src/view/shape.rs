@@ -132,6 +132,24 @@ pub struct Shaped {
     /// select lays its own: a peer that takes the stored fold rule away
     /// never makes a view count `0` or gather nothing.
     pub laid: Vec<dialog_query::DeductiveRule>,
+    /// The rules it is stored as, the author's last ([`super::stored`]).
+    pub stored: Vec<dialog_query::DeductiveRule>,
+    /// What it is written as beside its author's rule, for another program
+    /// to draw it by ([`super::synced`]).
+    pub source: Option<Value>,
+    /// The rule of the shape this one supersedes, taken back where this one
+    /// is stored: one program keeps one shape of a relation.
+    pub replaced: Option<Box<dialog_query::DeductiveRule>>,
+    /// The relations of other shapes its premises read, whether as calls or
+    /// not.
+    pub(crate) reads: BTreeSet<String>,
+}
+
+impl Shaped {
+    /// The rule its author wrote, of the rules it is stored as.
+    pub fn rule(&self) -> Option<&dialog_query::DeductiveRule> {
+        self.stored.last()
+    }
 }
 
 /// A shape that cannot be laid out as levels.
@@ -306,19 +324,6 @@ pub enum ShapeError {
         /// the variable is bound to a record that holds a value.
         member: Option<String>,
     },
-    /// A premise that reads the value of a rule kept as a shape without
-    /// placing it in the value, to filter by.
-    #[error(
-        "{premise} reads the value of {relation}, a rule kept as a shape, to filter by: nothing \
-         of a shaped rule is stored to read, so place every variable the read binds in this \
-         rule's value, which calls that rule, or read what that rule reads"
-    )]
-    Filtered {
-        /// The read.
-        premise: String,
-        /// The shaped rule's relation.
-        relation: String,
-    },
     /// A shaped rule that reads its own value.
     #[error(
         "{premise} reads the value of {relation}, the rule's own: a value kept as a shape is \
@@ -328,18 +333,6 @@ pub enum ShapeError {
         /// The read.
         premise: String,
         /// The rule's relation.
-        relation: String,
-    },
-    /// A relation that a rule kept on a branch reads or writes, as
-    /// stored, kept as a shape after it: nothing of a shape is stored,
-    /// so that rule would read nothing.
-    #[error(
-        "{relation} is read or written as stored by a rule an earlier document kept on the \
-         branch, and a value kept as a shape is not stored, so that rule would read nothing: \
-         keep {relation} as a shape before a rule reads it, or retract that rule first"
-    )]
-    Stored {
-        /// The relation.
         relation: String,
     },
     /// A shape whose levels the engine's fold does not take: what it
@@ -451,10 +444,6 @@ impl ShapeError {
                 variable,
                 member,
             },
-            ShapeError::Filtered { premise, relation } => ShapeError::Filtered {
-                premise: say(&premise),
-                relation,
-            },
             ShapeError::Recursive { premise, relation } => ShapeError::Recursive {
                 premise: say(&premise),
                 relation,
@@ -469,7 +458,6 @@ impl ShapeError {
             | ShapeError::Undetermined(_)
             | ShapeError::UndeterminedEntry(_)
             | ShapeError::Unrooted(_)
-            | ShapeError::Stored { .. }
             | ShapeError::Redefined { .. }
             | ShapeError::InNoLayer { .. }) => other,
         }
@@ -1339,7 +1327,7 @@ fn authored(event: &Syntax) -> Syntax {
 }
 
 /// The variables of `tree`, each once, in the order written.
-fn names(tree: &Syntax) -> Vec<String> {
+pub(super) fn names(tree: &Syntax) -> Vec<String> {
     let mut found = Vec::new();
     tree.variables(&mut found);
     let mut seen = BTreeSet::new();
@@ -1424,16 +1412,28 @@ impl Reading {
     }
 }
 
-/// The variables a shape shows, outside the repeats in it.
-fn shown(shape: &Shape, into: &mut Vec<String>) {
+/// The variables a shape shows, outside the repeats in it but for those whose
+/// rows `within` gives.
+fn shown<'a>(
+    shape: &'a Shape,
+    within: &dyn Fn(usize) -> Option<&'a Shape>,
+    into: &mut Vec<String>,
+) {
     match shape {
+        Shape::Repeat(at) if within(*at).is_some() => {
+            within(*at)
+                .into_iter()
+                .for_each(|row| shown(row, within, into));
+        }
         Shape::Hole(name) if !into.contains(name) => into.push(name.clone()),
         Shape::Hole(_) | Shape::Literal(_) | Shape::Repeat(_) | Shape::Gathered(_) => {}
-        Shape::Record(entries) => entries.iter().for_each(|(_, value)| shown(value, into)),
-        Shape::Tuple(items) => items.iter().for_each(|item| shown(item, into)),
+        Shape::Record(entries) => entries
+            .iter()
+            .for_each(|(_, value)| shown(value, within, into)),
+        Shape::Tuple(items) => items.iter().for_each(|item| shown(item, within, into)),
         Shape::Apply(_, items, terms) => {
-            items.iter().for_each(|item| shown(item, into));
-            terms.values().for_each(|term| shown(term, into));
+            items.iter().for_each(|item| shown(item, within, into));
+            terms.values().for_each(|term| shown(term, within, into));
         }
     }
 }
@@ -1503,7 +1503,7 @@ impl Shaped {
         reading.parts[0].row = root;
         let mut parts = reading.parts;
         for part in &mut parts {
-            shown(&part.row.clone(), &mut part.holes);
+            shown(&part.row, &|_| None, &mut part.holes);
         }
         assign(&mut parts, &reading.written, subject, &premises, needed)?;
         let mut layers = Vec::new();
@@ -1575,6 +1575,10 @@ impl Shaped {
             chains,
             warnings: Vec::new(),
             laid: Vec::new(),
+            stored: Vec::new(),
+            source: None,
+            replaced: None,
+            reads: BTreeSet::new(),
         })
     }
 
@@ -1889,6 +1893,23 @@ fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)>
     Some((format!("{domain}/{name}"), subject, term, layer))
 }
 
+/// What a select of one read reads, as [`read_of`] gives it: `tree` as the
+/// analyzer writes one, `(rule (report READ) READ)`.
+pub(crate) fn selected(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)> {
+    if tree.applies() != Some("rule") {
+        return None;
+    }
+    let [report, read] = tree.operand()?.items.as_slice() else {
+        return None;
+    };
+    if report.applies() != Some("report")
+        || report.operand()?.items.as_slice() != std::slice::from_ref(read)
+    {
+        return None;
+    }
+    read_of(read)
+}
+
 /// Whether a read `:in` `layer` finds what is concluded: one of every
 /// layer, or of the primary, which a read naming no layer is.
 fn everywhere(layer: &Syntax) -> bool {
@@ -1934,32 +1955,6 @@ fn within(tree: &Syntax, term: &Syntax, word: &str) -> bool {
     }
 }
 
-impl Shaped {
-    /// What to write to join on what this value gathers, `(count ?x)`: a
-    /// concept of the values, gathered where a premise reads it. The premise
-    /// the shape gathers in may not say it itself, where what it gathers is
-    /// a subject, a member or a key. `None` where the value itself gathers
-    /// nothing: what a row of it gathers is of the row.
-    pub(crate) fn instead(&self) -> Option<String> {
-        let gathers = self.parts.iter().filter(|part| part.parent == Some(0));
-        let words: BTreeSet<&str> = gathers
-            .filter_map(|part| Some(part.gather?.word()))
-            .collect();
-        let each = |form: &dyn Fn(&str) -> String| {
-            let forms: Vec<String> = words.iter().map(|word| form(word)).collect();
-            forms.join(" or ")
-        };
-        (!words.is_empty()).then(|| {
-            format!(
-                ": to join on what {} gives, have a rule for what it gathers, \
-                 `(assert (?s :name/each* ?x) \u{2026})`, and gather that where it is read, {}",
-                each(&|word| format!("`({word} ?x)`")),
-                each(&|word| format!("`(?s :name/each* ({word} ?n))`")),
-            )
-        })
-    }
-}
-
 /// The first relation of `shapes` that `tree` reads or writes anywhere:
 /// in a read as the engine writes one, `(app.board {:of ?b :view ?v})`, or as
 /// a primitive fact names it, `{:the :app.board/view …}`.
@@ -1969,6 +1964,42 @@ pub(crate) fn reads<'a>(tree: &Syntax, shapes: &'a BTreeMap<String, Shaped>) -> 
             .get_key_value(name)
             .map(|(relation, _)| relation.as_str())
     })
+}
+
+/// The first relation of `shapes` that `tree` writes: that it asserts,
+/// retracts or concludes. What it reads it reads of the rules a shape is
+/// stored as.
+pub(crate) fn written_by<'a>(
+    tree: &Syntax,
+    shapes: &'a BTreeMap<String, Shaped>,
+) -> Option<&'a str> {
+    use crate::phase::primitive::{Definition, The};
+    if shapes.is_empty() {
+        return None;
+    }
+    if let Ok(definition) = Definition::read(tree) {
+        return definition
+            .assert
+            .iter()
+            .chain(&definition.retract)
+            .find_map(|fact| match &fact.the {
+                The::Attribute(relation) => shapes.get_key_value(relation),
+                _ => None,
+            })
+            .map(|(relation, _)| relation.as_str());
+    }
+    match tree.applies() {
+        // The head of a rule as the engine's compiler reads one; a select's
+        // reports.
+        Some("rule") => {
+            let head = tree.operand()?.items.first()?;
+            match head.applies() {
+                Some("report") => None,
+                _ => reads(head, shapes),
+            }
+        }
+        _ => reads(tree, shapes),
+    }
 }
 
 /// The first relation `tree` reads or writes anywhere that `known`
@@ -2165,18 +2196,7 @@ impl Subscription {
 
     /// [`Self::of`], `None` where `tree` is no such select.
     fn read(tree: &Syntax, shapes: &BTreeMap<String, Shaped>) -> Option<Result<Self, ShapeError>> {
-        if tree.applies() != Some("rule") {
-            return None;
-        }
-        let [report, read] = tree.operand()?.items.as_slice() else {
-            return None;
-        };
-        if report.applies() != Some("report")
-            || report.operand()?.items.as_slice() != std::slice::from_ref(read)
-        {
-            return None;
-        }
-        let (relation, subject, value, layer) = read_of(read)?;
+        let (relation, subject, value, layer) = selected(tree)?;
         let shaped = shapes.get(&relation)?;
         if let Some(layer) = layer.filter(|layer| !everywhere(layer)) {
             return Some(Err(ShapeError::InNoLayer {
@@ -2352,8 +2372,8 @@ impl Subscription {
 /// variables renamed apart and its subject the read's subject. A callee
 /// with no answer leaves the caller with none, as the read would. A read
 /// for a filter, whose variables another premise reads or the value does
-/// not place, is refused as [`ShapeError::Filtered`]: nothing of a
-/// shaped rule is stored for it to read.
+/// not place, is no call: it reads what the rule is stored as, as it would
+/// any relation.
 pub(crate) fn called(
     value: &Syntax,
     premises: Vec<Syntax>,
@@ -2517,16 +2537,6 @@ pub(crate) fn called(
         return Ok(None);
     }
     let kept: Vec<Syntax> = kept.iter().map(|premise| filled(premise, &plain)).collect();
-    // What is left of a read of a shaped rule filters by it, and nothing
-    // of a shaped rule is stored to read.
-    for premise in &kept {
-        if let Some(relation) = reads(premise, shapes) {
-            return Err(ShapeError::Filtered {
-                premise: spoken(premise),
-                relation: relation.to_string(),
-            });
-        }
-    }
     Ok(Some((value, kept)))
 }
 
@@ -2617,7 +2627,7 @@ fn spread_from(
 /// A read as the analyzer writes one, `(domain {:of subject :name term})`:
 /// its relation, `domain/name`, its subject and its term as written,
 /// the selector and the layer around it.
-fn read_parts(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
+pub(super) fn read_parts(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
     let Syntax::Application(operator, operand) = tree else {
         return None;
     };
@@ -2931,7 +2941,7 @@ fn free_layers(premises: &[Syntax], known: &BTreeSet<String>) -> BTreeSet<String
 /// The entry of a keyed collection or positional relation `premise`
 /// reads, `(?l :list/item {?k ?t})`: the variables of what it holds, `?t`,
 /// and of its key, `?k`.
-fn entry(premise: &Syntax) -> Option<(Vec<String>, Vec<String>)> {
+pub(super) fn entry(premise: &Syntax) -> Option<(Vec<String>, Vec<String>)> {
     let (_, _, mut term) = read_parts(premise)?;
     while let Some((label, held, inner)) = wrapper(term) {
         if label == "entry" {
@@ -3105,7 +3115,10 @@ fn assign(
             return Err(ShapeError::Unread(spread::said(&written[*at])));
         }
         // In the order the row writes them.
-        let order: Vec<String> = names(&written[*at]).iter().map(as_written).collect();
+        let mut order = Vec::new();
+        let element = |part: usize| spread::is_element(&written[part]).then(|| &parts[part].row);
+        shown(&parts[*at].row, &element, &mut order);
+        let order: Vec<String> = order.iter().map(as_written).collect();
         let mut holes = shows[*at].clone();
         holes.sort_by_key(|name| order.iter().position(|written| written == name));
         let mut seen = BTreeSet::new();
@@ -3776,7 +3789,7 @@ impl ValueHost {
 }
 
 /// What `(option x)` in a value's shape holds.
-fn optional(shape: &Shape) -> Option<&Shape> {
+pub(super) fn optional(shape: &Shape) -> Option<&Shape> {
     match shape {
         Shape::Apply(operator, items, terms)
             if terms.is_empty()
@@ -3792,7 +3805,7 @@ fn optional(shape: &Shape) -> Option<&Shape> {
 }
 
 /// What a typed term in a value's shape, `(text ?x)`, holds.
-fn untyped(shape: &Shape) -> Option<&Shape> {
+pub(super) fn untyped(shape: &Shape) -> Option<&Shape> {
     match shape {
         Shape::Apply(operator, items, terms)
             if terms.is_empty()
@@ -3805,6 +3818,49 @@ fn untyped(shape: &Shape) -> Option<&Shape> {
             }
         }
         _ => None,
+    }
+}
+
+/// `shape`, a value with no rows in it, as the syntax it is the shape of.
+pub(super) fn written(shape: &Shape) -> Syntax {
+    match shape {
+        Shape::Literal(literal) => literal.clone(),
+        Shape::Hole(name) => Syntax::Variable(name.clone()),
+        Shape::Record(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), written(value)))
+                .collect(),
+        ),
+        Shape::Tuple(items) => Syntax::Tuple(items.iter().map(written).collect()),
+        Shape::Apply(operator, items, terms) => Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: items.iter().map(written).collect(),
+                terms: terms
+                    .iter()
+                    .map(|(term, value)| (term.clone(), written(value)))
+                    .collect(),
+            },
+        ),
+        Shape::Repeat(_) | Shape::Gathered(_) => Syntax::Blank,
+    }
+}
+
+/// Whether a read whose term is `term` may find nothing for the variable
+/// `name`: it is optional there, or a member of a record that is.
+pub(super) fn may_miss(term: &Syntax, name: &str) -> bool {
+    match term {
+        Syntax::Map(entries) => entries.iter().any(|(_, value)| may_miss(value, name)),
+        Syntax::Tuple(items) => items.iter().any(|item| may_miss(item, name)),
+        Syntax::Application(operator, operand) => {
+            let absent = operator.as_label() == Some(OPTIONAL)
+                || matches!(&**operator, Syntax::Reference(word) if word == "option");
+            operand.items.iter().any(|item| {
+                may_miss(item, name) || (absent && names(item).iter().any(|held| held == name))
+            })
+        }
+        _ => false,
     }
 }
 

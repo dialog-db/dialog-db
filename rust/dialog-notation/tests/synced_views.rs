@@ -1,0 +1,927 @@
+//! A view one program stores, drawn by another that never read its form:
+//! the form is kept beside the view's rule (`dialog.meta/shape`) and
+//! compiled again, and counts only where it is that very rule and the
+//! page's policy takes its markup. Every other view a branch holds is
+//! answered whole, and a warning says why it is not drawn.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use dialog_common::{Held, Holds as _};
+use dialog_corpus::{Changes, Composite, Entity, Selector, Statement as _, Update as _, Value};
+use dialog_credentials::{Credential, SignerCredential};
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_notation::apply::Writer;
+use dialog_notation::live::Live;
+use dialog_notation::view::mount::Mount;
+use dialog_notation::view::policy::{Policies, Policy};
+use dialog_notation::view::shape::Subscription;
+use dialog_notation::{
+    Analyzer, Attribute, Checked, Error, Meta, Step, Syntax, answer, apply, check, read,
+};
+use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
+use dialog_peer::{Peer, Session};
+use dialog_query::rule::statement::source_attr;
+use dialog_query::stream::TryStreamExt as _;
+use dialog_remote_fs::{FsAddress, simulation};
+use dialog_repository::helpers::arrive;
+use dialog_repository::{
+    Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
+};
+use dialog_storage::provider::FileSystem;
+use dialog_storage::provider::storage::VolatileSpace;
+use dialog_storage::resource::Resource as _;
+use dialog_varsig::Did as Principal;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "support/filesystem.rs"]
+mod filesystem;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// What both programs claim.
+const CLAIMS: &str = r#"
+(claim :list/name :the app.list/name :as text)
+(claim :item/list :the app.item/list :as entity)
+(claim :item/title :the app.item/title :as text)
+(claim :item/done :the app.item/done :as boolean)
+(claim :item/check :the app.item/check :as {:item entity})
+(claim :item/view :the app.item/view :as {:html any})
+(claim :list/view :the app.list/view :as {:html any})
+"#;
+
+/// An item's row, which sends a command, and the list that shows each.
+const VIEWS: &str = r#"
+(view/html (?i :item/view [:li ?t [:button {:onclick (:item/check! {:item ?i})} "Done"]])
+  (?i :item/title ?t))
+(view/html (?l :list/view [:section [:h1 ?n] [:ul ... (distinct ?row)]])
+  (?l :list/name ?n) (?i :item/list ?l) (?i :item/view {:html ?row}))
+"#;
+
+const FACTS: &str = r#"
+(assert (l:1 :list/name "Groceries"))
+(assert (i:1 :item/list l:1 :item/title "Milk"))
+(assert (i:2 :item/list l:1 :item/title "Eggs"))
+"#;
+
+const SHOWN: &str = "(select (l:1 :list/view {:html ?html}))";
+
+/// A program over a branch, which knows what its own documents say.
+struct Program<'a, E> {
+    branch: &'a Branch,
+    analyzer: Analyzer,
+    env: &'a E,
+}
+
+impl<'a, E: Writer> Program<'a, E> {
+    async fn open(branch: &'a Branch, env: &'a E) -> Result<Self> {
+        let mut program = Program {
+            branch,
+            analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
+            env,
+        };
+        program.write(CLAIMS).await?;
+        Ok(program)
+    }
+
+    async fn check(&self, text: &str) -> Result<Checked> {
+        let checked = check(&self.analyzer, self.branch, text, self.env).await?;
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{text}: {}", refused.message);
+        }
+        Ok(checked)
+    }
+
+    /// The subscription `text`, a select of a view, is.
+    async fn subscribed(&self, text: &str) -> Result<Subscription> {
+        match self.check(text).await?.steps() {
+            [Step::Subscribed(subscription)] => Ok((**subscription).clone()),
+            _ => bail!("{text}: no view"),
+        }
+    }
+
+    async fn write(&mut self, text: &str) -> Result<Checked> {
+        let checked = self.check(text).await?;
+        apply(&mut self.analyzer, self.branch, &checked, self.env).await?;
+        Ok(checked)
+    }
+
+    /// The values `text`, a select, answers.
+    async fn whole(&self, text: &str) -> Result<Vec<Value>> {
+        let checked = self.check(text).await?;
+        let mut rows = Vec::new();
+        for form in answer(self.branch, &checked, self.env).await.forms {
+            rows.extend(form.answered?);
+        }
+        values(&rows)
+    }
+
+    /// What `text`, a select, answers, with whether it is drawn and what is
+    /// said of it.
+    async fn ask(&self, text: &str) -> Result<(Vec<String>, bool, Vec<String>)> {
+        let checked = self.check(text).await?;
+        let drawn = matches!(checked.steps(), [Step::Subscribed(_)]);
+        let said = checked
+            .diagnostics()
+            .iter()
+            .map(|said| said.message.clone());
+        let said = said.collect();
+        let mut rows = Vec::new();
+        for form in answer(self.branch, &checked, self.env).await.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.sort();
+        Ok((rows, drawn, said))
+    }
+}
+
+/// The entity of the rule `checked` stores the view of `relation` as.
+fn stored(checked: &Checked, relation: &str) -> Result<Entity> {
+    checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Shaped(shaped) if shaped.name == relation => Some(shaped.rule()?.this()),
+            _ => None,
+        })
+        .context("the rule of the view")
+}
+
+/// The form the view `checked` stores is written as beside its rule.
+fn form(checked: &Checked) -> Result<Value> {
+    checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Shaped(shaped) => shaped.source.clone(),
+            _ => None,
+        })
+        .context("the form of the view")
+}
+
+/// The fact that `rule` is written as `is`, which no document may write: a
+/// peer's arrives written.
+fn beside(rule: &Entity, is: &Value) -> Result<Meta> {
+    Ok(Meta {
+        the: "dialog.meta/shape".parse()?,
+        of: rule.clone(),
+        is: is.clone(),
+    })
+}
+
+/// The replica of `subject` that the peer at `address` serves, which is neither
+/// of the two that sync through it.
+async fn connect(
+    address: &SiteAddress,
+    subject: Principal,
+    session: &Peer<VolatileSpace, Session>,
+) -> Result<ConnectedReplica> {
+    let did: Principal = "did:web:origin.test".parse()?;
+    (contact(&did).add_address(address.clone()).name("origin"))
+        .perform(session)
+        .await?;
+    let replica = contact(&did).connect().repository(subject).open();
+    Ok(replica.perform(session).await?)
+}
+
+type Env = Peer<VolatileSpace, Session>;
+
+/// A branch that a second replica can follow through a folder.
+struct Origin {
+    /// Held by both replicas for as long as either is: no other test counts
+    /// the requests of this one as its own.
+    uncounted: Held,
+    writer: Env,
+    repository: Repository<SignerCredential>,
+    address: SiteAddress,
+    branch: Branch,
+}
+
+impl Origin {
+    async fn new() -> Result<Origin> {
+        let uncounted: Held = Arc::new(simulation::uncounted().await);
+        let (writer, profile) = test_session_with_peer().await;
+        writer.hold("uncounted".into(), uncounted.clone());
+        let repository = (profile.space(unique_name("synced-views")).create())
+            .perform(&writer)
+            .await?;
+        let location = Location::new(Directory::Temp, unique_name("synced-views"));
+        let site = FileSystem::open(&location).await?;
+        (repository.did().credential().key("self"))
+            .save(Credential::Signer(repository.credential().clone()))
+            .perform(&site)
+            .await?;
+        let address = SiteAddress::Fs(FsAddress::new(location));
+        let remote = connect(&address, repository.did(), &writer).await?;
+        let branch = repository.branch("main").open().perform(&writer).await?;
+        let served = remote.branch("main").open().perform(&writer).await?;
+        branch.set_upstream(served).perform(&writer).await?;
+        Ok(Origin {
+            uncounted,
+            writer,
+            repository,
+            address,
+            branch,
+        })
+    }
+
+    /// A replica at the head of the branch, holding none of its blocks.
+    async fn replica(&self) -> Result<(Env, Branch)> {
+        let writer = &self.writer;
+        (self.branch.push().perform(writer).await?).context("push")?;
+        let (reader, peer) = test_session_with_peer().await;
+        reader.hold("uncounted".into(), self.uncounted.clone());
+        let access = self.repository.access();
+        let granted = access.claim(&self.repository).delegate(peer.did());
+        peer.access()
+            .save(granted.perform(writer).await?)
+            .perform(&reader)
+            .await?;
+        let replica = (peer.space(unique_name("replica")).open())
+            .perform(&reader)
+            .await?;
+        let origin = connect(&self.address, self.repository.did(), &reader).await?;
+        let branch = replica.branch("main").open().perform(&reader).await?;
+        let tracked = origin.branch("main").open().perform(&reader).await?;
+        branch.set_upstream(tracked).perform(&reader).await?;
+        (branch.pull(Download::MinimalRanges).perform(&reader))
+            .await?
+            .context("the replica adopts the head")?;
+        Ok((reader, branch))
+    }
+}
+
+/// A view `author` stores on `branch`, drawn by a program that opens it
+/// later, which one changed item changes by one edit.
+async fn draws_a_stored_view<E: Writer>(branch: &Branch, env: &E) -> Result<()> {
+    let mut author = Program::open(branch, env).await?;
+    author.write(VIEWS).await?;
+    author.write(FACTS).await?;
+
+    let reader = Program::open(branch, env).await?;
+    let (rows, drawn, said) = reader.ask(SHOWN).await?;
+    assert!(drawn, "{said:?}");
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(rows, author.ask(SHOWN).await?.0);
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0].contains("Milk") && rows[0].contains("Eggs"),
+        "{rows:?}"
+    );
+
+    let mut leveled = Live::from(branch).watch(&reader.subscribed(SHOWN).await?)?;
+    let mut mount = Mount::new(leveled.chains().to_vec())?;
+    mount.apply(leveled.poll(env).await?)?;
+    author
+        .write(r#"(assert (i:1 :item/title "Oat milk"))"#)
+        .await?;
+    let edits = mount.apply(leveled.poll(env).await?)?;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_draws_a_view_another_program_stored() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    draws_a_stored_view(&branch, &env).await
+}
+
+/// A row whose record leaves a member out is a row all the same, without
+/// what shows the member, in the program that wrote the view and in one that
+/// reads it from the branch.
+#[dialog_common::test]
+async fn it_draws_rows_of_a_member_that_may_be_missing() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    author
+        .write("(claim :list/cards :the app.list/cards :as {:n (option text) :t text})")
+        .await?;
+    author.write(FACTS).await?;
+    author
+        .write(
+            r#"
+(assert (l:1 :list/cards* {:t "Milk" :n "two"}))
+(assert (l:1 :list/cards* {:t "Eggs"}))
+(view/html (?l :list/view [:ul ... (distinct [:li ?t [:b ?n]])])
+  (?l :list/name _) (?l :list/cards* {:n (option ?n) :t ?t}))
+"#,
+        )
+        .await?;
+    let reader = Program::open(&branch, &env).await?;
+    for program in [&author, &reader] {
+        let (rows, drawn, said) = program.ask(SHOWN).await?;
+        assert!(drawn, "{said:?}");
+        let [row] = rows.as_slice() else {
+            bail!("{rows:?}");
+        };
+        assert!(
+            row.contains(r#"[:ul [:li "Eggs"] [:li "Milk" [:b "two"]]]"#),
+            "{row}"
+        );
+    }
+    Ok(())
+}
+
+/// So does one whose rows show several members that may be missing, in elements
+/// and in lists inside them, beside a member read again or not.
+#[dialog_common::test]
+async fn it_draws_rows_that_may_lack_several_members() -> Result<()> {
+    let mut wrong = Vec::new();
+    for row in [
+        "[:li ?t [:b ?m] [:u ?n]]",
+        "[:li ?t [:b {:class ?m} ?n]]",
+        "[:li ?t ... (distinct [:p ?m ?n])]",
+        "[:li ?t ... (distinct [:p ?m]) ... (distinct [:q ?n])]",
+        "[:li ?t [:b ?m] ... (distinct [:p ?m ?n])]",
+        "[:li ?t ... (distinct [:p ?m ... (distinct [:q ?n])])]",
+        "[:li ?t [:i ?s] [:b ?m]]",
+    ] {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut author = Program::open(&branch, &env).await?;
+        author.write(CLAIMS).await?;
+        let claim = "(claim :list/cards :the app.list/cards
+            :as {:m (option text) :n (option text) :t text})";
+        author.write(claim).await?;
+        let said = match row.contains("?s") {
+            true => r#"({:source ?m :fallback "-"} coalesce ?s)"#,
+            false => "",
+        };
+        author
+            .write(&format!(
+                "(view/html (?l :list/view [:ul ... (distinct {row})])
+                   (?l :list/name _)
+                   (?l :list/cards* {{:m (option ?m) :n (option ?n) :t ?t}}) {said})"
+            ))
+            .await
+            .map_err(|error| error.context(row))?;
+        author.write(FACTS).await?;
+        author
+            .write(
+                r#"(assert (l:1 :list/cards* {:t "Milk" :n "two"}))
+                   (assert (l:1 :list/cards* {:t "Milk" :m "fat" :n "two"}))
+                   (assert (l:1 :list/cards* {:t "Milk" :m "oat"}))
+                   (assert (l:1 :list/cards* {:t "Eggs"}))"#,
+            )
+            .await?;
+        let own = author.ask(SHOWN).await?.0;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(CLAIMS).await?;
+        let (rows, drawn, said) = reader.ask(SHOWN).await?;
+        if !drawn || rows.len() != 1 || rows != own || !said.is_empty() {
+            wrong.push(format!("{row}: {drawn} {said:?}\n  {own:?}\n  {rows:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// On the filesystem provider; see the volatile one for the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_draws_a_view_another_program_stored_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (env, branch) = filesystem::branch(root.path()).await?;
+    draws_a_stored_view(&branch, &env).await
+}
+
+/// A second replica, which holds nothing but the head it pulled, draws the
+/// view, and what the author changes and pushes reaches the page as one
+/// edit.
+#[dialog_common::test]
+async fn it_draws_a_view_that_came_by_a_sync() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut author = Program::open(&origin.branch, &origin.writer).await?;
+    author.write(VIEWS).await?;
+    author.write(FACTS).await?;
+
+    let (env, branch) = origin.replica().await?;
+    let reader = Program::open(&branch, &env).await?;
+    let (rows, drawn, said) = reader.ask(SHOWN).await?;
+    assert!(drawn && said.is_empty(), "{said:?}");
+    assert_eq!(rows, author.ask(SHOWN).await?.0);
+
+    let mut leveled = Live::from(&branch).watch(&reader.subscribed(SHOWN).await?)?;
+    let mut mount = Mount::new(leveled.chains().to_vec())?;
+    mount.apply(leveled.poll(&env).await?)?;
+    author
+        .write(r#"(assert (i:1 :item/title "Oat milk"))"#)
+        .await?;
+    sync(&origin, &branch, &env).await?;
+    let edits = mount.apply(leveled.poll(&env).await?)?;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    Ok(())
+}
+
+/// The rules of [`it_answers_a_live_query_by_a_rule_that_syncs_later`], one of
+/// each kind of value,
+/// and the name of the relation it concludes.
+const LATER: [(&str, &str); 7] = [
+    ("plain", "(assert (?l :list/plain ?n) (?l :list/name ?n))"),
+    (
+        "many",
+        "(assert (?l :list/many {:name ?n :many (count ?i)})
+           (?l :list/name ?n) (?i :item/list ?l))",
+    ),
+    (
+        "titles",
+        "(assert (?l :list/titles {:name ?n :titles (distinct ?t)})
+           (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
+    ),
+    (
+        "rows",
+        "(assert (?l :list/rows {:name ?n :items [... (distinct {:title ?t})]})
+           (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
+    ),
+    (
+        "deep",
+        "(assert (?l :list/deep {:name ?n :items [... (distinct {:title ?t :tags [... (distinct ?g)]})]})
+           (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t) (?i :item/tag* ?g))",
+    ),
+    (
+        "read",
+        "(assert (?l :list/read ?m) (?l :list/many {:many ?m}) (?m > 1))",
+    ),
+    (
+        "page",
+        "(view/html (?l :list/page [:section [:h1 ?n] [:ul ... (distinct [:li ?t])]])
+           (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))",
+    ),
+];
+
+/// A query kept live on one replica before any rule answers it: a rule that
+/// another stores and syncs answers it at the next poll, each fact that syncs
+/// later changes its answers, and the rule retracted there empties it. The
+/// replica that only pulls never evaluates another's text.
+#[dialog_common::test]
+async fn it_answers_a_live_query_by_a_rule_that_syncs_later() -> Result<()> {
+    let claims: String = LATER
+        .iter()
+        .map(|(name, _)| format!("(claim :list/{name} :the app.list/{name} :as any)\n"))
+        .chain(["(claim :item/tag :the app.item/tag :as text)".to_string()])
+        .collect();
+    let select = |name: &str| format!("(select (?l :list/{name} ?v))");
+    let origin = Origin::new().await?;
+    let mut author = Program::open(&origin.branch, &origin.writer).await?;
+    author.write(&claims).await?;
+    author.write(FACTS).await?;
+    for tag in [r#"(i:1 :item/tag* "cold")"#, r#"(i:2 :item/tag* "white")"#] {
+        author.write(&format!("(assert {tag})")).await?;
+    }
+
+    let (env, branch) = origin.replica().await?;
+    let mut reader = Program::open(&branch, &env).await?;
+    reader.write(&claims).await?;
+    let mut kept = Vec::new();
+    for (name, _) in LATER {
+        let checked = reader.check(&select(name)).await?;
+        let [Step::Query(query)] = checked.steps() else {
+            bail!("{name}: no select of what is stored");
+        };
+        let mut live = Live::from(&branch).standing(&**query)?;
+        let shown = live.poll(&env).await?.unwrap_or_default();
+        assert!(shown.is_empty(), "{name}: {shown:?}");
+        kept.push((name, live, shown));
+    }
+
+    let mut rules = Vec::new();
+    let mut texts: Vec<String> = LATER.iter().map(|(_, rule)| rule.to_string()).collect();
+    texts.push(r#"(assert (i:1 :item/title "Oat milk"))"#.into());
+    texts.push(r#"(assert (i:3 :item/list l:1 :item/title "Salt" :item/tag* "dry"))"#.into());
+    texts.push("(retract (i:2 :item/list l:1))".into());
+    for text in &texts {
+        let checked = author.write(text).await?;
+        rules.extend(checked.steps().iter().filter_map(|step| match step {
+            Step::Shaped(shaped) => Some(shaped.rule()?.this()),
+            Step::Deduce(rule) => Some(rule.this()),
+            _ => None,
+        }));
+        sync(&origin, &branch, &env).await?;
+        for (name, live, shown) in &mut kept {
+            if let Some(rows) = live.poll(&env).await? {
+                *shown = rows;
+            }
+            let theirs = author.whole(&select(name)).await?;
+            assert_eq!(values(shown)?, theirs, "{name} after {text}");
+        }
+    }
+    assert!(kept.iter().all(|(_, _, shown)| !shown.is_empty()));
+
+    assert_eq!(rules.len(), LATER.len(), "{rules:?}");
+    for rule in rules {
+        author.write(&format!("(retract {rule})")).await?;
+    }
+    sync(&origin, &branch, &env).await?;
+    for (name, live, shown) in &mut kept {
+        if let Some(rows) = live.poll(&env).await? {
+            *shown = rows;
+        }
+        assert!(shown.is_empty(), "{name} retracted: {shown:?}");
+    }
+    Ok(())
+}
+
+/// What the author of `origin` wrote, pushed and pulled into `branch`.
+async fn sync(origin: &Origin, branch: &Branch, env: &Env) -> Result<()> {
+    let pushed = origin.branch.push().perform(&origin.writer).await?;
+    pushed.context("the author pushes")?;
+    let pulled = branch.pull(Download::MinimalRanges).perform(env).await?;
+    pulled.context("the reader pulls")?;
+    Ok(())
+}
+
+/// The values `rows` are, in one order: a record's fields are in none.
+fn values(rows: &[Syntax]) -> Result<Vec<Value>> {
+    let mut values = rows
+        .iter()
+        .map(Syntax::value)
+        .collect::<Result<Vec<_>, _>>()?;
+    values.sort_by_key(|value| value.reference().as_bytes().to_vec());
+    Ok(values)
+}
+
+/// A program that defines a view reading one it found on the branch puts
+/// that one in its place, as the program that wrote both does.
+#[dialog_common::test]
+async fn it_reads_a_stored_view_into_one_of_its_own() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("main").open().perform(&env).await?;
+    let (item, list) = VIEWS.split_once("(view/html (?l").context("two views")?;
+    let mut author = Program::open(&branch, &env).await?;
+    author.write(item).await?;
+    author.write(FACTS).await?;
+
+    let mut other = Program::open(&branch, &env).await?;
+    other.write(&format!("(view/html (?l{list}")).await?;
+    let (rows, drawn, said) = other.ask(SHOWN).await?;
+    assert!(drawn && said.is_empty(), "{said:?}");
+    author.write(&format!("(view/html (?l{list}")).await?;
+    assert_eq!(rows, author.ask(SHOWN).await?.0);
+    Ok(())
+}
+
+/// A form that is not the rule it is written beside is a peer's word for
+/// what the view is, and is not taken: beside the author's it changes
+/// nothing, and alone the view is answered as the rule says, and said to be
+/// drawn by none. Every other view is drawn.
+#[dialog_common::test]
+async fn it_reads_whole_a_view_whose_form_is_another_rule() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    let item = author
+        .write("(view/html (?i :item/view [:li ?t]) (?i :item/title ?t))")
+        .await?;
+    author.write(FACTS).await?;
+    let list = author
+        .write("(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))")
+        .await?;
+    let rule = stored(&item, "app.item/view")?;
+    let own = form(&item)?;
+
+    let whole = [
+        r#"(i:1 :item/view {:html [:li "Milk"]})"#,
+        r#"(i:2 :item/view {:html [:li "Eggs"]})"#,
+    ];
+    let select = "(select (?i :item/view ?v))";
+    let garbage = Syntax::try_from(&read("[1 2]")?[0])?.value()?;
+    for written in [form(&list)?, garbage] {
+        for alone in [false, true] {
+            let mut changes = Changes::new();
+            beside(&rule, &written)?.assert(&mut changes);
+            match alone {
+                true => beside(&rule, &own)?.retract(&mut changes),
+                false => beside(&rule, &own)?.assert(&mut changes),
+            }
+            arrive(&branch, &env, changes).await?;
+            let reader = Program::open(&branch, &env).await?;
+            let (rows, drawn, said) = reader.ask(select).await?;
+            assert_eq!(rows, whole);
+            assert_eq!(drawn, !alone);
+            assert_eq!(said.len(), usize::from(alone), "{said:?}");
+            assert!(
+                said.iter().all(|why| why.contains("read whole, not drawn")),
+                "{said:?}"
+            );
+            assert!(reader.ask("(select (l:1 :list/view {:html ?h}))").await?.1);
+        }
+        let mut changes = Changes::new();
+        beside(&rule, &written)?.retract(&mut changes);
+        arrive(&branch, &env, changes).await?;
+    }
+    Ok(())
+}
+
+/// Accepts every element and attribute, as no page's policy does.
+#[derive(Clone, Copy, Debug)]
+struct Careless;
+
+impl Policy for Careless {
+    fn element(&self, _: &str, _: &Syntax) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn attribute(&self, _: &str, _: &str, _: &Attribute) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// Accepts every element but a page's title.
+#[derive(Clone, Copy, Debug)]
+struct NoTitles;
+
+impl Policy for NoTitles {
+    fn element(&self, name: &str, _: &Syntax) -> Result<(), Error> {
+        match name {
+            "h1" => Err(Error::Refused("no `h1` here".into())),
+            _ => Ok(()),
+        }
+    }
+
+    fn attribute(&self, _: &str, _: &str, _: &Attribute) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// A peer whose program lets a view script the page stores one: the page of
+/// another holds it to its own policy, and does not draw it.
+#[dialog_common::test]
+async fn it_holds_a_stored_view_to_the_policy_of_the_page() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("main").open().perform(&env).await?;
+    let mut author = Program {
+        analyzer: Analyzer::new()?.with_policies(Policies::new().with("ui", Careless)),
+        ..Program::open(&branch, &env).await?
+    };
+    author.write(CLAIMS).await?;
+    author.write(FACTS).await?;
+    author
+        .write("(view/html (?l :list/view [:script ?n]) (?l :list/name ?n))")
+        .await?;
+    let reader = Program::open(&branch, &env).await?;
+    let (rows, drawn, said) = reader.ask(SHOWN).await?;
+    assert!(!drawn);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        matches!(said.as_slice(), [why] if why.contains("script")),
+        "{said:?}"
+    );
+    Ok(())
+}
+
+/// Two programs that define one view apart leave two rules, and a reader
+/// draws the one stored last, whichever its author, and is told of both and
+/// which to retract. A last one the page refuses takes no other's place.
+#[dialog_common::test]
+async fn it_draws_the_last_of_two_views_of_one_relation() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("main").open().perform(&env).await?;
+    let mut one = Program::open(&branch, &env).await?;
+    let first = one
+        .write(r#"(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))"#)
+        .await?;
+    one.write(FACTS).await?;
+    let mut two = Program::open(&branch, &env).await?;
+    let second = two
+        .write(r#"(view/html (?l :list/view [:h2 ?n]) (?l :list/name ?n))"#)
+        .await?;
+
+    let (first, second) = (
+        stored(&first, "app.list/view")?.to_string(),
+        stored(&second, "app.list/view")?.to_string(),
+    );
+    let mut reader = Program::open(&branch, &env).await?;
+    let (rows, drawn, said) = reader.ask(SHOWN).await?;
+    assert!(drawn);
+    assert_eq!(rows, [r#"(l:1 :list/view {:html [:h2 "Groceries"]})"#]);
+    let [why] = said.as_slice() else {
+        bail!("one warning: {said:?}");
+    };
+    assert!(why.contains(&second), "{why}");
+    assert!(why.contains(&format!("`(retract {first})`")), "{why}");
+
+    // The first stored again is the last, as any fact is.
+    reader.write(&format!("(retract {first})")).await?;
+    let (_, drawn, said) = reader.ask(SHOWN).await?;
+    assert!(drawn && said.is_empty(), "{said:?}");
+    let mut three = Program::open(&branch, &env).await?;
+    three
+        .write(r#"(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))"#)
+        .await?;
+    let (rows, drawn, said) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
+    assert!(drawn && said.len() == 1, "{said:?}");
+    assert_eq!(rows, [r#"(l:1 :list/view {:html [:h1 "Groceries"]})"#]);
+
+    // A page that takes no `h1` draws the one before it, and says why.
+    let mut strict = Program::open(&branch, &env).await?;
+    strict.analyzer = Analyzer::new()?.with_policies(Policies::new().with("ui", NoTitles));
+    strict.write(CLAIMS).await?;
+    let (rows, drawn, said) = strict.ask(SHOWN).await?;
+    assert!(drawn);
+    assert_eq!(rows, [r#"(l:1 :list/view {:html [:h2 "Groceries"]})"#]);
+    assert!(
+        matches!(said.as_slice(), [why] if why.contains(&format!("{first} is not drawn"))),
+        "{said:?}"
+    );
+    Ok(())
+}
+
+/// Two programs' views of one item, placed by a list's: the list is drawn
+/// with the item's view stored last, and the select of the list says so.
+#[dialog_common::test]
+async fn it_places_the_last_of_two_views_and_says_so() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("main").open().perform(&env).await?;
+    let mut one = Program::open(&branch, &env).await?;
+    one.write(VIEWS).await?;
+    one.write(FACTS).await?;
+    let mut two = Program::open(&branch, &env).await?;
+    let item = two
+        .write("(view/html (?i :item/view [:li [:b ?t]]) (?i :item/title ?t))")
+        .await?;
+    let item = stored(&item, "app.item/view")?.to_string();
+    let reader = Program::open(&branch, &env).await?;
+    let (rows, drawn, said) = reader.ask(SHOWN).await?;
+    assert!(drawn, "{said:?}");
+    assert!(
+        matches!(rows.as_slice(), [row] if row.contains("[:li [:b \"Milk\"]]")),
+        "{rows:?}"
+    );
+    assert!(
+        matches!(said.as_slice(), [why] if why.contains("app.item/view") && why.contains(&item)),
+        "{said:?}"
+    );
+    Ok(())
+}
+
+/// A program that defines its view again, and one that retracts it, leave
+/// nothing of the old one for another to draw.
+#[dialog_common::test]
+async fn it_takes_a_view_back_with_its_form() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let branch = test_repo(&env, &peer).await;
+    let branch = branch.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    author.write(FACTS).await?;
+    author
+        .write(r#"(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))"#)
+        .await?;
+    let again = author
+        .write(r#"(view/html (?l :list/view [:h2 ?n]) (?l :list/name ?n))"#)
+        .await?;
+    let reader = Program::open(&branch, &env).await?;
+    let (rows, drawn, _) = reader.ask(SHOWN).await?;
+    assert!(drawn);
+    assert_eq!(rows, [r#"(l:1 :list/view {:html [:h2 "Groceries"]})"#]);
+
+    let rule = stored(&again, "app.list/view")?;
+    author.write(&format!("(retract {rule})")).await?;
+    for program in [&author, &reader] {
+        let (rows, drawn, said) = program.ask(SHOWN).await?;
+        assert!(
+            rows.is_empty() && !drawn && said.is_empty(),
+            "{rows:?} {said:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The rules and claims `the` is said of.
+async fn said_of<E: Writer>(branch: &Branch, env: &E, the: &str) -> Result<Vec<Entity>> {
+    let of = Selector::new().the(the.parse()?);
+    let facts = branch.claims().select(of).perform(env).await?;
+    let facts: Vec<_> = facts.try_collect().await?;
+    let mut said = Vec::new();
+    for fact in facts {
+        let of = fact.to_owned()?.of;
+        if of.as_str().starts_with("rule:") {
+            said.push(of);
+        }
+    }
+    Ok(said)
+}
+
+/// A view defined again by its own program takes the place of the first
+/// whole: its rule, its form and the name it went by.
+#[dialog_common::test]
+async fn it_leaves_nothing_said_of_a_view_defined_again() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    let named = |tag: &str| {
+        format!("(view/html (?l :list/view [:{tag} ?n]) @name :app/page (?l :list/name ?n))")
+    };
+    author.write(&named("h1")).await?;
+    let again = author.write(&named("h2")).await?;
+    let rule = stored(&again, "app.list/view")?;
+    for the in [
+        "dialog.rule/source",
+        "dialog.meta/shape",
+        "dialog.meta/name",
+    ] {
+        assert_eq!(
+            said_of(&branch, &env, the).await?,
+            std::slice::from_ref(&rule),
+            "{the}"
+        );
+    }
+    Ok(())
+}
+
+/// A form is drawn of a rule that stands: where a peer takes the rule's body
+/// away and leaves the rest, a page shows what a select answers, nothing.
+#[dialog_common::test]
+async fn it_draws_no_view_whose_rule_is_gone() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    let view = author
+        .write("(view/html (?l :list/view [:h1 ?n]) (?l :list/name ?n))")
+        .await?;
+    author.write(FACTS).await?;
+    let (rows, drawn, _) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
+    assert_eq!((rows.len(), drawn), (1, true));
+
+    let rule = view.steps().iter().find_map(|step| match step {
+        Step::Shaped(shaped) => shaped.rule(),
+        _ => None,
+    });
+    let rule = rule.context("the rule of the view")?;
+    let mut changes = Changes::new();
+    changes.dissociate(source_attr(), rule.this(), Value::Bytes(rule.encode()));
+    arrive(&branch, &env, changes).await?;
+    let (rows, drawn, _) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
+    assert_eq!((rows.len(), drawn), (0, false));
+    Ok(())
+}
+
+/// A form a peer writes beside a view, false and naming more relations than
+/// are read for one document, takes no room from those the author's names.
+#[dialog_common::test]
+async fn it_draws_a_view_beside_a_form_that_reads_far_too_much() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    let views = author.write(VIEWS).await?;
+    author.write(FACTS).await?;
+    let list = stored(&views, "app.list/view")?;
+    let Value::Composite(held) = form(&views)? else {
+        bail!("a form is a map");
+    };
+    let many = (0..5000).map(|at| Value::String(format!("evil.r{at}/x")));
+    let many = Value::Composite(Composite::set(many)?);
+    let reads = Value::String("reads".into());
+    let entries = held.entries().map(|(key, value)| match key == reads {
+        true => (key, many.clone()),
+        false => (key, value),
+    });
+    let mut changes = Changes::new();
+    beside(&list, &Value::Composite(Composite::map(entries)?))?.assert(&mut changes);
+    arrive(&branch, &env, changes).await?;
+    let (rows, drawn, said) = Program::open(&branch, &env).await?.ask(SHOWN).await?;
+    assert_eq!((rows.len(), drawn, said), (1, true, vec![]));
+    Ok(())
+}
+
+/// What a failure of the pinned rules asks for.
+const FORMAT: &str = "how a shape becomes rules is a stored format: a view stored before is drawn \
+                      only while its form comes to these. Do not write the new rules here. Keep \
+                      the old way beside the new one and give the new one a version \
+                      (`src/view/stored.rs`)";
+
+/// What the views of [`VIEWS`] are stored as. A page draws a view another
+/// program stored only where its form still compiles to the very rule it
+/// stands beside, so a change here leaves every view a branch holds undrawn.
+#[dialog_common::test]
+async fn it_stores_each_view_as_it_did() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let views = Program::open(&branch, &env).await?.write(VIEWS).await?;
+    let item = stored(&views, "app.item/view")?.to_string();
+    let list = stored(&views, "app.list/view")?.to_string();
+    assert_eq!(
+        [item.as_str(), list.as_str()],
+        [
+            "rule:3qkTyHdumFFYZgdKBdznMbfkrri28h2EuDyPpPn5q3Fi",
+            "rule:GaBmYduAE821RgHKGSkesuUXpWSG3FWZxexWuMFcuqXK"
+        ],
+        "{FORMAT}"
+    );
+    Ok(())
+}
