@@ -1066,6 +1066,39 @@ What this changes for you:
 Why: the colon is how the notation writes a keyword and no part of its name, and a
 page needs one text to match.
 
+### A rule that runs and cannot do what it says is told by `dialog.rule/warning`
+
+[#2333](https://github.com/dialog-db/dialog-db/pull/2333), for [#1228](https://github.com/dialog-db/dialog-db/issues/1228).
+
+The check refuses an `unless` that can never match, `(unless (?n :n/int ?k)) (?k
+= 3.5)`. A peer's rule arrives already written, and a claim can be declared again
+under another type below a rule that stands. Such a rule runs, its `unless`
+leaving nothing out, and nothing said so. Nor did anything of a rule whose
+`coalesce` falls back to its own source or to a blank, `({:source ?a :fallback
+?a} coalesce ?b)`, which leaves out each row whose source has no value.
+
+What this changes for you:
+
+- New: `dialog.rule/warning`, one text for each such `unless` and `coalesce`, on
+  the rule's entity. Of an `unless` it begins with `unmatched`, and says the
+  relation, the value and the type that does not hold it. Of a `coalesce` it
+  begins with `no-fallback`, and says the relation its source is read from.
+- Such a rule is not set aside for it. It is under none of `dialog.rule/invalid`,
+  `dialog.rule/error` and `dialog.rule/quarantined`, and answers as before.
+- A subscription to `dialog.rule/dormant` follows a revocation and a new
+  declaration. It kept what it held until a rule changed, while a read asked
+  anew was right.
+- New in Rust: `AnalyzedRule::negated_constants`, `AnalyzedRule::empty_fallbacks` and
+  `rule::warning`.
+
+Why: a rule that runs and does not do what its author meant is worth a word, and
+no reason to stop anything.
+
+#### Compatibility and migration
+
+- Nothing is rewritten or stored. The rows are answered from the rules and the
+  declarations a branch holds, a peer's too.
+
 ### Breaking: a page lists the hyphenated attributes its custom elements take
 
 [#2117](https://github.com/dialog-db/dialog-db/pull/2117), for [#2101](https://github.com/dialog-db/dialog-db/issues/2101).
