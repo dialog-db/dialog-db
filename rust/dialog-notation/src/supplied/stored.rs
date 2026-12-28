@@ -13,6 +13,7 @@
 //! | an effect | `(effect premise… (assert FACT) (retract FACT))` |
 //! | a rule | `(assert HEAD premise…)` |
 //! | a macro | the same, over `:syntax-form` |
+//! | a view | the form its author wrote, `(view/html (?l :app/list [:h1 ?name]) premise…)` |
 //! | a claim | `(claim :todo/title :the app.todo/title :as text)`, one for each short name it has |
 //!
 //! A stored rule names each relation in full and no variable, so its

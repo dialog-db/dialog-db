@@ -29,8 +29,8 @@ document.
 
 What this changes for you:
 
-- `(?def :syntax ?form)` in a `select` gives every rule, effect, macro and claim
-  the database holds. It joins with other premises, such as a definition's name.
+- `(?def :syntax ?form)` in a `select` gives every rule, effect, macro, view and
+  claim the database holds. It joins with other premises, such as a definition's name.
 - A form after a backtick is a pattern, as in `:syntax-form`: `_` and `... _`
   take anything and a variable takes what stands there. The parts of an effect
   and the premises of a rule fit in any order, since a stored body keeps an
@@ -52,6 +52,9 @@ What this changes for you:
 - What is said of a definition, `@name` and `@description`, is stored beside it
   and is not in its form. An edit reads it by the entity, and writes it on the
   new one.
+- A view, and a rule stored as several rules because it counts or lists, is one
+  answer: the form its author wrote. The rules it is stored as beside its own
+  are not given.
 - A definition that is uninstalled is left out. Its body is still read as
   `dialog.rule/source`.
 - What a peer stored that is no definition or no claim is given as
