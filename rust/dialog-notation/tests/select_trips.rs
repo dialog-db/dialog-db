@@ -368,8 +368,8 @@ async fn it_reads_definitions_beside_their_claims() -> Result<()> {
     let stored = (0..EFFECTS).fold(claims(), |mut stored, at| {
         let _ = writeln!(
             stored,
-            "(rule (?t :k{at}/v ?x) (assert (?t :k{}/v ?x)))",
-            at + EFFECTS
+            "(rule (?t :k{at}/v ?x) (unless (?t :k{to}/v ?x)) (assert (?t :k{to}/v ?x)))",
+            to = at + EFFECTS
         );
         stored
     });
