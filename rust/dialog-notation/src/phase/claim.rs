@@ -1451,6 +1451,28 @@ impl Claim {
             .collect()
     }
 
+    /// Whether it is the claim a view brings for its name where no claim
+    /// declares one ([`inferred`](Self::inferred)), as its attribute says.
+    fn brought(&self) -> bool {
+        let own = self.the.strip_prefix(INFERRED);
+        own.and_then(|own| own.strip_prefix('.')) == Some(bare(&self.name))
+    }
+
+    /// The claim a view brings, taken from a database, once for each name a
+    /// use may give the view's relation, and yielding as one a view of the
+    /// document infers does.
+    #[cfg(feature = "repository")]
+    fn taken(&self) -> Vec<Claim> {
+        let last = self.named(bare(&self.name), Cardinality::One);
+        let every = self.named(&format!("{}*", bare(&self.name)), Cardinality::Many);
+        [last, every]
+            .map(|claim| Claim {
+                concept: true,
+                ..claim
+            })
+            .into()
+    }
+
     /// This claim, a concept's, with `value` as its value: of the same
     /// attribute, which is its own where the concept is named in full.
     fn shaped(&self, value: Type) -> Claim {
@@ -2845,7 +2867,16 @@ impl Relations {
         if matches!(&self.own.0, Some(own) if !own.derived.contains(attribute)) {
             return None;
         }
-        let Derived { name, reads, .. } = self.derived.get(attribute)?;
+        // A view the program knows by the claim it brought alone, stored by
+        // another, is no more written than one of its own.
+        let brought = || {
+            let mut claims = self.kept_under(attribute).into_iter();
+            let claim = claims.find(|claim| claim.concept && claim.brought())?;
+            Some((bare(&claim.name).to_string(), Vec::new()))
+        };
+        let derived = self.derived.get(attribute);
+        let derived = derived.map(|derived| (derived.name.clone(), derived.reads.clone()));
+        let (name, reads) = derived.or_else(brought)?;
         let derived = |read: &str| {
             let short = read.trim_start_matches(':');
             self.claims(short)
@@ -2955,6 +2986,8 @@ impl Relations {
     /// is of both its names, `:todo/tag` and `:todo/tag*` ([`Claim::names`]).
     #[cfg(feature = "repository")]
     pub(crate) fn supply(&mut self, name: &str, claims: Vec<Claim>) -> Vec<Claim> {
+        let (brought, claims): (Vec<Claim>, Vec<Claim>) =
+            claims.into_iter().partition(Claim::brought);
         let keys = [name.to_string(), format!("{name}*")];
         let held = keys.iter().filter_map(|key| self.claims.get(key));
         let mut all: BTreeMap<String, Claim> = held
@@ -2989,13 +3022,51 @@ impl Relations {
                 .insert(name.to_string(), all.values().map(Claim::line).collect());
             return Vec::new();
         }
+        // What a view brings for a name nobody claimed yields to a claim of
+        // its type: the author has claimed the name since.
+        // One this session's own view brought yields as one stored does.
+        let claimed = |claim: &Claim| all.values().any(|of| alike(&claim.value, &of.value));
+        let brought: Vec<Claim> = brought.into_iter().filter(|of| !claimed(of)).collect();
+        for key in &keys {
+            if let Some(held) = self.claims.get_mut(key) {
+                Arc::make_mut(held)
+                    .retain(|claim| !(claim.concept && claim.brought() && claimed(claim)));
+            }
+        }
         for claim in fresh.iter().flat_map(Claim::names) {
             let claims = Arc::make_mut(self.claims.entry(claim.name.clone()).or_default());
             claims.push(claim.clone());
             self.rechannel_name(&claim.name);
             self.supplied.push(claim);
         }
+        for claim in brought.iter().flat_map(Claim::taken) {
+            let claims = Arc::make_mut(self.claims.entry(claim.name.clone()).or_default());
+            // Of several views of one name each said what it holds.
+            match claims.iter_mut().find(|known| known.concept) {
+                Some(known) => *known = known.shaped(shape(&known.value, &claim.value)),
+                None => claims.push(claim.clone()),
+            }
+            self.rechannel_name(&claim.name);
+            self.supplied.push(claim);
+        }
+        fresh.extend(brought);
         fresh
+    }
+
+    /// The claim each view of the document last read brings for a name no
+    /// claim declares ([`Claim::inferred`]), with the tree that is the view.
+    pub(crate) fn brought(&self) -> Vec<(usize, Claim)> {
+        let views = self
+            .fresh_derived
+            .iter()
+            .filter(|(_, derived)| derived.view);
+        views
+            .filter_map(|(at, derived)| {
+                let mut claims = self.claims.get(&derived.name)?.iter();
+                let claim = claims.find(|claim| claim.concept && claim.the == derived.attribute)?;
+                claim.brought().then(|| (*at, claim.clone()))
+            })
+            .collect()
     }
 
     /// Have `name` mean what the document being read claims it to: what a
@@ -3192,6 +3263,17 @@ impl Relations {
         if claims.is_empty() {
             return Err((None, self.undeclared(name)));
         }
+        // What a view brings is what the name means where no claim that is
+        // written holds the value.
+        let own = |claim: &&Claim| !(claim.concept && claim.brought());
+        let claims = match claims
+            .iter()
+            .filter(|claim| own(claim))
+            .any(|claim| retracts || claim.value.misfit(value).is_none())
+        {
+            true => claims.into_iter().filter(own).collect(),
+            false => claims,
+        };
         let written = format!("({subject} :{name} {value})");
         let misfit = |claim: &Claim| claim.value.misfit(value);
         // Claims are held in the order they were told, which is no part of

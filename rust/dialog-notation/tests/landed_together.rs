@@ -1948,7 +1948,7 @@ async fn it_reads_two_authors_random_documents_as_they_were_written() -> Result<
     const NAMES: [&str; 4] = ["a/x", "a/y", "b/x", "b/z"];
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
     // What a check refuses is left out, so what was taken is counted.
-    let mut taken = [("(concept", 0), ("@name", 0), ("(deduce", 0)];
+    let mut taken = [(" :the ", 0), ("@name", 0), ("(deduce", 0)];
     let mut wrong = Vec::new();
     let mut aside = Vec::new();
     for _ in 0..100 {

@@ -3276,7 +3276,7 @@ mod tests {
                     .filter_map(|said| said.refusal.as_ref())
                     .collect();
                 let expected = match text {
-                    text if text.starts_with("(concept") => said.is_empty(),
+                    text if text.contains(" :the ") => said.is_empty(),
                     text if text.contains(":both/n") => {
                         matches!(said[..], [Error::Several(..)])
                     }
