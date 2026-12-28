@@ -286,11 +286,10 @@ and what is refused:
    row's removal would be the root's, which the change notation and §3.4
    both say it is not (`tests/lists.rs`,
    `it_refuses_a_view_it_cannot_shape_and_writes_nothing`, by variant).
-10. A shaped rule reads another's value only by placing it, as a call
-   (§3.8). A read of a shaped rule's value that leaves a variable of it
-   unplaced, or that another premise reads, filters by it, and nothing of
-   a shaped rule is stored to read: it is refused as `Filtered`. A shaped
-   rule that reads its own value is refused as `Recursive`. Two rules of
+10. A shaped rule that places another's value calls it (§3.8). Any other
+   read of a shaped rule's value reads what it is stored as (§3.12), as a
+   read of any relation does. A shaped rule that reads its own value is
+   refused as `Recursive`. Two rules of
    one document that keep one relation as a shape are refused as
    `Redefined`. A rule of a later document supersedes the one kept, as a
    notebook defined again does, and is warned of; the same rule again is
@@ -911,6 +910,63 @@ revisit:
 | Tonk's implicit repetition, `[:ul [:li ?name]]` | on hold (calls table, 2026-12-13): it needs the determination analysis to say what "many" is, and a field of plain data has no element to repeat |
 | `(at ?pos ROW)`, a positional shape in claim, read and value | a new form in three places; the keyed spread reads the same order from the entry the claim already declares |
 
+### 3.12 What a shaped rule is stored as
+
+The maintainer, 2026-12-27: "We definitely need all rules we can express
+storing and syncing. That includes views" (#2041). Built
+(`view/stored.rs`, `view/synced.rs`):
+
+- **Its value is stored as rules.** Each level under the root, a count, a
+  set or a spread of rows, is a fold of its own, concluded under a name
+  made from the rule itself (`dialog.n.f.<hash>/list`), and the author's
+  rule reads those and says its value. A replica that never read the form
+  answers it, a live query of it is updated by what changed, and any rule
+  may read it to filter by.
+- **The entity of a shaped rule is that of its author's rule**: `@name`,
+  `retract` and a second definition act on it as on any other. The names
+  of the levels are hashes of what they are, so the entity holds the
+  whole shape. The levels stay stored when it is retracted, as a premise's
+  fold does: two rules may read one.
+- **Its form is stored beside it**, `dialog.meta/shape`, since the rules do
+  not say which part of the value is a row of which spread. A program with
+  a page's policy that selects a view it did not define reads the form,
+  compiles it and keeps the shape: it is drawn, and changed, by the levels
+  of §1, as it is by the program that wrote it.
+- **Nothing a peer wrote is trusted for what it says of itself.** The form
+  counts only where it compiles to the very rule it is written beside, and
+  its markup is held to the policy of the page that asks. A form that fails
+  either is said so in a warning, and the value is answered whole.
+- **How a shape becomes rules is a stored format**, from 0.6 on: a change to
+  it leaves every view stored before undrawn, though answered. A release that
+  needs another way keeps this one beside it, and says which made a view by a
+  version written with its form. A form with none is of this way (#1346).
+- **Two views of one relation**, two programs' that did not know of each
+  other, are both stored. The program that defines one draws its own; any
+  other draws the one stored last that its page's policy takes, by the order
+  every read of one value elects by, and is told of both and which to retract.
+  A program replaces a view only where it holds the one before it: one that
+  replaced every other's would take a newer view back wherever an older copy
+  of an app starts.
+  This is short of §3.3 in one way. The engine elects a value for each
+  subject, the one whose newest fact is the latest, so a plain read may find
+  one subject's value from one view and another's from the other, and an edit
+  may turn either over. A drawn view is one view for every subject. Electing
+  as the engine does takes a subscription that keeps every candidate and
+  replaces the subject's markup whole when the election turns.
+- **Only a select of markup looks for a form**: one of a relation claimed
+  `:as {:html any}`, or of any value read as `{:html ?html}`. The look comes
+  before the read, so it is waited for.
+
+Round trips a replica that holds nothing waits for, one subject of 40
+lists of 100 items each, with few rules and with 400:
+
+| Select | few rules | 400 rules |
+|---|---|---|
+| a rule of plain premises | 2 | 4 |
+| a rule with a count in its record | 3 | 5 |
+| a view of one heading, or of a list | 2 | 5 |
+| a view of a list of views | 3 | 7 |
+
 ## 4. Cost
 
 | Example | Engine work per change | Edits |
@@ -1013,8 +1069,8 @@ subscription's edits, after every change, every fixture) growing with it.
    `Watched::poll`'s `Maintainer`/`Patch` and the legacy query-view
    spelling are deleted, with their tests moved (§2). Built first: every
    view is kept as a shape, one that repeats nothing a shape of its root
-   alone, so a view stores no rule and its handlers are events the page
-   posts. The grocery row, the chat line and the chat's channel list
+   alone, and its handlers are events the page posts. It stored no rule
+   until §3.12. The grocery row, the chat line and the chat's channel list
    (now a repeat of the page, its hand folds gone) are drawn through
    their subscriptions. Built next: natural identity and the order of
    an entry (§3.1), `key:` and `by:` refused, the sidebar ordered by a
