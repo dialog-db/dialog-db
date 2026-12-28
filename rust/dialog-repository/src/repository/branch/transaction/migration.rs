@@ -563,6 +563,43 @@ async fn an_upgrade_installs_no_rule_uninstalled_before_it() -> Result<()> {
     Ok(())
 }
 
+/// A commit that takes one of a rule's index facts and leaves others, as to
+/// clear one a peer wrote, uninstalls nothing: the body the previous release
+/// stored stays, and the upgrade installs it.
+#[dialog_common::test]
+async fn a_rule_that_loses_one_index_fact_of_two_is_not_uninstalled() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let name = "salary_from_bonus";
+    let earlier = stored_by_main(name);
+    let beside = Value::Entity("concept:peer".parse()?);
+    let mut facts = installed_by_main(name);
+    facts.push(statement(
+        "dialog.rule/conclusion",
+        &earlier,
+        beside.clone(),
+    ));
+    install(&branch, &operator, facts).await?;
+    let clears = branch.transaction().retract(RuleFact {
+        the: "dialog.rule/conclusion".parse()?,
+        of: earlier.clone(),
+        is: beside,
+    });
+    clears.commit().publish().perform(&operator).await?;
+    branch.refresh(&operator).await?;
+    for the in ["dialog.rule/conclusion", "dialog.rule/source"] {
+        let left = stored(&branch, &operator, the, &earlier).await?;
+        assert_eq!(left.len(), 1, "{the}");
+    }
+    assert_eq!(upgrade(&branch, &operator).await?.reinstalled.len(), 1);
+    let alice: Entity = "id:alice".parse()?;
+    let bonus = unsigned("org/bonus", &alice, 500, Cardinality::Many);
+    commit(&branch, &operator, bonus).await?;
+    assert_eq!(salary(&branch, &operator, &alice, "many").await?, [500]);
+    Ok(())
+}
+
 /// A concept `main` marked transient stays transient once upgraded:
 /// `main` keyed the marker by the concept's earlier identity, and the
 /// upgrade moves it to the identity of the concept the rule concludes.

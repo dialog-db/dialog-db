@@ -102,7 +102,7 @@ pub(crate) fn retracted_rules(changes: &Changes) -> Vec<Entity> {
     entities
 }
 
-/// Each entity `changes` uninstalls the rule of: it takes a fact the rule is
+/// Each entity `changes` may uninstall the rule of: it takes a fact the rule is
 /// indexed by ([`INDEXING`]) and puts none back, and writes nothing of the body.
 pub(crate) fn uninstalled_rules(changes: &Changes) -> Vec<Entity> {
     let mut taken: Vec<Entity> = Vec::new();
@@ -122,7 +122,7 @@ pub(crate) fn uninstalled_rules(changes: &Changes) -> Vec<Entity> {
 }
 
 /// Withdraw, beside the index facts `changes` takes from each of `entities`
-/// (see [`uninstalled_rules`]), every body `upgrade_rules` would install a rule
+/// (see [`uninstalled_rules`]) that is left with none, every body `upgrade_rules` would install a rule
 /// of again: one under the entity that is not the rule's own as this release
 /// writes it, and one stored for a rule of the entity elsewhere.
 pub(crate) async fn withdraw_uninstalled_rules(
@@ -133,9 +133,20 @@ pub(crate) async fn withdraw_uninstalled_rules(
 ) -> Result<(), CommitError> {
     let body: &Relation = &SOURCE;
     for entity in entities {
-        let selector = Selector::new().the(body.clone()).of(entity.clone());
+        let held = stored(source, env, Selector::new().of(entity.clone())).await?;
+        // One index fact taken where others stay, as a caller clears one a peer
+        // wrote, uninstalls nothing.
+        let taken = |the: &Relation, is: &Value| {
+            changes.iter().any(|(of, at, change)| {
+                of == entity && at == the && matches!(change, Change::Retract(was) if was == is)
+            })
+        };
+        if (held.iter()).any(|(the, _, is)| INDEXING.contains(the) && !taken(the, is)) {
+            continue;
+        }
+        let bodies = held.into_iter().filter(|(the, _, _)| the == body);
         let mut withdraw = Vec::new();
-        for (_, _, is) in stored(source, env, selector).await? {
+        for (_, _, is) in bodies {
             let Value::Bytes(bytes) = is else {
                 continue;
             };
