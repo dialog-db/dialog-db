@@ -1678,6 +1678,26 @@ impl Type {
         }
     }
 
+    /// This type with no shape but those of the records it states
+    /// ([`ValueShape::record`]).
+    pub(crate) fn of_stated_shapes(&self) -> Self {
+        let stated: BTreeSet<_> = match self.refinement().and_then(|held| held.among.as_deref()) {
+            Some(Among::Shapes(shapes)) => shapes
+                .iter()
+                .filter(|shape| !shape.stated().is_empty())
+                .cloned()
+                .collect(),
+            _ => return self.clone(),
+        };
+        let open = self.without_shapes();
+        match stated.is_empty() {
+            true => open,
+            false => open
+                .with_shapes(&Arc::new(Among::Shapes(stated)))
+                .unwrap_or_else(|| self.clone()),
+        }
+    }
+
     /// Whether this type is of the values of a shape ([`ValueShape`]).
     pub(crate) fn has_shape(&self) -> bool {
         self.refinement()

@@ -105,7 +105,8 @@ impl ValueShape {
     }
 
     /// [`Self::of`], or where that takes more than `most` checks, the shape
-    /// of `pattern` alone, of whatever its variables hold.
+    /// of `pattern` alone, of whatever its variables hold. The records that
+    /// their types state are kept: a rule writes each of them.
     pub(crate) fn within(pattern: &Pattern, most: usize) -> Self {
         let shape = Self::of(pattern);
         if shape.checks <= most {
@@ -113,7 +114,7 @@ impl ValueShape {
         }
         Self::of(&pattern.map_terms(&|term| match (term, term.kind()) {
             (Term::Variable { .. }, Some(kind)) if kind.has_shape() => {
-                term.clone().with_kind(kind.without_shapes())
+                term.clone().with_kind(kind.of_stated_shapes())
             }
             _ => term.clone(),
         }))
@@ -200,9 +201,43 @@ mod tests {
     use crate::corpus::Composite;
     use crate::premise::Premise;
     use crate::rule::types::TypeEnv;
+    use std::sync::Arc;
 
     fn tuple(items: impl IntoIterator<Item = Value>) -> anyhow::Result<Value> {
         Ok(Value::Composite(Composite::tuple(items)?))
+    }
+
+    fn map(entries: impl IntoIterator<Item = (Value, Value)>) -> anyhow::Result<Value> {
+        Ok(Value::Composite(Composite::map(entries)?))
+    }
+
+    /// Past the bound a shape is read without what a rule's premises say of
+    /// its members, and still with the record a member's type states.
+    #[dialog_common::test]
+    fn it_keeps_a_stated_record_past_the_bound() -> anyhow::Result<()> {
+        let stated = ValueShape::record([(text("x"), Type::from(ValueType::String))])?;
+        let inferred = ValueShape::of(&Pattern::Map(
+            MapPattern::new([(text("y"), Pattern::Term(Term::blank()))])?.with_rest(Term::blank()),
+        ));
+        let both = Type::from(ValueType::Map)
+            .with_shape(Arc::new(stated))
+            .and_then(|kind| kind.with_shape(Arc::new(inferred)))
+            .expect("a type of both shapes");
+        let holding = Pattern::Map(MapPattern::new([(
+            text("held"),
+            Pattern::Term(Term::<Any>::typed_var("held", both)),
+        )])?);
+        let holds = |value: Value| map([(text("held"), value)]);
+        let bare = holds(map([(text("x"), text("a"))])?)?;
+        let other = holds(map([(text("x"), number(1)), (text("y"), number(1))])?)?;
+
+        let whole = ValueShape::within(&holding, usize::MAX);
+        assert!(!whole.admits(&bare));
+        assert!(!whole.admits(&other));
+        let bounded = ValueShape::within(&holding, 1);
+        assert!(bounded.admits(&bare));
+        assert!(!bounded.admits(&other));
+        Ok(())
     }
 
     fn number(number: u128) -> Value {
