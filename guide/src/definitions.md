@@ -285,6 +285,20 @@ Writing follows the same rule. A rule or a macro that may have nothing to write 
 
 A record may have members that are missing, and the same rule holds for them. Declared `(concept :grocery/order :the demo.grocery/order :as {:item entity :note (option text)})`, an order is read `(?o :grocery/order {:item ?item :note (option ?note)})`, and a plain `?note` there is refused.
 
+A record that a rule writes says it too. The same goes for a command that a rule sends:
+
+```clj
+(concept :grocery/print :the demo.grocery/print :as {:name text :quantity (option natural)})
+
+(rule (_ :grocery/order! {:item ?item})
+  (?item :grocery/name ?name :grocery/quantity (option ?n))
+  (assert (:grocery/print! {:name ?name :quantity (option ?n)})))
+```
+
+The eggs are printed without a quantity. A plain `?n` in the command is refused, because the premise says that there may be none. If `:grocery/print` needed a quantity, there would be nothing to send for the eggs. The rule would then ask for the items that have one, with the premise `(natural ?n)`, and write `?n` plainly.
+
+A variable is only missing where `(option …)` is the one thing that reads it. The `?name` above is always there, since an item without a name does not match.
+
 The mark also works on a concept that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a concept became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
 
 ## The primitive forms

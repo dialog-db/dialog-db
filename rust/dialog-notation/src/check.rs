@@ -774,7 +774,7 @@ fn checked_without(
         refiring(&mut checked, &trees, &trial);
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
-        checked.landing = trial.landing(before, &BTreeSet::new());
+        checked.landing = trial.landing(before, trees.len(), &BTreeSet::new());
     }
     checked
 }
@@ -1379,8 +1379,11 @@ fn compiled_under(
         // A rule of a relation an earlier document keeps as a shape
         // supersedes it, as a document defined again does, and says so;
         // two in one document are refused where they clash. The same
-        // rule again is the one kept.
-        if let Some(kept) = prior.get(&shaped.name)
+        // rule again is the one kept. A document already on the branch
+        // supersedes nothing more: which of the rules stand is what the
+        // branch holds.
+        if !analyzer.reads_landed()
+            && let Some(kept) = prior.get(&shaped.name)
             && !kept.same_rule(shaped)
         {
             shaped.warnings.push(format!(
@@ -1550,6 +1553,24 @@ fn check_forms_taken(
     checked
 }
 
+/// [`check_forms`], of a document already on the branch, by an analyzer
+/// that reads it so ([`Analyzer::landed`]). Every form of it is read, one
+/// that a later form retracts too: the branch says which rules stand.
+#[cfg(feature = "repository")]
+pub(crate) fn check_landed(reading: &Analyzer, parsed: &crate::parse::Parsed) -> Checked {
+    let mut checked = check_forms_without(reading, parsed, BTreeSet::new());
+    let shapes = checked
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Shaped(shaped) => Some((**shaped).clone()),
+            _ => None,
+        })
+        .collect();
+    checked.landing = std::mem::take(&mut checked.landing).shaping(shapes);
+    checked
+}
+
 /// [`check_forms`], of a document read as if its forms `passed` were not
 /// written.
 ///
@@ -1565,6 +1586,8 @@ fn check_forms_without(
     loop {
         match read_forms(analyzer, parsed, &passed) {
             Ok(mut checked) => {
+                let refused = late.iter().flatten().map(|(at, _)| *at);
+                checked.landing.uncompiled = refused.collect();
                 for (at, mut diagnostic) in late.into_iter().rev().flatten() {
                     diagnostic.span = diagnostic.place(&checked.written);
                     checked.say(diagnostic, at);
@@ -1589,7 +1612,9 @@ fn read_forms(
     let mut trial = before.clone();
     let analyzer = &mut trial;
     let (mut checked, trees, mut relations) = Checked::of(before, parsed.clone());
-    relations.retain(|at, _| !passed.contains(at));
+    // What is said of a form of a document on the branch is on it already.
+    let landed = before.reads_landed();
+    relations.retain(|at, _| !landed && !passed.contains(at));
     checked.whole = false;
     analyzer.retract_first(&trees, passed);
     let retracted = analyzer.retracts().then(|| analyzer.clone());
@@ -1825,7 +1850,7 @@ fn read_forms(
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.
     refused.extend(passed);
-    checked.landing = trial.landing(before, &refused);
+    checked.landing = trial.landing(before, trees.len(), &refused);
     Ok(checked)
 }
 
@@ -2248,6 +2273,8 @@ mod tests {
             Error::Unchecked(_) => "unchecked",
             Error::Cycle(..) => "cycle",
             Error::Endless(..) => "endless",
+            Error::Unheld(..) => "unheld",
+            Error::Unfounded(..) => "unfounded",
             Error::Mistyped(..) => "mistyped",
             Error::EventType(..) => "event-type",
             Error::Starred(_) => "starred",

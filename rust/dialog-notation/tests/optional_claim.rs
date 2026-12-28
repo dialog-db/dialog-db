@@ -48,6 +48,10 @@ async fn refusal(notebook: &mut Notebook, text: &str) -> Result<Error> {
 
 /// Every form whose premises are the two given, by its name.
 fn forms(premises: &str) -> [(&'static str, String); 4] {
+    let nick = match premises.contains("(option ?n)") {
+        true => "(option ?n)",
+        false => "?n",
+    };
     [
         ("select", format!("(select {premises})")),
         (
@@ -56,7 +60,7 @@ fn forms(premises: &str) -> [(&'static str, String); 4] {
         ),
         (
             "concept",
-            format!("(rule (deduce (?p :app.app/person {{:nick ?n}})) {premises})"),
+            format!("(rule (deduce (?p :app.app/person {{:nick {nick}}})) {premises})"),
         ),
         (
             "effect",

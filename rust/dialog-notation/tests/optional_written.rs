@@ -3,9 +3,9 @@
 //! a command a rule sends holds. A plain `?x` there is refused, with what to
 //! write in its place, and that is taken and answers.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use dialog_notation::compiler::check;
-use dialog_notation::{Analyzer, Error};
+use dialog_notation::{Analyzer, Error, Step, phase};
 
 #[path = "support/session.rs"]
 mod session;
@@ -53,10 +53,10 @@ const READ: &str = "(?i :item/name ?name) (?i :item/note (option ?note))";
 const TAKES: &[&str] = &[
     "(rule (deduce (?i :item/kept {:name ?name :note %})) READ)",
     "(rule (deduce (?i :item/any {:name ?name :note %})) READ)",
+    "(rule (deduce (?i :item/any {:name ?name :in {:note %}})) READ)",
     "(rule (_ :item/go! {:item ?i}) READ (assert (?i :item/kept {:name ?name :note %})))",
     "(rule (_ :item/go! {:item ?i}) READ (retract (?i :item/kept {:name ?name :note %})))",
     "(rule (_ :item/go! {:item ?i}) READ (assert (:item/share! {:item ?i :note %})))",
-    "(rule (_ :item/go! {:item ?i}) READ (:item/share! {:item ?i :note %}))",
     "(rule (deduce (?i :item/any ?card)) READ (?card = {:name ?name :note %}))",
     "(rule (deduce (?i :item/any ?card)) READ ({:name ?name :note %} = ?card))",
     "(select READ (?card = {:name ?name :note %}))",
@@ -101,7 +101,7 @@ fn it_says_what_to_write_where_the_member_is_needed() -> Result<()> {
     let rule = |read: &str| {
         format!(
             "(rule (_ :item/go! {{:item ?i}}) (?i :item/note (option ?note)) {read}\
-             (:item/print! {{:item ?i :note ?note}}))"
+             (assert (:item/print! {{:item ?i :note ?note}})))"
         )
     };
     let found = refusals(&rule(""))?;
@@ -127,7 +127,6 @@ fn it_takes_a_plain_variable_that_is_there() -> Result<()> {
         "(?i :item/label ?note)",
         "(?i :item/note (option ?note)) (?i :item/label ?note)",
         "(?i :item/note (option ?n)) ({:source ?n :fallback \"none\"} coalesce ?note)",
-        "(?i :item/note (option ?n)) (?n = ?note)",
         "(?i :item/card ?card) (?card = {:note (option ?note) ... _}) (text ?note)",
         "(?i :item/any {:note ?note ... _})",
     ]
@@ -144,15 +143,29 @@ fn it_takes_a_plain_variable_that_is_there() -> Result<()> {
     })
     .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    // One that only takes the place of what is missing leaves it so.
-    let text = "(rule (deduce (?i :item/kept {:name ?name :note ?note})) \
-                (?i :item/name ?name) (?i :item/note (option ?note)) \
-                ({:source ?note :fallback \"none\"} coalesce ?shown) (?i :item/label ?shown))";
-    let found = refusals(text)?;
-    assert!(
-        matches!(&found[..], [(Error::WritesUnmarked(_), _)]),
-        "{found:?}"
-    );
+    // A `coalesce` leaves its source as it is, and one that is only equal to
+    // what may be missing may be missing too.
+    for read in [
+        "(?i :item/note (option ?note)) ({:source ?note :fallback \"none\"} coalesce ?shown) \
+         (?i :item/label ?shown)",
+        "(?i :item/note (option ?n)) (?n = ?note)",
+        "(?i :item/note (option ?n)) (?note = ?n)",
+    ] {
+        let text = format!(
+            "(rule (deduce (?i :item/kept {{:name ?name :note ?note}})) (?i :item/name ?name) \
+             {read})"
+        );
+        let found = refusals(&text)?;
+        assert!(
+            matches!(&found[..], [(Error::WritesUnmarked(_), _)]),
+            "{text}: {found:?}"
+        );
+        assert_eq!(
+            refusals(&text.replace(":note ?note}", ":note (option ?note)}"))?,
+            vec![],
+            "{text}"
+        );
+    }
     Ok(())
 }
 
@@ -170,10 +183,14 @@ fn it_refuses_a_plain_member_of_a_record_taken_apart() -> Result<()> {
                 let premise = equality.replace("RECORD", record);
                 let text = form.replace('%', &premise.replace('%', "?note"));
                 let found = refusals(&text)?;
+                // One written with the record first is said at the whole form.
+                let place = match equality.starts_with("(RECORD") {
+                    true => text.clone(),
+                    false => premise.replace('%', "?note"),
+                };
                 assert!(
                     matches!(&found[..], [(error @ Error::ReadUnmarked(_), at)]
-                        if *at == premise.replace('%', "?note")
-                            && error.to_string().contains("write `(option ?note)`")),
+                        if *at == place && error.to_string().contains("write `(option ?note)`")),
                     "{text}: {found:?}"
                 );
                 let marked = format!("{} (text ?note)", premise.replace('%', "(option ?note)"));
@@ -201,7 +218,7 @@ async fn it_answers_what_the_refusal_says_to_write() -> Result<()> {
     notebook
         .submit(
             "(rule (_ :item/go! {:item ?i}) (?i :item/note (option ?note)) \
-             (:item/share! {:item ?i :note (option ?note)}))",
+             (assert (:item/share! {:item ?i :note (option ?note)})))",
         )
         .await?;
     notebook.submit("(:item/go! {:item i:1})").await?;
@@ -220,6 +237,50 @@ async fn it_answers_what_the_refusal_says_to_write() -> Result<()> {
     assert_eq!(
         told,
         [r#"(i:1 :item/told "Milk")"#, r#"(i:2 :item/told "Eggs")"#]
+    );
+    Ok(())
+}
+
+/// A rule stored before this was refused, or by a peer, holds a plain
+/// variable where its value may be missing. It answers as it did, by whoever
+/// pulls it: the member is left out where there is none.
+#[dialog_common::test]
+async fn a_stored_rule_that_writes_plainly_still_answers() -> Result<()> {
+    let mut relations = phase::Relations::new();
+    assert_eq!(
+        phase::declare(&phase::read(CONCEPTS)?, &mut relations),
+        vec![]
+    );
+    let form = phase::read(&filled(TAKES[0], "?note"))?.remove(0);
+    let core = phase::expand(&form)
+        .map_err(|(_, error)| error)?
+        .context("a rule")?;
+    let primitive = phase::resolve(&core, &relations)
+        .map_err(|(_, error)| error)?
+        .primitive;
+    let compiled = phase::compile(&primitive)?;
+    let [Step::Deduce(rule)] = &compiled.steps[..] else {
+        anyhow::bail!("{primitive:?} is no rule that concludes");
+    };
+
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CONCEPTS).await?;
+    notebook.submit(FACTS).await?;
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        (**rule).clone().assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let mut kept = notebook.submit("(select (?i :item/kept ?kept))").await?.0;
+    kept.sort();
+    assert_eq!(
+        kept,
+        [
+            r#"(i:1 :item/kept {:name "Milk" :note "oat"})"#,
+            r#"(i:2 :item/kept {:name "Eggs"})"#
+        ]
     );
     Ok(())
 }

@@ -49,7 +49,7 @@ const ACCOUNTS: &str = r#"
 /// `retired-at` and `noted-at`.
 const RECORD: &str =
     "(concept :account/record :the xyz.account/record :as {:label text :name text :noted-at (option text) :retired-at (option text)})
-     (rule (deduce (?a :account/record {:name ?n :retired-at ?r :noted-at ?t :label ?l}))
+     (rule (deduce (?a :account/record {:name ?n :retired-at (option ?r) :noted-at (option ?t) :label ?l}))
       (?a :account/name ?n)
       (?a :account/retired-at (option ?r))
       (?a :account/noted-at (option ?t))
@@ -201,7 +201,7 @@ fn it_counts_what_a_view_template_says_as_read() {
 
 /// A concept of each account's `retired-at`, a field only an optional
 /// premise binds, the account itself bound by its required name.
-const RETIRED: &str = "(rule (deduce (?a :app.account/retired {:is ?r}))\n  \
+const RETIRED: &str = "(rule (deduce (?a :app.account/retired {:is (option ?r)}))\n  \
     (?a :account/name _)\n  \
     (?a :account/retired-at (option ?r)))";
 
