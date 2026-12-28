@@ -156,6 +156,8 @@ mod cold_report_tests;
 #[cfg(test)]
 mod cold_retract_tests;
 #[cfg(test)]
+mod cold_window_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
 mod cycle_growth_tests;
