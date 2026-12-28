@@ -253,7 +253,7 @@ pub(crate) fn take(parsed: &mut Parsed) -> Taken {
 }
 
 /// What [`take`] did to the forms of a text.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Taken {
     /// Of each form, the place in the text of the one it came of, and where each
     /// part of it is now and was written: nothing for one that stands as it is.

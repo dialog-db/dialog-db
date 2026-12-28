@@ -1192,7 +1192,6 @@ impl ConceptQuery {
                     Box::pin(Exit::of(&app, &rules, analysis, reading, env, &descent))
                         .await?;
                 let slot = layer_slot(&app.predicate);
-                let lookup = exit.lookup(&app.terms);
                 let rows = stream::iter([Ok(first)]).chain(selection);
                 for await each in rows {
                     let input = each?;
@@ -1203,7 +1202,7 @@ impl ConceptQuery {
                     // Two rows that read as one may both meet it, where a
                     // type reads by places: they are one answer.
                     let mut answered = (exit.repeats && !written.is_empty()).then(HashSet::new);
-                    for answer in exit.rows_for(&lookup, &app.terms, &input) {
+                    for answer in exit.rows_for(&input, operands(&app.terms, slot)) {
                         if let Some(merged) = fixpoint::met(answer, &input, &app.terms, &written, slot)? {
                             if let Some(answered) = &mut answered
                                 && !answered.insert((slot.map(|_| answer.layer()), fixpoint::row_key(&answer.row)))
@@ -2317,7 +2316,6 @@ impl ConceptQuery {
                     .await?;
             let slot = layer_slot(&self.predicate);
             let widen = self.widens();
-            let lookup = exit.lookup(&self.terms);
             let rows = stream::iter([Ok(first)]).chain(selection);
             for await input in rows {
                 let input = input?;
@@ -2325,7 +2323,7 @@ impl ConceptQuery {
                 // A number written out is met by the number picked, any
                 // other by what that reads as.
                 let written = fixpoint::written_in(&input, &self.terms);
-                for answer in exit.rows_for(&lookup, &self.terms, &input) {
+                for answer in exit.rows_for(&input, operands(&self.terms, slot)) {
                     if let Some(merged) = fixpoint::met(answer, &input, &self.terms, &written, slot)? {
                         matched = true;
                         yield merged;

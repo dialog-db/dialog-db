@@ -613,8 +613,11 @@ mod tests {
     use std::sync::Arc;
 
     use anyhow::Result;
+    use base58::ToBase58;
     use dialog_capability::{Command, Provider, Subject};
-    use dialog_common::{Buffer, ConditionalSend, ConditionalSync, Held, Holds, Priority};
+    use dialog_common::{
+        Blake3Hash, Buffer, ConditionalSend, ConditionalSync, Held, Holds, Priority,
+    };
     use dialog_credentials::Credential;
     use dialog_effects::archive::{ArchiveError, Get, Load, Put};
     use dialog_effects::credential::prelude::*;
@@ -629,8 +632,11 @@ mod tests {
 
     use super::{Hydrate, HydrationRequest, RemoteFallback};
     use crate::{Branch, Index, Repository, Resolved, Route, SiteAddress, Tracking};
+    use dialog_corpus::{Cardinality, Fact, Instruction, Value};
     use dialog_effects::blob::Load as BlobLoad;
     use dialog_search_tree::DialogSearchTreeError;
+    use dialog_storage::DialogStorageError;
+    use futures_util::stream;
 
     /// An env that answers every hydration with "not found" and keeps the
     /// priority each request carried, answering a load the way a peer
@@ -805,6 +811,64 @@ mod tests {
             "hydration wrote it back locally"
         );
         drop(repo);
+        Ok(())
+    }
+
+    /// Bytes a remote answers that are not the block asked for are refused by
+    /// their hash, and the local archive does not hold the block after: it is
+    /// one that could not be fetched, not one that is damaged here. Once the
+    /// remote answers the block, it reads.
+    #[dialog_common::test]
+    async fn it_does_not_hold_a_block_a_remote_answers_wrongly() -> Result<()> {
+        let Tracked {
+            env, branch, site, ..
+        } = tracked().await?;
+        let (other, profile) = test_session_with_peer().await;
+        let theirs = test_repo(&other, &profile).await;
+        let theirs = theirs.branch("main").open().perform(&other).await?;
+        theirs
+            .commit(stream::iter(vec![Instruction::Assert(
+                Fact {
+                    the: "user/name".parse()?,
+                    of: "user:alice".parse()?,
+                    is: Value::String("Alice".into()),
+                },
+                Cardinality::Many,
+            )]))
+            .perform(&other)
+            .await?;
+        theirs.refresh(&other).await?;
+        let head = theirs.revision().expect("a head");
+        let root = Blake3Hash::from(*head.tree.hash());
+        let block = theirs.archive().index().get(root.clone());
+        let block = block.perform(&other).await?.expect("its root is held");
+
+        let served = site.archive()?.resolve("index")?;
+        let served = served.resolve(&root.as_bytes().to_base58())?;
+        let read = async || {
+            let tree = Index::at(branch.subject(), root.clone());
+            tree.manifest(&env).await
+        };
+        let index = branch.archive().index();
+
+        for wrong in [&b"not the block"[..], &block[..block.len() - 1], &[]] {
+            served.write(wrong).await?;
+            let answered = read().await;
+            assert!(
+                matches!(
+                    answered,
+                    Err(DialogSearchTreeError::Storage(
+                        DialogStorageError::Verification(_)
+                    ))
+                ),
+                "{answered:?}"
+            );
+            assert_eq!(index.get(root.clone()).perform(&env).await?, None);
+        }
+
+        served.write(&block).await?;
+        read().await?;
+        assert_eq!(index.get(root.clone()).perform(&env).await?, Some(block));
         Ok(())
     }
 
