@@ -1,4 +1,4 @@
-use super::context::{Successor, successor};
+use super::context::{Successor, successor, successor_of_both};
 use super::merge::merge_with_winner;
 use super::transaction::induction_ignores;
 use crate::repository::archive::erased;
@@ -430,6 +430,7 @@ where
             canonicalize: self.canonicalize,
             amend: None,
             rebuild: self.rebuild,
+            joins: None,
         }
         .perform(env, |profile, issuer| {
             branch.commit_identity(profile, issuer)
@@ -571,6 +572,7 @@ where
             canonicalize: self.canonicalize,
             amend: None,
             rebuild: self.rebuild,
+            joins: None,
         }
         .perform(env, |_, issuer| {
             (lineage.clone(), origin_of(&lineage, issuer))
@@ -665,6 +667,21 @@ pub(crate) struct Mint<'a, Changes> {
     /// The tree to build on in place of the base revision's. See
     /// [`Commit::rebuilding`].
     pub(crate) rebuild: Option<Index>,
+    /// The revision whose changes the batch carries onto `view`'s, when
+    /// the mint is the merge of the two.
+    pub(crate) joins: Option<Joined>,
+}
+
+/// The other side of a merge a [`Mint`] mints. The revision has both sides
+/// as parents, so its edition is past the highest of either, and no number
+/// either side's lines gave out is given out again.
+pub(crate) struct Joined {
+    /// The head of the other side.
+    pub(crate) revision: Revision,
+    /// The records of the revisions the other side holds and the base does
+    /// not, which the merged tree takes over: a walk from a head of that
+    /// side finds its own revisions there.
+    pub(crate) records: Vec<RevisionRecord>,
 }
 
 /// What a staged revision recorded about itself, for a [`Mint`] amending
@@ -764,8 +781,12 @@ where
             }
             (None, base) => Version::new(
                 origin,
-                base.map(|base| base.edition.successor())
-                    .unwrap_or(Edition::GENESIS),
+                base.map(|base| match &self.joins {
+                    Some(joined) => base.edition.max(joined.revision.edition),
+                    None => base.edition,
+                })
+                .map(|edition| edition.successor())
+                .unwrap_or(Edition::GENESIS),
             ),
         };
 
@@ -890,6 +911,7 @@ where
         let canonicalizes_tip = self.canonicalize && self.amend.is_some();
         if !changed
             && !self.allow_empty
+            && self.joins.is_none()
             && !canonicalizes_tip
             && let Some(base) = base_revision
         {
@@ -945,6 +967,8 @@ where
         // tree through the line's shared node cache.
         let parent = base_revision.as_ref().map(Revision::version);
         let skips = match base_revision.as_ref() {
+            // A merge starts its own table, as a pull's does.
+            Some(_) if self.joins.is_some() => Vec::new(),
             Some(base) => {
                 let history = TreeHistory::from_root(catalog.clone(), base.tree.hash(), store)
                     .with_record_cache(source.records());
@@ -966,21 +990,36 @@ where
             count,
             region,
             context,
-        } = successor(
-            base_revision.as_ref(),
-            version,
-            &source.contexts(),
-            &catalog,
-            &store,
-            || {
-                let base = base_revision
-                    .as_ref()
-                    .expect("only a commit with a parent walks its history");
-                TreeHistory::from_root(catalog.clone(), base.tree.hash(), store)
-                    .with_record_cache(source.records())
-            },
-        )
-        .await?;
+        } = match (&self.joins, base_revision.as_ref()) {
+            (Some(joined), Some(base)) => {
+                let sides = [base, &joined.revision];
+                Box::pin(successor_of_both(
+                    sides,
+                    version,
+                    &source.contexts(),
+                    &catalog,
+                    &store,
+                ))
+                .await?
+            }
+            _ => {
+                successor(
+                    base_revision.as_ref(),
+                    version,
+                    &source.contexts(),
+                    &catalog,
+                    &store,
+                    || {
+                        let base = base_revision
+                            .as_ref()
+                            .expect("only a commit with a parent walks its history");
+                        TreeHistory::from_root(catalog.clone(), base.tree.hash(), store)
+                            .with_record_cache(source.records())
+                    },
+                )
+                .await?
+            }
+        };
 
         // The revision's tree root is set after the seal below (its own
         // record must enter the tree before the root is final); until then
@@ -994,19 +1033,23 @@ where
                     .as_bytes(),
             ),
         };
-        let mut revision = match base_revision {
-            Some(base) => base
+        let mut revision = match (base_revision, &self.joins) {
+            (Some(base), Some(joined)) => base
+                .merge(&joined.revision, starting_tree, line_entity.clone(), issuer)
+                .map_err(DialogCorpusError::from)?,
+            (Some(base), None) => base
                 .advance(starting_tree, line_entity.clone(), issuer)
                 .map_err(DialogCorpusError::from)?,
-            None => Revision::new(starting_tree, line_entity.clone(), issuer),
+            (None, _) => Revision::new(starting_tree, line_entity.clone(), issuer),
         };
         debug_assert_eq!(revision.version(), version);
         // Sign the record before it enters the tree: the issuer's signature
         // covers everything the revision states about itself, and readers
         // (`TreeHistory::revision_record`) refuse records that don't verify
         // against the slot they were found at.
-        let mut record =
-            RevisionRecord::create(&revision, &profile, parent.into_iter().collect(), skips);
+        let joined = self.joins.as_ref().map(|joined| joined.revision.version());
+        let parents = parent.into_iter().chain(joined).collect();
+        let mut record = RevisionRecord::create(&revision, &profile, parents, skips);
         record.signature = Attest::new(record.payload()?).perform(env).await?;
         debug_assert_eq!(record.version(), version);
         // The record's key carries its value through the tree's own
@@ -1025,6 +1068,11 @@ where
         };
         // The context region's changed entries ride with the record.
         entries.entries.extend(region);
+        for held in self.joins.iter().flat_map(|joined| &joined.records) {
+            entries
+                .entries
+                .extend(held.entries(batch.manifest())?.entries);
+        }
         // The caller's machinery entries (blob-index tombstones) ride the same
         // batch as the revision record, so one seal covers data, record,
         // and entries together.

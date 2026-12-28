@@ -1408,6 +1408,7 @@ where
         canonicalize,
         amend,
         rebuild: None,
+        joins: None,
     }
     .perform(env, line)
     .await?;
@@ -1497,7 +1498,14 @@ where
         let at = staged.iter().position(|(held, _)| *held == layer);
         let base = match at {
             Some(at) => Some(staged.remove(at).1),
-            None => durable.revision.clone(),
+            // Where the primary points the layer at several revisions, all
+            // of them are merged first: the pointer this commit writes is
+            // the only one left after it, and a revision it does not
+            // descend from would be read by nobody again.
+            None => match Box::pin(durable.settled(env)).await? {
+                Some(merged) => Some(merged),
+                None => durable.revision.clone(),
+            },
         };
         let view = durable.view_at(base.as_ref());
         let settled = Box::pin(succession::settle(

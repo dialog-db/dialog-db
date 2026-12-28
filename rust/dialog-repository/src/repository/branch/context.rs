@@ -312,6 +312,45 @@ where
     })
 }
 
+/// The [`Successor`] of two parents minted as their merge, `version`: its
+/// context is the union of theirs and itself. The tree is built on the
+/// first of `sides`, so the region entries are those that one's lacks.
+pub(crate) async fn successor_of_both<S>(
+    sides: [&Revision; 2],
+    version: Version,
+    contexts: &ContextCache,
+    catalog: &CatalogScope,
+    store: &S,
+) -> Result<Successor, DialogCorpusError>
+where
+    S: Provider<ArchiveLoad>
+        + Provider<nodes::Write<CorpusNode>>
+        + ConditionalSync
+        + Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + Provider<BlobLoad>
+        + Holds
+        + Clone,
+{
+    let of = |side: &Revision| {
+        let side = side.clone();
+        async move {
+            let history = TreeHistory::from_root(catalog.clone(), side.tree.hash(), store.clone());
+            full_context(&side, contexts, catalog, store, &history).await
+        }
+    };
+    let (before, joined) = futures_util::try_join!(of(sides[0]), of(sides[1]))?;
+    let mut context = Context::clone(&before);
+    context.merge(&joined);
+    context.record(version);
+    let region = region_writes(version, &context, &[held(sides[0], &before)]);
+    Ok(Successor {
+        count: context.get(&version.origin).map_or(1, |own| own.count),
+        region,
+        context: Some(Arc::new(context)),
+    })
+}
+
 /// The count `head` signs for its own origin, given `context`, its full
 /// causal context, which holds the head's own version.
 pub(crate) fn own_count(head: &Revision, context: &Context) -> u64 {

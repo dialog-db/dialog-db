@@ -58,7 +58,7 @@ use crate::placement::{Pointer, branch_revision_attr, branch_tree_attr, tree_val
 use crate::repository::branch::transaction::induction_ignores;
 use crate::repository::source::{Caches, Live, Source, View};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
-use crate::{Mint, Outcome};
+use crate::{Joined, Mint, Outcome};
 use crate::{TreeEnv, erased};
 
 /// A durable layer of a stack as [`Stack::layer`](crate::Stack::layer)
@@ -266,11 +266,10 @@ pub(crate) struct Pinned {
     pub(crate) at: Option<TreeReference>,
     /// Each layer's revision, by the layer's index.
     pub(crate) revisions: Vec<Option<Revision>>,
-    /// Whether the primary points each layer at more than one revision.
-    pub(crate) contested: Vec<bool>,
+    /// Every pointer claim the primary holds of each layer it points at
+    /// more than one revision, in their order; empty for the others.
+    pub(crate) contested: Vec<Vec<Pointed>>,
 }
-
-fn cure() -> u8 { std::env::var("CURE").ok().and_then(|it| it.parse().ok()).unwrap_or(0) }
 
 /// The durable layers of a stack: their names, the line each mints on,
 /// and where the primary was last read to point them.
@@ -282,11 +281,6 @@ pub(crate) struct Durables {
     /// mint the same version, and one writer's commits follow one
     /// another.
     lineages: Vec<Entity>,
-    /// What each line is named by, and the lines begun over another's revision.
-    of: Did,
-    profile: Did,
-    name: String,
-    begun: RwLock<std::collections::HashSet<Entity>>,
     /// The repository the layers' trees live in.
     subject: Subject,
     /// The primary's caches, whose content-addressed parts the layers'
@@ -311,10 +305,6 @@ impl Durables {
         Self {
             layers,
             lineages,
-            of: primary.of().clone(),
-            profile: profile.clone(),
-            name: primary.name().to_string(),
-            begun: RwLock::default(),
             subject: primary.subject(),
             caches: primary.caches(),
             pinned: RwLock::new(Pinned::default()),
@@ -361,18 +351,6 @@ impl Durables {
         Snapshot::detached(self.subject.clone(), caches, self.lineages[index].clone())
     }
 
-    /// The line a commit into the layer at `index` over `base` mints on.
-    fn line_over(&self, index: usize, base: Option<&Revision>, apart: bool) -> Entity {
-        let own = &self.lineages[index];
-        let Some(base) = base else { return own.clone() };
-        if cure() == 0 || base.branch == *own { return own.clone(); }
-        if self.begun.read().contains(&base.branch) { return base.branch.clone(); }
-        if !apart { return own.clone(); }
-        let line = crate::branch_of(&self.of, &self.profile, &format!("{}\u{1f}{}\u{1f}{}", self.name, self.layers[index], base.entity()));
-        self.begun.write().insert(line.clone());
-        line
-    }
-
     /// Each layer as a dispatch reads and writes it, at `pinned`.
     pub(crate) fn lines(&self, pinned: &Pinned) -> Vec<DurableLayer> {
         self.layers
@@ -380,9 +358,11 @@ impl Durables {
             .enumerate()
             .map(|(index, layer)| DurableLayer {
                 layer: layer.clone(),
-                lineage: self.line_over(index, pinned.revisions.get(index).and_then(Option::as_ref), pinned.contested.get(index).copied().unwrap_or(false)),
+                lineage: self.lineages[index].clone(),
                 revision: pinned.revisions.get(index).cloned().flatten(),
                 line: self.line(index),
+                archive: self.archive(),
+                contested: pinned.contested.get(index).cloned().unwrap_or_default(),
             })
             .collect()
     }
@@ -400,6 +380,8 @@ impl Durables {
             lineage: self.lineages[index].clone(),
             revision,
             line: self.line(index),
+            archive: self.archive(),
+            contested: Vec::new(),
         })
     }
 
@@ -422,18 +404,15 @@ impl Durables {
         let mut revisions = Vec::with_capacity(self.layers.len());
         let mut contested = Vec::with_capacity(self.layers.len());
         for layer in &self.layers {
-            let revision = match primary {
-                Some(primary) => {
-                    let claims = pointed(&archive, &primary.tree, layer, store).await?;
-                    contested.push(claims.len() > 1);
-                    match elected(&claims) {
-                        Some(claim) => Some(revision_of(&archive, claim, store).await?),
-                        None => None,
-                    }
-                }
-                None => { contested.push(false); None }
+            let claims = match primary {
+                Some(primary) => pointed(&archive, &primary.tree, layer, store).await?,
+                None => Vec::new(),
             };
-            revisions.push(revision);
+            revisions.push(match elected(&claims) {
+                Some(claim) => Some(revision_of(&archive, claim, store).await?),
+                None => None,
+            });
+            contested.push(if claims.len() > 1 { claims } else { Vec::new() });
         }
         Ok(Pinned {
             at: primary.map(|head| head.tree.clone()),
@@ -464,6 +443,8 @@ pub(crate) struct DurableLayer {
     lineage: Entity,
     pub(crate) revision: Option<Revision>,
     line: Snapshot,
+    archive: ArchiveScope,
+    contested: Vec<Pointed>,
 }
 
 /// What [`DurableLayer::mint`] needs of its environment: what a commit's
@@ -532,6 +513,38 @@ impl DurableLayer {
         changes: Changes,
         env: &Env,
     ) -> Result<Option<Revision>, CommitError> {
+        self.mint_joining(base, None, changes, env).await
+    }
+
+    /// The one revision the revisions the primary points the layer at come
+    /// to (see [`fold`]), or `None` where it points at one or none. The
+    /// writes of this replica's own line win where they touch.
+    pub(crate) async fn settled<Env: MintEnv + TreeEnv>(
+        &self,
+        env: &Env,
+    ) -> Result<Option<Revision>, CommitError> {
+        if self.contested.is_empty() {
+            return Ok(None);
+        }
+        let named = named(&self.archive, &self.contested, env).await?;
+        let ours = named
+            .iter()
+            .filter(|revision| revision.branch == self.lineage)
+            .max_by_key(|revision| revision.edition)
+            .cloned()
+            .or_else(|| self.revision.clone());
+        fold(self, named, ours, env).await
+    }
+
+    /// [`mint`](Self::mint) `changes`, and with `joins` as the merge of
+    /// `base` and that side.
+    async fn mint_joining<Env: MintEnv>(
+        &self,
+        base: Option<&Revision>,
+        joins: Option<Joined>,
+        changes: Changes,
+        env: &Env,
+    ) -> Result<Option<Revision>, CommitError> {
         let lineage = self.lineage.clone();
         let outcome = Mint {
             view: self.view_at(base),
@@ -543,6 +556,7 @@ impl DurableLayer {
             canonicalize: false,
             amend: None,
             rebuild: None,
+            joins,
         }
         .perform(env, |_, issuer| {
             let origin = origin_of(&lineage, issuer);
@@ -626,7 +640,7 @@ async fn replay<Env: TreeEnv>(
     ours: &Revision,
     onto: &Revision,
     env: &Env,
-) -> Result<Changes, CommitError> {
+) -> Result<(Changes, Vec<RevisionRecord>), CommitError> {
     let store = erased(env);
     let catalog = archive.index();
     let mine = TreeHistory::from_root(catalog.clone(), ours.tree.hash(), store);
@@ -686,7 +700,95 @@ async fn replay<Env: TreeEnv>(
             }
         }
     }
-    Ok(changes)
+    let records = novel.into_iter().map(|(_, record)| record).collect();
+    Ok((changes, records))
+}
+
+/// The revisions `claims` name, each once.
+async fn named<Env: TreeEnv>(
+    archive: &ArchiveScope,
+    claims: &[Pointed],
+    env: &Env,
+) -> Result<Vec<Revision>, CommitError> {
+    let mut named: Vec<Revision> = Vec::new();
+    for claim in claims {
+        // Claims an older release wrote name a revision by its older
+        // name; one revision under both names is still one revision.
+        let claimed = Version::current_of(&claim.revision);
+        if named
+            .iter()
+            .all(|held| claimed.as_ref() != Some(&held.entity()))
+        {
+            named.push(revision_of(archive, claim, erased(env)).await?);
+        }
+    }
+    Ok(named)
+}
+
+/// Fold the revisions `named`, and `ours`, into one, minted on `line`: a
+/// revision another descends from is dropped, and each that remains is
+/// replayed onto the ones before it (see [`replay`]), ours last, so that our
+/// writes win where they touch. Each step mints a merge of its two sides,
+/// also where the replay changes nothing: the revision has to descend from
+/// both, or the next one minted on it could take a number that a side used
+/// already. `None` when nothing was named and there is no ours.
+async fn fold<Env: MintEnv + TreeEnv>(
+    line: &DurableLayer,
+    named: Vec<Revision>,
+    mut ours: Option<Revision>,
+    env: &Env,
+) -> Result<Option<Revision>, CommitError> {
+    let archive = &line.archive;
+    // Ours is replayed only if no named revision holds it already.
+    let mut theirs: Vec<Revision> = Vec::new();
+    for revision in named {
+        if ours.as_ref().map(Revision::entity) == Some(revision.entity()) {
+            continue;
+        }
+        if let Some(held) = &ours {
+            if descends(archive, &revision, held, env).await? {
+                continue;
+            }
+            if descends(archive, held, &revision, env).await? {
+                ours = None;
+            }
+        }
+        theirs.push(revision);
+    }
+    let mut kept: Vec<Revision> = Vec::new();
+    for (index, revision) in theirs.iter().enumerate() {
+        let mut subsumed = false;
+        for (other, candidate) in theirs.iter().enumerate() {
+            if other != index && descends(archive, revision, candidate, env).await? {
+                subsumed = true;
+                break;
+            }
+        }
+        if !subsumed {
+            kept.push(revision.clone());
+        }
+    }
+    kept.sort_by_key(|revision| revision.entity().to_string());
+    // Theirs fold first, ours last: our writes win where they touch.
+    kept.extend(ours);
+    let mut rest = kept.into_iter();
+    let Some(mut merged) = rest.next() else {
+        return Ok(None);
+    };
+    for next in rest {
+        let (changes, records) = replay(archive, &next, &merged, env).await?;
+        let joins = Joined {
+            revision: next,
+            records,
+        };
+        if let Some(minted) = line
+            .mint_joining(Some(&merged), Some(joins), changes, env)
+            .await?
+        {
+            merged = minted;
+        }
+    }
+    Ok(Some(merged))
 }
 
 /// Settle where `layer` stands after a pull: `claims` are the pointer
@@ -708,80 +810,19 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
     env: &Env,
 ) -> Result<Changes, CommitError> {
     let archive = durables.archive();
-    let store = erased(env);
-    let mut named: Vec<Revision> = Vec::new();
-    for claim in claims {
-        // Claims an older release wrote name a revision by its older
-        // name; one revision under both names is still one revision.
-        let claimed = Version::current_of(&claim.revision);
-        if named
-            .iter()
-            .all(|held| claimed.as_ref() != Some(&held.entity()))
-        {
-            named.push(revision_of(&archive, claim, store).await?);
-        }
-    }
+    let named = named(&archive, claims, env).await?;
     if named.len() <= 1 && claims.len() <= 1 {
         return Ok(Changes::new());
     }
-    // Ours is replayed only if no named revision holds it already.
-    let mut ours = ours.cloned();
-    let mut theirs: Vec<Revision> = Vec::new();
-    for revision in named {
-        if ours.as_ref().map(Revision::entity) == Some(revision.entity()) {
-            continue;
-        }
-        if let Some(held) = &ours {
-            if descends(&archive, &revision, held, env).await? {
-                continue;
-            }
-            if descends(&archive, held, &revision, env).await? {
-                ours = None;
-            }
-        }
-        theirs.push(revision);
-    }
-    let mut kept: Vec<Revision> = Vec::new();
-    for (index, revision) in theirs.iter().enumerate() {
-        let mut subsumed = false;
-        for (other, candidate) in theirs.iter().enumerate() {
-            if other != index && descends(&archive, revision, candidate, env).await? {
-                subsumed = true;
-                break;
-            }
-        }
-        if !subsumed {
-            kept.push(revision.clone());
-        }
-    }
-    kept.sort_by_key(|revision| revision.entity().to_string());
-    let ahead = ours.as_ref().map(|ours| ours.edition);
-    let index = durables.layers.iter().position(|held| held == layer).unwrap_or(0);
-    let mut line = durables
+    let line = durables
         .line_of(layer, None)
         .ok_or_else(|| CommitError::UnboundLayer {
             attribute: "dialog.branch/revision".into(),
             layer: layer.to_string(),
         })?;
-    let mut rest = kept.into_iter();
-    let mut merged = match rest.next() {
-        Some(first) => first,
-        None => match ours.take() {
-            Some(ours) => ours,
-            None => return Ok(Changes::new()),
-        },
+    let Some(merged) = fold(&line, named, ours.cloned(), env).await? else {
+        return Ok(Changes::new());
     };
-    // Theirs fold first, ours last: our writes win where they touch.
-    let mut replayed = rest.collect::<Vec<_>>();
-    replayed.extend(ours);
-    for next in replayed {
-        let changes = replay(&archive, &next, &merged, env).await?;
-        let apart = cure() >= 2 && ahead.is_some_and(|ahead| merged.edition.successor() <= ahead);
-        line.lineage = durables.line_over(index, Some(&merged), apart);
-        if let Some(minted) = line.mint(Some(&merged), changes, env).await? {
-            merged = minted;
-        }
-    }
     let mut changes = Changes::new();
     let mut retracted: Vec<(&Entity, &TreeReference)> = Vec::new();
     for claim in claims {
