@@ -218,8 +218,8 @@ async fn it_answers_afresh_where_one_entity_costs_them_all() -> Result<()> {
     Ok(())
 }
 
-/// Beside an open node, a rule reads 2,000 facts and gives a row for two of
-/// them. A change of two of the facts costs what asking for two costs, once
+/// Beside an open leaf, a rule reads 2,000 facts and gives a row for three
+/// of them. A change of those costs what asking for three costs, once
 /// one whole answer has been counted, and not the 2,000.
 #[dialog_common::test]
 async fn it_asks_for_a_few_where_the_whole_reads_much() -> Result<()> {
@@ -237,45 +237,59 @@ async fn it_asks_for_a_few_where_the_whole_reads_much() -> Result<()> {
         changes.associate(the.parse()?, note, is, Cardinality::Many);
         Ok(())
     };
+    // A leaf of few entries, which is all of the tree there is yet.
+    let mut few = Changes::new();
+    for at in 0..8 {
+        put(&mut few, "note/text", at, "text")?;
+    }
+    commit(few).await?;
+    let leaf = branch.revision().context("a revision")?;
+    let leaf = Entity::from_node(leaf.tree.hash())?;
+
+    let entry = json!({
+        "assert": "tree/entry",
+        "where": { "of": var("node"), "entry": var("a"), "state": var("z") }
+    });
+    let looked = read("look/open", "entity:", "look", "node");
+    let below = rule("seen/both", vec![looked, entry]);
     let mut facts = Changes::new();
     let flags = rule("seen/both", vec![read("note/flag", "text:", "a", "z")]);
-    for rule in [entries("seen/both"), without(flags, told())] {
+    for rule in [below, without(flags, told())] {
         serde_json::from_value::<DeduceDescriptor>(rule)?
             .compile()?
             .assert(&mut facts);
     }
     for at in 0..2000 {
         put(&mut facts, "note/flag", at, "up")?;
-        if at > 1 {
+        if at > 2 {
             put(&mut facts, "note/told", at, "yes")?;
         }
     }
-    commit(facts).await?;
-    let revision = branch.revision().context("a revision")?;
-    let root = Entity::from_node(revision.tree.hash())?;
-    let mut look = Changes::new();
     let looked = "look:1".parse::<Entity>()?;
     let the = "look/open".parse()?;
-    look.associate(the, looked, Value::Entity(root), Cardinality::Many);
-    commit(look).await?;
+    facts.associate(the, looked, Value::Entity(leaf), Cardinality::Many);
+    commit(facts).await?;
 
     let mut held = Held::new(&branch, every("seen/both")?);
     held.live = held.live.counting();
     held.poll(&branch, &session).await?;
+    assert!(held.things.len() > 3, "the leaf's entries are among them");
     let mut read = Vec::new();
     for round in 0..3 {
         let mut change = Changes::new();
-        put(&mut change, "note/flag", 0, &format!("{round}"))?;
-        put(&mut change, "note/flag", 1, &format!("{round}"))?;
+        for at in 0..3 {
+            put(&mut change, "note/flag", at, &format!("{round}"))?;
+        }
         commit(change).await?;
         let before = held.live.rows_read().context("counted")?;
         let polled = held.poll(&branch, &session).await?;
         read.push((polled, held.live.rows_read().context("counted")? - before));
     }
-    let [(first, _), (second, few), (third, again)] = read[..] else {
+    let [(first, whole), (second, few), (third, again)] = read[..] else {
         panic!("three rounds");
     };
     assert_eq!((first, second, third), ((2, 0), (2, 1), (2, 2)));
-    assert!(few < 1000 && again < 1000, "{few} and {again} rows read");
+    assert!(whole > 4000, "{whole} rows read");
+    assert!(few < 400 && again < 400, "{few} and {again} rows read");
     Ok(())
 }
