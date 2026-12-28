@@ -376,7 +376,7 @@ impl Keyed {
             &analyzer,
             &format!(
                 "{LISTED} (concept :list/keys :the app.list/keys :as any)
-                 (assert (?l :list/keys {{:rows [{view}) (?l :list/name _))
+                 (rule (deduce (?l :list/keys {{:rows [{view}) (?l :list/name _))
                  (select (list:1 :list/keys ?v))"
             ),
         );
@@ -427,9 +427,9 @@ impl Keyed {
 /// that one goes. In a set it was the greatest (#1561).
 #[dialog_common::test]
 async fn it_shows_the_least_key_of_a_member_under_two() -> Result<()> {
-    let set = "... (distinct {:of ?t :key ?k})]}) (?l :list/item {?k ?t}";
-    let keyed = "... {?k {:of ?t :key ?k}}]}) (?l :list/item {?k ?t}";
-    let inside = "... (distinct {:name ?n :in [... (distinct {:of ?t :key ?k})]})]})
+    let set = "... (distinct {:of ?t :key ?k})]})) (?l :list/item {?k ?t}";
+    let keyed = "... {?k {:of ?t :key ?k}}]})) (?l :list/item {?k ?t}";
+    let inside = "... (distinct {:name ?n :in [... (distinct {:of ?t :key ?k})]})]}))
         (?l :list/item {?k ?t}) (?t :todo/title ?n";
     for [first, second] in [["a", "b"], ["b", "a"]] {
         let mut opened = Notebook::open_branches(&["here", "there"])

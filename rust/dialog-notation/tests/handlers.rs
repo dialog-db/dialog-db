@@ -119,7 +119,7 @@ fn it_refuses_a_misspelled_or_undeclared_handler_in_a_view() -> Result<()> {
         let refusals = refused(&format!("{CLAIMS}\n{view}"))?;
         assert!(
             refusals.iter().any(|error| matches!(error,
-                Error::Refused(why) if why.contains("item/nothing!") && why.contains("no claim in the channel"))),
+                Error::Refused(why) if why.contains("item/nothing!") && why.contains("no concept in the channel"))),
             "{view}: {refusals:?}"
         );
     }
@@ -187,7 +187,7 @@ fn it_refuses_an_undeclared_command_in_the_primitive_form_of_a_view() -> Result<
     let refusals = refused(&primitive("item/nothing!"))?;
     assert!(
         refusals.iter().any(|error| matches!(error,
-            Error::Refused(why) if why.contains("item/nothing!") && why.contains("no claim in the channel"))),
+            Error::Refused(why) if why.contains("item/nothing!") && why.contains("no concept in the channel"))),
         "{refusals:?}"
     );
     Ok(())

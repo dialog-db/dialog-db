@@ -41,9 +41,11 @@ async fn it_refuses_a_rule_about_syntax_of_another_layer() -> Result<()> {
     let form = "(?f :syntax-form `(app/buy ?i)";
     for layer in [":session", ":channel", "?layer", "_", "layer:other"] {
         for rule in [
-            format!("(assert {head}) {form} :in {layer}))"),
-            format!("(assert {head} :in {layer}) {form}))"),
-            format!("(assert {head}) {form}) (unless (?f :syntax-expansion* _ :in {layer})))"),
+            format!("(rule (deduce {head})) {form} :in {layer}))"),
+            format!("(rule (deduce {head} :in {layer})) {form}))"),
+            format!(
+                "(rule (deduce {head})) {form}) (unless (?f :syntax-expansion* _ :in {layer})))"
+            ),
         ] {
             let refused = driven::expanded(&[&rule], "(app/buy item:1)").await;
             let error = match refused {

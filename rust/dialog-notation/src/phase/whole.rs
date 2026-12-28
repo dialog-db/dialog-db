@@ -136,7 +136,7 @@ impl Write<'_> {
     /// which no claim is written.
     fn unknown(&self, name: &str, concept: &Claim, read: &Read) -> Option<Mistyped> {
         let mut why =
-            "no claim says which members the relation it is read through gives it".to_string();
+            "no concept says which members the relation it is read through gives it".to_string();
         if !self.retracted {
             // Of a record inside the one it concludes, or what a pattern of
             // it leaves, the definitions are not asked.
@@ -169,7 +169,7 @@ impl Write<'_> {
                 .and_then(|known| written_claim(concept, &known, read))
                 .map(|claim| {
                     let used = super::claim::used_by(&claim);
-                    format!("write a claim for the relation before its rule, `{claim}`{used}")
+                    format!("write a concept for the relation before its rule, `{claim}`{used}")
                 });
             let ways: Vec<String> = way.into_iter().chain(claim).collect();
             if !ways.is_empty() {
@@ -221,11 +221,11 @@ impl Write<'_> {
         let takes = self.takes.form();
         match self.retracted {
             true => format!(
-                "retracts ?{name} whole, where its claim takes {takes}: {why}; read the record \
-                 through the claim it is retracted from, `{}`",
+                "retracts ?{name} whole, where its concept takes {takes}: {why}; read the record \
+                 through the concept it is retracted from, `{}`",
                 self.form
             ),
-            false => format!("writes ?{name} whole, where its claim takes {takes}: {why}"),
+            false => format!("writes ?{name} whole, where its concept takes {takes}: {why}"),
         }
     }
 
@@ -244,8 +244,8 @@ impl Write<'_> {
             None => format!("read ?{variable} without `option`"),
         };
         format!(
-            "writes the member `:{name}` from ?{variable}, which may be missing, and the claim \
-             requires it: type it `:{name} (option {})` in the claim, or {kept}",
+            "writes the member `:{name}` from ?{variable}, which may be missing, and the concept \
+             requires it: type it `:{name} (option {})` in the concept, or {kept}",
             kind.form()
         )
     }
@@ -406,16 +406,18 @@ impl Why {
         };
         match self {
             Why::Unnamed(name) => format!(
-                "a record read so may have the member `:{name}`, which the claim does not name"
+                "a record read so may have the member `:{name}`, which the concept does not name"
             ),
             Why::May(name) => {
-                format!("a record read so may lack the member `:{name}`, which the claim requires")
+                format!(
+                    "a record read so may lack the member `:{name}`, which the concept requires"
+                )
             }
             Why::Lacks(name) => {
-                format!("a record read so has no member `:{name}`, which the claim requires")
+                format!("a record read so has no member `:{name}`, which the concept requires")
             }
             Why::Other(name, held) | Why::Open(name, held) => format!(
-                "the member `:{name}` of a record read so is {held}, and the claim's is {}",
+                "the member `:{name}` of a record read so is {held}, and the concept's is {}",
                 takes(name)
             ),
             Why::No(held) => format!("it is {held}, which is no record"),
