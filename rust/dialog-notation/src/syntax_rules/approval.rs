@@ -200,7 +200,7 @@ pub(super) fn claims(form: &Syntax) -> Vec<&Syntax> {
     let mut found = Vec::new();
     let mut open = vec![form];
     while let Some(part) = open.pop() {
-        let is_claim = part.applies() == Some("claim");
+        let is_claim = part.applies() == Some("concept");
         if is_claim && (names(part) || Claim::read(part).is_ok_and(|of| of.the == APPROVED_WITH)) {
             found.push(part);
         }

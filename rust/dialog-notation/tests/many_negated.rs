@@ -196,7 +196,7 @@ async fn it_drops_the_same_of_every_two_number_types() -> Result<()> {
         for (named, named_is) in HELD {
             for many in ["", "*"] {
                 let rules = format!(
-                    "(concept :u/n{many} :the xyz.u/n :as {row}) (concept :u/m{many} :the xyz.u/m :as {named})
+                    "(concept :u/n :the xyz.u/n :as {row}) (concept :u/m :the xyz.u/m :as {named})
                      (concept :u/k :the xyz.u/k :as any) (concept :u/r :the xyz.u/r :as any)
                      (concept :u/s :the xyz.u/s :as any) (rule (deduce (?x :u/r* ?v)) (?x :u/m{many} ?v))
                      (rule (deduce (?x :u/s* ?v)) (?x :u/m{many} ?v) (?x :u/k* ?v))"

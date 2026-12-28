@@ -73,7 +73,7 @@ fn entities(rows: &[String]) -> BTreeSet<String> {
 
 async fn compared(word: &str, many: &str) -> Result<Vec<String>> {
     let mut document = format!(
-        "(concept :x/typed{many} :the nb.x/n :as {word}) (concept :x/all{many} :the nb.x/n :as any)\n\
+        "(concept :x/typed :the nb.x/n :as {word}) (concept :x/all :the nb.x/n :as any)\n\
          (concept :x/is :the nb.x/is :as boolean)\n"
     );
     let mut asked = Vec::new();

@@ -14,6 +14,58 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
+
+For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
+[#2247](https://github.com/dialog-db/dialog-db/issues/2247).
+
+```clj
+(concept :todo/title :the app.todo/title :as text)
+(concept :todo/seen :the app.todo/seen :as boolean)
+(concept :todo/new :the app.todo/new :as text)
+(concept :todo/see :the app.todo/see :as {:item entity})
+
+(rule (deduce (?item :todo/new ?title))
+  (?item :todo/title ?title)
+  (unless (?item :todo/seen true)))
+
+(rule (_ :todo/see! {:item ?item})
+  (?item :todo/title _)
+  (assert (?item :todo/seen true)))
+```
+
+A `concept` declares a relation: its short name, the attribute its facts are kept
+under and the type of its value. A `rule` has conditions. With a `deduce` it
+concludes a fact while they hold; with an `assert` or a `retract` it writes when they
+come to hold. Its parts stand in any order.
+
+What this changes for you:
+
+- **Refused**, as any word that is none: `(claim …)`, `(effect …)`, and
+  `(concept (?t :a/b ?x) premise…)`.
+- **Refused**, showing the rule it was: `(assert HEAD premise…)`, which is
+  `(rule (deduce HEAD) premise…)`. `(assert FACT)` stores the fact, wherever it is.
+- A rule may hold several `deduce`s, and is then as many rules, one a conclusion. One
+  that has a `deduce` beside an `assert` or a `retract` is refused, and so is one with
+  no condition: `(assert FACT)` stores what always holds.
+- **Refused** as well are the older spellings of a claim: its name applied to its
+  type, `(claim (:todo/title text) :app.todo/title)`, a star on its name, and a
+  keyword after `:the`. A use still says the star, `:todo/tag*`.
+- A macro gives a concept with `:syntax-concept*`, before `:syntax-claim*`.
+- The codes `claim-layer` and `bang-claim` are `concept-layer` and `bang-concept`,
+  and `claimless-concept` is `undeclared-conclusion`.
+- `python3 scripts/rename-words.py PATH…` rewrites documents, and the notation in
+  programs and in Markdown. It rewrites the older spellings too and lists what it
+  leaves. It may be run again.
+- `claim-one`, `claim-many`, `claim-max` and `claim-min` stay, and so do the names
+  of the Rust API.
+
+Why: "concept" was the word for two things, and "claim" named neither what it
+declares nor what it is for. An `assert` stored a fact in one place and held it for a
+while in another, and the two kinds of rule had two words that said nothing of what
+they share. Now `assert` always stores, and what a rule concludes says which kind it
+is.
+
 ### Breaking: a definition is uninstalled, and `retract` takes facts alone
 
 [#2208](https://github.com/dialog-db/dialog-db/pull/2208), for [#1774](https://github.com/dialog-db/dialog-db/issues/1774).
@@ -7931,42 +7983,42 @@ Why: which numbers are equal does not depend on what else a rule reads.
   to run. A stored rule that joins two such reads no longer answers for a
   number they read differently.
 
-### Breaking: a write in the primitive form is held to the claim of its relation
+### Breaking: a write in the primitive form is held to the concept of its relation
 
 [#1874](https://github.com/dialog-db/dialog-db/pull/1874), for [#1296](https://github.com/dialog-db/dialog-db/issues/1296).
 
 `(:memory claim-one {:the :xyz.c/t :of c:5 :is 7})` stored a 7 under a relation
-claimed `text`, where `(c:5 :c/t 7)` is refused. A read by the claim did not
+declared `text`, where `(c:5 :c/t 7)` is refused. A read by its name did not
 answer it, and a read by `any` answered it alone.
 
 What this changes for you:
 
-- A value that no claim of the relation takes is refused at the check in the
-  primitive form too, in a fact, a rule's head, an effect and a command, and the
-  document writes nothing. Where several claims are of one relation, one that
-  takes the value is enough. An entry of a collection is of the claims of its
+- A value that no concept of the relation takes is refused at the check in the
+  primitive form too, in a fact, a `deduce`, a rule that writes and a command, and the
+  document writes nothing. Where several concepts are of one relation, one that
+  takes the value is enough. An entry of a collection is of the concepts of its
   whole attribute, `:xyz.c.k/a`, and of the collection's, `:xyz.c.k`.
 - A write in the primitive form beside a premise in a relation's own name gets
   the verdict it gets in its own name. In a rule in the primitive form
   throughout, a keyword or an entity goes into a listing, as the form does not
   say which it is.
-- A variable read as any value, `:is ?x`, and written into a typed claim is
+- A variable read as any value, `:is ?x`, and written into a typed relation is
   refused as `Error::Mistyped`. Read it by its type, `:is (text ?x)`. This holds
   for a write in the relation's own name too, where the premise is in the
   primitive form.
-- A relation that no claim is written for, and one claimed `any`, take every
-  value as before. So does a `retract`: a value stored against its claim is taken
+- A relation that no concept is written for, and one declared `any`, take every
+  value as before. So does a `retract`: a value stored against its concept is taken
   back in the primitive form.
 
-- `check_on` and `check_forms_on` look up the claims the database holds of each
+- `check_on` and `check_forms_on` look up the concepts the database holds of each
   relation a document names in the primitive form, beside the names it uses, so
   the verdict does not turn on what else the document says or what the session
-  read before. Such a claim gives the document no name, and
-  `Checked::taken` does not list it. What is stored under a relation and claims
+  read before. Such a concept gives the document no name, and
+  `Checked::taken` does not list it. What is stored under a relation and declares
   another is set aside, `Aside::Elsewhere`. What a rule about syntax writes in
   the primitive form is held to what the document asked for and the session
   was told, and asks for nothing itself: a warning names each relation written
-  so that no claim is known of. A document with no primitive form
+  so that no concept is known of. A document with no primitive form
   asks for nothing more.
 
 Why: what the check accepts has to be answered by the reads of its relation.
@@ -21084,6 +21136,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **The renamed words** (#2130, #2247). A fact, a rule and an effect that an unreleased build
+  stored go on working: none holds the word. A macro keeps its template as it was
+  written. One that writes an older word is refused where it is used, and one that
+  gave a claim gives nothing: define it again, and retract the old one. Short names
+  are kept under `dialog.concept/value` and no longer `dialog.claim/value`, so apply
+  a document that declares them again. No release has stored either, and nothing is
+  rewritten.
 - **A record with a member such as `Bad` or `tags*`** that an older release or
   a peer stored is kept and read as before; nothing is rewritten. No claim of
   this release can declare the member, so it is read through a claim typed

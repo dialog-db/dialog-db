@@ -1016,7 +1016,7 @@ async fn it_stores_no_unsaved_claim_of_a_closed_session_or_one_taken_back() -> R
     let anew = check_on(&Analyzer::new()?, branch, &reads(500), session).await?;
     let refused: Vec<_> = anew.refusals().map(|said| &*said.message).collect();
     assert!(
-        matches!(refused[..], [said] if said.contains("no claim declares")),
+        matches!(refused[..], [said] if said.contains("no concept declares")),
         "{refused:?}"
     );
 
