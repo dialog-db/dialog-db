@@ -563,6 +563,61 @@ async fn an_upgrade_installs_no_rule_uninstalled_before_it() -> Result<()> {
     Ok(())
 }
 
+/// An uninstall holds whatever is stored beside the rule's own body, and takes
+/// it: bytes that are no rule, and the body of another rule, which stays
+/// installed where it belongs with every fact of it.
+#[dialog_common::test]
+async fn an_uninstall_takes_what_is_beside_a_rule_and_leaves_other_rules() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let name = "salary_from_bonus";
+    let rule = DeductiveRule::decode(&source_from_main(name)).map_err(anyhow::Error::msg)?;
+    let own = Value::Bytes(rule.encode());
+    let mut spelled = serde_json::to_value(&rule)?.to_string();
+    spelled = spelled.replace("org/bonus", "org/award");
+    let other: DeductiveRule = serde_json::from_str(&spelled)?;
+    assert_ne!(other.this(), rule.this());
+    let copied = Value::Bytes(other.encode());
+    for (at, beside) in [
+        ("bytes", Value::Bytes(b"no rule".to_vec())),
+        ("another", copied),
+    ] {
+        let branch = repo.branch(at).open().perform(&operator).await?;
+        for rule in [&rule, &other] {
+            let installs = branch.transaction().assert(rule);
+            installs.commit().publish().perform(&operator).await?;
+        }
+        branch.refresh(&operator).await?;
+        let stray = statement("dialog.rule/source", &rule.this(), beside.clone());
+        install(&branch, &operator, vec![stray]).await?;
+        let bodies = stored(&branch, &operator, "dialog.rule/source", &rule.this()).await?;
+        assert_eq!(bodies.len(), 2, "{at}");
+        let mut held = Vec::new();
+        for the in index_attrs() {
+            held.push(stored(&branch, &operator, the.as_str(), &other.this()).await?);
+        }
+
+        uninstall(&branch, &operator, &rule.this()).await?;
+        let bodies = stored(&branch, &operator, "dialog.rule/source", &rule.this()).await?;
+        assert_eq!(bodies, [own.clone()], "{at}");
+        let mut left = Vec::new();
+        for the in index_attrs() {
+            let of = stored(&branch, &operator, the.as_str(), &rule.this()).await?;
+            assert!(of.is_empty(), "{at}: {the}");
+            left.push(stored(&branch, &operator, the.as_str(), &other.this()).await?);
+        }
+        assert_eq!(left, held, "{at}");
+        let alice: Entity = "id:alice".parse()?;
+        for (relation, pays) in [("org/bonus", vec![]), ("org/award", vec![700])] {
+            let paid = unsigned(relation, &alice, 700, Cardinality::Many);
+            commit(&branch, &operator, paid).await?;
+            let read = salary(&branch, &operator, &alice, "many").await?;
+            assert_eq!(read, pays, "{at}: {relation}");
+        }
+    }
+    Ok(())
+}
+
 /// A commit that takes one of a rule's index facts and leaves others, as to
 /// clear one a peer wrote, uninstalls nothing: the body the previous release
 /// stored stays, and the upgrade installs it.

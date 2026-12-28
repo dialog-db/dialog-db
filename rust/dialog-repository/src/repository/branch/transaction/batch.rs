@@ -2276,9 +2276,9 @@ where
         ))
         .await?;
     }
-    let uninstalled = withdraw::uninstalled_rules(&changes);
+    let mut uninstalled = withdraw::uninstalled_rules(&changes);
     if !uninstalled.is_empty() {
-        Box::pin(withdraw::withdraw_uninstalled_rules(
+        uninstalled = Box::pin(withdraw::withdraw_uninstalled_rules(
             &view.to_source(),
             &uninstalled,
             &mut changes,
@@ -2348,6 +2348,7 @@ where
         Box::pin(withdraw::settle_retracted_rules(
             &view.to_source(),
             &retracted,
+            &uninstalled,
             &mut changes,
             env,
         ))
