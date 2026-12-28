@@ -1,6 +1,6 @@
 //! A claim is refused beside another of its name where a value written for
 //! the one can be taken for the other's (#1187): nothing would say which it is
-//! of. The earlier claim is taken back first, by `(retract claim:…)`. What a
+//! of. The earlier claim is taken back first, by `(uninstall claim:…)`. What a
 //! peer claimed is said, and refuses nothing.
 //!
 //! Every scenario that stores runs on the volatile and the filesystem
@@ -8,7 +8,7 @@
 
 use anyhow::{Result, anyhow};
 use dialog_corpus::Changes;
-use dialog_notation::apply::Writer;
+use dialog_notation::apply::{ApplyError, Writer};
 use dialog_notation::phase::claim::Type;
 use dialog_notation::{
     Analyzer, Declaration, Error, StoredClaim, Syntax, apply, check_forms_on, check_on, compiler,
@@ -40,7 +40,7 @@ fn declared(text: &str) -> Result<(StoredClaim, Type)> {
 
 /// The line that takes the claim `text` back.
 fn taking_back(text: &str) -> Result<String> {
-    Ok(format!("(retract {})", declared(text)?.0.this))
+    Ok(format!("(uninstall {})", declared(text)?.0.this))
 }
 
 fn refusals(checked: &dialog_notation::Checked) -> Vec<Error> {
@@ -159,6 +159,18 @@ fn it_refuses_a_claim_a_written_value_could_not_be_told_from() -> Result<()> {
     Ok(())
 }
 
+/// That `refused` is a document which takes back a claim that is out already.
+fn not_installed(refused: &anyhow::Error) -> Result<()> {
+    match refused.downcast_ref() {
+        Some(ApplyError::Refused(refused))
+            if matches!(refused.refusal, Some(Error::NotInstalled(_))) =>
+        {
+            Ok(())
+        }
+        _ => Err(anyhow!("{refused:?}")),
+    }
+}
+
 /// A replica, and what its author writes on it.
 struct Desk<'a, E> {
     branch: &'a Branch,
@@ -255,18 +267,17 @@ async fn a_claim_taken_back<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
     Ok(())
 }
 
-/// A document kept in a file is evaluated many times: the line that takes the
-/// first claim back is no error where that claim is out already, in the session
-/// that took it out as in a later one, and the name means the other claim after
-/// each. So is a document that keeps every line it ever had.
+/// A document kept in a file is evaluated many times. One that keeps the first
+/// claim and has the line below it means the other claim each time, in the
+/// session that evaluated it as in a later one. One with the line alone is
+/// refused where that claim is out already, writes nothing, and is taken once
+/// the line is left out.
 async fn a_document_evaluated_again<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
     let back = taking_back(NATURAL)?;
     for (at, later) in [INTEGER, WIDER].into_iter().enumerate() {
         for (nth, text) in [
-            format!("{back} {later}"),
-            format!("{later} {back}"),
             format!("{NATURAL} {back} {later}"),
-            back.clone(),
+            format!("{NATURAL} {later} {back}"),
         ]
         .into_iter()
         .enumerate()
@@ -276,15 +287,30 @@ async fn a_document_evaluated_again<E: Writer>(mut desk: Desk<'_, E>) -> Result<
             for round in 0..4 {
                 let case = format!("{text}, round {round}");
                 desk.quietly(&text).await?;
-                if text == back {
-                    desk.quietly(later).await?;
-                }
                 desk.quietly(&format!("(assert (e:{at}{nth}{round} :k/a -1))"))
                     .await
                     .map_err(|error| error.context(case))?;
                 if round == 1 {
                     desk.reopen()?;
                 }
+            }
+            desk.quietly(&taking_back(later)?).await?;
+        }
+        for text in [format!("{back} {later}"), format!("{later} {back}")] {
+            desk.reopen()?;
+            desk.quietly(NATURAL).await?;
+            desk.quietly(&text).await?;
+            for anew in [false, true] {
+                if anew {
+                    desk.reopen()?;
+                }
+                let head = desk.branch.revision();
+                let written = format!("{text} (assert (e:1 :k/a -1))");
+                let refused = desk.submit(&written).await.expect_err("it is out");
+                not_installed(&refused)?;
+                assert_eq!(desk.branch.revision(), head, "nothing is written: {text}");
+                desk.quietly(&format!("{later} (assert (e:1 :k/a -1))"))
+                    .await?;
             }
             desk.quietly(&taking_back(later)?).await?;
         }
@@ -509,10 +535,12 @@ async fn it_reads_the_claim_that_stands_on_a_replica_that_synced() -> Result<()>
         .await?;
     there.reopen()?;
     there.quietly("(assert (e:3 :k/a -3))").await?;
-    // The document that took it back is evaluated there too.
-    there
-        .quietly(&format!("{} {WIDER}", taking_back(NATURAL)?))
-        .await?;
+    // The claim is out there too, so the document that took it back is refused.
+    let refused = there
+        .submit(&format!("{} {WIDER}", taking_back(NATURAL)?))
+        .await
+        .expect_err("it is out");
+    not_installed(&refused)?;
     there.quietly(WIDER).await?;
     Ok(())
 }

@@ -458,7 +458,9 @@ async fn it_reads_a_retracted_concepts_relation_through_a_branch() -> Result<()>
     assert_eq!(rules.len(), 1, "{rules:?}");
     let (rows, _) = notebook.submit(CIRCLE).await?;
     assert!(rows.is_empty(), "{rows:?}");
-    notebook.submit(&format!("(retract {})", rules[0])).await?;
+    notebook
+        .submit(&format!("(uninstall {})", rules[0]))
+        .await?;
     notebook
         .submit("(assert (p:2 :x/pair {:a 5 :b 5}))")
         .await?;
@@ -475,7 +477,7 @@ async fn it_takes_a_write_of_a_concept_defined_and_retracted_in_one_document() -
     let mut notebook = notebook(&[]).await?;
     let rules = identities(PAIR);
     notebook
-        .submit(&format!("{PAIR}\n(retract {})", rules[0]))
+        .submit(&format!("{PAIR}\n(uninstall {})", rules[0]))
         .await?;
     notebook
         .submit("(assert (p:2 :x/pair {:a 5 :b 5}))")

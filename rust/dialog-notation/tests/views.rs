@@ -17,7 +17,7 @@ use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Core, Relations};
 use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, Error, Segment, Step, Syntax};
-use dialog_query::{AttributeStatement, Cardinality};
+use dialog_query::{AttributeStatement, Cardinality, DeductiveRule};
 
 #[path = "support/session.rs"]
 mod session;
@@ -185,7 +185,15 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
         .filter_map(|step| match step {
             Step::Induce(rule) => Some(format!("induce {}", rule.this())),
             Step::Deduce(rule) => Some(format!("deduce {}", rule.this())),
-            Step::Shaped(shaped) => Some(format!("shaped {shaped:?}")),
+            Step::Shaped(shaped) => {
+                // The rules it is stored as by their entities: a compiled
+                // rule holds variables numbered as it was compiled.
+                let stored: Vec<_> = shaped.stored.iter().map(DeductiveRule::this).collect();
+                let mut shape = (**shaped).clone();
+                shape.stored.clear();
+                shape.source = None;
+                Some(format!("shaped {shape:?} stored {stored:?}"))
+            }
             _ => None,
         })
         .collect())
@@ -1006,34 +1014,31 @@ async fn it_says_which_whole_record_a_handler_sends() -> Result<()> {
     Ok(())
 }
 
-/// A view read under `unless` is refused by the premise as it is written.
+/// A view read under `unless` is a filter as any relation is: the page is
+/// there where the other view concludes nothing.
 #[dialog_common::test]
-async fn it_quotes_a_view_read_under_unless_as_it_is_written() -> Result<()> {
+async fn it_filters_by_a_view_read_under_unless() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let documents = [
         "(claim :page/title :the xyz.page/title :as text)
+         (claim :page/draft :the xyz.page/draft :as boolean)
          (claim :page/part :the xyz.page/part :as {:html any :title text})
          (claim :page/bare :the xyz.page/bare :as {:html any})",
-        "(assert (?page :page/part {:html [:p ?title] :title ?title}) (?page :page/title ?title))",
+        "(assert (?page :page/part {:html [:p ?title] :title ?title})
+           (?page :page/title ?title) (?page :page/draft true))",
+        "(view/html (?page :page/bare ?bare) (?page :page/title ?title)
+           (unless (?page :page/part _)) (?bare = [:p ?title]))",
+        r#"(assert (page:1 :page/title "Milk" :page/draft true))
+           (assert (page:2 :page/title "Eggs" :page/draft false))"#,
     ];
     for document in documents {
         notebook.submit(document).await?;
     }
-    let negated = "(unless (?page :page/part ?part))";
-    let view = format!(
-        "(view/html (?page :page/bare ?bare) (?page :page/title ?title) {negated}
-           (?bare = [:p ?title]))"
-    );
-    let Err(refused) = notebook.submit(&view).await else {
-        anyhow::bail!("a view read under `unless` is accepted");
-    };
-    assert!(
-        matches!(
-            refused.downcast_ref::<Error>(),
-            Some(Error::Shape(ShapeError::Filtered { premise, .. })) if premise == negated
-        ),
-        "{refused:?}"
-    );
+    let (rows, _) = notebook
+        .submit("(select (?page :page/bare {:html ?html}))")
+        .await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("Eggs"), "{rows:?}");
     Ok(())
 }
 

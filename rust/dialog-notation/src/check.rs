@@ -16,6 +16,7 @@ use crate::diagnostic::REFIRES;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
 use crate::phase::claim::respelled;
+use crate::phase::document::UNINSTALL;
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{CONCEPT, Parameters, WHILE};
 #[cfg(feature = "repository")]
@@ -148,7 +149,7 @@ impl Checked {
         self.refusals().next().is_none()
             && self.declarations.iter().any(claims)
             && self.steps.iter().all(|step| match step {
-                Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) => true,
+                Step::Query(_) | Step::Subscribed(_) => true,
                 Step::Relate(said) => crate::claimed::of_claim(said).is_some(),
                 _ => false,
             })
@@ -319,14 +320,15 @@ impl Checked {
 
     /// Which definitions of the document a later form of it retracts by
     /// their rules' entities, in the order written ([`Retracted`]). A rule
-    /// one form defines, a second retracts and a third writes again stands;
-    /// as it is installed where it is first written, its retraction is put
-    /// before that.
+    /// one form defines, a second uninstalls and a third writes again stands.
+    /// It is installed where it is first written, so what uninstalls it before
+    /// that is put first, and what uninstalls it after, which takes nothing but
+    /// what the document wrote and writes again, is left out.
     fn retracted(&mut self) -> Retracted {
         // Each rule the document retracts after it defines it last, with
         // the forms that retract it and those that define it.
         let mut taken: BTreeMap<Entity, (BTreeSet<usize>, BTreeSet<usize>)> = BTreeMap::new();
-        let mut standing = BTreeSet::new();
+        let mut standing = BTreeMap::new();
         for (step, retracts) in self.steps.iter().zip(&self.step_forms) {
             let Step::Unrule(rule) = step else {
                 continue;
@@ -346,7 +348,7 @@ impl Checked {
                 .chain(defining.iter().copied())
                 .collect();
             if written.iter().any(|at| at > retracts) {
-                standing.insert(rule.clone());
+                standing.insert(rule.clone(), written.first().copied());
             } else if !written.is_empty() {
                 let (by, _) = taken
                     .entry(rule.clone())
@@ -389,9 +391,18 @@ impl Checked {
         if !standing.is_empty() {
             let steps = std::mem::take(&mut self.steps);
             let forms = std::mem::take(&mut self.step_forms);
-            let (first, then): (Vec<_>, Vec<_>) = steps.into_iter().zip(forms).partition(
-                |(step, _)| matches!(step, Step::Unrule(rule) if standing.contains(rule)),
-            );
+            let (mut first, mut then) = (Vec::new(), Vec::new());
+            for (step, at) in steps.into_iter().zip(forms) {
+                let written = match &step {
+                    Step::Unrule(rule) => standing.get(rule).copied().flatten(),
+                    _ => None,
+                };
+                match written {
+                    Some(written) if written < at => {}
+                    Some(_) => first.push((step, at)),
+                    None => then.push((step, at)),
+                }
+            }
             (self.steps, self.step_forms) = first.into_iter().chain(then).unzip();
         }
         found
@@ -439,6 +450,16 @@ impl Checked {
                     forms.insert(place, at);
                 }
             }
+        }
+        // A view it writes takes the place of the one before it, though the
+        // document uninstalls it after: neither is in force.
+        let replaced = read.steps.iter().zip(&read.step_forms);
+        let replaced = replaced.filter_map(|(step, at)| match step {
+            Step::Shaped(view) if passed.contains(at) => Some(view.replaced.as_ref()?.this()),
+            _ => None,
+        });
+        for rule in replaced {
+            self.landing.supersede(rule);
         }
         between(
             &mut self.steps,
@@ -635,9 +656,6 @@ fn checked_without(
         checked.diagnostics.extend(refused);
         crate::relate::place(&mut steps, &mut forms, facts);
     }
-    checked
-        .diagnostics
-        .extend(unrevocable(&steps, &forms, &trees));
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
@@ -649,7 +667,6 @@ fn checked_without(
         // again keeps its clause, and one defined and then retracted
         // does not.
         stored.sort_by_key(|(origin, _, _)| *origin);
-        let mut pending = stored.into_iter().peekable();
         for (step, origin) in steps.iter().zip(&forms) {
             match step {
                 Step::Relate(said) => trial.keep_name(said),
@@ -657,21 +674,15 @@ fn checked_without(
                     trial.unname(rule);
                     trial.unclaim(rule, *origin);
                 }
+                Step::Shaped(shaped) => {
+                    if let Some(superseded) = &shaped.replaced {
+                        trial.supersede(&superseded.this());
+                    }
+                }
                 _ => {}
             }
-            if !matches!(step, Step::Revoke { .. }) {
-                continue;
-            }
-            while let Some((at, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
-                trial.keep_stored(at, &tree, rules);
-            }
-            // A rule the document defines again after retracting it
-            // stands.
-            trial.revoke(step, |rule| {
-                pending.clone().any(|(_, _, rules)| rules.contains(rule))
-            });
         }
-        for (origin, tree, rules) in pending {
+        for (origin, tree, rules) in stored {
             trial.keep_stored(origin, &tree, rules);
         }
         trial.settle_derived();
@@ -814,14 +825,7 @@ fn hold_folds(steps: &mut [Step], forms: &[usize], analyzer: &mut Analyzer) {
 
 /// The entities of the rules `steps` install on a branch.
 fn installed(steps: &[Step]) -> Vec<dialog_corpus::Entity> {
-    steps
-        .iter()
-        .filter_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this()),
-            Step::Induce(rule) => Some(rule.this()),
-            _ => None,
-        })
-        .collect()
+    steps.iter().filter_map(installs).collect()
 }
 
 /// A warning on each send the document makes of a command no rule kept
@@ -1154,6 +1158,7 @@ fn concluded(step: &Step) -> String {
     let concluded = match step {
         Step::Deduce(rule) => rule.conclusion(),
         Step::Induce(rule) => rule.conclusion(),
+        Step::Shaped(shaped) => return shaped.name.clone(),
         _ => return String::new(),
     };
     concluded
@@ -1164,10 +1169,12 @@ fn concluded(step: &Step) -> String {
         .unwrap_or_default()
 }
 
-/// The rule `step` installs, if it installs one.
+/// The rule `step` installs, if it installs one: of a shape, the one its
+/// author wrote.
 fn installs(step: &Step) -> Option<Entity> {
     match step {
         Step::Deduce(rule) => Some(rule.this()),
+        Step::Shaped(shaped) => shaped.rule().map(|rule| rule.this()),
         Step::Induce(rule) => Some(rule.this()),
         _ => None,
     }
@@ -1178,7 +1185,7 @@ fn installs(step: &Step) -> Option<Entity> {
 fn silenced(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
     for (rule, message) in analyzer.silenced() {
         let retracts = |tree: &Syntax| {
-            tree.applies() == Some("retract")
+            tree.applies() == Some(UNINSTALL)
                 && matches!(tree.operand().map(|operand| operand.items.as_slice()),
                     Some([Syntax::Constant(Value::Entity(found))]) if *found == rule)
         };
@@ -1331,42 +1338,6 @@ fn unordered(
         .collect()
 }
 
-/// A warning on each name `steps`, whose forms `forms` are, give a rule
-/// that fires on no one attribute, an `induce` with no `:on`: a revoke finds
-/// an effect by its trigger, so none finds this one by the name.
-fn unrevocable(steps: &[Step], forms: &[usize], trees: &[Syntax]) -> Vec<Diagnostic> {
-    let untriggered: BTreeSet<dialog_corpus::Entity> = steps
-        .iter()
-        .filter_map(|step| match step {
-            Step::Induce(rule) if rule.label().trigger.is_none() => Some(rule.this()),
-            _ => None,
-        })
-        .collect();
-    let named = steps.iter().zip(forms).filter_map(|(step, at)| match step {
-        Step::Relate(said)
-            if said.the.as_str() == dialog_corpus::tree::META_NAME
-                && untriggered.contains(&said.of) =>
-        {
-            Some((at, crate::relate::called(&said.is)?))
-        }
-        _ => None,
-    });
-    named
-        .map(|(at, name)| {
-            Diagnostic::warned(
-                trees.get(*at).cloned(),
-                vec![Segment::Item(*at)],
-                format!(
-                    "the rule `@name :{name}` {UNREVOCABLE}: to revoke it by `(retract (effect \
-                     <trigger> @name :{name}))`, add `:on <trigger>`, the relation it fires on, \
-                     or write it as an `effect`",
-                    UNREVOCABLE = crate::diagnostic::UNREVOCABLE
-                ),
-            )
-        })
-        .collect()
-}
-
 /// Keep under `analyzer` every shape the forms `trees` of one document
 /// define, before any of them is compiled, so that what a form means
 /// does not hang on where it is written: a select or a rule written
@@ -1388,7 +1359,6 @@ fn foresee<'t>(
             for step in steps.iter().flatten() {
                 if let Step::Shaped(shaped) = step
                     && defined.insert(shaped.name.clone())
-                    && !analyzer.stored_reading(shaped)
                 {
                     analyzer.keep_shape(shaped);
                 }
@@ -1421,11 +1391,10 @@ struct Foreseen {
 }
 
 /// The steps `tree` compiles to under `analyzer`. A select of a shaped
-/// rule's value is its subscription, and any other read or write of one
-/// is refused: nothing of a shaped rule is stored for it to read. A
-/// shaped rule is kept by `analyzer`, for the selects after it; one of
-/// a relation a rule kept on the branch reads or writes as stored is
-/// refused ([`ShapeError::Stored`](crate::view::shape::ShapeError)).
+/// rule's value is its subscription, and any other read of one reads what
+/// it is stored as, as it would any relation; a write of one is refused,
+/// since the rule is what it holds. A shaped rule is kept by `analyzer`,
+/// for the selects after it.
 /// `prior` holds the shapes kept before the document began, which a
 /// rule of it supersedes where it differs, and `foreseen` what `tree`
 /// compiles to where [`foresee`] found that already.
@@ -1443,13 +1412,10 @@ fn compiled_under(
         None => crate::compile::compiled_with(tree, analyzer.shapes())?,
     };
     let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
-    if !shaped && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes()) {
-        let instead = analyzer.shapes().get(relation).and_then(|it| it.instead());
+    if !shaped && let Some(relation) = crate::view::shape::written_by(tree, analyzer.shapes()) {
         return Err(Error::Unsupported(format!(
-            "{relation} is kept as a shape, its value structured: a select reads it alone, \
-             whole or by its fields, `(select (?s :rel ?value))`, and a rule whose head is a \
-             record reads it, `(assert (?s :name {{:part ?value}}) …)`; no other premise does yet{}",
-            instead.unwrap_or_default()
+            "{relation} is kept as a shape: the rule that defines it is what it holds, and \
+             nothing else writes it. Write what that rule reads, or define it again"
         )));
     }
     for step in &mut steps {
@@ -1461,12 +1427,6 @@ fn compiled_under(
         // supersedes it, as a document defined again does, and says so;
         // two in one document are refused where they clash. The same
         // rule again is the one kept.
-        if analyzer.stored_reading(shaped) {
-            return Err(crate::view::shape::ShapeError::Stored {
-                relation: shaped.name.clone(),
-            }
-            .into());
-        }
         if let Some(kept) = prior.get(&shaped.name)
             && !kept.same_rule(shaped)
         {
@@ -1474,7 +1434,12 @@ fn compiled_under(
                 "this rule of {} supersedes the one kept as its shape before it",
                 shaped.name
             ));
+            shaped.replaced = kept
+                .rule()
+                .filter(|rule| !shaped.stored.contains(rule))
+                .map(|rule| Box::new(rule.clone()));
         }
+        shaped.source = crate::view::synced::source(tree, shaped);
         analyzer.keep_shape(shaped);
     }
     Ok(steps)
@@ -1768,9 +1733,8 @@ fn read_forms(
             let rules = steps
                 .iter()
                 .filter_map(|step| match step {
-                    Step::Deduce(rule) if !asking.contains(origin) => Some(rule.this()),
-                    Step::Induce(rule) => Some(rule.this()),
-                    _ => None,
+                    Step::Deduce(_) if asking.contains(origin) => None,
+                    step => installs(step),
                 })
                 .collect();
             (*origin, tree, steps, rules)
@@ -1785,7 +1749,14 @@ fn read_forms(
             _ => None,
         })
         .peekable();
-    for (at, (origin, tree, steps, rules)) in kept.iter().enumerate() {
+    for (origin, tree, steps, rules) in &kept {
+        for step in steps.iter() {
+            if let Step::Shaped(shaped) = step
+                && let Some(superseded) = &shaped.replaced
+            {
+                analyzer.supersede(&superseded.this());
+            }
+        }
         if !rules.is_empty() {
             analyzer.keep_stored(*origin, tree, rules.clone());
         }
@@ -1797,11 +1768,6 @@ fn read_forms(
                 analyzer.unname(rule);
                 analyzer.unclaim(rule, *origin);
             }
-            analyzer.revoke(step, |rule| {
-                kept[at + 1..]
-                    .iter()
-                    .any(|(_, _, _, later)| later.contains(rule))
-            });
         }
     }
     for (_, said) in called {
@@ -1872,9 +1838,6 @@ fn read_forms(
         .filter(|(at, earlier)| !refused.contains(at) && !refused.contains(earlier))
         .copied()
         .collect();
-    checked
-        .diagnostics
-        .extend(unrevocable(&checked.steps, &checked.step_forms, &trees));
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
@@ -2275,6 +2238,7 @@ mod tests {
             Error::Unclaimed(_) => "unclaimed",
             Error::ReadUnmarked(_) => "read-unmarked",
             Error::OnlyOptional(..) => "only-optional",
+            Error::SharedOptional(..) => "shared-optional",
             Error::WritesOptional(..) => "writes-optional",
             Error::Unfitting(..) => "unfitting",
             Error::Forged(_) => "forged",
@@ -2311,6 +2275,7 @@ mod tests {
             Error::AttributeDomain(..) => "attribute-domain",
             Error::UnstarredPosition(..) => "unstarred-position",
             Error::ElectsOne(..) => "elects-one",
+            Error::Unranked(..) => "unranked",
             Error::ClaimLayer(..) => "claim-layer",
             Error::FormLayer(..) => "form-layer",
             Error::InNoLayer(..) => "in-no-layer",
@@ -2324,6 +2289,8 @@ mod tests {
             Error::ClaimlessConcept(..) => "claimless-concept",
             Error::RetractedPart(..) => "retracted-part",
             Error::ByName(..) => "by-name",
+            Error::Uninstalls(..) => "uninstalls",
+            Error::NotInstalled(..) => "not-installed",
             Error::Shape(_) => "shape",
             Error::Unfilled(..) => "unfilled",
             Error::StarredView(_) => "starred-view",
@@ -2350,7 +2317,6 @@ mod tests {
             Error::BlankInput(..) => "blank-input",
             Error::Untriggered(_) => "untriggered",
             Error::EntryTrigger(_) => "entry-trigger",
-            Error::SeveralTriggers(_) => "several-triggers",
             Error::Unread(_) => "unread",
             Error::Unnamed(..) => "unnamed",
             Error::Untriggerable(_) => "untriggerable",
@@ -2897,12 +2863,20 @@ mod tests {
         let plain = "(assert (?t :app.c/o ?o) (?t :b/o ?o))";
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.
-        let shape = "(assert (?t :app.c/v {:l [... #{?n}]}) (?t :b/m _) (?t :b/n ?n))";
+        let shape = "(assert (?t :app.c/v {:l [... (distinct ?n)]}) (?t :b/m _) (?t :b/n ?n))";
         let steps = |checked: &Checked, at: usize| -> Vec<String> {
             let steps = checked.steps.iter().zip(&checked.step_forms);
             let of = steps.filter(|(_, form)| **form == at);
             of.map(|(step, _)| match step {
                 Step::Deduce(rule) => rule.this().to_string(),
+                // What it is stored as is told by entity: a compiled rule
+                // numbers its variables anew each time.
+                Step::Shaped(shaped) => {
+                    let stored = shaped.stored.iter().map(|rule| rule.this().to_string());
+                    let stored: Vec<_> = stored.collect();
+                    let written = (&shaped.subject, &shaped.value, &shaped.premises);
+                    format!("{written:?} {:?} {stored:?}", shaped.parts)
+                }
                 step => format!("{step:?}"),
             })
             .collect()

@@ -125,7 +125,7 @@ async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
 }
 
 /// Waits for A2 (ranked order): electing by the listing order of a listed
-/// type `[:open :done]` rather than scalar order.
+/// type `[:open :done]`. Until then it is refused (`unranked_listing.rs`).
 #[dialog_common::test]
 #[ignore = "waits for A2 (ranked order)"]
 async fn it_elects_a_derived_attributes_cases_by_their_listing() -> Result<()> {

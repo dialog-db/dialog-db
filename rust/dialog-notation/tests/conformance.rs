@@ -83,7 +83,7 @@ const ITEMS: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
-             ... #{[:li {:data-item ?item} [:span {:class "title"} ?title]]}]))
+             ... (distinct [:li {:data-item ?item} [:span {:class "title"} ?title]])]))
 "#;
 
 /// [`ITEMS`] as the test means it: an item's row is told apart by the
@@ -123,7 +123,7 @@ const COUNTED: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:div [:p {:class "count"} (count ?item)]
-             [:ul ... #{[:li {:data-item ?item} ?title]}]]))
+             [:ul ... (distinct [:li {:data-item ?item} ?title])]]))
 "#;
 
 /// [`COUNTED`] as the test means it: the count gathers the items, each
@@ -157,7 +157,7 @@ const DATED: &str = r#"
 (view/html (app:main :app/dated ?html)
   (app:main :app/name _)
   (?item :item/dated {:title ?title :due (option ?due)})
-  (?html = [:ul ... #{[:li {:data-item ?item} ?title [:small ?due]]}]))
+  (?html = [:ul ... (distinct [:li {:data-item ?item} ?title [:small ?due]])]))
 "#;
 
 /// [`DATED`] as the test means it: an item's row stands whether or not
@@ -648,10 +648,10 @@ const BOARDS: &str = r#"
 (claim :tag/text :the app.tag/text :as text)
 (claim :board/view :the app.board/view :as any)
 (assert (?b :board/view {:name  ?bn
-                           :lists [... #{{:name  ?ln
-                                        :cards [... #{{:title ?ct
+                           :lists [... (distinct {:name  ?ln
+                                        :cards [... (distinct {:title ?ct
                                                      :items [... {?k {:text ?it :done ?id}}]
-                                                     :tags  [... #{{:tag ?gt}}]}}]}}]})
+                                                     :tags  [... (distinct {:tag ?gt})]})]})]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
@@ -1394,11 +1394,11 @@ const DEEP: &str = r#"
 (claim :n/parent :the app.n/parent :as entity)
 (claim :root/deep :the app.root/deep :as any)
 (assert (?r :root/deep {:name ?rn
-                      :kids [... #{{:name ?an
-                                  :kids [... #{{:name ?bn
-                                              :kids [... #{{:name ?cn
-                                                          :kids [... #{{:name ?dn
-                                                                      :kids [... #{{:name ?en}}]}}]}}]}}]}}]})
+                      :kids [... (distinct {:name ?an
+                                  :kids [... (distinct {:name ?bn
+                                              :kids [... (distinct {:name ?cn
+                                                          :kids [... (distinct {:name ?dn
+                                                                      :kids [... (distinct {:name ?en})]})]})]})]})]})
   (?r :n/name ?rn)
   (?a :n/parent ?r) (?a :n/name ?an)
   (?b :n/parent ?a) (?b :n/name ?bn)
@@ -1506,7 +1506,7 @@ const CALLED: &str = r#"
 (claim :list/name :the app.list/name :as text)
 (claim :board/lists :the app.board/lists :as any)
 (claim :board/page :the app.board/page :as any)
-(assert (?b :board/lists {:lists [... #{{:name ?ln}}]})
+(assert (?b :board/lists {:lists [... (distinct {:name ?ln})]})
   (?b :board/open true)
   (?l :list/board ?b) (?l :list/name ?ln))
 (assert (?b :board/page {:title ?bn :lists ?lists})
@@ -1590,10 +1590,10 @@ const RECORDS: &str = r#"
 (claim :tag/text :the app.tag/text :as text)
 (claim :board/view :the app.board/view :as any)
 (assert (?b :board/view {:name  ?bn
-                       :lists [... #{{:name  ?ln
-                                    :cards [... #{{:title ?ct
-                                                 :items [... #{{:text ?it}}]
-                                                 :tags  [... #{{:tag ?gt}}]}}]}}]})
+                       :lists [... (distinct {:name  ?ln
+                                    :cards [... (distinct {:title ?ct
+                                                 :items [... (distinct {:text ?it})]
+                                                 :tags  [... (distinct {:tag ?gt})]})]})]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
   (?c :card/list ?l)  (?c :card/title ?ct)
@@ -1612,7 +1612,7 @@ const RECORD_LEVELS: &[Level] = &[
 
 /// Each change to the boards of records, and the value the rule means after:
 /// two items of one card and two tags are each two rows, never their
-/// product. A row written as a record, `[... #{{:name ?ln :cards …}}]`,
+/// product. A row written as a record, `[... (distinct {:name ?ln :cards …})]`,
 /// keeps its fields in the order written.
 const RECORDS_STEPS: [(&str, &str, &str); 5] = [
     (
@@ -1667,7 +1667,7 @@ const OWNED: &str = r#"
 (claim :item/owner :the app.item/owner :as entity)
 (claim :item/text :the app.item/text :as text)
 (claim :board/mine :the app.board/mine :as any)
-(assert (?b :board/mine {:owner ?n :items [... #{{:text ?it}}]})
+(assert (?b :board/mine {:owner ?n :items [... (distinct {:text ?it})]})
   (?b :board/owner ?o) (?o :user/name ?n)
   (?i :item/owner ?o) (?i :item/text ?it))
 "#;

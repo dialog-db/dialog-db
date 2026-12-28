@@ -472,9 +472,9 @@ fn claims(tree: &Syntax, words: &Words) -> Vec<Syntax> {
     }
 }
 
-/// The entity of the claim `tree` retracts, `(retract claim:…)`, where it does.
+/// The entity of the claim `tree` takes back, `(uninstall claim:…)`, where it does.
 fn retracted_claim(tree: &Syntax) -> Option<String> {
-    let retracts = matches!(tree.applies(), Some("retract" | crate::compile::UNRULED));
+    let retracts = matches!(tree.applies(), Some(UNINSTALL | crate::compile::UNRULED));
     let [Syntax::Constant(dialog_corpus::Value::Entity(of))] =
         tree.operand().filter(|_| retracts)?.items.as_slice()
     else {
@@ -1126,6 +1126,47 @@ fn equated_right(tree: &Syntax) -> Syntax {
     }
 }
 
+/// The premises of the form `tree`: a select's items, its head among them, and
+/// what a rule, an effect or a view reads. `None` of a form that reads nothing.
+fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Vec<Syntax>> {
+    let operand = tree.operand()?;
+    let premises: Vec<Syntax> = match tree.word() {
+        Some("select") => operand.items.clone(),
+        Some(WHILE | "deduce" | "induce") if operand.items.first().is_some_and(is_fact) => {
+            operand.items.get(1..).unwrap_or_default().to_vec()
+        }
+        // An effect's head is a premise, and so is each part of its
+        // body but its attributes and its writes, `(assert …)` and
+        // `(retract …)`.
+        Some(EFFECT) if operand.items.first().is_some_and(is_fact) => {
+            let (head, mut rest) = operand.items.split_first()?;
+            while let [key, _, after @ ..] = rest
+                && key.as_label().is_some()
+            {
+                rest = after;
+            }
+            std::iter::once(head.clone())
+                .chain(
+                    rest.iter()
+                        .filter(|part| !matches!(part.applies(), Some("assert" | "retract")))
+                        .cloned(),
+                )
+                .collect()
+        }
+        // The map form, `(deduce {:when #{…} :assert #{…}})`: the
+        // members of its `:when`.
+        Some(WHILE | "deduce" | "induce") => match when_of(operand) {
+            Some(Syntax::Map(members)) => {
+                members.iter().map(|(_, member)| member.clone()).collect()
+            }
+            _ => return None,
+        },
+        Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
+        _ => return None,
+    };
+    Some(premises)
+}
+
 /// Put `trees` through the phases, declaring into `relations`, and
 /// keeping into `rules` the rules about syntax they write. A view whose
 /// markup repeats, or places the markup of another such view, is read as
@@ -1174,7 +1215,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     let display = |word: &str| words.builtin(word).is_some();
     let folding = trees
         .iter()
-        .any(|tree| super::fold::reads_a_fold(tree, &display));
+        .any(|tree| super::fold::reads_a_fold(tree, &display) || super::unranked::elects(tree));
     let mut declared = match folding {
         true => relations.clone(),
         false => Relations::default(),
@@ -1206,6 +1247,17 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         }
         false => BTreeSet::new(),
     };
+    // The least or the greatest of a listing's cases is refused as written,
+    // before a fold or an election is made of it.
+    for (at, tree) in trees.iter().enumerate() {
+        if refused.iter().any(|(held, _)| *held == at) || !super::unranked::elects(tree) {
+            continue;
+        }
+        let premises = premises_of(tree, &display).unwrap_or_default();
+        refused.extend(
+            super::unranked::unranked(tree, &premises, &declared).map(|refusal| (at, refusal)),
+        );
+    }
     for (at, tree) in trees.iter_mut().enumerate() {
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
@@ -1257,49 +1309,16 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        let Some(operand) = tree.operand() else {
+        let Some(premises) = premises_of(tree, &display) else {
             continue;
-        };
-        let premises: Vec<Syntax> = match tree.word() {
-            Some("select") => operand.items.clone(),
-            Some(WHILE | "deduce" | "induce") if operand.items.first().is_some_and(is_fact) => {
-                operand.items.get(1..).unwrap_or_default().to_vec()
-            }
-            // An effect's head is a premise, and so is each part of its
-            // body but its attributes and its writes, `(assert …)` and
-            // `(retract …)`.
-            Some(EFFECT) if operand.items.first().is_some_and(is_fact) => {
-                let Some((head, mut rest)) = operand.items.split_first() else {
-                    continue;
-                };
-                while let [key, _, after @ ..] = rest
-                    && key.as_label().is_some()
-                {
-                    rest = after;
-                }
-                std::iter::once(head.clone())
-                    .chain(
-                        rest.iter()
-                            .filter(|part| !matches!(part.applies(), Some("assert" | "retract")))
-                            .cloned(),
-                    )
-                    .collect()
-            }
-            // The map form, `(deduce {:when #{…} :assert #{…}})`: the
-            // members of its `:when`.
-            Some(WHILE | "deduce" | "induce") => match when_of(operand) {
-                Some(Syntax::Map(members)) => {
-                    members.iter().map(|(_, member)| member.clone()).collect()
-                }
-                _ => continue,
-            },
-            Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
-            _ => continue,
         };
         // A form that is closed below, or as a select is lowered, is refused
         // there where its equalities cannot hold together. Any other, a
         // view's, is refused here.
-        let of_a_fact = operand.items.first().is_some_and(is_fact);
+        let of_a_fact = tree
+            .operand()
+            .and_then(|operand| operand.items.first())
+            .is_some_and(is_fact);
         let closed = match tree.word() {
             Some("select" | "deduce" | EFFECT) => true,
             Some(WHILE) => of_a_fact,
@@ -1531,16 +1550,28 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         {
             continue;
         }
-        // `(retract rule:…)`, a stored rule's entity alone: the rule
-        // stored under it is retracted where the document is applied.
-        // The spelling is provisional (L15).
+        // A `retract` takes facts: one of a definition says how it is
+        // uninstalled.
         if tree.applies() == Some("retract")
-            && let Some(operand) = tree.operand()
-            && operand.terms.is_empty()
-            && let [entity @ Syntax::Constant(dialog_corpus::Value::Entity(_))] =
-                operand.items.as_slice()
+            && let Some(definition) = alone(tree)
+            && (matches!(
+                definition,
+                Syntax::Constant(dialog_corpus::Value::Entity(_))
+            ) || of_effect(definition))
         {
-            // A name, `(retract :k/w)`, is no rule's entity.
+            let error = match definition.as_label() {
+                Some(name) => crate::Error::ByName(name.to_string(), relations.rules_named(name)),
+                None => crate::Error::Uninstalls(definition.to_string()),
+            };
+            phased.refuse(at, tree, (vec![Segment::Item(0)], error));
+            continue;
+        }
+        // `(uninstall rule:…)`, a definition's entity alone: what is stored
+        // under it is taken out where the document is applied.
+        if tree.applies() == Some(UNINSTALL)
+            && let Some(entity @ Syntax::Constant(dialog_corpus::Value::Entity(_))) = alone(tree)
+        {
+            // A name, `(uninstall :k/w)`, is no rule's entity.
             if let Some(name) = entity.as_label() {
                 let error = crate::Error::ByName(name.to_string(), relations.rules_named(name));
                 phased.refuse(at, tree, (vec![Segment::Item(0)], error));
@@ -1552,20 +1583,12 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             );
             continue;
         }
-        // `(retract (effect :todo/toggle! @name :app.todo/flip))`: the
-        // effects stored on the trigger under the name are revoked where
-        // the document is applied, the trigger resolved here.
-        if let Some(effect) = revoking(tree) {
-            match revoked(effect, relations) {
-                Ok(revoke) => {
-                    phased.primitive.insert(at, vec![revoke]);
-                }
-                Err((inside, error)) => {
-                    let mut path = vec![Segment::Item(0)];
-                    path.extend(inside);
-                    phased.refuse(at, tree, (path, error));
-                }
-            }
+        if tree.applies() == Some(UNINSTALL) {
+            let error = Error::Refused(format!(
+                "{tree} names no definition: one is uninstalled by its entity, `(uninstall \
+                 rule:…)`"
+            ));
+            phased.refuse(at, tree, (Vec::new(), error));
             continue;
         }
         // A select is lowered first, so a fault in its premises is refused
@@ -1668,120 +1691,43 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
 }
 
 /// The word of an effect: `(effect head @name … premise… (assert …))`
-/// defines one (`expand/word/effect.rs`), and `(retract (effect trigger @name …))`
-/// revokes the effects stored on a trigger under a name.
+/// defines one (`expand/word/effect.rs`).
 pub(crate) const EFFECT: &str = "effect";
 
-/// The effects `tree` revokes, `(effect trigger @name …)`, where it is
-/// their retraction, `(retract (effect trigger @name …))`, with or
-/// without what is said of them.
-pub(crate) fn revoking(tree: &Syntax) -> Option<&Syntax> {
-    let operand = tree
+/// The word that takes a stored definition out of force, by its entity,
+/// `(uninstall rule:…)`. Where none is in force under it, the document is
+/// refused where it is applied, whole.
+pub(crate) const UNINSTALL: &str = "uninstall";
+
+/// The one part `tree` is applied to, where it is applied to one.
+fn alone(tree: &Syntax) -> Option<&Syntax> {
+    match tree
         .operand()
-        .filter(|operand| tree.applies() == Some("retract") && operand.terms.is_empty())?;
-    let [effect] = operand.items.as_slice() else {
-        return None;
-    };
-    let form = match effect {
+        .filter(|operand| operand.terms.is_empty())?
+        .items
+        .as_slice()
+    {
+        [part] => Some(part),
+        _ => None,
+    }
+}
+
+/// Whether `tree` takes out a definition: an `uninstall`, or a `retract` of
+/// an effect, which is refused as one.
+pub(crate) fn of_definition(tree: &Syntax) -> bool {
+    match tree.applies() {
+        Some(UNINSTALL) => true,
+        Some("retract") => alone(tree).is_some_and(of_effect),
+        _ => false,
+    }
+}
+
+/// Whether `form` is an effect, `(effect trigger @name …)`, with or without
+/// what is said of it.
+fn of_effect(form: &Syntax) -> bool {
+    let form = match form {
         Syntax::Said(form, _) => form,
         form => form,
     };
-    (form.applies() == Some(EFFECT)).then_some(effect)
-}
-
-/// The primitive form of `(retract (effect :todo/toggle! @name
-/// :app.todo/flip))`, `effect` its operand: the revoke of every effect
-/// stored firing on the trigger that is called the name, or, of `@name
-/// _`, of every effect on the trigger
-/// ([`Step::Revoke`](crate::Step::Revoke)). The trigger is written as an
-/// effect's head writes it and resolved through the claims of `relations`
-/// to the attribute an effect is stored firing on; one written in full,
-/// a dotted domain and a name, no claim declares as a short name is that
-/// attribute. A trigger no claim declares is refused as a read of it is,
-/// [`Relations::undeclared`]; one of several claims keeping their facts
-/// under several attributes is refused, [`Error::Ambiguous`], as which is
-/// meant is not said: a revoke resolves the trigger by its name alone,
-/// where an effect's head is told among claims of one name by its value,
-/// so such a trigger is revoked by the attribute written in full.
-fn revoked(effect: &Syntax, relations: &Relations) -> Result<Syntax, Refusal> {
-    let shape = "an effect is revoked by its trigger and its name, `(retract (effect \
-                 :todo/toggle! @name :app.todo/flip))`, or every effect on a trigger by `@name _`";
-    let refused = |path| {
-        let error = Error::Refused(format!("{effect} revokes no effect: {shape}"));
-        Err((path, error))
-    };
-    let (form, said) = match effect {
-        Syntax::Said(form, said) => (&**form, said.as_slice()),
-        form => (form, [].as_slice()),
-    };
-    let operand = form.operand().filter(|operand| operand.terms.is_empty());
-    let trigger = match operand.map(|operand| operand.items.as_slice()) {
-        Some([trigger]) => trigger,
-        // The name as it was written while it was part of the effect.
-        Some([_, key, name]) if key.as_label() == Some("name") => {
-            return Err((vec![Segment::Item(1)], Error::NameWithin(name.to_string())));
-        }
-        _ => return refused(Vec::new()),
-    };
-    let [said] = said else {
-        if said.is_empty() {
-            let error = Error::Refused(format!(
-                "{effect} revokes no effect, as it does not say which: `@name :app.todo/flip` takes \
-                 those of the name on the trigger, `@name _` every one on it, and `(retract \
-                 rule:…)` one by its entity, whether or not it has a name"
-            ));
-            return Err((Vec::new(), error));
-        }
-        return refused(Vec::new());
-    };
-    let ("name", [name]) = (said.key.as_str(), said.values.as_slice()) else {
-        return refused(vec![Segment::Said(0, 0)]);
-    };
-    let Some(written) = trigger.as_label() else {
-        return Err((
-            vec![Segment::Item(0)],
-            Error::Refused(format!("{trigger} is no trigger: {shape}")),
-        ));
-    };
-    let claims = relations.claims(written);
-    let mut attributes: Vec<&str> = Vec::new();
-    for claim in claims {
-        if !attributes.contains(&claim.the.as_str()) {
-            attributes.push(&claim.the);
-        }
-    }
-    let attribute = match attributes.as_slice() {
-        [one] => one.to_string(),
-        [] if attribute_shape(written) => written.to_string(),
-        [] => return Err((vec![Segment::Item(0)], relations.undeclared(written))),
-        several => {
-            return Err((
-                vec![Segment::Item(0)],
-                Error::Ambiguous(
-                    trigger.to_string(),
-                    several
-                        .iter()
-                        .map(|attribute| format!(":{attribute}"))
-                        .collect(),
-                ),
-            ));
-        }
-    };
-    let name = match name {
-        Syntax::Blank => Syntax::Blank,
-        named => match named.as_label() {
-            Some(label) => super::keyword(label),
-            None => {
-                let takes = crate::relate::NAME_TAKES;
-                return Err((
-                    vec![Segment::Said(0, 0)],
-                    Error::SaidType("name".into(), takes, named.to_string()),
-                ));
-            }
-        },
-    };
-    Ok(super::apply(
-        crate::compile::REVOKED,
-        vec![super::keyword(&attribute), name],
-    ))
+    form.applies() == Some(EFFECT)
 }
