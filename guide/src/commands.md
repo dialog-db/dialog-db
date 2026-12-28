@@ -121,7 +121,7 @@ An effect may also read stored relations and no command. It runs whenever one of
 
 It makes no difference which came first, the tick or the shop.
 
-Such an effect must not write what it reads. "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its own write makes it run again:
+Such an effect also runs on what it writes itself, so its own write should not meet its conditions again. "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its own write makes it run again:
 
 ```clj
 (effect (?item :grocery/done ?done)

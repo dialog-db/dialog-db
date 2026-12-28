@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: an effect fires when all it reads matches, whichever fact comes last
 
-[#0000](https://github.com/dialog-db/dialog-db/pull/0000).
+[#0000](https://github.com/dialog-db/dialog-db/pull/0000), #2239.
 
 An effect that reads several relations and no command fires on each of them.
 Whichever fact completes the match, the effect writes:
@@ -32,9 +32,17 @@ What this changes for you:
   comes second. Before, one fired on the first relation it was written with,
   and nothing was said where the other came last.
 - It fires as an effect of one relation does: each time a fact of one of them
-  is written, for the matches that fact is part of. What stands under `unless`
-  fires nothing, nor does an optional read, `(?order :order/note (option
-  ?note))`, beside one that must hold.
+  is written, for the matches that fact is part of. An optional read,
+  `(?order :order/note (option ?note))`, beside one that must hold fires
+  nothing.
+- A match that comes to hold because a fact under `unless` is retracted still
+  fires nothing (#2240): the effect writes the next time one of the relations
+  it requires is written.
+- An effect may read what it writes. One that goes round, alone, with another
+  effect or through a rule, is ended after 16 rounds: a commit that installs it
+  is refused, `CommitError::InductionDivergence`, and a commit that finds it
+  there lands without what it wrote and reports it under
+  `dialog.rule/set-aside`.
 - `(retract (effect RELATION @name …))` finds it by any of them. It sleeps
   while the claim of one is revoked, and `dialog.rule/dormant` lists it with
   each that is.

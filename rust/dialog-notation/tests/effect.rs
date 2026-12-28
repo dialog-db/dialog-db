@@ -10,12 +10,9 @@
 //! ```
 //!
 //! It expands to the core `induce` with `:on _`: what fires it is told
-//! from what it reads, the command, or the one relation of an effect that
-//! reads no command and no other. The rule is labeled with the attribute
-//! (`InductiveRule::labeled`), stored beside its body as
-//! `dialog.rule/trigger`. One that reads two commands, or several
-//! relations and no command, is labeled with none and fires on each. Its
-//! name is no part
+//! from what it reads: the command, or every relation of an effect that
+//! reads none. The rule is labeled with them (`InductiveRule::labeled`),
+//! stored beside its body as `dialog.rule/trigger`. Its name is no part
 //! of the rule: it is a `dialog.meta/name` fact beside it, one of as many
 //! as were said. `(retract (effect :todo/toggle! @name :app.todo/flip))`
 //! revokes the effects the relation fires that go by the name, whoever
@@ -465,7 +462,8 @@ async fn it_fires_on_each_of_several_relations() -> Result<()> {
             ["app.todo/status", "app.todo/title"]
         );
         // As stored it is the rule it was.
-        let stored = InductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+        let stored =
+            dialog_query::InductiveRule::read(&rule.encode()).map_err(anyhow::Error::msg)?;
         assert_eq!(stored.this(), rule.this());
         assert_eq!(stored.label(), rule.label());
         rules.insert(rule.this());
@@ -612,7 +610,101 @@ where
     Ok(())
 }
 
-/// Two other ways to answer several relations: a command, and one relation a
+/// The three ways an effect of several relations goes round: it feeds itself,
+/// two feed each other, and one feeds a rule whose conclusion it reads.
+const ROUND: [&str; 3] = [
+    "(effect (?t :todo/status true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
+        (assert (?t :todo/count ?m)))",
+    "(effect (?t :todo/status true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
+        (assert (?t :todo/next ?m)))
+     (effect (?t :todo/status true) (?t :todo/next ?n) ({:of ?n :with 1} math-sum ?m)
+        (assert (?t :todo/count ?m)))",
+    "(assert (?t :todo/next ?m) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m))
+     (effect (?t :todo/status true) (?t :todo/next ?m) (assert (?t :todo/count ?m)))",
+];
+
+/// What the round of `ROUND` reads and writes, and how a reader asks what a
+/// commit set aside.
+const COUNTED: &str = "(claim :todo/count :the app.todo/count :as integer)
+     (claim :todo/next :the app.todo/next :as integer)
+     (claim :rule/aside :the dialog.rule/set-aside :as text)";
+
+/// An effect that goes round is stopped after 16 rounds. Where the commit
+/// that starts it installs it, that commit is refused and writes nothing.
+/// Where it was there before, as one a peer wrote is, the commit lands, what
+/// the round wrote does not, the report names each effect of it, and the
+/// effect beside it writes.
+async fn stops_what_goes_round<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    branch: Branch,
+    round: &str,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    const COUNT: &str = "(select (?t :todo/count ?n))";
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    desk.apply(COUNTED).await?;
+    desk.apply("(assert (todo:1 :todo/count 0))").await?;
+
+    let refused = desk
+        .apply(&format!("{round} (assert (todo:1 :todo/status true))"))
+        .await;
+    let error = refused.err();
+    assert!(
+        matches!(
+            error.as_ref().and_then(|error| error.downcast_ref()),
+            Some(ApplyError::Commit(
+                dialog_repository::CommitError::InductionDivergence(_)
+            ))
+        ),
+        "{error:?}"
+    );
+    assert!(
+        desk.rows("(select (todo:1 :todo/status ?s))")
+            .await?
+            .is_empty()
+    );
+    assert!(
+        desk.rows("(select (?r :rule/trigger* ?t))")
+            .await?
+            .is_empty()
+    );
+
+    let (did, _) = desk.apply(round).await?;
+    let effects: BTreeSet<String> = did
+        .iter()
+        .filter_map(|did| match did {
+            Did::Installed(Installation::Induction, Some(rule)) => Some(rule.to_string()),
+            _ => None,
+        })
+        .collect();
+    desk.apply("(effect (?t :todo/status true) (?t :todo/count _) (assert (?t :todo/seen true)))")
+        .await?;
+    desk.apply("(assert (todo:1 :todo/status true))").await?;
+    assert_eq!(
+        desk.rows("(select (todo:1 :todo/status ?s))").await?,
+        ["(todo:1 :todo/status true)"]
+    );
+    assert!(desk.seen("todo:1").await?);
+    assert_eq!(desk.rows(COUNT).await?, ["(todo:1 :todo/count 0)"]);
+    let aside = desk.rows("(select (?r :rule/aside* ?why))").await?;
+    assert_eq!(aside.len(), effects.len(), "{aside:?}");
+    for effect in &effects {
+        assert!(
+            (aside.iter()).any(|row| row.contains(effect) && row.contains("did not settle")),
+            "{effect}: {aside:?}"
+        );
+    }
+
+    desk.apply("(assert (todo:2 :todo/title \"b\"))").await?;
+    desk.apply("(assert (todo:1 :todo/count 5))").await?;
+    assert_eq!(desk.rows(COUNT).await?, ["(todo:1 :todo/count 5)"]);
+    Ok(())
+}
+
+/// Two other ways to write such an effect: on a command, and on one relation a
 /// rule concludes of them. The second writes once for each to-do as it
 /// comes to hold, whichever part comes second, and a person's edit of what
 /// it wrote stands while another to-do comes to hold (#2128). Beside it, an
@@ -2545,4 +2637,27 @@ async fn it_fires_whichever_completes_the_match_on_a_filesystem_branch() -> Resu
     let root = tempfile::tempdir()?;
     let (operator, branch) = filesystem::branch(root.path()).await?;
     fires_whichever_completes_the_match(operator, branch).await
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn it_stops_what_goes_round_on_a_volatile_branch() -> Result<()> {
+    for round in ROUND {
+        let (operator, branch) = volatile().await?;
+        stops_what_goes_round(operator, branch, round).await?;
+    }
+    Ok(())
+}
+
+/// On the filesystem provider. Native only, as
+/// `it_revokes_effects_by_trigger_and_name_on_a_filesystem_branch` says.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_stops_what_goes_round_on_a_filesystem_branch() -> Result<()> {
+    for round in ROUND {
+        let root = tempfile::tempdir()?;
+        let (operator, branch) = filesystem::branch(root.path()).await?;
+        stops_what_goes_round(operator, branch, round).await?;
+    }
+    Ok(())
 }
