@@ -20,34 +20,34 @@ use session::{Notebook, Page};
 /// The data model and the commands, and the list as the chapter before
 /// leaves it.
 const LIST: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/tag :the demo.grocery/tag :as text)
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/tag :the demo.grocery/tag :as text)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
 
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
-(claim :grocery/add :the demo.grocery/add :as {:name text :shop entity})
-(claim :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
-(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(concept :grocery/add :the demo.grocery/add :as {:name text :shop entity})
+(concept :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
+(concept :grocery/clear :the demo.grocery/clear :as {:shop entity})
 
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 
-(effect (?item :grocery/add! {:name ?name :shop ?shop})
+(rule (?item :grocery/add! {:name ?name :shop ?shop})
   (assert (?item :grocery/name ?name :grocery/shop ?shop :grocery/done false)))
 
-(effect (_ :grocery/clear! {:shop ?shop})
+(rule (_ :grocery/clear! {:shop ?shop})
   (?item :grocery/shop ?shop :grocery/done true)
   (retract (?item :grocery/name _))
   (retract (?item :grocery/shop _))
