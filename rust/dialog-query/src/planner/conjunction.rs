@@ -980,6 +980,14 @@ impl Conjunction {
         if let Some(balanced) = estimates.as_mut().now_or_never() {
             return Ok(chosen(balanced));
         }
+        // What the merge reads is few rows and here, and the range is not.
+        if let Some(merged) = merged
+            && self.may_be_derived(true, env).now_or_never() == Some(false)
+            && merged.is_small(row, env).await
+            && merged.edges_at_hand(row, env).await
+        {
+            return Ok(Choice::Merge);
+        }
         if merged.is_none() && !self.steps.iter().any(is_computed) {
             return Ok(chosen(estimates.await));
         }
@@ -1114,6 +1122,29 @@ impl Conjunction {
         let first = merged.steps.iter().find(|step| !is_computed(step));
         let whole = most(first.and_then(merged_scan_of)).await;
         whole.is_some_and(|whole| whole > rows.saturating_mul(MERGE_FETCHING_BALANCE as u64))
+    }
+
+    /// Whether what is held locally says that each relation a merge reads,
+    /// given what `row` binds, has fewer than [`READ_ON`] rows.
+    async fn is_small<'a, Env>(&self, row: &Match, env: &'a Env) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        for step in &self.steps {
+            let query = match step {
+                Plan::OptionalScan(_, optional) => Some(Cow::Borrowed(optional.query())),
+                step => merged_scan_of(step),
+            };
+            let Some(query) = query else { continue };
+            let Ok(selector) = query.resolved_selector(row) else {
+                return false;
+            };
+            let most = Provider::<AtMost>::execute(env, selector).await;
+            if most.is_none_or(|most| most >= READ_ON as u64) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether the loop drives from a scan of one number that does not check
