@@ -45,8 +45,9 @@ use rkyv::{
 };
 
 use crate::{
-    DialogSearchTreeError, Distribution, Entry, Key, Link, NodeBody, NoveltyEntry, NoveltyOp,
-    PersistentNode, PersistentTree, Reading, Separator, Value, into_owned, resolve_pending,
+    DialogSearchTreeError, Distribution, Entry, IndexView, Key, Link, NodeBody, NoveltyEntry,
+    NoveltyOp, PersistentNode, PersistentTree, Reading, Separator, Value, into_owned,
+    resolve_pending,
 };
 
 /// How many frontier blocks a comparison pass fetches concurrently in the
@@ -1647,6 +1648,33 @@ where
         }
     }
 
+    /// The span of each child of `index` that can hold a key of `scope`, and
+    /// `None` for one that cannot. `span` is that of `index` itself.
+    ///
+    /// A child takes the keys from its separator to the next one's. The first
+    /// takes those below its separator too, and the last those above every key
+    /// it stores, as a flush hands them out, so each reaches as far as `index`
+    /// does there. An op pending for a child sorts within that span.
+    fn children_within(
+        index: &IndexView<'_, Value>,
+        span: &Span,
+        scope: &Scope<'_, Key>,
+    ) -> Result<Vec<Option<Span>>, DialogSearchTreeError> {
+        let mut within = Vec::with_capacity(index.len());
+        let mut lower = span.0.clone();
+        for at in 0..index.len() {
+            let upper = match at + 1 < index.len() {
+                true => Some(index.separator(at + 1)?),
+                false => span.1.clone(),
+            };
+            let next = upper.clone().unwrap_or_default();
+            let meets = scope.intersects(&lower, upper.as_deref());
+            within.push(meets.then_some((lower, upper)));
+            lower = next;
+        }
+        Ok(within)
+    }
+
     /// Removes nodes that are shared between `self` and `other`, keeping
     /// only nodes that differ.
     ///
@@ -1784,9 +1812,18 @@ where
     /// before anything inherited from its ancestors) and reduced per key by
     /// last-op-wins in [`winning_ops`], so the shallowest op stands, exactly
     /// as a point read resolves and a full flush replays.
-    fn stream(&self) -> impl Stream<Item = Result<Entry<Key, Value>, DialogSearchTreeError>> + '_ {
+    ///
+    /// With a `scope`, a child that cannot hold a key of it is passed over
+    /// unread, as [`retain_scope`](Self::retain_scope) drops a node of the
+    /// frontier. A subtree the other side has nothing to face with is left
+    /// whole by the comparison: all of a first pull, where one tree is empty.
+    /// So this may leave out entries outside the scope, but none within it.
+    fn stream<'s>(
+        &'s self,
+        scope: Option<&'s Scope<'s, Key>>,
+    ) -> impl Stream<Item = Result<Entry<Key, Value>, DialogSearchTreeError>> + 's {
         try_stream! {
-            for sparse_node in &self.nodes {
+            for (position, sparse_node) in self.nodes.iter().enumerate() {
                 // A settled node's difference is already resolved: emit its ops
                 // as entries and read nothing. This is the payoff of the write
                 // buffer, and the reason a root-buffered fact costs no descent.
@@ -1850,8 +1887,16 @@ where
                 // under the Boundary policy): its stored entries are not this
                 // side's to enumerate, so it contributes just the ops routed
                 // to it, emitted in its key-order turn.
-                let mut stack = vec![(Some(node), routed)];
-                while let Some((node, inherited)) = stack.pop() {
+                // The last of a frame is the span of keys that can be under
+                // it, held only where there is a scope to test it against. The
+                // first is open below: an op pending under a node may sort
+                // before every key its link tells of.
+                let span = scope.map(|_| {
+                    let next = self.nodes.get(position + 1);
+                    (Vec::new(), next.map(|next| next.lower_bound().to_vec()))
+                });
+                let mut stack = vec![(Some(node), routed, span)];
+                while let Some((node, inherited, span)) = stack.pop() {
                     let Some(node) = node else {
                         for (key, op) in winning_ops(&inherited) {
                             if let NoveltyOp::Assert(value) = op {
@@ -1871,12 +1916,23 @@ where
                             // child to one per batch.
                             let mut fetched: Vec<FetchedChild<Key, Value>> =
                                 (0..index.len()).map(|_| None).collect();
+                            // The spans of the children that can hold a key
+                            // of the scope, by their place.
+                            let within = match (scope, &span) {
+                                (Some(scope), Some(span)) => {
+                                    Some(Self::children_within(&index, span, scope)?)
+                                }
+                                _ => None,
+                            };
+                            let passed = |at: usize| {
+                                within.as_ref().is_some_and(|within| within[at].is_none())
+                            };
                             {
                                 let mut hashes = Vec::with_capacity(index.len());
-                                for at in 0..index.len() {
-                                    hashes.push(index.hash_at(at)?.clone());
+                                for at in (0..index.len()).filter(|at| !passed(*at)) {
+                                    hashes.push((at, index.hash_at(at)?.clone()));
                                 }
-                                let mut queue = hashes.into_iter().enumerate();
+                                let mut queue = hashes.into_iter();
                                 let mut reads = futures_util::stream::FuturesUnordered::new();
                                 loop {
                                     while reads.len() < LOAD_CONCURRENCY {
@@ -1894,6 +1950,9 @@ where
 
                             let mut children = Vec::with_capacity(index.len());
                             for (at, slot) in fetched.iter_mut().enumerate() {
+                                if passed(at) {
+                                    continue;
+                                }
                                 let child = match slot.take().expect("fetched above")? {
                                     Some(child) => Some(child),
                                     None if self.missing == MissingBlocks::Boundary => None,
@@ -1936,10 +1995,11 @@ where
                                         })
                                         .cloned(),
                                 );
-                                children.push((child, pending));
+                                let span = within.as_ref().and_then(|within| within[at].clone());
+                                children.push((child, pending, span));
                             }
-                            while let Some((child, pending)) = children.pop() {
-                                stack.push((child, pending));
+                            while let Some(child) = children.pop() {
+                                stack.push(child);
                             }
                         }
                         NodeBody::Segment(segment) => {
@@ -1996,6 +2056,10 @@ where
         }
     }
 }
+
+/// The keys that can be under a node: from the first on, and up to the second,
+/// which is not among them. `None` is no end.
+type Span = (Vec<u8>, Option<Vec<u8>>);
 
 /// The ops pending against a frontier node, if any.
 ///
@@ -2961,13 +3025,13 @@ where
         &'a self,
         scope: &'a [core::ops::RangeInclusive<Key>],
     ) -> impl Differential<Key, Value> + 'a {
-        let changes = self.changes();
         try_stream! {
             // Built inside the stream, not captured by it: captured, it
             // made the stream of `differentiate_within` copy its state
             // twice more per difference, which cost a subscription's poll
             // more than the search saved (subscribe-fanout in dialog-perf).
             let scope = Scope::new(scope);
+            let changes = self.walk(Some(&scope));
             futures_util::pin_mut!(changes);
             for await change in changes {
                 let change = change?;
@@ -2989,9 +3053,9 @@ where
         &'a self,
         cover: &'a [&'a KeyRanges<Key>],
     ) -> impl Differential<Key, Value> + 'a {
-        let changes = self.changes();
         try_stream! {
             let scope = Scope::sets(cover);
+            let changes = self.walk(Some(&scope));
             futures_util::pin_mut!(changes);
             for await change in changes {
                 let change = change?;
@@ -3050,8 +3114,14 @@ where
     /// both sides with different values yield a `Remove` of the old entry
     /// followed by an `Add` of the new one.
     pub fn changes(&'a self) -> impl Differential<Key, Value> + 'a {
-        let source_stream = self.source.stream();
-        let target_stream = self.target.stream();
+        self.walk(None)
+    }
+
+    /// [`changes`](Self::changes), which with a `scope` may leave out some
+    /// outside it that would be read for nothing.
+    fn walk<'s>(&'s self, scope: Option<&'s Scope<'s, Key>>) -> impl Differential<Key, Value> + 's {
+        let source_stream = self.source.stream(scope);
+        let target_stream = self.target.stream(scope);
 
         try_stream! {
             futures_util::pin_mut!(source_stream);
@@ -3523,6 +3593,53 @@ mod tests {
             many <= few * 4,
             "a hundred times the ranges must cost a few times the comparisons, \
              not a hundred: {few} at 100 ranges, {many} at 10000"
+        );
+        Ok(())
+    }
+
+    /// From an empty tree, as in a first pull, the other tree faces nothing,
+    /// so the comparison leaves it whole. A scoped difference still reads the
+    /// nodes that can hold a key of the scope and no others, however many
+    /// there are.
+    #[dialog_common::test]
+    async fn it_reads_the_scope_alone_from_an_empty_tree() -> Result<()> {
+        let manifest = Manifest {
+            max_segment: 512,
+            frame_ceiling_factor: 0,
+            ..Manifest::default()
+        };
+        let empty = TestTree::empty_in(crate::helpers::test_subject());
+        let mut reads = Vec::new();
+        for keys in [500u32, 20_000] {
+            let storage = CountingBackend::new();
+            let subject = crate::helpers::test_subject();
+            let mut edit = crate::TransientTree::empty_with_manifest(subject, manifest.clone());
+            for at in 0..keys {
+                edit = edit.insert(at.to_be_bytes(), vec![0], &storage).await?;
+            }
+            let mut delta = Delta::zero();
+            let target = edit.persist(&mut delta)?;
+            for (_, node) in delta.flush() {
+                storage.store(node.buffer().expect("a built node has one").clone());
+            }
+            let of = |at: u32| at.to_be_bytes();
+            let scope = vec![of(100)..=of(100), of(400)..=of(400)];
+            storage.take_journal();
+            let changes = collect_scoped_changes(&empty, &target, &scope, &storage).await?;
+            assert_eq!(changes.len(), 2, "{keys} keys: the two of the scope");
+            reads.push(storage.take_journal().len());
+
+            let beside = vec![[0xFF; 4]..=[0xFF; 4]];
+            let changes = collect_scoped_changes(&empty, &target, &beside, &storage).await?;
+            assert!(changes.is_empty(), "{keys} keys: none is in the scope");
+            assert!(
+                storage.take_journal().len() <= 6,
+                "{keys} keys: the way to where one would be, and no more"
+            );
+        }
+        assert!(
+            reads[1] <= reads[0] + 4,
+            "forty times the keys must cost a deeper way to two of them, not more leaves: {reads:?}"
         );
         Ok(())
     }
@@ -8573,6 +8690,26 @@ mod tests {
                 normalize(&eager),
                 scoped_expected,
                 "seed {seed}: and so must an eagerly prefetched one"
+            );
+
+            // And where the other tree is empty, which leaves this one whole.
+            let empty = TestTree::empty_in(crate::helpers::test_subject());
+            let all: BTreeMap<_, _> = target_values
+                .iter()
+                .filter(|(at, _)| scope.iter().any(|range| range.contains(at)))
+                .filter_map(|(at, value)| Some((*at, value.clone()?)))
+                .collect();
+            let first = collect_scoped_changes(&empty, &target, &scope, &storage).await?;
+            let mut added = BTreeMap::new();
+            for change in first {
+                let Change::Add(entry) = change else {
+                    panic!("seed {seed}: nothing is removed from an empty tree");
+                };
+                added.insert(entry.key, entry.value);
+            }
+            assert_eq!(
+                added, all,
+                "seed {seed}: a scoped difference from an empty tree is what the scope holds"
             );
 
             // Novelty with every block present.
