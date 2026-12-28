@@ -1477,6 +1477,12 @@ What this changes for you:
   is answered now.
 - A bound speaks of the values it can be ordered with. In a type of numbers and
   texts, `>= 5` holds back no text.
+- A bound never changes which value is read. In a type of integers and texts,
+  `>= 5` over a cell whose newest value is -5 answered an older text, and
+  answers nothing now.
+- Under `unless`, a field of a concept read with a bound elects among the values
+  of its type, as the same read does with no `unless`. A value of another type
+  denies nothing.
 - What the planner works out from a comparison stays its own, and the
   comparison is what filters.
 
