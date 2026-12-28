@@ -71,14 +71,14 @@ async fn it_elects_among_the_values_of_the_constants_kind_in_every_form() -> Res
                         format!("(assert (?t :out/rule* ?v) (?t :c/v ?v) {tie})"),
                         format!("(assert (?t :k/v {{:v ?v}}) (?t :c/v ?v) {tie})"),
                         format!(
-                            "(effect (?t :c/go ?g) @name :app/e (?t :c/v ?v) {tie}
+                            "(effect (?t :c/go! ?g) @name :app/e (?t :c/v ?v) {tie}
                                (assert (?t :out/effect* ?v)))"
                         ),
                         format!(
                             "(induce {{:when #{{(?t :c/go ?g) (?t :c/v ?v) {tie}}}
                                        :assert #{{(?t :out/induce* ?v)}}}})"
                         ),
-                        "(assert (t:1 :c/go 1))".to_string(),
+                        "(assert (t:1 :c/go 1)) (assert (t:1 :c/go! 1))".to_string(),
                     ] {
                         notebook.submit(&line).await?;
                     }
@@ -155,7 +155,7 @@ fn rules(body: &str) -> [String; 4] {
             "(claim :k/held :the xyz.k/held :as {{:g any}})
              (assert (?t :k/held {{:g ?g}}) (?t :c/go ?g) {body})"
         ),
-        format!("(effect (?t :c/go ?g) @name :app/e {body} (assert (?t :out/effect* true)))"),
+        format!("(effect (?t :c/go! ?g) @name :app/e {body} (assert (?t :out/effect* true)))"),
         format!("(induce {{:when #{{(?t :c/go ?g) {body}}} :assert #{{(?t :out/induce* true)}}}})"),
     ]
 }
@@ -183,7 +183,9 @@ async fn forms(facts: &[String], body: &str) -> Result<[bool; 5]> {
     for fact in facts {
         notebook.submit(fact).await?;
     }
-    notebook.submit("(assert (t:1 :c/go 1))").await?;
+    notebook
+        .submit("(assert (t:1 :c/go 1)) (assert (t:1 :c/go! 1))")
+        .await?;
     let mut held = [false; 5];
     for (form, select) in held.iter_mut().zip(selects(body)) {
         *form = holds(&mut notebook, &select).await?;
@@ -283,6 +285,7 @@ async fn it_reads_a_tied_constant_within_unless_of_many_rows() -> Result<()> {
                 (":c/v", constant, MANY),
                 (":c/v", second, MANY),
                 (":c/go", "1", MANY * 2),
+                (":c/go!", "1", MANY * 2),
             ] {
                 let facts: Vec<String> = (0..held)
                     .map(|at| format!("(assert (t:{at} {relation} {value}))"))
