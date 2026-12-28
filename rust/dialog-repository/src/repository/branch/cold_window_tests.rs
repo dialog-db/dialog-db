@@ -39,10 +39,10 @@ const WIDTH: u64 = 6;
 enum Asked {
     /// Each message of the window, with the mood of the one it answers.
     Messages,
-    /// The moods of the window's messages, gathered on one page, for each
-    /// reader of that page. It has none, so a move changes the page and no
-    /// row, and what looked for the change is all that reads the window.
-    Readers,
+    /// The moods of the window's messages, gathered on one page, and the
+    /// messages that answer the page. None does, so a move changes the page
+    /// and no row, and to find that the page changed is all there is to do.
+    Page,
 }
 
 /// How a window goes on from poll to poll, over how many messages, and how
@@ -100,14 +100,17 @@ const WALKS: [Walk; 5] = [
         first: [12, 12, 12, 12],
         before: [2, 4, 3, 4, 5, 3, 2, 2, 2, 2, 2, 5, 2, 2, 2],
     },
+    // Finding out that the page changed asks for the window's messages side by
+    // side. Where answers come one at a time, to stop at the first drops the
+    // rest, and the fourth poll waits for them again.
     Walk {
-        name: "jumps, on a page nobody reads",
-        asked: Asked::Readers,
-        messages: 2_500,
+        name: "jumps, on a page nothing answers",
+        asked: Asked::Page,
+        messages: 600,
         edits: 5,
-        to: |_, random| random % 2_480,
-        first: [4, 4, 4, 4],
-        before: [1, 1, 1, 1, 1, 1, 2, 1, 1, 2, 1, 1, 3, 1, 1],
+        to: |_, random| random % 580,
+        first: [15, 15, 15, 15],
+        before: [1, 2, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 4, 1],
     },
 ];
 
@@ -177,18 +180,19 @@ fn shown(asked: Asked) -> Result<(Vec<DeductiveRule>, ConceptQuery)> {
             let shown = rule("shown/mood", "one", "message", when)?;
             (vec![shown], ("shown/mood", "one"))
         }
-        Asked::Readers => {
+        Asked::Page => {
             let mut when = within.to_vec();
-            when.push(one("message/mood", "message", "mood"));
+            when.push(read("message/mood", "many", &var("message"), "mood"));
             when.push(json!({ "assert": "==",
                 "where": { "this": var("page"), "is": { "entity:": PAGE } } }));
-            let page = rule("page/mood", "many", "page", when)?;
+            let page = rule("page/mood", "one", "page", when)?;
             let reads = vec![
-                one("reader/page", "reader", "page"),
-                read("page/mood", "many", &var("page"), "mood"),
+                read("page/mood", "many", &var("page"), "any"),
+                one("message/mood", "page", "mood"),
+                one("message/answers", "message", "page"),
             ];
-            let readers = rule("reader/mood", "many", "reader", reads)?;
-            (vec![page, readers], ("reader/mood", "many"))
+            let answers = rule("answer/mood", "many", "message", reads)?;
+            (vec![page, answers], ("answer/mood", "many"))
         }
     };
     let predicate: ConceptDescriptor = serde_json::from_value(
@@ -314,7 +318,7 @@ async fn trips(walk: &Walk, order: Order) -> Result<Vec<usize>> {
         polled?;
         let rows = match walk.asked {
             Asked::Messages => WIDTH as usize,
-            Asked::Readers => 0,
+            Asked::Page => 0,
         };
         assert_eq!(kept.results().len(), rows, "{} {nth}", walk.name);
         taken.push(rounds.len());
