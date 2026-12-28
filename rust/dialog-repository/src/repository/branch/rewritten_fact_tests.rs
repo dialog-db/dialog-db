@@ -15,12 +15,14 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, ensure};
 use dialog_corpus::history::Version;
-use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
+use dialog_corpus::{
+    Cardinality, Changes, Entity, Fact, Instruction, Selector, Statement as _, Update as _, Value,
+};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::ConceptDescriptor;
 use dialog_query::rule::DeductiveRuleDescriptor;
-use futures_util::TryStreamExt as _;
+use futures_util::{TryStreamExt as _, stream};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -29,6 +31,12 @@ use crate::{Branch, Download};
 
 /// How many facts a program writes and retracts, over and over.
 const FACTS: usize = 6;
+
+/// The entity a fact is about. Three facts share one, so that a commit of
+/// several often writes several values of one cell.
+fn cell(fact: usize) -> String {
+    format!("id:{}", fact / 3)
+}
 
 /// One step of a program over several replicas, each a branch.
 #[derive(Clone, Debug)]
@@ -186,7 +194,7 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
     fn put(&mut self, at: usize, fact: usize, changes: &mut Changes) -> Result<()> {
         changes.associate(
             "test/fact".parse()?,
-            format!("id:{fact}").parse()?,
+            cell(fact).parse()?,
             Value::String(fact.to_string()),
             Cardinality::Many,
         );
@@ -229,7 +237,7 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
                     let mut changes = Changes::new();
                     changes.dissociate(
                         "test/fact".parse()?,
-                        format!("id:{fact}").parse()?,
+                        cell(*fact).parse()?,
                         Value::String(fact.to_string()),
                     );
                     self.commit(*at, changes).await?;
@@ -336,8 +344,10 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
         let mut held = BTreeSet::new();
         for row in rows {
             let versions: Vec<Version> = row.versions().copied().collect();
-            let fact = row.to_owned()?.of.to_string();
-            let fact = fact.trim_start_matches("id:").parse()?;
+            let Value::String(fact) = row.to_owned()?.is else {
+                anyhow::bail!("a fact is a text");
+            };
+            let fact = fact.parse()?;
             held.extend(versions.into_iter().map(|version| (fact, version)));
         }
         Ok(held)
@@ -486,6 +496,198 @@ async fn it_keeps_every_write_of_a_fact() -> Result<()> {
     ];
     run(&peer, 3, &older).await?;
     run(&peer, 3, &lost).await
+}
+
+/// One commit writes two values of a cell, and one is retracted: the other
+/// stands on every replica, whichever way the pulls merge (#1419).
+#[dialog_common::test]
+async fn it_keeps_the_other_value_of_a_commit_when_one_is_retracted() -> Result<()> {
+    let peer = test_session_with_peer().await;
+    for (ours, theirs) in [(1, 0), (3, 0), (0, 3), (12, 12), (14, 10), (10, 14)] {
+        let mut steps = vec![Put(0, vec![0, 1]), Pull(1, 0), Retract(0, 1)];
+        // Facts of the other cell, a commit each: how many there are on
+        // either side decides how the pull merges.
+        steps.extend(vec![Put(0, vec![4]); theirs]);
+        steps.extend(vec![Put(1, vec![5]); ours]);
+        steps.extend([Pull(1, 0), Pull(0, 1)]);
+        run(&peer, 2, &steps).await?;
+    }
+    Ok(())
+}
+
+const RED: usize = 0;
+const BLUE: usize = 1;
+const GREEN: usize = 2;
+
+/// A value of one cell and how it is written, or none when it is retracted.
+type Told = (usize, Option<Cardinality>);
+
+/// The instruction that does as `told`.
+fn instruction((is, cardinality): Told) -> Result<Instruction> {
+    let fact = Fact {
+        the: "test/cell".parse()?,
+        of: "id:0".parse()?,
+        is: Value::String(is.to_string()),
+    };
+    Ok(match cardinality {
+        Some(cardinality) => Instruction::Assert(fact, cardinality),
+        None => Instruction::Retract(fact),
+    })
+}
+
+/// The changes that do as `told`.
+fn changes((is, cardinality): Told) -> Result<Changes> {
+    let (the, of) = ("test/cell".parse()?, "id:0".parse()?);
+    let is = Value::String(is.to_string());
+    let mut changes = Changes::new();
+    match cardinality {
+        Some(cardinality) => changes.associate(the, of, is, cardinality),
+        None => changes.dissociate(the, of, is),
+    };
+    Ok(changes)
+}
+
+/// A commit takes values out of a cell by a replacement that does not last:
+/// it retracts the value it put there, or replaces that too. Each value it
+/// took out stays out on every replica, and each it left stands, though one
+/// commit wrote them all, and though the other replica writes or retracts
+/// one of them (#1419). A commit made in passes does the same.
+#[dialog_common::test]
+async fn it_takes_out_a_value_whose_replacement_did_not_last() -> Result<()> {
+    let provisioned = test_session_with_peer().await;
+    let one = |is| (is, Some(Cardinality::One));
+    let many = |is| (is, Some(Cardinality::Many));
+    let out = |is| (is, None);
+    let batches = [
+        vec![one(RED), out(RED)],
+        vec![one(BLUE), out(BLUE)],
+        vec![one(RED), out(RED), one(BLUE), out(BLUE)],
+        vec![one(RED), one(GREEN)],
+        vec![one(RED), one(GREEN), out(GREEN)],
+        vec![one(RED), one(BLUE), out(BLUE)],
+    ];
+    let others = [
+        None,
+        Some(many(RED)),
+        Some(out(RED)),
+        Some(many(BLUE)),
+        Some(out(BLUE)),
+    ];
+    let mut wrong = Vec::new();
+    for stood in [vec![BLUE], vec![RED, BLUE], vec![RED, BLUE, GREEN]] {
+        for batch in &batches {
+            for amended in [false, true] {
+                for other in others {
+                    for (beside, first) in [(0, 0), (0, 1), (12, 0), (12, 1)] {
+                        let stood: Vec<Told> = stood.iter().map(|is| many(*is)).collect();
+                        let sync = (beside, first);
+                        let found = did_not_last(&provisioned, &stood, batch, amended, other, sync);
+                        if let Err(error) = found.await {
+                            wrong.push(error.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ensure!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// Replica 0 writes `stood`, replica 1 pulls it, 0 commits `batch` and 1
+/// commits `other`, each with `beside` commits more, and they pull each
+/// other, the replica `first` before the other, as the two ways merge
+/// differently: both hold what 0 left, with what `other` did.
+async fn did_not_last<S: PeerSpace>(
+    (session, peer): &(Peer<S, Session>, Peer<S>),
+    stood: &[Told],
+    batch: &[Told],
+    amended: bool,
+    other: Option<Told>,
+    (beside, first): (usize, usize),
+) -> Result<()> {
+    let replicas = Replicas::open(session, peer, 2).await?;
+    let [ours, theirs] = &replicas.branches[..] else {
+        anyhow::bail!("two replicas");
+    };
+    let pad = |pad: String| -> Result<Instruction> {
+        let fact = Fact {
+            the: "test/pad".parse()?,
+            of: format!("pad:{pad}").parse()?,
+            is: Value::String("pad".repeat(60)),
+        };
+        Ok(Instruction::Assert(fact, Cardinality::Many))
+    };
+    let pull = async |to: &Branch, from: &Branch| -> Result<()> {
+        let pull = to.pull(Download::MinimalRanges).from(from);
+        pull.perform(session).await?;
+        Ok(())
+    };
+    let wrote: Vec<_> = stood
+        .iter()
+        .copied()
+        .map(instruction)
+        .collect::<Result<_>>()?;
+    ours.commit(stream::iter(wrote)).perform(session).await?;
+    pull(theirs, ours).await?;
+
+    if amended {
+        // The first pass writes something else, so that there is a commit to
+        // amend whether or not the cell changes in the next.
+        let mut opening = Changes::new();
+        opening.associate(
+            "test/pad".parse()?,
+            "pad:first".parse()?,
+            Value::String("pad".to_string()),
+            Cardinality::Many,
+        );
+        let commit = ours.transaction().assert(opening).commit();
+        let mut passes = commit.perform(session).await?;
+        for told in batch {
+            let commit = passes.transaction().assert(changes(*told)?).commit();
+            passes = commit.amend().perform(session).await?;
+        }
+        passes.publish().perform(session).await?;
+    } else {
+        let batch: Vec<_> = batch
+            .iter()
+            .copied()
+            .map(instruction)
+            .collect::<Result<_>>()?;
+        ours.commit(stream::iter(batch)).perform(session).await?;
+    }
+    let mut left = replicas.cells(0).await?;
+    if let Some(other) = other {
+        let commit = theirs.commit(stream::iter([instruction(other)?]));
+        commit.perform(session).await?;
+        match other {
+            (is, Some(_)) => left.insert((0, is)),
+            (is, None) => left.remove(&(0, is)),
+        };
+    }
+    for index in 0..beside {
+        for (name, branch) in [("ours", ours), ("theirs", theirs)] {
+            let pad = pad(format!("{name}-{index}"))?;
+            branch.commit(stream::iter([pad])).perform(session).await?;
+        }
+    }
+    for _ in 0..2 {
+        for to in [first, 1 - first] {
+            pull(&replicas.branches[to], &replicas.branches[1 - to]).await?;
+        }
+    }
+    let held = [replicas.cells(0).await?, replicas.cells(1).await?];
+    ensure!(
+        held.iter().all(|held| *held == left),
+        "{held:?}, not {left:?}: {stood:?}, {batch:?}, amended: {amended}, other: {other:?}, {beside} beside, \
+         {first} first"
+    );
+    Ok(())
 }
 
 /// Two replicas write one value to a cell of cardinality one, each by itself,

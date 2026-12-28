@@ -101,6 +101,7 @@
 //! A decode holds no await, so neither is ever held across one, and a
 //! task that moves between threads finds them as they were.
 
+use ipld_core::ipld::Ipld;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_ipld_dagcbor::de::Deserializer;
@@ -195,6 +196,35 @@ impl<'a> Stamp<'a> {
 /// dag-cbor map.
 pub fn format_of(bytes: &[u8]) -> Option<u64> {
     Stamp::of(bytes).format()
+}
+
+/// Whether the stored body `bytes` says `list`: of a pattern, of a member
+/// of a type, or of the type an attribute declares.
+///
+/// Builds of 0.6 before a tuple and a list were two values wrote a tuple
+/// so. Read by its words such a body is another rule, one that takes lists,
+/// and nothing in it says which build wrote it. So one stored under an
+/// entity that is not its identity is not to be installed as the rule it
+/// now reads as (see `Branch::upgrade_rules`). No release wrote the word in
+/// any of the three places.
+pub fn says_list(bytes: &[u8]) -> bool {
+    fn said(value: &Ipld) -> bool {
+        match value {
+            Ipld::Map(entries) => entries.iter().any(|(key, value)| match key.as_str() {
+                "list" => matches!(value, Ipld::List(_)) || is_member(value) || said(value),
+                "as" => *value == Ipld::String("composite:list".into()) || said(value),
+                _ => said(value),
+            }),
+            Ipld::List(items) => items.iter().any(said),
+            _ => false,
+        }
+    }
+    // A type's member is written as its name over an empty map.
+    fn is_member(value: &Ipld) -> bool {
+        matches!(value, Ipld::Map(entries) if entries.is_empty())
+    }
+    format_of(bytes).is_some_and(|format| format >= PATTERN_FORMAT)
+        && serde_ipld_dagcbor::from_slice::<Ipld>(bytes).is_ok_and(|body| said(&body))
 }
 
 /// The format a body of one concept's head is written in:
@@ -630,6 +660,34 @@ mod tests {
                 "format {format}: no longer reading an earlier body"
             );
             assert!(!strict(), "format {format}: no longer reading strictly");
+        }
+    }
+
+    /// A body says `list` in a pattern, in a member of a type and in the
+    /// type an attribute declares; not where it says a tuple or an author's
+    /// own name.
+    #[dialog_common::test]
+    fn it_tells_a_body_that_says_list() {
+        let body = |rule: serde_json::Value| {
+            serde_ipld_dagcbor::to_vec(&serde_json::json!({ "format": 6, "rule": rule }))
+                .expect("a body")
+        };
+        for (rule, says) in [
+            (serde_json::json!({ "match": { "list": [] } }), true),
+            (serde_json::json!({ "type": { "list": {} } }), true),
+            (
+                serde_json::json!({ "type": { "list": {}, "map": {} } }),
+                true,
+            ),
+            (serde_json::json!({ "as": "composite:list" }), true),
+            (serde_json::json!({ "match": { "tuple": [] } }), false),
+            (serde_json::json!({ "type": { "tuple": {} } }), false),
+            (
+                serde_json::json!({ "list": { "?": { "name": "list" } } }),
+                false,
+            ),
+        ] {
+            assert_eq!(says_list(&body(rule.clone())), says, "{rule}");
         }
     }
 }

@@ -22,6 +22,7 @@ use crate::attribute::Relation;
 use crate::constraint::{Coalesce, Constraint, Equality};
 use crate::corpus::{Composite, CorpusRelation, Entity, Type, Value};
 use crate::error::{FieldTypeError, TypeError};
+use crate::formula::number::Numeric;
 use crate::proposition::Proposition;
 use crate::rule::body;
 use crate::selection;
@@ -779,6 +780,24 @@ impl<'de, T: Typed> serde::Deserialize<'de> for Term<T> {
 }
 
 impl<T: Typed> Term<T> {
+    /// A number read from a body, in the one type of number this term is
+    /// of. A `3` written bare is read as a natural, and as what a floor makes
+    /// it is an integer. A number that type does not have (`2.5` for an
+    /// integer), any other value, and one of a term of no one number type
+    /// are as they were read.
+    fn number_of_type(value: Value) -> Value {
+        let Some(target) = <<T as Typed>::Descriptor as TypeDescriptor>::TYPE else {
+            return value;
+        };
+        if value.data_type() == target || !target.is_number() {
+            return value;
+        }
+        Numeric::try_from(value.clone())
+            .ok()
+            .and_then(|number| number.adapt(target))
+            .map_or(value, Value::from)
+    }
+
     /// The term `raw` is written as, read as [`Deserialize`](serde::Deserialize)
     /// reads one, from a value already read. A [`Pattern`](crate::Pattern)
     /// looks into what stands where a parameter does before it knows
@@ -809,11 +828,11 @@ impl<T: Typed> Term<T> {
                         "unsupported number: {n}"
                     )));
                 };
-                Ok(Term::Constant(value))
+                Ok(Term::Constant(Self::number_of_type(value)))
             }
             raw => {
                 let value: Value = body::from_value(raw)?;
-                Ok(Term::Constant(value))
+                Ok(Term::Constant(Self::number_of_type(value)))
             }
         }
     }
@@ -821,10 +840,10 @@ impl<T: Typed> Term<T> {
 
 /// What a term, a pattern or a proposition is written as, read before it
 /// is known which it is, as JSON holds it. A stored rule body writes a
-/// constant map or list as its canonical bytes, and JSON holds no bytes:
+/// constant composite as its canonical bytes, and JSON holds no bytes:
 /// each byte string is read as the composite it is and held as JSON
-/// writes that composite, `{"map": [[key, value], ...]}` or `{"list":
-/// [...]}`, which a value reads back as the same composite. Bytes that
+/// writes that composite, `{"map": [[key, value], ...]}`, `{"tuple":
+/// [...]}` or `{"list": [...]}`, which a value reads back as the same composite. Bytes that
 /// are no composite are refused. Everything else is held as
 /// [`serde_json::Value`] holds it, so a body that holds no composite is
 /// read exactly as `serde_json::Value` reads it.

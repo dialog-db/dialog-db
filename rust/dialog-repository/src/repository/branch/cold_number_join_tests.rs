@@ -176,10 +176,11 @@ where
     let mut wrong = Vec::new();
     // What each read took on a replica that held nothing.
     let mut nothing_held = HashMap::new();
-    let shares = HELD
-        .iter()
-        .flat_map(|share| cases.iter().map(move |case| (*share, *case)));
-    for (share, (the, declared, rows, one, many)) in shares {
+    // A store that answers some reads late is asked no later for others.
+    let stores = HELD.map(|share| (share, false)).into_iter();
+    let stores = stores.chain([(0, true), (1, true)]);
+    let shares = stores.flat_map(|store| cases.iter().map(move |case| (store, *case)));
+    for ((share, late), (the, declared, rows, one, many)) in shares {
         for (cardinality, fields, ahead) in [
             ("one", 1, false),
             ("one", 1, true),
@@ -217,6 +218,7 @@ where
             let tracked = origin.branch("main").open().perform(&session).await?;
             branch.set_upstream(tracked).perform(&session).await?;
             let env = Counting::new(session);
+            let env = if late { env.late() } else { env };
             branch
                 .pull(Download::MinimalRanges)
                 .perform(&env)
@@ -268,7 +270,7 @@ where
             if found.len() != rows || took > trips || (share == 0 && took == 0) {
                 wrong.push(format!(
                     "{the} {declared} {cardinality}, {fields} fields, ahead {ahead}, \
-                     {share} of 8 held: {} of {rows} rows in {took} of {trips} trips",
+                     {share} of 8 held, late {late}: {} of {rows} rows in {took} of {trips} trips",
                     found.len()
                 ));
             }

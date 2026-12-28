@@ -99,6 +99,10 @@ impl<E: Reader> Read<E> for Transaction<&Branch> {
             let _ = pin!(self.query().select(query).perform(env)).next().await;
         })
     }
+
+    fn begin_commit<'a>(&'a self, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(self.read_ahead(env))
+    }
 }
 
 /// A transaction through a stack, read with what it stages.
@@ -127,6 +131,10 @@ impl<E: Reader> Read<E> for StackTransaction<&Branch> {
         Box::pin(async move {
             let _ = pin!(self.query().select(query).perform(env)).next().await;
         })
+    }
+
+    fn begin_commit<'a>(&'a self, env: &'a E) -> Pending<'a, ()> {
+        Box::pin(self.read_ahead(env))
     }
 }
 
@@ -157,10 +165,12 @@ pub(crate) fn left_out_of(entries: Vec<Entry>) -> Vec<LeftOut> {
                 ),
                 reason: reason.to_string(),
             },
-            Entry::Unplaced(unplaced) => LeftOut::Other(unplaced.to_string()),
             // The rule itself is said beside it, in its stored names.
             Entry::NamesUnread { rule, error } => LeftOut::Other(format!(
                 "the names the author of `{rule}` wrote could not be read: {error}"
+            )),
+            Entry::LayerUnread { layer, reason, .. } => LeftOut::Other(format!(
+                "the rules of the layer `{layer}`, which could not be read here: {reason}"
             )),
             other => LeftOut::Other(format!("{other:?}")),
         })

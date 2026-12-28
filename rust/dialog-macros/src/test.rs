@@ -210,7 +210,9 @@ fn generate_unit_test(source: &ItemFn) -> TokenStream {
 /// #[tokio::test]
 /// async fn it_connects() -> anyhow::Result<()> {
 ///     let service = ServerAddress::start(Default::default()).await?;
-///     let result = tokio::spawn(it_connects_logic_abc123(service.address.clone())).await;
+///     let local = tokio::task::LocalSet::new();
+///     let task = local.spawn_local(Box::pin(it_connects_logic_abc123(service.address.clone())));
+///     let result = local.run_until(task).await;
 ///     service.stop().await?;
 ///     result?;
 ///     Ok(())
@@ -414,8 +416,17 @@ impl<'a> IntegrationTest<'a> {
                     .expect("Failed to start service");
                 let address: #address_type = service.address.clone();
 
-                // Run the test in a spawned task so panics don't prevent cleanup
-                let result = ::tokio::spawn(#integration_ident(address)).await;
+                // Run the test in a spawned task so panics don't prevent cleanup.
+                // The runtime has one thread, so the task is a local one: to
+                // spawn it on any thread the compiler would have to prove the
+                // whole body `Send`, for each test. Boxed, so that spawning is
+                // compiled once.
+                let body: ::std::pin::Pin<
+                    ::std::boxed::Box<dyn ::std::future::Future<Output = _>>,
+                > = ::std::boxed::Box::pin(#integration_ident(address));
+                let local = ::tokio::task::LocalSet::new();
+                let task = local.spawn_local(body);
+                let result = local.run_until(task).await;
 
                 // Always stop the service (panic if this fails to ensure cleanup issues are visible)
                 service.stop().await.expect("Failed to stop service");

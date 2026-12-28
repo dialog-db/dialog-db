@@ -34,12 +34,14 @@ use crate::corpus::Type as ValueType;
 use crate::error::{AnalysisError, TypeError};
 use crate::formula::FormulaQuery;
 use crate::formula::decimal::{bound, declaration};
+use crate::pattern::Pattern;
 use crate::planner::categorize;
 use crate::premise::Negation;
 use crate::proposition::Proposition;
 use crate::query::about_head;
 use crate::reduce::{Aggregator, ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
+use crate::rule::Rule;
 use crate::rule::RuleKind;
 use crate::rule::canonical::{Identity, Label};
 use crate::rule::types::TypeEnv;
@@ -49,8 +51,10 @@ use crate::term::Term;
 use crate::type_system::decimal::{Decimal, Expression};
 use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
+use crate::types::Any;
 use crate::{Entity, Environment, Premise};
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice::from_ref;
 use std::sync::Arc;
 
 /// Variable-usage information for a single premise.
@@ -234,11 +238,12 @@ pub struct AnalyzedRule {
     /// as the concept its writes form ([`Writes::view`]) and is
     /// evaluated by its writes alone.
     pub shaped: bool,
-    /// What plans of a rule with no identity of its own are cached by: a
-    /// stored rule rewritten within a layer
-    /// (`DeductiveRule::within_layer`) is planned under its source's
-    /// identity and the layer it reads in. `None` for every other rule.
-    pub plan_key: Option<Arc<(Entity, Vec<u8>)>>,
+    /// The variable the head concludes, as the author named it, that only
+    /// an optional member of a record binds, where a record built of it
+    /// takes it as present. The rule concludes from the rows that hold it,
+    /// and is refused where it is written
+    /// (`DeductiveRule::strict`).
+    pub unheld: Option<Box<str>>,
 }
 
 /// A rule body as its author spelled it.
@@ -264,6 +269,19 @@ impl AnalyzedRule {
             .as_ref()
             .map(|identity| identity.needs.as_slice())
             .unwrap_or_default()
+    }
+
+    /// Refuse `rule`, whose analysis this is, where its head concludes a
+    /// variable only an optional member of a record binds: what a rule that
+    /// reads the relation itself is refused for.
+    pub(crate) fn strict<T: Into<Rule>>(&self, rule: impl FnOnce() -> T) -> Result<(), TypeError> {
+        match &self.unheld {
+            None => Ok(()),
+            Some(variable) => Err(TypeError::RequiredHeadFromOptional {
+                rule: Box::new(rule().into()),
+                variable: variable.to_string(),
+            }),
+        }
     }
 
     /// This analysis with its rule needing each relation `needs` names
@@ -345,7 +363,7 @@ impl AnalyzedRule {
             canonical: None,
             writes: None,
             shaped: true,
-            plan_key: None,
+            unheld: None,
         }
     }
 
@@ -488,6 +506,67 @@ fn head_mismatch(
     None
 }
 
+/// The number types the premises that must hold read `variable` as, each on
+/// its own: the variable itself, or one that an equality among them ties to
+/// it, directly or along a chain. A premise that leaves it open says none.
+fn read_as(premises: &[Premise], variable: &str) -> Vec<Kind> {
+    let positive = || {
+        premises.iter().filter_map(|premise| match premise {
+            Premise::Assert(proposition) => Some((premise, proposition)),
+            Premise::Unless(_) => None,
+        })
+    };
+    let ties: Vec<(&str, &str)> = positive()
+        .filter_map(|(_, proposition)| match proposition {
+            Proposition::Constraint(Constraint::Equality(equality)) => {
+                match (&equality.this, &equality.is) {
+                    (Pattern::Term(this), Pattern::Term(is)) => Some((this.name()?, is.name()?)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    let mut tied = BTreeSet::from([variable]);
+    loop {
+        let known = tied.len();
+        for (this, is) in &ties {
+            if tied.contains(this) || tied.contains(is) {
+                tied.extend([*this, *is]);
+            }
+        }
+        if tied.len() == known {
+            break;
+        }
+    }
+    let numbers = Primitive::NUMBERS;
+    positive()
+        .filter_map(|(premise, _)| TypeEnv::infer(from_ref(premise)).ok())
+        .flat_map(|types| {
+            tied.iter()
+                .filter_map(|name| types.get(name).cloned())
+                .collect::<Vec<_>>()
+        })
+        .flat_map(|kind| {
+            // A sized type lists every number type and reads each as the
+            // one it is stored as.
+            let sized: Vec<Kind> = match &kind {
+                Kind::Refined(_, refinement) => refinement
+                    .views
+                    .iter()
+                    .map(|view| Kind::from(view.storage()))
+                    .collect(),
+                Kind::Primitive(_) => Vec::new(),
+            };
+            if sized.is_empty() { vec![kind] } else { sized }
+        })
+        .filter(|kind| {
+            let present = kind.clone().required().primitive_part();
+            present.intersect(numbers) == Some(present) && present != numbers
+        })
+        .collect()
+}
+
 /// A shape of `present`, the types the body binds a head field's
 /// variable to, when the field's declared types, `target`, read none of
 /// them: the rule could conclude nothing the field holds. Numbers are
@@ -534,7 +613,14 @@ pub fn analyze_with(
     kind: RuleKind,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<AnalyzedRule, AnalysisError> {
-    analyze_head(conclusion, premises, kind, reduce, None)
+    let analysis = analyze_head(conclusion, premises, kind, reduce, None)?;
+    let negated = (kind == RuleKind::Deductive)
+        .then(|| self_negation(&analysis.conclusion, &analysis.premises, None))
+        .flatten();
+    match negated {
+        Some(error) => Err(error),
+        None => Ok(analysis),
+    }
 }
 
 /// One variable a head reads, with what the head declares of it: the
@@ -590,6 +676,84 @@ fn head_operands(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec
     }
 }
 
+/// The key of each entry of a collection a head writes: the operand it is,
+/// what the head gives for it, and the collection. A concept's key is the
+/// variable named as the operand, and a write says its own, whatever its
+/// value is, a constant too. A retraction is a write like another: a match
+/// with a key that names no cell writes nothing, its assertions included.
+fn head_keys(
+    conclusion: &ConceptDescriptor,
+    writes: Option<&Writes>,
+) -> Vec<(String, Term<Any>, The)> {
+    match writes {
+        None => conclusion
+            .collections()
+            .map(|(name, field)| {
+                let key = The::key_operand(name);
+                (key.clone(), Term::var(key), field.the().clone())
+            })
+            .collect(),
+        Some(writes) => writes
+            .iter()
+            .filter_map(|(_, write)| {
+                let name = write.value().name().unwrap_or(ConceptDescriptor::VALUE);
+                let key = write.key.clone()?;
+                Some((The::key_operand(name), key, write.the().clone()))
+            })
+            .collect(),
+    }
+}
+
+/// The concept `conclusion` and `writes` conclude that one of `premises`
+/// tests the absence of, if one does.
+///
+/// A *deductive* rule that negates its own conclusion is a negative
+/// self-loop: it would derive a row exactly when it doesn't, and no
+/// stratification can order it. This is the local, always detectable case;
+/// negation over *other* derived concepts is a negative IDB edge, surfaced
+/// per rule by [`AnalyzedRule::negated_concepts`] for the global
+/// stratification pass to consume.
+///
+/// Asked of a rule its author wrote, who is refused. Not of one the engine
+/// writes for itself while it reads: a head split from a rule of several
+/// relations may negate the one it concludes where the rule as written
+/// negates part of its conclusion, and the program analysis is what sets
+/// that rule aside. An error here would fail the read instead.
+///
+/// An *inductive* rule is exempt: its `unless` reads the pre-transition
+/// state while its head asserts into the next one, so "assert P unless P
+/// exists" is the standard idempotence guard (Dedalus `P@next :- body, not
+/// P@now`), stratified by the time step rather than paradoxical. Inductive
+/// rules never join deductive resolution, so the head is base data to the
+/// same-instant program and no global negative edge arises either.
+pub(crate) fn self_negation(
+    conclusion: &ConceptDescriptor,
+    premises: &[Premise],
+    writes: Option<&Writes>,
+) -> Option<AnalysisError> {
+    // A head of writes concludes each write's relation, and its concept is
+    // the one its writes form: negating either is negating what the rule
+    // concludes.
+    let mut concluded: Vec<Entity> = vec![conclusion.this()];
+    if let Some(writes) = writes {
+        concluded.extend(
+            writes
+                .iter()
+                .map(|(_, write)| ConceptDescriptor::of_attribute(&write.field()).this()),
+        );
+    }
+    premises.iter().find_map(|premise| match premise {
+        Premise::Unless(Negation(Proposition::Concept(query)))
+            if concluded.contains(&query.predicate.this()) =>
+        {
+            Some(AnalysisError::SelfNegation {
+                concept: query.predicate.this().to_string(),
+            })
+        }
+        _ => None,
+    })
+}
+
 /// [`analyze_with`] for a rule whose head is a set of writes, when
 /// `writes` is given: the head's checks read each write's terms, not the
 /// fields of `conclusion`, which is then only how the head is shown.
@@ -643,10 +807,26 @@ pub(crate) fn analyze_head(
             Some((operand.variable.clone(), declared))
         })
         .collect();
-    let mut types =
-        TypeEnv::infer_for(&premises, &head).map_err(|err| AnalysisError::Inference {
+    // What a `max` or a `min` ranks by, the value itself in `(max ?y)`: a row
+    // without it is not picked, so the head requires it as it does a value
+    // it says.
+    let ranked: Vec<String> = reduce
+        .iter()
+        .filter(|(_, spec)| matches!(spec.apply, Aggregator::Max | Aggregator::Min))
+        .filter_map(|(_, spec)| spec.by.as_ref()?.name())
+        .map(str::to_string)
+        .collect();
+    let required = |name: &str| {
+        ranked.iter().any(|ranked| ranked == name)
+            || operands
+                .iter()
+                .any(|operand| !operand.optional && operand.variable == name)
+    };
+    let mut types = TypeEnv::infer_requiring(&premises, &head, &required).map_err(|err| {
+        AnalysisError::Inference {
             reason: err.to_string(),
-        })?;
+        }
+    })?;
 
     // Premises can be written in any order. A producer may establish
     // a tighter bound for an intermediate after its consumer was seen.
@@ -730,14 +910,15 @@ pub(crate) fn analyze_head(
             }
             _ => {}
         }
-        let by = spec.by;
-        let mut entry =
-            ReduceEntry::try_listed(field.clone(), spec.apply, spec.of, spec.listed, &input_type)
-                .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
-        entry.by = by;
+        // What orders the inputs says which types the fold takes, so the
+        // entry is whole before its type is asked.
+        let mut entry = ReduceEntry::new(field.clone(), spec.apply, spec.of);
+        entry.listed = spec.listed;
+        entry.by = spec.by;
+        entry.with = spec.with;
         let output = entry
             .output_type(&input_type)
-            .expect("a checked entry has an output type by construction");
+            .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
         // The output's present shapes must inhabit the head field's
         // declared type. The raw output (optionality included) is
         // what enters the TypeEnv, so the required-head check below
@@ -788,6 +969,16 @@ pub(crate) fn analyze_head(
             continue;
         };
         if let Some((offending, reason)) = head_mismatch(field, &operand.the, &declared, inferred) {
+            // Several premises may read the one value as several number
+            // types, and it is of each of them: read as a natural and as a
+            // float, it is a natural, whichever of the two the body's type
+            // of it says.
+            if read_as(&premises, field)
+                .iter()
+                .any(|read| head_mismatch(field, &operand.the, &declared, read).is_none())
+            {
+                continue;
+            }
             let bound_by = types
                 .narrowings()
                 .iter()
@@ -850,9 +1041,11 @@ pub(crate) fn analyze_head(
     // type names no entry, so the rule would conclude nothing; it is
     // refused here, where the type is known, rather than dropped at run
     // time.
-    for (name, field) in conclusion.collections() {
-        let key = The::key_operand(name);
-        let Some(inferred) = types.get(&key) else {
+    for (field, term, the) in head_keys(&conclusion, writes) {
+        let Some(inferred) = (match term.name() {
+            Some(name) => types.get(name).cloned(),
+            None => term.kind(),
+        }) else {
             continue;
         };
         let declared = Kind::from(ValueType::String);
@@ -863,16 +1056,18 @@ pub(crate) fn analyze_head(
         let bound_by = types
             .narrowings()
             .iter()
-            .find(|step| step.variable == key && step.to.primitive_part().contains(offending))
+            .find(|step| {
+                Some(step.variable.as_str()) == term.name()
+                    && step.to.primitive_part().contains(offending)
+            })
             .map(|step| step.premise.clone());
         return Err(AnalysisError::HeadField {
-            field: key.clone(),
+            variable: term.name().unwrap_or(&field).to_string(),
+            field,
             declared: Box::new(declared),
-            variable: key,
-            inferred: Box::new(inferred.clone()),
+            inferred: Box::new(inferred),
             reason: format!(
-                "the key of {} names the attribute an entry is written under, and a name is text; bind the key from text",
-                field.the()
+                "the key of {the} names the attribute an entry is written under, and a name is text; bind the key from text",
             ),
             bound_by,
         });
@@ -888,14 +1083,24 @@ pub(crate) fn analyze_head(
             .map(|operand| operand.variable.clone())
             .collect(),
     };
-    if let Some(variable) = required
-        .into_iter()
-        .find(|name| types.get(name).is_some_and(Kind::is_optional))
-    {
-        return Err(AnalysisError::RequiredHeadFromOptional {
-            variable: variable.to_string(),
-        });
+    let required: Vec<String> = ranked.into_iter().chain(required).collect();
+    let absent = |types: &TypeEnv| {
+        required
+            .iter()
+            .find(|name| types.get(name).is_some_and(Kind::is_optional))
+            .cloned()
+    };
+    if let Some(variable) = absent(&types) {
+        return Err(AnalysisError::RequiredHeadFromOptional { variable });
     }
+    // Asked again without what the head requires, where that decided
+    // anything: what is then optional is what no premise holds.
+    let unheld = types
+        .relaxed()
+        .then(|| TypeEnv::infer_for(&premises, &head).ok())
+        .flatten()
+        .and_then(|types| absent(&types))
+        .map(String::into_boxed_str);
 
     // Each Coalesce constraint validates against a fresh unifier
     // context. Catches wire-format and raw-builder mismatches
@@ -923,44 +1128,6 @@ pub(crate) fn analyze_head(
         }
     }
 
-    // A *deductive* rule that negates its own conclusion is a
-    // negative self-loop: it would derive a row exactly when it
-    // doesn't, and no stratification can order it. This is the
-    // local, always detectable case; negation over *other* derived
-    // concepts is a negative IDB edge, surfaced per rule by
-    // [`AnalyzedRule::negated_concepts`] for the global
-    // stratification pass to consume.
-    //
-    // An *inductive* rule is exempt: its `unless` reads the
-    // pre-transition state while its head asserts into the next one,
-    // so "assert P unless P exists" is the standard idempotence
-    // guard (Dedalus `P@next :- body, not P@now`), stratified by the
-    // time step rather than paradoxical. Inductive rules never join
-    // deductive resolution, so the head is base data to the same-
-    // instant program and no global negative edge arises either.
-    if kind == RuleKind::Deductive {
-        // A head of writes concludes each write's relation, and its
-        // concept is the one its writes form: negating either is
-        // negating what the rule concludes.
-        let mut concluded: Vec<Entity> = vec![conclusion.this()];
-        if let Some(writes) = writes {
-            concluded.extend(
-                writes
-                    .iter()
-                    .map(|(_, write)| ConceptDescriptor::of_attribute(&write.field()).this()),
-            );
-        }
-        for premise in &premises {
-            if let Premise::Unless(Negation(Proposition::Concept(query))) = premise
-                && concluded.contains(&query.predicate.this())
-            {
-                return Err(AnalysisError::SelfNegation {
-                    concept: query.predicate.this().to_string(),
-                });
-            }
-        }
-    }
-
     let graph = DependencyGraph::from_premises(&premises);
     Ok(AnalyzedRule {
         conclusion,
@@ -972,12 +1139,14 @@ pub(crate) fn analyze_head(
         canonical: None,
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),
-        plan_key: None,
+        unheld,
     })
 }
 
 #[cfg(test)]
 mod band;
+#[cfg(test)]
+mod entry_keys;
 
 #[cfg(test)]
 mod tests {

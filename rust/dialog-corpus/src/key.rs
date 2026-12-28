@@ -758,7 +758,7 @@ mod tests {
             Value::Float(f64::INFINITY),
             Value::UnsignedInt(u128::MAX),
             Value::Composite(crate::Composite::new([])?),
-            Value::Composite(crate::Composite::list([Value::Bytes(vec![0xFF; 4])])?),
+            Value::Composite(crate::Composite::tuple([Value::Bytes(vec![0xFF; 4])])?),
         ];
         for length in [0, 17, 300] {
             values.push(Value::Composite(crate::Composite::new([(

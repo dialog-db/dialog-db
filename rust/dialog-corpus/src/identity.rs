@@ -64,6 +64,12 @@ pub const COMPOSITE: Type = Type::from_reference(Reference::from_hex(
 pub static SET: LazyLock<Type> =
     LazyLock::new(|| Type::named("composite-set:").expect("`composite-set:` is a type name"));
 
+/// The type of a list composite, `composite-list:`: its items' references in
+/// order. A type of its own, not `list:`, which a tuple is referenced by: a
+/// list and a tuple of the same items are two values.
+pub static LIST: LazyLock<Type> =
+    LazyLock::new(|| Type::named("composite-list:").expect("`composite-list:` is a type name"));
+
 /// A number's identity content: its [`dialog_number`] encoding.
 fn number(encode: impl FnOnce(&mut Vec<u8>)) -> Reference {
     let mut content = Vec::with_capacity(12);

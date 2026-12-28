@@ -11,12 +11,12 @@ use anyhow::{Result, anyhow};
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:m/a* any) :xyz.m/a)
-    (claim (:m/b* any) :xyz.m/b)
-    (claim (:m/one any) :xyz.m/one)
-    (claim (:m/s [:a :b]) :xyz.m/s)
-    (claim (:m/r* {:v any}) :xyz.m/r)
-    (claim (:m/e* {keyword any}) :xyz.m.e)";
+const CLAIMS: &str = "(claim :m/a :the xyz.m/a :as any)
+    (claim :m/b :the xyz.m/b :as any)
+    (claim :m/one :the xyz.m/one :as any)
+    (claim :m/s :the xyz.m/s :as [:a :b])
+    (claim :m/r :the xyz.m/r :as {:v any})
+    (claim :m/e :the xyz.m.e :as {keyword any})";
 
 const FACTS: &str = "(assert (t:1 :m/a* \"x\")) (assert (t:1 :m/a* :a))
     (assert (t:1 :m/a* 5)) (assert (t:2 :m/a* 7))
@@ -159,7 +159,9 @@ async fn it_reads_a_blank_that_may_be_missing_as_a_variable_there() -> Result<()
                 (Ok(blank), Ok(variable)) => assert_eq!(blank.0, variable.0, "{}", ask(word)),
                 (Err(blank), Err(variable)) => {
                     let blank = format!("{blank:#}");
-                    assert_eq!(blank, format!("{variable:#}"), "{}", ask(word));
+                    // Each quotes what was written.
+                    let variable = format!("{variable:#}").replace("?w", "_");
+                    assert_eq!(blank, variable, "{}", ask(word));
                     assert!(!blank.contains("dialog.n.report"), "{blank}");
                 }
                 (blank, variable) => panic!("{}: {blank:?} beside {variable:?}", ask(word)),
@@ -183,7 +185,7 @@ async fn refusal(notebook: &mut Notebook, text: &str) -> Result<String> {
 async fn it_refuses_a_type_on_a_blank_as_written() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
-        .submit("(claim (:m/t text) :xyz.m/t) (claim (:m/u {:u text :w any}) :xyz.m/u) (claim (:m/k* {text text}) :xyz.m.k)")
+        .submit("(claim :m/t :the xyz.m/t :as text) (claim :m/u :the xyz.m/u :as {:u text :w any}) (claim :m/k :the xyz.m.k :as {text text})")
         .await?;
     let first = refusal(&mut notebook, "(select (?x :m/t (integer _)))").await?;
     assert!(
@@ -221,7 +223,7 @@ async fn it_refuses_a_type_on_a_blank_as_written() -> Result<()> {
 async fn it_refuses_a_blank_member_that_may_be_missing_in_every_place() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
-        .submit("(claim (:m/u {:u any :w any}) :xyz.m/u)")
+        .submit("(claim :m/u :the xyz.m/u :as {:u any :w any})")
         .await?;
     for value in ["{:u (option _)}", "{:u (option (text _))}"] {
         for text in [
@@ -281,17 +283,20 @@ async fn it_reads_an_empty_value_as_a_value_beside_a_blank() -> Result<()> {
                 let mut derived = Notebook::open().await?;
                 derived.submit(CLAIMS).await?;
                 derived
-                    .submit("(claim (:out/o* any) :xyz.out/o) (claim (:out/f* any) :xyz.out/f)")
+                    .submit("(claim :out/o :the xyz.out/o :as any) (claim :out/f :the xyz.out/f :as any)
+                             (claim :out/go :the xyz.out/go :as any)")
                     .await?;
                 derived
                     .submit(&format!(
-                        "(deduce (?x :out/o* true) (?x :m/b* ?n) {fact})
-                         (effect (?x :m/b* ?n) @name :app/e {fact} (assert (?x :out/f* true)))"
+                        "(assert (?x :out/o* true) (?x :m/b* ?n) {fact})
+                         (effect (?x :out/go! _) @name :app/e (?x :m/b* ?n) {fact} (assert (?x :out/f* true)))"
                     ))
                     .await?;
                 for fact in &facts {
                     derived.submit(fact).await?;
                 }
+                let go = "(assert (t:1 :out/go! 1)) (assert (t:2 :out/go! 1))";
+                derived.submit(go).await?;
                 for select in ["(select (?x :out/o* ?v))", "(select (?x :out/f* ?v))"] {
                     let answered = rows(&mut derived, select).await?;
                     assert_eq!(entities(&answered), ["t:1"], "{fact}: {select}");

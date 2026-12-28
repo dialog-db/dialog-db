@@ -14,14 +14,16 @@
 //! - **A send as data.** A send's entity is derived in its `:when`
 //!   ([`super::claim::invocation`]); where that derivation is all a
 //!   write's premises are and it derives from constants alone, the
-//!   entity is worked out here by the engine's own `entity/from`
+//!   entity is worked out here by the engine's own `entity-from`
 //!   (`dialog_query::formula::entity::record`), and the write is made once, as any
 //!   write of data is: a rule of no fact premise would never be woken.
 
 use std::collections::BTreeMap;
 
-use dialog_corpus::Value;
+use dialog_corpus::tree::APPROVED_WITH;
+use dialog_corpus::{Entity, Value};
 use dialog_query::rule::canonical::Label;
+use dialog_query::rule::{DeductiveRule, InductiveRule};
 
 use crate::Error;
 use crate::compile::Written;
@@ -31,7 +33,7 @@ use crate::syntax::{self, Parameters, Syntax};
 
 use super::core::Kind;
 use super::primitive::{Definition, Fact, Premise, Selector, The};
-use super::{keyword, member, option, typed};
+use super::{claim, keyword, member, option, typed};
 
 /// What a primitive form compiles to.
 #[derive(Debug, Clone)]
@@ -46,26 +48,11 @@ pub struct Compiled {
     pub description: Option<String>,
 }
 
-/// Compile `definition`, knowing of no relation: a shape's read `(:many
-/// …)` holds many values a subject, as no claim says otherwise. A view
-/// that shows a value of an unstarred concept or record claim at its
-/// root is compiled by [`compile_declared`].
+/// Compile `definition`. How many values a read gives of its subject is
+/// what the read says, `claim-one` or `claim-many`, whatever is claimed of
+/// its relation: one relation may be claimed both ways.
 pub fn compile(definition: &Definition) -> Result<Compiled, Error> {
-    compile_with(
-        definition,
-        &Shapes::new(),
-        &std::collections::BTreeSet::new(),
-    )
-}
-
-/// Compile `definition` over what `relations` declare: a shape's read of
-/// an unstarred concept or record claim holds one value a subject
-/// (`design/views/differential-subscriptions.md`, §3.1).
-pub fn compile_declared(
-    definition: &Definition,
-    relations: &super::claim::Relations,
-) -> Result<Compiled, Error> {
-    compile_with(definition, &Shapes::new(), &relations.functional())
+    compile_with(definition, &Shapes::new())
 }
 
 /// The rules whose value is structured, by their relation: what a rule
@@ -74,15 +61,7 @@ pub(crate) type Shapes = std::collections::BTreeMap<String, crate::view::shape::
 
 /// Compile `definition`, a read of a relation of `shapes` placed whole in
 /// its value a call of that rule.
-/// `functional` holds the relations read `(:many …)` that hold one value
-/// a subject, unstarred concepts and claims of a record, by attribute:
-/// what a shape's rows are told apart by
-/// (`design/views/differential-subscriptions.md`, §3.1).
-pub(crate) fn compile_with(
-    definition: &Definition,
-    shapes: &Shapes,
-    functional: &std::collections::BTreeSet<String>,
-) -> Result<Compiled, Error> {
+pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<Compiled, Error> {
     let description = match definition.key("description") {
         Some(Syntax::Constant(Value::String(text))) => Some(text.clone()),
         _ => None,
@@ -92,7 +71,7 @@ pub(crate) fn compile_with(
     // layer, one value a layer: many a subject, star or none (R45). The
     // shape's own count of a read (`view::shape::one`) takes the read so,
     // premise by premise, for a view and for `singular` alike.
-    if let Some(shaped) = shaped(definition, shapes, functional)? {
+    if let Some(shaped) = shaped(definition, shapes)? {
         return Ok(Compiled {
             steps: vec![Step::Shaped(Box::new(shaped))],
             name,
@@ -114,15 +93,40 @@ pub(crate) fn compile_with(
             crate::view::shape::spread::said(&repeat)
         )));
     }
-    singular(definition, functional)?;
+    singular(definition)?;
     dialog_owned(definition)?;
     let label = label(definition)?;
     let steps = rules(&sent(definition)?, description.as_deref(), label)?;
+    for step in &steps {
+        match step {
+            Step::Deduce(rule) => {
+                let read = DeductiveRule::decode(&rule.encode());
+                kept(&rule.this(), read.map(|read| read.this()))?;
+            }
+            Step::Induce(rule) => {
+                let read = InductiveRule::decode(&rule.encode());
+                kept(&rule.this(), read.map(|read| read.this()))?;
+            }
+            _ => {}
+        }
+    }
     Ok(Compiled {
         steps,
         name,
         description,
     })
+}
+
+/// Refuse the rule `entity` where `read`, what the body a branch would store
+/// of it reads back as, is another rule or none ([`Error::Unkept`]): a commit
+/// refuses it, and a branch that holds it sets it aside.
+fn kept(entity: &Entity, read: Result<Entity, String>) -> Result<(), Error> {
+    let found = match read {
+        Ok(read) if read == *entity => return Ok(()),
+        Ok(read) => read.to_string(),
+        Err(reason) => format!("no rule ({reason})"),
+    };
+    Err(Error::Unkept(entity.to_string(), found))
 }
 
 /// Refuse a write, asserted or retracted by an `induce` or at the top
@@ -159,13 +163,18 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
         if crate::compile::writes_into_dialog(&attribute) && !notation {
             return Err(Error::DialogOwned(attribute));
         }
+        // That two rules are approved together is a member's to write,
+        // and no rule's to conclude.
+        if attribute == APPROVED_WITH && matches!(definition.kind, Kind::Deduce | Kind::Induce) {
+            return Err(Error::Approves);
+        }
     }
     Ok(())
 }
 
 /// Refuse a deduction of a relation holding one value a subject whose
 /// one definition would give a subject several candidates: a head field
-/// its premises do not determine from the subject is
+/// its premises do not determine from the subject and its layer is
 /// [`ShapeError::Undetermined`](crate::view::shape::ShapeError), as it is
 /// for a view, which is such a rule. Its candidates would be several
 /// winners of one definition, where the author meant one: an election or
@@ -173,10 +182,7 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
 /// this: it writes, once a match, and two writes of one cell in one
 /// commit are settled by that commit's election, the same on every
 /// replica.
-fn singular(
-    definition: &Definition,
-    functional: &std::collections::BTreeSet<String>,
-) -> Result<(), Error> {
+fn singular(definition: &Definition) -> Result<(), Error> {
     if definition.kind != Kind::Deduce {
         return Ok(());
     }
@@ -192,11 +198,8 @@ fn singular(
         if fact.selector != Selector::One {
             continue;
         }
-        if let Some(hole) =
-            crate::view::shape::undetermined(&fact.of, &fact.is, &premises, &|relation| {
-                functional.contains(relation)
-            })
-        {
+        let hole = crate::view::shape::undetermined(&fact.of, &fact.layer, &fact.is, &premises);
+        if let Some(hole) = hole {
             return Err(crate::view::shape::ShapeError::Undetermined(hole).into());
         }
     }
@@ -207,11 +210,7 @@ fn singular(
 /// term, where the check gave it the comment above it, its description.
 /// A read of a relation of `shapes` placed whole in its value is a call
 /// of that rule ([`compile_with`]).
-pub(crate) fn compiled_with(
-    form: &Syntax,
-    shapes: &Shapes,
-    functional: &std::collections::BTreeSet<String>,
-) -> Result<Vec<Step>, Error> {
+pub(crate) fn compiled_with(form: &Syntax, shapes: &Shapes) -> Result<Vec<Step>, Error> {
     let mut definition = Definition::read(form).map_err(|(_, error)| error)?;
     if definition.key("description").is_none()
         && let Some(said) = form
@@ -220,12 +219,12 @@ pub(crate) fn compiled_with(
     {
         definition.keys.push(("description".into(), said.clone()));
     }
-    compile_with(&definition, shapes, functional).map(|compiled| compiled.steps)
+    compile_with(&definition, shapes).map(|compiled| compiled.steps)
 }
 
 /// `definition`, where it is a send as data, with the entity of each
 /// write worked out: its premises are each the derivation of an entity,
-/// `({:relation :app.todo/create :payload {:title "Buy milk"}} entity/from ?invocation)`,
+/// `({:relation :app.todo/create :payload {:title "Buy milk"}} entity-from ?invocation)`,
 /// from constants alone. Any other definition is as it is.
 fn sent(definition: &Definition) -> Result<Definition, Error> {
     if definition.when.is_empty() || !definition.writes_once() {
@@ -262,7 +261,6 @@ fn sent(definition: &Definition) -> Result<Definition, Error> {
 fn shaped(
     definition: &Definition,
     shapes: &Shapes,
-    functional: &std::collections::BTreeSet<String>,
 ) -> Result<Option<crate::view::shape::Shaped>, Error> {
     let [fact] = definition.assert.as_slice() else {
         return Ok(None);
@@ -287,17 +285,34 @@ fn shaped(
     if fact.selector != Selector::One && repeated(&value).is_none() {
         return Ok(None);
     }
+    // A form after a backtick is built and taken apart by the engine: a
+    // variable stands in its place, and a premise says it is the form.
+    let mut forms = Vec::new();
+    let value = crate::view::shape::apart(&value, &mut forms)?;
     let mut keys = Keys::default();
     let mut premises = Vec::new();
     for premise in &definition.when {
         premises.push(match premise {
-            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
+            Premise::Fact(fact) => {
+                let mut fact = keys.apart(fact);
+                if matches!(&fact.the, The::Attribute(read) if shapes.contains_key(read)) {
+                    fact.is = crate::view::shape::apart(&fact.is, &mut forms)?;
+                }
+                engine_read(&fact)?
+            }
             other => engine_premise(other)?,
         });
     }
+    for (name, form) in forms {
+        premises.push(engine_premise(&Premise::Constraint {
+            left: Syntax::Variable(name),
+            name: "=".into(),
+            right: form,
+        })?);
+    }
     for premise in &definition.unless {
         let read = match premise {
-            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
+            Premise::Fact(fact) => engine_absent(fact)?,
             other => engine_premise(other)?,
         };
         premises.push(Syntax::Application(
@@ -313,10 +328,7 @@ fn shaped(
     };
     crate::view::shape::recursive(relation, &premises)?;
     let (value, premises) = crate::view::shape::elided(&value, premises);
-    let shaped =
-        crate::view::shape::Shaped::new(relation, &fact.of, &value, premises, &|relation| {
-            functional.contains(relation)
-        })?;
+    let shaped = crate::view::shape::Shaped::new(relation, &fact.of, &value, premises)?;
     shaped.lowerable()?;
     Ok(Some(shaped))
 }
@@ -346,11 +358,11 @@ fn repeated(tree: &Syntax) -> Option<Syntax> {
 }
 
 /// The entity the derivation `premise` gives, where it derives from
-/// constants alone: what the engine's `entity/from` gives the record
+/// constants alone: what the engine's `entity-from` gives the record
 /// (`dialog_query::formula::entity::record`).
 pub(crate) fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>, Error> {
     match primitive::premise(&engine_premise(premise)?)? {
-        primitive::Premise::Formula(formula) if formula.name == "entity/from" => {
+        primitive::Premise::Formula(formula) if formula.name == "entity-from" => {
             match &formula.subject {
                 Some(subject) => Ok(crate::compile::value(subject, None)?
                     .as_ref()
@@ -363,9 +375,10 @@ pub(crate) fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>
 }
 
 /// `tree` with the variable `name` replaced by `by`.
-fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
+pub(super) fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
     match tree {
         Syntax::Variable(variable) if variable == name => by.clone(),
+        Syntax::Application(..) if tree.applies() == Some(crate::primitive::QUOTE) => tree.clone(),
         Syntax::Application(operator, operand) => Syntax::Application(
             Box::new(substitute(operator, name, by)),
             Parameters {
@@ -462,16 +475,25 @@ fn rules(
     let unless = definition
         .unless
         .iter()
-        .map(&mut apart)
-        .collect::<Vec<_>>()
-        .iter()
-        .map(premise)
+        .map(absent)
         .collect::<Result<Vec<_>, _>>()?;
+    // How a number is spelled types no write: one a claim of a number type
+    // writes or retracts stands typed by it, and any other is as it is,
+    // compared with nothing but itself (#1510).
+    let write = |fact: &Fact| -> Result<_, Error> {
+        let mut read = head(fact)?;
+        if definition.kind != Kind::Deduce && bare_number(&fact.is) {
+            for field in &mut read.fields {
+                field.kind = None;
+            }
+        }
+        Ok(read)
+    };
     let mut heads = Vec::new();
     for fact in &definition.assert {
         heads.push(Written {
             retract: false,
-            read: head(fact)?,
+            read: write(fact)?,
         });
     }
     for fact in &definition.retract {
@@ -483,7 +505,7 @@ fn rules(
         }
         heads.push(Written {
             retract: true,
-            read: head(fact)?,
+            read: write(fact)?,
         });
     }
     let kind = match definition.kind {
@@ -563,6 +585,16 @@ fn premise(premise: &Premise) -> Result<primitive::Premise, Error> {
     }
 }
 
+/// [`premise`] under `unless` ([`engine_absent`]).
+fn absent(member: &Premise) -> Result<primitive::Premise, Error> {
+    match member {
+        Premise::Fact(fact) => Ok(primitive::Premise::Read(primitive::read(&engine_absent(
+            fact,
+        )?)?)),
+        other => premise(other),
+    }
+}
+
 /// `(:word inner)`.
 fn wrap(word: &str, inner: Syntax) -> Result<Syntax, Error> {
     Ok(Syntax::Application(
@@ -576,7 +608,7 @@ fn wrap(word: &str, inner: Syntax) -> Result<Syntax, Error> {
 
 /// The type a constant carries, by its word: `false` is a boolean. All
 /// numbers are one band; a whole number not below zero is a natural.
-fn carried(constant: &Value) -> Option<&'static str> {
+pub(super) fn carried(constant: &Value) -> Option<&'static str> {
     match constant {
         Value::String(_) => Some("text"),
         Value::Boolean(_) => Some("boolean"),
@@ -586,6 +618,12 @@ fn carried(constant: &Value) -> Option<&'static str> {
         Value::Float(_) => Some("float"),
         _ => None,
     }
+}
+
+/// Whether `is` is a number written out and typed by nothing.
+fn bare_number(is: &Syntax) -> bool {
+    let is = option(is).unwrap_or(is);
+    matches!(is, Syntax::Constant(number) if number.data_type().is_number())
 }
 
 /// A value's term, its type and whether it may be missing: `(option
@@ -604,9 +642,9 @@ fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
     if let Some((word, term)) = typed(is) {
         return (term.clone(), Some(word.to_string()), false);
     }
-    // A number a sized float reads is its nearest value of the type,
-    // however the number came to stand there (written in, or put in for
-    // a variable `=` ties to it).
+    // A number typed by its claim is the value of that type, a float's
+    // nearest, however the number came to stand there (written in, or put
+    // in for a variable `=` ties to it).
     if let Some((word, number)) = super::typed_number(is) {
         let near = super::resolve::nearest(number, &super::claim::Type::Word(word.to_string()));
         return (near, Some(word.to_string()), false);
@@ -642,7 +680,7 @@ pub(super) fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
 
 /// A position written where a positional relation's key goes: text that
 /// is a fractional position (`dialog_corpus::position`), as the
-/// `dialog/position` formula makes one. Anything else is refused where it
+/// `position` formula makes one. Anything else is refused where it
 /// is written, so no write stores a member at a key no read orders.
 pub(crate) fn position(key: &Syntax) -> Option<String> {
     match key {
@@ -656,8 +694,22 @@ pub(crate) fn position(key: &Syntax) -> Option<String> {
 }
 
 /// The fact `fact`, a read or a write, as the engine
-/// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`.
+/// reads one: `(demo.grocery {:of ?item :done (:one (:boolean ?done))})`. An
+/// entry at any key, `{_ ?x}`, is read at a variable named for its domain,
+/// so that a row can say which.
 pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
+    read_at(fact, |domain| Syntax::Variable(format!("{domain}-key")))
+}
+
+/// `fact` under `unless`, as the engine reads one ([`engine_read`]). What
+/// must not hold binds nothing, so any key, `_`, stays blank.
+pub(crate) fn engine_absent(fact: &Fact) -> Result<Syntax, Error> {
+    read_at(fact, |_| Syntax::Blank)
+}
+
+/// `fact` as the engine reads one, a key left blank as `any` says it of the
+/// collection's domain.
+fn read_at(fact: &Fact, any: impl Fn(&str) -> Syntax) -> Result<Syntax, Error> {
     let (operator, label, key) = match &fact.the {
         The::Attribute(attribute) => {
             let (domain, name) = attribute.split_once('/').ok_or_else(|| {
@@ -675,7 +727,7 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
         The::Entry { domain, key, by } => {
             let key = match (key, by) {
                 (Syntax::Variable(_), _) => key.clone(),
-                (Syntax::Blank, _) => Syntax::Variable(format!("{domain}-key")),
+                (Syntax::Blank, _) => any(domain),
                 (other, Keyed::Position) => {
                     Syntax::Constant(Value::String(position(other).ok_or_else(|| {
                         Error::Unpositioned(fact.form().to_string(), other.to_string())
@@ -766,22 +818,16 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
     held = match &fact.layer {
         Syntax::Blank => held,
         layer if layer.as_label() == Some(primitive::CHANNEL) => wrap(primitive::CHANNEL, held)?,
-        layer => {
-            let at = match *layer == super::primitive::every() {
-                true => Syntax::Blank,
-                false => layer.clone(),
-            };
-            Syntax::Application(
-                Box::new(Syntax::Constant(syntax::entity(&format!(
-                    "{}:",
-                    primitive::IN
-                ))?)),
-                Parameters {
-                    items: vec![held],
-                    terms: BTreeMap::from([("at".into(), at)]),
-                },
-            )
-        }
+        layer => Syntax::Application(
+            Box::new(Syntax::Constant(syntax::entity(&format!(
+                "{}:",
+                primitive::IN
+            ))?)),
+            Parameters {
+                items: vec![held],
+                terms: BTreeMap::from([("at".into(), layer.clone())]),
+            },
+        ),
     };
     if let Some((key, by)) = key {
         let by = match by {
@@ -859,7 +905,7 @@ fn reported(held: &Syntax) -> Option<Syntax> {
 }
 
 /// A formula, a constraint or a type as the engine reads one:
-/// `(?d boolean/not ?f)` is `(:boolean/not ?d is: ?f)`.
+/// `(?d boolean-not ?f)` is `(:boolean-not {:of ?d :is ?f})`.
 pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
     let tree = premise.form();
     let label = |word: &str| syntax::entity(&format!("{word}:")).map(Syntax::Constant);
@@ -890,9 +936,25 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                         "{tree}: coalesce takes a record, `{{:source ?a :fallback ?b}}`"
                     )));
                 };
-                let mut terms = BTreeMap::from([("is".to_string(), right.clone())]);
+                let mut terms = match super::written_type(right) {
+                    Some((word, given)) => BTreeMap::from([
+                        ("is".to_string(), given.clone()),
+                        ("as".to_string(), Syntax::Reference(word.to_string())),
+                    ]),
+                    None => BTreeMap::from([("is".to_string(), right.clone())]),
+                };
+                if let Some((cases, _)) = super::listing(right) {
+                    let cases = cases.into_iter().map(keyword).collect();
+                    terms.insert("as".into(), Syntax::Reference("entity".into()));
+                    terms.insert("cases".into(), Syntax::Tuple(cases));
+                }
                 for (key, part) in entries {
                     match member(key) {
+                        // Dialog-DB drops the rows whose source has no value,
+                        // which a premise that asks for one says.
+                        Some("fallback") if *part == Syntax::Blank => {
+                            return Err(Error::BlankInput(tree.to_string(), "`:fallback`".into()));
+                        }
                         Some(cell @ ("source" | "fallback")) => {
                             terms.insert(cell.to_string(), part.clone());
                         }
@@ -906,10 +968,53 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 }
                 Ok(application(label("coalesce")?, Vec::new(), terms))
             }
+            // `({:of ?effects :by [:assert _]} collection-partition {:match
+            // ?asserts :rest ?others})`: the engine's partition, its
+            // cells the members of the two records.
+            crate::compile::PARTITION => {
+                let (Syntax::Map(given), Syntax::Map(made)) = (left, right) else {
+                    return Err(Error::Refused(format!(
+                        "{tree}: a partition takes a record and gives one, `({{:of ?all :by \
+                         PATTERN}} collection-partition {{:match ?fitting :rest ?others}})`"
+                    )));
+                };
+                let mut terms = BTreeMap::new();
+                for (entries, cells) in [(given, ["of", "by"]), (made, ["match", "rest"])] {
+                    for (key, part) in entries {
+                        match member(key) {
+                            Some(cell) if cells.contains(&cell) => {
+                                terms.insert(cell.to_string(), part.clone());
+                            }
+                            _ => {
+                                return Err(Error::Refused(format!(
+                                    "{tree}: a partition takes `:{}` and `:{}` there, and {key} \
+                                     is neither",
+                                    cells[0], cells[1]
+                                )));
+                            }
+                        }
+                    }
+                }
+                Ok(application(
+                    label(crate::compile::PARTITION)?,
+                    Vec::new(),
+                    terms,
+                ))
+            }
             other => Err(Error::Unsupported(format!(
                 "{tree}: the constraint `{other}` has no spelling in a rule of the notation yet"
             ))),
         },
+        Premise::Resolver {
+            input,
+            name,
+            output,
+        } => source_read(&tree, input, name, output),
+        Premise::Formula {
+            input,
+            name,
+            output,
+        } if crate::compile::cells(name).is_some() => source_read(&tree, input, name, output),
         Premise::Formula {
             input,
             name,
@@ -942,10 +1047,10 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     .collect()
             };
             match name.as_str() {
-                // The engine's `entity/from`, of the record as written: its
+                // The engine's `entity-from`, of the record as written: its
                 // keys are names, which hold no `/` or `.`.
-                "entity/from" => {
-                    let record = record("`entity/from`")?;
+                "entity-from" => {
+                    let record = record("`entity-from`")?;
                     if let Some((key, _)) = record.iter().find(|(key, _)| key.contains(['/', '.']))
                     {
                         return Err(Error::Unsupported(format!(
@@ -954,7 +1059,7 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                         )));
                     }
                     Ok(application(
-                        label("entity/from")?,
+                        label("entity-from")?,
                         vec![input.clone()],
                         BTreeMap::from([("is".into(), output.clone())]),
                     ))
@@ -972,20 +1077,151 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 _ => Err(Error::Unsupported(format!("{tree}: no such formula"))),
             }
         }
-        Premise::Resolver { name, .. } => Err(Error::Unsupported(format!(
-            "{tree}: the resolver `{name}` is read in a query, and a rule of the notation \
-             reads none yet"
-        ))),
     }
+}
+
+/// `value` as a cell of the type `kind`, the word of a cell's type
+/// ([`crate::compile::cells`]), holds it: a number written in any form that is
+/// a natural is that natural. `None` where no cell of the type holds it.
+fn held_as(value: &Value, kind: &str) -> Option<Value> {
+    match (kind, value) {
+        ("text", Value::String(_))
+        | ("entity", Value::Entity(_))
+        | ("bytes", Value::Bytes(_))
+        | ("boolean", Value::Boolean(_)) => Some(value.clone()),
+        ("natural", _) => claim::as_number(kind, value),
+        _ => None,
+    }
+}
+
+/// The engine's read of one of its sources of rows, a node of a search
+/// tree or the parts of a key ([`crate::compile::cells`]): `(?node
+/// tree-node {:kind ?kind})`, or `({:of ?node} tree-node {:kind ?kind})`.
+/// What it reads is one value, and what it gives a record of its cells,
+/// any of them. A node is read only where it is named, so a `_` there is
+/// refused, as a variable no premise binds is where the premises are
+/// planned.
+fn source_read(
+    tree: &Syntax,
+    input: &Syntax,
+    name: &str,
+    output: &Syntax,
+) -> Result<Syntax, Error> {
+    let of = match input {
+        Syntax::Map(entries) => match entries.as_slice() {
+            [(key, of)] if member(key) == Some("of") => of,
+            _ => {
+                return Err(Error::Refused(format!(
+                    "{tree}: `{name}` reads one value, `:of`, `({{:of ?of}} {name} {output})`"
+                )));
+            }
+        },
+        of => of,
+    };
+    if *of == Syntax::Blank {
+        return Err(Error::BlankInput(tree.to_string(), "what it reads".into()));
+    }
+    let known = crate::compile::cells(name).ok_or_else(|| {
+        Error::Unsupported(format!("{tree}: `{name}` is no source of rows known here"))
+    })?;
+    // The engine holds a cell to the value given it and says nothing of one it
+    // never is.
+    let held = |cell: &str, kind: &str, part: &Syntax| match part {
+        Syntax::Constant(value) => held_as(value, kind).map(Syntax::Constant).ok_or_else(|| {
+            Error::Refused(format!(
+                "{tree}: `:{cell}` is a value of the type `{kind}`, and {part} is none"
+            ))
+        }),
+        _ => Ok(part.clone()),
+    };
+    let gives = || {
+        let given = known.keys().filter(|cell| *cell != "of");
+        given
+            .map(|cell| format!("`:{cell}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let Syntax::Map(entries) = output else {
+        return Err(Error::Refused(format!(
+            "{tree}: `{name}` gives a record of its cells, `(?of {name} {{:cell ?value}})`: {}",
+            gives()
+        )));
+    };
+    let mut terms = BTreeMap::new();
+    for (key, part) in entries {
+        let cell = member(key).filter(|cell| *cell != "of");
+        let Some((cell, kind)) = cell.and_then(|cell| known.get_key_value(cell)) else {
+            let said = member(key).map_or_else(|| key.to_string(), |cell| format!(":{cell}"));
+            return Err(Error::Refused(format!(
+                "{tree}: `{said}` is no cell `{name}` gives: it gives {}",
+                gives()
+            )));
+        };
+        if !matches!(
+            part,
+            Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_)
+        ) {
+            return Err(Error::Unsupported(format!(
+                "{tree}: :{cell} {part}: a cell is a variable, `_` or a value"
+            )));
+        }
+        if terms
+            .insert(cell.clone(), held(cell, kind, part)?)
+            .is_some()
+        {
+            return Err(Error::Refused(format!(
+                "{tree} gives `:{cell}` twice: name it once, and tie another variable to it \
+                 by `=`"
+            )));
+        }
+    }
+    let label = syntax::entity(&format!("{name}:")).map(Syntax::Constant)?;
+    let kind = known.get("of").copied().unwrap_or("entity");
+    let items = vec![held("of", kind, of)?];
+    Ok(Syntax::Application(
+        Box::new(label),
+        Parameters { items, terms },
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::parse::parse;
+    use dialog_query::rule::DeductiveRuleDescriptor;
+
+    /// The check refuses a rule whose stored body is another rule's, or no
+    /// rule's, and takes one whose body is its own.
+    #[dialog_common::test]
+    fn it_refuses_a_rule_whose_body_is_not_its_own() -> Result<(), String> {
+        let rule = |read: &str| -> Result<DeductiveRule, String> {
+            let field = |the: &str| serde_json::json!({ "with": { "is": { "the": the } } });
+            let variable = |name: &str| serde_json::json!({ "?": { "name": name } });
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+                "deduce": field("xyz.s/e"),
+                "when": [{
+                    "assert": field(read),
+                    "where": { "this": variable("this"), "is": variable("is") }
+                }]
+            }))
+            .map_err(|error| error.to_string())?;
+            descriptor.compile().map_err(|error| error.to_string())
+        };
+        let (one, other) = (rule("xyz.s/a")?, rule("xyz.s/b")?);
+        let read = |body: &[u8]| DeductiveRule::decode(body).map(|rule| rule.this());
+        assert!(kept(&one.this(), read(&one.encode())).is_ok());
+        let refused = kept(&one.this(), read(&other.encode()));
+        assert!(
+            matches!(&refused, Err(Error::Unkept(_, read)) if *read == other.this().to_string()),
+            "{refused:?}"
+        );
+        let refused = kept(&one.this(), read(b"no body"));
+        assert!(matches!(refused, Err(Error::Unkept(..))), "{refused:?}");
+        Ok(())
+    }
 
     /// The notation and the engine derive one entity from one record: a
-    /// send's invocation worked out here and the engine's `entity/from`
+    /// send's invocation worked out here and the engine's `entity-from`
     /// a rule runs (`dialog_query::formula::entity::record`) name the
     /// same entity, so a command the host sends and a rule that reads it
     /// agree.
@@ -999,7 +1235,7 @@ mod tests {
         ] {
             let premise = Premise::Formula {
                 input: parse(record)?.remove(0),
-                name: "entity/from".into(),
+                name: "entity-from".into(),
                 output: Syntax::Variable("e".into()),
             };
             let sent = derived(&premise)?.expect("an entity from constants");

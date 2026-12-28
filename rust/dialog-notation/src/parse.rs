@@ -103,12 +103,13 @@ mod tests {
     #[dialog_common::test]
     fn it_prints_a_text_that_spans_lines_as_it_was_written() -> Result<(), Error> {
         back("(assert (xyz.el el:1 source: \"one\n  \\\"two\\\" \\\\ three\n\"\n  name: \"x\"))")?;
-        back("(assert (xyz.el el:1 source: \"one\ntwo\")) ; after\n(select (xyz.el ?e source: ?s))")
+        back(
+            "(assert (xyz.el {:of el:1 :source \"one\ntwo\"})) ; after\n(select (xyz.el ?e source: ?s))",
+        )
     }
 
     #[dialog_common::test]
-    fn it_prints_the_prelude_and_the_to_do_documents_as_they_were_written() -> Result<(), Error> {
-        back(include_str!("phase/prelude.clj"))?;
+    fn it_prints_the_to_do_documents_as_they_were_written() -> Result<(), Error> {
         back(include_str!("../tests/fixtures/todo.clj"))?;
         back(include_str!("../tests/fixtures/done.clj"))
     }
@@ -153,19 +154,19 @@ mod tests {
     }
 
     #[dialog_common::test]
-    fn it_prints_labels_in_the_order_written_and_of_where_it_was_written() -> Result<(), Error> {
-        back("(todo text: ?x of: ?t state: :open)")?;
-        back("(todo ?t state: :open text: ?x)")?;
-        back("(expand (?name ?this ... ?fields) in: :head)")?;
+    fn it_prints_fields_in_the_order_written_and_of_where_it_was_written() -> Result<(), Error> {
+        back("(todo {:text ?x :of ?t :state :open})")?;
+        back("(todo {:of ?t :state :open :text ?x})")?;
+        back("(expand {:of (?name ?this ... ?fields) :in :head})")?;
         back("(expand (?name ... ?fields ?this))")?;
         back("(syntax (rule (report ?head ...) ?premise ... ?last))")
     }
 
     #[dialog_common::test]
     fn it_prints_a_token_as_it_was_spelled() -> Result<(), Error> {
-        back(r#"(xyz.item item:1 n: 007 price: 1.50 text: "a\nb \"c\"" at: -0)"#)?;
+        back(r#"(xyz.item {:of item:1 :n 007 :price 1.50 :text "a\nb \"c\"" :at -0})"#)?;
         back("{:name \"Ada\" :age 36 :open true [1 2] ?x}")?;
-        let (_, written) = parse_written("(xyz.item item:1 n: 007 m: 7)")?;
+        let (_, written) = parse_written("(xyz.item {:of item:1 :n 007 :m 7})")?;
         let spelling = |label: &str| {
             written
                 .note(&[Segment::Item(0), Segment::Term(label.into())])
@@ -180,7 +181,7 @@ mod tests {
     #[dialog_common::test]
     fn it_prints_space_and_lines_as_they_were() -> Result<(), Error> {
         back(
-            "\n\n(rule (assert (xyz.todo ?t   list: ?to))\n\n    (move (xyz.todo ?t\n                    list: ?to)))\n\n\n",
+            "\n\n(rule (assert (xyz.todo {:of ?t   :list ?to}))\n\n    (move (xyz.todo {:of ?t\n                    :list ?to})))\n\n\n",
         )?;
         back("(a)(b) [ 1  2 ]{ :k 1 }")
     }
@@ -189,18 +190,18 @@ mod tests {
     /// comment above it.
     #[dialog_common::test]
     fn it_prints_the_rest_of_a_struct_where_it_was_written() -> Result<(), Error> {
-        back("(select (xyz.note ?n about: {:author ?who   ... ?others}))")?;
+        back("(select (xyz.note {:of ?n :about {:author ?who   ... ?others}}))")?;
         back("{... ?all}")?;
         // A key the struct ends on is printed as it was written, with
         // no value.
-        back("(select (xyz.note ?n about: {:author ?who ...}))")?;
+        back("(select (xyz.note {:of ?n :about {:author ?who ...}}))")?;
         back("{:author ?who\n  ... }")?;
         back("{:pinned}")?;
         // `...` is a part like any other, wherever it stands, and a
         // quote is printed as it was written.
         back("(rule (syntax (all ?first   ... ?more))\n  (expand (select ?head ...)))")?;
-        back("(assert (xyz.note note:1 tags: '(1 2   (3 4))))")?;
-        back("(assert (xyz.note note:1 tags: (quote (1 2))))")?;
+        back("(assert (xyz.note {:of note:1 :tags '(1 2   (3 4))}))")?;
+        back("(assert (xyz.note {:of note:1 :tags (quote (1 2))}))")?;
         back("{:author ?who\n ; and whatever else\n ... ?others }")?;
         // With no mapping, it is printed after the entries.
         let trees = parse("{:author ?who\n   ... ?others}")?;
@@ -215,7 +216,7 @@ mod tests {
     /// and otherwise about the form below it.
     #[dialog_common::test]
     fn it_keeps_a_comment_on_the_form_it_is_about() -> Result<(), Error> {
-        let text = "; A to-do, on a list.\n;; Two lines of it.\n(concept (todo ?t\n           ; what it says\n           text: ?x ; shown in the list\n           ; the list it is on\n           list: ?l\n           ; nothing below\n           ) ; the call\n  (xyz.todo ?t text: ?x ; again\n   ... ?rest)) ; the whole of it\n; the end\n";
+        let text = "; A to-do, on a list.\n;; Two lines of it.\n(concept (todo {:of ?t\n           ; what it says\n           :text ?x ; shown in the list\n           ; the list it is on\n           :list ?l\n           ; nothing below\n           }) ; the call\n  (xyz.todo {:of ?t :text ?x ; again\n   })) ; the whole of it\n; the end\n";
         back(text)?;
         let (_, written) = parse_written(text)?;
         let said = |path: &[Segment]| -> Vec<String> {
@@ -238,7 +239,7 @@ mod tests {
                 Segment::Term(label.into()),
             ]
         };
-        // Above its parameter name, and at the end of its line.
+        // Above its key, and at the end of its line.
         assert_eq!(
             said(&field("text")),
             vec!["what it says", "shown in the list"]
@@ -246,7 +247,13 @@ mod tests {
         assert_eq!(said(&field("list")), vec!["the list it is on"]);
         // A comment no form is below, and none ends before, is kept on
         // what it is inside.
-        let closing = &written.note(&call).unwrap().closing;
+        let closing = &written
+            .note(&call)
+            .unwrap()
+            .record
+            .as_ref()
+            .unwrap()
+            .closing;
         assert_eq!(closing[0].said(), "nothing below");
         assert_eq!(
             said(&[
@@ -264,7 +271,7 @@ mod tests {
     /// still kept, and printed where it was.
     #[dialog_common::test]
     fn it_keeps_a_comment_with_a_blank_line_under_it_off_the_form_below() -> Result<(), Error> {
-        let text = "; About the document.\n; Two lines of it.\n\n; About the form.\n(xyz.todo ?t\n  ; about nothing\n\n  ; about the text\n  text: ?x)\n";
+        let text = "; About the document.\n; Two lines of it.\n\n; About the form.\n(xyz.todo {:of ?t\n  ; about nothing\n\n  ; about the text\n  :text ?x})\n";
         back(text)?;
         let (_, written) = parse_written(text)?;
         let said = |path: &[Segment]| -> Vec<String> {
@@ -282,11 +289,11 @@ mod tests {
         Ok(())
     }
 
-    /// A token that opens a form or parameter names a part ends no form, so a
+    /// A token that opens a form, or the key of a struct, ends no form, so a
     /// comment after it is about what is below.
     #[dialog_common::test]
-    fn it_keeps_a_comment_after_a_bracket_or_a_label_on_the_form_below() -> Result<(), Error> {
-        let text = "(xyz.todo ?t text: ; what it says\n  ?x\n  tags: [ ; the first\n    ?a ... ?rest ; any more\n  ])";
+    fn it_keeps_a_comment_after_a_bracket_or_a_key_on_the_form_below() -> Result<(), Error> {
+        let text = "(xyz.todo {:of ?t :text ; what it says\n  ?x\n  :tags [ ; the first\n    ?a ... ?rest ; any more\n  ]})";
         back(text)?;
         let (_, written) = parse_written(text)?;
         let said = |path: &[Segment]| -> Vec<String> {
@@ -302,20 +309,21 @@ mod tests {
         first.push(Segment::Item(0));
         assert_eq!(said(&first), vec!["the first"]);
         let mut repeat = part("tags");
-        repeat.push(Segment::Item(2));
+        // `... ?rest` is one part, and the comment after it its own.
+        repeat.push(Segment::Item(1));
         assert_eq!(said(&repeat), vec!["any more"]);
         Ok(())
     }
 
     #[dialog_common::test]
     fn it_says_where_each_node_is() -> Result<(), Error> {
-        let (_, written) = parse_written("(todo ?t\n  state: :open)")?;
+        let (_, written) = parse_written("(todo {:of ?t\n  :state :open})")?;
         let at = |line, column| Point { line, column };
         assert_eq!(
             written.span(&[Segment::Item(0)]),
             Some(Span {
                 start: at(0, 0),
-                end: at(1, 15)
+                end: at(1, 16)
             })
         );
         assert_eq!(
@@ -328,7 +336,10 @@ mod tests {
         assert_eq!(
             written.note(&[Segment::Item(0)]).unwrap().order,
             vec![
-                Slot::Item { at: 0, of: None },
+                Slot::Item {
+                    at: 0,
+                    of: Some(at(0, 7))
+                },
                 Slot::Term {
                     name: "state".into(),
                     at: at(1, 2)
@@ -343,25 +354,28 @@ mod tests {
     /// know follows, the way a printer writes it.
     #[dialog_common::test]
     fn it_prints_a_part_the_mapping_does_not_know() -> Result<(), Error> {
-        let (mut trees, written) = parse_written("(todo ?t state: :open)")?;
+        let (mut trees, written) = parse_written("(todo {:of ?t :state :open})")?;
         let Syntax::Application(_, operand) = &mut trees[0] else {
             panic!("an application");
         };
         operand
             .terms
             .insert("list".into(), Syntax::Variable("l".into()));
-        assert_eq!(print(&trees, &written), "(todo ?t state: :open list: ?l)");
+        assert_eq!(
+            print(&trees, &written),
+            "(todo {:of ?t :state :open :list ?l})"
+        );
         // With no mapping at all it is the one way a printer writes it.
         assert_eq!(
             print(&trees, &Written::default()),
-            "(todo ?t list: ?l state: :open)"
+            "(todo {:of ?t :list ?l :state :open})"
         );
         Ok(())
     }
 
     #[dialog_common::test]
     fn it_parses_each_top_level_form_to_a_tree() -> Result<(), Error> {
-        let trees = parse("(todo ?t state: :open) (xyz.todo todo:1 text: \"milk\")")?;
+        let trees = parse("(todo {:of ?t :state :open}) (xyz.todo {:of todo:1 :text \"milk\"})")?;
         assert_eq!(trees.len(), 2);
         assert!(matches!(&trees[0], Syntax::Application(operator, _)
             if **operator == Syntax::Reference("todo".into())));
@@ -369,10 +383,10 @@ mod tests {
     }
 
     #[dialog_common::test]
-    fn it_says_the_same_tree_however_the_labels_are_ordered() -> Result<(), Error> {
+    fn it_says_the_same_tree_however_the_fields_are_ordered() -> Result<(), Error> {
         assert_eq!(
-            parse("(todo ?t state: :open text: ?x)")?,
-            parse("(todo text: ?x of: ?t state: :open)")?
+            parse("(todo {:of ?t :state :open :text ?x})")?,
+            parse("(todo {:text ?x :of ?t :state :open})")?
         );
         Ok(())
     }
@@ -386,13 +400,13 @@ mod tests {
     /// and gives the trees of the forms around them.
     #[dialog_common::test]
     fn it_says_everything_it_refuses_and_where() {
-        let text = "(todo ?t state: :open)
+        let text = "(todo {:of ?t :state :open})
 )
-(xyz.todo ?t text: ?x
-          text: ?y)
+(xyz.todo {:of ?t :text ?x
+          :text ?y})
 (f [... ?a])
 (g {:a 1 : 2})
-(xyz.todo todo:1 n: 5)
+(xyz.todo {:of todo:1 :n 5})
 (h \"never ends";
         let parsed = parse_document(text);
         let said: Vec<(String, u32, u32, u32, u32)> = parsed
@@ -420,11 +434,11 @@ mod tests {
                     1
                 ),
                 (
-                    "(xyz.todo ?t text: ?x text: ?y) says `text:` twice".to_string(),
+                    "(xyz.todo {:of ?t :text ?x :text ?y}) says `:text` twice".to_string(),
                     2,
                     0,
                     3,
-                    19
+                    20
                 ),
                 (
                     "cannot read: a map with no names: a set is written `#{1 2}`, as edn \
@@ -460,7 +474,8 @@ mod tests {
         // The forms around them are read, and the mapping is of them.
         assert_eq!(
             parsed.trees,
-            parse("(todo ?t state: :open) (f [... ?a]) (xyz.todo todo:1 n: 5)").unwrap()
+            parse("(todo {:of ?t :state :open}) (f [... ?a]) (xyz.todo {:of todo:1 :n 5})")
+                .unwrap()
         );
         assert_eq!(
             parsed

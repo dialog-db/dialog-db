@@ -97,7 +97,17 @@ async fn setup_repo_with_s3_remote(
         .create()
         .perform(operator)
         .await?;
+    let branch = track_s3_remote(operator, profile, s3, &repo).await?;
+    Ok((repo, branch))
+}
 
+/// The branch `main` of `repo`, tracking its remote on `s3`.
+async fn track_s3_remote(
+    operator: &Peer<VolatileSpace, dialog_peer::Session>,
+    profile: &Peer<VolatileSpace>,
+    s3: &S3Address,
+    repo: &Repository<SignerCredential>,
+) -> Result<Branch> {
     let site_address = s3_site_address(s3);
 
     // The peer keeps the S3 credential; its session syncs with it through
@@ -116,7 +126,7 @@ async fn setup_repo_with_s3_remote(
     let remote_branch = origin.branch("main").open().perform(operator).await?;
     branch.set_upstream(remote_branch).perform(operator).await?;
 
-    Ok((repo, branch))
+    Ok(branch)
 }
 
 #[dialog_common::test]
@@ -8843,7 +8853,12 @@ async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_wha
     Ok(())
 }
 
+#[cfg(not(feature = "web-integration-tests"))]
+mod endless_rules;
 mod lost_blocks;
 mod push_costs;
 mod races;
+// Native only: the cross-target job would look for its half in the browser.
+#[cfg(not(feature = "web-integration-tests"))]
+mod spawned;
 mod undecodable;

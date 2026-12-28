@@ -196,7 +196,7 @@ impl Declaration {
             Value::String(attribute.cardinality().name().to_owned()),
         ));
         if !attribute.among().is_empty() {
-            let list = Composite::list(attribute.among().iter().cloned())
+            let list = Composite::tuple(attribute.among().iter().cloned())
                 .map_err(|error| DeclarationError::Among(error.to_string()))?;
             facts.push((among_attr(), Value::Composite(list)));
         }
@@ -351,7 +351,7 @@ impl Declaration {
         let listed = match lists.len() {
             0 => Vec::new(),
             1 => match &lists[0] {
-                Value::Composite(list) if list.is_list() => list
+                Value::Composite(list) if list.is_tuple() => list
                     .items()
                     .map(|value| match content_type {
                         Some(kind) => cast(value, kind),

@@ -7,6 +7,7 @@
 //!   └── Credential (ability: /credential)
 //!         ├── Key { address: String }
 //!         │   ├── Save<Credential> → Result<(), CredentialError>
+//!         │   ├── Create<Credential> → Result<(), CredentialError>
 //!         │   └── Load<Credential> → Result<Credential, CredentialError>
 //!         └── Site { address: String }
 //!             ├── Save<Secret> → Result<(), CredentialError>
@@ -138,6 +139,33 @@ impl Effect for Save<Secret> {
     type Output = Result<(), CredentialError>;
 }
 
+/// Save a credential where none is kept yet.
+///
+/// Looking and saving are one step: of any number of creates of one address,
+/// in whatever processes or tabs, one succeeds. Every other one is refused
+/// with [`CredentialError::AlreadyExists`] and changes nothing, where a
+/// [`Save`] would have replaced what is there.
+#[derive(Debug, Clone, Serialize, Deserialize, Attenuate)]
+pub struct Create<T> {
+    /// The value to save.
+    pub credential: T,
+}
+
+impl<T> Create<T> {
+    /// Create a new create effect.
+    pub fn new(value: T) -> Self {
+        Self { credential: value }
+    }
+}
+
+impl Attenuation for Create<dialog_credentials::Credential> {
+    type Of = Key;
+}
+
+impl Effect for Create<dialog_credentials::Credential> {
+    type Output = Result<(), CredentialError>;
+}
+
 /// Load a credential or secret from storage.
 #[derive(Debug, Clone, Serialize, Deserialize, Attenuate)]
 pub struct Load<T> {
@@ -224,6 +252,11 @@ pub enum CredentialError {
     /// Credential not found at the given address.
     #[error("Credential not found: {0}")]
     NotFound(String),
+
+    /// A credential is kept at the given address already, and a create
+    /// does not replace it.
+    #[error("Credential already exists: {0}")]
+    AlreadyExists(String),
 
     /// Storage error while reading or writing a credential.
     #[error("Storage error: {0}")]

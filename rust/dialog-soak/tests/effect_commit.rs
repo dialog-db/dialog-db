@@ -4,8 +4,8 @@
 //!
 //! An effect fires on the relation in its head alone
 //! (dialog-db/dialog-db#1339). Where that relation is derived, a commit
-//! reads it as it stood before the commit too, and that read may put no
-//! round trip behind another. No scenario of the Replication gate commits
+//! reads it as it stood before the commit too, where the commit can have
+//! moved it, and that read may put no round trip behind another. No scenario of the Replication gate commits
 //! where an effect is stored, so this test is what holds the count.
 //!
 //! Native only, as the whole harness is: requests are served in lockstep
@@ -48,9 +48,24 @@ const DOCUMENTS: usize = 1_500;
 /// The round trips opening a stack takes, whatever number of layers it has.
 const OPENED: u64 = 4;
 
+/// The two documents a replica commits a kind of after a pull that changed
+/// [`PULLED`]. Their facts lie beside its facts in the tree, so the blocks
+/// that read them came with it.
+const BESIDE: [usize; 2] = [7, 6];
+
+/// The same, their facts apart from what the pull changed.
+const APART: [usize; 2] = [300, 400];
+
+/// The document a pull into the durable layers changes.
+const PULLED: usize = 8;
+
 /// The round trips a commit takes after a pull that moved every layer, where
 /// its write triggers a derived head, whatever number of layers there is.
-const SETTLED: u64 = 6;
+const SETTLED: u64 = 2;
+
+/// The same where the write only marks the documents the pull changed: what
+/// the pull brought is read ahead for.
+const FORESEEN: u64 = 2;
 
 type Operator = Peer<VolatileSpace, Session>;
 
@@ -188,8 +203,12 @@ enum Commit {
     KindAfterPull,
     /// The same, where what it pulled is one fact of upstream's in every
     /// durable layer, each of which holds a body of every document: a
-    /// title, or a body, which nothing reads. Then a second kind.
-    KindsAfterLayerPull(&'static str),
+    /// title, or a body, which nothing reads. Then a second kind. The
+    /// kinds are of the two documents named.
+    KindsAfterLayerPull(&'static str, [usize; 2]),
+    /// The same, the first of the two kinds on the branch alone, which
+    /// reads no layer.
+    AloneAfterLayerPull(&'static str, [usize; 2]),
     /// A title of a document apart from those pulled, after a pull as in
     /// [`KindsAfterLayerPull`](Self::KindsAfterLayerPull): what triggers
     /// writes a cell each layer is asked about.
@@ -271,7 +290,10 @@ async fn site(seed: &Seed, stored: Stored, commit: Commit) -> Result<Site> {
         .await?;
     if matches!(
         commit,
-        Commit::KindsAfterLayerPull(_) | Commit::TitleAfterLayerPull | Commit::Open
+        Commit::KindsAfterLayerPull(..)
+            | Commit::AloneAfterLayerPull(..)
+            | Commit::TitleAfterLayerPull
+            | Commit::Open
     ) {
         upstream.refresh(&operator).await?;
         let stack = upstream.stack().perform(&operator).await?;
@@ -360,7 +382,7 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
         pull().await?.context("the replica follows")?;
     }
     let pulled = match commit {
-        Commit::KindsAfterLayerPull(the) => Some(the),
+        Commit::KindsAfterLayerPull(the, _) | Commit::AloneAfterLayerPull(the, _) => Some(the),
         Commit::TitleAfterLayerPull => Some("doc/title"),
         _ => None,
     };
@@ -372,7 +394,7 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
         stack.assert(own).perform(&session).await?;
         site.upstream.refresh(&site.operator).await?;
         let stack = site.upstream.stack().perform(&site.operator).await?;
-        let write = layered(stored.layers, the, 8..9, "pulled")?;
+        let write = layered(stored.layers, the, PULLED..PULLED + 1, "pulled")?;
         stack.assert(write).perform(&site.operator).await?;
         stack
             .sync(Download::MinimalRanges)
@@ -384,10 +406,12 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
     let writes = match commit {
         Commit::Title => vec![fact("doc/title", "doc:7", "new")?],
         Commit::Kind | Commit::KindAfterPull => vec![fact("doc/kind", "doc:7", "new")?],
-        Commit::KindsAfterLayerPull(_) => vec![
-            fact("doc/kind", "doc:7", "new")?,
-            fact("doc/kind", "doc:6", "new")?,
-        ],
+        Commit::KindsAfterLayerPull(_, documents) | Commit::AloneAfterLayerPull(_, documents) => {
+            documents
+                .into_iter()
+                .map(|at| fact("doc/kind", &format!("doc:{at}"), "new"))
+                .collect::<Result<_>>()?
+        }
         Commit::TitleAfterLayerPull => vec![fact("doc/title", "doc:300", "new")?],
         Commit::Effect => vec![fact("doc/body", "doc:7", "new")?],
         Commit::Open => {
@@ -403,12 +427,13 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
         }
     };
     let mut costs = Vec::new();
-    for write in writes {
+    for (at, write) in writes.into_iter().enumerate() {
+        let alone = at == 0 && matches!(commit, Commit::AloneAfterLayerPull(..));
         simulation::lockstep(true);
         let trips = simulation::longest_chain();
         let gets = simulation::get_ledger();
         let write: Changes = [write].into_iter().collect();
-        if stored.layers == 0 {
+        if stored.layers == 0 || alone {
             let mut transaction = branch.transaction().integrate(write);
             if commit == Commit::Effect {
                 transaction = transaction.assert(effect(99, stored.trigger, stored.head)?);
@@ -473,13 +498,13 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger",
             on(1, derived, 0, all),
             Commit::Title,
-            [8, 8],
+            [6, 6],
         ),
         (
             "a derived trigger, few titled",
             on(1, derived, 0, 20),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "a derived trigger, the first titled",
@@ -491,31 +516,31 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "three rules behind the trigger",
             behind(3, all),
             Commit::Title,
-            [11, 11],
+            [5, 5],
         ),
         (
             "three rules behind the trigger, few titled",
             behind(3, 20),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "ten rules behind the trigger",
             behind(10, all),
             Commit::Title,
-            [24, 24],
+            [7, 7],
         ),
         (
             "ten rules behind the trigger, few titled",
             behind(10, 20),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "ten rules behind the trigger pulled, few titled",
             behind(10, 20),
             Commit::KindAfterPull,
-            [3, 3],
+            [2, 2],
         ),
         (
             "another premise, derived trigger",
@@ -533,13 +558,13 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger of eight",
             on(8, derived, 0, all),
             Commit::Title,
-            [8, 8],
+            [5, 5],
         ),
         (
             "a derived trigger of eight, few titled",
             on(8, derived, 0, 20),
             Commit::Title,
-            [7, 7],
+            [5, 5],
         ),
         ("an effect", on(0, stored, 0, all), Commit::Effect, [37, 37]),
         (
@@ -558,7 +583,7 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger, one layer",
             on(1, derived, 1, all),
             Commit::Title,
-            [8, 8],
+            [6, 6],
         ),
         (
             "a trigger, three layers",
@@ -570,13 +595,13 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger, three layers",
             on(1, derived, 3, all),
             Commit::Title,
-            [8, 8],
+            [6, 6],
         ),
         (
             "a derived trigger, three layers, few titled",
             on(1, derived, 3, 20),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "a trigger pulled",
@@ -588,7 +613,7 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger pulled",
             on(1, derived, 0, all),
             Commit::KindAfterPull,
-            [4, 4],
+            [2, 2],
         ),
         (
             "a derived trigger pulled, few titled",
@@ -631,9 +656,22 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
     // second at the earliest. None is more than it took there, the first
     // alone or the two together: 5, 11 and 32 round trips for the first
     // with a head of any layer, by one, three and ten layers, and 6, 12 and
-    // 33 with a derived one. The layers are read together (#1349), so the
-    // bounds do not follow how many there are.
-    let pulled = Commit::KindsAfterLayerPull;
+    // 33 with a derived one. A derived one read whole took 5 (#1398). The layers are read together (#1349), so the
+    // bounds do not follow how many there are. Where a commit on the branch
+    // alone comes first, it takes one, and the next takes what the first
+    // would have.
+    //
+    // What the layers received is read beside where the commit's own facts
+    // land. So a pull whose facts fire nothing costs no trip over one with
+    // no effect stored. Neither does one whose facts fire an effect on a
+    // stored relation: the rows a small pull brought wait in the root of
+    // the layer, so what the firing reads is read beside the difference.
+    //
+    // A derived head reads what the rule behind it reads, and then the cell
+    // it writes, in the layers together, so its count follows neither which
+    // commit comes first nor how many layers there are.
+    let pulled = |the| Commit::KindsAfterLayerPull(the, BESIDE);
+    let alone = |the| Commit::AloneAfterLayerPull(the, BESIDE);
     let mut moved = Vec::new();
     for layers in [1, 3, 10] {
         let any = |trigger| on(1, trigger, layers, all);
@@ -648,26 +686,55 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 pulled("doc/title"),
                 [2, 3],
             ),
-            ("nothing reads it", any(stored), pulled("doc/body"), [3, 4]),
+            ("nothing reads it", any(stored), pulled("doc/body"), [2, 3]),
             (
                 "a head of the primary",
                 within("memory:"),
                 pulled("doc/title"),
-                [3, 4],
+                [2, 3],
             ),
             (
                 "a head of the layer",
                 within("memory:layer-0"),
                 pulled("doc/title"),
-                [3, 4],
+                [2, 3],
             ),
             (
                 "a head of any layer",
                 any(stored),
                 pulled("doc/title"),
-                [4, 5],
+                [2, 3],
             ),
-            ("a derived head", any(derived), pulled("doc/title"), [6, 7]),
+            (
+                "a derived head",
+                any(derived),
+                pulled("doc/title"),
+                [FORESEEN, FORESEEN + 1],
+            ),
+            (
+                "a derived head, a document apart",
+                any(derived),
+                Commit::KindsAfterLayerPull("doc/title", APART),
+                [FORESEEN, FORESEEN + 1],
+            ),
+            (
+                "a derived head, the branch alone first",
+                any(derived),
+                Commit::AloneAfterLayerPull("doc/title", APART),
+                [1, FORESEEN + 1],
+            ),
+            (
+                "a head of any layer, the branch alone first",
+                any(stored),
+                alone("doc/title"),
+                [1, 3],
+            ),
+            (
+                "nothing reads it, the branch alone first",
+                any(stored),
+                alone("doc/body"),
+                [1, 3],
+            ),
         ]);
     }
     for (at, (name, stored, commit, most)) in moved.into_iter().enumerate() {

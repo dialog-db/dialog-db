@@ -1,0 +1,1171 @@
+{
+  "scenario": "commit",
+  "network": "none",
+  "latency_ms": 0.0,
+  "auth_ms": 0.0,
+  "bandwidth_mbps": 0.0,
+  "connections": null,
+  "fanout_n": 8,
+  "max_segment": 65536,
+  "entities": 240000,
+  "facts": 240000,
+  "commits": 48,
+  "vault_files": 6612,
+  "vault_bytes": 192694380,
+  "seed": 6840353898566254593,
+  "seeded_root": "f48ea1bf51a51ff5250f7bcf30d7b14396175bd68deb5483ef44d4ccac358e45",
+  "phases": [
+    {
+      "name": "commit-new-1",
+      "virtual_ms": 16,
+      "rounds": 0.0,
+      "round_trips": 16,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 16,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            16,
+            925288
+          ]
+        ],
+        "requests": 16,
+        "bytes": 925288
+      }
+    },
+    {
+      "name": "commit-new-1#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-1#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-1#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-1#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-10",
+      "virtual_ms": 16,
+      "rounds": 0.0,
+      "round_trips": 16,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 48,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            48,
+            1779976
+          ]
+        ],
+        "requests": 48,
+        "bytes": 1779976
+      }
+    },
+    {
+      "name": "commit-new-10#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-10#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-10#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-10#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-100",
+      "virtual_ms": 29,
+      "rounds": 0.0,
+      "round_trips": 29,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 174,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            174,
+            5690024
+          ]
+        ],
+        "requests": 174,
+        "bytes": 5690024
+      }
+    },
+    {
+      "name": "commit-new-100#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 7,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-100#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-100#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 7,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-100#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 7,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-1000",
+      "virtual_ms": 37,
+      "rounds": 0.0,
+      "round_trips": 37,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 258,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            258,
+            6760744
+          ]
+        ],
+        "requests": 258,
+        "bytes": 6760744
+      }
+    },
+    {
+      "name": "commit-new-1000#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-1000#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-1000#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-new-1000#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-1",
+      "virtual_ms": 20,
+      "rounds": 0.0,
+      "round_trips": 20,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 20,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            20,
+            1243080
+          ]
+        ],
+        "requests": 20,
+        "bytes": 1243080
+      }
+    },
+    {
+      "name": "commit-replaced-1#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-1#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-1#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-1#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-10",
+      "virtual_ms": 20,
+      "rounds": 0.0,
+      "round_trips": 20,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 52,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            52,
+            2097768
+          ]
+        ],
+        "requests": 52,
+        "bytes": 2097768
+      }
+    },
+    {
+      "name": "commit-replaced-10#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-10#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-10#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-10#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-100",
+      "virtual_ms": 36,
+      "rounds": 0.0,
+      "round_trips": 36,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 242,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            242,
+            8239400
+          ]
+        ],
+        "requests": 242,
+        "bytes": 8239400
+      }
+    },
+    {
+      "name": "commit-replaced-100#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-100#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-100#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-100#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-1000",
+      "virtual_ms": 48,
+      "rounds": 0.0,
+      "round_trips": 48,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 350,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            350,
+            9345160
+          ]
+        ],
+        "requests": 350,
+        "bytes": 9345160
+      }
+    },
+    {
+      "name": "commit-replaced-1000#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-1000#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-1000#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-replaced-1000#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-1",
+      "virtual_ms": 16,
+      "rounds": 0.0,
+      "round_trips": 16,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 16,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            16,
+            925288
+          ]
+        ],
+        "requests": 16,
+        "bytes": 925288
+      }
+    },
+    {
+      "name": "commit-retracted-1#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-1#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-1#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-1#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-10",
+      "virtual_ms": 16,
+      "rounds": 0.0,
+      "round_trips": 16,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 48,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            48,
+            1779976
+          ]
+        ],
+        "requests": 48,
+        "bytes": 1779976
+      }
+    },
+    {
+      "name": "commit-retracted-10#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-10#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-10#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-10#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-100",
+      "virtual_ms": 33,
+      "rounds": 0.0,
+      "round_trips": 33,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 222,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            222,
+            7568744
+          ]
+        ],
+        "requests": 222,
+        "bytes": 7568744
+      }
+    },
+    {
+      "name": "commit-retracted-100#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-100#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-100#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-100#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-1000",
+      "virtual_ms": 49,
+      "rounds": 0.0,
+      "round_trips": 49,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 354,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            354,
+            9379048
+          ]
+        ],
+        "requests": 354,
+        "bytes": 9379048
+      }
+    },
+    {
+      "name": "commit-retracted-1000#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-1000#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 13,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-1000#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "commit-retracted-1000#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    }
+  ]
+}

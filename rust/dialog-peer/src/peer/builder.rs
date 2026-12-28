@@ -411,9 +411,12 @@ impl<K, St, M> PeerBuilder<K, St, M> {
         self
     }
 
-    /// The directory space names resolve against, until the registry
-    /// resolves them by fact. Defaults to the [`at`](Self::at) location's
-    /// directory, else the current directory.
+    /// The directory this peer keeps its spaces in. Defaults to the
+    /// [`at`](Self::at) location's directory, else the current directory.
+    ///
+    /// A space is created here, and a recorded one is loaded from here when
+    /// the directory holds it, and from where it was recorded otherwise. So
+    /// a directory that was moved or copied is given by the path it has now.
     pub fn base(mut self, directory: Directory) -> Self {
         self.directory = Some(directory);
         self
@@ -706,10 +709,20 @@ impl<S: PeerSpace, M: Mode> PeerBuilder<PeerKey, Storage<S>, M> {
                     let identity: Verifier = home.to_string().parse().map_err(|_| {
                         PeerError::Home(format!("the home {home} names no public key"))
                     })?;
-                    at.create(Credential::from(identity))
+                    let created = at
+                        .clone()
+                        .create(Credential::from(identity))
                         .perform(&self.storage)
-                        .await
-                        .map_err(|error| PeerError::Open(error.to_string()))?
+                        .await;
+                    match created {
+                        // Another start of this peer, in another process or
+                        // tab, was quicker: the home is the one it made.
+                        Err(storage_fx::StorageError::AlreadyExists(_)) => {
+                            at.load().perform(&self.storage).await
+                        }
+                        created => created,
+                    }
+                    .map_err(|error| PeerError::Open(error.to_string()))?
                 }
                 Err(error) => return Err(PeerError::Open(error.to_string())),
             };

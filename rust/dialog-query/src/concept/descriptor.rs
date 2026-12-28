@@ -11,7 +11,7 @@ use crate::attribute::{AttributeDescriptor, Attribution, The};
 use crate::concept::query::ConceptQuery;
 use crate::concept::{Concept, Conclusion};
 use crate::error::TypeError;
-use crate::query::{Application, Restriction};
+use crate::query::{Application, Restriction, distinct};
 use crate::selection::{Match, Part, Scanned, Selection};
 use crate::statement::Retraction;
 use crate::term::Term;
@@ -672,18 +672,20 @@ impl Statement for ConceptStatement {
         // the cell already reads as the written value.
         for attribution in self.with {
             match attribution.layer {
-                Some(layer) => update.associate_in(
+                Some(layer) => update.associate_through_in(
                     layer,
                     attribution.the,
                     self.this.clone(),
                     attribution.is,
                     attribution.cardinality,
+                    attribution.lens,
                 ),
-                None => update.associate(
+                None => update.associate_through(
                     attribution.the,
                     self.this.clone(),
                     attribution.is,
                     attribution.cardinality,
+                    attribution.lens,
                 ),
             }
         }
@@ -691,10 +693,21 @@ impl Statement for ConceptStatement {
     fn retract(self, update: &mut impl Update) {
         for attribution in self.with {
             match attribution.layer {
-                Some(layer) => {
-                    update.dissociate_in(layer, attribution.the, self.this.clone(), attribution.is)
-                }
-                None => update.dissociate(attribution.the, self.this.clone(), attribution.is),
+                Some(layer) => update.dissociate_through_in(
+                    layer,
+                    attribution.the,
+                    self.this.clone(),
+                    attribution.is,
+                    attribution.cardinality,
+                    attribution.lens,
+                ),
+                None => update.dissociate_through(
+                    attribution.the,
+                    self.this.clone(),
+                    attribution.is,
+                    attribution.cardinality,
+                    attribution.lens,
+                ),
             }
         }
     }
@@ -998,13 +1011,7 @@ impl Application for ConceptQuery {
     }
 
     fn binds(&self) -> Option<Vec<&str>> {
-        let mut names = Vec::new();
-        for name in self.terms.leaves().filter_map(Term::name) {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        Some(names)
+        Some(distinct(self.terms.leaves().map(Term::name)))
     }
 
     /// A restriction pins `this` to a constant, so the rows it realizes
@@ -2686,7 +2693,7 @@ mod tests {
     #[dialog_common::test]
     fn equal_conclusions_have_one_fingerprint() -> Result<(), Box<dyn Error>> {
         let composite = |items: Vec<Value>| -> Result<Value, Box<dyn Error>> {
-            Ok(Value::Composite(dialog_corpus::Composite::list(items)?))
+            Ok(Value::Composite(dialog_corpus::Composite::tuple(items)?))
         };
         let kinds = vec![
             None,

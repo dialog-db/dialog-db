@@ -136,12 +136,12 @@ fn it_finds_the_value_last_in_every_key_form() -> anyhow::Result<()> {
 fn no_composite_value_starts_as_a_packed_token_does() -> anyhow::Result<()> {
     let mut composites = vec![
         Composite::map([])?,
-        Composite::list([])?,
+        Composite::tuple([])?,
         hello(),
         // More than eight atoms: the table has offsets, and its head
         // another width code.
-        Composite::list((0..300u32).map(|n| Value::UnsignedInt(n.into())))?,
-        Composite::list((0..70_000u32).map(|n| Value::UnsignedInt(n.into())))?,
+        Composite::tuple((0..300u32).map(|n| Value::UnsignedInt(n.into())))?,
+        Composite::tuple((0..70_000u32).map(|n| Value::UnsignedInt(n.into())))?,
     ];
     let mut random = Random(7);
     composites.extend((0..200).map(|_| random.composite(3)));
@@ -422,13 +422,13 @@ fn shapes() -> anyhow::Result<Vec<Value>> {
             text("at"),
             Value::Composite(inner.clone()),
         )])?),
-        Value::Composite(Composite::list([
+        Value::Composite(Composite::tuple([
             text("hello world"),
             Value::Composite(inner),
             Value::Boolean(true),
         ])?),
         Value::Composite(Composite::map([])?),
-        Value::Composite(Composite::list([])?),
+        Value::Composite(Composite::tuple([])?),
         Value::Composite(Composite::map([(
             text("body"),
             text(&"long text ".repeat(40)),
@@ -583,7 +583,7 @@ fn it_reads_back_composites_after_reopening() -> anyhow::Result<()> {
             (text("x"), text("hello world")),
             (text("z"), text("only in the second")),
         ])?),
-        Value::Composite(Composite::list([
+        Value::Composite(Composite::tuple([
             text("hello world"),
             Value::UnsignedInt(7),
         ])?),
@@ -712,7 +712,7 @@ fn syntax_form(random: &mut Random, depth: usize) -> Value {
                 let items = (0..1 + random.below(3)).map(|_| syntax_form(random, depth - 1));
                 fields.push((
                     text("terms"),
-                    Value::Composite(Composite::list(items).unwrap()),
+                    Value::Composite(Composite::tuple(items).unwrap()),
                 ));
             }
             _ => {
@@ -1015,7 +1015,10 @@ impl Random {
             Composite::map(entries).expect("a map")
         } else {
             let items: Vec<_> = (0..len).map(|_| self.value(depth)).collect();
-            Composite::list(items).expect("a list")
+            match self.below(2) {
+                0 => Composite::tuple(items).expect("a tuple"),
+                _ => Composite::list(items).expect("a list"),
+            }
         }
     }
 }

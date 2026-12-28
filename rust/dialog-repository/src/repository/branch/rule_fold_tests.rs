@@ -203,15 +203,15 @@ async fn answers<S: PeerSpace>(
     Ok(rows)
 }
 
-/// A list of texts, as a fold gives it.
+/// A tuple of texts, as a `list` fold gives it.
 fn texts(items: &[&str]) -> Value {
     Value::Composite(
-        dialog_corpus::Composite::list(items.iter().map(|item| text(item))).expect("a list"),
+        dialog_corpus::Composite::tuple(items.iter().map(|item| text(item))).expect("a tuple"),
     )
 }
 
 fn values(items: Vec<Value>) -> Value {
-    Value::Composite(dialog_corpus::Composite::list(items).expect("a list"))
+    Value::Composite(dialog_corpus::Composite::tuple(items).expect("a tuple"))
 }
 
 /// Two entries at one position are both listed, in the order of their

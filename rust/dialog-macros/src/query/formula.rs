@@ -458,6 +458,11 @@ pub fn derive(input: TokenStream) -> TokenStream {
                         #(#realize_fields),*
                     })
                 }
+
+                fn binds(&self) -> ::std::option::Option<::std::vec::Vec<&str>> {
+                    let names = [#( self.#all_field_names.name() ),*];
+                    ::std::option::Option::Some(names.into_iter().flatten().collect())
+                }
             }
 
             impl #impl_generics ::std::convert::From<#query_name #ty_generics> for dialog_query::Parameters #where_clause {

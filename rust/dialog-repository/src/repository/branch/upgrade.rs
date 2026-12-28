@@ -8,8 +8,19 @@
 //! it. There is no permanent compatibility path, which no read would
 //! otherwise stop paying for.
 //!
-//! [`Branch::upgrade_rules`] is the migration. It reads every rule body
-//! the branch holds, and each one stored under an entity that is not
+//! [`Branch::upgrade_rules`] is the migration. The upgrade fires no rule
+//! for moving it: what a rule had met before, it has met. A peer that
+//! pulls the upgrade sees one body leave and a rule arrive, and asks this
+//! module where the body would have moved ([`moved_to`]); it reads the
+//! earlier formats in no other case, and keeps nothing of them.
+//!
+//! Run it when a store an earlier release wrote is first opened on this one,
+//! before the application installs its rules. A rule installed before it is
+//! new under its identity here, and fires over all that holds, also over what
+//! its earlier body had met: a value it had written, and a person had then
+//! changed, goes back to the rule's own.
+//!
+//! The migration reads every rule body the branch holds, and each one stored under an entity that is not
 //! its identity is retracted from that entity and asserted again, which
 //! writes it under its identity with every index a current install
 //! writes.
@@ -173,7 +184,8 @@ use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
 use crate::rules::transient_attr;
-use crate::{Branch, CommitError, RemoteSite, Revision, Transient};
+use crate::untyped::Untyped;
+use crate::{Branch, CommitError, Entry, RemoteSite, Report, Revision, Transient};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
@@ -188,9 +200,10 @@ use dialog_effects::blob::{Import as BlobImport, Read as BlobRead, Size as BlobS
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_query::ConceptDescriptor;
 use dialog_query::migration::{
-    Rewritten, Unmapped, concept_identity_v0, concept_identity_v1, rewrite_body,
+    Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1_of,
+    holds_single_float, rewrite_body,
 };
-use dialog_query::rule::body::{TERMS_FORMAT, format_of};
+use dialog_query::rule::body::{TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
 use dialog_query::rule::statement::{name_attr, source_attr};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
@@ -207,6 +220,7 @@ use crate::CHANNEL;
 const LEGACY_LOOPBACK: &str = "control:";
 
 /// What [`Branch::upgrade_rules`] did.
+#[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RulesUpgraded {
     /// Each rule re-installed: the entity it was stored under, and its
@@ -219,8 +233,9 @@ pub struct RulesUpgraded {
     /// either kind of rule, in its own format or rewritten from an
     /// earlier one, or decodes as a rule whose body, as this release
     /// writes it, a commit refuses (bounds no value of the type lies
-    /// within, once the body writes them). They are left as they are, and
-    /// every other rule is upgraded.
+    /// within, once the body writes them), or, stored under an entity that
+    /// is not its identity, says `list`, which a build of 0.6 wrote for a
+    /// tuple. They are left as they are, and every other rule is upgraded.
     pub undecodable: Vec<Entity>,
     /// Rule entities an earlier release stored whose body reads some
     /// attribute in a way no cardinality reproduces: under `max`, `min`
@@ -237,10 +252,9 @@ pub struct RulesUpgraded {
     /// each is also listed in [`reinstalled`](Self::reinstalled).
     pub renamed: Vec<Entity>,
     /// The identities of the rules the upgrade wrote that are no rule
-    /// here, a deduced fact being in no layer: an earlier release's
-    /// deduction into `control:`, which concludes into the channel once
-    /// renamed, or into another layer (`memory:`, `session:`, one a
-    /// variable binds), and one concluding a relation Dialog-DB keeps or
+    /// here: an earlier release's deduction into `control:`, which concludes
+    /// into the channel once renamed, or into what is no layer, and one
+    /// concluding a relation Dialog-DB keeps or
     /// only the notation lays. Each is written under its identity, as
     /// machinery, and the branch sets it aside and reports it under
     /// `dialog.rule/invalid` and `dialog.rule/error`
@@ -255,7 +269,8 @@ pub struct RulesUpgraded {
     /// ([`renamed`](Self::renamed)), with the first such layer: a rule an
     /// earlier release stored naming a layer it declared under another
     /// name, such as `mail:box`. A commit refuses such a rule
-    /// ([`CommitError::UnknownLayer`]), so the upgrade does not install it
+    /// ([`CommitError::UnknownLayer`], or [`RuleError::Placed`] for a
+    /// deduction's head), so the upgrade does not install it
     /// again: it is left as it is, and reads and writes nothing in that
     /// layer, until its author writes it naming a layer by its scheme. A
     /// rule naming both is left as it is too, `control:` unrenamed. Its
@@ -286,6 +301,15 @@ pub struct RulesUpgraded {
     /// bound such as `cm:` that names neither; both match differently
     /// now, and both read exactly as a rule written on this release.
     pub ordered_layers: Vec<(Entity, Vec<OrderedLayer>)>,
+    /// Rule entities whose body, as 0.3.0 to 0.5.0 stored it, reads or
+    /// concludes an attribute under `float:32`. Each is moved as any other,
+    /// and reads that attribute under `float:`, so it may match differently:
+    /// those releases gave each number rounded to the nearest single, and
+    /// this one gives the number stored
+    /// ([`dialog_query::migration`]). A rule under `float:64` answers as it
+    /// did, and is not listed. Each is listed by the run that moves it only,
+    /// which withdraws the body that says so.
+    pub sized_floats: Vec<Entity>,
     /// Each `dialog.rule/name` a moved rule was stored with that is no
     /// name now, by the entity the rule was stored under: no symbol, or one
     /// no keyword spells, such as `a/b/c`. No release and no build of this
@@ -295,6 +319,21 @@ pub struct RulesUpgraded {
     /// Each transient marker moved: the concept identity the earlier
     /// release keyed it by, and the concept's identity now.
     pub remarked: Vec<(Entity, Entity)>,
+    /// The rules whose firings the upgrade set aside, by their identity now:
+    /// each rule that still derived in the last of the rounds a commit runs.
+    /// One feeds itself, or is of several that feed each other. One only
+    /// reads what such a rule writes, or ends a chain longer than the
+    /// rounds, and nothing is wrong with it: do not withdraw a rule for
+    /// being named here. Nothing such a rule derived in the upgrade landed.
+    /// It is moved as any other, or was no rule the upgrade had to move.
+    ///
+    /// It says what one upgrade did on one replica. Once the rule at fault is
+    /// withdrawn, a second upgrade finds nothing to do, so a rule that only
+    /// read what it wrote fires for new facts and stays without what it
+    /// missed. The branch says why under `dialog.rule/set-aside` of the rule,
+    /// and a later commit it still derives in at the last round sets it aside
+    /// again.
+    pub unsettled: Vec<Entity>,
     /// The revision the upgrade committed, or `None` when there was
     /// nothing to re-install.
     pub revision: Option<Revision>,
@@ -306,7 +345,11 @@ impl Branch {
     /// every body stored in an earlier format, the bodies spelling picks
     /// among them, and every body naming the earlier loopback,
     /// `control:`, as a layer, renamed `channel:`. See the
-    /// [module documentation](self) for when to run it.
+    /// [module documentation](self) for what it moves.
+    ///
+    /// Call it before the application installs its own rules on a store an
+    /// earlier release wrote: a rule installed first counts as new, and fires
+    /// again over what it had met.
     pub fn upgrade_rules(&self) -> UpgradeRules<'_> {
         UpgradeRules { branch: self }
     }
@@ -443,6 +486,16 @@ impl Decoded {
             Decoded::Deductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Deductive),
             Decoded::Inductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Inductive),
         }
+    }
+}
+
+/// The entity [`Branch::upgrade_rules`] moves the rule `body` holds to, or
+/// `None` where it leaves it. What a commit asks of a body a pull withdrew,
+/// to tell a rule a peer's upgrade moved from one installed anew.
+pub(crate) fn moved_to(body: &[u8]) -> Option<Entity> {
+    match Decoded::read(body) {
+        Read::Rule(rule) => Some(rule.renamed().unwrap_or(rule).identity()),
+        Read::Unmapped(_) | Read::Undecodable => None,
     }
 }
 
@@ -595,11 +648,13 @@ impl UpgradeRules<'_> {
         // twice were on the branch before the upgrade, which causes
         // nothing by moving them: they stop neither the upgrade nor any
         // other rule's, and a rule of the cycle is set aside and reported
-        // (`dialog.rule/quarantined`, `dialog.rule/error`).
-        let mut transaction = branch.transaction().restating();
+        // (`dialog.rule/quarantined`, `dialog.rule/error`). Nor does one
+        // whose firings do not settle, which `report` names.
+        let report = Report::default();
+        let mut transaction = branch.transaction().restating().reporting(&report);
         // What the upgrade withdraws past the gate, as machinery.
         let mut withdrawn: Vec<Instruction> = Vec::new();
-        let mut conclusions: Vec<ConceptDescriptor> = Vec::new();
+        let mut conclusions: Vec<(ConceptDescriptor, SizedFloats)> = Vec::new();
         let mut decoded = Vec::with_capacity(sources.len());
         // The entities that keep a body the upgrade leaves as it is: one
         // it cannot read, or whose rule it would not install.
@@ -660,14 +715,22 @@ impl UpgradeRules<'_> {
                 left.push(stored.of);
                 continue;
             }
+            // A build of 0.6 wrote a tuple's pattern under the word a
+            // list's has now, so its body reads as another rule than its
+            // author wrote. It is under an entity that is not that
+            // rule's, and stays there, inert and reported.
+            if rule.identity() != stored.of && says_list(bytes) {
+                upgraded.undecodable.push(stored.of.clone());
+                left.push(stored.of);
+                continue;
+            }
             // A rule whose body, as this release writes it, a commit
             // would refuse is not installed: one body must not fail the
             // upgrade of every other rule on the branch.
             //
-            // One that concludes into a layer, an earlier release's
-            // deduction into `control:` (now the channel) or into another
-            // layer, is no rule here (a deduced fact is in no layer), nor
-            // is one concluding a relation Dialog-DB keeps or only the
+            // One that concludes into the channel, an earlier release's
+            // deduction into `control:`, or into what is no layer, is no
+            // rule here, nor is one concluding a relation Dialog-DB keeps or only the
             // notation lays (`Reserved`). It
             // is moved or rewritten all the same, and written as
             // machinery, past the commit's check, as a peer's would
@@ -697,6 +760,9 @@ impl UpgradeRules<'_> {
             }
             if renamed && !upgraded.renamed.contains(&stored.of) {
                 upgraded.renamed.push(stored.of.clone());
+            }
+            if holds_single_float(bytes) && !upgraded.sized_floats.contains(&stored.of) {
+                upgraded.sized_floats.push(stored.of.clone());
             }
             decoded.push((stored, rule));
         }
@@ -730,11 +796,12 @@ impl UpgradeRules<'_> {
                 continue;
             };
             let identity = rule.identity();
+            let floats = SizedFloats::of_head(bytes);
             if !conclusions
                 .iter()
-                .any(|known| known.this() == rule.conclusion().this())
+                .any(|(known, read)| *read == floats && known.this() == rule.conclusion().this())
             {
-                conclusions.push(rule.conclusion().clone());
+                conclusions.push((rule.conclusion().clone(), floats));
             }
             if identity == stored.of {
                 // Under its identity: rewritten if its body is in an
@@ -853,10 +920,13 @@ impl UpgradeRules<'_> {
         }
         // A transient marker under a concluded concept's earlier
         // identities, moved to its current one.
-        for concept in conclusions {
+        for (concept, floats) in conclusions {
             let current = concept.this();
-            for earlier in [concept_identity_v0(&concept), concept_identity_v1(&concept)] {
-                if earlier == current {
+            for earlier in [
+                concept_identity_v0(&concept),
+                concept_identity_v1_of(&concept, &floats),
+            ] {
+                if earlier == current || upgraded.remarked.iter().any(|(of, _)| *of == earlier) {
                     continue;
                 }
                 let marked = branch
@@ -883,17 +953,20 @@ impl UpgradeRules<'_> {
         }
         // Built from what this upgrade read: a lost race fails, for the
         // caller to upgrade again over the new head.
-        upgraded.revision = Some(transaction.commit().publish().once(env).await?);
+        let publishing: Untyped<'_, _> = Box::pin(transaction.commit().publish().once(env));
+        upgraded.revision = Some(publishing.await?);
+        upgraded.unsettled = report
+            .entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Unsettled { rule } => Some(rule),
+                _ => None,
+            })
+            .collect();
         if !withdrawn.is_empty() {
-            upgraded.revision = Some(
-                Box::pin(
-                    branch
-                        .commit(stream::iter(withdrawn))
-                        .machinery()
-                        .perform(env),
-                )
-                .await?,
-            );
+            let withdrawing = branch.commit(stream::iter(withdrawn)).machinery();
+            let withdrawing: Untyped<'_, _> = Box::pin(withdrawing.perform(env));
+            upgraded.revision = Some(withdrawing.await?);
         }
         Ok(upgraded)
     }

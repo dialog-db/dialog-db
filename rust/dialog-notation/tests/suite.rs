@@ -16,6 +16,8 @@
 // a program, so they are here once for each file that does.
 #![allow(clippy::duplicate_mod)]
 
+#[path = "absent_twice.rs"]
+mod absent_twice;
 #[path = "accepted.rs"]
 mod accepted;
 #[path = "answer_places.rs"]
@@ -26,8 +28,16 @@ mod answer_shapes;
 mod answers;
 #[path = "answers_kept.rs"]
 mod answers_kept;
+#[path = "any_as_stored.rs"]
+mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
+#[path = "assert_rule.rs"]
+mod assert_rule;
+#[path = "attribute_named_of.rs"]
+mod attribute_named_of;
+#[path = "blank_inputs.rs"]
+mod blank_inputs;
 #[path = "bound_field.rs"]
 mod bound_field;
 #[path = "channel_shorthand.rs"]
@@ -38,16 +48,24 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "claim_spelling.rs"]
+mod claim_spelling;
+#[path = "claim_takes.rs"]
+mod claim_takes;
 #[path = "claimed_names.rs"]
 mod claimed_names;
 #[path = "claimed_names_cost.rs"]
 mod claimed_names_cost;
 #[path = "closure.rs"]
 mod closure;
+#[path = "collection_member.rs"]
+mod collection_member;
 #[path = "collections.rs"]
 mod collections;
 #[path = "commands.rs"]
 mod commands;
+#[path = "computed_numbers.rs"]
+mod computed_numbers;
 #[path = "concept_layer.rs"]
 mod concept_layer;
 #[path = "conformance.rs"]
@@ -56,18 +74,30 @@ mod conformance;
 mod core_form;
 #[path = "core_writes.rs"]
 mod core_writes;
+#[path = "counts_in_layers.rs"]
+mod counts_in_layers;
 #[path = "cycle_beside_number.rs"]
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "declared_names.rs"]
+mod declared_names;
 #[path = "deep_chain.rs"]
 mod deep_chain;
 #[path = "deep_keyed_chain.rs"]
 mod deep_keyed_chain;
 #[path = "default_layer.rs"]
 mod default_layer;
+#[path = "definition_built.rs"]
+mod definition_built;
+#[path = "definition_layer.rs"]
+mod definition_layer;
 #[path = "definition_types.rs"]
 mod definition_types;
+#[path = "derived_age.rs"]
+mod derived_age;
+#[path = "derived_layers.rs"]
+mod derived_layers;
 #[path = "descriptions.rs"]
 mod descriptions;
 #[path = "determined.rs"]
@@ -78,8 +108,12 @@ mod display;
 mod display_macro;
 #[path = "effect.rs"]
 mod effect;
+#[path = "effect_after_pull.rs"]
+mod effect_after_pull;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
+#[path = "elected_shapes.rs"]
+mod elected_shapes;
 #[path = "election.rs"]
 mod election;
 #[path = "engine_rules.rs"]
@@ -88,28 +122,60 @@ mod engine_rules;
 mod equalities;
 #[path = "evaluation_trips.rs"]
 mod evaluation_trips;
-#[path = "every_place.rs"]
-mod every_place;
+#[path = "every_problem.rs"]
+mod every_problem;
 #[path = "fallback_types.rs"]
 mod fallback_types;
 #[path = "fired_numbers.rs"]
 mod fired_numbers;
-#[path = "float32_boundaries.rs"]
-mod float32_boundaries;
-#[path = "float32_class.rs"]
-mod float32_class;
-#[path = "float32_members.rs"]
-mod float32_members;
-#[path = "float32_rereview.rs"]
-mod float32_rereview;
+#[path = "float_boundaries.rs"]
+mod float_boundaries;
+#[path = "float_class.rs"]
+mod float_class;
+#[path = "float_joins.rs"]
+mod float_joins;
+#[path = "float_members.rs"]
+mod float_members;
+#[path = "float_rereview.rs"]
+mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
+#[path = "folds_over_the_head.rs"]
+mod folds_over_the_head;
+#[path = "form_values.rs"]
+mod form_values;
 #[path = "forms.rs"]
 mod forms;
+#[path = "formula_names.rs"]
+mod formula_names;
 #[path = "fresh.rs"]
 mod fresh;
 #[path = "gaps.rs"]
 mod gaps;
+#[path = "gathered_keys.rs"]
+mod gathered_keys;
+#[path = "guarded_cases.rs"]
+mod guarded_cases;
+#[path = "guide_adapting.rs"]
+mod guide_adapting;
+#[path = "guide_channels.rs"]
+mod guide_channels;
+#[path = "guide_commands.rs"]
+mod guide_commands;
+#[path = "guide_converging.rs"]
+mod guide_converging;
+#[path = "guide_definitions.rs"]
+mod guide_definitions;
+#[path = "guide_layers.rs"]
+mod guide_layers;
+#[path = "guide_macros.rs"]
+mod guide_macros;
+#[path = "guide_model.rs"]
+mod guide_model;
+#[path = "guide_sharing.rs"]
+mod guide_sharing;
+#[path = "guide_view.rs"]
+mod guide_view;
 #[path = "h2_review.rs"]
 mod h2_review;
 #[path = "handlers.rs"]
@@ -118,12 +184,22 @@ mod handlers;
 mod head_constants;
 #[path = "head_fold_names.rs"]
 mod head_fold_names;
+#[path = "inert_rule.rs"]
+mod inert_rule;
 #[path = "inferred.rs"]
 mod inferred;
 #[path = "inherited.rs"]
 mod inherited;
+#[path = "inner_forms.rs"]
+mod inner_forms;
 #[path = "joined_reads.rs"]
 mod joined_reads;
+#[path = "kept_rule.rs"]
+mod kept_rule;
+#[path = "key_range_trips.rs"]
+mod key_range_trips;
+#[path = "key_ranges.rs"]
+mod key_ranges;
 #[path = "keyed.rs"]
 mod keyed;
 #[path = "keyed_chain_probes.rs"]
@@ -138,6 +214,10 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
+#[path = "last_installed_goes.rs"]
+mod last_installed_goes;
+#[path = "layer_after_commit.rs"]
+mod layer_after_commit;
 #[path = "layer_cardinality.rs"]
 mod layer_cardinality;
 #[path = "layered_todo.rs"]
@@ -174,6 +254,8 @@ mod legacy_review;
 mod levels;
 #[path = "lines.rs"]
 mod lines;
+#[path = "list_values.rs"]
+mod list_values;
 #[path = "listings.rs"]
 mod listings;
 #[path = "lists.rs"]
@@ -184,46 +266,88 @@ mod live;
 mod live_equal_rows;
 #[path = "live_in_layers.rs"]
 mod live_in_layers;
+#[path = "live_recursion_in_layers.rs"]
+mod live_recursion_in_layers;
+#[path = "lone_of_member.rs"]
+mod lone_of_member;
 #[path = "lower.rs"]
 mod lower;
+#[path = "made_numbers.rs"]
+mod made_numbers;
 #[path = "many_negated.rs"]
 mod many_negated;
 #[path = "match_bound.rs"]
 mod match_bound;
+#[path = "member_election.rs"]
+mod member_election;
+#[path = "merge_order.rs"]
+mod merge_order;
 #[path = "model.rs"]
 mod model;
 #[path = "mount.rs"]
 mod mount;
+#[path = "mutual_concepts.rs"]
+mod mutual_concepts;
 #[path = "narrowing.rs"]
 mod narrowing;
+#[path = "natural_and_integer.rs"]
+mod natural_and_integer;
+#[path = "never_holds.rs"]
+mod never_holds;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]
 mod notation;
+#[path = "number_bounds.rs"]
+mod number_bounds;
 #[path = "number_grid.rs"]
 mod number_grid;
 #[path = "number_meet.rs"]
 mod number_meet;
+#[path = "number_verdicts.rs"]
+mod number_verdicts;
 #[path = "numbers.rs"]
 mod numbers;
+#[path = "older_reports.rs"]
+mod older_reports;
+#[path = "one_answer.rs"]
+mod one_answer;
+#[path = "one_name.rs"]
+mod one_name;
+#[path = "one_rule.rs"]
+mod one_rule;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]
 mod option_typed;
 #[path = "optional.rs"]
 mod optional;
+#[path = "optional_claim.rs"]
+mod optional_claim;
+#[path = "optional_layer.rs"]
+mod optional_layer;
+#[path = "optional_layer_live.rs"]
+mod optional_layer_live;
 #[path = "optional_reads.rs"]
 mod optional_reads;
+#[path = "optional_through_concept.rs"]
+mod optional_through_concept;
+#[path = "own_name.rs"]
+mod own_name;
 #[path = "paged_query.rs"]
 mod paged_query;
 #[path = "pages.rs"]
 mod pages;
+#[path = "passing_rule.rs"]
+mod passing_rule;
 #[path = "phases.rs"]
 mod phases;
 #[path = "pick_of_one_value.rs"]
 mod pick_of_one_value;
 #[path = "places.rs"]
 mod places;
+#[path = "plan_order.rs"]
+mod plan_order;
 #[path = "policy.rs"]
 mod policy;
 #[path = "positional.rs"]
@@ -234,6 +358,8 @@ mod positions;
 mod prelude_identities;
 #[path = "premise_folds.rs"]
 mod premise_folds;
+#[path = "premise_layers.rs"]
+mod premise_layers;
 #[path = "premised.rs"]
 mod premised;
 #[path = "query.rs"]
@@ -244,6 +370,8 @@ mod query_word;
 mod quotient;
 #[path = "recursion_over_derived.rs"]
 mod recursion_over_derived;
+#[path = "recursive_retraction.rs"]
+mod recursive_retraction;
 #[path = "refreshed.rs"]
 mod refreshed;
 #[path = "refusal_codes.rs"]
@@ -280,12 +408,18 @@ mod revision_relations;
 mod round_trip;
 #[path = "rule_identities.rs"]
 mod rule_identities;
+#[path = "rule_relations.rs"]
+mod rule_relations;
 #[path = "said_of_definitions.rs"]
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
+#[path = "select_trips.rs"]
+mod select_trips;
 #[path = "send.rs"]
 mod send;
+#[path = "set_pattern.rs"]
+mod set_pattern;
 #[path = "shaped.rs"]
 mod shaped;
 #[path = "shared_reads.rs"]
@@ -294,22 +428,64 @@ mod shared_reads;
 mod signature;
 #[path = "sized.rs"]
 mod sized;
+#[path = "sized_conclusions.rs"]
+mod sized_conclusions;
+#[path = "sized_members.rs"]
+mod sized_members;
+#[path = "sized_numbers.rs"]
+mod sized_numbers;
 #[path = "star.rs"]
 mod star;
+#[path = "star_at_use.rs"]
+mod star_at_use;
 #[path = "store.rs"]
 mod store;
 #[path = "stored_pick.rs"]
 mod stored_pick;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "syntax_approval.rs"]
+mod syntax_approval;
+#[path = "syntax_differential.rs"]
+mod syntax_differential;
+#[path = "syntax_either.rs"]
+mod syntax_either;
+#[path = "syntax_identity.rs"]
+mod syntax_identity;
+#[path = "syntax_keyed.rs"]
+mod syntax_keyed;
+#[path = "syntax_layer.rs"]
+mod syntax_layer;
+#[path = "syntax_names.rs"]
+mod syntax_names;
+#[path = "syntax_origin.rs"]
+mod syntax_origin;
+#[path = "syntax_rule_told.rs"]
+mod syntax_rule_told;
+#[path = "syntax_rules_engine.rs"]
+mod syntax_rules_engine;
+#[path = "syntax_rules_synced.rs"]
+mod syntax_rules_synced;
+#[path = "syntax_select.rs"]
+mod syntax_select;
+#[path = "syntax_set_meaning.rs"]
+mod syntax_set_meaning;
+#[path = "syntax_value_cost.rs"]
+mod syntax_value_cost;
 #[path = "tied_constants.rs"]
 mod tied_constants;
 #[path = "tied_number_types.rs"]
 mod tied_number_types;
+#[path = "tied_shapes.rs"]
+mod tied_shapes;
 #[path = "ties_any_order.rs"]
 mod ties_any_order;
 #[path = "transaction.rs"]
 mod transaction;
+#[path = "tree_reads.rs"]
+mod tree_reads;
+#[path = "tree_trips.rs"]
+mod tree_trips;
 #[path = "type_hole.rs"]
 mod type_hole;
 #[path = "typed_blanks.rs"]
@@ -318,6 +494,12 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "unless_any_key.rs"]
+mod unless_any_key;
+#[path = "unless_missing.rs"]
+mod unless_missing;
+#[path = "unless_number_types.rs"]
+mod unless_number_types;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]
@@ -334,6 +516,8 @@ mod writes;
 mod written_constants;
 #[path = "written_number_heads.rs"]
 mod written_number_heads;
+#[path = "written_through.rs"]
+mod written_through;
 #[path = "written_types.rs"]
 mod written_types;
 

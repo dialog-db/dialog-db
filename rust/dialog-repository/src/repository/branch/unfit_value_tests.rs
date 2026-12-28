@@ -329,7 +329,7 @@ fn cases() -> Vec<(String, Vec<Json>, Concludes)> {
                 );
             }
         }
-        let list = json!({ "match": { "list": [var("q")] } });
+        let list = json!({ "match": { "tuple": [var("q")] } });
         case(
             &format!("{name} as the cause of a list pattern"),
             about(
@@ -566,8 +566,8 @@ fn shared() -> Result<(Vec<Json>, Changes)> {
         fact(
             thing,
             "p/l",
-            serde_json::from_value(json!({ "composite:list": { "list": [5] } }))
-                .or_else(|_| serde_json::from_value(json!({ "composite:list": [5] })))?,
+            serde_json::from_value(json!({ "composite:tuple": { "tuple": [5] } }))
+                .or_else(|_| serde_json::from_value(json!({ "composite:tuple": [5] })))?,
         )?;
         fact(
             thing,

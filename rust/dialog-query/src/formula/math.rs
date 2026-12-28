@@ -182,8 +182,8 @@ pub struct Quotient<N: Number = Numeric> {
 }
 
 impl<N: Number> Quotient<N> {
-    /// Compute `of / by`. No rows on integer division by zero
-    /// (floats follow IEEE-754 and stay total).
+    /// Compute `of / by`. No rows on division by zero, whatever the type
+    /// of the numbers.
     pub fn compute(input: QuotientInput<N>) -> Vec<Self> {
         match input.of.clone().divide(input.by.clone()) {
             Some(is) => vec![Quotient {

@@ -64,4 +64,10 @@ pub trait Read<E> {
     /// that a read of it after this one waits for that much less. What it
     /// answers, and a failure, are the later read's to say.
     fn begin<'a>(&'a self, query: AttributeQueryAll, env: &'a E) -> Pending<'a, ()>;
+
+    /// Read what a commit of this store reads first, whatever it writes, so
+    /// that the commit does not. Nothing, unless this is a transaction.
+    fn begin_commit<'a>(&'a self, _env: &'a E) -> Pending<'a, ()> {
+        Box::pin(async {})
+    }
 }

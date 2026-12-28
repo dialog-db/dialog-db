@@ -57,7 +57,7 @@ fn value(dice: &mut Dice, depth: usize) -> Value {
     }
     let size = dice.below(4);
     if dice.below(2) == 0 {
-        Composite::list(
+        Composite::tuple(
             (0..size)
                 .map(|_| value(dice, depth - 1))
                 .collect::<Vec<_>>(),
@@ -97,14 +97,14 @@ fn pattern(dice: &mut Dice, depth: usize, row: &mut Match, names: &mut usize) ->
         let items: Vec<Pattern> = (0..size)
             .map(|_| pattern(dice, depth - 1, row, names))
             .collect();
-        let list = ListPattern::new(items);
+        let list = ListPattern::tuple(items);
         match dice.below(2) {
             0 => list.into(),
             _ => {
                 let others = (0..dice.below(3))
                     .map(|_| value(dice, 1))
                     .collect::<Vec<_>>();
-                let run = variable(row, names, Composite::list(others).expect("a list").into());
+                let run = variable(row, names, Composite::tuple(others).expect("a list").into());
                 list.with_run(run).into()
             }
         }
