@@ -985,7 +985,8 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         (r#"(?name starts-with "Oat")"#, "starts-with"),
         ("(text ?name)", "type"),
         ("({:source ?a :fallback ?b} coalesce ?c)", "coalesce"),
-        ("({:of ?node} tree-block {:bytes ?bytes})", "resolver"),
+        ("(?node tree-block {:bytes ?bytes})", "resolver"),
+        ("(?key key-part {:kind ?kind})", "formula"),
     ] {
         let premise = Premise::read(&one(text))?;
         let proposition = engine::proposition(&premise)?;

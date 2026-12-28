@@ -419,7 +419,13 @@ fn together(
         .iter()
         .map(|member| member.form.clone())
         .collect();
-    // Each at the member it is of.
+    // Each at the member it is of, one asked as `(unless …)` below too.
+    let negates = |form: &Syntax, member: &Member| {
+        form.applies() == Some("unless")
+            && form
+                .operand()
+                .is_some_and(|it| it.items == [member.form.clone()])
+    };
     let at_members = |found: Vec<(Syntax, Error)>| -> Result<(), Vec<Refusal>> {
         let refused: Vec<Refusal> = found
             .into_iter()
@@ -428,7 +434,7 @@ fn together(
                     .when
                     .iter()
                     .chain(&core.unless)
-                    .find(|member| member.form == form)
+                    .find(|member| member.form == form || negates(&form, member))
                     .map(|member| member.written(&[]))
                     .unwrap_or_default();
                 (at, error)
@@ -460,6 +466,7 @@ fn together(
     at_members(tied_across_number_types(&asked, relations))?;
     at_members(tied_to_what_its_read_cannot_hold(&premises, relations))?;
     at_members(tied_to_what_no_unless_holds(&asked, relations))?;
+    at_members(super::view::made_of_no_such_value(&asked, relations))?;
     at_members(read_as_disjoint_types(&premises, relations))
 }
 
@@ -3242,6 +3249,7 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
             _ => Ok(()),
         },
         engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => Ok(()),
+        source if crate::compile::cells(source).is_some() => Ok(()),
         "count" => Err(Error::Unsupported(format!(
             "{tree} counts the rows its premises match: a count of rows is a read's term, \
              `(?l :list/item* (count ?n))`, binding ?n to how many items ?l has, or a field of a \

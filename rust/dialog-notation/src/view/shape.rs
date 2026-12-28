@@ -2205,6 +2205,10 @@ fn one(term: &Syntax, fixed: &BTreeSet<String>) -> bool {
 ///   fixes an input;
 /// - `collection-partition` fixes what it gives, `match:` and `rest:`,
 ///   once the collection it is given is fixed;
+/// - a read of a source of rows ([`crate::compile::cells`]) fixes all it
+///   names once one row of it is told: a node, its block or a spilled value
+///   by what it is read of; a span, an entry or a part by its own entity,
+///   which is of one node or key and one position, or by those two;
 /// - an equality, `==`, fixes either side once the other is fixed; a
 ///   comparison fixes nothing;
 /// - nothing else fixes anything.
@@ -2249,6 +2253,25 @@ fn fixes(premise: &Syntax, fixed: &BTreeSet<String>) -> Vec<String> {
                 .filter_map(|part| operand.terms.get(*part))
                 .flat_map(names)
                 .collect(),
+            false => Vec::new(),
+        };
+    }
+    if let Syntax::Application(operator, operand) = premise
+        && let Some(source) = operator.as_label()
+        && crate::compile::cells(source).is_some()
+    {
+        let told = |cell: &str| {
+            let cell = operand.terms.get(cell);
+            cell.is_some_and(|cell| *cell != Syntax::Blank && all_fixed(cell))
+        };
+        let of = operand.items.iter().all(all_fixed);
+        let one = match crate::compile::row_entity(source) {
+            Some(row) => told(row) || of && told("at"),
+            None => of,
+        };
+        let cells = operand.items.iter().chain(operand.terms.values());
+        return match one {
+            true => cells.flat_map(names).collect(),
             false => Vec::new(),
         };
     }
