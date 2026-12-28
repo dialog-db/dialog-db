@@ -5,9 +5,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use super::*;
 use crate::repository::branch::rule_field_identity_tests::in_two_bodies;
-use crate::rules::RuleCache;
-use crate::rules::error::{judge, judged, stored};
-use crate::rules::own_body;
+use crate::rules::error::{Hydrated, RuleError, judge, judged, stored};
+use crate::rules::{Judged, RuleCache, own_body};
 
 /// More than the refusals a rule cache remembers.
 const MANY: usize = 100;
@@ -105,6 +104,16 @@ async fn it_judges_many_bodies_once_on_the_filesystem() -> Result<()> {
     judges_many_once(&session, &peer).await
 }
 
+/// The rule a body is, by its entity and its body, or why it is none.
+fn said(judged: Option<Judged>) -> Option<Result<(Entity, Vec<u8>), RuleError>> {
+    judged.map(|judged| {
+        judged.map(|rule| match rule {
+            Hydrated::Deductive(rule) => (rule.this(), rule.encode()),
+            Hydrated::Inductive(rule) => (rule.this(), rule.encode()),
+        })
+    })
+}
+
 /// What a cache says of an entity's bodies, the first time and from what it
 /// remembers, is what judging each says, in whatever order they come: with
 /// the rule's own body among them, once or as two releases wrote it, and
@@ -134,7 +143,7 @@ fn it_remembers_what_judging_each_says() -> Result<()> {
             });
             for _ in 0..2 {
                 let found = cache.own(&rule, bodies.clone(), held);
-                assert_eq!(format!("{found:?}"), format!("{expected:?}"), "{picked:b}");
+                assert_eq!(said(found), said(expected.clone()), "{picked:b}");
                 bodies.reverse();
             }
         }
