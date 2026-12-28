@@ -106,8 +106,12 @@ mod determined;
 mod display;
 #[path = "display_macro.rs"]
 mod display_macro;
+#[path = "distinct_spread.rs"]
+mod distinct_spread;
 #[path = "effect.rs"]
 mod effect;
+#[path = "effect_after_pull.rs"]
+mod effect_after_pull;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
 #[path = "elected_shapes.rs"]
@@ -182,6 +186,8 @@ mod handlers;
 mod head_constants;
 #[path = "head_fold_names.rs"]
 mod head_fold_names;
+#[path = "inert_rule.rs"]
+mod inert_rule;
 #[path = "inferred.rs"]
 mod inferred;
 #[path = "inherited.rs"]
@@ -190,6 +196,8 @@ mod inherited;
 mod inner_forms;
 #[path = "joined_reads.rs"]
 mod joined_reads;
+#[path = "kept_rule.rs"]
+mod kept_rule;
 #[path = "key_range_trips.rs"]
 mod key_range_trips;
 #[path = "key_ranges.rs"]
