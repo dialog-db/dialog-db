@@ -539,9 +539,10 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
 ///
 /// Where the read is needed as it is written too, it stays optional, and
 /// what shows the value reads it again, required, under a name of its own,
-/// so nothing else is left out with it ([`Optional::is_shared`]). A missing
-/// value is met by no value, so the second read finds the value the first
-/// one does or nothing.
+/// so nothing else is left out with it ([`Optional::is_shared`]). The second
+/// read finds the value the first one does or nothing: a field of one value
+/// has no other, and of a field of many it is tied to what the first found,
+/// where a missing value meets no value.
 ///
 /// Each variable is taken by itself, on the page as it is written: what one
 /// repeats is still an element of its layer for the next ([`LIFTED`]). An
@@ -563,12 +564,12 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
             if (shared || ordered) && !is_own(&value, variable) {
                 let renamed = BTreeMap::from([(
                     variable.clone(),
-                    Syntax::Variable(crate::syntax::tagged(variable, "shown")),
+                    Syntax::Variable(crate::syntax::tagged(variable, SHOWN)),
                 )]);
                 let (shown, touched) = lifted(&value, variable, true, &renamed);
                 if touched == Some(Touched::Repeated) || (shared && touched.is_some()) {
                     value = shown;
-                    premises.push(read.again(premise, &renamed));
+                    premises.extend(read.again(premise, &renamed));
                     continue;
                 }
             }
@@ -697,20 +698,37 @@ impl Optional {
     }
 
     /// `premise`, read again for this value alone: required, its variable
-    /// named as `renamed` says. The subject of a record of a field of one
-    /// value tells which record it is, so its other members have names of
-    /// their own here, and tie nothing to the rows that show them. A record
-    /// of a field of many values is told by them, so there they stay.
-    fn again(&self, premise: &Syntax, renamed: &BTreeMap<String, Syntax>) -> Syntax {
+    /// named as `renamed` says.
+    ///
+    /// The subject of a field of one value tells which value it is, so the
+    /// other members of a record there have names of their own here, and tie
+    /// nothing to the rows that show them. A field of many has a value the
+    /// first read did not find, so there the second is held to the first's: a
+    /// record told by its other members alone would be any that agrees in
+    /// them, and lend this one the member it lacks.
+    fn again(&self, premise: &Syntax, renamed: &BTreeMap<String, Syntax>) -> Vec<Syntax> {
         let mut read = self.required(premise, renamed);
-        if self.member.is_some()
-            && let Syntax::Application(_, operand) = &mut read
-            && let Some(term) = operand.terms.get_mut(&self.label)
-        {
-            let shown = renamed.values().flat_map(names).collect::<Vec<_>>();
-            unshared(term, &shown, &format!("beside {}", self.variable));
+        let Syntax::Application(_, operand) = &mut read else {
+            return vec![read];
+        };
+        let Some(term) = operand.terms.get_mut(&self.label) else {
+            return vec![read];
+        };
+        let shown = renamed.values().flat_map(names).collect::<Vec<_>>();
+        if unshared(term, &shown, &format!("beside {}", self.variable)) {
+            return vec![read];
         }
-        read
+        let held = renamed.get(&self.variable).map(|shown| {
+            let first = Syntax::Variable(self.variable.clone());
+            Syntax::Application(
+                Box::new(Syntax::Reference("==".into())),
+                Parameters {
+                    items: vec![shown.clone()],
+                    terms: BTreeMap::from([("is".into(), first)]),
+                },
+            )
+        });
+        std::iter::once(read).chain(held).collect()
     }
 
     /// `premise` with this read required, its variable named as `renamed`
@@ -753,27 +771,44 @@ fn required(term: &Syntax) -> Option<Syntax> {
     }
 }
 
-/// Gives every name but `kept` of the record that `term` reads one of its
-/// own, told by `tag`, where it is of a field of one value, `(:one {…})`.
-fn unshared(term: &mut Syntax, kept: &[String], tag: &str) {
+/// What a value read again is named with ([`elided`]): `x[shown]`.
+const SHOWN: &str = "shown";
+
+/// The variable `premise` holds to the first read of its value, where it is
+/// the equality [`Optional::again`] writes: `x[shown]`, which no author can.
+fn again_of(premise: &Syntax) -> Option<&str> {
+    let Syntax::Application(_, operand) = premise else {
+        return None;
+    };
+    let ([Syntax::Variable(again)], Some(Syntax::Variable(first))) =
+        (operand.items.as_slice(), operand.terms.get("is"))
+    else {
+        return None;
+    };
+    let tied = premise.applies() == Some("==") && *again == crate::syntax::tagged(first, SHOWN);
+    tied.then_some(again)
+}
+
+/// Whether `term` reads a field of one value, `(:one {…})`. Every name but
+/// `kept` of the value it reads is given one of its own there, told by `tag`.
+fn unshared(term: &mut Syntax, kept: &[String], tag: &str) -> bool {
     let Syntax::Application(operator, wrapper) = term else {
-        return;
+        return false;
     };
     let one = operator.as_label() == Some("one");
     let [inner] = wrapper.items.as_mut_slice() else {
-        return;
+        return false;
     };
     if !one {
         return unshared(inner, kept, tag);
     }
-    if matches!(inner, Syntax::Map(_)) {
-        let own = |name: String| {
-            let own = Syntax::Variable(crate::syntax::tagged(&name, tag));
-            (name, own)
-        };
-        let others = names(inner).into_iter().filter(|name| !kept.contains(name));
-        *inner = filled(inner, &others.map(own).collect());
-    }
+    let own = |name: String| {
+        let own = Syntax::Variable(crate::syntax::tagged(&name, tag));
+        (name, own)
+    };
+    let others = names(inner).into_iter().filter(|name| !kept.contains(name));
+    *inner = filled(inner, &others.map(own).collect());
+    true
 }
 
 /// The record a field's term reads, under the wrappers a read puts
@@ -2718,6 +2753,13 @@ fn assign(
     subject: &Syntax,
     premises: &[Syntax],
 ) -> Result<(), ShapeError> {
+    // What holds a second read to the first is no way to anything: it stands
+    // with the read it is of, wherever that is given.
+    let (held, premises): (Vec<Syntax>, Vec<Syntax>) = premises
+        .iter()
+        .cloned()
+        .partition(|premise| again_of(premise).is_some());
+    let premises = premises.as_slice();
     let read: Vec<Vec<String>> = premises.iter().map(names).collect();
     let subject_names = names(subject);
     // The variables each part shows, outermost first.
@@ -2770,7 +2812,13 @@ fn assign(
                 .collect()
         })
         .collect();
-    for (at, premises) in given_premises.into_iter().enumerate() {
+    for (at, mut premises) in given_premises.into_iter().enumerate() {
+        let read: BTreeSet<String> = premises.iter().flat_map(names).collect();
+        let held = held.iter().filter(|premise| {
+            let again = again_of(premise);
+            again.is_some_and(|again| read.contains(again))
+        });
+        premises.extend(held.cloned());
         parts[at].premises = premises;
     }
     // Each repeat is read, and what each part shows is bound on its line.
