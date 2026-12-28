@@ -216,6 +216,21 @@ pub enum ShapeError {
          does not"
     )]
     Unread(String),
+    /// A repeat each of whose elements shows a value that may be missing, and
+    /// that shows nothing else: an element is left out where its value is
+    /// missing, so the row is told by none of them.
+    #[error(
+        "{row} shows only what may be missing, {shown}, each in an element that is left out where \
+         its value is, so nothing in the row says which rows there are: {instead}"
+    )]
+    Nameless {
+        /// The repeat, as written.
+        row: String,
+        /// The variables it shows.
+        shown: String,
+        /// What to write instead.
+        instead: String,
+    },
     /// A premise that neither the value nor a repeat of it reads. It is
     /// refused, not left out in silence.
     #[error("{premise} is read by no row of the value: leave it out, or show what it leads to")]
@@ -341,6 +356,15 @@ impl ShapeError {
             ShapeError::Unspread(gathered) => ShapeError::Unspread(say(&gathered)),
             ShapeError::Unkeyed(repeat, key) => ShapeError::Unkeyed(say(&repeat), key),
             ShapeError::Unread(repeat) => ShapeError::Unread(say(&repeat)),
+            ShapeError::Nameless {
+                row,
+                shown,
+                instead,
+            } => ShapeError::Nameless {
+                row: say(&row),
+                shown: say(&shown),
+                instead,
+            },
             ShapeError::Crossed { premise } => ShapeError::Crossed {
                 premise: say(&premise),
             },
@@ -557,6 +581,64 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
         }
     }
     (laid(&value), premises)
+}
+
+/// Why `refused`, of the page `value` with `premises` as written, is what it
+/// is: where a row of the page shows only what may be missing, each in an
+/// element of its own, [`elided`] leaves the row nothing it is told by, and
+/// the refusal says that of the row the author wrote
+/// ([`ShapeError::Nameless`]). Any other refusal is given back.
+pub(crate) fn explained(refused: ShapeError, value: &Syntax, premises: &[Syntax]) -> ShapeError {
+    if !matches!(
+        refused,
+        ShapeError::Crossed { .. } | ShapeError::Unread(_) | ShapeError::Unbound(_)
+    ) {
+        return refused;
+    }
+    let read: Vec<Optional> = premises.iter().flat_map(Optional::of).collect();
+    nameless(value, &read).unwrap_or(refused)
+}
+
+/// The first repeat in `tree` that shows nothing but variables of `read`, and
+/// none of them in its own element.
+fn nameless(tree: &Syntax, read: &[Optional]) -> Option<ShapeError> {
+    if let Some((row, None)) = spread::parts(tree)
+        && spread::Gather::of(tree).is_none()
+    {
+        let mut shown = names(row);
+        shown.retain(|name| shows(row, name));
+        let found: Vec<&Optional> = shown
+            .iter()
+            .filter(|name| !is_own(row, name))
+            .filter_map(|name| read.iter().find(|read| read.variable == **name))
+            .collect();
+        if !shown.is_empty() && found.len() == shown.len() {
+            let instead = if found.iter().all(|read| read.member.is_some()) {
+                "show a member that is always there"
+            } else {
+                "show a value that is always there, or read one of these without `option`"
+            };
+            return Some(ShapeError::Nameless {
+                row: spread::said(tree),
+                shown: shown
+                    .iter()
+                    .map(|name| format!("?{name}"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                instead: instead.into(),
+            });
+        }
+    }
+    match tree {
+        Syntax::Tuple(items) => items.iter().find_map(|item| nameless(item, read)),
+        Syntax::Map(entries) => entries.iter().find_map(|(_, entry)| nameless(entry, read)),
+        Syntax::Application(_, operand) => operand
+            .items
+            .iter()
+            .chain(operand.terms.values())
+            .find_map(|item| nameless(item, read)),
+        _ => None,
+    }
 }
 
 /// A field a premise reads optional, `(r {:of ?x :field (:optional (:one

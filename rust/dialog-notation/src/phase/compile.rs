@@ -301,8 +301,9 @@ fn shaped(
         return Ok(None);
     };
     crate::view::shape::recursive(relation, &premises)?;
-    let (value, premises) = crate::view::shape::elided(&value, premises);
-    let shaped = crate::view::shape::Shaped::new(relation, &fact.of, &value, premises)?;
+    let (shown, read) = crate::view::shape::elided(&value, premises.clone());
+    let shaped = crate::view::shape::Shaped::new(relation, &fact.of, &shown, read)
+        .map_err(|refused| crate::view::shape::explained(refused, &value, &premises))?;
     shaped.lowerable()?;
     Ok(Some(shaped))
 }

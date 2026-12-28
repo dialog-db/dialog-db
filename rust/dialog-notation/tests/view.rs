@@ -4057,6 +4057,57 @@ async fn it_leaves_out_what_a_record_of_many_lacks() -> Result<()> {
     Ok(())
 }
 
+/// A row that shows only what may be missing, each in an element of its own,
+/// is told by none of them: it is refused, of fields and of a record's
+/// members, naming the row as written and what to do, and doing it is
+/// accepted.
+#[dialog_common::test]
+fn it_refuses_a_row_told_only_by_what_may_be_missing() -> Result<()> {
+    let analyzer = analyzer()?;
+    let refusal = |premises: &str, row: &str| {
+        let text = format!(
+            "{}
+             (view/html (?p :s/view ?view) (?p :s/title _) {premises}
+               (?view = [:main ... (distinct {row})]))",
+            model::DOC
+        );
+        check(&analyzer, &text)
+            .refusals()
+            .map(|told| (told.refusal.clone(), told.message.clone()))
+            .next()
+    };
+    let cards = "(?p :s/cards* {:t ?t :n (option ?n) :m (option ?m)})";
+    let fields = "(?p :s/has* ?a) (?a :s/name (option ?n)) (?a :s/at (option ?m))";
+    let row = "[:li [:u ?n] [:b ?m]]";
+    for (premises, instead) in [
+        (cards, "show a member that is always there"),
+        (
+            fields,
+            "show a value that is always there, or read one of these without `option`",
+        ),
+    ] {
+        let refused = refusal(premises, row);
+        assert!(
+            matches!(
+                &refused,
+                Some((Some(Error::Shape(ShapeError::Nameless { shown, .. })), message))
+                    if shown == "?n, ?m" && message.contains(instead) && message.contains(row)
+            ),
+            "{premises}: {refused:?}"
+        );
+    }
+    let required = "(?p :s/has* ?a) (?a :s/name ?n) (?a :s/at (option ?m))";
+    for (premises, row) in [
+        (cards, "[:li ?t [:u ?n] [:b ?m]]"),
+        (fields, "[:li ?a [:u ?n] [:b ?m]]"),
+        (required, row),
+    ] {
+        let refused = refusal(premises, row);
+        assert!(refused.is_none(), "{premises} {row}: {refused:?}");
+    }
+    Ok(())
+}
+
 /// What reads the value beside it changes nothing: the element that shows
 /// it is left out where it is missing, and what the other premise says of a
 /// missing value is still said.

@@ -6223,9 +6223,10 @@ What this changes for you:
   where the page shows another member of the same record.
 - **Refused, and accepted before**: a row that shows nothing but optional
   members of a record of a field of many values, `[:li [:u ?n] [:b ?m]]` over
-  `(?p :o/r* {:n (option ?n) :m (option ?m)})`. It is `ShapeError::Unread`, as
-  it is over fields: nothing the row shows says which rows there are. Show a
-  member that is always there.
+  `(?p :o/r* {:n (option ?n) :m (option ?m)})`, as it is over fields: nothing
+  the row shows says which rows there are. Show a member that is always there.
+  Both are `ShapeError::Nameless`, which says so. Over fields it was
+  `ShapeError::Crossed` or `Unread`.
 
 Why: whether an element is drawn must depend on its value alone, not on how the
 value is read or on what else reads it.
