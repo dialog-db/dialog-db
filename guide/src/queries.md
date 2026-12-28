@@ -4,7 +4,7 @@
 
 Dialog's query language is in the family of [Datalog](https://en.wikipedia.org/wiki/Datalog). A question is a set of patterns with blanks in them, and the answer is every way of filling the blanks from the facts.
 
-The list is as the last chapter left it: oat milk and eggs from the market, both in the basket, and bread and flour from the bakery. The eggs are tagged for breakfast, and here for baking again.
+The list is as the last chapter left it: oat milk and eggs from the market, both in the basket, and bread and flour from the bakery. The eggs are tagged for breakfast, and for this chapter Bob tags them for baking once more.
 
 ## Patterns over facts
 
