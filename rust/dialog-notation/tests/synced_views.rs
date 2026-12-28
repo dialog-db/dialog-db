@@ -18,7 +18,7 @@ use dialog_notation::view::mount::Mount;
 use dialog_notation::view::policy::{Policies, Policy};
 use dialog_notation::view::shape::Subscription;
 use dialog_notation::{
-    Analyzer, Attribute, Checked, Error, Meta, Step, Syntax, answer, apply, check, read,
+    Analyzer, Attribute, Checked, Did, Error, Meta, Step, Syntax, answer, apply, check, read,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
@@ -33,6 +33,10 @@ use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Did as Principal;
+use session::Notebook;
+
+#[path = "support/session.rs"]
+mod session;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "support/filesystem.rs"]
@@ -870,13 +874,20 @@ async fn it_puts_no_older_view_back_when_its_program_starts_again() -> Result<()
         let checked = again.check(OLD).await?;
         let applied = apply(&mut again.analyzer, branch, &checked, env).await?;
         assert_eq!(branch.revision(), head, "nothing new is written");
-        let said: Vec<String> = (applied.report.diagnostics.iter())
-            .map(|said| said.message.clone())
-            .collect();
+        // Applying says it was stored, and not whether it is in force.
+        let did = applied.report.forms.iter().flat_map(|form| &form.did);
+        let stored = did.filter(|did| matches!(did, Did::Stored(_, of) if *of == old));
+        assert_eq!(stored.count(), 1, "{:?}", applied.report);
+        assert!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
+        // The author who submits it to a notebook is told.
+        let mut notebook = Notebook::on(env.clone(), branch.clone())?;
+        notebook.submit(CLAIMS).await?;
+        let (_, said) = notebook.submit(OLD).await?;
+        assert_eq!(branch.revision(), head, "nothing new is written");
+        let said: Vec<String> = said.into_iter().map(|said| said.message).collect();
         let [why] = said.as_slice() else {
             bail!("one warning: {said:?}");
         };
-        assert!(why.contains(old.as_str()), "{why}");
         assert!(why.contains(&format!("`{undo}`")), "{why}");
         let (rows, drawn, _) = Program::open(branch, env).await?.ask(SHOWN).await?;
         assert!(drawn);

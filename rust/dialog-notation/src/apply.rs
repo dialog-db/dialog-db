@@ -435,6 +435,12 @@ pub enum Did {
     /// "`this()` and `encode()` are total". The `Option` stays so a match
     /// on it does not change.
     Installed(Installation, Option<Entity>),
+    /// What the branch stores already as the form writes it, and the entity
+    /// it is stored under: nothing of it was written. Whether it is in force
+    /// was not looked at: a rule can be stored and set aside, and a view
+    /// stored under a newer one. [`not_in_force`] says so, and whoever shows
+    /// an author what a document did asks it.
+    Stored(Installation, Entity),
     /// A write's premises read. Each match follows as the
     /// [`Asserted`](Did::Asserted), [`Retracted`](Did::Retracted),
     /// [`NotStored`](Did::NotStored) or [`NotLast`](Did::NotLast) it made, so nothing follows when nothing matched.
@@ -577,18 +583,13 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
     // One the branch stores is not written again: a text that is applied at
     // each start says nothing new, and a write would stand after an
     // uninstall this replica has not heard of.
-    let stored_already = |of: &Entity| standing.definitions.contains_key(of);
+    let stored_already = |of: &Entity| standing.definitions.contains(of);
+    let made = |kind: Installation, of: Entity| match stored_already(&of) {
+        true => Did::Stored(kind, of),
+        false => Did::Installed(kind, Some(of)),
+    };
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
         transaction = claim(transaction, *at, &mut forms);
-        for (of, _) in crate::names::definitions(step) {
-            if let Some(Some(why)) = standing.definitions.get(&of) {
-                left.push(Diagnostic::warned(
-                    None,
-                    vec![Segment::Item(*at)],
-                    format!("this is stored already, as {of}, {why}"),
-                ));
-            }
-        }
         let mut did = Vec::new();
         transaction = match step {
             Step::Write(write) => {
@@ -643,14 +644,14 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             }
             // A rule is kept on the branch, one that holds a struct too.
             Step::Deduce(rule) => {
-                did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
+                did.push(made(Installation::Deduction, rule.this()));
                 match stored_already(&rule.this()) {
                     true => transaction,
                     false => transaction.assert((**rule).clone()),
                 }
             }
             Step::Induce(rule) => {
-                did.push(Did::Installed(Installation::Induction, Some(rule.this())));
+                did.push(made(Installation::Induction, rule.this()));
                 match stored_already(&rule.this()) {
                     true => transaction,
                     false => transaction.assert((**rule).clone()),
@@ -658,17 +659,14 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             }
             Step::Syntax(rule) => {
                 let entity = rule.entity().clone();
-                did.push(Did::Installed(Installation::Syntax, Some(entity)));
+                did.push(made(Installation::Syntax, entity));
                 match stored_already(rule.entity()) {
                     true => transaction,
                     false => transaction.assert((**rule).clone()),
                 }
             }
             Step::Transient(concept) => {
-                did.push(Did::Installed(
-                    Installation::Transient,
-                    Some(concept.clone()),
-                ));
+                did.push(made(Installation::Transient, concept.clone()));
                 match stored_already(concept) {
                     true => transaction,
                     false => transaction.assert(Transient(concept.clone())),
@@ -694,7 +692,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     did.push(Did::Uninstalled(rule));
                 }
                 for rule in &shaped.stored {
-                    did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
+                    did.push(made(Installation::Deduction, rule.this()));
                     if !stored_already(&rule.this()) {
                         transaction = transaction.assert(rule.clone());
                     }
@@ -1311,6 +1309,45 @@ pub async fn apply<E: Writer>(
         refreshed,
         saved,
     })
+}
+
+/// Why the definitions `report` says were stored already ([`Did::Stored`]) are
+/// not in force in `store`, a warning each, with the form to write to change it
+/// where there is one: a rule that was set aside, and a view that is stored
+/// under a newer one. Empty where all of them are in force. `report` is what
+/// [`apply`] or [`stage`] said of `checked`.
+///
+/// Ask it wherever an author is shown what a document did. Applying a document
+/// does not wait for it, as an app that applies its text at each start has
+/// nobody to tell. For each definition it reads the rules that a read of what
+/// the definition concludes reaches, and none other of the space.
+pub async fn not_in_force<S, E>(
+    store: &S,
+    checked: &Checked,
+    report: &DocumentReport,
+    env: &E,
+) -> Result<Vec<Diagnostic>, EvaluationError>
+where
+    S: Read<E>,
+    E: Reader,
+{
+    let stored: Vec<(usize, &Entity)> = (report.forms.iter())
+        .flat_map(|form| form.did.iter().map(move |did| (form.form, did)))
+        .filter_map(|(at, did)| match did {
+            Did::Stored(_, of) => Some((at, of)),
+            _ => None,
+        })
+        .collect();
+    let definitions = stored.iter().map(|(_, of)| (*of).clone()).collect();
+    let views = crate::names::views(checked);
+    let why = crate::names::not_in_force(&definitions, &views, store, env).await?;
+    let said = stored.into_iter().filter_map(|(at, of)| {
+        let why = why.get(of)?;
+        let message = format!("this is stored already, {why}");
+        let at = vec![Segment::Item(at)];
+        Some(Diagnostic::warned(None, at, message))
+    });
+    Ok(said.collect())
 }
 
 /// Whether no rule `branch` holds reads `attribute`: the warning a check

@@ -18,7 +18,7 @@ use dialog_effects::Rejection;
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, ApplyError, answer, apply, check, check_on, compiler, stage};
+use dialog_notation::{Analyzer, ApplyError, Did, answer, apply, check, check_on, compiler, stage};
 use dialog_peer::Peer;
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
@@ -74,6 +74,9 @@ enum Before {
     Names,
     /// Nothing, of a space the document was evaluated in elsewhere.
     Evaluated,
+    /// Nothing, of a space the document was evaluated in elsewhere and each
+    /// rule of it uninstalled after that.
+    Uninstalled,
     /// The document itself, evaluated here.
     Again,
 }
@@ -288,11 +291,28 @@ async fn device_of(
     author.applied(&told);
     let checked = check(&author, &upstream, &held, &operator).await?;
     apply(&mut author, &upstream, &checked, &operator).await?;
-    if matches!(before, Before::Evaluated | Before::Again) {
+    if matches!(
+        before,
+        Before::Evaluated | Before::Uninstalled | Before::Again
+    ) {
         upstream.refresh(&operator).await?;
         let checked = check_on(&author, &upstream, text, &operator).await?;
-        apply(&mut author, &upstream, &checked, &operator).await?;
+        let applied = apply(&mut author, &upstream, &checked, &operator).await?;
         upstream.refresh(&operator).await?;
+        if before == Before::Uninstalled {
+            let did = applied.report.forms.iter().flat_map(|form| &form.did);
+            let rules: String = did
+                .filter_map(|did| match did {
+                    Did::Installed(_, Some(rule)) => Some(format!("(uninstall {rule})\n")),
+                    _ => None,
+                })
+                .collect();
+            assert!(!rules.is_empty(), "a rule to uninstall");
+            let checked = check_on(&author, &upstream, &rules, &operator).await?;
+            assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+            apply(&mut author, &upstream, &checked, &operator).await?;
+            upstream.refresh(&operator).await?;
+        }
     }
     let mut facts = dialog_corpus::Changes::new();
     for at in 0..HELD {
@@ -678,13 +698,13 @@ fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
         (
             "described claims, a rule",
             new(SAYS) + &was(SAYS) + RULE,
-            [[3, 2, 3, 0], [6, 2, 6, 0]],
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
             [[6, 5, 6, 0], [8, 4, 8, 0]],
         ),
         (
             "claims, a rule",
             new("") + &was("") + RULE,
-            [[3, 2, 3, 0], [6, 2, 6, 0]],
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
             [[6, 5, 5, 0], [8, 4, 7, 0]],
         ),
         (
@@ -738,6 +758,39 @@ async fn it_stores_a_claim_beside_what_the_commit_reads() -> Result<()> {
         }
     }
     assert_eq!(wrong, []);
+    Ok(())
+}
+
+/// A rule this replica knows to be uninstalled is written again by the text
+/// that defines it, and the text waits for no more than where the rule is
+/// stored: whether it is found is read beside the rest.
+#[tokio::test(start_paused = true)]
+async fn it_writes_an_uninstalled_rule_again_in_the_trips_of_a_stored_one() -> Result<()> {
+    let _alone = simulation::counting().await;
+    for name in ["described claims, a rule", "claims, a rule"] {
+        let table = storing();
+        let row = table.iter().find(|row| row.0 == name).context("the row")?;
+        for (at, layers) in [1, 3].into_iter().enumerate() {
+            let cost =
+                cost_after(Before::Uninstalled, &row.1, Names::Stored, layers, false).await?;
+            // Seen with `--nocapture`.
+            println!("{layers} layers, uninstalled, {name}: {cost:?}");
+            assert_eq!(cost.trips, row.2[at][2], "{layers} layers, {name}");
+        }
+    }
+    let text = claim(500) + RULE;
+    let Device {
+        session, branch, ..
+    } = device(Before::Uninstalled, &text, 1, false).await?;
+    let mut analyzer = Analyzer::new()?;
+    let checked = check_on(&analyzer, &branch, &text, &session).await?;
+    let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
+    let mut did = applied.report.forms.iter().flat_map(|form| &form.did);
+    assert!(
+        did.any(|did| matches!(did, Did::Installed(..))),
+        "{:?}",
+        applied.report
+    );
     Ok(())
 }
 

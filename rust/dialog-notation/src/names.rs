@@ -368,9 +368,8 @@ pub(crate) struct Standing {
     /// `@name`, and a description.
     pub(crate) said: Vec<crate::Meta>,
     /// The definitions stored as the document writes them, each by its
-    /// entity, with what its author has to know: that it is not in force and
-    /// why, or that other views of its relation are stored.
-    pub(crate) definitions: BTreeMap<Entity, Option<String>>,
+    /// entity.
+    pub(crate) definitions: BTreeSet<Entity>,
 }
 
 /// The definitions `step` writes, each by its entity with the facts it is
@@ -413,54 +412,91 @@ async fn beside<S: Read<E>, E: Reader>(
     of: &Entity,
     store: &S,
     env: &E,
-) -> Option<String> {
-    let relation = *views.get(of)?;
-    let on = on_entity(&relation.parse().ok()?)?;
+) -> Result<Option<String>, EvaluationError> {
+    let Some(relation) = views.get(of) else {
+        return Ok(None);
+    };
+    let Some(on) = relation.parse().ok().and_then(|the| on_entity(&the)) else {
+        return Ok(None);
+    };
     let deriving = AttributeQueryAll::new(
         Term::from(dialog_query::Relation::from(derives_attr())),
         Term::var("of"),
         Term::Constant(Value::Entity(on)),
         Term::var("cause"),
     );
-    let rules = store.read(deriving, &[], env).await.ok()?.rows;
+    let rules = store.read(deriving, &[], env).await?.rows;
     let others: BTreeSet<&Entity> = (rules.iter().map(|fact| &fact.of))
         .filter(|rule| *rule != of && !views.contains_key(*rule))
         .collect();
     let retracts: Vec<String> = (others.iter())
         .map(|rule| format!("`(uninstall {rule})`"))
         .collect();
-    (!others.is_empty()).then(|| {
+    Ok((!others.is_empty()).then(|| {
         format!(
             "and other rules conclude {relation}: the view stored last is drawn, and to \
              apply this one again does not make it the last. To keep it alone, {}",
             retracts.join(" and ")
         )
-    })
+    }))
+}
+
+/// Why each of `definitions` that `store` does not have in force is not, and
+/// what the author of a view has to know where other rules conclude its
+/// relation. `views` are the relations of those that are views.
+pub(crate) async fn not_in_force<S: Read<E>, E: Reader>(
+    definitions: &BTreeSet<Entity>,
+    views: &BTreeMap<Entity, &str>,
+    store: &S,
+    env: &E,
+) -> Result<BTreeMap<Entity, String>, EvaluationError> {
+    let said = definitions.iter().map(|of| async move {
+        let errors = AttributeQueryAll::new(
+            Term::from(dialog_query::Relation::from(error_attr())),
+            Term::from(of.clone()),
+            Term::var("is"),
+            Term::var("cause"),
+        );
+        let (errors, others) =
+            join(store.read(errors, &[], env), beside(views, of, store, env)).await;
+        let error = errors?.rows.into_iter().find_map(|fact| match fact.is {
+            Value::String(why) => Some(format!("and is not in force: {why}")),
+            _ => None,
+        });
+        let others = others?;
+        Ok::<_, EvaluationError>(error.or(others).map(|why| (of.clone(), why)))
+    });
+    let said = try_join_all(said).await?;
+    Ok(said.into_iter().flatten().collect())
+}
+
+/// The views `checked` writes, by the entity of the rule each is stored as,
+/// with the relation it is of.
+pub(crate) fn views(checked: &Checked) -> BTreeMap<Entity, &str> {
+    let views = checked.steps().iter().filter_map(|step| match step {
+        Step::Shaped(shaped) if is_view(&shaped.value) => {
+            Some((shaped.rule()?.this(), shaped.name.as_str()))
+        }
+        _ => None,
+    });
+    views.collect()
 }
 
 /// The definitions `checked` writes that the primary of `store` holds, whole
 /// and as they would be written. One the document takes back is written
-/// where it defines it again.
+/// where it defines it again, and so is one that was uninstalled: the facts it
+/// is found by are gone.
 async fn defined<S: Read<E>, E: Reader>(
     checked: &Checked,
     retracted: &BTreeSet<Entity>,
     primary: &Entity,
     store: &S,
     env: &E,
-) -> BTreeMap<Entity, Option<String>> {
+) -> BTreeSet<Entity> {
     let written: BTreeMap<Entity, Vec<(Relation, Value)>> = (checked.steps().iter())
         .flat_map(definitions)
         .filter(|(of, _)| !retracted.contains(of))
         .collect();
-    let views: BTreeMap<Entity, &str> = (checked.steps().iter())
-        .filter_map(|step| match step {
-            Step::Shaped(shaped) if is_view(&shaped.value) => {
-                Some((shaped.rule()?.this(), shaped.name.as_str()))
-            }
-            _ => None,
-        })
-        .collect();
-    let views = &views;
     let held = written.into_iter().map(|(of, facts)| async move {
         let stored = AttributeQueryAll::new(
             Term::var("the"),
@@ -469,42 +505,15 @@ async fn defined<S: Read<E>, E: Reader>(
             Term::var("cause"),
         )
         .with_layer(Term::from(primary.clone()));
-        let failed = AttributeQueryAll::new(
-            Term::from(dialog_query::Relation::from(error_attr())),
-            Term::from(of.clone()),
-            Term::var("is"),
-            Term::var("cause"),
-        );
-        let others = beside(&views, &of, store, env);
-        // Why it is not in force is waited for only where it is stored: a
-        // definition that is new waits for no more than that it is.
-        let told = pin!(join(store.read(failed, &[], env), others));
-        let (stored, told) = match select(pin!(store.read(stored, &[], env)), told).await {
-            Either::Left((stored, told)) => (stored, Either::Left(told)),
-            Either::Right((told, stored)) => (stored.await, Either::Right(told)),
-        };
         // One held where the read fails is written.
-        let stored = stored.ok()?.rows;
+        let stored = store.read(stored, &[], env).await.ok()?.rows;
         let holds = facts.iter().all(|(the, is)| {
             let the = dialog_query::Relation::from(the.clone());
             stored
                 .iter()
                 .any(|fact| *fact.the() == the && fact.is == *is)
         });
-        if !holds {
-            return None;
-        }
-        let (failed, others) = match told {
-            Either::Left(told) => told.await,
-            Either::Right(told) => told,
-        };
-        let why = failed.ok().and_then(|failed| {
-            failed.rows.into_iter().find_map(|fact| match fact.is {
-                Value::String(why) => Some(format!("and is not in force: {why}")),
-                _ => None,
-            })
-        });
-        Some((of.clone(), why.or(others)))
+        holds.then_some(of)
     });
     join_all(held).await.into_iter().flatten().collect()
 }
@@ -658,7 +667,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         Either::Left(((held, said, _), commit)) => {
             let stands = held.0.iter().all(Option::is_some)
                 && (checked.steps().iter().flat_map(self::definitions))
-                    .all(|(of, _)| held.1.contains_key(&of))
+                    .all(|(of, _)| held.1.contains(&of))
                 && said.iter().all(Option::is_some)
                 && !writes;
             if !stands {
