@@ -885,7 +885,7 @@ where
                     ) if *the == *SOURCE
                         && arriving(&at)
                         && pass.installs(at, layer, of)
-                        && judge_body(of, bytes).is_ok() =>
+                        && dispatch.view.rule_cache().judged(of, bytes).is_ok() =>
                     {
                         embodied.extend(holder(layer).map(|holder| (holder, of.clone())));
                     }
@@ -1980,7 +1980,8 @@ impl<'a> Dispatch<'a> {
                 Ok(rows.iter().any(|row| row.is == key))
             };
             let (filed, bodies) = try_join(files, line.committed_bodies(rule, env)).await?;
-            let own = filed && bodies.iter().any(|body| judge_body(rule, body).is_ok());
+            let own = filed
+                && (line.view.rule_cache().own(rule, bodies, false)).is_some_and(|own| own.is_ok());
             Ok::<_, CommitError>(own.then_some((at, rule)))
         }));
         let mut bodied: BTreeMap<Entity, Named> = BTreeMap::new();

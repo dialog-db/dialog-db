@@ -70,7 +70,7 @@ async fn judges_many_once<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     person(&branch, session, "Ada").await?;
     assert_eq!(read(&branch, session, "greeting/name").await?, ["Ada"]);
     assert_eq!(read(&branch, session, "seen/name").await?, ["Ada"]);
-    assert!(judged::take() >= 2 * MANY, "each is judged");
+    assert_eq!(judged::take(), 2 * MANY, "each is judged, once");
 
     assert_eq!(read(&branch, session, "greeting/name").await?, ["Ada"]);
     assert_eq!(judged::take(), 0, "a repeated select judges none again");
@@ -82,6 +82,15 @@ async fn judges_many_once<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         ["Ada", "Bea"]
     );
     assert_eq!(judged::take(), 0, "nor a select over the new head");
+
+    // Saving the effect again asks whether it was in force already.
+    let again = branch.transaction().assert(effect.clone());
+    again.commit().publish().perform(session).await?;
+    let judged = judged::take();
+    assert!(
+        judged <= 1,
+        "its own body at most, as it is saved: {judged}"
+    );
     Ok(())
 }
 
