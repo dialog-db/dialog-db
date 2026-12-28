@@ -114,6 +114,7 @@ const DEFINITIONS: &[&str] = &[
     // Rules that read the search tree.
     "(assert (?e :entry/text* ?text) (_ :look/open* ?n) (?n tree-entry {:entry ?e :key ?key}) \
      (?key key-part {:kind \"attribute\" :text ?text}))",
+    "(assert (?key :entry/text* ?kind) (_ :look/open* ?key) (?key separator-part {:kind ?kind}))",
     "(assert (?n :look/open* ?child) (_ :look/open* ?n) (?n tree-node {:kind \"index\"}) \
      (?n tree-span {:node ?child}))",
     // Macros.

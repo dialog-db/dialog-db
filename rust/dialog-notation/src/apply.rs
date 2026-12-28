@@ -510,6 +510,8 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
     checked: &Checked,
     env: &E,
 ) -> Result<(T, DocumentReport), ApplyError> {
+    // The views the document's own took the place of.
+    let mut replaced = BTreeSet::new();
     let mut forms: Vec<FormReport> = (0..read(checked))
         .map(|form| FormReport {
             form,
@@ -651,8 +653,28 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 did.push(Did::Asked);
                 transaction
             }
-            Step::Shaped(_) => {
+            // The rules a shape is stored as, kept as any other rule is.
+            Step::Shaped(shaped) => {
                 did.push(Did::Shaped);
+                if let Some(superseded) = &shaped.replaced {
+                    // With what was said of it: its form and its names are
+                    // of the rule that takes its place.
+                    let rule = superseded.this();
+                    let stored = transaction.read(rule_facts(&rule), &[], env).await?;
+                    let facts = stored.rows.iter();
+                    for claim in facts.filter(|claim| goes_with_rule(&claim.the().to_string())) {
+                        transaction = withdraw(transaction, claim);
+                    }
+                    replaced.insert(rule.clone());
+                    did.push(Did::Uninstalled(rule));
+                }
+                for rule in &shaped.stored {
+                    did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
+                    transaction = transaction.assert(rule.clone());
+                }
+                if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source) {
+                    transaction = transaction.assert(crate::view::synced::beside(rule, source));
+                }
                 transaction
             }
             // Read through the transaction, so a rule installed by a form
@@ -713,6 +735,11 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                         claim.the().to_string().starts_with(RULE_FACTS)
                     };
                     found.extend(facts.iter().filter(stored));
+                }
+                // A view the document writes anew took its place, and what it
+                // was stored as went with it.
+                if found.is_empty() && replaced.contains(rule) {
+                    break 'step transaction;
                 }
                 if found.is_empty() {
                     return Err(refused(checked, *at, Error::NotInstalled(rule.to_string())));

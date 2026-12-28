@@ -13,11 +13,11 @@ use dialog_corpus::Value;
 use dialog_query::formula::name::short;
 
 use crate::Error;
-use crate::compile::ENGINE_FORMULAS;
+use crate::compile::{ENGINE_FORMULAS, cells};
 use crate::pattern::{REST, parts, rest, rest_of};
 use crate::phase::claim::{bare, respelled};
 use crate::phase::expand::SHAPES;
-use crate::phase::primitive::{CONSTRAINTS, RESOLVERS, Selector};
+use crate::phase::primitive::{CONSTRAINTS, Selector};
 use crate::phase::{
     apply, member, member_key, members, option, relation_name, wrapped, written_type,
 };
@@ -524,7 +524,7 @@ fn formula(input: &Syntax, name: &str, output: &Syntax) -> Option<Syntax> {
     let inputs = (ENGINE_FORMULAS.iter())
         .find_map(|(known, inputs)| (*known == name).then_some(*inputs))
         .or_else(|| (name == "entity-from").then_some(&["of"][..]));
-    if inputs.is_none() && !CONSTRAINTS.contains(&name) && !RESOLVERS.contains(&name) {
+    if inputs.is_none() && !CONSTRAINTS.contains(&name) && cells(name).is_none() {
         return None;
     }
     let input = match (inputs, input) {

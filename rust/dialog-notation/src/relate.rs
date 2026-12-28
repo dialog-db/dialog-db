@@ -161,6 +161,7 @@ pub(crate) fn rules(steps: &[Step]) -> impl Iterator<Item = Entity> + '_ {
             (!derived).then(|| rule.this())
         }
         Step::Induce(rule) => Some(rule.this()),
+        Step::Shaped(shaped) => shaped.rule().map(|rule| rule.this()),
         _ => None,
     })
 }
