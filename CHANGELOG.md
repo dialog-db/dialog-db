@@ -542,6 +542,27 @@ peer could have written it, and the caller learns of the rest.
   with `RuleError::Older`, since their bodies are of a format this release
   does not read as it stands.
 
+### A join with a derived relation reads on while it waits for the rules
+
+[#2206](https://github.com/dialog-db/dialog-db/pull/2206), for [#2032](https://github.com/dialog-db/dialog-db/issues/2032).
+
+A read of a relation that a rule derives looks up the rules first. It now reads
+on in the rows it joins while they are on their way. It left them unread, so it
+could ask for their next blocks a round trip later than it had to.
+
+What this changes for you:
+
+- On a replica that holds none of the blocks, such a join on demand takes 4 or
+  5 round trips where it could take 5 or 6, whichever answer comes first. The
+  rows and the blocks are the same.
+
+Why: a round trip is what a reader waits for, and whether this one was needed
+went by the order the answers came in.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### Bytes of any length go through text and CSV
 
 [#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
@@ -1198,9 +1219,10 @@ What this changes for you:
   `screen_history` and `observe_revisions` in `dialog-corpus`, allocate once a
   call. Their signatures are the same.
 
-Why: the linker gives a WebAssembly module 1 MiB of stack unless its host asks
-for more, and a sync came close to that before a host had made a call of its
-own.
+Why: a thread of a Rust program has 2 MiB unless it asks for more, and in a
+test that syncs from two replicas at once an optimized sync ran over them. In a
+browser a sync was never near the 1 MiB a WebAssembly module gets: it took 128
+KiB before and takes 88.
 
 #### Compatibility and migration
 
