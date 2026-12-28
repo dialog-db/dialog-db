@@ -22,7 +22,7 @@ const BOARDS: &str = r#"
 (claim :list/name :the app.list/name :as text)
 (claim :board/view :the app.board/view :as any)
 (claim :board/busy :the app.board/busy :as boolean)
-(assert (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
+(assert (?b :board/view {:name ?bn :lists [... (distinct {:name ?ln})]})
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))
 "#;
@@ -291,7 +291,7 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let titles = checked(
         &mut analyzer,
-        "(assert (?b :board/titles {:titles [... #{{:title ?title}}]})
+        "(assert (?b :board/titles {:titles [... (distinct {:title ?title})]})
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(
@@ -431,7 +431,7 @@ fn it_says_nothing_of_a_repeat_over_values_alone() -> Result<()> {
     checked(&mut analyzer, TODOS)?;
     let values = checked(
         &mut analyzer,
-        "(assert (?b :board/tags {:tags [... #{?tag}]}) (?b :board/name _) (?b :board/tag ?tag))",
+        "(assert (?b :board/tags {:tags [... (distinct ?tag)]}) (?b :board/name _) (?b :board/tag ?tag))",
     )?;
     assert!(
         values.diagnostics().is_empty(),
