@@ -324,7 +324,7 @@ impl Answer {
     /// fields of another derivation of this row.
     fn raise_fields(&mut self, others: &[Option<Standing>]) {
         for (held, other) in self.fields.iter_mut().zip(others) {
-            raise(held, other);
+            raise(held, other.as_ref());
         }
     }
 
@@ -342,7 +342,7 @@ impl Answer {
     /// and displaces what is displaced by either.
     fn take(&mut self, derived: Answer) {
         self.raise_fields(&derived.fields);
-        raise(&mut self.standing, &derived.standing);
+        raise(&mut self.standing, derived.standing.as_ref());
         self.displaced.extend(derived.displaced);
         self.given |= derived.given;
     }
@@ -357,7 +357,7 @@ fn raises(derived: &Option<Standing>, held: &Option<Standing>) -> bool {
 }
 
 /// Stand `held` as `other` too ([`Standing::raise`]).
-fn raise(held: &mut Option<Standing>, other: &Option<Standing>) {
+pub(super) fn raise(held: &mut Option<Standing>, other: Option<&Standing>) {
     match (held.as_mut(), other) {
         (Some(held), Some(other)) => held.raise(other),
         (None, Some(other)) => *held = Some(other.clone()),
@@ -532,7 +532,7 @@ fn stands_by<'t>(held: impl IntoIterator<Item = &'t Answer>) -> Option<Answer> {
     }
     let mut answer = chosen.clone();
     for other in rest {
-        raise(&mut answer.standing, &other.standing);
+        raise(&mut answer.standing, other.standing.as_ref());
         answer.displaced.extend(other.displaced.iter().cloned());
         answer.raise_fields(&other.fields);
     }

@@ -7,7 +7,7 @@
 //! (view/html (?l :todo/list ?html)
 //!   (?l :list/name _)
 //!   (?t :todo/title ?title)
-//!   (?html = [:ul ... #{[:li ?title]}]))
+//!   (?html = [:ul ... (distinct [:li ?title])]))
 //! ```
 //!
 //! The template is Hiccup: an element is `[:tag {attributes} child…]`,
