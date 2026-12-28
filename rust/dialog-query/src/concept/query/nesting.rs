@@ -72,9 +72,12 @@
 //! analysis has it. A cycle of reads repeats a concept and a key, since
 //! the keys a program's rules name are finitely many.
 
+use super::fixpoint::Answer;
+use crate::concept::descriptor::ConceptDescriptor;
 use crate::error::EvaluationError;
 use crate::memo::Memo;
 use crate::selection::Match;
+use crate::type_system::Type as Kind;
 use core::mem::{replace, take};
 use core::pin::Pin;
 use core::ptr::addr_eq;
@@ -193,6 +196,19 @@ struct State<'a> {
     /// The reads handed to the driver, waiting to be advanced. Each
     /// takes itself out of here when dropped.
     waiting: Vec<Arc<dyn Advance<'a> + 'a>>,
+    /// The rows of the cycles read here, once a read asks for them to be
+    /// kept ([`Descent::keeping`]); `None` until one does.
+    settled: Option<Vec<Settled>>,
+}
+
+/// The rows a read of `predicate`, which is on a cycle of rules, finds once
+/// the cycle is settled: as they are stored where `as_stored`, and elected
+/// among those `lens` reads where it is given.
+struct Settled {
+    predicate: ConceptDescriptor,
+    as_stored: bool,
+    lens: Option<Kind>,
+    rows: Arc<Vec<Answer>>,
 }
 
 /// How a read about to be polled is polled.
@@ -296,6 +312,57 @@ impl<'a> Descent<'a> {
     /// This descent, or one of its own where there is none yet.
     pub(crate) fn root(self) -> Self {
         Descent(Some(Self::shared(self.0)))
+    }
+
+    /// [`root`](Self::root), keeping the rows of each cycle of rules read on
+    /// it for the next read of the same: for a read that makes the same ones
+    /// over and over. An evaluation reads one state of the facts and of the
+    /// rules, so what a cycle settled at stays right for as long as it lasts.
+    pub(crate) fn keeping(self) -> Self {
+        let shared = Self::shared(self.0);
+        lock(&shared).settled.get_or_insert_default();
+        Descent(Some(shared))
+    }
+
+    /// Whether the rows of each cycle read on this are kept
+    /// ([`keeping`](Self::keeping)).
+    pub(crate) fn keeps(&self) -> bool {
+        self.0.as_ref().is_some_and(|it| lock(it).settled.is_some())
+    }
+
+    /// The rows kept of a cycle's `predicate`, read this way, if any are.
+    pub(crate) fn settled(
+        &self,
+        predicate: &ConceptDescriptor,
+        as_stored: bool,
+        lens: Option<&Kind>,
+    ) -> Option<Arc<Vec<Answer>>> {
+        let state = lock(self.0.as_ref()?);
+        let mut kept = state.settled.as_ref()?.iter();
+        let found = kept.find(|it| {
+            it.as_stored == as_stored && it.lens.as_ref() == lens && it.predicate == *predicate
+        });
+        found.map(|it| it.rows.clone())
+    }
+
+    /// Keeps `rows` for [`settled`](Self::settled), where a read asked for
+    /// that.
+    pub(crate) fn settle(
+        &self,
+        predicate: &ConceptDescriptor,
+        as_stored: bool,
+        lens: Option<Kind>,
+        rows: &Arc<Vec<Answer>>,
+    ) {
+        let Some(shared) = &self.0 else { return };
+        if let Some(settled) = &mut lock(shared).settled {
+            settled.push(Settled {
+                predicate: predicate.clone(),
+                as_stored,
+                lens,
+                rows: rows.clone(),
+            });
+        }
     }
 
     /// Whether a read has rooted this descent: whether reads polled

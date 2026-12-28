@@ -29,7 +29,7 @@
         { className: "title", begin: "\\b" + SYMBOL + "/" + SYMBOL },
         // A formula or a pick, whose short name has no `/`: `math-sum`.
         { className: "title", begin: "\\b(boolean|claim|collection|decimal|entity|float|layer|math|syntax|text|tree)-[a-z][a-z-]*" },
-        // The word a form opens with, such as `deduce` or `concept`.
+        // The word a form opens with, such as `assert` or `effect`.
         { begin: "\\(" + SYMBOL, returnBegin: true,
           contains: [{ begin: "\\(" }, { className: "keyword", begin: SYMBOL, endsParent: true }] },
         // Grammar productions in the chapter on definitions.

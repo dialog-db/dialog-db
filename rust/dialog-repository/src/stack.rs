@@ -211,6 +211,7 @@ use crate::repository::branch::session::Composite;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::Source;
 use crate::schema::Replica;
+use crate::untyped::Untyped;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
 use durable::Durables;
@@ -354,10 +355,13 @@ impl OpenStack {
             self.declared,
             subscriptions.scheduled(),
         );
-        layout.open(head.as_ref(), crate::erased(env)).await?;
+        let opening: Untyped<'_, _> = Box::pin(layout.open(head.as_ref(), crate::erased(env)));
+        opening.await?;
         // A durable layer is where the primary, as the stack read it,
         // points it.
-        layout.durables().refresh(primary.revision(), env).await?;
+        let durables = layout.durables();
+        let refreshing: Untyped<'_, _> = Box::pin(durables.refresh(primary.revision(), env));
+        refreshing.await?;
         // A restored stack starts from the rows the backup holds, and
         // from where the backup saw the primary; a fresh one from
         // nothing, and from the primary's head.
@@ -970,6 +974,12 @@ pub(crate) mod merge_history_tests;
 #[cfg(test)]
 mod merge_order_tests;
 
+#[cfg(test)]
+mod layer_merge_tests;
+
+#[cfg(test)]
+mod cold_layer_merge_tests;
+
 // Native only: each replica is a peer with a store of its own and they
 // meet at a remote, which is a directory the filesystem remote serves;
 // no remote a browser reaches is provisioned for these tests. On wasm
@@ -1017,6 +1027,14 @@ mod written_through_tests;
 
 #[cfg(test)]
 mod one_head_tests;
+
+#[cfg(test)]
+pub(crate) mod sync_race_tests;
+
+// Native only: a browser gives no thread a stack of a chosen size. The
+// comment of `depth_tests` names what covers the web.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod depth_tests;
 
 #[cfg(test)]
 mod whole_landing_tests;

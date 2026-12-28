@@ -17,14 +17,11 @@ mod driven;
 /// with no code, the generic refusal.
 const GREET: &str = r#"
 (deduce {:when   #{(?f :syntax-form `(app/greet ?who)) (keyword ?who)}
-         :assert #{(refusal ?who "is a keyword, and a greeting names someone" :app/keyword-greeted)}
-         :name   :app/greet})
+         :assert #{(refusal ?who "is a keyword, and a greeting names someone" :app/keyword-greeted)}} @name :app/greet)
 (deduce {:when   #{(?f :syntax-form `(app/greet ?who)) (list ?who)}
-         :assert #{(refusal ?who "is a list, and a greeting names someone" :app/list-greeted)}
-         :name   :app/greet})
+         :assert #{(refusal ?who "is a list, and a greeting names someone" :app/list-greeted)}} @name :app/greet)
 (deduce {:when   #{(?f :syntax-form `(app/greet ?who)) (unless (keyword ?who)) (unless (list ?who))}
-         :assert #{(refusal ?who "is not greeted yet")}
-         :name   :app/greet})
+         :assert #{(refusal ?who "is not greeted yet")}} @name :app/greet)
 "#;
 
 /// The refusals a check of `text` gives, each the error it is.
@@ -69,8 +66,7 @@ async fn it_refuses_a_code_with_no_namespace_where_the_rule_is_read() -> Result<
     for code in [":greeted", "\"app/greeted\"", "42", "?code"] {
         let rule = format!(
             r#"(deduce {{:when   #{{(?f :syntax-form `(app/greet ?who))}}
-         :assert #{{(refusal ?who "is not greeted" {code})}}
-         :name   :app/greet}})"#
+         :assert #{{(refusal ?who "is not greeted" {code})}}}} @name :app/greet)"#
         );
         let refused = refusals(&rule).await?;
         assert!(
@@ -88,13 +84,14 @@ async fn it_refuses_a_code_with_no_namespace_where_the_rule_is_read() -> Result<
 /// form like any other.
 #[dialog_common::test]
 async fn it_refuses_a_quote_of_nothing_where_it_is_written() -> Result<()> {
-    const CLAIMS: &str = "(claim (:q/any any) :xyz.q/any) (claim (:q/seen any) :xyz.q/seen)";
+    const CLAIMS: &str =
+        "(claim :q/any :the xyz.q/any :as any) (claim :q/seen :the xyz.q/seen :as any)";
     for form in [
         "(assert (person:q :q/any (quote)))",
         "(assert (person:q :q/any [1 (quote)]))",
         "(select (?p :q/any (quote)))",
-        "(concept (?p :q/seen ?v) (?p :q/any ?v) (unless (?p :q/any (quote))))",
-        "(concept (?f :syntax-expansion* `(assert (person:q :q/any (quote))))
+        "(assert (?p :q/seen ?v) (?p :q/any ?v) (unless (?p :q/any (quote))))",
+        "(assert (?f :syntax-expansion* `(assert (person:q :q/any (quote))))
            (?f :syntax-form `(app/q)))
          (app/q)",
     ] {
@@ -105,7 +102,7 @@ async fn it_refuses_a_quote_of_nothing_where_it_is_written() -> Result<()> {
         );
     }
     // A rule about syntax compares with no quoted form yet, this one neither.
-    let compared = "(concept (?f :syntax-expansion* `(assert (person:q :q/any 1)))
+    let compared = "(assert (?f :syntax-expansion* `(assert (person:q :q/any 1)))
            (?f :syntax-form `(app/q ?part)) (?part = (quote)))";
     let given = refusals(&format!("{CLAIMS} {compared}")).await?;
     assert!(
