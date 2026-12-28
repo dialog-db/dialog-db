@@ -208,6 +208,8 @@ mod laid_refusal_tests;
 #[cfg(test)]
 mod last_across_layers_tests;
 #[cfg(test)]
+mod layer_rules_tests;
+#[cfg(test)]
 mod list_rule_tests;
 #[cfg(test)]
 mod live_recursion_tests;
@@ -328,6 +330,8 @@ mod subscribe_rule_tests;
 mod supplied_tests;
 #[cfg(test)]
 mod syntax_rule_tests;
+#[cfg(test)]
+mod tied_beyond_floats_tests;
 #[cfg(test)]
 mod twin_tests;
 #[cfg(test)]
