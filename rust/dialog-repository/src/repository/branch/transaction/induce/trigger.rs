@@ -536,11 +536,14 @@ impl Trigger {
     }
 
     /// Since when the rows of the trigger `matched` reads all stand: the
-    /// newest of them, or, where it does not say, the newest fact it reads.
+    /// newest of them, or, where one does not say, as one read by a value
+    /// written out, the newest fact the match reads.
     pub(super) fn stands(&self, matched: &Match) -> Option<Standing> {
-        let named = self.reads.iter().filter_map(|read| read.is.name());
-        let stands = named.filter_map(|name| matched.standing_of(name)).max();
-        stands.or_else(|| matched.standing())
+        let reads = self.reads.iter();
+        let stands = reads.map(|read| read.is.name().and_then(|name| matched.standing_of(name)));
+        let stands: Option<Vec<Standing>> = stands.collect();
+        let newest = stands.and_then(|stands| stands.into_iter().max());
+        newest.or_else(|| matched.standing())
     }
 
     /// Whether the effect fires on several relations.

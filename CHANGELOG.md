@@ -51,6 +51,8 @@ What this changes for you:
   alone, as before.
 - One that also reads an entry of a collection, `(?order :order/tags* {"a"
   ?v})`, and no command is refused, `Error::EntryTrigger`.
+- After a pull, a match is as old as the newest of the facts it fires on. One
+  that reads a single relation twice was as old as the first.
 - In `dialog-query`, `Label::trigger` is a `Trigger`, which holds one relation
   or several (`"doc/title".into()` for one), and `definition::Induce::on` is a
   list. `InductiveRule::fires_on` gives the relations.
