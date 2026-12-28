@@ -39,13 +39,19 @@ fn var(name: &str) -> Json {
 }
 
 /// A rule that concludes `r{at}/v` from `reads` of one thing, each binding a
-/// number by the name of its relation, and what it computes.
+/// number by the name of its relation, and what it computes. One named with a
+/// `?` is optional.
 fn rule(at: usize, reads: &[&str], computes: &[Json], unless: &[Json]) -> Result<DeduceDescriptor> {
     let read = |the: &&str| {
-        json!({
-            "assert": { "the": { "symbol:": format!("t/{the}") }, "cardinality": "one" },
-            "where": { "of": var("this"), "is": var(the) }
-        })
+        let name = the.trim_end_matches('?');
+        let mut read = json!({
+            "assert": { "the": { "symbol:": format!("t/{name}") }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": var(name) }
+        });
+        if name.len() < the.len() {
+            read["assert"]["optional"] = json!(true);
+        }
+        read
     };
     let when: Vec<Json> = reads
         .iter()
@@ -209,6 +215,23 @@ async fn it_looks_up_as_far_ahead_beside_a_computation() -> Result<()> {
                 "{things} things, rule {computes}: {beside:?}, the reads alone {alone:?}"
             );
         }
+    }
+    Ok(())
+}
+
+/// What an optional relation holds is estimated in the round trip that
+/// estimates the others: a rule that computes waits for its choice no longer
+/// than it does for its first read.
+#[dialog_common::test]
+async fn it_weighs_an_optional_relation_beside_the_others() -> Result<()> {
+    let twice = sum(var("b"), var("b"), var("s"));
+    let rules = [
+        rule(0, &["b", "d?", "c", "e?"], &[twice.clone()], &[])?,
+        rule(1, &["b", "d?", "c"], &[twice], &[])?,
+    ];
+    for (found, rows) in rounds(2_000, &rules).await? {
+        assert_eq!(rows, 40);
+        assert!(found.len() <= 12, "{found:?}");
     }
     Ok(())
 }

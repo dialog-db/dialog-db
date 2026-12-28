@@ -698,9 +698,11 @@ impl Conjunction {
             .collect();
         let (queries, selectors): (Vec<_>, Vec<_>) = selectors.into_iter().unzip();
         // One required scan is balanced with itself, so the optional fields
-        // are weighed whatever it holds, and are estimated beside it.
-        let alone = selectors.len() == 1;
-        let (beside, after) = match alone {
+        // are weighed whatever it holds, and are estimated beside it. So are
+        // those of a plan that computes, which would loop at once if it were
+        // not weighed: estimated after, they would be a round trip more.
+        let at_once = selectors.len() == 1 || self.steps.iter().any(is_computed);
+        let (beside, after) = match at_once {
             true => (optional, Vec::new()),
             false => (Vec::new(), optional),
         };
