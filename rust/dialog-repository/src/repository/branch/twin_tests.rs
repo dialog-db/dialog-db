@@ -216,17 +216,24 @@ impl<S: PeerSpace> Replica<S> {
         Ok(())
     }
 
-    /// Commit an effect that copies each `cmd/done` into `log/seen` once, and the
-    /// note `beside` it.
+    /// Commit an effect that copies each `cmd/done` into `log/seen`, and the
+    /// note `beside` it. It requires a kind, which doesn't fire it, so taking
+    /// away what it wrote doesn't either.
     async fn save_an_effect(&self, beside: &str) -> Result<()> {
         let text = |the: &str| json!({ "the": the, "as": "text:" });
         let var = |name: &str| json!({ "?": { "name": name } });
         let effect: InductiveRule = serde_json::from_value(json!({
             "assert!": { "with": { "seen": text("log/seen") } },
-            "when": [{
-                "assert": { "with": { "done": text("cmd/done") } },
-                "where": { "this": var("this"), "done": var("seen") }
-            }],
+            "when": [
+                {
+                    "assert": { "with": { "done": text("cmd/done") } },
+                    "where": { "this": var("this"), "done": var("seen") }
+                },
+                {
+                    "assert": { "with": { "kind": text("doc/kind") } },
+                    "where": { "this": var("this"), "kind": var("kind") }
+                }
+            ],
             "unless": [{
                 "assert": { "with": { "seen": text("log/seen") } },
                 "where": { "this": var("this"), "seen": var("seen") }
@@ -244,6 +251,8 @@ impl<S: PeerSpace> Replica<S> {
         let mut changes = noted(beside)?;
         let done = Value::String("done".into());
         changes.associate("cmd/done".parse()?, of.parse()?, done, Cardinality::Many);
+        let kind = Value::String("note".into());
+        changes.associate("doc/kind".parse()?, of.parse()?, kind, Cardinality::One);
         self.land(changes).await
     }
 
