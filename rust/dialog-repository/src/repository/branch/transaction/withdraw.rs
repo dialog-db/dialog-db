@@ -74,8 +74,11 @@ use std::sync::LazyLock;
 /// looks for it.
 static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
 
-/// The relations a deduction and an effect are found by.
-static FINDING: LazyLock<[Relation; 2]> = LazyLock::new(|| [derives_attr(), on_attr()]);
+/// The relations that say of an entity that it is a deduction or an effect:
+/// what each is found by, and what each concludes, which is all a release
+/// before `dialog.rule/derives` stored of a deduction.
+static INDEXING: LazyLock<[Relation; 4]> =
+    LazyLock::new(|| [derives_attr(), on_attr(), conclusion_attr(), induces_attr()]);
 
 /// Each entity `changes` retracts a rule body from, in the order first
 /// retracted. A commit retracting no body pays for one pass over its
@@ -97,17 +100,17 @@ pub(crate) fn retracted_rules(changes: &Changes) -> Vec<Entity> {
 }
 
 /// Each entity `changes` uninstalls the rule of: it takes a fact the rule is
-/// found by and none back, and writes nothing of the body.
+/// indexed by ([`INDEXING`]) and puts none back, and writes nothing of the body.
 pub(crate) fn uninstalled_rules(changes: &Changes) -> Vec<Entity> {
     let mut taken: Vec<Entity> = Vec::new();
     let mut kept: HashSet<Entity> = HashSet::new();
     for (of, the, change) in changes.iter() {
         let retracts = matches!(change, Change::Retract(_));
-        if FINDING.contains(the) && retracts {
+        if INDEXING.contains(the) && retracts {
             if !taken.contains(of) {
                 taken.push(of.clone());
             }
-        } else if FINDING.contains(the) || *the == *SOURCE {
+        } else if INDEXING.contains(the) || *the == *SOURCE {
             kept.insert(of.clone());
         }
     }

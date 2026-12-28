@@ -29,6 +29,7 @@ use dialog_query::attribute::{AttributeDescriptor, DeclarationError};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::FORMAT;
+use dialog_query::rule::statement::index_attrs;
 use dialog_query::{Cardinality, DeductiveRule, InductiveRule, Parameters, Term, Type};
 use futures_util::{TryStreamExt as _, stream};
 use parking_lot::Mutex;
@@ -596,7 +597,7 @@ async fn it_leaves_a_rule_out_of_force_that_was_out_of_force() -> Result<()> {
     let (_, copy) = spaces(&session, &peer).await?;
     let rule = deducing("doc/label", "doc/title")?;
     let mut facts = stored(rule.clone());
-    facts.retain(|fact| fact.the.as_str() != "dialog.rule/derives");
+    facts.retain(|fact| !index_attrs().contains(&fact.the));
     let left = facts.len();
     facts.push(fact("doc/title", "doc:1", text("One"))?);
     let imported = import(&copy, &session, facts).await?;
