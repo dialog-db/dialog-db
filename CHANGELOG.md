@@ -54,7 +54,8 @@ What this changes for you:
   new one.
 - A view, and a rule stored as several rules because it counts or lists, is one
   answer: the form its author wrote. The rules it is stored as beside its own
-  are not given.
+  are not given. A view is given as `(view/html (?i :item/row [:li ?t]) …)`, and
+  a pattern finds it by that word or as the `assert` it is.
 - A definition that is uninstalled is left out. Its body is still read as
   `dialog.rule/source`.
 - What a peer stored that is no definition or no claim is given as
