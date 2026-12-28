@@ -534,6 +534,40 @@ impl Trigger {
             .collect()
     }
 
+    /// The cells `rule` is taken to read of the entities that wake it, among
+    /// `rows`, all that arrived: what its premises read there, and where the
+    /// trigger is derived what it replaces there too. No row says then which
+    /// entity that is, so it is taken to be each that a row is about, but for
+    /// the rows of a relation another premise reads. Such a row's own cell is
+    /// read again.
+    ///
+    /// Each entity is paired with what the rule names alone, never with the
+    /// relations of the other rows: a peer chooses how many those are.
+    pub(super) fn cells(
+        &self,
+        rule: &InductiveRule,
+        rows: &[Fact],
+        stimulus: &Stimulus,
+        derived: &BTreeSet<Reach>,
+    ) -> HashSet<(Relation, Entity)> {
+        let mut around = self.beside();
+        let mut cells = HashSet::new();
+        let woken: BTreeSet<Entity> = match self.derived(derived) {
+            true => {
+                let moved = rows.iter().filter(|row| !around.contains(&row.the));
+                let moved: Vec<&Fact> = moved.collect();
+                cells.extend(moved.iter().map(|row| (row.the.clone(), row.of.clone())));
+                around.extend(self.replaces(rule));
+                moved.into_iter().map(|row| row.of.clone()).collect()
+            }
+            false => self.rows(stimulus).into_iter().map(|row| row.of).collect(),
+        };
+        for of in woken {
+            cells.extend(around.iter().map(|the| (the.clone(), of.clone())));
+        }
+        cells
+    }
+
     /// Every variable the body binds.
     #[cfg(test)]
     fn names(&self, rule: &InductiveRule) -> Vec<String> {

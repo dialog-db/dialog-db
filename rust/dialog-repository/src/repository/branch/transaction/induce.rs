@@ -2993,29 +2993,14 @@ async fn foresee<Env: RuleEnv>(
         .driving(Provider::<dialog_corpus::Speculation>::execute(env, ()).await);
     // A premise is read once the rules concluding it are known, which may take
     // a block of the rule index. What is stored of the entity that woke the
-    // rule is asked for beside that. Where the trigger is derived, no row says
-    // which that is: it is taken to be one the rows are about, but for those of
-    // a relation that another premise reads. Its rows are read again there,
-    // what it writes is replaced there, and what is stored of the derived
-    // relation itself is read beside what the rules conclude of it.
+    // rule is asked for beside that, and what is stored of a derived trigger
+    // beside what the rules conclude of it.
     let mut relations = BTreeSet::new();
     let mut cells = HashSet::new();
     for (_, rule, trigger) in &firing {
-        let mut around = trigger.beside();
-        let seeds = match trigger.derived(&derived) {
-            true => {
-                let moved = rows.iter().filter(|row| !around.contains(&row.the));
-                let moved: Vec<Fact> = moved.cloned().collect();
-                around.extend(moved.iter().map(|row| row.the.clone()));
-                around.extend(trigger.replaces(rule));
-                relations.insert(trigger.relation().clone());
-                moved
-            }
-            false => trigger.rows(&stimulus),
-        };
-        let woken: BTreeSet<Entity> = seeds.into_iter().map(|row| row.of).collect();
-        for of in woken {
-            cells.extend(around.iter().map(|the| (the.clone(), of.clone())));
+        cells.extend(trigger.cells(rule, &rows, &stimulus, &derived));
+        if trigger.derived(&derived) {
+            relations.insert(trigger.relation().clone());
         }
     }
     let cells = cells_ahead(&view, cells);
