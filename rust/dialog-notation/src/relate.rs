@@ -192,7 +192,7 @@ pub(crate) fn relate(
                     Ok((the, is)) => steps.extend(entities.iter().map(|entity| {
                         let said = match (claims.get(entity), &is) {
                             (Some(claim), Value::Entity(name)) if said.key == "name" => Meta {
-                                the: dialog_query::the!("dialog.claim/value").into(),
+                                the: dialog_query::the!("dialog.concept/value").into(),
                                 of: name.clone(),
                                 is: claim.clone(),
                             },

@@ -19,96 +19,96 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "
-    (claim :t/any* :the fit.t/any :as entity)
-    (claim :t/rec* :the fit.t/rec :as {:p entity :r natural})
-    (claim :t/mix* :the fit.t/mix :as {:p any :r natural})
-    (claim :t/edge* :the fit.t/edge :as entity)
-    (claim :o/one :the fit.o/one :as [:low])
-    (claim :o/case :the fit.o/case :as [:low :mid])
-    (claim :o/text :the fit.o/text :as text)
-    (claim :o/size :the fit.o/size :as natural8)
-    (claim :o/any :the fit.o/any :as any)
-    (claim :o/row :the fit.o/row :as {:v [:low :mid] :r natural})
-    (claim :o/line :the fit.o/line :as {:v text :r natural})
-    (claim :o/note :the fit.o/note :as {:v [:low :mid] :r natural :of (option text)})";
+    (concept :t/any :the fit.t/any :as entity)
+    (concept :t/rec :the fit.t/rec :as {:p entity :r natural})
+    (concept :t/mix :the fit.t/mix :as {:p any :r natural})
+    (concept :t/edge :the fit.t/edge :as entity)
+    (concept :o/one :the fit.o/one :as [:low])
+    (concept :o/case :the fit.o/case :as [:low :mid])
+    (concept :o/text :the fit.o/text :as text)
+    (concept :o/size :the fit.o/size :as natural8)
+    (concept :o/any :the fit.o/any :as any)
+    (concept :o/row :the fit.o/row :as {:v [:low :mid] :r natural})
+    (concept :o/line :the fit.o/line :as {:v text :r natural})
+    (concept :o/note :the fit.o/note :as {:v [:low :mid] :r natural :of (option text)})";
 
 /// Each rule, the relation it concludes and what it finds: with the greatest
 /// of what it ranks out of the claim, and then without that one.
 const PICKS: [(&str, &str, &str, &str); 13] = [
     (
-        "(assert (?t :o/one (max ?p)) (?t :t/any* ?p))",
+        "(rule (deduce (?t :o/one (max ?p))) (?t :t/any* ?p))",
         ":o/one",
         "",
         ":low",
     ),
     (
-        "(assert (?t :o/one (min ?p)) (?t :t/any* ?p))",
+        "(rule (deduce (?t :o/one (min ?p))) (?t :t/any* ?p))",
         ":o/one",
         ":low",
         ":low",
     ),
     (
-        "(assert (?t :o/case (max ?p :by ?r)) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/case (max ?p :by ?r))) (?t :t/rec* {:p ?p :r ?r}))",
         ":o/case",
         "",
         ":mid",
     ),
     (
-        "(assert (?t :o/case (min ?p :by ?r)) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/case (min ?p :by ?r))) (?t :t/rec* {:p ?p :r ?r}))",
         ":o/case",
         ":low",
         ":low",
     ),
     (
-        "(assert (?t :o/row (max {:v ?p :r ?r} :by ?r)) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/row (max {:v ?p :r ?r} :by ?r))) (?t :t/rec* {:p ?p :r ?r}))",
         ":o/row",
         "",
         "{:r 2 :v :mid}",
     ),
     (
-        "(assert (?t :o/row {:v ?p :r (max ?r)}) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/row {:v ?p :r (max ?r)})) (?t :t/rec* {:p ?p :r ?r}))",
         ":o/row",
         "",
         "{:r 2 :v :mid}",
     ),
     (
-        "(assert (?t :o/note {:v ?p :r (max ?r)}) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/note {:v ?p :r (max ?r)})) (?t :t/rec* {:p ?p :r ?r}))",
         ":o/note",
         "",
         "{:r 2 :v :mid}",
     ),
     (
-        "(assert (?t :o/note {:v ?p :r (max ?r) :of \"it\"}) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/note {:v ?p :r (max ?r) :of \"it\"})) (?t :t/rec* {:p ?p :r ?r}))",
         ":o/note",
         "",
         "{:of \"it\" :r 2 :v :mid}",
     ),
     (
-        "(assert (?t :o/text (max ?p :by ?r)) (?t :t/mix* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/text (max ?p :by ?r))) (?t :t/mix* {:p ?p :r ?r}))",
         ":o/text",
         "",
         "\"b\"",
     ),
     (
-        "(assert (?t :o/line {:v ?p :r (max ?r)}) (?t :t/mix* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/line {:v ?p :r (max ?r)})) (?t :t/mix* {:p ?p :r ?r}))",
         ":o/line",
         "",
         "{:r 2 :v \"b\"}",
     ),
     (
-        "(assert (?t :o/size (min ?p :by ?r)) (?t :t/mix* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/size (min ?p :by ?r))) (?t :t/mix* {:p ?p :r ?r}))",
         ":o/size",
         "",
         "",
     ),
     (
-        "(assert (?t :o/any (max ?p :by ?r)) (?t :t/mix* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/any (max ?p :by ?r))) (?t :t/mix* {:p ?p :r ?r}))",
         ":o/any",
         ":zzz",
         "\"b\"",
     ),
     (
-        "(assert (?t :o/case (max ?p :by ?r)) (?t :t/edge* ?u) (?u :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/case (max ?p :by ?r))) (?t :t/edge* ?u) (?u :t/rec* {:p ?p :r ?r}))",
         ":o/case",
         "",
         ":mid",
@@ -188,9 +188,9 @@ async fn it_concludes_what_it_picked_only_where_the_claim_takes_it() -> Result<(
 #[dialog_common::test]
 async fn it_picks_so_over_what_a_cycle_concludes() -> Result<()> {
     let rules = [
-        "(assert (?t :t/rec* {:p ?p :r ?r}) (?t :t/edge* ?u) (?u :t/rec* {:p ?p :r ?r}))",
-        "(assert (?t :o/case (max ?p :by ?r)) (?t :t/rec* {:p ?p :r ?r}))",
-        "(assert (?t :o/row {:v ?p :r (max ?r)}) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :t/rec* {:p ?p :r ?r})) (?t :t/edge* ?u) (?u :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/case (max ?p :by ?r))) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/row {:v ?p :r (max ?r)})) (?t :t/rec* {:p ?p :r ?r}))",
     ];
     for order in [
         [0, 1, 2],
@@ -233,11 +233,11 @@ async fn it_picks_so_over_what_a_cycle_concludes() -> Result<()> {
 async fn it_concludes_the_same_where_a_peer_pulls_the_rule() -> Result<()> {
     for (rule, relation) in [
         (
-            "(assert (?t :o/case (max ?p :by ?r)) (?t :t/rec* {:p ?p :r ?r}))",
+            "(rule (deduce (?t :o/case (max ?p :by ?r))) (?t :t/rec* {:p ?p :r ?r}))",
             ":o/case",
         ),
         (
-            "(assert (?t :o/row {:v ?p :r (max ?r)}) (?t :t/rec* {:p ?p :r ?r}))",
+            "(rule (deduce (?t :o/row {:v ?p :r (max ?r)})) (?t :t/rec* {:p ?p :r ?r}))",
             ":o/row",
         ),
     ] {
@@ -254,9 +254,9 @@ async fn it_concludes_the_same_where_a_peer_pulls_the_rule() -> Result<()> {
             .perform(&book.operator)
             .await?;
         book.submit(
-            "(claim :o/case :the fit.o/case :as any)
-             (claim :o/row :the fit.o/row :as any)
-             (claim :t/rec* :the fit.t/rec :as {:p entity :r natural})",
+            "(concept :o/case :the fit.o/case :as any)
+             (concept :o/row :the fit.o/row :as any)
+             (concept :t/rec :the fit.t/rec :as {:p entity :r natural})",
         )
         .await?;
         assert_eq!(said(&mut book, relation).await?, "", "{rule}");
@@ -274,11 +274,11 @@ async fn it_reads_nothing_of_a_peers_pick_of_another_type() -> Result<()> {
     let branches = Notebook::open_branches(&["main", "peer"]).await?;
     let [mut book, mut peer]: [Notebook; 2] = branches.try_into().ok().expect("two");
     peer.submit(
-        "(claim :t/rec* :the fit.t/rec :as {:p entity :r natural})
-         (claim :o/text :the fit.o/text :as entity)",
+        "(concept :t/rec :the fit.t/rec :as {:p entity :r natural})
+         (concept :o/text :the fit.o/text :as entity)",
     )
     .await?;
-    peer.submit("(assert (?t :o/text (max ?p :by ?r)) (?t :t/rec* {:p ?p :r ?r}))")
+    peer.submit("(rule (deduce (?t :o/text (max ?p :by ?r))) (?t :t/rec* {:p ?p :r ?r}))")
         .await?;
     for fact in &FACTS[2..5] {
         peer.submit(&format!("(assert {fact})")).await?;
@@ -336,16 +336,16 @@ async fn it_concludes_the_number_its_type_reads() -> Result<()> {
         for held in [kind.to_string(), format!("(option {kind})")] {
             let mut book = Notebook::open().await?;
             let text = format!(
-                "(claim :t/num :the read.t/num :as any)
-                 (claim :t/rank :the read.t/rank :as natural)
-                 (claim :o/bare :the read.o/bare :as {kind})
-                 (claim :o/bare-plain :the read.o/bare-plain :as {kind})
-                 (claim :o/rec :the read.o/rec :as {{:v {held} :r natural}})
-                 (claim :o/rec-plain :the read.o/rec-plain :as {{:v {held} :r natural}})
-                 (assert (?t :o/bare (max ?p :by ?r)) (?t :t/num ?p) (?t :t/rank ?r))
-                 (assert (?t :o/bare-plain ?p) (?t :t/num ?p) (?t :t/rank ?r))
-                 (assert (?t :o/rec {{:v ?p :r (max ?r)}}) (?t :t/num ?p) (?t :t/rank ?r))
-                 (assert (?t :o/rec-plain {{:v ?p :r ?r}}) (?t :t/num ?p) (?t :t/rank ?r))
+                "(concept :t/num :the read.t/num :as any)
+                 (concept :t/rank :the read.t/rank :as natural)
+                 (concept :o/bare :the read.o/bare :as {kind})
+                 (concept :o/bare-plain :the read.o/bare-plain :as {kind})
+                 (concept :o/rec :the read.o/rec :as {{:v {held} :r natural}})
+                 (concept :o/rec-plain :the read.o/rec-plain :as {{:v {held} :r natural}})
+                 (rule (deduce (?t :o/bare (max ?p :by ?r))) (?t :t/num ?p) (?t :t/rank ?r))
+                 (rule (deduce (?t :o/bare-plain ?p)) (?t :t/num ?p) (?t :t/rank ?r))
+                 (rule (deduce (?t :o/rec {{:v ?p :r (max ?r)}})) (?t :t/num ?p) (?t :t/rank ?r))
+                 (rule (deduce (?t :o/rec-plain {{:v ?p :r ?r}})) (?t :t/num ?p) (?t :t/rank ?r))
                  (assert (t:1 :t/rank 1))"
             );
             book.submit(&text).await?;
@@ -378,11 +378,11 @@ async fn it_refuses_a_pick_that_says_what_it_has_to_be() -> Result<()> {
     book.submit(CLAIMS).await?;
     let mut taken = Vec::new();
     for form in [
-        "(assert (?t :o/any (max ?p :as (text _))) (?t :t/any* ?p))",
-        "(assert (?t :o/any (max ?p :by ?r :as (text _))) (?t :t/rec* {:p ?p :r ?r}))",
-        "(assert (?t :o/any (min ?p :by ?r :as ?q)) (?t :t/rec* {:p ?p :r ?r}))",
-        "(assert (?t :o/case (max ?p :by ?r :as [:low])) (?t :t/rec* {:p ?p :r ?r}))",
-        "(assert (?t :o/any {:v ?p :r (max ?r :as natural)}) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/any (max ?p :as (text _)))) (?t :t/any* ?p))",
+        "(rule (deduce (?t :o/any (max ?p :by ?r :as (text _)))) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/any (min ?p :by ?r :as ?q))) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/case (max ?p :by ?r :as [:low]))) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/any {:v ?p :r (max ?r :as natural)})) (?t :t/rec* {:p ?p :r ?r}))",
         "(select [?t (max ?p :as (text _))] (?t :t/any* ?p))",
         "(select (max ?p :as (text _)) (?t :t/any* ?p))",
     ] {
