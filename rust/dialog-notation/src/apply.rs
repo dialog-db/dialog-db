@@ -729,8 +729,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     found.clear();
                 }
                 // A body that is no rule of the entity, a peer's, is found by
-                // nothing and reported. It goes whole.
-                if bodied && found.is_empty() && !facts.iter().any(|claim| is_rule(rule, claim)) {
+                // nothing and reported. It goes whole. One of a newer release
+                // is a definition this one cannot read, out of force already.
+                let known = |claim| is_rule(rule, claim) || is_newer(claim);
+                if bodied && found.is_empty() && !facts.iter().any(known) {
                     let stored = |claim: &&dialog_query::Claim| {
                         claim.the().to_string().starts_with(RULE_FACTS)
                     };
@@ -739,6 +741,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 // A view the document writes anew took its place, and what it
                 // was stored as went with it.
                 if found.is_empty() && replaced.contains(rule) {
+                    did.push(Did::Uninstalled(rule.clone()));
                     break 'step transaction;
                 }
                 if found.is_empty() {
@@ -824,6 +827,12 @@ const RULE_FACTS: &str = "dialog.rule/";
 fn goes_with_rule(the: &str) -> bool {
     (the.starts_with(RULE_FACTS) && dialog_corpus::tree::is_engine_written(the))
         || the.starts_with(dialog_corpus::tree::META)
+}
+
+/// Whether `claim` is a body of a format a newer release writes.
+fn is_newer(claim: &dialog_query::Claim) -> bool {
+    use dialog_query::rule::body::{FORMAT, format_of};
+    matches!(&claim.is, Value::Bytes(body) if format_of(body).is_some_and(|of| of > FORMAT))
 }
 
 /// Whether `claim` is the body of the rule `entity`.

@@ -63,7 +63,7 @@ use futures_util::future::{try_join, try_join_all};
 use crate::analyze::Analyzer;
 use crate::check::check;
 use crate::claimed;
-use crate::compile::Step;
+use crate::compile::{Step, compiled_with};
 use crate::pattern::{REST, bounded, replaced};
 use crate::phase::claim::{Claim, Field, Type, bare};
 use crate::phase::expand::FORM_WORK;
@@ -76,6 +76,9 @@ use crate::primitive::TYPED;
 use crate::supplied::{asked, parts};
 use crate::syntax::Syntax;
 use crate::syntax_rules;
+use crate::view::policy::{Policies, Policy, UI};
+use crate::view::synced;
+use crate::view::{Attribute, Namespace};
 use crate::{Error, data, primitive};
 
 mod fit;
@@ -95,20 +98,23 @@ impl SyntaxStored for Definitions {
     ) -> Selected<'s> {
         Box::pin(async move {
             let wanted = like.map(Wanted::read).transpose()?;
-            let (bodies, claims) = match of {
-                None => try_join(in_force(None, facts), facts.select(claims()?)).await?,
-                Some(of) if claimed::is_claim(of) => (Vec::new(), facts.select(claims()?).await?),
+            let known =
+                || async { try_join(facts.select(claims()?), facts.select(views()?)).await };
+            let (bodies, (claims, views)) = match of {
+                None => try_join(in_force(None, facts), known()).await?,
+                Some(of) if claimed::is_claim(of) => (Vec::new(), known().await?),
                 Some(of) => {
                     let bodies = in_force(Some(of), facts).await?;
                     // An entity that is no definition is asked nothing more of.
                     if bodies.is_empty() {
                         return Ok(Vec::new());
                     }
-                    (bodies, facts.select(claims()?).await?)
+                    (bodies, known().await?)
                 }
             };
-            let claims =
-                Claims::of(claims).map_err(|error| EvaluationError::Store(error.to_string()))?;
+            let claims = (Claims::of(claims))
+                .map_err(|error| EvaluationError::Store(error.to_string()))?
+                .with_views(&views);
             let mut rows = Vec::new();
             let mut read = BTreeSet::new();
             for body in bodies {
@@ -157,6 +163,13 @@ fn claims() -> Result<Selector<Constrained>, EvaluationError> {
     let the: Relation = CLAIM_VALUE
         .parse()
         .map_err(|error| EvaluationError::Store(format!("{CLAIM_VALUE}: {error}")))?;
+    Ok(Selector::new().the(the))
+}
+
+/// The facts that say how a view was written.
+fn views() -> Result<Selector<Constrained>, EvaluationError> {
+    let the: Relation = (synced::SHAPE.parse())
+        .map_err(|error| EvaluationError::Store(format!("{}: {error}", synced::SHAPE)))?;
     Ok(Selector::new().the(the))
 }
 
@@ -255,6 +268,25 @@ fn unsaved(stored: Option<Syntax>) -> Syntax {
     refusal(why.into(), stored)
 }
 
+/// Takes any markup: a search says what is stored, and a page judges the markup
+/// where it draws it or a document writes it.
+#[derive(Clone, Copy, Debug)]
+struct Unjudged;
+
+impl Policy for Unjudged {
+    fn element(&self, _: &str, _: &Syntax) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn attribute(&self, _: &str, _: &str, _: &Attribute) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn namespace(&self, _: &str, _: Namespace, _: &Syntax) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
 /// The claims a branch stores.
 struct Claims {
     /// What each name means by them.
@@ -267,6 +299,10 @@ struct Claims {
     lines: Vec<Syntax>,
     /// What reads as no claim, by its entity, as a refusal.
     others: BTreeMap<Entity, Syntax>,
+    /// What each name means by them where the views are known too.
+    drawn: Analyzer,
+    /// Each view as its author wrote it, by the entity of its rule.
+    views: BTreeMap<Entity, Definition>,
 }
 
 impl Claims {
@@ -310,6 +346,8 @@ impl Claims {
             analyzer.relations_mut().supply(name, claims);
         }
         Ok(Claims {
+            drawn: (analyzer.clone()).with_policies(Policies::new().with(UI, Unjudged)),
+            views: BTreeMap::new(),
             analyzer,
             names,
             lines: stored.values().filter_map(line).collect(),
@@ -318,6 +356,36 @@ impl Claims {
                 .map(|((_, this), claim)| (this, claim))
                 .collect(),
         })
+    }
+
+    /// These, with the views that `facts` say how to write. A view is stored as
+    /// rules that work it out, and what its author wrote is beside them. It counts
+    /// only where it comes to the rule it is beside, so a peer's word for a view is
+    /// not taken. One that shows another comes to its rule once that one is known.
+    fn with_views(mut self, facts: &[Stored]) -> Claims {
+        let mut left: Vec<(&Entity, Syntax)> = facts
+            .iter()
+            .filter_map(|fact| Some((&fact.of, synced::read(&fact.is).ok()?.0)))
+            .collect();
+        loop {
+            let before = left.len();
+            left.retain(|(of, form)| {
+                let steps = compiled_with(form, self.drawn.shapes()).unwrap_or_default();
+                let view = steps.into_iter().find_map(|step| match step {
+                    Step::Shaped(view) if view.rule()?.this() == **of => Some(view),
+                    _ => None,
+                });
+                let (Some(view), Ok(written)) = (view, Definition::read(form)) else {
+                    return true;
+                };
+                self.drawn.keep_shape(&view);
+                self.views.insert((*of).clone(), written);
+                false
+            });
+            if left.len() == before {
+                return self;
+            }
+        }
     }
 
     /// Each claim as a document writes it, by each name it has. One that does
@@ -337,8 +405,16 @@ impl Claims {
         let refused = |error: Error| (refusal(error.to_string(), None), Vec::new());
         let (form, rules) = match &stored.is {
             Value::Bytes(body) => match shown(of, body) {
+                // What the notation gathers the rows of a view or a premise by
+                // is no definition of an author's.
+                Ok(_) if gathers(body) => return Ok(Vec::new()),
                 Ok(shown) => {
-                    let spelled = spellings(tidy(shown));
+                    let view = self.views.get(of).cloned();
+                    let mut spelled: Vec<Definition> = view
+                        .into_iter()
+                        .flat_map(|view| spellings(tidy(view)))
+                        .collect();
+                    spelled.extend(spellings(tidy(shown)));
                     let mut rules: Vec<Rule> = (spelled.iter())
                         .map(|shown| self.rule(shown, Types::Claimed))
                         .collect();
@@ -461,13 +537,17 @@ impl Claims {
         let Some(text) = text(form) else {
             return false;
         };
-        let checked = check(&self.analyzer, &text);
-        checked.refusals().next().is_none()
-            && match checked.steps() {
-                [Step::Deduce(rule)] => rule.this() == *of,
-                [Step::Induce(rule)] => rule.this() == *of,
-                _ => false,
-            }
+        let by = |analyzer: &Analyzer| {
+            let checked = check(analyzer, &text);
+            checked.refusals().next().is_none()
+                && match checked.steps() {
+                    [Step::Deduce(rule)] => rule.this() == *of,
+                    [Step::Induce(rule)] => rule.this() == *of,
+                    [Step::Shaped(view)] => view.rule().is_some_and(|rule| rule.this() == *of),
+                    _ => false,
+                }
+        };
+        by(&self.analyzer) || (self.views.contains_key(of) && by(&self.drawn))
     }
 
     /// [`saves`](Self::saves), of a macro.
@@ -621,6 +701,12 @@ impl Claims {
             kind,
         })
     }
+}
+
+/// Whether `body` is a rule the notation makes to count or gather by, which is
+/// named for what it is.
+fn gathers(body: &[u8]) -> bool {
+    DeductiveRule::decode(body).is_ok_and(|rule| dialog_query::notation::fold::names(&rule))
 }
 
 /// The rule or the effect whose body is stored under `of`.

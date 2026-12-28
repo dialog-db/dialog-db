@@ -5,7 +5,7 @@
 //! peer wrote is landed by [`arrive`](dialog_repository::helpers::arrive),
 //! the path a peer's data takes, which refuses nothing.
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Update as _, Value};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
@@ -87,6 +87,7 @@ impl<E: Writer> Desk<'_, E> {
         match checked.steps() {
             [Step::Deduce(rule)] => Ok(rule.this()),
             [Step::Induce(rule)] => Ok(rule.this()),
+            [Step::Shaped(view)] => Ok(view.rule().context("a view is a rule")?.this()),
             other => Err(anyhow!("{definition} is not one rule: {other:?}")),
         }
     }
@@ -437,6 +438,83 @@ on_both!(
     leaves_out_what_is_uninstalled,
     it_leaves_out_what_is_uninstalled_on_a_volatile_branch,
     it_leaves_out_what_is_uninstalled_on_a_filesystem_branch
+);
+
+/// A view, and a rule that counts or lists in its value, are given as their
+/// author wrote them, one that shows another too, and are found by their parts.
+/// The rules that work them out are no rows of their own.
+async fn gives_what_is_stored_as_several_rules<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.submit(
+        "(claim :view/item :the demo.view/item :as {:html any})
+         (claim :view/list :the demo.view/list :as {:html any})
+         (claim :card/list :the demo.card/list :as any)
+         (claim :item/list :the demo.item/list :as entity)
+         (claim :list/name :the demo.list/name :as text)",
+    )
+    .await?;
+    desk.submit(CLAIMS).await?;
+    let claims = desk.found("?form").await?.len();
+    let views = [
+        "(assert (?i :view/item {:html [:li ?t]}) (?i :item/name ?t))",
+        "(assert (?l :view/list {:html [:ul ... (distinct ?row)]})
+           (?l :list/name _) (?i :item/list ?l) (?i :view/item {:html ?row}))",
+        "(assert (?l :card/list {:name ?n :many (count ?i)})
+           (?l :list/name ?n) (?i :item/list ?l))",
+    ];
+    // Every one is saved in one document, as each reads those before it.
+    let policies = || Analyzer::new().map(|made| made.with_policies(dialog_html::policies()));
+    let mut analyzer = policies()?;
+    let checked = check_on(&analyzer, desk.branch, &views.join(" "), desk.operator).await?;
+    assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+    let mut stored = Vec::new();
+    for step in checked.steps() {
+        if let Step::Shaped(view) = step {
+            stored.push(view.rule().context("a view is a rule")?.this().to_string());
+        }
+    }
+    assert_eq!(stored.len(), views.len());
+    apply(&mut analyzer, desk.branch, &checked, desk.operator).await?;
+
+    let all = desk.found("?form").await?;
+    assert_eq!(all.len(), claims + views.len(), "{all:?}");
+    let mut saved = Vec::new();
+    let mut forms = Vec::new();
+    for of in &stored {
+        let (_, form) = (all.iter().find(|(this, _)| this == of)).context("a view is given")?;
+        assert!(form.starts_with("(assert "), "{form}");
+        assert_eq!(
+            desk.entities(&format!("`{form}")).await?,
+            [of.clone()],
+            "{form}"
+        );
+        forms.push(form.clone());
+    }
+    let checked = check_on(&policies()?, desk.branch, &forms.join(" "), desk.operator).await?;
+    assert_eq!(checked.refusals().count(), 0, "{forms:?}");
+    for step in checked.steps() {
+        if let Step::Shaped(view) = step {
+            saved.push(view.rule().context("a view is a rule")?.this().to_string());
+        }
+    }
+    assert_eq!(saved, stored, "{forms:?}");
+    for (pattern, of) in [
+        ("`(assert (_ :view/list _) ... _)", &stored[1]),
+        ("`(assert _ (_ :view/item _) ... _)", &stored[1]),
+        ("`(assert _ (_ :item/name _))", &stored[0]),
+        (
+            "`(assert (_ :card/list {:many (count _) ... _}) ... _)",
+            &stored[2],
+        ),
+    ] {
+        assert_eq!(desk.entities(pattern).await?, [of.clone()], "{pattern}");
+    }
+    Ok(())
+}
+
+on_both!(
+    gives_what_is_stored_as_several_rules,
+    it_gives_a_view_as_its_author_wrote_it_on_a_volatile_branch,
+    it_gives_a_view_as_its_author_wrote_it_on_a_filesystem_branch
 );
 
 /// What a peer stored that is no definition is a row that says why. It
