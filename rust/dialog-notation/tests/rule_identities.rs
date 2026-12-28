@@ -16,8 +16,8 @@
 //! of its identity.
 //! The paged query fixtures' were recorded again when their query views
 //! moved to the view form (stage 5 of
-//! `design/views/differential-subscriptions.md`): a view stores no rule,
-//! and the lists are a keyed collection one deduction concludes. Its
+//! `design/views/differential-subscriptions.md`): a view's rules are
+//! `tests/stored_shapes.rs`', and the lists are a keyed collection one deduction concludes. Its
 //! second deduction, `list:messages` keyed by each message's text
 //! `:message/at`, was restored with the list it fills.
 //! The rules that read or write a command were recorded again when a
@@ -173,8 +173,8 @@ fn identities(text: &str) -> Result<Vec<String>> {
 }
 
 /// What each fixture compiled to before the split, as [`identities`]
-/// gives it, but the rules of its views: a view is kept as a shape, and
-/// stores no rule. The grocery list's are those of its item declared
+/// gives it, but the rules of its views: a view is kept as a shape,
+/// whose rules `tests/stored_shapes.rs` holds. The grocery list's are those of its item declared
 /// one of each item, `:cardinality :one`, as a view that shows its fields
 /// needs: the rules read and assert `claim-one` of it.
 const BEFORE: &[(&str, &[&str])] = &[
