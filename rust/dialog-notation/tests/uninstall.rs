@@ -381,7 +381,7 @@ async fn runs_nothing_it_uninstalls<E: Writer>(desk: Desk<'_, E>) -> Result<()> 
     }
 
     let loud = desk.install(RULE).await?.remove(0);
-    let reads = "(rule (?i :x/loud ?t) (assert (?i :x/log ?t)))";
+    let reads = "(rule (?i :x/loud ?t) (unless (?i :x/log ?t)) (assert (?i :x/log ?t)))";
     desk.install(reads).await?;
     let text = format!("(uninstall {loud}) (assert (item:2 :x/title \"milk\"))");
     desk.apply(&text).await?;

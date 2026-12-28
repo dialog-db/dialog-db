@@ -60,7 +60,7 @@
 use dialog_capability::Provider as Performs;
 use dialog_capability::Subject;
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
-use dialog_corpus::tree::CorpusNode;
+use dialog_corpus::tree::{CorpusNode, NODE_FETCH, NODE_PROBE};
 use dialog_corpus::{Changes, Fact, Statement as _, Update as _, Value};
 use dialog_query::attribute::{Cardinality, Relation};
 use dialog_query::{AttributeDescriptor, ConceptDescriptor};
@@ -70,14 +70,14 @@ use super::chain::Ask;
 use crate::{Command, CommitError, Failure, Provider, Stack, channel_layer};
 
 /// The command asking whether a node is held: its value is the node.
-pub const PROBE: &str = "dialog.node.probe/node";
+pub const PROBE: &str = NODE_PROBE;
 /// The node a [`PROBE`] asked about, on the answer.
 pub const PROBED: &str = "dialog.node.probed/node";
 /// Whether the replica held the node a [`PROBE`] asked about.
 pub const PROBED_LOCAL: &str = "dialog.node.probed/local";
 /// The command asking for a node to be brought local: its value is the
 /// node.
-pub const FETCH: &str = "dialog.node.fetch/node";
+pub const FETCH: &str = NODE_FETCH;
 /// The node a [`FETCH`] asked for, on the answer.
 pub const FETCHED: &str = "dialog.node.fetched/node";
 /// Whether the replica holds the node a [`FETCH`] asked for, having

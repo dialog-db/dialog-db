@@ -32,7 +32,8 @@ use crate::{Branch, HeldCaches, LayerDeclaration, LayerType, Revision};
 const NOTES: &str = "memory:notes";
 const APART: &str = "memory:apart";
 
-/// On `x/v`, whatever type it has, copies it into `log/seen`.
+/// On `x/v`, whatever type it has, copies it into `log/seen` where it is not
+/// there.
 fn effect() -> Result<InductiveRule> {
     let var = |name: &str| serde_json::json!({ "?": { "name": name } });
     let rule: InductiveRule = serde_json::from_value(serde_json::json!({
@@ -40,6 +41,10 @@ fn effect() -> Result<InductiveRule> {
         "when": [{
             "assert": { "with": { "value": { "the": "x/v" } } },
             "where": { "this": var("this"), "value": var("seen") }
+        }],
+        "unless": [{
+            "assert": { "with": { "seen": { "the": "log/seen", "cardinality": "many" } } },
+            "where": { "this": var("this"), "seen": var("seen") }
         }]
     }))?;
     Ok(rule.labeled(Label {
