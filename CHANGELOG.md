@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A recursion asks for all the blocks it starts from together
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1818](https://github.com/dialog-db/dialog-db/issues/1818).
+[#2242](https://github.com/dialog-db/dialog-db/pull/2242), for [#1818](https://github.com/dialog-db/dialog-db/issues/1818).
 
 A scan waits for its first leaf alone and then asks for the others, so that a
 reader who stops early fetches little. A recursion takes every row before it
