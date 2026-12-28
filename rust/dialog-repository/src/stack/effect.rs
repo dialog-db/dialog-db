@@ -608,7 +608,8 @@ impl Effect {
     ///   already, the report alone names it.
     /// - A chain none of whose last [`MAX_STEPS`] steps had a command a
     ///   provider of the host's claims goes no further: the commands left are
-    ///   reported as failed, no provider runs, and nothing is written.
+    ///   reported as failed, each with the relations of its rows, no provider
+    ///   runs, and nothing is written.
     ///
     /// The host's own providers are not bounded. A rule can answer theirs
     /// with the same command for as long as the host goes on, so a host that
@@ -627,16 +628,23 @@ impl Effect {
         } = self;
         if commands.is_empty() || chain.is_spent() {
             let unsettled = Box::pin(stack.settle(env)).await.err();
-            let spent = format!(
-                "not performed: its chain of effects ran {MAX_STEPS} steps that no provider of \
-                 the host's took part in"
-            );
+            // What a rule's head writes is what tells its author which rule
+            // it is.
+            let spent = |rows: &[Fact]| {
+                let the: BTreeSet<&str> = rows.iter().map(|row| row.the.as_str()).collect();
+                let the: Vec<&str> = the.into_iter().collect();
+                format!(
+                    "not performed: its chain of effects ran {MAX_STEPS} steps that no provider \
+                     of the host's took part in; it was invoked with {}",
+                    the.join(", ")
+                )
+            };
             return Ok(EffectReport {
                 invocation: InvocationReport::unmoved(stack, revision).in_chain(chain),
                 answered: Vec::new(),
                 failed: commands
                     .into_iter()
-                    .map(|(entity, _)| (entity, spent.clone()))
+                    .map(|(entity, rows)| (entity, spent(&rows)))
                     .collect(),
                 unhandled: Vec::new(),
                 unsettled,

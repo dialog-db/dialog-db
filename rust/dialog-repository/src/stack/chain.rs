@@ -25,8 +25,9 @@ use dialog_corpus::Entity;
 /// claims, invoked again for each `dialog.command/unhandled`, or the root of a
 /// branch the chain itself commits to, which is another at each step.
 ///
-/// It is far past any walk down a tree. A chain that goes over the nodes of a
-/// tree one after another, a step for each, is what it cuts short.
+/// A walk that asks for all the children of a node together takes a step for
+/// each level of the tree, so no tree is too large for it. One that goes from
+/// node to node, a step for each, is cut short after this many.
 pub const MAX_STEPS: u32 = 1024;
 
 /// What a command Dialog answers asks for: a node, to be told whether it is

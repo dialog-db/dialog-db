@@ -422,7 +422,13 @@ over `remaining` run for ever. Dialog ends such a chain where only Dialog
 answers it: a node is fetched once in a chain, and probed again only when it
 was fetched since, and a chain none of the host's providers takes part in is
 [`MAX_STEPS`] steps at most. What is not performed for that is in
-[`EffectReport::failed`] with the reason. **A host's own providers are not
+[`EffectReport::failed`]: the command, and a reason with the node it asked
+for or, at the last step, the relations it was invoked with, which are the
+ones the rule's head writes. A walk over a tree is to ask for all the children
+of a node together. It takes a step for each level then, where one that goes
+from node to node takes a step for each node and is cut short.
+
+**A host's own providers are not
 bounded.** A host that registers any wants a bound of its own in that loop,
 such as a count of steps.
 

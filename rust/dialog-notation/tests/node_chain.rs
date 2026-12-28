@@ -49,11 +49,12 @@ async fn it_sends_the_requests_of_one_fetch() -> Result<()> {
             [(PROBE, PROBED)] => PROBE,
             _ => FETCH,
         };
-        let mut stored = (origin.branch.transaction()).assert(invokes(begins, "xyz.look/into")?);
+        let author = origin.branch.stack().perform(writer).await?;
+        let mut stored = author.assert(invokes(begins, "xyz.look/into")?);
         for (the, heard) in chain {
             stored = stored.assert(invokes(the, heard)?);
         }
-        stored.commit().publish().perform(writer).await?;
+        stored.perform(writer).await?;
 
         let (reader, branch) = origin.replica().await?;
         let stack = branch.stack().perform(&reader).await?;

@@ -294,7 +294,8 @@ async fn it_ends_a_chain_no_memory_of_nodes_does() -> Result<()> {
     let steps = held.chain(&[("xyz.look/into", "cmd:1", &node)]).await?;
     assert_eq!(steps.len(), MAX_STEPS as usize + 1);
     assert!(
-        matches!(failed(&steps).as_slice(), [reason] if reason.contains("1024 steps")),
+        matches!(failed(&steps).as_slice(), [reason]
+            if reason.contains("1024 steps") && reason.contains("xyz.nobody/hears")),
         "{:?}",
         failed(&steps)
     );
@@ -359,6 +360,53 @@ async fn it_follows_a_chain_of_nodes_to_its_end() -> Result<()> {
         .collect();
     let all: Vec<Value> = nodes.into_iter().map(Value::Entity).collect();
     assert_eq!(fetched, all);
+    assert!(failed(&steps).is_empty());
+    Ok(())
+}
+
+/// A walk that asks for all the children of a node together takes a step for
+/// each level: it reaches every node of a tree that holds more of them than a
+/// chain may take steps.
+#[dialog_common::test]
+async fn it_walks_a_tree_of_more_nodes_than_a_chain_has_steps() -> Result<()> {
+    // Of each node, the place its parent and itself are told at.
+    let held = Held::new(vec![
+        look(FETCH)?,
+        invokes(
+            FETCH,
+            &[
+                when(FETCHED, "Entity", "asker", "from"),
+                when("xyz.place/under", "Entity", "this", "from"),
+                when("xyz.place/node", "Entity", "this", "is"),
+            ],
+        )?,
+    ])
+    .await?;
+    let node = |at: u32| -> Result<Entity> {
+        let mut hash = [1u8; 32];
+        hash[..4].copy_from_slice(&at.to_be_bytes());
+        Ok(Entity::from_node(&hash)?)
+    };
+    // Four children a node, five levels under the root.
+    let nodes: u32 = (0..=5).map(|level| 4u32.pow(level)).sum();
+    assert!(nodes > MAX_STEPS);
+    let mut tree = held.stack.assert(Changes::new());
+    for at in 1..nodes {
+        let place = format!("place:{at}");
+        let (parent, itself) = (node((at - 1) / 4)?, node(at)?);
+        tree = tree
+            .assert(fact("xyz.place/under", &place, Value::Entity(parent))?)
+            .assert(fact("xyz.place/node", &place, Value::Entity(itself))?);
+    }
+    tree.perform(&held.env).await?;
+    let steps = held.chain(&[("xyz.look/into", "cmd:1", &node(0)?)]).await?;
+    let mut fetched: Vec<String> = (landed(&steps, FETCHED).into_iter())
+        .map(|(_, node)| format!("{node:?}"))
+        .collect();
+    fetched.sort();
+    fetched.dedup();
+    assert_eq!(fetched.len(), nodes as usize, "in {} steps", steps.len());
+    assert!(steps.len() <= 7, "{} steps", steps.len());
     assert!(failed(&steps).is_empty());
     Ok(())
 }
