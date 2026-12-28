@@ -1197,12 +1197,6 @@ impl ConceptQuery {
             let several = app.predicate.attribute_field().is_none();
             let binds = several && LayersRead::of(&app.predicate, None).binds();
             if let Some(analysis) = rules.recursion().filter(|_| !binds) {
-                // Boxed, as the relation below is. The caller boxes this
-                // stream, and a stream has room for the largest thing each
-                // of its stops waits on, one beside the other, so without
-                // these boxes that allocation would carry the fixpoint's two
-                // futures and the relation's stream, which a plain read
-                // never runs.
                 let election = app.predicate.attribute_field().map(|(name, field)| {
                     (name.to_string(), field.content_type(), Election::of(field))
                 });
@@ -1220,8 +1214,23 @@ impl ConceptQuery {
                 let table = if let Some(kept) = kept {
                     kept
                 } else {
-                    let rows = match rules.continuation() {
+                    // Boxed, as the relation below is. The caller boxes this
+                    // stream, and a stream has room for the largest thing each
+                    // of its stops waits on, one beside the other, so without
+                    // these boxes that allocation would carry the fixpoint's two
+                    // futures and the relation's stream, which a plain read
+                    // never runs.
+                    let mut rows = match rules.continuation() {
                         Some(continuation) => {
+                            // Below, the stored claims of the type are read
+                            // beside these: one may change where no row does.
+                            // So may what a read asks that keeps these rows:
+                            // whether a fact was deduced. It reads those of
+                            // every thing, too, and not of what moved alone.
+                            let continuation = match lens.is_some() || descent.keeps() {
+                                true => continuation.clone().whole(),
+                                false => continuation.clone(),
+                            };
                             Box::pin(continuation.rows(&app.predicate, analysis, env, &descent))
                                 .await?
                         }
@@ -1237,7 +1246,6 @@ impl ConceptQuery {
                     // consumed, ranked past the values of its cell it
                     // displaced, so it competes as it would had its relation
                     // not been recursive.
-                    let mut rows = rows;
                     if let Some(kind) = &lens {
                         let own = rules.implicit();
                         let predicate = &app.predicate;

@@ -21,7 +21,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// The collection, the relations the rules read and conclude, and the
 /// stored entry under `"b"`.
 const LIST: &str = r#"
-(claim :list/item* :the xyz.list.item :as {text entity})
+(claim :list/item :the xyz.list.item :as {text entity})
 (claim :todo/title :the xyz.todo/title :as text)
 (claim :todo/done :the xyz.todo/done :as text)
 (assert (list:todos :list/item* {"b" todo:x}))
@@ -54,7 +54,7 @@ const READ_C: &str = r#"
 /// A domain holding named relations and, under other names, the entries
 /// of a keyed collection: `todo/title` is the entry under `"title"`.
 const DOMAIN: &str = r#"
-(claim :todo/meta* :the xyz.todo :as {text text})
+(claim :todo/meta :the xyz.todo :as {text text})
 (claim :todo/title :the xyz.todo/title :as text)
 (claim :todo/done :the xyz.todo/done :as text)
 (assert (todo:x :todo/title "b"))
@@ -320,7 +320,7 @@ async fn a_negation_cycle_through_one_entry_answers_without_the_newest_rule() ->
 #[dialog_common::test]
 async fn a_recursion_through_one_entry_reaches_its_fixpoint() -> Result<()> {
     let mut notebook = installed(
-        r#"(claim :list/item* :the xyz.list.item :as {text entity})
+        r#"(claim :list/item :the xyz.list.item :as {text entity})
            (claim :todo/next :the xyz.todo/next :as entity)
            (assert (list:todos :list/item* {"a" todo:one}))
            (assert (list:todos :list/item* {"b" todo:other}))
@@ -363,7 +363,7 @@ async fn a_deep_chain_of_entries_of_one_collection_is_no_cycle() -> Result<()> {
     }
     let mut notebook = installed(
         &format!(
-            r#"(claim :list/item* :the xyz.list.item :as {{text entity}})
+            r#"(claim :list/item :the xyz.list.item :as {{text entity}})
                (assert (list:todos :list/item* {{"k{DEPTH}" todo:last}}))"#
         ),
         &[&rules],
@@ -380,10 +380,10 @@ async fn a_deep_chain_of_entries_of_one_collection_is_no_cycle() -> Result<()> {
 /// A domain whose collection `todo/meta*` holds an entry under `"tag"`,
 /// the name of the relation `todo/tag`, which rules of its own derive.
 const TAGS: &str = r#"
-(claim :todo/meta* :the xyz.todo :as {text text})
+(claim :todo/meta :the xyz.todo :as {text text})
 (claim :todo/title :the xyz.todo/title :as text)
 (claim :todo/done :the xyz.todo/done :as text)
-(claim :todo/tag* :the xyz.todo/tag :as text)
+(claim :todo/tag :the xyz.todo/tag :as text)
 (claim :todo/parent :the xyz.todo/parent :as entity)
 (claim :todo/hot :the xyz.todo/hot :as text)
 (assert (todo:x :todo/title "b"))
@@ -710,7 +710,7 @@ async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_en
 #[dialog_common::test]
 async fn a_collection_on_a_cycle_sets_aside_no_rule_on_other_keys() -> Result<()> {
     const ENTRIES: &str = r#"
-(claim :list/item* :the xyz.list.item :as {text entity})
+(claim :list/item :the xyz.list.item :as {text entity})
 (claim :todo/title :the xyz.todo/title :as text)
 (claim :todo/done :the xyz.todo/done :as text)
 (claim :todo/next :the xyz.todo/next :as entity)
@@ -781,7 +781,7 @@ async fn a_collection_on_a_cycle_sets_aside_no_rule_on_other_keys() -> Result<()
 #[dialog_common::test]
 async fn a_live_read_of_entries_on_a_loop_holds_no_fact_of_another_relation() -> Result<()> {
     let claims = r#"
-(claim :doc/note* :the xyz.note :as {text text})
+(claim :doc/note :the xyz.note :as {text text})
 (claim :doc/up :the xyz.doc/up :as entity)
 (claim :by/from :the xyz.by/from :as text)
 (claim :near/from :the xyz.note-by/from :as text)

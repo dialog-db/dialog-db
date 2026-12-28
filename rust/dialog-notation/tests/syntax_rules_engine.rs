@@ -51,26 +51,26 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// The claims of the relations the rules of `app/do` reach their result
 /// through.
 const DO_CLAIMS: &str = r#"
-(claim :app.do/assert* :the app.do.form/assert :as any)
-(claim :app.do/retract* :the app.do.form/retract :as any)
+(claim :app-do/assert :the app.do.form/assert :as any)
+(claim :app-do/retract :the app.do.form/retract :as any)
 "#;
 
 /// `app/do` as facts of its form: each fact an effect asserts, each one
 /// it retracts, and the one `induce` that pulls them.
 const DO_RULES: [&str; 3] = [
-    r#"(assert (?f :app.do/assert* ?fact) @name :app.do/assert
+    r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#,
-    r#"(assert (?f :app.do/retract* ?fact) @name :app.do/retract
+    r#"(assert (?f :app-do/retract* ?fact) @name :app.do/retract
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#,
     r#"(assert (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
-  (?f :app.do/assert* (distinct ?asserts))
-  (?f :app.do/retract* (distinct ?retracts)))"#,
+  (?f :app-do/assert* (distinct ?asserts))
+  (?f :app-do/retract* (distinct ?retracts)))"#,
 ];
 
 /// The claims and the rules of `app/do`, the rules in the order written
@@ -106,7 +106,7 @@ const TWO_PREMISES: &str = r#"(app/do {:effect #{(assert (?i :item/tag* ?b)) (re
 /// The relations the forms above read and write.
 const ITEMS: &str = r#"
 (claim :item/name :the xyz.item/name :as text)
-(claim :item/tag* :the xyz.item/tag :as text)
+(claim :item/tag :the xyz.item/tag :as text)
 (claim :item/retag :the xyz.item/retag :as {:item entity :from text :to text})
 (claim :item/add :the xyz.item/add :as {:name text})
 "#;
@@ -346,20 +346,20 @@ async fn the_result_compiles() -> Result<()> {
 /// The claims of the relations the rules of `app/assert-each` reach its
 /// expansion through.
 const EACH_CLAIMS: &str = r#"
-(claim :app.each/effect* :the app.each.form/effect :as any)
+(claim :app-each/effect :the app.each.form/effect :as any)
 "#;
 
 /// `app/assert-each` as facts of its form: an effect for each fact it
 /// names, and the one `app/do` they come to. Its expansion is a form the
 /// rules of `app/do` take in the next round.
 const EACH_RULES: [&str; 2] = [
-    r#"(assert (?f :app.each/effect* `(assert ?fact)) @name :app.each/effect
+    r#"(assert (?f :app-each/effect* `(assert ?fact)) @name :app.each/effect
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
   (?facts collection-member ?fact))"#,
     r#"(assert (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
   @name :app.each/do
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
-  (?f :app.each/effect* (distinct ?effects)))"#,
+  (?f :app-each/effect* (distinct ?effects)))"#,
 ];
 
 /// The rules of `app/do` and of `app/assert-each` together.
@@ -701,16 +701,16 @@ async fn a_form_nothing_says_the_meaning_of_is_unknown() -> Result<()> {
 fn guarded_rules() -> String {
     format!(
         r#"{}
-(claim :app.do/known* :the app.do.form/known :as any)
-(assert (?f :app.do/known* `(assert ?fact)) @name :app.do/known-assert
-  (?f :app.do/assert* ?fact))
-(assert (?f :app.do/known* `(retract ?fact)) @name :app.do/known-retract
-  (?f :app.do/retract* ?fact))
+(claim :app-do/known :the app.do.form/known :as any)
+(assert (?f :app-do/known* `(assert ?fact)) @name :app.do/known-assert
+  (?f :app-do/assert* ?fact))
+(assert (?f :app-do/known* `(retract ?fact)) @name :app.do/known-retract
+  (?f :app-do/retract* ?fact))
 (assert (?f :syntax-error* "an effect of app/do is (assert fact) or (retract fact)")
   @name :app.do/effects
   (?f :syntax-form `(app/do {{:effect #{{... ?effects}} ... ?keys}}))
   (?effects collection-member ?effect)
-  (unless (?f :app.do/known* ?effect)))"#,
+  (unless (?f :app-do/known* ?effect)))"#,
         do_rules(false)
     )
 }
@@ -1628,12 +1628,12 @@ async fn a_rule_with_variables_named_apart_compiles() -> Result<()> {
 /// The claims of the relations the rules of the whole core form reach
 /// their results through.
 const CORE_CLAIMS: &str = r#"
-(claim :app.do/assert* :the app.do.form/assert :as any)
-(claim :app.do/retract* :the app.do.form/retract :as any)
-(claim :app.do/derive* :the app.do.form/derive :as any)
+(claim :app-do/assert :the app.do.form/assert :as any)
+(claim :app-do/retract :the app.do.form/retract :as any)
+(claim :app-do/derive :the app.do.form/derive :as any)
 (claim :do/writes :the app.do.form/writes :as boolean)
 (claim :do/derives :the app.do.form/derives :as boolean)
-(claim :app.each/effect* :the app.each.form/effect :as any)
+(claim :app-each/effect :the app.each.form/effect :as any)
 "#;
 
 /// `fixtures/core-form.clj` as rules on the engine: `app/do` with its
@@ -1647,61 +1647,61 @@ const CORE_CLAIMS: &str = r#"
 /// its expansion.
 const CORE_RULES: [&str; 14] = [
     // The facts of a `do`, one rule a kind of effect.
-    r#"(assert (?f :app.do/assert* ?fact) @name :app.do/assert
+    r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#,
-    r#"(assert (?f :app.do/retract* ?fact) @name :app.do/retract
+    r#"(assert (?f :app-do/retract* ?fact) @name :app.do/retract
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#,
-    r#"(assert (?f :app.do/derive* ?fact) @name :app.do/derive
+    r#"(assert (?f :app-do/derive* ?fact) @name :app.do/derive
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(derive ?fact)))"#,
     // Whether it writes, and whether it derives.
     r#"(assert (?f :do/writes true) @name :app.do/writes-what-it-asserts
-  (?f :app.do/assert* ?fact))"#,
+  (?f :app-do/assert* ?fact))"#,
     r#"(assert (?f :do/writes true) @name :app.do/writes-what-it-retracts
-  (?f :app.do/retract* ?fact))"#,
+  (?f :app-do/retract* ?fact))"#,
     r#"(assert (?f :do/derives true) @name :app.do/derives
-  (?f :app.do/derive* ?fact))"#,
+  (?f :app-do/derive* ?fact))"#,
     // Writing: the one `induce`. Deriving: the one `deduce`. A `do` of
     // both stands for the two.
     r#"(assert (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :do/writes true)
-  (?f :app.do/assert* (distinct ?asserts))
-  (?f :app.do/retract* (distinct ?retracts)))"#,
+  (?f :app-do/assert* (distinct ?asserts))
+  (?f :app-do/retract* (distinct ?retracts)))"#,
     r#"(assert (?f :syntax-deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
   @name :app.do/deduce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
   (?f :do/derives true)
-  (?f :app.do/derive* (distinct ?derives)))"#,
+  (?f :app-do/derive* (distinct ?derives)))"#,
     // The effect each fact of a form over `do` stands for.
-    r#"(assert (?f :app.each/effect* `(assert ?fact)) @name :app.each/assert
+    r#"(assert (?f :app-each/effect* `(assert ?fact)) @name :app.each/assert
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
   (?facts collection-member ?fact))"#,
-    r#"(assert (?f :app.each/effect* `(retract ?fact)) @name :app.each/retract
+    r#"(assert (?f :app-each/effect* `(retract ?fact)) @name :app.each/retract
   (?f :syntax-form `(app/retract-each #{... ?facts} ... ?premises))
   (?facts collection-member ?fact))"#,
-    r#"(assert (?f :app.each/effect* `(derive ?fact)) @name :app.each/derive
+    r#"(assert (?f :app-each/effect* `(derive ?fact)) @name :app.each/derive
   (?f :syntax-form `(app/derive-each #{... ?facts} ... ?premises))
   (?facts collection-member ?fact))"#,
     // The `do` a form over it stands for: its expansion.
     r#"(assert (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
   @name :app/assert-each
   (?f :syntax-form `(app/assert-each #{... ?facts} ... ?premises))
-  (?f :app.each/effect* (distinct ?effects)))"#,
+  (?f :app-each/effect* (distinct ?effects)))"#,
     r#"(assert (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
   @name :app/retract-each
   (?f :syntax-form `(app/retract-each #{... ?facts} ... ?premises))
-  (?f :app.each/effect* (distinct ?effects)))"#,
+  (?f :app-each/effect* (distinct ?effects)))"#,
     r#"(assert (?f :syntax-expansion* `(app/do {:effect ?effects :when #{... ?premises}}))
   @name :app/derive-each
   (?f :syntax-form `(app/derive-each #{... ?facts} ... ?premises))
-  (?f :app.each/effect* (distinct ?effects)))"#,
+  (?f :app-each/effect* (distinct ?effects)))"#,
 ];
 
 /// Deriving one fact, the last of the fixture's forms over `do`.
@@ -1827,11 +1827,11 @@ async fn the_core_form_comes_to_what_the_expander_before_gave() -> Result<()> {
 /// The claims of the relations the port of `fixtures/core-form.clj`
 /// keeps the facts of a form under.
 const PORT_CLAIMS: &str = r#"
-(claim :app.do/assert* :the app.do.form/assert :as any)
-(claim :app.do/retract* :the app.do.form/retract :as any)
-(claim :app.do/derive* :the app.do.form/derive :as any)
-(claim :app.do/writes* :the app.do.form/writes :as boolean)
-(claim :app.do/derives* :the app.do.form/derives :as boolean)
+(claim :app-do/assert :the app.do.form/assert :as any)
+(claim :app-do/retract :the app.do.form/retract :as any)
+(claim :app-do/derive :the app.do.form/derive :as any)
+(claim :app-do/writes :the app.do.form/writes :as boolean)
+(claim :app-do/derives :the app.do.form/derives :as boolean)
 "#;
 
 /// `app/do` of `fixtures/core-form.clj` in the new style: the facts of the form (each fact an effect asserts,
@@ -1841,74 +1841,74 @@ const PORT_CLAIMS: &str = r#"
 const PORT_DO: [(&str, &str); 11] = [
     (
         "app.do/assert",
-        r#"(assert (?f :app.do/assert* ?fact) @name :app.do/assert
+        r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#,
     ),
     (
         "app.do/retract",
-        r#"(assert (?f :app.do/retract* ?fact) @name :app.do/retract
+        r#"(assert (?f :app-do/retract* ?fact) @name :app.do/retract
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#,
     ),
     (
         "app.do/derive",
-        r#"(assert (?f :app.do/derive* ?fact) @name :app.do/derive
+        r#"(assert (?f :app-do/derive* ?fact) @name :app.do/derive
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(derive ?fact)))"#,
     ),
     (
         "app.do/assert-key",
-        r#"(assert (?f :app.do/assert* ?fact) @name :app.do/assert-key
+        r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert-key
   (?f :syntax-form `(app/do {:assert #{... ?facts} ... ?keys}))
   (?facts collection-member ?fact))"#,
     ),
     (
         "app.do/retract-key",
-        r#"(assert (?f :app.do/retract* ?fact) @name :app.do/retract-key
+        r#"(assert (?f :app-do/retract* ?fact) @name :app.do/retract-key
   (?f :syntax-form `(app/do {:retract #{... ?facts} ... ?keys}))
   (?facts collection-member ?fact))"#,
     ),
     (
         "app.do/deduce-key",
-        r#"(assert (?f :app.do/derive* ?fact) @name :app.do/deduce-key
+        r#"(assert (?f :app-do/derive* ?fact) @name :app.do/deduce-key
   (?f :syntax-form `(app/do {:deduce #{... ?facts} ... ?keys}))
   (?facts collection-member ?fact))"#,
     ),
     (
         "app.do/writes-assert",
-        r#"(assert (?f :app.do/writes* true) @name :app.do/writes-assert
-  (?f :app.do/assert* ?fact))"#,
+        r#"(assert (?f :app-do/writes* true) @name :app.do/writes-assert
+  (?f :app-do/assert* ?fact))"#,
     ),
     (
         "app.do/writes-retract",
-        r#"(assert (?f :app.do/writes* true) @name :app.do/writes-retract
-  (?f :app.do/retract* ?fact))"#,
+        r#"(assert (?f :app-do/writes* true) @name :app.do/writes-retract
+  (?f :app-do/retract* ?fact))"#,
     ),
     (
         "app.do/derives",
-        r#"(assert (?f :app.do/derives* true) @name :app.do/derives
-  (?f :app.do/derive* ?fact))"#,
+        r#"(assert (?f :app-do/derives* true) @name :app.do/derives
+  (?f :app-do/derive* ?fact))"#,
     ),
     (
         "app.do/induce",
         r#"(assert (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
-  (?f :app.do/writes* true)
-  (?f :app.do/assert* (distinct ?asserts))
-  (?f :app.do/retract* (distinct ?retracts)))"#,
+  (?f :app-do/writes* true)
+  (?f :app-do/assert* (distinct ?asserts))
+  (?f :app-do/retract* (distinct ?retracts)))"#,
     ),
     (
         "app.do/deduce",
         r#"(assert (?f :syntax-deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
   @name :app.do/deduce
   (?f :syntax-form `(app/do {:when (option #{... ?premises}) ... ?keys}))
-  (?f :app.do/derives* true)
-  (?f :app.do/derive* (distinct ?derives)))"#,
+  (?f :app-do/derives* true)
+  (?f :app-do/derive* (distinct ?derives)))"#,
     ),
 ];
 
@@ -2114,7 +2114,7 @@ async fn the_example_of_the_core_form_compiles() -> Result<()> {
     let mut trees = dialog_notation::parse(
         r#"
 (claim :item/name :the xyz.item/name :as text)
-(claim :item/tag* :the xyz.item/tag :as text)
+(claim :item/tag :the xyz.item/tag :as text)
 (claim :item/fresh :the xyz.item/fresh :as text)
 (claim :item/named :the xyz.item/named :as text)
 (claim :item/known :the xyz.item/known :as text)
@@ -2937,7 +2937,7 @@ fn two_words(reversed: bool) -> String {
         words.reverse();
     }
     format!(
-        r#"(claim :pair/assert* :the pair.form/assert :as any)
+        r#"(claim :pair/assert :the pair.form/assert :as any)
 (claim :pair/asserts :the pair.form/asserts :as boolean)
 {}
 (assert (?f :pair/asserts true) @name :pair/asserts
@@ -3107,7 +3107,7 @@ async fn a_test_is_of_one_part_and_not_of_a_run() -> Result<()> {
         );
 
         let rules = Rules::read_by(
-            "(claim :app/key* :the app.form/key :as any)
+            "(claim :app/key :the app.form/key :as any)
              (assert (?f :app/key* ?one) (?f :syntax-form `(app/ask #{... ?w}))
                (?w collection-member ?one) (keyword ?one))
              (assert (?f :syntax-expansion* `(app/keys #{... ?keys}))
@@ -3225,7 +3225,7 @@ async fn a_test_follows_a_part_through_the_premises() -> Result<()> {
 fn a_test_of_what_is_no_part_of_the_form_is_refused() -> Result<()> {
     for test in ["(keyword ?x)", "(unless (keyword ?x))"] {
         let rules = format!(
-            "(claim :my/part* :the my.form/part :as any)
+            "(claim :my/part :the my.form/part :as any)
              (assert (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))
              (assert (?f :syntax-expansion* `(app/is))
                (?f :syntax-form `(app/a _)) (?f :my/part* ?x) {test})"
@@ -3250,7 +3250,7 @@ async fn a_member_of_the_rest_of_a_call_is_one_of_its_parts() -> Result<()> {
          (?f :syntax-form `(app/ask ... ?all)) (?all collection-member ?x))";
     let both = "(assert (?f :syntax-expansion* `(app/one ?x ... ?all))
          (?f :syntax-form `(app/ask ... ?all)) (?all collection-member ?x))";
-    let without = "(claim :my/has* :the my.form/has :as any)
+    let without = "(claim :my/has :the my.form/has :as any)
          (assert (?f :my/has* true)
            (?f :syntax-form `(app/ask ... ?all)) (?all collection-member 1))
          (assert (?f :syntax-expansion* `(app/one ... ?all))
@@ -3479,7 +3479,7 @@ async fn a_run_is_asked_for_what_a_rule_writes_out() -> Result<()> {
 /// never accepted as what holds of nothing.
 #[dialog_common::test]
 fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
-    let passed = "(claim :my/part* :the my.form/part :as any)
+    let passed = "(claim :my/part :the my.form/part :as any)
          (assert (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))";
     for (before, pattern, test, why) in [
         (
@@ -3543,7 +3543,7 @@ fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
 /// rule does.
 #[dialog_common::test]
 async fn a_value_another_rule_concludes_is_compared_as_a_value() -> Result<()> {
-    let rules = "(claim :my/way* :the my.form/way :as any)
+    let rules = "(claim :my/way :the my.form/way :as any)
          (assert (?f :my/way* 1) (?f :syntax-form `(app/a :k)))
          (assert (?f :my/way* 2) (?f :syntax-form `(app/a :l)))
          (deduce {:when #{(?f :syntax-form `(app/a _)) (?f :my/way* ?x) (?x = 1)}
@@ -3619,7 +3619,7 @@ async fn a_run_is_told_from_an_empty_one() -> Result<()> {
 async fn a_part_passed_on_is_read_as_no_value() -> Result<()> {
     let rules = |read: &str| {
         format!(
-            "(claim :my/part* :the my.form/part :as any)
+            "(claim :my/part :the my.form/part :as any)
              (assert (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))
              (assert (?f :syntax-expansion* `(app/is)) (?f :syntax-form `(app/a _)) {read})
              (assert (?f :syntax-expansion* `(app/any)) (?f :syntax-form `(app/a _)))"
@@ -3673,7 +3673,7 @@ async fn a_part_passed_on_is_read_as_no_value() -> Result<()> {
 async fn a_part_passed_on_is_compared_with_what_is_quoted() -> Result<()> {
     let rules = |test: &str| {
         format!(
-            "(claim :my/part* :the my.form/part :as any)
+            "(claim :my/part :the my.form/part :as any)
              (assert (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))
              (assert (?f :syntax-expansion* `(app/is))
                (?f :syntax-form `(app/a _)) (?f :my/part* ?p) {test})
@@ -3717,7 +3717,7 @@ async fn a_part_passed_on_is_compared_with_what_is_quoted() -> Result<()> {
 /// be a conclusion missing, so the form is refused, and why is said.
 #[dialog_common::test]
 async fn a_recursion_without_end_is_refused_and_not_left_out() -> Result<()> {
-    let counts = "(claim :my/depth* :the my.form/depth :as integer)
+    let counts = "(claim :my/depth :the my.form/depth :as integer)
          (assert (?f :my/depth* 0) (?f :syntax-form `(app/deep _)))
          (assert (?f :my/depth* ?n) @name :counts-on
            (?f :my/depth* ?m) ({:of ?m :with 1} math-sum ?n))

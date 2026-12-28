@@ -303,7 +303,7 @@ async fn it_stands_a_row_at_a_repeats_end_before_the_next_repeats_first_shown() 
 /// members may stand at one position, each its own row.
 const BAG: &str = r#"
 (claim :app/name :the app.app/name :as text)
-(claim :app/entry* :the app.app.entry :as {position entity})
+(claim :app/entry :the app.app.entry :as {position entity})
 (claim :item/title :the app.item/title :as text)
 (assert (app:main :app/name "main"))
 (view/html (app:main :app/bag ?html)
@@ -918,7 +918,7 @@ impl Oracle {
                 .map(|name| format!(":{name} ?{name}"))
                 .collect();
             rules.push_str(&format!(
-                "(claim :oracle/p{at}* :the app.oracle/p{at} :as any)\n\
+                "(claim :oracle/p{at} :the app.oracle/p{at} :as any)\n\
                  (assert ({subject} :oracle/p{at}* {{:oracle true {}}})\n  {reads})\n",
                 head.join(" "),
             ));
@@ -1868,7 +1868,7 @@ async fn it_moves_a_row_whose_key_changes_alone() -> Result<()> {
 /// and reorderable sets"). A move is one write of that attribute.
 const POSITIONED: &str = r#"
 (claim :app/name :the app.app/name :as text)
-(claim :list/todo* :the app.list/todo :as entity)
+(claim :list/todo :the app.list/todo :as entity)
 (claim :todo/position :the app.todo/position :as text)
 (claim :todo/title :the app.todo/title :as text)
 (claim :app/ordered :the app.app/ordered :as any)

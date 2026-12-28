@@ -11,7 +11,7 @@
 //! Subject -> Storage -> Location { directory, name } -> Load / Create
 //! ```
 
-use dialog_capability::{Attenuate, Attenuation, Capability, Effect, Subject, did};
+use dialog_capability::{Attenuate, Attenuation, Capability, Did, Effect, Subject, did};
 use dialog_credentials::Credential;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -206,6 +206,18 @@ pub enum StorageError {
     /// A space already exists at the resolved location.
     #[error("Space already exists: {0}")]
     AlreadyExists(String),
+
+    /// A name is recorded as one repository, and none of the places it is
+    /// looked for holds that repository.
+    #[error("Space {name} is recorded as {repository}, which is not found: {reason}")]
+    Missing {
+        /// The name that was asked for.
+        name: String,
+        /// The repository recorded under the name.
+        repository: Did,
+        /// What the places it was looked for hold instead.
+        reason: String,
+    },
 
     /// Backend storage error.
     #[error("Storage error: {0}")]
