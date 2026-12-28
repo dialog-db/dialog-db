@@ -1545,6 +1545,37 @@ What this changes for you:
 Why: a record in a rule over data takes the entries it does not name, so
 the two parts are two questions about one member and not two claims on it.
 
+### A rule the check accepts is stored, whatever constants it holds
+
+[#2142](https://github.com/dialog-db/dialog-db/pull/2142), for [#2058](https://github.com/dialog-db/dialog-db/issues/2058) and [#2068](https://github.com/dialog-db/dialog-db/issues/2068).
+
+A rule that compared a list or a map of constants, `([:a 1] = ?h)`, or that said
+one fact twice in its head, could pass the check and fail at the commit as
+"forged: the body does not hash to the identity it is stored under". The rule
+was named from what was written, and its stored body holds the constant as one
+value and the fact once. It is named from those now.
+
+What this changes for you:
+
+- Such a rule is stored and answers. `[:a 1]` and `[:a 1.0]` in it are one
+  constant, and a fact said twice in a head is said once.
+- So is one that compares a list or a map holding a number past 64 bits,
+  `(?h = [1e30])`: its stored body was read as one that does not decode.
+- As JSON, a whole number past 64 bits inside a `Composite` is a `decimal:`, whose
+  digits are text. It was a number that JSON does not hold.
+- The check reads back the body of every rule in a document, and refuses one that
+  would not be stored as itself, `Error::Unkept`. No text is known that gets it.
+  It reads nothing from the branch.
+
+Why: what a check accepts has to run.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no stored rule gets another identity. A rule of
+  this kind that a replica set aside stays set aside: submit it again.
+- An older release sets aside a rule whose constant holds a number past 64 bits,
+  and answers the rest as before.
+
 ### Breaking: a document is checked by the rules about syntax its branch stores
 
 For [#1189](https://github.com/dialog-db/dialog-db/issues/1189). `design/macros/stored-syntax-rules.md` argues it.
@@ -1657,37 +1688,6 @@ one a peer writes must not stop them.
 - Nothing is rewritten: no rule about syntax was stored before. A release
   before this one keeps and syncs the facts of a stored one and expands nothing
   by it.
-
-### A rule the check accepts is stored, whatever constants it holds
-
-[#2142](https://github.com/dialog-db/dialog-db/pull/2142), for [#2058](https://github.com/dialog-db/dialog-db/issues/2058) and [#2068](https://github.com/dialog-db/dialog-db/issues/2068).
-
-A rule that compared a list or a map of constants, `([:a 1] = ?h)`, or that said
-one fact twice in its head, could pass the check and fail at the commit as
-"forged: the body does not hash to the identity it is stored under". The rule
-was named from what was written, and its stored body holds the constant as one
-value and the fact once. It is named from those now.
-
-What this changes for you:
-
-- Such a rule is stored and answers. `[:a 1]` and `[:a 1.0]` in it are one
-  constant, and a fact said twice in a head is said once.
-- So is one that compares a list or a map holding a number past 64 bits,
-  `(?h = [1e30])`: its stored body was read as one that does not decode.
-- As JSON, a whole number past 64 bits inside a `Composite` is a `decimal:`, whose
-  digits are text. It was a number that JSON does not hold.
-- The check reads back the body of every rule in a document, and refuses one that
-  would not be stored as itself, `Error::Unkept`. No text is known that gets it.
-  It reads nothing from the branch.
-
-Why: what a check accepts has to run.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten, and no stored rule gets another identity. A rule of
-  this kind that a replica set aside stays set aside: submit it again.
-- An older release sets aside a rule whose constant holds a number past 64 bits,
-  and answers the rest as before.
 
 ### A rule about syntax tests the parts of its form by what they write
 
