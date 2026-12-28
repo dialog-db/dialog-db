@@ -639,7 +639,9 @@ where
                     // The first read to meet a block that a layer's tree
                     // lacks does not name the layer: the tree read wherever
                     // the stack reads it itself.
-                    let lacks = lacking(given, changes, &error, true, crate::erased(env)).await;
+                    // Boxed, so a commit whose reads succeed does not carry it.
+                    let lacks = lacking(given, changes, &error, true, crate::erased(env));
+                    let lacks = Box::pin(lacks).await;
                     if lacks.is_none() && !is_unread(&error) {
                         return Err(error);
                     }
@@ -673,8 +675,7 @@ where
     let mut left: BTreeMap<Entity, (u32, HashSet<Bound>)> = BTreeMap::new();
     // The effects that are to wait where they fire again, and the ones that
     // could not wait for others.
-    let mut deferred: BTreeMap<Entity, Await> = BTreeMap::new();
-    let mut asked: BTreeSet<Entity> = BTreeSet::new();
+    let mut deferred: Option<Box<Deferred>> = None;
     'rounds: loop {
         if every.stimulus.is_empty() && behind.is_empty() {
             // The commit has settled: no match an effect acted on may still
@@ -686,9 +687,14 @@ where
             if acted.is_empty() {
                 break;
             }
-            let settled = before(view, *landing);
-            let holding = dispatch.holding(take(&mut acted), &settled, changes, &mut aside, env);
-            let (mut holding, unread) = Box::pin(holding).await?;
+            // Boxed with that state, as most commits fire no effect.
+            let holding = Box::pin(async {
+                let settled = before(view, *landing);
+                dispatch
+                    .holding(take(&mut acted), &settled, changes, &mut aside, env)
+                    .await
+            });
+            let (mut holding, unread) = holding.await?;
             let start = first.as_ref();
             // What the effects that wait here lack, where some do.
             let awaits = match holding.is_empty() {
@@ -711,7 +717,8 @@ where
                 let mut started = once(&start.every).chain(&start.behind);
                 let again = started.any(|pass| pass.stimulus.moves_rules());
                 holding.retain(|holding| {
-                    let asks = !asked.contains(&holding.entity);
+                    let asked = deferred.as_ref().map(|deferred| &deferred.asked);
+                    let asks = asked.is_none_or(|asked| !asked.contains(&holding.entity));
                     if asks {
                         let blocks = blocks.clone();
                         let waiting = Await::Others { blocks, again };
@@ -721,7 +728,9 @@ where
                 });
             }
             let defers = !waits.is_empty();
-            deferred.extend(waits);
+            if defers {
+                deferred.get_or_insert_default().waits.extend(waits);
+            }
             if holding.is_empty() && !defers {
                 break;
             }
@@ -1349,7 +1358,7 @@ where
                         lacks: None,
                     })
                 };
-                match deferred.remove(&entity) {
+                match deferred.as_mut().and_then(|it| it.waits.remove(&entity)) {
                     None => {}
                     Some(Await::Unread(error)) => {
                         or_later!('rounds, Err::<(), _>(error), entity, postponable);
@@ -1357,7 +1366,8 @@ where
                     // One that cannot wait goes on, and is held to its end.
                     Some(Await::Others { blocks, again }) => match postponable() {
                         None => {
-                            asked.insert(entity.clone());
+                            let deferred = deferred.get_or_insert_default();
+                            deferred.asked.insert(entity.clone());
                         }
                         Some(mut waits) => {
                             waits.lacks = (!blocks.is_empty()).then(|| {
@@ -1543,19 +1553,27 @@ where
                 };
                 or_later!('rounds, fired, entity, postponable);
                 if let Some(trigger) = trigger.as_ref().filter(|_| lifted) {
-                    let before = match &previous {
-                        Some((view, landing)) => before(view, *landing),
-                        None => arrivals_undone(&view, composite, stimulus.placed(arrived), dated),
-                    };
-                    let fired = Box::pin(fire_lifted(
-                        &rule,
-                        trigger,
-                        transient_head,
-                        stimulus,
-                        (&retract_attrs, &expanded),
-                        (&view, &before),
-                        &mut emits,
-                    ))
+                    let (view, previous) = (&view, &previous);
+                    // Boxed with the state before it, as above.
+                    let fired = Box::pin(async {
+                        let before = match previous {
+                            Some((view, landing)) => before(view, *landing),
+                            None => {
+                                let arrived = stimulus.placed(arrived);
+                                arrivals_undone(view, composite, arrived, dated)
+                            }
+                        };
+                        fire_lifted(
+                            &rule,
+                            trigger,
+                            transient_head,
+                            stimulus,
+                            (&retract_attrs, &expanded),
+                            (view, &before),
+                            &mut emits,
+                        )
+                        .await
+                    })
                     .await;
                     or_later!('rounds, fired, entity, postponable);
                 }
@@ -1703,6 +1721,15 @@ struct Postponed {
     reads: BTreeSet<Entity>,
     /// What it asked for and no store answered, where that is known.
     lacks: Option<Box<Lack>>,
+}
+
+/// The effects that fired and are to wait after all.
+#[derive(Default)]
+struct Deferred {
+    /// Those that wait where they fire again.
+    waits: BTreeMap<Entity, Await>,
+    /// Those that could not wait for others, and are held to their end.
+    asked: BTreeSet<Entity>,
 }
 
 /// Why an effect that fired is to wait after all.
