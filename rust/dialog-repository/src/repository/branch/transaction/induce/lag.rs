@@ -86,6 +86,20 @@ pub(super) struct Arrivals<'a> {
 }
 
 impl Arrivals<'_> {
+    /// Whether [`upgraded`] may find a rule: an index row of one entered the
+    /// primary, or the commit may state one again.
+    pub(super) fn may_move(&self, reads: Reads<'_>) -> bool {
+        let primary = memory_layer();
+        let rows = self.rows.iter().filter(|(layer, _)| *layer == primary);
+        let (on, index) = (on_attr(), reads_attr());
+        reads.restates
+            || rows.flat_map(|(_, rows)| rows).any(|row| {
+                matches!(row, Instruction::Assert(fact, _) if fact.the == on || fact.the == index)
+            })
+    }
+}
+
+impl Arrivals<'_> {
     /// Read each layer of `beside` at those lines too.
     fn reads_beside(&mut self, beside: Vec<(Entity, Vec<Source>)>) {
         for (layer, sources) in beside {

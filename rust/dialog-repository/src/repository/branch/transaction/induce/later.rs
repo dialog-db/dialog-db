@@ -641,31 +641,37 @@ impl Order<'_> {
     ///
     /// One that does not read starts the induction again ([`Demand`]).
     pub(super) async fn learn(&self, causes: Vec<&Cause>) -> Result<(), CommitError> {
-        for cause in causes {
-            self.learn_of(cause).await?;
-        }
+        let asked = causes.into_iter().filter(|cause| self.asks(cause));
+        let layers: BTreeSet<&Entity> = asked.map(|cause| &cause.layer).collect();
+        let read = layers.into_iter().map(|layer| self.learn_of(layer));
+        try_join_all(read).await?;
         Ok(())
     }
 
-    async fn learn_of(&self, cause: &Cause) -> Result<(), CommitError> {
+    /// Whether history that was left unread may say that something was done
+    /// after `cause`.
+    fn asks(&self, cause: &Cause) -> bool {
+        let later = self.later.get(&cause.layer);
+        let unread = later.into_iter().flat_map(|later| &later.unread);
+        let mut newer = unread.filter(|unread| unread.is_after(&cause.at));
+        let learned = &self.history.learned;
+        newer.next().is_some()
+            && !learned
+                .lock()
+                .expect("history lock")
+                .contains_key(&cause.layer)
+    }
+
+    async fn learn_of(&self, layer: &Entity) -> Result<(), CommitError> {
         let History {
             archive,
             store,
             demand,
             learned,
         } = self.history;
-        let Some(later) = self.later.get(&cause.layer) else {
+        let Some(later) = self.later.get(layer) else {
             return Ok(());
         };
-        let asks = later.unread.iter().any(|unread| unread.is_after(&cause.at));
-        if !asks
-            || learned
-                .lock()
-                .expect("history lock")
-                .contains_key(&cause.layer)
-        {
-            return Ok(());
-        }
         let read = later.unread.iter().map(async |unread| {
             let (then, now) = (unread.then.as_ref(), &unread.now);
             Box::pin(records(archive, then, now, store, store)).await
@@ -674,7 +680,7 @@ impl Order<'_> {
             Ok(read) => read,
             Err(error) => {
                 let mut layers = demand.layers.lock().expect("demand lock");
-                layers.insert(cause.layer.clone());
+                layers.insert(layer.clone());
                 return Err(error);
             }
         };
@@ -683,7 +689,7 @@ impl Order<'_> {
             read.replaced(&unread.left, &mut said);
         }
         let mut learned = learned.lock().expect("history lock");
-        learned.insert(cause.layer.clone(), said);
+        learned.insert(layer.clone(), said);
         Ok(())
     }
 

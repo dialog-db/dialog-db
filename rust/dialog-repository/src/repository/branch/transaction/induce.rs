@@ -371,17 +371,7 @@ where
     };
     let mut asked = 0;
     loop {
-        // Boxed, as it is what is large in a commit.
-        let run = Box::pin(run(
-            view,
-            reads,
-            changes,
-            transients,
-            layers,
-            asked > 0,
-            env,
-        ))
-        .await;
+        let run = run(view, reads, changes, transients, layers, asked > 0, env).await;
         let Err(error) = run else {
             return run;
         };
@@ -477,8 +467,10 @@ where
         later: said,
     } = {
         let mut arrivals = arrivals(view, reads, changes, env).await?;
-        // Boxed, so that a commit nothing was upgraded before does not carry it.
-        Box::pin(upgraded(view, reads, changes, &mut arrivals, env)).await?;
+        // Boxed, so that a commit no rule was moved before does not carry it.
+        if arrivals.may_move(reads) {
+            Box::pin(upgraded(view, reads, changes, &mut arrivals, env)).await?;
+        }
         arrivals
     };
     if let Some((branch, head)) = view.branch().zip(view.revision()) {
@@ -624,11 +616,11 @@ where
     let mut carried = Carried::default();
     let revisions = OnceLock::new();
     let unasked = Demand::default();
-    let history = Box::new(History::new(
+    let history = History::new(
         ArchiveScope::new(view.subject()),
         crate::erased(env),
         reads.demand.unwrap_or(&unasked),
-    ));
+    );
     while !every.stimulus.is_empty() || !behind.is_empty() {
         round += 1;
         if round > MAX_ROUNDS {
