@@ -775,18 +775,6 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 [2, 3],
             ),
             (
-                "two heads",
-                each(1, stored, layers, all),
-                pulled("doc/title"),
-                [2, 3],
-            ),
-            (
-                "two heads, one derived",
-                each(1, derived, layers, all),
-                pulled("doc/title"),
-                [FORESEEN, FORESEEN + 1],
-            ),
-            (
                 "a derived head",
                 any(derived),
                 pulled("doc/title"),
@@ -815,6 +803,24 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 any(stored),
                 alone("doc/body"),
                 [1, 3],
+            ),
+        ]);
+    }
+    // After the others, as a case's place among them says which keys its
+    // site draws, and so where its trees split.
+    for layers in [1, 3, 10] {
+        moved.extend([
+            (
+                "two heads",
+                each(1, stored, layers, all),
+                pulled("doc/title"),
+                [2, 3],
+            ),
+            (
+                "two heads, one derived",
+                each(1, derived, layers, all),
+                pulled("doc/title"),
+                [FORESEEN, FORESEEN + 1],
             ),
         ]);
     }
