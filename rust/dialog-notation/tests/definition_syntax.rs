@@ -493,7 +493,7 @@ async fn gives_what_is_stored_as_several_rules<E: Writer>(desk: Desk<'_, E>) -> 
         assert!(form.starts_with(word), "{form}");
         assert_eq!(
             desk.entities(&format!("`{form}")).await?,
-            [of.clone()],
+            std::slice::from_ref(of),
             "{form}"
         );
         forms.push(form.clone());
@@ -521,8 +521,31 @@ async fn gives_what_is_stored_as_several_rules<E: Writer>(desk: Desk<'_, E>) -> 
         ("`(view/html (_ _ [:li _]) ... _)", &stored[0]),
         ("`(assert (_ _ {:html [:li _]}) ... _)", &stored[0]),
     ] {
-        assert_eq!(desk.entities(pattern).await?, [of.clone()], "{pattern}");
+        assert_eq!(
+            desk.entities(pattern).await?,
+            std::slice::from_ref(of),
+            "{pattern}"
+        );
     }
+    let mut every = vec![stored[0].clone(), stored[1].clone(), stored[3].clone()];
+    every.sort();
+    for pattern in ["`(view/html _ ... _)", "`(view/html ... _)"] {
+        let mut found = desk.entities(pattern).await?;
+        found.sort();
+        assert_eq!(found, every, "{pattern}");
+    }
+
+    // A view that shows another is still given once that one has a second
+    // view beside it, and once it is uninstalled.
+    let second = r#"(assert (?i :view/item {:html [:p "item" ?t]}) (?i :item/name ?t))"#;
+    let mut analyzer = policies()?;
+    let checked = check_on(&analyzer, desk.branch, second, desk.operator).await?;
+    assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+    apply(&mut analyzer, desk.branch, &checked, desk.operator).await?;
+    let list = "`(view/html (_ :view/list _) ... _)";
+    assert_eq!(desk.entities(list).await?, stored[1..2]);
+    desk.submit(&format!("(uninstall {})", stored[0])).await?;
+    assert_eq!(desk.entities(list).await?, stored[1..2]);
     Ok(())
 }
 
@@ -630,6 +653,7 @@ async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(select (?def :syntax `(effect _ ... (assert _) ... _)))",
         "(select (?def :syntax `(effect (_ :grocery/toggle! {?key _ ... _}) ... _)))",
         "(select (?def :syntax `(assert _ (retract _) ... _)))",
+        "(select (?def :syntax `(view/html ?head ... _)))",
         "(select (?def :syntax `(deduce {:names _ ... _})))",
         "(select (?def :syntax `(assert _ (_ :syntax-form `(_ {... ?x} ?x)) ... _)))",
     ] {

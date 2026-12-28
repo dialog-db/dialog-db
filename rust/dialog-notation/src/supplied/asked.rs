@@ -23,7 +23,7 @@ use crate::phase::{
 };
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::select::is_set;
-use crate::supplied::stored::html;
+use crate::supplied::html;
 use crate::syntax::{Parameters, Syntax, tagged};
 
 /// One reading of a pattern.
@@ -72,7 +72,7 @@ const TIES: usize = 6;
 /// where a pattern's takes whatever is there. So a pattern with one inside a
 /// fact is read both ways.
 pub(crate) fn read(pattern: &Syntax) -> Result<Vec<Asked>, Error> {
-    let written = made(&html::rule(pattern).structured());
+    let written = made(&html::rule(pattern)?.structured());
     keyed(pattern, &written)?;
     let readings = |tree: &Syntax| {
         let mut of = of(tree)?;

@@ -14,6 +14,7 @@
 //! there is. One that fails either is said so in a warning, and the view is
 //! answered whole, as the engine answers the rule.
 
+#[cfg(feature = "repository")]
 use std::collections::BTreeMap;
 
 use dialog_corpus::Value;
@@ -21,13 +22,13 @@ use dialog_corpus::Value;
 use dialog_query::DeductiveRule;
 
 use super::shape::Shaped;
-use crate::Error;
-#[cfg(feature = "repository")]
-use crate::Meta;
 use crate::data;
 use crate::syntax::Syntax;
+#[cfg(feature = "repository")]
+use crate::{Error, Meta};
 
 /// The relation a view's form is written under, beside its rule.
+#[cfg(feature = "repository")]
 pub(crate) const SHAPE: &str = "dialog.meta/shape";
 
 /// The key of the form.
@@ -56,6 +57,7 @@ pub(crate) fn beside(rule: &DeductiveRule, source: &Value) -> Meta {
 }
 
 /// The form and the relations it reads that `source` says.
+#[cfg(feature = "repository")]
 pub(crate) fn read(source: &Value) -> Result<(Syntax, Vec<String>), Error> {
     let unread = || Error::Read("what it is written as is no form of a view".into());
     let Value::Composite(held) = source else {

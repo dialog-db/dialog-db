@@ -58,6 +58,7 @@
 //! what it reads is the query's demand.
 
 pub(crate) mod asked;
+pub(crate) mod html;
 #[cfg(feature = "repository")]
 pub(crate) mod stored;
 

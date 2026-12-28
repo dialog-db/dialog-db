@@ -76,7 +76,7 @@ use crate::phase::{
     written_type,
 };
 use crate::primitive::TYPED;
-use crate::supplied::{asked, parts};
+use crate::supplied::{asked, html, parts};
 use crate::syntax::Syntax;
 use crate::syntax_rules;
 use crate::view::policy::{Policies, Policy, UI};
@@ -85,7 +85,7 @@ use crate::view::{shape, synced};
 use crate::{Error, data, primitive};
 
 mod fit;
-pub(crate) mod html;
+
 mod kept;
 use fit::{Member, Rule, Said, Written, ways};
 
