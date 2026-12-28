@@ -210,8 +210,8 @@ async fn it_reads_the_layer_a_pick_named_once_the_pick_is_taken_away() -> Result
     Ok(())
 }
 
-/// The `unless` of a rule takes no concept's record: a `deduce` of the
-/// concept stands between the two.
+/// The `unless` of a rule takes no concept's record apart: the record is named
+/// first, or a `deduce` of the concept stands between the two.
 #[dialog_common::test]
 fn it_reads_a_pick_over_layers_under_a_rules_unless_through_a_deduce() -> Result<()> {
     let pick = "(concept :k/top :the mx.k/top :as {:v any})
@@ -220,9 +220,14 @@ fn it_reads_a_pick_over_layers_under_a_rules_unless_through_a_deduce() -> Result
         "{pick} (rule (deduce (?x :o/m* ?v)) (?x :k/s* ?v) (unless (?x :k/top {{:v ?v}})))"
     ))?;
     assert!(
-        matches!(errors.as_slice(), [Error::Refused(_)]),
+        matches!(errors.as_slice(), [Error::NegatedPattern(..)]),
         "{errors:?}"
     );
+    let (errors, kept) = checked(&format!(
+        "{pick} (rule (deduce (?x :o/m* ?v)) (?x :k/s* ?v)
+           (?top = {{:v ?v}}) (unless (?x :k/top ?top)))"
+    ))?;
+    assert!(errors.is_empty() && kept, "{errors:?}");
     let (errors, kept) = checked(&format!(
         "{pick} (concept :k/most :the mx.k/most :as integer)
          (rule (deduce (?x :k/most* ?v)) (?x :k/top {{:v ?v}}))

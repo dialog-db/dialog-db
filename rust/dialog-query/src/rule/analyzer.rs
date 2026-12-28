@@ -46,7 +46,7 @@ use crate::rule::RuleKind;
 use crate::rule::canonical::{Identity, Label, Trigger};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
-use crate::supplied::{ANALYZE, EXPAND, READ};
+use crate::supplied::{ANALYZE, EXPAND, READ, STORED};
 use crate::term::Term;
 use crate::type_system::decimal::{Decimal, Expression};
 use crate::type_system::unifier::Context;
@@ -788,6 +788,11 @@ pub(crate) fn analyze_head(
             {
                 Some(ANALYZE)
             }
+            Proposition::Resolver(resolver)
+                if matches!(**resolver, ResolverQuery::SyntaxStored(_)) =>
+            {
+                Some(STORED)
+            }
             _ => None,
         }
     }) {
@@ -816,13 +821,19 @@ pub(crate) fn analyze_head(
         .filter_map(|(_, spec)| spec.by.as_ref()?.name())
         .map(str::to_string)
         .collect();
-    let required = |name: &str| {
-        ranked.iter().any(|ranked| ranked == name)
-            || operands
-                .iter()
-                .any(|operand| !operand.optional && operand.variable == name)
+    // Every variable the head concludes nothing without: a concept's entity
+    // and each entry's key as much as its values.
+    let required: Vec<String> = match writes {
+        None => conclusion.required_operands().collect(),
+        Some(_) => operands
+            .iter()
+            .filter(|operand| !operand.optional)
+            .map(|operand| operand.variable.clone())
+            .collect(),
     };
-    let mut types = TypeEnv::infer_requiring(&premises, &head, &required).map_err(|err| {
+    let required: Vec<String> = ranked.into_iter().chain(required).collect();
+    let requires = |name: &str| required.iter().any(|required| required == name);
+    let mut types = TypeEnv::infer_requiring(&premises, &head, &requires).map_err(|err| {
         AnalysisError::Inference {
             reason: err.to_string(),
         }
@@ -1075,15 +1086,6 @@ pub(crate) fn analyze_head(
     let types = Arc::new(types);
 
     // Required heads must not admit `Nothing`.
-    let required: Vec<String> = match writes {
-        None => conclusion.required_operands().collect(),
-        Some(_) => operands
-            .iter()
-            .filter(|operand| !operand.optional)
-            .map(|operand| operand.variable.clone())
-            .collect(),
-    };
-    let required: Vec<String> = ranked.into_iter().chain(required).collect();
     let absent = |types: &TypeEnv| {
         required
             .iter()

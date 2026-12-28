@@ -1614,6 +1614,12 @@ impl Analyzer {
         from
     }
 
+    /// Keep no shape at all.
+    #[cfg(feature = "repository")]
+    pub(crate) fn forget_shapes(&mut self) {
+        self.shapes.clear();
+    }
+
     /// Keep no shape of `relation`.
     pub(crate) fn forget_shape(&mut self, relation: &str) {
         self.shapes.remove(relation);
