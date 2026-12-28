@@ -1577,7 +1577,29 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
     Ok(())
 }
 
-/// A branch opened over a remote, with nothing of the tree here but its root:
+/// How many levels the tree has whose nodes `fetched` are, each after the one
+/// that names it.
+#[cfg(not(target_arch = "wasm32"))]
+fn levels(fetched: &[std::sync::Arc<Vec<u8>>]) -> Result<usize> {
+    use dialog_corpus::tree::CorpusNode;
+    use dialog_search_tree::NodeBody;
+
+    let mut levels = BTreeMap::new();
+    let mut most = 0;
+    for block in fetched {
+        let node = CorpusNode::try_from(dialog_common::Buffer::from(block.as_ref().clone()))?;
+        let level = levels.get(node.hash()).copied().unwrap_or(1);
+        most = most.max(level);
+        if let NodeBody::Index(index) = node.body() {
+            for at in 0..index.len() {
+                levels.insert(index.hash_at(at)?.clone(), level + 1);
+            }
+        }
+    }
+    Ok(most)
+}
+
+/// A branch opened over a remote, with nothing of the tree here but its hash:
 /// a name that a peer claims too takes no round trip more than none does,
 /// whatever kind of form writes it, for all the kinds together and along a
 /// chain of concepts, as the rules a form may have come to are guessed and
@@ -1588,10 +1610,10 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
 /// A form the branch holds no rule of is guessed in vain, and waits no longer
 /// for that.
 ///
-/// What is asked for beside the rest may lie across the end of a block, whose
-/// next one is only then known to be wanted. Where that is, is by the
-/// identities of the authors and the names of the relations, so it is told from a
-/// wait by its not being so on each of ten trees, whose relations are named apart.
+/// Each opening takes one trip for each level of its tree, the leaves among
+/// them, also where the facts of a rule lie across the end of a block. How
+/// tall a tree is, is by the identities of the authors and the names of the
+/// relations, so several are read, whose relations are named apart.
 ///
 /// Each is measured beside the same documents without the peer's, on the same
 /// tree, by a replica of its own.
@@ -1616,7 +1638,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
     let _uncounted = simulation::uncounted().await;
     const NAMES: &str = "(claim :k/n :the BY/n :as text) (claim :k/i :the BY/i :as natural) \
                          (claim :k/end :the BY/end :as {:item entity})";
-    const TREES: usize = 10;
+    const TREES: usize = 3;
     const GONE: &str = "a concept of no rule";
     const MINE: [(&str, &str); 6] = [
         (GONE, "(assert (?t :app.o/gone ?n) (?t :k/n ?n))"),
@@ -1642,14 +1664,9 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
     let every: Vec<&str> = MINE[1..].iter().map(|(_, text)| *text).collect();
     let every = every.join("\n");
     let mut wrong = Vec::new();
-    for (case, mine) in MINE
-        .into_iter()
-        .take(1)
-        .chain([("every kind", every.as_str())])
-    {
-        let mut trips = Vec::new();
-        let mut trees: Vec<(usize, usize)> = (1..=24).flat_map(|more| [(1, more)]).collect();
-        while let Some((peers, more)) = trees.pop() {
+    for (case, mine) in MINE.into_iter().chain([("every kind", every.as_str())]) {
+        let trees = (0..TREES).flat_map(|more| [1, 7, 70].map(|peers| (peers, more)));
+        for (peers, more) in trees {
             // An entry ends a block by what it is, so a rule that always came to
             // one entity would meet the end of one on every tree or on none.
             let mine =
@@ -1700,6 +1717,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
             main.push().perform(&owner).await?;
 
             let mut taken = Vec::new();
+            let mut height = 0;
             for (ahead, doubted) in [(false, false), (false, true), (true, false), (true, true)] {
                 let (operator, mine_too) = test_session_with_peer().await;
                 let grant = source.access().claim(&source).delegate(mine_too.did());
@@ -1738,64 +1756,19 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                     wrong.push(format!("{case}, {peers}: {said:?}"));
                 }
                 taken.push(rounds.len());
-                if rounds.len() > 2 && !doubted {
-                    use dialog_search_tree::NodeBody;
-                    println!("ROUNDS {case} | {peers} | {more} | ahead {ahead} | {rounds:?}");
-                    let mut names = std::collections::HashMap::new();
-                    for (n, bytes) in counting.fetched().iter().enumerate() {
-                        let buffer = dialog_common::Buffer::from(bytes.as_ref().clone());
-                        let Ok(node) = dialog_corpus::tree::CorpusNode::try_from(buffer) else {
-                            println!("  {n}: no node");
-                            continue;
-                        };
-                        let from = names.get(node.hash()).cloned();
-                        let hex = |key: &[u8]| {
-                            key.iter()
-                                .map(|b| {
-                                    if b.is_ascii_graphic() {
-                                        (*b as char).to_string()
-                                    } else {
-                                        format!("<{b:02x}>")
-                                    }
-                                })
-                                .collect::<String>()
-                        };
-                        match node.body() {
-                            NodeBody::Index(index) => {
-                                println!("  {n}: index of {} from {from:?}", index.len());
-                                for at in 0..index.len() {
-                                    names.insert(
-                                        index.hash_at(at)?.clone(),
-                                        format!(
-                                            "{n}[{at} of {}] sep {} next {}",
-                                            index.len(),
-                                            hex(&index.separator(at)?),
-                                            if at + 1 < index.len() {
-                                                hex(&index.separator(at + 1)?)
-                                            } else {
-                                                "-".into()
-                                            }
-                                        ),
-                                    );
-                                }
-                            }
-                            NodeBody::Segment(segment) => {
-                                println!(
-                                    "  {n}: leaf {} from {from:?}",
-                                    hex(&segment.first_key::<dialog_corpus::Key>()?)
-                                );
-                            }
-                        }
-                    }
-                }
+                height = height.max(levels(&counting.fetched())?);
             }
-            println!("TRIPS {case} | {peers} | {more} | {taken:?}");
-            trips.push((peers, taken.clone()));
             let right = taken.chunks(2).all(|taken| match (peers, taken) {
-                (70, [none, doubted]) if case != GONE => none < doubted && *doubted <= 2 * none,
-                (_, taken) => taken[0] == taken[1],
+                (70, [none, doubted]) if case != GONE => {
+                    *none == height && none < doubted && *doubted <= 2 * none
+                }
+                (_, taken) => taken == [height, height],
             });
-            let _ = right;
+            if !right {
+                wrong.push(format!(
+                    "{case}, {peers} peers: {taken:?} trips of {height} levels"
+                ));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
