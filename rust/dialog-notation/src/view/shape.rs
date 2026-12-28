@@ -1231,6 +1231,34 @@ pub fn as_written(value: &Syntax) -> Syntax {
     }
 }
 
+/// `value`, what a select answers, with each form in it that is data said as
+/// a select of the stored rule says it, after a quote, `'(shop/fruit "pear")`.
+/// A row holds one as the bare value it is. A handler, which only a `view`
+/// holds, stays as it is written, with the options that may stand around it.
+fn as_answered(value: &Syntax, view: bool) -> Syntax {
+    match value {
+        Syntax::Constant(held @ Value::Composite(_)) => crate::compile::written(held),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, entry)| match key {
+                    Syntax::Reference(name) if view && name.starts_with("on") => {
+                        (key.clone(), entry.clone())
+                    }
+                    _ => (key.clone(), as_answered(entry, view)),
+                })
+                .collect(),
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| as_answered(item, view)).collect())
+        }
+        Syntax::Application(..) if !matches!(value.applies(), Some(QUOTE | QUASIQUOTE)) => value
+            .value()
+            .map_or_else(|_| value.clone(), |held| crate::compile::written(&held)),
+        other => other.clone(),
+    }
+}
+
 /// A handler's event, `(todo/rename! {:item ?t :title .target.value})`
 /// or the options map holding it under `:assert`, as an author writes
 /// it: `(:todo/rename! {:item ?t :title .target.value})`. What the
@@ -2251,7 +2279,8 @@ impl Subscription {
                         }
                     }
                 }
-                let filled = answered(&self.value, &bound);
+                let filled =
+                    as_answered(&answered(&self.value, &bound), is_view(&self.shaped.value));
                 if let Some(relation) = &self.said {
                     let relation = crate::syntax::entity(&format!("{relation}:"))
                         .map(Syntax::Constant)

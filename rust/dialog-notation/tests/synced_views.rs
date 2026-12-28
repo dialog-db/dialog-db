@@ -608,6 +608,50 @@ fn values(rows: &[Syntax]) -> Result<Vec<Value>> {
     Ok(values)
 }
 
+/// A row that is a form, or holds one, is one value whichever program is
+/// asked: the one that wrote the rule, which keeps its rows, or one that
+/// reads the rule from the branch.
+#[dialog_common::test]
+async fn it_answers_a_row_that_is_a_form_alike_in_every_program() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let claim = "(claim :list/shape :the app.list/shape :as any)";
+    for (at, value) in [
+        "{:r [... (distinct `(shop/f ?t))]}",
+        "{:r [... {?t `(shop/f ?t)}]}",
+        "{:r [... (distinct [`(shop/f ?t) ?t])]}",
+        "{:r [... (distinct {:onions `(shop/f ?t)})]}",
+        "{:r [... (distinct `(shop/f [?t {:a 1}]))]}",
+        "{:r [... (distinct ['(shop/f 1) ?t])]}",
+        "{:r `(shop/f ?n) :all [... (distinct ?t)]}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let branch = repo
+            .branch(format!("form{at}"))
+            .open()
+            .perform(&env)
+            .await?;
+        let mut author = Program::open(&branch, &env).await?;
+        author.write(claim).await?;
+        author.write(FACTS).await?;
+        author
+            .write(&format!(
+                "(assert (?l :list/shape {value}) (?l :list/name ?n) (?i :item/list ?l)
+                   (?i :item/title ?t))"
+            ))
+            .await?;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(claim).await?;
+        let asked = "(select (l:1 :list/shape ?shape))";
+        let own = author.whole(asked).await?;
+        assert_eq!(own.len(), 1, "{value}: {own:?}");
+        assert_eq!(own, reader.whole(asked).await?, "{value}");
+    }
+    Ok(())
+}
+
 /// A program that defines a view reading one it found on the branch puts
 /// that one in its place, as the program that wrote both does.
 #[dialog_common::test]
