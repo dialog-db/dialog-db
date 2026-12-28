@@ -432,6 +432,19 @@ mod tests {
         }
     }
 
+    /// An evaluation is alone until another begins, and again once that one
+    /// has ended.
+    #[dialog_common::test]
+    fn it_tells_whether_an_evaluation_is_alone() {
+        let queue = Arc::new(PreloadQueue::default());
+        let one = queue.evaluate();
+        assert!(one.is_alone());
+        let other = queue.evaluate();
+        assert!(!one.is_alone() && !other.is_alone());
+        drop(one);
+        assert!(other.is_alone());
+    }
+
     /// `Likely` work drains before `Maybe` work regardless of enqueue
     /// order, and a rank without spare capacity is skipped.
     #[dialog_common::test]

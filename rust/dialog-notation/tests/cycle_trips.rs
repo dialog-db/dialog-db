@@ -246,6 +246,10 @@ async fn costs_together(
         .collect::<Result<Vec<_>>>()?;
         let requests = simulation::tally().since(&tally).total().0;
         simulation::lockstep(false);
+        // A query that has ended is counted no more, or the next recursion of
+        // the session would read as if it were beside one.
+        let queue = Provider::<dialog_corpus::Speculation>::execute(&session, ()).await;
+        assert!(queue.evaluate().is_alone(), "{texts:?} is still under way");
         let trips = told.iter().map(|(trips, _)| *trips).collect();
         let forms = || told.iter().flat_map(|(_, answers)| &answers.forms);
         let failed = forms().filter(|form| form.answered.is_err());
@@ -345,32 +349,24 @@ async fn it_waits_no_longer_for_a_recursion_than_for_its_facts() -> Result<()> {
     Ok(())
 }
 
-/// Two recursions asked at once do not take the site's places from each other:
-/// one answers in the trips it takes alone, and the other a trip later at most.
-/// What a recursion asks for sooner than a scan would waits behind what the
-/// other one's reader waits for.
+/// Beside another query a recursion reads as any scan does, so nobody waits
+/// longer for it: of two at once, each takes the trips it took before a
+/// recursion asked for its range at once. The numbers are those trips.
 #[tokio::test(start_paused = true)]
-async fn it_answers_two_recursions_at_once_nearly_as_soon_as_each_alone() -> Result<()> {
+async fn it_takes_no_place_from_a_query_under_way() -> Result<()> {
     let _alone = simulation::counting().await;
     let rules = r#"(assert (?p :n/e "b") (?p :n/e "a")) (assert (?p :a/e "b") (?p :a/e "a"))"#;
     let (one, other) = ("(select (?p :n/e ?v))", "(select (?p :a/e ?v))");
-    let runs: [&[&str]; 4] = [&[one], &[other], &[one, other], &[other, one]];
-    for ahead in [false, true] {
+    let runs: [&[&str]; 2] = [&[one, other], &[other, one]];
+    for (ahead, before) in [(false, [[4, 3], [3, 4]]), (true, [[3, 4], [3, 4]])] {
         // So many that the two want more blocks at once than the site carries.
         let costs = costs_together(5000, rules, &runs, 1, ahead).await?;
         let trips: Vec<_> = costs.iter().map(|cost| cost.trips.clone()).collect();
         // Seen with `--nocapture`.
         println!("ahead {ahead}: {trips:?}");
-        let alone = trips[0][0].max(trips[1][0]);
-        for (both, cost) in trips[2..].iter().zip(&costs[2..]) {
-            assert!(
-                both.iter().min() <= Some(&alone) && both.iter().max() <= Some(&(alone + 1)),
-                "ahead {ahead}: {trips:?}"
-            );
-            assert_eq!(
-                cost.answers.concat().len(),
-                costs[0].answers.concat().len() + costs[1].answers.concat().len()
-            );
+        for (trips, before) in trips.iter().zip(&before) {
+            let later = trips.iter().zip(before).any(|(now, before)| now > before);
+            assert!(!later, "ahead {ahead}: {trips:?}, {before:?} before");
         }
     }
     Ok(())

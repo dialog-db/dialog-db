@@ -24,12 +24,17 @@ answers, and now says so.
 
 What this changes for you:
 
-- A rule that leads back to its own relation answers a round trip sooner on a
-  replica that does not hold the relation's blocks. It asks for the same blocks.
+- A rule that leads back to its own relation answers a round trip or two sooner
+  on a replica that does not hold the relation's blocks. It asks for the same
+  blocks. Where another query of the session is under way it reads as before, so
+  that no other query waits longer for it.
 - `Selector::taken_whole` says that a reader takes every row, and
   `PersistentTree::whole` and `Reading::whole` say so of a tree and a read. Two
   selectors that differ in it alone are equal, and select the same facts. A
   reader that says so and stops early gets the same rows, and has fetched more.
+  `Selector::taken_in_part` takes it back.
+- `PreloadQueue::evaluate` counts an evaluation under way in an environment, and
+  `Evaluating::is_alone` says whether it is the only one.
 - `Reading` has a new public field, `whole`.
 
 Why: no scan was told how much its reader wants, so each one was read as if its
