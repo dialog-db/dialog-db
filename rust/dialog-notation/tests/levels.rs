@@ -27,7 +27,7 @@ const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
 /// title, and the authors twice under one `li`, two sibling repeats.
 const AUTHORED: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author* :the xyz.todo/author :as text)
+    (claim :todo/author :the xyz.todo/author :as text)
     (claim :todo/byline :the xyz.todo/byline :as {:html any})
     (claim :todo/apart :the xyz.todo/apart :as {:html any})
     (view/html (?t :todo/byline ?line)
@@ -398,7 +398,7 @@ async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
 /// one `position` makes.
 const ORDER: &str = r#"
     (claim :notebook/name :the xyz.example.notebook/name :as text)
-    (claim :notebook/blocks* :the xyz.example.notebook :as {position entity})
+    (claim :notebook/blocks :the xyz.example.notebook :as {position entity})
     (claim :notebook/insert :the xyz.example.notebook/insert
       :as {:notebook entity :block entity :after text :before text})
     (induce {:when   #{(_ :notebook/insert! {:notebook ?n :block ?b :after ?lo :before ?hi})
@@ -859,7 +859,7 @@ async fn it_draws_no_row_its_read_says_a_value_of_that_is_absent() -> Result<()>
 /// an optional field of an entity a many-valued read reaches.
 const BLOCKS: &str = r#"
     (claim :nb/name :the xyz.nb/name :as text)
-    (claim :nb/block* :the xyz.nb/block :as entity)
+    (claim :nb/block :the xyz.nb/block :as entity)
     (claim :blk/label :the xyz.blk/label :as text)
     (claim :blk/tag :the xyz.blk/tag :as text)
     (claim :nb/item :the xyz.nb/item :as {:html any})
@@ -1057,9 +1057,9 @@ async fn it_leaves_out_the_element_an_absent_optional_field_is_an_attribute_of()
 /// empty, shown in a repeat inside the block's element.
 const NOTED: &str = r#"
     (claim :nb/name :the xyz.nb/name :as text)
-    (claim :nb/block* :the xyz.nb/block :as entity)
+    (claim :nb/block :the xyz.nb/block :as entity)
     (claim :blk/label :the xyz.blk/label :as text)
-    (claim :blk/note* :the xyz.blk/note :as text)
+    (claim :blk/note :the xyz.blk/note :as text)
     (claim :nb/noted :the xyz.nb/noted :as {:html any})
     (view/html (?n :nb/noted ?item)
       (?n :nb/name _)

@@ -468,9 +468,7 @@ async fn it_reads_a_hole_beside_an_integer_as_the_number_stored() -> Result<()> 
             ("xyz.r/i", "y:1", Value::SignedInt(2)),
         ])
         .await?;
-        let (_, said) = notebook
-            .submit("(claim :h/v* :the xyz.h/v :as any)")
-            .await?;
+        let (_, said) = notebook.submit("(claim :h/v :the xyz.h/v :as any)").await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let (_, said) = notebook
             .submit(&format!("(assert ({head}) {body})"))

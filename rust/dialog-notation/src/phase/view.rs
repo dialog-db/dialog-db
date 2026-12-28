@@ -784,22 +784,28 @@ pub(crate) fn values_made(
     premises
         .iter()
         .enumerate()
-        .filter_map(|(at, premise)| {
-            let (name, bound) = match formula_parts(premise)? {
-                (Syntax::Variable(_), "=", Syntax::Variable(_)) => return None,
-                (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)) => {
-                    (name, Bound::Written(value.clone()))
+        .flat_map(|(at, premise)| {
+            let made = match formula_parts(premise) {
+                Some((Syntax::Variable(_), "=", Syntax::Variable(_))) => Vec::new(),
+                Some(
+                    (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)),
+                ) => vec![(name.clone(), Bound::Written(value.clone()))],
+                Some((input, formula, Syntax::Variable(name))) => {
+                    formula_results(formula, input, &types, true)
+                        .map(|bound| vec![(name.clone(), bound)])
+                        .unwrap_or_default()
                 }
-                (input, formula, Syntax::Variable(name)) => {
-                    (name, formula_results(formula, input, &types, true)?)
-                }
-                _ => return None,
+                Some((_, source, Syntax::Map(output))) => source_types(source, output),
+                _ => Vec::new(),
             };
+            made.into_iter().map(move |(name, bound)| (at, name, bound))
+        })
+        .filter_map(|(at, name, bound)| {
             let word = match word(&bound)? {
                 word if super::claim::number(&word) => NUMBER.to_string(),
                 word => word,
             };
-            Some((at, name.clone(), word))
+            Some((at, name, word))
         })
         .collect()
 }
@@ -859,18 +865,120 @@ fn formula_result(
                 Arithmetic::Number => Bound::Number,
             })
         }
-        "math-floor" | "math-round" | "math-truncate" => word("integer"),
+        name if number_type_made(name).is_some() => word(number_type_made(name)?),
         // `text-like` gives the text it matched, not whether it did.
         "text-concatenate" | "text-upper-case" | "text-lower-case" | "text-like" | "text-from"
         | "position" => word("text"),
-        "text-length" => word("natural"),
         "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
-        "float-parse" => word("float"),
         "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
         "collection-member" => Some(Bound::Typed(Type::Any)),
         _ => None,
     }
+}
+
+/// The number type Dialog-DB's formula `name` makes, whatever its input is;
+/// `None` for one that makes no number, or one of its operands' type.
+pub(crate) fn number_type_made(name: &str) -> Option<&'static str> {
+    match name {
+        "math-floor" | "math-round" | "math-truncate" => Some("integer"),
+        "text-length" => Some("natural"),
+        "float-parse" => Some("float"),
+        _ => None,
+    }
+}
+
+/// Each formula among `premises`, one under `unless` too, whose result is a
+/// value it never makes: written there, `({:of ?x} text-length "a")`, or a
+/// number tied to it, `({:of ?x} text-length ?n) (?n = 3.5)`. Said as the
+/// author wrote it, where Dialog-DB's inference would name variables of the
+/// compile. A number arithmetic does not make is [`arithmetic_mixed`]'s. A
+/// value of another kind tied to a result is
+/// `super::resolve::read_as_disjoint_types`'s where the formula must hold,
+/// and refused here where it is under `unless`, which that check does not
+/// ask.
+pub(crate) fn made_of_no_such_value(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Vec<(Syntax, Error)> {
+    let root = tied_classes(premises);
+    let types = types_written(premises, relations);
+    let constants: Vec<(String, &Syntax)> = premises
+        .iter()
+        .filter_map(|premise| match formula_parts(premise)? {
+            (Syntax::Variable(tied), "=", constant @ Syntax::Constant(_))
+            | (constant @ Syntax::Constant(_), "=", Syntax::Variable(tied)) => {
+                Some((class_of(&root, tied), constant))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut found = Vec::new();
+    for premise in premises {
+        let negated = premise.applies() == Some("unless");
+        let unless = negated.then(|| premise.operand());
+        let formulas = match unless.flatten() {
+            Some(operand) => operand.items.as_slice(),
+            None => std::slice::from_ref(premise),
+        };
+        for formula in formulas {
+            let Some((input, name, is)) = formula_parts(formula) else {
+                continue;
+            };
+            let made = match (number_type_made(name), is_arithmetic(name)) {
+                (Some(word), _) => Some(word.to_string()),
+                (None, true) => Some(NUMBER.to_string()),
+                (None, false) => match formula_result(name, input, &types, true) {
+                    Some(Bound::Typed(Type::Word(word))) if word != "entity" => Some(word),
+                    _ => None,
+                },
+            };
+            let Some(made) = made else {
+                continue;
+            };
+            let makes = |constant: &Syntax| match constant {
+                Syntax::Constant(value) if numeric(value) => {
+                    is_arithmetic(name)
+                        || super::claim::number(&made)
+                            && super::claim::as_number(&made, value).is_some()
+                }
+                _ => {
+                    made != NUMBER
+                        && !super::claim::number(&made)
+                        && Type::Word(made.clone()).misfit(constant).is_none()
+                }
+            };
+            let given: Vec<&Syntax> = match is {
+                Syntax::Constant(_) => vec![is],
+                Syntax::Variable(result) => {
+                    let class = class_of(&root, result);
+                    let asked = |constant: &Syntax| {
+                        negated
+                            || super::claim::number(&made)
+                                && matches!(constant, Syntax::Constant(value) if numeric(value))
+                    };
+                    constants
+                        .iter()
+                        .filter(|(of, constant)| *of == class && asked(constant))
+                        .map(|(_, constant)| *constant)
+                        .collect()
+                }
+                _ => continue,
+            };
+            let wrong = given.into_iter().filter(|constant| !makes(constant));
+            if let Some(constant) = wrong.min_by_key(|constant| constant.to_string()) {
+                let made = match made.as_str() {
+                    NUMBER => made,
+                    word => format!("a value of the type {word}"),
+                };
+                let error = Error::Refused(format!(
+                    "{formula} makes {made}, and `{constant}` is none, so it holds of nothing"
+                ));
+                found.push((premise.clone(), error));
+            }
+        }
+    }
+    found
 }
 
 /// What Dialog-DB's arithmetic makes of its operands, as the check
@@ -1742,6 +1850,43 @@ fn mixed(
     if !mismatched.is_empty() {
         return mismatched;
     }
+    // A number tied to what arithmetic makes, `(?y = 3.5)` of an integer
+    // sum `?y`, is refused as the one written in its place is: no sum is it.
+    let mut found = Vec::new();
+    for (formula, written) in formulas {
+        let Some((input, _, Syntax::Variable(made))) = formula_parts(formula) else {
+            continue;
+        };
+        let operands: Vec<&Syntax> = operands(input)
+            .into_iter()
+            .map(|(_, operand)| operand)
+            .collect();
+        let class = class_of(&root, made);
+        for premise in premises {
+            let (tied, constant) = match formula_parts(premise) {
+                Some((Syntax::Variable(tied), "=", constant @ Syntax::Constant(value)))
+                | Some((constant @ Syntax::Constant(value), "=", Syntax::Variable(tied)))
+                    if numeric(value) =>
+                {
+                    (tied, constant)
+                }
+                _ => continue,
+            };
+            if class_of(&root, tied) != class {
+                continue;
+            }
+            let formula = super::compile::substitute(formula, made, constant);
+            for reads in choices(&operands, |variable| read(variable, &inferred)) {
+                if let Err(mismatch) = shape(&formula, &reads) {
+                    found.push(((*written).clone(), mismatch));
+                }
+            }
+        }
+    }
+    let mismatched = said(found);
+    if !mismatched.is_empty() {
+        return mismatched;
+    }
     // What arithmetic makes, written into a field of a number type, is of
     // that type: a natural sum is no integer, and a `natural8` sum no
     // natural (the maintainer, 2026-12-16: "if it contradicts we raise it
@@ -2129,9 +2274,16 @@ fn shape<'a>(
         "math-quotient" => kind.as_ref().map(|_| "float"),
         _ => kind.as_deref(),
     };
+    // What it makes is a number of that type whatever its size: the size of
+    // an operand is how it is read, so `255`, read as a `natural8`, and `1`
+    // make `256`.
     let mut written_out: Vec<(&Syntax, &str, &dialog_corpus::Value)> = Vec::new();
-    for (operand, read) in &operands {
+    for (at, (operand, read)) in operands.iter().enumerate() {
         if let (Read::Written(values), Some(word)) = (read, read_as) {
+            let word = match at < of {
+                true => word,
+                false => crate::primitive::sized(word).0,
+            };
             for value in values {
                 written_out.push((operand, word, value));
             }
@@ -2139,7 +2291,7 @@ fn shape<'a>(
     }
     if let (Read::Written(values), Some(makes)) = (&result, &makes) {
         for value in values {
-            written_out.push((is, makes, value));
+            written_out.push((is, crate::primitive::sized(makes).0, value));
         }
     }
     for (at, word, value) in written_out {
@@ -2616,8 +2768,28 @@ fn made(
                 .map(|bound| vec![(name.clone(), bound)])
                 .unwrap_or_default()
         }
+        Some((_, source, Syntax::Map(output))) => source_types(source, output),
         Some(_) => Vec::new(),
     }
+}
+
+/// The variables a read of one of the engine's sources of rows binds, `(?n
+/// tree-node {:kind ?kind})`, each with the type of its cell.
+fn source_types(name: &str, output: &[(Syntax, Syntax)]) -> Vec<(String, Bound)> {
+    let Some(cells) = crate::compile::cells(name) else {
+        return Vec::new();
+    };
+    output
+        .iter()
+        .filter_map(|(key, part)| match part {
+            Syntax::Variable(variable) => {
+                let word = cells.get(member(key)?)?;
+                let kind = Type::Word((*word).into());
+                Some((variable.clone(), Bound::Typed(kind)))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// What a fold in a premise is read through holds, its value or its
@@ -2777,6 +2949,7 @@ fn types_with(
                         learned.push((name.clone(), made));
                     }
                 }
+                (_, source, Syntax::Map(output)) => learned.extend(source_types(source, output)),
                 _ => {}
             }
         }

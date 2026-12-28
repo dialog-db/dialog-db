@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::helpers::{Counting, Order};
-use dialog_query::query::Output as _;
 use dialog_query::{Claim, DeductiveRule};
 
 fn layer(at: usize) -> Entity {
@@ -86,7 +85,15 @@ async fn waits(count: usize, pulled: Option<Download>) -> Result<Vec<usize>> {
     a.stack.repoint(&a.operator).await?;
     write(&a, &layers, filler()?).await?;
     a.sync(Download::MinimalRanges).await?;
-    b.pull().await?;
+    match &pulled {
+        // What a pull changed is told from the tree before it too, so that
+        // one is held whole as well.
+        Some(Download::Everything) => {
+            b.pull_unfetched().await?;
+            b.stack.repoint(&b.operator).await?;
+        }
+        _ => b.pull().await?,
+    }
 
     let mut subscription = b.stack.subscription(derived()?);
     subscription.poll(&b.operator).await?;

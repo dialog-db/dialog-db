@@ -43,7 +43,7 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Error {
 
 /// A notebook's blocks, keyed by position.
 const BLOCKS: &str = r#"
-    (claim :nb/block* :the xyz.nb :as {position entity})
+    (claim :nb/block :the xyz.nb :as {position entity})
 "#;
 
 async fn blocks() -> Result<Notebook> {
@@ -154,7 +154,7 @@ async fn it_joins_keyed_lines_that_share_a_key_without_crossing() -> Result<()> 
     notebook
         .submit(&format!(
             r#"{PANELS}
-               (claim :panel/variant* :the xyz.panel/variant :as {{:markup text :title text :variant text}})
+               (claim :panel/variant :the xyz.panel/variant :as {{:markup text :title text :variant text}})
                (assert (?i :panel/variant* {{:variant ?d :markup ?m :title ?t}})
                  (?i :panel/markup {{?d ?m}})
                  (?i :panel/title {{?d ?t}}))
@@ -188,7 +188,7 @@ async fn it_repeats_an_unkeyed_line_beside_each_keyed_row() -> Result<()> {
     notebook
         .submit(&format!(
             r#"{PANELS}
-               (claim :panel/owned* :the xyz.panel/owned :as {{:markup text :owner text :variant text}})
+               (claim :panel/owned :the xyz.panel/owned :as {{:markup text :owner text :variant text}})
                (assert (?i :panel/owned* {{:variant ?d :markup ?m :owner ?o}})
                  (?i :panel/markup {{?d ?m}})
                  (?i :panel/owner ?o))
@@ -254,7 +254,7 @@ async fn it_tells_two_rules_for_one_entity_apart_by_their_key() -> Result<()> {
 /// threads the key: a read giving `:key` reads the block at that key,
 /// one leaving it free every block with its key.
 const CARDS: &str = r#"
-    (claim :nb/card* :the xyz.nb/card :as {:block entity :key any})
+    (claim :nb/card :the xyz.nb/card :as {:block entity :key any})
     (assert (?n :nb/card* {:key ?k :block ?b})
       (?n :nb/block* {?k ?b}))
 "#;
@@ -376,8 +376,8 @@ async fn it_reads_every_pair_of_entries_of_two_collections_at_two_keys() -> Resu
     notebook
         .submit(
             r#"(claim :two/source :the xyz.two.source :as {text text})
-               (claim :two/block* :the xyz.two.block :as {position entity})
-               (claim :two/pair* :the xyz.two/pair
+               (claim :two/block :the xyz.two.block :as {position entity})
+               (claim :two/pair :the xyz.two/pair
                  :as {:name text :source text :at text :block entity})
                (assert (?e :two/pair* {:name ?n :source ?s :at ?p :block ?b})
                  (?e :two/source {?n ?s})
@@ -403,12 +403,12 @@ async fn it_reads_every_pair_of_entries_of_two_collections_at_two_keys() -> Resu
 
 /// Listings by position and by text, a value of any type to key by, and
 /// the reports of what a commit set aside.
-const LISTS: &str = "(claim :l/at* :the xyz.l.at :as {position entity})
-    (claim :l/named* :the xyz.l.named :as {text entity})
-    (claim :l/seen* :the xyz.l/seen :as entity)
+const LISTS: &str = "(claim :l/at :the xyz.l.at :as {position entity})
+    (claim :l/named :the xyz.l.named :as {text entity})
+    (claim :l/seen :the xyz.l/seen :as entity)
     (claim :r/key :the xyz.r/key :as any)
     (claim :e/add :the xyz.e/add :as {:item entity})
-    (claim :rule/aside* :the dialog.rule/set-aside :as text)";
+    (claim :rule/aside :the dialog.rule/set-aside :as text)";
 
 /// Whether `error` refuses `key` as one a listing cannot hold: by
 /// position [`Error::Unpositioned`], by text the refusal a write of the
@@ -657,7 +657,7 @@ async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<
             notebook.submit(LISTS).await?;
             notebook
                 .submit(&format!(
-                    "(claim :r/derived* :the xyz.r/derived :as any)
+                    "(claim :r/derived :the xyz.r/derived :as any)
                      (assert (?t :r/derived* ?k) (?t :r/key ?k))
                      (claim :r/keyed :the xyz.r/keyed :as {{:k any}})
                      (assert (?t :r/keyed {{:k ?k}}) (?t :r/key ?k))
