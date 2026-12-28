@@ -7,13 +7,17 @@
 //! is covered on one store: `induce::tests::it_sets_aside_a_runaway_cascade`
 //! and `derived_errors_tests`' rule installed beside a peer's.
 
+use dialog_corpus::selector::Constrained;
 use dialog_query::{Any, Statement};
+use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 
 use super::*;
 use crate::placement::session_layer;
 use crate::rules::error::set_aside_attr;
-use crate::rules::source_attr;
+use crate::rules::{
+    conclusion_attr, derives_attr, on_attr, reads_attr, source_selector, stored_source_selector,
+};
 
 const TAG: &str = "doc/tag";
 const COPY: &str = "doc/copy";
@@ -532,7 +536,7 @@ async fn turns_offline<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     let ring = [turns("w", "v")?, turns("v", "w")?];
     a.commit(rules(&ring)).await?;
     // Enough of others that the bodies stand in blocks of their own.
-    let others: Vec<InductiveRule> = (0..200)
+    let others: Vec<InductiveRule> = (0..600)
         .map(|at| copies(&format!("doc.many/n{at}"), &format!("doc.copied/n{at}")))
         .collect::<Result<_>>()?;
     let mut layered = rules(&ring);
@@ -543,54 +547,43 @@ async fn turns_offline<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         let branch = a.repository.branch("main").open().perform(env).await?;
         Ok(branch.stack().perform(env).await?)
     };
-    // What the write that turns the ring reads, and what a read of a body does
-    // beside it: were the two the same, no block would be left to lose.
-    let recording = Failing::new(a.operator.clone());
-    let _ = open(&recording)
-        .await?
-        .transaction()
-        .assert(value("w"))
-        .commit()
-        .perform(&recording)
-        .await?;
-    let common = recording.asked();
-    let body = |rule: &InductiveRule| {
-        AttributeQuery::from(
-            Term::<QueryRelation>::from(QueryRelation::from(source_attr()))
-                .of(Term::from(rule.this()))
-                .is(Term::<Vec<u8>>::var("body")),
-        )
-        .with_layer(Term::Constant(Value::Entity(notes())))
+    // The layer's index of rules is here and the bodies of these two are not:
+    // what goes is every block that a lookup of one reads, in either index, and
+    // that finding the rules and the values does not.
+    let layer = a.stack.pointed(&notes()).expect("the layer has a tree");
+    let reads = async |selector: Selector<Constrained>| -> Result<_> {
+        let env = Failing::cold(a.operator.clone());
+        let snapshot = a.repository.snapshot_in(&env, layer.clone())?;
+        let claims = snapshot.claims().select(selector).perform(&env).await?;
+        let _ = claims.try_collect::<Vec<_>>().await?;
+        Ok(env.asked())
     };
-    let failing = Failing::new(a.operator.clone());
+    let mut found = HashSet::new();
+    let tag: Relation = TAG.parse()?;
+    for the in [
+        on_attr(),
+        reads_attr(),
+        derives_attr(),
+        conclusion_attr(),
+        tag,
+    ] {
+        found.extend(reads(Selector::new().the(the)).await?);
+    }
+    let failing = Failing::cold(a.operator.clone());
+    let mut lost = false;
     for rule in &ring {
-        let recording = Failing::new(a.operator.clone());
-        let stack = open(&recording).await?;
-        let found: Vec<dialog_query::Claim> = stack
-            .query()
-            .select(body(rule))
-            .perform(&recording)
-            .try_vec()
-            .await?;
-        assert_eq!(found.len(), 1, "the layer holds the rule");
-        for block in recording.asked().difference(&common) {
-            failing.fault(block.clone(), Fault::Away);
+        for (at, body) in [source_selector, stored_source_selector].iter().enumerate() {
+            let read = reads(body(&rule.this())).await?;
+            let bodies: Vec<_> = read.difference(&found).cloned().collect();
+            // A commit that fired a rule reads bodies in the second.
+            lost |= at == 1 && !bodies.is_empty();
+            for block in bodies {
+                failing.fault(block, Fault::Away);
+            }
         }
     }
+    assert!(lost, "a body stands in a block of its own");
     let stack = open(&failing).await?;
-    for rule in &ring {
-        let read: Result<Vec<dialog_query::Claim>, _> = stack
-            .query()
-            .select(body(rule))
-            .perform(&failing)
-            .try_vec()
-            .await;
-        assert!(
-            read.is_err(),
-            "the replica holds the layer's body: {read:?}"
-        );
-    }
-
     stack
         .transaction()
         .assert(value("w"))
