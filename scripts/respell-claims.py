@@ -8,18 +8,28 @@ become
 
     (claim :todo/title :the app.todo/title :as text)
 
+and so does a claim that names its parts in an older way, with a star on its
+name or a keyword after `:the`:
+
+    (claim :todo/title* :the :app.todo/title :as text)
+
+The star is said where the relation is used, and one claim gives both names.
+The compiler's own source keeps its stars: it looks its claims up by the name
+they are declared under.
+
 Usage: scripts/respell-claims.py [--check] [PATH ...]
 
 With no PATH, every tracked `.clj`, `.md` and `.rs` file outside the dated
-records (notes, research, journals, handoffs, the changelog). It may be run
+records (notes, research, design, the changelog). It may be run
 again: a claim in the new spelling is left as it is. `--check` changes
 nothing and fails where there is something to respell.
 
 A claim it cannot respell without a choice is left and listed: one that
 says a layer or a cardinality its name does not, one with a comment inside,
-one whose parts a Rust format string fills by position, and one inside a
-template, whose spelling is part of the macro stored. A file whose subject
-is the older spelling says `older-claim-spelling` in a comment, and is left
+one whose parts a Rust format string fills by position, and one in the oldest
+spelling inside a template. Any other claim of a template is respelled, and
+its spelling is a part of the macro stored, which is another one then. A file
+whose subject is the older spelling says `older-claim-spelling` in a comment, and is left
 whole.
 """
 
@@ -31,8 +41,15 @@ import sys
 
 OPEN, CLOSE = "([{", ")]}"
 START = re.compile(r"\(claim(?=\s+\()")
+# A claim that names its parts, with a star on its name or a keyword after
+# `:the`. A Rust format string may fill either.
+BEFORE = r"(?:\s+:description\s+\\?\"[^\"]*\"|\s+:as\s+[^\s(){}\[\]]+)*"
+NAMED = re.compile(
+    r"(\(claim\s+[:{][^\s()]*?)(\*?)(" + BEFORE + r"\s+:the\s+)(:?)(?=[^\s():])"
+)
 RECORDS = ("notes/", "research/", "CHANGELOG.md", "design/")
 KEEP = "older-claim-spelling"
+COMPILER = "dialog-notation/src/"
 WIDTH = 80
 
 
@@ -172,7 +189,7 @@ def respelled(text, start, rust):
     )
 
 
-def respell(text, rust):
+def respell(text, rust, named=True):
     """`text` with its claims respelled, how many, and those left."""
     out = []
     left = []
@@ -192,7 +209,21 @@ def respell(text, rust):
         at = end
         count += 1
     out.append(text[at:])
-    return "".join(out), count, left
+
+    text = "".join(out)
+    if not named:
+        return text, count, left
+
+    def plain(match):
+        nonlocal count
+        name, star, the, colon = match.groups()
+        # A claim is refused of a name whose domain has a dot, which is the
+        # relation's in full and wants a short one, and of a `!` name.
+        kept = star if "." in name.split("/")[0] or name.endswith("!") else ""
+        count += star != kept or bool(colon)
+        return name + kept + the
+
+    return NAMED.sub(plain, text), count, left
 
 
 def files(paths):
@@ -216,7 +247,7 @@ def files(paths):
         text=True,
     )
     for name in listed.stdout.splitlines():
-        if not name.startswith(RECORDS) or name == "design/notation-integration.md":
+        if not name.startswith(RECORDS):
             yield root / name
 
 
@@ -230,7 +261,9 @@ def main():
         text = path.read_text()
         if KEEP in text:
             continue
-        new, count, left = respell(text, path.suffix == ".rs")
+        new, count, left = respell(
+            text, path.suffix == ".rs", COMPILER not in str(path)
+        )
         for line, why, claim in left:
             print(f"left {path}:{line}: {why}: {claim}", file=sys.stderr)
         if not count:

@@ -204,7 +204,7 @@ async fn a_rest_of_a_set_spreads_in_the_sets_own_order() -> Result<()> {
 #[dialog_common::test]
 async fn a_row_for_each_member_is_asked_for() -> Result<()> {
     comes_to(
-        "(claim :t/asserted* :the app.t/asserted :as any)
+        "(claim :t/asserted :the app.t/asserted :as any)
          (assert (?f :t/asserted* ?a)
            (?f :syntax-form `(app/in #{... ?effects}))
            (?effects collection-member ?effect)
@@ -483,7 +483,7 @@ async fn a_variable_a_form_may_leave_out_is_one_form_or_nothing() -> Result<()> 
         .await?;
     }
     comes_to(
-        "(claim :app/skips* :the app.form/skips :as any)\n\
+        "(claim :app/skips :the app.form/skips :as any)\n\
          (assert (?f :app/skips* ?s) (?f :syntax-form `(app/in {:skip ?s ... _})))\n\
          (assert (?f :syntax-expansion* `(app/out :taken))\n  \
          (?f :syntax-form `(app/in {:a (option ?x) ... _}))\n  \
@@ -893,7 +893,7 @@ async fn a_mark_fits_a_claim_by_what_the_claim_says() -> Result<()> {
         format!(
             "(claim :app/name :the demo.app/name :as (option text))\n\
              (claim :app/full :the demo.app/full :as text)\n\
-             (claim :app/tag* :the demo.app/tag :as text)\n\
+             (claim :app/tag :the demo.app/tag :as text)\n\
              (claim :app/card :the demo.app/card :as {{:name {kind} :nick (option text)}})\n\
              (assert (?f :syntax-expansion* `(assert {fact}))\n  \
              (?f :syntax-form `(app/person {{:who ?p :name ?name :nick (option ?nick)}})))\n\

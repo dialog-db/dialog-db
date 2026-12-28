@@ -20,6 +20,12 @@ Supported value types: `text`, `natural`, `integer`, `boolean`,
 `float`, `bytes` (base58), `entity` (URI), `attribute` (namespace/name),
 `record` (base58).
 
+Every row ends with a line end, the last one too. An import refuses a file whose
+last row has none, or whose quote is still open: it may be cut short, and the
+row would say a part of what it said. It refuses as well a file that it cannot
+read to the end, and one whose heading lacks a column. A file cut exactly
+between two rows cannot be told from a whole one.
+
 An import also accepts a fifth `cause` column, which an earlier export
 wrote, and ignores it.
 
@@ -39,11 +45,25 @@ branch
 
 ```rs
 let file = tokio::fs::File::open("facts.csv").await?;
-branch
+let imported = branch
     .import(CsvImporter::from(file))
     .perform(&operator)
     .await?;
+for left in &imported.left_out {
+    println!("left out: {left}");
+}
 ```
+
+What `export` wrote goes back in, but for what the space kept of itself: its
+revisions, delegations and assets. Those, a row that is no fact and a rule that
+does not read are in `left_out`, each with why.
+
+Where a file is refused, the import fails and writes nothing. Where nothing in it
+goes in, `imported.revision` is `None` and no commit is made.
+
+A relation of one value a subject may hold two, where two peers wrote it apart,
+and a space answers one of them. The file holds both and does not say which, so
+the copy may answer the other.
 
 ### Standalone usage without a repository
 

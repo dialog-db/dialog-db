@@ -209,8 +209,8 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
         (AUTHOR, OTHER, "(assert (person:ada :app/greeting \"x\"))"),
         (AUTHOR, OTHER, "(retract (person:ada :app/greeting \"x\"))"),
         (
-            "(claim :app/tag* :the demo.app/tag :as text)",
-            "(claim :app/tag* :the other.app/tag :as integer)",
+            "(claim :app/tag :the demo.app/tag :as text)",
+            "(claim :app/tag :the other.app/tag :as integer)",
             "(assert (person:ada :app/tag* \"x\"))",
         ),
         (
@@ -484,8 +484,7 @@ async fn it_reads_a_name_by_the_rules_of_its_form_alone() -> Result<()> {
 }
 
 /// A name one rule passes another by a relation of the author's, which that one
-/// compares, is the author's in what they expand to. The claim of the relation
-/// may be written with a star or without.
+/// compares, is the author's in what they expand to.
 #[dialog_common::test]
 async fn it_keeps_a_name_that_one_rule_passes_another() -> Result<()> {
     let passes = "(deduce {
@@ -494,18 +493,15 @@ async fn it_keeps_a_name_that_one_rule_passes_another() -> Result<()> {
     let reads = "(deduce {
       :when   #{(?f :syntax-form `(app/greet ?who ?text)) (?f :app/part* :app/greeting)}
       :assert #{(?f :syntax-expansion* `(assert (?who :app/greeting ?text)))}})";
-    for part in [":app/part*", ":app/part"] {
-        let part = format!("(claim {part} :the demo.app/part :as any)");
-        let space = Space::defined(&format!("{AUTHOR}\n{part}\n{passes}\n{reads}")).await?;
-        space
-            .run(&format!("{OTHER}\n(app/greet person:ada \"Hello\")"))
-            .await?;
-        assert_eq!(
-            space.held("demo.app/greeting").await?,
-            ["person:ada String(\"Hello\")"],
-            "{part}"
-        );
-    }
+    let part = "(claim :app/part :the demo.app/part :as any)";
+    let space = Space::defined(&format!("{AUTHOR}\n{part}\n{passes}\n{reads}")).await?;
+    space
+        .run(&format!("{OTHER}\n(app/greet person:ada \"Hello\")"))
+        .await?;
+    assert_eq!(
+        space.held("demo.app/greeting").await?,
+        ["person:ada String(\"Hello\")"]
+    );
     Ok(())
 }
 

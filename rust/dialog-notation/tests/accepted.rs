@@ -20,9 +20,9 @@ use session::Notebook;
 /// What the claims of every row's document declare.
 const CLAIMS: &str = r#"
 (claim :app/title :the demo.app/title :as text)
-(claim :app/tag* :the demo.app/tag :as text)
+(claim :app/tag :the demo.app/tag :as text)
 (claim :app/source :the demo.app/source :as text)
-(claim :app/label* :the demo.app/label :as {:name text})
+(claim :app/label :the demo.app/label :as {:name text})
 (claim :app/score :the demo.app/score :as integer)
 (claim :app/local-card :the demo.app/local-card :as {:state [:draft :published] :title text})
 (claim :app/page :the demo.app/page :as {:html any})"#;
@@ -161,7 +161,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "a view with a starred head: a view holds one page a subject",
-            r#"(claim :app/pages* :the demo.app/pages :as {:html any})
+            r#"(claim :app/pages :the demo.app/pages :as {:html any})
                (view/html (?p :app/pages* [:p ?t]) (?p :app/title ?t))"#,
             Then::Refused(
                 |error| matches!(error, Error::StarredView(relation) if relation.contains("app/pages*")),
@@ -294,7 +294,7 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
 (claim :message/n :the app.message/n :as integer)
 (claim :message/k :the app.message/k :as text)
 (claim :message/any :the app.message/any :as any)
-(claim :message/at* :the app.message.at :as {text text})
+(claim :message/at :the app.message.at :as {text text})
 (claim :message/score :the app.message/score :as float)"#;
     let mut notebook = Notebook::open().await?;
     notebook.submit(TYPES).await?;

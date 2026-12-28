@@ -14,7 +14,8 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
-use crate::primitive::QUOTE;
+use crate::phase::claim::respelled;
+use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{CONCEPT, Parameters, WHILE};
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
@@ -852,8 +853,8 @@ fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
     }
 }
 
-/// A warning on each form that writes a rule with the older word
-/// ([`older_word`]).
+/// A warning on each form that writes a rule with the older word, or a claim
+/// in an older way ([`older_word`]).
 fn older(checked: &mut Checked, trees: &[Syntax]) {
     for (at, tree) in trees.iter().enumerate() {
         let Some(mut diagnostic) = older_word(tree, at) else {
@@ -865,9 +866,20 @@ fn older(checked: &mut Checked, trees: &[Syntax]) {
 }
 
 /// The warning on `tree`, the form at `at`, where it writes a rule with the
-/// older word, `concept`, itself or in the template of a macro it defines: it is read as `(assert HEAD premise…)`, the same rule.
+/// older word, `concept`, or a claim in an older way, itself or in the
+/// template of a macro it defines: it is read as `(assert HEAD premise…)`, the
+/// same rule, or as the claim that names its parts.
 pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
-    let form = find(tree, |part| part.applies() == Some(CONCEPT))?;
+    let Some(form) = find(tree, |part| part.applies() == Some(CONCEPT)) else {
+        let now = older_claim(tree)?;
+        return Some(Diagnostic::warned(
+            Some(tree.clone()),
+            vec![Segment::Item(at)],
+            format!(
+                "this is an older way to write a claim: write `{now}`, which is the same claim"
+            ),
+        ));
+    };
     let premised = form.operand().is_some_and(Parameters::premised);
     let message = match premised {
         true => {
@@ -884,6 +896,51 @@ pub(crate) fn older_word(tree: &Syntax, at: usize) -> Option<Diagnostic> {
         vec![Segment::Item(at)],
         message.to_string(),
     ))
+}
+
+/// How the first claim `tree` writes in an older way is written now
+/// ([`respelled`]). A form that is a value, after a quote or a backtick, is
+/// that value as it is written, and so is a pattern a rule about syntax reads
+/// a form by: only the template of such a rule makes a claim, and what the
+/// template itself holds after a backtick is a value again.
+fn older_claim(tree: &Syntax) -> Option<Syntax> {
+    let reads = |part: &Syntax| {
+        part.as_label().map(|name| name.trim_end_matches('*')) == Some("syntax-form")
+    };
+    let templates = find(tree, reads).is_some();
+    let mut open = vec![(tree, templates)];
+    while let Some((part, template)) = open.pop() {
+        if let Some(now) = respelled(part) {
+            return Some(now);
+        }
+        match part {
+            _ if part.applies() == Some(QUOTE) => {}
+            _ if part.applies() == Some(QUASIQUOTE) && !template => {}
+            Syntax::Said(form, _) => open.push((form, template)),
+            Syntax::Application(_, operand) => {
+                // A backtick inside the template's own writes a value.
+                let template = template && part.applies() != Some(QUASIQUOTE);
+                open.extend(operand.terms.values().map(|part| (part, template)));
+                let items = operand.items.iter().enumerate();
+                let pattern = |at: usize| at > 0 && reads(&operand.items[at - 1]);
+                open.extend(
+                    items
+                        .rev()
+                        .filter(|(at, _)| !pattern(*at))
+                        .map(|(_, part)| (part, template)),
+                );
+            }
+            Syntax::Tuple(items) => {
+                open.extend(items.iter().rev().map(|part| (part, template)));
+            }
+            Syntax::Map(entries) => {
+                let parts = entries.iter().rev().flat_map(|(key, value)| [value, key]);
+                open.extend(parts.map(|part| (part, template)));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A warning on each rule that needs a command, `(assert (?item
@@ -2140,6 +2197,7 @@ mod tests {
             Error::FormLayer(..) => "form-layer",
             Error::InNoLayer(..) => "in-no-layer",
             Error::BangClaim(..) => "bang-claim",
+            Error::Unspelled(..) => "unspelled",
             Error::Contested(..) => "contested",
             Error::Misnamed(..) => "misnamed",
             Error::Disjoint(..) => "disjoint",
@@ -2251,9 +2309,9 @@ mod tests {
         let checked = check(
             &Analyzer::new()?,
             r#"(claim :todo/text :the xyz.todo/text :as text)
-               (claim :todo/state* :the xyz.todo/state :as [:open :done])
+               (claim :todo/state :the xyz.todo/state :as [:open :done])
                (claim :todo/list :the xyz.todo/list :as entity)
-               (claim :todo/card* :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
+               (claim :todo/card :the xyz.todo/card :as {:list entity :state [:done :open] :text text})
                (assert (?t :todo/card* {:text ?x :state ?s :list ?l})
                  (?t :todo/text ?x)
                  (?t :todo/state* ?s)
@@ -2510,8 +2568,8 @@ mod tests {
   (?t :todo/text ?x)
   (?t :todo/list ?l))
 
-(claim :list/items* :the xyz.list :as {position entity})
-(claim :list/entry* :the demo.list/entry :as {:item entity :key text})
+(claim :list/items :the xyz.list :as {position entity})
+(claim :list/entry :the demo.list/entry :as {:item entity :key text})
 (assert (?l :list/entry* {:key ?k :item ?i})
   (?l :list/items* {?k ?i}))
 ";
@@ -2818,7 +2876,7 @@ mod tests {
         let mut analyzer = Analyzer::new()?;
         let claims = check(
             &analyzer,
-            "(claim :c/v* :the xyz.c/v :as integer)
+            "(claim :c/v :the xyz.c/v :as integer)
              (claim :out/m :the xyz.out/m :as integer)",
         );
         assert!(
