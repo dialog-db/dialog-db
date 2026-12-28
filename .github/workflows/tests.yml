@@ -1,0 +1,131 @@
+on:
+  workflow_dispatch:
+  pull_request:
+    # The first three are what `pull_request` means without a list.
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    # The branches of test.yml, with the reasons given there.
+    branches:
+      - main
+      - patches/*
+      - feat/layered-todo-m1
+      - feat/notation-integration
+      - feat/m1.1
+
+name: 'Suites'
+
+concurrency:
+  # As in test.yml: each commit of an integration branch has its own group,
+  # and in a pull request a newer push replaces the run before it. So does
+  # marking a draft ready, whose own run had no tests in it.
+  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/layered-todo-m1' || github.ref == 'refs/heads/feat/notation-integration' || github.ref == 'refs/heads/feat/m1.1') && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/layered-todo-m1' && github.ref != 'refs/heads/feat/notation-integration' && github.ref != 'refs/heads/feat/m1.1' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # A draft runs the lints and both gates (test.yml), and its tests once it
+  # is marked ready. This says so among its checks, so that a draft with
+  # nothing red is not taken for a tested one. scripts/land.sh asks for the
+  # five test jobs by name.
+  untested:
+    name: 'Tests not run: this is a draft'
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft
+    runs-on: 'ubuntu-latest'
+    steps:
+      - run: |
+          echo "::notice::The tests of this commit have not run. They run once the pull request is marked ready, and on each push after that."
+
+  # Beside the lints and the gates, not after them. A run that waits for the
+  # lints before it starts a test cannot finish in less than a quarter of an
+  # hour plus the slowest configuration. A commit that fails a lint so spends
+  # runner time on tests whose result is not needed; that is the price of
+  # hearing about both sooner.
+  tests:
+    name: 'Tests'
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: 'ubuntu-latest'
+    # A newer merge into feat/notation-integration holds what the older ones
+    # brought, so its tests replace theirs, one configuration at a time. The
+    # gates are not in this group: each merge records the sweep that pull
+    # requests are compared with (scripts/ci/base-sweep.sh). Every other run,
+    # one started by hand too, has a group of its own here. GitHub does not
+    # promise the order: an older merge whose tests start later cancels a
+    # newer one's, which then have to be run again.
+    concurrency:
+      group: tests-${{ matrix.configuration }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' }}
+    strategy:
+      matrix:
+        configuration:
+          - 'test:native:debug'
+          - 'test:native:release'
+          - 'test:web:debug'
+          - 'test:web:release'
+          - 'test:cross:integration'
+    steps:
+      # NOTE: AppArmor became more restrictive in Ubuntu 24.04 and
+      # causes problems for Puppeteer when launching Chrome; it should
+      # be safe to disable it.
+      # SEE: https://github.com/NixOS/nixpkgs/issues/121694#issuecomment-2159420924
+      # SEE: https://github.com/actions/runner-images/issues/10015
+      - uses: cisagov/action-disable-apparmor@v1
+      - uses: actions/checkout@v4
+      # The action downloads a binary with `curl -L -o` and runs it, so a
+      # failed download (an error page saved as the binary) fails the job
+      # before anything is measured. It is tried once more when it fails.
+      - uses: wimpysworld/nothing-but-nix@687c797a730352432950c707ab493fcc951818d7 # v10; v11 and main put TMPDIR under /nix/tmp, which breaks the Nix installer
+        id: reclaim
+        continue-on-error: true
+        with:
+          root-safe-haven: '16384'
+      # Whatever the failed attempt left at the binary's path goes first.
+      - if: steps.reclaim.outcome == 'failure'
+        run: sudo rm -f /usr/bin/rmz
+      - uses: wimpysworld/nothing-but-nix@687c797a730352432950c707ab493fcc951818d7
+        if: steps.reclaim.outcome == 'failure'
+        with:
+          root-safe-haven: '16384'
+      - uses: cachix/install-nix-action@v31
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+      - uses: cachix/cachix-action@v16
+        with:
+          name: tonk-ops
+          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+          # Only main writes the cache: an upload must not fail a PR's
+          # checks, and an unmerged branch must not write what main reads.
+          skipPush: ${{ github.ref != 'refs/heads/main' }}
+      # The two largest test programs are compiled at the same time and want
+      # more memory together than the runner has (#1488). In the background:
+      # the disk has room only once nothing-but-nix is done with it.
+      - name: 'Add swap'
+        shell: bash
+        run: scripts/ci/swap.sh start
+      # TMPDIR and cargo's home live on the large /nix volume, not the
+      # root filesystem. nothing-but-nix leaves the root filesystem only
+      # root-safe-haven (16GB) of free space, which the test artifacts
+      # (test binaries, the shared wasm cache, browser profiles) can
+      # outgrow; the /nix volume has ~90GB of headroom.
+      #
+      # The archives are built in the sandbox and need no cargo home. The
+      # cross-target tests do: each builds its wasm side with cargo when
+      # it runs. nothing-but-nix keeps purging the runner in the
+      # background, and the last thing it deletes is $HOME/.cargo, cargo's
+      # default home (#638).
+      - name: 'Run test configuration'
+        shell: bash
+        run: |
+          sudo mkdir -p /nix/tmp /nix/cargo
+          sudo chmod 1777 /nix/tmp
+          sudo chown "$(id -u):$(id -g)" /nix/cargo
+          nix develop \
+            --accept-flake-config \
+            --set-env-var TMPDIR /nix/tmp \
+            --set-env-var CARGO_HOME /nix/cargo \
+            --command ${{ matrix.configuration }}
+      - name: 'Report memory and swap'
+        if: always()
+        shell: bash
+        run: scripts/ci/swap.sh report

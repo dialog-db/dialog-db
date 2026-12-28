@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Swap for the test jobs of .github/workflows/test.yml.
+# Swap for the test jobs of .github/workflows/tests.yml.
 #
 # The two largest test programs of the workspace are compiled at the same
 # time and want more memory together than the runner has: the compiler was
