@@ -160,6 +160,25 @@ Why: a definition is stored under a name made from its content, which says
 nothing to a person or an assistant who wants to change it. What they know is
 what it does.
 
+### Breaking: a branch fetches from the remote any of its handles connected
+
+[#2304](https://github.com/dialog-db/dialog-db/pull/2304), for [#2269](https://github.com/dialog-db/dialog-db/issues/2269).
+
+Every handle of a branch opened in one environment now shares one record of where the branch's blocks come from. Before, the handle opened last decided it alone, by what it had read when it was opened, and went on deciding after it was dropped.
+
+What this changes for you:
+
+- Open a branch twice, connect a remote and pull through the first handle, and reads and commits work through both. Before, they failed with "Block not found" wherever the pull had left blocks at the remote, until the branch was opened again.
+- A remote replaced or disconnected through one handle is replaced or disconnected for reads through all of them.
+- A handle's own view stays as it was: `pulls()`, `pushes()` and `upstreams()` answer what that handle last read, until it is refreshed.
+- `Cache` has one more field, `told`. Build one with `Cache::default()` in place of a literal.
+
+Why: which remote holds a block does not depend on which handle asks for it, and a handle dropped long ago should not decide it.
+
+#### Compatibility and migration
+
+- Nothing stored or sent changes. 0.5.0 has the fault: open the branch again there once the remote is connected, or start again.
+
 ### A missing value in a row is answered alike by every program
 
 [#2277](https://github.com/dialog-db/dialog-db/pull/2277), for [#2273](https://github.com/dialog-db/dialog-db/issues/2273).
