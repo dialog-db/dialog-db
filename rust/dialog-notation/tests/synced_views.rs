@@ -18,7 +18,7 @@ use dialog_notation::view::mount::Mount;
 use dialog_notation::view::policy::{Policies, Policy};
 use dialog_notation::view::shape::Subscription;
 use dialog_notation::{
-    Analyzer, Attribute, Checked, Error, Meta, Step, Syntax, answer, apply, check, read,
+    Analyzer, Attribute, Checked, Error, Meta, Step, Syntax, answer, apply, check, check_on, read,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
@@ -1082,5 +1082,250 @@ async fn it_stores_each_view_as_it_did() -> Result<()> {
         ],
         "{FORMAT}"
     );
+    Ok(())
+}
+
+/// A program that knows of `branch` alone: what its text does not claim is
+/// what the branch holds by that name.
+struct Asking<'a, E> {
+    branch: &'a Branch,
+    analyzer: Analyzer,
+    env: &'a E,
+}
+
+impl<'a, E: Writer> Asking<'a, E> {
+    fn new(branch: &'a Branch, env: &'a E) -> Result<Self> {
+        Ok(Asking {
+            branch,
+            analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
+            env,
+        })
+    }
+
+    async fn check(&self, text: &str) -> Result<Checked> {
+        let checked = check_on(&self.analyzer, self.branch, text, self.env).await?;
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{text}: {}", refused.message);
+        }
+        Ok(checked)
+    }
+
+    async fn write(&mut self, text: &str) -> Result<()> {
+        let checked = self.check(text).await?;
+        apply(&mut self.analyzer, self.branch, &checked, self.env).await?;
+        Ok(())
+    }
+
+    /// The rows `text`, a select of a view, answers, where it is drawn.
+    async fn drawn(&self, text: &str) -> Result<Vec<String>> {
+        let checked = self.check(text).await?;
+        if !matches!(checked.steps(), [Step::Subscribed(_)]) {
+            bail!("{text}: not drawn, {:?}", checked.diagnostics());
+        }
+        let mut rows = Vec::new();
+        for form in answer(self.branch, &checked, self.env).await.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.sort();
+        Ok(rows)
+    }
+}
+
+const TITLED: &str = "(concept :item/title :the app.item/title :as text)";
+const PAGE: &str = "(view/html (?i :item/page [:p ?t]) (?i :item/title ?t))";
+const PAGED: &str = "(select (i:1 :item/page {:html ?html}))";
+
+/// A view needs no claim: it brings one for its name, and that is stored with
+/// it, so a program that knows nothing but the branch asks for the view by its
+/// name and has it drawn, and shows it in a view of its own that is the rule it
+/// is for the author.
+#[dialog_common::test]
+async fn it_asks_for_a_stored_view_no_claim_declares() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut author = Asking::new(&origin.branch, &origin.writer)?;
+    author.write(TITLED).await?;
+    author.write(PAGE).await?;
+    author.write(r#"(assert (i:1 :item/title "Milk"))"#).await?;
+    let expected = author.drawn(PAGED).await?;
+    assert_eq!(expected.len(), 1);
+
+    let (env, branch) = origin.replica().await?;
+    let mut reader = Asking::new(&branch, &env)?;
+    assert_eq!(reader.drawn(PAGED).await?, expected);
+
+    let list = "(view/html (?i :item/box [:div ?p]) (?i :item/page {:html ?p}))";
+    let relation = "concept.item/box";
+    assert_eq!(
+        stored(&author.check(list).await?, relation)?,
+        stored(&reader.check(list).await?, relation)?
+    );
+    reader.write(list).await?;
+    let boxed = reader
+        .drawn("(select (i:1 :item/box {:html ?html}))")
+        .await?;
+    assert!(boxed[0].contains("Milk"), "{boxed:?}");
+    Ok(())
+}
+
+/// A member a view does not show is refused where the view is known by its
+/// stored claim as where it was written.
+#[dialog_common::test]
+async fn it_refuses_a_member_a_stored_view_does_not_show() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Asking::new(&branch, &env)?;
+    author.write(TITLED).await?;
+    author.write(PAGE).await?;
+    let reader = Asking::new(&branch, &env)?;
+    let text = "(select (?i :item/page {:htm ?html}))";
+    let refused = |checked: Checked| -> Vec<String> {
+        let refusals = checked.refusals();
+        refusals.map(|refused| refused.message.clone()).collect()
+    };
+    let theirs = refused(check_on(&author.analyzer, &branch, text, &env).await?);
+    let ours = refused(check_on(&reader.analyzer, &branch, text, &env).await?);
+    assert_eq!(theirs, ours);
+    assert!(!ours.is_empty());
+    Ok(())
+}
+
+/// A view's relation has no place for a fact, for a program that knows the
+/// view by its stored claim as for the one that wrote it.
+#[dialog_common::test]
+async fn it_refuses_a_fact_of_a_stored_views_relation() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Asking::new(&branch, &env)?;
+    author.write(TITLED).await?;
+    author.write(PAGE).await?;
+    let reader = Asking::new(&branch, &env)?;
+    for program in [&author, &reader] {
+        let text = r#"(assert (i:2 :item/page {:html "Eggs"}))"#;
+        let checked = check_on(&program.analyzer, &branch, text, &env).await?;
+        let refused: Vec<_> = checked
+            .refusals()
+            .filter_map(|said| said.refusal.as_ref())
+            .collect();
+        assert!(
+            matches!(refused.as_slice(), [Error::Derived(derived)] if derived.relation == ":item/page"),
+            "{refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The claim a view brought stands in the way of none an author writes, of
+/// whatever type: what that holds is asked by it, for the program that wrote it
+/// and for one that knows the branch alone. What it does not hold is still
+/// asked of the view.
+#[dialog_common::test]
+async fn it_asks_by_a_claim_of_another_type_written_after_the_view() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let whole = "(select (i:1 :item/page ?page))";
+    for (at, (written, asked, own)) in [
+        ("any", PAGED, true),
+        ("any", whole, true),
+        ("{:html any :note (option text)}", PAGED, true),
+        ("text", whole, false),
+        ("text", PAGED, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let branch = repo.branch(format!("b{at}")).open().perform(&env).await?;
+        let mut author = Asking::new(&branch, &env)?;
+        author.write(TITLED).await?;
+        author.write(PAGE).await?;
+        author.write(r#"(assert (i:1 :item/title "Milk"))"#).await?;
+        let mut other = Asking::new(&branch, &env)?;
+        let claim = format!("(concept :item/page :the app.item/page :as {written})");
+        other.write(&claim).await?;
+        match written {
+            "text" => other.write(r#"(assert (i:1 :item/page "Page"))"#).await?,
+            _ => other.write(PAGE).await?,
+        }
+        let reader = Asking::new(&branch, &env)?;
+        for program in [&other, &reader] {
+            let checked = program.check(asked).await?;
+            let mut rows = Vec::new();
+            for form in answer(&branch, &checked, &env).await.forms {
+                rows.extend(form.answered?.iter().map(ToString::to_string));
+            }
+            let shows = if own { "Milk" } else { "Page" };
+            assert!(
+                matches!(rows.as_slice(), [row] if row.contains(shows)),
+                "{written} {asked}: {rows:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A claim another program writes of the name later is what the name means to
+/// whoever reads both, and the view is of its relation once that program
+/// writes it.
+#[dialog_common::test]
+async fn it_asks_by_the_claim_written_after_the_view() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Asking::new(&branch, &env)?;
+    author.write(TITLED).await?;
+    author.write(PAGE).await?;
+    author.write(r#"(assert (i:1 :item/title "Milk"))"#).await?;
+    let mut other = Asking::new(&branch, &env)?;
+    other
+        .write(&format!(
+            "(concept :item/page :the app.item/page :as {{:html any}})\n{PAGE}"
+        ))
+        .await?;
+    let reader = Asking::new(&branch, &env)?;
+    let checked = reader.check(PAGED).await?;
+    let taken: Vec<_> = checked.taken().iter().map(|taken| &taken.claim).collect();
+    assert_eq!(taken.len(), 1, "{taken:?}");
+    assert!(taken[0].contains("app.item/page"), "{taken:?}");
+    assert_eq!(reader.drawn(PAGED).await?.len(), 1);
+    assert_eq!(reader.drawn(PAGED).await?, other.drawn(PAGED).await?);
+    // The program that wrote the view first goes on asking for its own.
+    assert_eq!(reader.drawn(PAGED).await?, author.drawn(PAGED).await?);
+    Ok(())
+}
+
+/// A count beside rows that send a command naming their item counts the
+/// titles of this list, for its author and for another program.
+#[dialog_common::test]
+async fn it_counts_beside_rows_that_name_their_item() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    author.write(FACTS).await?;
+    author
+        .write(r#"(assert (l:2 :list/name "Market")) (assert (i:3 :item/list l:2 :item/title "Nails"))"#)
+        .await?;
+    author
+        .write(
+            r#"(view/html (?l :list/view [:section [:p (count ?t)] [:nav ... (distinct [:a ?t])]
+                 [:ul ... (distinct [:li ?t [:button {:onclick (:item/check! {:item ?i})} "Done"]])]])
+               (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t))"#,
+        )
+        .await?;
+    let reader = Program::open(&branch, &env).await?;
+    for program in [&author, &reader] {
+        let (rows, drawn, said) = program
+            .ask("(select (l:2 :list/view {:html ?html}))")
+            .await?;
+        assert!(drawn && said.is_empty(), "{said:?}");
+        let [row] = rows.as_slice() else {
+            bail!("one list: {rows:?}");
+        };
+        assert!(
+            row.contains("[:p 1] [:nav [:a \"Nails\"]] [:ul [:li"),
+            "{row}"
+        );
+    }
     Ok(())
 }

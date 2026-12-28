@@ -41,7 +41,7 @@ It has the shape of the rules in the data model: a fact, and the conditions unde
 
 The row is a derived fact about the flour. Its value is a record with the markup under `:html`, which is where `view/html` puts it. No page exists yet, and nothing has been drawn. This is data, and any question or rule can read it.
 
-`view/html` does one more thing a plain rule would not: it checks the markup while the view is defined. An element that HTML does not have is refused there, with a message that names it, and so is an attribute a page must not be handed. A view needs no claim in the text that defines it, since `view/html` knows what its relation holds. Another device asks for it by a claim, which [Sharing the List](./sharing.md#what-arrives) adds.
+`view/html` does one more thing a plain rule would not: it checks the markup while the view is defined. An element that HTML does not have is refused there, with a message that names it, and so is an attribute a page must not be handed. A view needs no concept, since `view/html` knows what its relation holds. It brings one, which is stored beside it, so another device can ask for the view by its name.
 
 ## A handler is a fact
 
@@ -189,7 +189,7 @@ A view is a rule that concludes a tree. The view layer is whatever keeps a selec
 
 So the app is not a program that walks the data and paints it. It is the rules that say what follows from the groceries, three of them concluding markup, the effects that say what a request means, and a page that applies edits.
 
-A view is stored and synced as every rule is. A phone that never read Bob's text can ask for the list and draw it, once the view's relation has a [claim that travelled too](./sharing.md#what-arrives): the view layer finds the view among the synced facts, checks its markup and its handlers as it checks one written there, and draws it with the same edits. A view with markup the page does not allow is not drawn. The select still answers it, with a warning that says why.
+A view is stored and synced as every rule is. A phone that never read Bob's text can [ask for the list and draw it](./sharing.md#what-arrives): the view layer finds the view among the synced facts, checks its markup and its handlers as it checks one written there, and draws it with the same edits. A view with markup the page does not allow is not drawn. The select still answers it, with a warning that says why.
 
 So far there is one phone and one person. The next chapter brings in Alice.
 
