@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use dialog_corpus::{Entity, Relation, Value};
+use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::rule::write::Polarity;
 use dialog_query::selection::Standing;
 use dialog_query::{Any, Environment, EvaluationError, InductiveRule, Match, Planner, Term};
@@ -28,6 +29,8 @@ use super::{Install, WrittenHead, bind_seed, evaluation, written_heads};
 use crate::CommitError;
 use crate::repository::branch::session::{Composite, QueryEnv};
 use crate::repository::branch::transaction::succession::newest;
+use crate::repository::source::Unreadable;
+use crate::stack::durable::read_claims;
 
 /// What the state before what arrived is made of.
 #[derive(Clone, Copy)]
@@ -113,7 +116,7 @@ pub(super) async fn keep_newer(
     }
     if !newer.is_empty() {
         let about: BTreeSet<&Entity> = newer.iter().map(|(write, _)| &write.cell.1).collect();
-        let sides = sides(view, order.before);
+        let sides = sides(view, order.before).await?;
         let asked = sides
             .iter()
             .flat_map(|side| about.iter().map(move |of| concluded(rule, side, of)));
@@ -136,9 +139,13 @@ pub(super) async fn keep_newer(
 }
 
 /// The states a newer value may have been concluded over: this replica's
-/// without what arrived, and that of each head it was pulled from. The second
-/// has the durable layers as they stand here.
-fn sides<'a>(view: &QueryEnv<'a>, before: Before<'_>) -> Vec<QueryEnv<'a>> {
+/// without what arrived, and that of each head it was pulled from, whose tree
+/// says where the durable layers stood there. A layer whose tree there is not
+/// to be had fails the read that takes it, as one here does.
+async fn sides<'a>(
+    view: &QueryEnv<'a>,
+    before: Before<'_>,
+) -> Result<Vec<QueryEnv<'a>>, CommitError> {
     let Before {
         composite,
         stimulus,
@@ -147,17 +154,36 @@ fn sides<'a>(view: &QueryEnv<'a>, before: Before<'_>) -> Vec<QueryEnv<'a>> {
     } = before;
     let here = arrivals_undone(view, composite, stimulus.placed(arrived), dated);
     let mut sides = vec![here];
-    if let Some(line) = composite.sources.first()
-        && let Some(branch) = line.as_view().branch()
-    {
-        for head in branch.based().pulled() {
-            let mut there = composite.clone();
-            there.sources[0] = line.standing_at(head.clone());
-            there.memories.clear();
-            sides.push(view.recomposed(there, Vec::new()));
-        }
+    let Some(line) = composite.sources.first() else {
+        return Ok(sides);
+    };
+    let Some(branch) = line.as_view().branch() else {
+        return Ok(sides);
+    };
+    for head in branch.based().pulled() {
+        let mut there = composite.clone();
+        there.sources[0] = line.standing_at(Some(head.clone()));
+        there.memories.clear();
+        let layers = there.sources.iter_mut().zip(&composite.names);
+        let layers = layers.filter_map(|(source, name)| Some((source, name.as_ref()?)));
+        let moved = layers.map(async |(source, layer)| {
+            let archive = ArchiveScope::new(source.as_view().subject());
+            let claims = read_claims(&archive, &head.tree, layer, view.env()).await?;
+            *source = match claims.newest() {
+                Some(Err((claim, why))) => source.unread_at(Unreadable {
+                    layer: layer.clone(),
+                    tree: claim.tree.to_string(),
+                    reason: why.reason.clone(),
+                }),
+                Some(Ok(revision)) => source.standing_at(Some(revision.clone())),
+                None => source.standing_at(None),
+            };
+            Ok::<_, CommitError>(())
+        });
+        try_join_all(moved).await?;
+        sides.push(view.recomposed(there, Vec::new()));
     }
-    sides
+    Ok(sides)
 }
 
 /// What `rule` concludes about `of` over `view`, by the cell it writes it

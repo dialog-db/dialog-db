@@ -72,6 +72,11 @@ where
     upstream.perform(&into.operator).await?;
     let pull = into.branch.pull(Download::MinimalRanges);
     pull.perform(&into.operator).await?;
+    fire(into).await
+}
+
+/// Commit in `into` what fires what arrived.
+async fn fire<E: Writer>(into: &mut Notebook<E>) -> Result<()> {
     into.submit(r#"(assert (x:1 :g/other "next"))"#).await?;
     into.submit(r#"(retract (x:1 :g/other "next"))"#).await?;
     Ok(())
@@ -467,9 +472,12 @@ where
 /// Two replicas write apart, each what `written` gives it after as many other
 /// saves, then exchange what they hold until neither has news. Answers what
 /// `read` gives in the first after its first pull, and in both at the end.
+/// Where it `pushes`, the first pull is followed by a push, as a sync is, and
+/// what arrived fires only then.
 async fn apart<S: PeerSpace + 'static>(
     [ours, theirs]: [&mut Notebook<Peer<S, Session>>; 2],
     written: [(usize, &[&str]); 2],
+    pushes: bool,
     read: &str,
 ) -> Result<[Vec<String>; 3]>
 where
@@ -484,7 +492,17 @@ where
             side.submit(step).await?;
         }
     }
-    pull(ours, theirs).await?;
+    if pushes {
+        let upstream = ours.branch.set_upstream(&theirs.branch);
+        upstream.perform(&ours.operator).await?;
+        let pull = ours.branch.pull(Download::MinimalRanges);
+        pull.perform(&ours.operator).await?;
+        ours.branch.push().perform(&ours.operator).await?;
+        theirs.branch.refresh(&theirs.operator).await?;
+        fire(ours).await?;
+    } else {
+        pull(ours, theirs).await?;
+    }
     let first = rows(ours, read).await?;
     for _ in 0..2 {
         pull(theirs, ours).await?;
@@ -515,7 +533,7 @@ where
     for (what, rules) in [("stored", FILES), ("concluded", concluded), ("sent", sent)] {
         for newer in [true, false] {
             for filer_pulls in [true, false] {
-                for held in [true, false] {
+                for (held, pushes) in [(true, false), (false, false), (true, true)] {
                     let [adder, filer] = match held {
                         true => two(&operator, &repository, rules).await?,
                         false => [
@@ -529,15 +547,19 @@ where
                         false => ((4, adds), (0, files)),
                     };
                     let reads = match filer_pulls {
-                        true => apart([&mut filer, &mut adder], [filed, added], read).await?,
-                        false => apart([&mut adder, &mut filer], [added, filed], read).await?,
+                        true => {
+                            apart([&mut filer, &mut adder], [filed, added], pushes, read).await?
+                        }
+                        false => {
+                            apart([&mut adder, &mut filer], [added, filed], pushes, read).await?
+                        }
                     };
                     let aisle = if newer { "dairy" } else { "unsorted" };
                     let expected = vec![format!(r#"(item:1 :g/aisle "{aisle}")"#)];
                     if reads.iter().any(|read| *read != expected) {
                         wrong.push(format!(
                             "{what}, newer {newer}, filer pulls first {filer_pulls}, \
-                             filer held the effect {held}: {reads:?}"
+                             filer held the effect {held}, pushes {pushes}: {reads:?}"
                         ));
                     }
                 }
@@ -604,7 +626,7 @@ where
         ),
     ] {
         for saves in [[0, 0], [6, 0], [0, 6]] {
-            for turned in [false, true] {
+            for (turned, pushes) in [(false, false), (true, false), (false, true), (true, true)] {
                 let [mut theirs, mut ours] = two(&operator, &repository, rules).await?;
                 if let Some(first) = first {
                     theirs.submit(first).await?;
@@ -615,10 +637,10 @@ where
                     true => [(saves[0], there), (saves[1], here)],
                     false => [(saves[0], here), (saves[1], there)],
                 };
-                let reads = apart([&mut ours, &mut theirs], sides, read).await?;
+                let reads = apart([&mut ours, &mut theirs], sides, pushes, read).await?;
                 if reads.iter().any(|read| *read != [expected]) {
                     wrong.push(format!(
-                        "{what}, saves {saves:?}, turned {turned}: {reads:?}"
+                        "{what}, saves {saves:?}, turned {turned}, pushes {pushes}: {reads:?}"
                     ));
                 }
             }
@@ -698,7 +720,7 @@ where
         (concluded, "memory:a"),
         (beside, "memory:"),
     ];
-    let edited = [(false, "unsorted"), (true, "dairy")];
+    let edited = [("none", "unsorted"), ("there", "dairy"), ("here", "dairy")];
     for ((rules, held), (edits, expected)) in cases
         .into_iter()
         .flat_map(|case| edited.map(|edit| (case, edit)))
@@ -721,7 +743,7 @@ where
             layered(held, "app.g/name", "butter")?,
         )
         .await?;
-        if edits {
+        if edits == "there" {
             stacked(
                 &operator,
                 &theirs.branch,
@@ -729,12 +751,95 @@ where
             )
             .await?;
         }
+        if edits == "here" {
+            for save in ["1", "2", "3"] {
+                stacked(&operator, &ours.branch, layered(held, "app.g/other", save)?).await?;
+            }
+            let edit = layered(held, "app.g/aisle", "dairy")?;
+            stacked(&operator, &ours.branch, edit).await?;
+        }
         pull().await?;
         stacked(&operator, &ours.branch, layered(held, "app.g/other", "b")?).await?;
         let stack = ours.branch.stack().perform(&operator).await?;
         let held = aisles(&operator, &stack).await?;
         assert_eq!(held, [expected], "{rules}: edited: {edits}");
     }
+    Ok(())
+}
+
+/// A count over what a durable layer holds, stored in the layer: ours has two
+/// items, and the peer, which adds two and takes one back, says one last.
+async fn counts_in_a_layer<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let rules = r#"(assert (list:1 :g/items (count ?i) :in memory:a) (?i :g/tag "in" :in memory:a))
+        (effect (?l :g/items ?n :in memory:a) (assert (?l :g/total ?n :in memory:a)))"#;
+    let item = |at: usize, taken: bool| -> Result<Changes> {
+        let mut changes = Changes::new();
+        let (the, of) = ("app.g/tag".parse()?, format!("item:{at}").parse()?);
+        let (layer, is) = ("memory:a".parse()?, Value::String("in".into()));
+        match taken {
+            true => changes.dissociate_in(layer, the, of, is),
+            false => changes.associate_in(layer, the, of, is, Cardinality::Many),
+        }
+        Ok(changes)
+    };
+    let mut wrong = Vec::new();
+    for synced in [false, true] {
+        let theirs = replica(&operator, &repository, rules).await?;
+        let layer = LayerDeclaration::new("memory:a".parse()?, LayerType::Branch);
+        let stack = theirs.branch.stack().perform(&operator).await?;
+        stack.assert(layer).perform(&operator).await?;
+        theirs.branch.refresh(&operator).await?;
+        let ours = replica(&operator, &repository, "").await?;
+        let upstream = ours.branch.set_upstream(&theirs.branch);
+        upstream.perform(&operator).await?;
+        let pull = || ours.branch.pull(Download::MinimalRanges).perform(&operator);
+        pull().await?;
+        for at in [1, 2] {
+            stacked(&operator, &ours.branch, item(at, false)?).await?;
+        }
+        for save in ["1", "2", "3", "4", "5", "6"] {
+            let other = layered("memory:a", "app.g/other", save)?;
+            stacked(&operator, &theirs.branch, other).await?;
+        }
+        for (at, taken) in [(3, false), (4, false), (3, true)] {
+            stacked(&operator, &theirs.branch, item(at, taken)?).await?;
+        }
+        let stack = theirs.branch.stack().perform(&operator).await?;
+        assert_eq!(
+            held(&operator, &stack, "app.g/total").await?,
+            ["1"],
+            "alone"
+        );
+        if synced {
+            ours.branch.refresh(&operator).await?;
+            let stack = ours.branch.stack().perform(&operator).await?;
+            stack
+                .sync(Download::MinimalRanges)
+                .perform(&operator)
+                .await?;
+            ours.branch.refresh(&operator).await?;
+        } else {
+            pull().await?;
+        }
+        stacked(
+            &operator,
+            &ours.branch,
+            layered("memory:a", "app.g/other", "b")?,
+        )
+        .await?;
+        let stack = ours.branch.stack().perform(&operator).await?;
+        let total = held(&operator, &stack, "app.g/total").await?;
+        if total != ["3"] {
+            wrong.push(format!("synced {synced}: {total:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
 
@@ -746,21 +851,35 @@ async fn aisles<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
+    held(operator, stack, "app.g/aisle").await
+}
+
+/// The values a cell of `the` reads as through `stack`.
+async fn held<S: PeerSpace + 'static>(
+    operator: &Peer<S, Session>,
+    stack: &dialog_repository::Stack,
+    the: &str,
+) -> Result<Vec<String>>
+where
+    Peer<S, Session>: Writer,
+{
     use dialog_query::attribute::Relation as AttributeRelation;
     use dialog_query::query::Output as _;
     use dialog_query::{Any, AttributeQuery, Term};
-    let the = AttributeRelation::from("app.g/aisle".parse::<dialog_corpus::Relation>()?);
+    let the = AttributeRelation::from(the.parse::<dialog_corpus::Relation>()?);
     let query = AttributeQuery::new(
         Term::from(the),
         Term::<dialog_corpus::Entity>::var("of"),
         Term::<Any>::var("is"),
         Term::<Vec<u8>>::blank(),
-        None,
+        Some(dialog_corpus::Cardinality::One),
     );
     let reader = stack.query();
     let rows = reader.select(query).perform(operator).try_vec().await?;
     let text = |value: &Value| match value {
         Value::String(text) => text.clone(),
+        Value::SignedInt(number) => number.to_string(),
+        Value::UnsignedInt(number) => number.to_string(),
         other => format!("{other:?}"),
     };
     Ok(rows.iter().map(|row| text(row.is())).collect())
@@ -799,6 +918,9 @@ macro_rules! on_both_providers {
 }
 
 on_both_providers! {
+    counts_in_a_layer:
+        it_counts_in_a_layer_on_a_volatile_branch,
+        it_counts_in_a_layer_on_a_filesystem_branch;
     keeps_a_newer_edit:
         it_keeps_a_newer_edit_on_a_volatile_branch,
         it_keeps_a_newer_edit_on_a_filesystem_branch;

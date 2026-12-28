@@ -1596,6 +1596,11 @@ impl<'a> QueryEnv<'a> {
         Self::over(composite, self.overlay.clone(), self.env).with_layers(layers)
     }
 
+    /// The environment the reads perform over.
+    pub(crate) fn env(&self) -> &'a Erased<'a> {
+        self.env
+    }
+
     /// The staged layers this env reads above its lines.
     pub(crate) fn staged(&self) -> &[Staged] {
         &self.layers

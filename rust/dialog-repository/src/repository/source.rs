@@ -565,11 +565,22 @@ impl Source {
         }
     }
 
-    /// The line of this source pinned at `revision`.
-    pub(crate) fn standing_at(&self, revision: Revision) -> Self {
-        Source {
-            held: self.held.clone(),
-            revision: Some(revision),
+    /// The line of this source pinned at `revision`, or at the empty tree.
+    pub(crate) fn standing_at(&self, revision: Option<Revision>) -> Self {
+        let held = match &self.held {
+            Held::Unread(line) => Held::Snapshot(Arc::new(line.snapshot.clone())),
+            held => held.clone(),
+        };
+        Source { held, revision }
+    }
+
+    /// The durable layer this source is, standing at a tree that does not
+    /// read: see [`unreadable`](Self::unreadable).
+    pub(crate) fn unread_at(&self, unread: Unreadable) -> Self {
+        match &self.held {
+            Held::Unread(line) => Self::unreadable(line.snapshot.clone(), unread),
+            Held::Snapshot(line) => Self::unreadable(Snapshot::clone(line), unread),
+            Held::Branch(_) => self.clone(),
         }
     }
 
