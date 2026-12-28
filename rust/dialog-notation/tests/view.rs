@@ -4758,8 +4758,7 @@ fn it_refuses_a_row_told_only_by_what_may_be_missing() -> Result<()> {
         (cards, "show a member that is always there"),
         (
             fields,
-            "show a value that is always there, or add a premise that needs one of these, such as \
-             `(text ?note)`",
+            "show a value that is always there, or mark the whole row",
         ),
     ] {
         let refused = refusal(premises, row);

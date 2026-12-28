@@ -490,7 +490,6 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         return Vec::new();
     };
     let mut optional = BTreeSet::new();
-    optionally(tree, false, &mut optional, &mut BTreeSet::new());
     // A variable a read binds outside any `(option …)` has a value in
     // every row, whatever else reads it optional.
     let mut required = BTreeSet::new();
@@ -499,6 +498,7 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         .map(|operand| &operand.items[1..])
         .unwrap_or_default()
     {
+        optionally(premise, false, &mut optional, &mut BTreeSet::new());
         let binds = fact_parts(premise).is_some()
             || formula_parts(premise).is_some_and(|(_, name, _)| name != "=");
         if binds {

@@ -521,7 +521,7 @@ impl ShapeError {
             },
             ShapeError::Unmarked { variable, around } => ShapeError::Unmarked {
                 variable,
-                around: around.as_deref().map(&say),
+                around: around.as_deref().map(say),
             },
             ShapeError::Outermost(marked) => ShapeError::Outermost(say(&marked)),
             // A variable and a relation are shown as they are.
@@ -727,19 +727,20 @@ pub(crate) fn elided(
             let shared = again.contains(variable);
             // The page's own element shows it: the page has no row without
             // it, whatever else reads it.
-            if (shared || orders(&value, variable)) && !is_own(&value, variable) {
+            let own = !is_view(&value) && is_own(&value, variable);
+            if (shared || orders(&value, variable)) && !own {
                 let renamed = BTreeMap::from([(
                     variable.clone(),
                     Syntax::Variable(crate::syntax::tagged(variable, SHOWN)),
                 )]);
-                let (shown, touched) = Lift::of(variable, &renamed, to).taken(&value, true);
+                let (shown, touched) = Lift::of(variable, &renamed, to, &value).taken(&value, true);
                 if touched == Some(Touched::Repeated) || (shared && touched.is_some()) {
                     value = shown;
                     premises.extend(read.again(premise, &renamed));
                     continue;
                 }
             }
-            let (shown, touched) = Lift::of(variable, &none, to).taken(&value, true);
+            let (shown, touched) = Lift::of(variable, &none, to, &value).taken(&value, true);
             if touched.is_none() {
                 continue;
             }
@@ -760,7 +761,7 @@ pub(crate) fn elided(
 fn read_again(value: &Syntax, written: &[Syntax], to: For) -> BTreeSet<String> {
     let mut elements = Vec::new();
     let mut again = BTreeSet::new();
-    elements_of(value, true, to, &mut elements, &mut again);
+    elements_of(value, true, !is_view(value), to, &mut elements, &mut again);
     let mut read = BTreeSet::new();
     for (at, premise) in written.iter().enumerate() {
         for optional in Optional::of(premise) {
@@ -769,7 +770,7 @@ fn read_again(value: &Syntax, written: &[Syntax], to: For) -> BTreeSet<String> {
             let renamed = Syntax::Variable(crate::syntax::tagged(variable, SHOWN));
             let renamed = BTreeMap::from([(variable.clone(), renamed)]);
             let held = || {
-                let (rest, _) = Lift::of(variable, &renamed, to).taken(value, true);
+                let (rest, _) = Lift::of(variable, &renamed, to, value).taken(value, true);
                 names(&rest).contains(variable)
             };
             if optional.is_shared(at, written)
@@ -816,11 +817,13 @@ pub(crate) fn marked(tree: &Syntax) -> bool {
 
 /// What each element of `tree` that is taken shows, where `top` says that
 /// `tree` is the top of a layer, as [`Lift::taken`] finds them: each marked
-/// `(option …)`, and each outermost element of a layer. What a part that is no
-/// element needs is given in `parts` too.
+/// `(option …)`, and, where one that shows a variable `plain` is taken unmarked,
+/// each outermost element of a layer. What a part that is no element needs is
+/// given in `parts` too.
 fn elements_of(
     tree: &Syntax,
     top: bool,
+    plain: bool,
     to: For,
     into: &mut Vec<BTreeSet<String>>,
     parts: &mut BTreeSet<String>,
@@ -830,7 +833,7 @@ fn elements_of(
     }
     match tree {
         Syntax::Tuple(items) => {
-            for item in items.iter().skip(1).filter(|_| top) {
+            for item in items.iter().skip(1).filter(|_| top && plain) {
                 if matches!(item, Syntax::Tuple(_)) {
                     let names = names(item).into_iter();
                     into.push(names.filter(|name| shows(item, name)).collect());
@@ -847,9 +850,9 @@ fn elements_of(
                             }
                             into.push(needs.into_iter().collect());
                         }
-                        elements_of(held, false, to, into, parts);
+                        elements_of(held, false, plain, to, into, parts);
                     }
-                    None => elements_of(item, false, to, into, parts),
+                    None => elements_of(item, false, plain, to, into, parts),
                 }
             }
         }
@@ -863,9 +866,9 @@ fn elements_of(
                             parts.extend(needs.iter().cloned());
                             into.push(needs.into_iter().collect());
                         }
-                        elements_of(held, false, to, into, parts);
+                        elements_of(held, false, plain, to, into, parts);
                     }
-                    None => elements_of(entry, top, to, into, parts),
+                    None => elements_of(entry, top, plain, to, into, parts),
                 }
             }
         }
@@ -874,8 +877,8 @@ fn elements_of(
                 match crate::phase::option(item) {
                     // The row is left out whole, so what marks in it take
                     // is all that is taken.
-                    Some(held) => elements_of(held, false, to, into, parts),
-                    None => elements_of(item, true, to, into, parts),
+                    Some(held) => elements_of(held, false, plain, to, into, parts),
+                    None => elements_of(item, true, plain, to, into, parts),
                 }
             }
         }
@@ -960,14 +963,14 @@ fn plain(
         // How many there are of what may be missing is a number.
         _ if spread::Gather::of(tree).is_some() || crate::phase::is_data(tree) => Ok(()),
         _ if is_repeat(tree) => match spread::parts(tree) {
-            Some((row, _)) => plain(row, missing, None),
+            Some((row, _)) => plain(row, missing, Some(row)),
             None => Ok(()),
         },
         Syntax::Tuple(items) => items.iter().enumerate().try_for_each(|(at, item)| {
             let around = match item {
                 Syntax::Tuple(_) if at > 0 => Some(item),
-                // Text of a page's or a row's own element: one inside it
-                // could be left out.
+                // Text of the page's own element: one inside it could be left
+                // out.
                 Syntax::Variable(name) if around.is_none() && missing.contains(name) => {
                     return Err(ShapeError::Unmarked {
                         variable: name.clone(),
@@ -1038,10 +1041,11 @@ fn nameless(tree: &Syntax, read: &[Optional]) -> Option<ShapeError> {
             .collect();
         if !shown.is_empty() && found.len() == shown.len() {
             let instead = if found.iter().all(|read| read.member.is_some()) {
-                "show a member that is always there"
+                "show a member that is always there, or mark the whole row, `... (distinct (option \
+                 [:li ?note]))`"
             } else {
-                "show a value that is always there, or add a premise that needs one of these, \
-                 such as `(text ?note)`"
+                "show a value that is always there, or mark the whole row, `... (distinct (option \
+                 [:li ?note]))`"
             };
             return Some(ShapeError::Nameless {
                 row: spread::said(tree),
@@ -1360,6 +1364,9 @@ fn laid(tree: &Syntax, to: For) -> Syntax {
     let unmarked = |part: &Syntax, member: bool| match crate::phase::option(part) {
         Some(held) => {
             let kept = match held {
+                // Of nothing that may be missing.
+                Syntax::Constant(_) => false,
+                Syntax::Tuple(_) if crate::view::markup::needs(held).is_empty() => false,
                 Syntax::Variable(_) => member || to == For::Page,
                 // Taken already, a member's.
                 held if spread::is_lifted(held) => true,
@@ -1417,14 +1424,23 @@ struct Lift<'l> {
     /// What names it where it is shown.
     renamed: &'l BTreeMap<String, Syntax>,
     to: For,
+    /// Whether it is taken out of markup, where what is left out is marked
+    /// and a variable that stands plainly outside every mark is always there.
+    markup: bool,
 }
 
 impl<'l> Lift<'l> {
-    fn of(variable: &'l str, renamed: &'l BTreeMap<String, Syntax>, to: For) -> Self {
+    fn of(
+        variable: &'l str,
+        renamed: &'l BTreeMap<String, Syntax>,
+        to: For,
+        value: &Syntax,
+    ) -> Self {
         Self {
             variable,
             renamed,
             to,
+            markup: is_view(value),
         }
     }
 
@@ -1455,8 +1471,9 @@ impl<'l> Lift<'l> {
         if let Syntax::Application(_, operand) = item
             && spread::is_lifted(item)
         {
-            let shown =
-                shows(item, self.variable) || operand.items.iter().any(|row| self.needed_by(row));
+            // What is marked further in is left out by itself.
+            let shown = operand.items.iter().any(|row| self.needed_by(row))
+                || (!self.markup && shows(item, self.variable));
             return shown.then(|| filled(item, self.renamed));
         }
         let held = crate::phase::option(item).filter(|held| self.needed_by(held))?;
@@ -1513,7 +1530,7 @@ impl<'l> Lift<'l> {
             }
             // The layer's own element shows it: the layer has no row
             // without it, and nothing in it is repeated.
-            Syntax::Tuple(_) if top && is_own(tree, self.variable) => {
+            Syntax::Tuple(_) if !self.markup && top && is_own(tree, self.variable) => {
                 return (filled(tree, self.renamed), Some(Touched::Own));
             }
             Syntax::Tuple(items) => Syntax::Tuple(
@@ -1527,7 +1544,8 @@ impl<'l> Lift<'l> {
                         }
                         // An element of its layer that shows nothing of it
                         // may hold the rows that do.
-                        if top
+                        if !self.markup
+                            && top
                             && index > 0
                             && matches!(item, Syntax::Tuple(_))
                             && shows(item, self.variable)

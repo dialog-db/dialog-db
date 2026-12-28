@@ -28,6 +28,7 @@ const CLAIMS: &str = r#"
 (concept :item/name :the app.item/name :as text)
 (concept :item/note :the app.item/note :as (option text))
 (concept :item/unit :the app.item/unit :as (option text))
+(concept :item/tag :the app.item/tag :as text)
 (concept :item/line :the app.item/line :as {:html any})
 (concept :item/set :the app.item/set :as {:item entity :note (option text)})
 (concept :item/need :the app.item/need :as {:item entity :note text})
@@ -36,8 +37,8 @@ const CLAIMS: &str = r#"
 /// Milk has a note and a unit, and eggs have neither.
 const FACTS: &str = r#"
 (assert (l:1 :list/name "Groceries" :list/item* i:1 :list/item* i:2))
-(assert (i:1 :item/name "Milk" :item/note "oat" :item/unit "cup"))
-(assert (i:2 :item/name "Eggs"))
+(assert (i:1 :item/name "Milk" :item/note "oat" :item/unit "cup" :item/tag* "a"))
+(assert (i:2 :item/name "Eggs" :item/tag* "b"))
 "#;
 
 /// The premises that read an item of a list and its note.
@@ -360,6 +361,89 @@ async fn it_reads_marks_in_marks_and_in_a_view_placed_in_another() -> Result<()>
     .await
 }
 
+/// What one mark needs leaves out nothing around it that is not marked,
+/// whatever order the conditions stand in: an element that holds a marked value
+/// beside a mark that needs that value and another, as text, an attribute, a
+/// handler and a list in it. A mark around a constant leaves nothing out.
+#[dialog_common::test]
+async fn it_keeps_an_element_around_marks_in_every_order_of_the_conditions() -> Result<()> {
+    let read = "(?l :list/name _) (?l :list/item* ?i) (?i :item/name ?name)";
+    let [note, unit] = [
+        "(?i :item/note (option ?note))",
+        "(?i :item/unit (option ?unit))",
+    ];
+    let mut cases = Vec::new();
+    for premises in [
+        format!("{read} {note} {unit}"),
+        format!("{unit} {read} {note}"),
+        format!("{unit} {note} {read}"),
+    ] {
+        cases.extend([
+            (
+                "[:li ?name [:u (option ?note) (option [:i ?note ?unit])]]",
+                premises.clone(),
+                [
+                    "<li>Milk<u>oat<i>oatcup</i></u></li>",
+                    "<li>Eggs<u>rye</u></li>",
+                ],
+                "<li>Eggs<u></u></li>",
+            ),
+            (
+                r#"[:li ?name [:u {:title (option ["t " ?note])} "x" (option [:i ?unit ?note])]]"#,
+                premises.clone(),
+                [
+                    r#"<li>Milk<u title="t oat">x<i>cupoat</i></u></li>"#,
+                    r#"<li>Eggs<u title="t rye">x</u></li>"#,
+                ],
+                "<li>Eggs<u>x</u></li>",
+            ),
+            (
+                "[:li ?name [:u {:onclick (option (:item/need! {:item ?i :note ?note}))} \
+                 (option [:i ?note ?unit])]]",
+                premises.clone(),
+                ["<li>Milk<u><i>oatcup</i></u></li>", "<li>Eggs<u></u></li>"],
+                "<li>Eggs<u></u></li>",
+            ),
+            (
+                "[:li ?name [:u (option [:b ?note ?unit]) \
+                 [:q ... (distinct [:em ?tag (option ?note)])]]]",
+                format!("{premises} (?i :item/tag* ?tag)"),
+                [
+                    "<li>Milk<u><b>oatcup</b><q><em>aoat</em></q></u></li>",
+                    "<li>Eggs<u><q><em>brye</em></q></u></li>",
+                ],
+                "<li>Eggs<u><q><em>b</em></q></u></li>",
+            ),
+            (
+                "[:li {:title (option \"x\")} (option [:i ?name (option [:b ?note ?unit])]) \
+                 (option ?note)]",
+                premises,
+                [
+                    r#"<li title="x"><i>Milk<b>oatcup</b></i>oat</li>"#,
+                    r#"<li title="x"><i>Eggs</i>rye</li>"#,
+                ],
+                r#"<li title="x"><i>Eggs</i></li>"#,
+            ),
+        ]);
+    }
+    drawn(&cases).await?;
+
+    // The select says a constant as it is.
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    author.write(FACTS).await?;
+    let markup = r#"[:li {:title (option "x") :class (option ["a" "b"])} ?name]"#;
+    author.write(&listed(0, markup, READ)).await?;
+    let told = author
+        .ask("(select (l:1 :list/view-0 {:html ?page}))")
+        .await?;
+    assert_eq!(told.len(), 1);
+    assert!(!told[0].contains("option"), "{told:?}");
+    Ok(())
+}
+
 /// A row that is marked is left out whole, and its list stays: a mark further
 /// in is about its own part there too. A row that is not left out keeps its
 /// element.
@@ -494,8 +578,16 @@ async fn it_refuses_what_may_be_missing_shown_plainly() -> Result<()> {
             "[:b ?note]",
             Some("(option [:b ?note])"),
         ),
-        ("[:li ?name ?note]", "?note", Some("(option [:span ?note])")),
-        ("[:li {:title ?note} ?name]", "?note", None),
+        (
+            "[:li ?name ?note]",
+            "[:li ?name ?note]",
+            Some("(option [:li ?name ?note])"),
+        ),
+        (
+            "[:li {:title ?note} ?name]",
+            "[:li {:title ?note} ?name]",
+            Some("(option [:li {:title ?note} ?name])"),
+        ),
         (
             r#"[:li {:title ["with " ?note]} ?name]"#,
             r#"["with " ?note]"#,
@@ -512,6 +604,11 @@ async fn it_refuses_what_may_be_missing_shown_plainly() -> Result<()> {
             bail!("{markup}: {refused:?}");
         };
         assert_eq!((variable.as_str(), around.as_deref()), ("note", marked));
+        assert!(
+            refused
+                .as_ref()
+                .is_some_and(|said| said.to_string().contains("(option ?note)"))
+        );
         let alone = markup.replace("?note", "(option ?note)");
         let around = marked.map(|marked| markup.replace(plain, marked));
         for instead in [Some(alone), around].into_iter().flatten() {
@@ -559,5 +656,26 @@ async fn it_refuses_a_mark_that_leaves_nothing_to_draw() -> Result<()> {
             if command == "item/need!" && field == "note" && variable == "note"),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// A handler that is marked says nothing of what another sends: the item, the
+/// subject of every condition, is there for both.
+#[dialog_common::test]
+async fn it_takes_a_marked_handler_beside_one_that_is_not() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let program = Program::open(&branch, &env).await?;
+    for shared in [
+        "[:i {:onclick (option (:item/need! {:item ?i :note ?note}))} \"share\"]",
+        "(option [:i {:onclick (:item/need! {:item ?i :note ?note})} \"share\"])",
+    ] {
+        let markup = format!(
+            "[:li ?name [:b {{:onclick (:item/set! {{:item ?i :note (option ?note)}})}} \"clear\"] {shared}]"
+        );
+        let refused = program.refused(&listed(0, &markup, READ)).await?;
+        assert!(refused.is_none(), "{markup}: {refused:?}");
+    }
     Ok(())
 }
