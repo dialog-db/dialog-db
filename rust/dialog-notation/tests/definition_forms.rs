@@ -235,7 +235,7 @@ async fn it_gives_each_kind_of_definition_as_a_form_that_saves_and_finds_it() ->
     // has nothing to say of how a claim is written.
     for (_, form) in &all {
         let checked = check_on(&Analyzer::new()?, desk.branch, form, desk.operator).await?;
-        if form.starts_with("(concept") {
+        if form.trim_start_matches('(').starts_with("concept ") {
             assert_eq!(checked.diagnostics().len(), 0, "{form}");
         }
         desk.submit(form).await?;
@@ -369,7 +369,7 @@ async fn it_answers_the_others_where_one_fits_in_too_many_ways() -> Result<()> {
     assert_eq!(found.len(), 2);
     assert_eq!(
         desk.found("?form").await?.len(),
-        desk.found("`(concept ... _)").await?.len() + 2
+        desk.found("`(concept _ :the _ ... _)").await?.len() + 2
     );
     Ok(())
 }

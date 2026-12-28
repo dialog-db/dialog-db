@@ -412,6 +412,43 @@ fn it_refuses_a_rule_that_is_no_rule() -> Result<()> {
     Ok(())
 }
 
+/// A pattern for stored definitions is written in the words of today: one in an
+/// older word would find nothing, and is refused.
+#[dialog_common::test]
+fn it_refuses_a_search_in_an_older_word() -> Result<()> {
+    let search = |form: &str| format!("(select (?def :syntax `{form}))");
+    for older in [
+        "(effect (_ :grocery/buy! _) ... _)",
+        "(assert (_ :grocery/open _) ... _)",
+        "(claim _ ... _)",
+    ] {
+        let error = refused(&search(older))?;
+        assert!(matches!(error, Error::Unsupported(_)), "{older}: {error:?}");
+    }
+    for today in [
+        "(rule (_ :grocery/buy! _) ... _)",
+        "(rule (deduce (_ :grocery/open _)) ... _)",
+    ] {
+        assert_eq!(checked(&search(today))?.refusals().count(), 0, "{today}");
+    }
+    Ok(())
+}
+
+/// A pattern that says a name is refused with the claim to ask for it by, and
+/// that claim is accepted as it is given.
+#[dialog_common::test]
+fn it_gives_a_claim_that_works_for_a_name_in_a_search() -> Result<()> {
+    const CLAIM: &str = "(concept :meta/name :the dialog.meta/name :as any)";
+    let named = "(select (?def :syntax `(rule (_ :grocery/buy! _) @name :x/buys ... _)))";
+    let error = refused(named)?;
+    assert!(
+        matches!(&error, Error::Unsupported(why) if why.contains(CLAIM)),
+        "{error:?}"
+    );
+    assert_eq!(checked(CLAIM)?.refusals().count(), 0);
+    Ok(())
+}
+
 /// Where the `deduce` stands among the parts says nothing, and several are
 /// as many rules, each the one it is written alone.
 #[dialog_common::test]
