@@ -13,6 +13,7 @@ use serde_json::{Value as Json, json};
 use super::*;
 use crate::placement::session_layer;
 use crate::rules::error::set_aside_attr;
+use crate::rules::source_attr;
 
 const TAG: &str = "doc/tag";
 const COPY: &str = "doc/copy";
@@ -521,35 +522,90 @@ async fn it_ends_the_report_of_a_long_ring_whichever_rule_is_withdrawn() -> Resu
     Ok(())
 }
 
-/// A ring that the primary and the layer both hold, on a replica that has
-/// fetched of the layer what names the rules and not their bodies, and has
-/// lost the remote. A firing reads a body from the primary, so the value that
-/// turns the ring lands and one rule is set aside, as where the primary alone
-/// holds them.
+/// A ring that the primary and the layer both hold, on a replica that holds of
+/// the layer what names the rules and not their bodies, and whose remote does
+/// not answer. A firing reads a body from the primary, so the value that turns
+/// the ring lands and one rule is set aside, as where the primary alone holds
+/// them.
 async fn turns_offline<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
-    let (a, mut b) = pair(replicas);
+    let (a, _) = pair(replicas);
     let ring = [turns("w", "v")?, turns("v", "w")?];
     a.commit(rules(&ring)).await?;
-    // Bodies enough that the ring's stand in blocks of their own.
+    // Enough of others that the bodies stand in blocks of their own.
     let others: Vec<InductiveRule> = (0..200)
         .map(|at| copies(&format!("doc.many/n{at}"), &format!("doc.copied/n{at}")))
         .collect::<Result<_>>()?;
     let mut layered = rules(&ring);
     layered.merge(rules(&others));
     a.commit(layered.into_layer(notes())).await?;
-    a.sync(Download::QueriedRanges).await?;
-    b.sync(Download::QueriedRanges).await?;
-    // Asks which rules a tag may fire, of the primary and of the layer, and
-    // turns nothing.
-    b.commit(value("x")).await?;
-    b.offline().await?;
-    let layer = b.stack.pointed(&notes()).expect("the layer has a tree");
-    let root = Blake3Hash::from(*layer.tree.hash());
-    let whole = reachable_blocks(&b.operator, b.stack.primary().of(), once(root)).await;
-    assert!(whole.is_err(), "the replica holds the layer whole");
 
-    b.commit(value("w")).await?;
-    assert_eq!(b.aside().len(), 1);
+    let open = async |env: &Failing<_>| -> Result<_> {
+        let branch = a.repository.branch("main").open().perform(env).await?;
+        Ok(branch.stack().perform(env).await?)
+    };
+    // What a write that turns nothing reads, and what a read of a body does.
+    let recording = Failing::new(a.operator.clone());
+    let _ = open(&recording)
+        .await?
+        .transaction()
+        .assert(value("x"))
+        .commit()
+        .perform(&recording)
+        .await?;
+    let common = recording.asked();
+    let body = |rule: &InductiveRule| {
+        AttributeQuery::from(
+            Term::<QueryRelation>::from(QueryRelation::from(source_attr()))
+                .of(Term::from(rule.this()))
+                .is(Term::<Vec<u8>>::var("body")),
+        )
+        .with_layer(Term::Constant(Value::Entity(notes())))
+    };
+    let failing = Failing::new(a.operator.clone());
+    for rule in &ring {
+        let recording = Failing::new(a.operator.clone());
+        let stack = open(&recording).await?;
+        let found: Vec<dialog_query::Claim> = stack
+            .query()
+            .select(body(rule))
+            .perform(&recording)
+            .try_vec()
+            .await?;
+        assert_eq!(found.len(), 1, "the layer holds the rule");
+        for block in recording.asked().difference(&common) {
+            failing.fault(block.clone(), Fault::Away);
+        }
+    }
+    let stack = open(&failing).await?;
+    for rule in &ring {
+        let read: Result<Vec<dialog_query::Claim>, _> = stack
+            .query()
+            .select(body(rule))
+            .perform(&failing)
+            .try_vec()
+            .await;
+        assert!(
+            read.is_err(),
+            "the replica holds the layer's body: {read:?}"
+        );
+    }
+
+    stack
+        .transaction()
+        .assert(value("w"))
+        .commit()
+        .publish()
+        .perform(&failing)
+        .await?;
+    let own = stack.layer(&session_layer()).expect("its own layer");
+    let own = own.ephemeral().expect("a session layer");
+    let aside: BTreeSet<Entity> = own
+        .scan(&Selector::new().the(set_aside_attr()))
+        .into_iter()
+        .map(|fact| fact.of)
+        .collect();
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert!(ring.iter().any(|rule| aside.contains(&rule.this())));
     Ok(())
 }
 

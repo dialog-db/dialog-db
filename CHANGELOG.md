@@ -1381,6 +1381,9 @@ What this changes for you:
   whose rounds do not settle, is refused, `CommitError::InductionDivergence`,
   and nothing is written: the rule would be the one set aside. Before, the other
   rule was set aside for that commit alone.
+- In Rust, `CommitError::InductionDivergence` holds a `Divergence`: the rounds
+  that ran, the rule the commit installs, and those it fires that fire it. It
+  held the rounds alone, and its text names the rules now.
 - A commit may run more than 16 rounds where more than eight rules derive: twice
   as many as there are rules. A long chain of rules that ends is no longer taken
   for one that does not.
