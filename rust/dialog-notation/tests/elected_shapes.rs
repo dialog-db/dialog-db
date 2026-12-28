@@ -53,7 +53,7 @@ const SETS: &[&str] = &[
 ];
 const RUNS: &[&str] = &[
     "(?t :k/e [... {:a ?x}])",
-    "(?t :k/e [... {:a (integer ?x)}])",
+    "(?t :k/e [... {:a _}])",
     "(?t :k/e ?v) (?v = [... {:a ?x}])",
     "(?t :k/e ?v) (?v = [{:a 4} ... {:a ?x}])",
 ];
