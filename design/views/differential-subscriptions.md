@@ -288,7 +288,8 @@ and what is refused:
    `it_refuses_a_view_it_cannot_shape_and_writes_nothing`, by variant).
 10. A shaped rule that places another's value calls it (§3.8). Any other
    read of a shaped rule's value reads what it is stored as (§3.12), as a
-   read of any relation does. A shaped rule that reads its own value is refused as `Recursive`. Two rules of
+   read of any relation does. A shaped rule that reads its own value is
+   refused as `Recursive`. Two rules of
    one document that keep one relation as a shape are refused as
    `Redefined`. A rule of a later document supersedes the one kept, as a
    notebook defined again does, and is warned of; the same rule again is

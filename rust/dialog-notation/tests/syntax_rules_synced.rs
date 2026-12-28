@@ -2815,3 +2815,75 @@ async fn it_answers_by_a_stored_rule_whose_text_is_now_refused() -> Result<()> {
     }
     Ok(())
 }
+
+/// A peer may store a fact of a rule under a `dialog.rule/` name that this
+/// release does not know, a later release's say, or a report that this
+/// release answers and does not store. The rule still works, and is still
+/// retracted by its entity and by the command it reads. What this release
+/// does not know stays, and nothing else of the rule does.
+#[dialog_common::test]
+async fn it_retracts_a_definition_that_a_peer_said_something_unknown_of() -> Result<()> {
+    const TOGGLE: &str = "(claim (:x/toggle {:item entity}) :demo.x/toggle)
+(claim :x/log :the demo.x/log :as text)";
+    const EFFECT: &str =
+        "(effect (_ :x/toggle! {:item ?i}) @name :x/flip (assert (?i :x/log \"on\")))";
+    let unknown = "dialog.rule/of-a-later-release";
+    let said = [unknown, "dialog.rule/invalid", "dialog.rule/set-aside"];
+
+    for (defines, by_command) in [(EFFECT, false), (EFFECT, true), (GREET, false)] {
+        let (env, peer) = test_session_with_peer().await;
+        let space = peer.space(unique_name("said-of-a-rule")).create();
+        let branch = space
+            .perform(&env)
+            .await?
+            .branch("main")
+            .open()
+            .perform(&env)
+            .await?;
+        let mut analyzer = Analyzer::new()?;
+        let text = format!("{TOGGLE}\n{CLAIM}\n{GREETING}\n{defines}");
+        let (_, applied) = run(&mut analyzer, &branch, &text, &env).await?;
+        let made = applied.report.forms.iter().flat_map(|form| &form.did);
+        let rule = made
+            .filter_map(|did| match did {
+                Did::Installed(_, Some(rule)) => Some(rule.clone()),
+                _ => None,
+            })
+            .next_back()
+            .expect("the document defines one");
+        let facts = said
+            .iter()
+            .map(|the| Ok((the.parse::<Relation>()?, Value::String("said".into()))))
+            .collect::<Result<Vec<_>>>()?;
+        arrive(&branch, &rule, facts, &env).await?;
+
+        let mut other = Analyzer::new()?;
+        run(&mut other, &branch, TOGGLE, &env).await?;
+        if defines == EFFECT {
+            run(&mut other, &branch, "(:x/toggle! {:item item:1})", &env).await?;
+            assert_eq!(
+                held(&branch, "demo.x/log", &env).await?.len(),
+                1,
+                "it fires"
+            );
+        }
+
+        let retracts = match by_command {
+            true => "(retract (effect :x/toggle! @name :x/flip))".to_string(),
+            false => format!("(retract {rule})"),
+        };
+        run(&mut other, &branch, &retracts, &env).await?;
+        let of = Selector::new().of(rule.clone());
+        let left = branch.claims().select(of).perform(&env).await?;
+        let left: Vec<_> = left.try_collect().await?;
+        let mut names = Vec::new();
+        for fact in left {
+            names.push(fact.to_owned()?.the.to_string());
+        }
+        // `dialog.rule/invalid` is answered, never stored by this release:
+        // one that a peer stored is as unknown as the first.
+        names.sort();
+        assert_eq!(names, ["dialog.rule/invalid", unknown], "{retracts}");
+    }
+    Ok(())
+}
