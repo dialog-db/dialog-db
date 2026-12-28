@@ -290,6 +290,44 @@ async fn it_draws_a_view_another_program_stored() -> Result<()> {
     draws_a_stored_view(&branch, &env).await
 }
 
+/// A row whose record leaves a member out is a row all the same, without
+/// what shows the member, in the program that wrote the view and in one that
+/// reads it from the branch.
+#[dialog_common::test]
+async fn it_draws_rows_of_a_member_that_may_be_missing() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    author
+        .write("(claim :list/cards :the app.list/cards :as {:n (option text) :t text})")
+        .await?;
+    author.write(FACTS).await?;
+    author
+        .write(
+            r#"
+(assert (l:1 :list/cards* {:t "Milk" :n "two"}))
+(assert (l:1 :list/cards* {:t "Eggs"}))
+(view/html (?l :list/view [:ul ... #{[:li ?t [:b ?n]]}])
+  (?l :list/name _) (?l :list/cards* {:n (option ?n) :t ?t}))
+"#,
+        )
+        .await?;
+    let reader = Program::open(&branch, &env).await?;
+    for program in [&author, &reader] {
+        let (rows, drawn, said) = program.ask(SHOWN).await?;
+        assert!(drawn, "{said:?}");
+        let [row] = rows.as_slice() else {
+            bail!("{rows:?}");
+        };
+        assert!(
+            row.contains(r#"[:ul [:li "Eggs"] [:li "Milk" [:b "two"]]]"#),
+            "{row}"
+        );
+    }
+    Ok(())
+}
+
 /// On the filesystem provider; see the volatile one for the web.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
