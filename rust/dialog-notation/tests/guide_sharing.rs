@@ -14,31 +14,31 @@ use session::Notebook;
 
 /// What names the app's relations: the claims.
 const CLAIMS: &str = r#"
-(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done :the demo.grocery/done :as boolean)
-(claim :grocery/tag :the demo.grocery/tag :as text)
-(claim :grocery/shop :the demo.grocery/shop :as entity)
-(claim :shop/name :the demo.shop/name :as text)
-(claim :grocery/item :the demo.grocery/item
+(concept :grocery/name :the demo.grocery/name :as text)
+(concept :grocery/done :the demo.grocery/done :as boolean)
+(concept :grocery/tag :the demo.grocery/tag :as text)
+(concept :grocery/shop :the demo.grocery/shop :as entity)
+(concept :shop/name :the demo.shop/name :as text)
+(concept :grocery/item :the demo.grocery/item
   :as {:name text :shop text :done boolean})
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
-(claim :grocery/add :the demo.grocery/add :as {:name text :shop entity})
+(concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(concept :grocery/add :the demo.grocery/add :as {:name text :shop entity})
 "#;
 
 /// The rule and the effects, which Bob's phone alone is given as text.
 const RULES: &str = r#"
-(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+(rule (deduce (?item :grocery/item {:name ?name :shop ?where :done ?done}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
   ({:source ?ticked :fallback false} coalesce ?done))
 
-(effect (_ :grocery/toggle! {:item ?item})
+(rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 
-(effect (?item :grocery/add! {:name ?name :shop ?shop})
+(rule (?item :grocery/add! {:name ?name :shop ?shop})
   (assert (?item :grocery/name ?name :grocery/shop ?shop :grocery/done false)))
 "#;
 
@@ -122,6 +122,58 @@ async fn it_brings_the_claims() -> Result<()> {
         lines.push(rows);
     }
     assert_eq!(lines, [vec![BREAD, FLOUR], vec![], vec![BOUGHT, FLOUR]]);
+    Ok(())
+}
+
+/// The views arrive as well, cut down here to their rows: a replica that
+/// was given no text asks for the page by its name and is answered its
+/// markup, by the claims Bob wrote of the views' relations or, where he wrote
+/// none, by those the views brought.
+#[dialog_common::test]
+async fn it_brings_the_views_and_their_names() -> Result<()> {
+    let claims = r#"
+(concept :grocery/row :the demo.grocery/row :as {:html any})
+(concept :shop/list :the demo.shop/list :as {:html any})
+(concept :grocery/page :the demo.grocery/page :as {:html any})
+"#;
+    let views = r#"
+(view/html (?item :grocery/row [:li
+                                [:input {:type "checkbox" :checked ?done
+                                         :onchange (:grocery/toggle! {:item ?item})}]
+                                ?name])
+  (?item :grocery/item {:name ?name :done ?done}))
+
+(view/html (?shop :shop/list [:section [:h2 ?where] [:ul ... (distinct ?row)]])
+  (?shop :shop/name ?where)
+  (?item :grocery/shop ?shop)
+  (?item :grocery/row {:html ?row}))
+
+(view/html (app:grocery :grocery/page [:main [:h1 "Groceries"] ... (distinct ?list)])
+  (?shop :shop/list {:html ?list}))
+"#;
+    let select = "(select (app:grocery :grocery/page {:html ?page}))";
+    for claimed in [false, true] {
+        let (mut bob, mut alice) = Notebook::open_two().await?;
+        for text in [CLAIMS, RULES, LIST] {
+            run(&mut bob, text).await?;
+        }
+        if claimed {
+            run(&mut bob, claims).await?;
+        }
+        run(&mut bob, views).await?;
+        pull(&mut alice, &bob).await?;
+        let mut analyzer = Analyzer::new()?;
+        let checked = check_on(&analyzer, &alice.branch, select, &alice.operator).await?;
+        let applied = apply(&mut analyzer, &alice.branch, &checked, &alice.operator).await?;
+        let mut rows = Vec::new();
+        for form in applied.answers.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        assert!(
+            matches!(rows.as_slice(), [drawn] if drawn.contains("\"Rye bread\"") && drawn.contains("\"Flour\"")),
+            "{rows:?}"
+        );
+    }
     Ok(())
 }
 

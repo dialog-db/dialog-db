@@ -19,17 +19,17 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :a/t :the xyz.a/t :as text)
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/b :the xyz.a/b :as boolean)
-(claim :a/s :the xyz.a/s :as text)
-(claim :a/m* :the xyz.a/m :as text)
-(claim :b/t :the xyz.b/t :as text)
-(claim :c/t :the xyz.c/n :as text)
-(claim :c/n :the xyz.c/t :as natural)
-(claim :c/title :the xyz.c/ttl :as text)
-(claim :d/t :the xyz.s/t :as text)
-(claim :e/t :the xyz.s/u :as natural)"#;
+(concept :a/t :the xyz.a/t :as text)
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/b :the xyz.a/b :as boolean)
+(concept :a/s :the xyz.a/s :as text)
+(concept :a/m :the xyz.a/m :as text)
+(concept :b/t :the xyz.b/t :as text)
+(concept :c/t :the xyz.c/n :as text)
+(concept :c/n :the xyz.c/t :as natural)
+(concept :c/title :the xyz.c/ttl :as text)
+(concept :d/t :the xyz.s/t :as text)
+(concept :e/t :the xyz.s/u :as natural)"#;
 
 /// z:1 has a text and a natural; z:2 a text only.
 const FACTS: &str = r#"
@@ -252,7 +252,9 @@ fn it_refuses_a_select_that_says_not_which_subjects_to_list() -> Result<()> {
 async fn it_answers_a_tie_whose_first_read_may_be_missing_beside_a_peers_number() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit("(claim :a/n8 :the xyz.a/n8 :as natural8) (claim :a/n :the xyz.a/n :as natural)")
+        .submit(
+            "(concept :a/n8 :the xyz.a/n8 :as natural8) (concept :a/n :the xyz.a/n :as natural)",
+        )
         .await?;
     notebook
         .submit(

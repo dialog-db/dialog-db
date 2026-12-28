@@ -49,7 +49,7 @@ pub enum Binding<'t> {
 impl Binding<'_> {
     /// The binding owning what it took, each tree it borrowed copied:
     /// what outlives the tree matched.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "repository"))]
     pub fn into_owned(self) -> Binding<'static> {
         let owned = |tree: Cow<'_, Syntax>| Cow::Owned(tree.into_owned());
         match self {
@@ -86,6 +86,15 @@ pub(crate) fn rest_of(part: &Syntax) -> Option<&Syntax> {
         }
         _ => None,
     }
+}
+
+/// What `pattern` says a form holds as it is written, where it quotes what a
+/// pattern reads otherwise: `'_` is a `_` in the form, and `'... form` a `...`
+/// with that form after it. Any other quote in a pattern is a quote in the
+/// form.
+pub(crate) fn as_written(pattern: &Syntax) -> Option<&Syntax> {
+    let held = crate::phase::wrapped(pattern, crate::primitive::QUOTE)?;
+    (*held == Syntax::Blank || dots(held) || rest_of(held).is_some()).then_some(held)
 }
 
 /// `... form` as the one node it is read as ([`rest_of`]).
@@ -1060,7 +1069,7 @@ pub(crate) fn called(tree: Syntax) -> Syntax {
 /// when the tree does not have the pattern's shape.
 ///
 /// - A variable takes any one tree, and the same tree wherever it
-///   recurs. `_` takes anything.
+///   recurs. `_` takes anything, and `'_` a `_` alone ([`as_written`]).
 /// - Parts match in order and in number; `... p` takes
 ///   any number of them, each matching `p`, and `...` alone is `... _`.
 /// - A set, `#{…}`, matches a set: each pattern before or after `...`
@@ -1108,6 +1117,9 @@ pub fn matches_in<'t>(
     // reaches, past a head that does not fit, burns nothing.
     if !burn(1 + leaf(pattern)) {
         return None;
+    }
+    if let Some(written) = as_written(pattern) {
+        return same(tree, written)?.then_some(bindings);
     }
     match pattern {
         // What a variable takes is bound where it stands: nothing of it
@@ -2352,10 +2364,10 @@ mod tests {
     /// map gives them back, a map as its keys.
     #[test]
     fn it_takes_the_attributes_after_a_head_as_a_run_of_entries() {
-        let pattern = "(assert ?head ... {?key ?value} ... ?premise)";
+        let pattern = "(rule (deduce ?head) ... {?key ?value} ... ?premise)";
         assert_eq!(
             rewrite(
-                "(assert (?i :a 1) :name :x/y :doc \"d\" (p ?i) (q ?i))",
+                "(rule (deduce (?i :a 1)) :name :x/y :doc \"d\" (p ?i) (q ?i))",
                 pattern,
                 "(out {:when #{... ?premise} :head ?head ... {?key ?value}})"
             )
@@ -2365,7 +2377,7 @@ mod tests {
         // None of either, and a run given back.
         assert_eq!(
             rewrite(
-                "(assert (?i :a 1))",
+                "(rule (deduce (?i :a 1)))",
                 pattern,
                 "(out ?head ... {?key ?value} ... ?premise)"
             )
@@ -2374,7 +2386,7 @@ mod tests {
         );
         assert_eq!(
             rewrite(
-                "(assert (?i :a 1) :name :x/y (p ?i))",
+                "(rule (deduce (?i :a 1)) :name :x/y (p ?i))",
                 pattern,
                 "(out ?head ... {?key ?value} ... ?premise)"
             )
@@ -2385,7 +2397,7 @@ mod tests {
         // takes it, as it takes anything that is no keyword.
         assert_eq!(
             rewrite(
-                "(assert (?i :a 1) :name)",
+                "(rule (deduce (?i :a 1)) :name)",
                 pattern,
                 "(out [... ?key] [... ?premise])"
             )
@@ -2394,7 +2406,7 @@ mod tests {
         );
         assert_eq!(
             rewrite(
-                "(assert (?i :a 1) \"x\" :name :y)",
+                "(rule (deduce (?i :a 1)) \"x\" :name :y)",
                 pattern,
                 "(out [... ?key] [... ?premise])"
             )

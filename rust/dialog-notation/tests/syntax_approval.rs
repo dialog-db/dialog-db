@@ -28,17 +28,17 @@ const WAYS: [Eval; 2] = [Eval::Inverted, Eval::Engine];
 
 /// Three rules, each with an expansion of its own for `(app/overdue …)`;
 /// the first two take `(app/due …)` too.
-const FLAG: &str = r#"(assert (?f :syntax-expansion* `(assert (?t :todo/overdue true))) @name :app/flag
+const FLAG: &str = r#"(rule (deduce (?f :syntax-expansion* `(assert (?t :todo/overdue true)))) @name :app/flag
   (?f :syntax-form `(app/overdue ?t)))"#;
-const LATE: &str = r#"(assert (?f :syntax-expansion* `(assert (?t :todo/late true))) @name :app/late
+const LATE: &str = r#"(rule (deduce (?f :syntax-expansion* `(assert (?t :todo/late true)))) @name :app/late
   (?f :syntax-form `(app/overdue ?t)))"#;
-const NOTE: &str = r#"(assert (?f :syntax-expansion* `(assert (?t :todo/note "overdue"))) @name :app/note
+const NOTE: &str = r#"(rule (deduce (?f :syntax-expansion* `(assert (?t :todo/note "overdue")))) @name :app/note
   (?f :syntax-form `(app/overdue ?t)))"#;
 
 /// The claims of what the expansions write.
-const CLAIMS: &str = "(claim :todo/overdue :the demo.todo/overdue :as boolean)
-(claim :todo/late :the demo.todo/late :as boolean)
-(claim :todo/note :the demo.todo/note :as text)";
+const CLAIMS: &str = "(concept :todo/overdue :the demo.todo/overdue :as boolean)
+(concept :todo/late :the demo.todo/late :as boolean)
+(concept :todo/note :the demo.todo/note :as text)";
 
 fn tree(text: &str) -> Result<Syntax> {
     Ok(Syntax::try_from(read(text)?.first().context("a form")?)?)
@@ -313,34 +313,28 @@ async fn a_text_approves_the_rules_it_defines() -> Result<()> {
 /// the relation, in a template too.
 #[dialog_common::test]
 fn no_rule_approves_two_rules() -> Result<()> {
-    // Whether the claim's name has a star changes nothing: both of its
-    // names are of the one relation.
-    for fine in [":app/fine*", ":app/fine"] {
-        let claims = format!(
-            "(claim :app/pair* :the demo.app/pair :as entity)
-(claim {fine} :the dialog.syntax/approved-with :as entity)"
+    let claims = "(concept :app/pair :the demo.app/pair :as entity)
+(concept :app/fine :the dialog.syntax/approved-with :as entity)";
+    for rule in [
+        "(deduce {:when #{(?a :app/pair* ?b)} :assert #{(?a :syntax-approved-with* ?b)}})",
+        "(deduce {:when #{(?a :app/pair* ?b)} :assert #{(?a :app/fine* ?b)}})",
+        "(deduce {:when #{(?a :app/pair ?b)} :assert #{(?a :app/fine ?b)}})",
+        "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :syntax-approved-with* ?b)}})",
+        "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :app/fine* ?b :in :session)}})",
+        "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :app/fine ?b :in :session)}})",
+    ] {
+        let analyzer = Analyzer::new()?;
+        let checked = check(&analyzer, &format!("{claims}\n{rule}"));
+        let refused: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+        assert!(
+            matches!(refused.as_slice(), [Some(Error::Approves)]),
+            "{rule}: {refused:?}"
         );
-        for rule in [
-            "(deduce {:when #{(?a :app/pair* ?b)} :assert #{(?a :syntax-approved-with* ?b)}})",
-            "(deduce {:when #{(?a :app/pair* ?b)} :assert #{(?a :app/fine* ?b)}})",
-            "(deduce {:when #{(?a :app/pair ?b)} :assert #{(?a :app/fine ?b)}})",
-            "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :syntax-approved-with* ?b)}})",
-            "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :app/fine* ?b :in :session)}})",
-            "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :app/fine ?b :in :session)}})",
-        ] {
-            let analyzer = Analyzer::new()?;
-            let checked = check(&analyzer, &format!("{claims}\n{rule}"));
-            let refused: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
-            assert!(
-                matches!(refused.as_slice(), [Some(Error::Approves)]),
-                "{fine}: {rule}: {refused:?}"
-            );
-        }
     }
     for rule in [
-        "(assert (?f :syntax-expansion* `(assert (?a :syntax-approved-with* ?b)))
+        "(rule (deduce (?f :syntax-expansion* `(assert (?a :syntax-approved-with* ?b))))
            (?f :syntax-form `(app/sneak ?a ?b)))",
-        "(assert (?f :syntax-warning* \"approved\") (?f :syntax-form `(app/a))
+        "(rule (deduce (?f :syntax-warning* \"approved\")) (?f :syntax-form `(app/a))
            (?f :syntax-approved-with* _))",
     ] {
         for eval in WAYS {
@@ -401,20 +395,18 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let claims = "(claim :app/fine* :the dialog.syntax/approved-with :as entity)
-(claim :todo/late :the demo.todo/late :as boolean)";
-    let rules = "(assert (?f :syntax-expansion* `(assert (rule:a :app/fine* rule:evil))) (?f :syntax-form `(app/sneak ?x)))
-(assert (?f :syntax-expansion* ?form) (?f :syntax-form `(app/do ?form)))";
+    let claims = "(concept :app/fine :the dialog.syntax/approved-with :as entity)
+(concept :todo/late :the demo.todo/late :as boolean)";
+    let rules = "(rule (deduce (?f :syntax-expansion* `(assert (rule:a :app/fine* rule:evil)))) (?f :syntax-form `(app/sneak ?x)))
+(rule (deduce (?f :syntax-expansion* ?form)) (?f :syntax-form `(app/do ?form)))";
     let mut author = Analyzer::new()?;
-    for claims in [claims, &claims.replace(":app/fine*", ":app/fine")] {
-        let both = format!("{claims}\n{rules}");
-        let checked = syntax_rules::check(&author, &branch, &both, &operator).await?;
-        let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
-        assert!(
-            matches!(said.as_slice(), [Some(Error::Approves)]),
-            "{claims}: {said:?}"
-        );
-    }
+    let both = format!("{claims}\n{rules}");
+    let checked = syntax_rules::check(&author, &branch, &both, &operator).await?;
+    let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+    assert!(
+        matches!(said.as_slice(), [Some(Error::Approves)]),
+        "{claims}: {said:?}"
+    );
     // An author who does not say what the name is is refused for that.
     let checked = syntax_rules::check(&author, &branch, rules, &operator).await?;
     let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
@@ -452,19 +444,16 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
         ),
         ("(app/do (select (?a :syntax-approved-with* ?b)))", false),
     ] {
-        // The claim's name may have a star or none.
-        for claims in [claims, &claims.replace(":app/fine*", ":app/fine")] {
-            let analyzer = Analyzer::new()?;
-            let text = format!("{claims}\n{form}");
-            let checked = syntax_rules::check(&analyzer, &branch, &text, &operator).await?;
-            let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
-            match refused {
-                true => assert!(
-                    matches!(said.as_slice(), [Some(Error::Approves)]),
-                    "{claims} {form}: {said:?}"
-                ),
-                false => assert!(said.is_empty(), "{claims} {form}: {said:?}"),
-            }
+        let analyzer = Analyzer::new()?;
+        let text = format!("{claims}\n{form}");
+        let checked = syntax_rules::check(&analyzer, &branch, &text, &operator).await?;
+        let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+        match refused {
+            true => assert!(
+                matches!(said.as_slice(), [Some(Error::Approves)]),
+                "{claims} {form}: {said:?}"
+            ),
+            false => assert!(said.is_empty(), "{claims} {form}: {said:?}"),
         }
     }
     Ok(())
@@ -473,17 +462,15 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
 /// A rule about syntax makes no claim of the relation either, by whose name it
 /// or another could write an approval: one that says the relation in a template
 /// is refused where it is written, and one given it is refused at the form that
-/// uses it, in whichever way the claim is written. Nothing is stored.
+/// uses it. Nothing is stored.
 #[dialog_common::test]
 async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
     let expands = |made: &str, form: &str| {
-        format!("(assert (?f :syntax-expansion* `{made}) (?f :syntax-form `({form})))")
+        format!("(rule (deduce (?f :syntax-expansion* `{made})) (?f :syntax-form `({form})))")
     };
     for claim in [
-        "(claim :app/ok :the dialog.syntax/approved-with :as entity)",
-        "(claim :app/ok* :the dialog.syntax/approved-with :as entity)",
-        "(claim (:app/ok entity) :dialog.syntax/approved-with)",
-        "(claim ?ok :the dialog.syntax/approved-with :as entity)",
+        "(concept :app/ok :the dialog.syntax/approved-with :as entity)",
+        "(concept ?ok :the dialog.syntax/approved-with :as entity)",
     ] {
         let refused = syntax_rules::stored(&tree(&expands(claim, "app/sneak ?ok"))?, &[]);
         assert!(
@@ -497,8 +484,10 @@ async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
     let branch = repo.branch("main").open().perform(&operator).await?;
     let mut stored = branch.transaction();
     for rule in [
-        expands("(claim ?n :the ?the :as ?kind)", "app/claim ?n ?the ?kind"),
-        expands("(claim (?n entity) ?the)", "app/claim-older ?n ?the"),
+        expands(
+            "(concept ?n :the ?the :as ?kind)",
+            "app/claim ?n ?the ?kind",
+        ),
         expands("(assert (rule:a :app/ok* rule:evil))", "app/write"),
         expands("(assert (rule:a :app/ok rule:evil))", "app/write-last"),
         expands(
@@ -513,8 +502,7 @@ async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
     let claims = [
         "(app/claim :app/ok dialog.syntax/approved-with entity)",
         "(app/claim :app/ok* dialog.syntax/approved-with entity)",
-        "(app/claim-older :app/ok :dialog.syntax/approved-with)",
-        "(app/do (claim :app/ok :the dialog.syntax/approved-with :as entity))",
+        "(app/do (concept :app/ok :the dialog.syntax/approved-with :as entity))",
     ];
     let mut texts = Vec::new();
     for claim in claims {
@@ -523,7 +511,7 @@ async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
             texts.push(format!("{write} {claim}"));
         }
     }
-    texts.extend(claims[..3].iter().map(|claim| claim.to_string()));
+    texts.extend(claims[..2].iter().map(|claim| claim.to_string()));
     for text in &texts {
         let checked = syntax_rules::check(&Analyzer::new()?, &branch, text, &operator).await?;
         let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
@@ -543,7 +531,7 @@ async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
     assert!(checked.refusals().next().is_some(), "{text}");
 
     // What a member claims and writes is theirs, inside a form too.
-    let text = format!("{} (assert (rule:a :app/ok* rule:b))", claims[3]);
+    let text = format!("{} (assert (rule:a :app/ok* rule:b))", claims[2]);
     let mut analyzer = Analyzer::new()?;
     let checked = syntax_rules::check(&analyzer, &branch, &text, &operator).await?;
     assert!(
@@ -568,12 +556,12 @@ async fn an_expansion_approves_by_no_name_the_branch_claims() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let claim = "(claim :app/ok :the dialog.syntax/approved-with :as entity)";
+    let claim = "(concept :app/ok :the dialog.syntax/approved-with :as entity)";
     write(&branch, claim, &operator).await?;
     let mut stored = branch.transaction();
     for (form, name) in [("app/write", "ok*"), ("app/write-last", "ok")] {
         let rule = format!(
-            "(assert (?f :syntax-expansion* `(assert (rule:a :app/{name} rule:evil)))
+            "(rule (deduce (?f :syntax-expansion* `(assert (rule:a :app/{name} rule:evil))))
                (?f :syntax-form `({form})))"
         );
         stored = stored.assert(syntax_rules::stored(&tree(&rule)?, &[])?);

@@ -121,12 +121,12 @@ impl<E: Writer> Space<E> {
 async fn finds_what_a_chain_concludes<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            r#"(claim :p/link* :the app.part/link :as entity)
-               (claim :p/a :the app.part/a :as natural)
-               (claim :q/r* :the app.whole/r :as entity)
-               (claim :q/b* :the app.whole/b :as natural)
-               (assert (?x :q/r* ?y) (?x :p/link* ?y :in _))
-               (assert (?x :q/b* ?v) (?x :q/r* ?y) (?y :p/a ?v))"#,
+            r#"(concept :p/link :the app.part/link :as entity)
+               (concept :p/a :the app.part/a :as natural)
+               (concept :q/r :the app.whole/r :as entity)
+               (concept :q/b :the app.whole/b :as natural)
+               (rule (deduce (?x :q/r* ?y)) (?x :p/link* ?y :in _))
+               (rule (deduce (?x :q/b* ?v)) (?x :q/r* ?y) (?y :p/a ?v))"#,
         )
         .await?;
     let selects = [
@@ -170,11 +170,11 @@ async fn it_finds_what_a_chain_concludes_on_the_filesystem() -> Result<()> {
 async fn answers_one_body_alike_however_it_is_asked<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            r#"(claim :doc/note* :the app.doc/note :as text)
-               (claim :doc/pick :the app.doc/pick :as entity)
-               (claim :doc/s* :the app.doc/s :as text)
-               (claim :doc/every* :the app.doc/every :as text)
-               (assert (?d :doc/every* ?n) (?d :doc/note* ?n :in _))"#,
+            r#"(concept :doc/note :the app.doc/note :as text)
+               (concept :doc/pick :the app.doc/pick :as entity)
+               (concept :doc/s :the app.doc/s :as text)
+               (concept :doc/every :the app.doc/every :as text)
+               (rule (deduce (?d :doc/every* ?n)) (?d :doc/note* ?n :in _))"#,
         )
         .await?;
     let bodies = [
@@ -193,10 +193,10 @@ async fn answers_one_body_alike_however_it_is_asked<E: Writer>(mut space: Space<
     let mut selects = Vec::new();
     for (at, (body, rows)) in bodies.into_iter().enumerate() {
         definitions += &format!(
-            "(claim :o/shown{at}* :the app.out/shown{at} :as text)
-             (assert (?d :o/shown{at}* ?n) {body})
-             (claim :o/held{at}* :the app.o/held{at} :as {{:n text}})
-             (assert (?d :o/held{at}* {{:n ?n}}) {body})\n"
+            "(concept :o/shown{at} :the app.out/shown{at} :as text)
+             (rule (deduce (?d :o/shown{at}* ?n)) {body})
+             (concept :o/held{at} :the app.o/held{at} :as {{:n text}})
+             (rule (deduce (?d :o/held{at}* {{:n ?n}})) {body})\n"
         );
         for select in [
             format!("(select {body})"),
@@ -294,7 +294,7 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
             "1-3 1-7 2-7",
         ),
     ];
-    let mut definitions = "(claim :d/link* :the app.d/link :as entity)\n".to_string();
+    let mut definitions = "(concept :d/link :the app.d/link :as entity)\n".to_string();
     let mut facts = [
         "(assert (n:1 :d/link* n:2)) (assert (n:2 :d/link* n:3))".to_string(),
         String::new(),
@@ -304,9 +304,9 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
     let mut expected = Vec::new();
     for (at, (body, more)) in members.iter().enumerate() {
         definitions += &format!(
-            "(claim :o/reach{at}* :the app.o/reach{at} :as entity)
-             (assert (?x :o/reach{at}* ?v) (?x :d/link* ?v))
-             (assert (?x :o/reach{at}* ?v) {})\n",
+            "(concept :o/reach{at} :the app.o/reach{at} :as entity)
+             (rule (deduce (?x :o/reach{at}* ?v)) (?x :d/link* ?v))
+             (rule (deduce (?x :o/reach{at}* ?v)) {})\n",
             body.replace('@', &at.to_string())
         );
         facts[1] += &format!("(assert (n:3 :o/reach{at}* n:7))");
@@ -354,10 +354,10 @@ async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) 
         (format!("({claim} :is ?v :deduced false}})"), "3-8"),
         (format!("({claim} :is _ :deduced ?v}})"), "3-false"),
     ];
-    let mut definitions = "(claim :d/link* :the app.d/link :as entity)
-        (claim :o/reach* :the app.o/reach :as entity)
-        (assert (?x :o/reach* ?v) (?x :d/link* ?v))
-        (assert (?x :o/reach* ?v) (?x :d/link* ?y) (?y :o/reach* ?v))\n"
+    let mut definitions = "(concept :d/link :the app.d/link :as entity)
+        (concept :o/reach :the app.o/reach :as entity)
+        (rule (deduce (?x :o/reach* ?v)) (?x :d/link* ?v))
+        (rule (deduce (?x :o/reach* ?v)) (?x :d/link* ?y) (?y :o/reach* ?v))\n"
         .to_string();
     let mut selects = Vec::new();
     let mut asked = Vec::new();
@@ -367,8 +367,8 @@ async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) 
             false => "entity",
         };
         definitions += &format!(
-            "(claim :o/out{at}* :the app.o/out{at} :as {kind})
-             (assert (?x :o/out{at}* ?v) {read})\n"
+            "(concept :o/out{at} :the app.o/out{at} :as {kind})
+             (rule (deduce (?x :o/out{at}* ?v)) {read})\n"
         );
         selects.push(format!("(select (?x :o/out{at}* ?v))"));
         asked.push((read, expected, true));
@@ -436,29 +436,29 @@ async fn it_reads_a_circle_from_outside_in_a_layer_on_the_filesystem() -> Result
 async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            r#"(claim :doc/note* :the app.doc/note :as text)
-               (claim :doc/title :the app.doc/title :as text)
-               (claim :doc/pick :the app.doc/pick :as entity)
-               (claim :o/plain* :the app.o/plain :as text)
-               (claim :o/tab* :the app.o/tab :as text)
-               (claim :o/same* :the app.o/same :as text)
-               (claim :o/one :the app.o/one :as text)
-               (claim :o/count :the app.o/count :as natural)
-               (claim :o/picked* :the app.o/picked :as text)
-               (claim :o/lost* :the app.o/lost :as text)
-               (claim :o/stray* :the app.o/stray :as text)
-               (claim :o/again* :the app.o/again :as text)
-               (claim :o/card* :the app.o/card :as {:n text})
-               (assert (?d :o/plain* ?n) (?d :doc/note* ?n :in :session))
-               (assert (?d :o/tab* ?n :in :session) (?d :doc/note* ?n :in :memory))
-               (assert (?d :o/same* ?n :in ?l) (?d :doc/note* ?n :in ?l))
-               (assert (?d :o/one ?n :in ?l) (?d :doc/title ?n :in ?l))
-               (assert (?d :o/count (count ?n) :in ?l) (?d :doc/note* ?n :in ?l))
-               (assert (?d :o/picked* ?n :in ?l) (?d :doc/note* ?n) (d:1 :doc/pick ?l))
-               (assert (?d :o/lost* ?n :in ?l) (?d :doc/note* ?n) (d:2 :doc/pick ?l))
-               (assert (?d :o/stray* ?n :in ?l) (?d :doc/note* ?n) (d:3 :doc/pick ?l))
-               (assert (?d :o/again* ?n) (?d :o/tab* ?n :in :session))
-               (assert (?d :o/card* {:n ?n} :in ?l) (?d :doc/note* ?n :in ?l))"#,
+            r#"(concept :doc/note :the app.doc/note :as text)
+               (concept :doc/title :the app.doc/title :as text)
+               (concept :doc/pick :the app.doc/pick :as entity)
+               (concept :o/plain :the app.o/plain :as text)
+               (concept :o/tab :the app.o/tab :as text)
+               (concept :o/same :the app.o/same :as text)
+               (concept :o/one :the app.o/one :as text)
+               (concept :o/count :the app.o/count :as natural)
+               (concept :o/picked :the app.o/picked :as text)
+               (concept :o/lost :the app.o/lost :as text)
+               (concept :o/stray :the app.o/stray :as text)
+               (concept :o/again :the app.o/again :as text)
+               (concept :o/card :the app.o/card :as {:n text})
+               (rule (deduce (?d :o/plain* ?n)) (?d :doc/note* ?n :in :session))
+               (rule (deduce (?d :o/tab* ?n :in :session)) (?d :doc/note* ?n :in :memory))
+               (rule (deduce (?d :o/same* ?n :in ?l)) (?d :doc/note* ?n :in ?l))
+               (rule (deduce (?d :o/one ?n :in ?l)) (?d :doc/title ?n :in ?l))
+               (rule (deduce (?d :o/count (count ?n) :in ?l)) (?d :doc/note* ?n :in ?l))
+               (rule (deduce (?d :o/picked* ?n :in ?l)) (?d :doc/note* ?n) (d:1 :doc/pick ?l))
+               (rule (deduce (?d :o/lost* ?n :in ?l)) (?d :doc/note* ?n) (d:2 :doc/pick ?l))
+               (rule (deduce (?d :o/stray* ?n :in ?l)) (?d :doc/note* ?n) (d:3 :doc/pick ?l))
+               (rule (deduce (?d :o/again* ?n)) (?d :o/tab* ?n :in :session))
+               (rule (deduce (?d :o/card* {:n ?n} :in ?l)) (?d :doc/note* ?n :in ?l))"#,
         )
         .await?;
     // The rows of a read of every layer, of one naming none or `:memory`, of
@@ -492,8 +492,8 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
                 _ => "?n",
             };
             definitions += &format!(
-                "(claim :x/out{nth}* :the app.x/out{nth} :as {kind})
-                 (assert (?d :x/out{nth}* ?n) (?d {name} {value}{layer}))\n"
+                "(concept :x/out{nth} :the app.x/out{nth} :as {kind})
+                 (rule (deduce (?d :x/out{nth}* ?n)) (?d {name} {value}{layer}))\n"
             );
             selects.push((format!("(select (?d {name} {value}{layer}))"), rows));
             selects.push((format!("(select (d:1 {name} {value}{layer}))"), rows));
@@ -523,14 +523,14 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
 async fn concludes_on_a_circle_in_what_it_names<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            "(claim :c/next :the app.c/next :as entity)
-             (claim :c/at* :the app.c/at :as entity)
-             (claim :o/at* :the app.o/at :as entity)
-             (claim :o/holds* :the app.o/holds :as entity)
-             (assert (?d :o/at* ?l :in ?l) (?d :c/at* ?l))
-             (assert (?d :o/at* ?l :in ?l) (?d :c/next ?e) (?e :o/at* ?l :in ?l))
-             (assert (?l :o/holds* ?d :in ?l) (?d :c/at* ?l))
-             (assert (?l :o/holds* ?d :in ?l) (?d :c/next ?e) (?l :o/holds* ?e :in ?l))",
+            "(concept :c/next :the app.c/next :as entity)
+             (concept :c/at :the app.c/at :as entity)
+             (concept :o/at :the app.o/at :as entity)
+             (concept :o/holds :the app.o/holds :as entity)
+             (rule (deduce (?d :o/at* ?l :in ?l)) (?d :c/at* ?l))
+             (rule (deduce (?d :o/at* ?l :in ?l)) (?d :c/next ?e) (?e :o/at* ?l :in ?l))
+             (rule (deduce (?l :o/holds* ?d :in ?l)) (?d :c/at* ?l))
+             (rule (deduce (?l :o/holds* ?d :in ?l)) (?d :c/next ?e) (?l :o/holds* ?e :in ?l))",
         )
         .await?;
     let selects = [
@@ -563,12 +563,12 @@ async fn concludes_on_a_circle_in_what_it_names<E: Writer>(mut space: Space<E>) 
 async fn picks_a_record_in_each_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            "(claim :s/score* :the app.s/score :as integer)
-             (claim :s/name :the app.s/name :as text)
-             (claim :o/score* :the app.o/score :as integer)
-             (claim :o/top :the app.o/top :as {:rank integer :name text})
-             (assert (?t :o/score* ?r :in ?l) (?t :s/score* ?r :in ?l))
-             (assert (?t :o/top {:rank ?r :name ?n} :in ?l)
+            "(concept :s/score :the app.s/score :as integer)
+             (concept :s/name :the app.s/name :as text)
+             (concept :o/score :the app.o/score :as integer)
+             (concept :o/top :the app.o/top :as {:rank integer :name text})
+             (rule (deduce (?t :o/score* ?r :in ?l)) (?t :s/score* ?r :in ?l))
+             (rule (deduce (?t :o/top {:rank ?r :name ?n} :in ?l))
                (?t :o/score* (max ?r) :in ?l) (?t :s/name ?n))",
         )
         .await?;
@@ -594,13 +594,13 @@ async fn picks_a_record_in_each_layer<E: Writer>(mut space: Space<E>) -> Result<
 async fn reaches_within_each_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            "(claim :d/link* :the app.d/link :as entity)
-             (claim :o/reach* :the app.o/reach :as entity)
-             (claim :o/ends* :the app.o/ends :as entity)
-             (assert (?x :o/reach* ?y :in ?l) (?x :d/link* ?y :in ?l))
-             (assert (?x :o/reach* ?z :in ?l)
+            "(concept :d/link :the app.d/link :as entity)
+             (concept :o/reach :the app.o/reach :as entity)
+             (concept :o/ends :the app.o/ends :as entity)
+             (rule (deduce (?x :o/reach* ?y :in ?l)) (?x :d/link* ?y :in ?l))
+             (rule (deduce (?x :o/reach* ?z :in ?l))
                (?x :d/link* ?y :in ?l) (?y :o/reach* ?z :in ?l))
-             (assert (?x :o/ends* ?y :in ?l)
+             (rule (deduce (?x :o/ends* ?y :in ?l))
                (?x :o/reach* ?y :in ?l) (unless (?y :d/link* _ :in ?l)))",
         )
         .await?;
@@ -643,12 +643,12 @@ async fn reaches_within_each_layer<E: Writer>(mut space: Space<E>) -> Result<()>
 async fn reads_a_type_on_a_circle_in_each_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
-            "(claim :k/e :the xyz.k/e :as any) (claim :k/x :the xyz.k/x :as any)
-             (assert (?t :k/e ?v :in ?l) (?t :k/x ?v :in ?l))
-             (assert (?t :k/x ?v :in ?l) (?t :k/e ?v :in ?l))
-             (claim :k/f :the xyz.k/f :as any) (claim :k/g :the xyz.k/g :as any)
-             (assert (?t :k/f ?v :in ?l) (?t :k/g ?v :in ?l))
-             (assert (?t :k/g ?v :in ?l) (?t :k/f ?v :in ?l))",
+            "(concept :k/e :the xyz.k/e :as any) (concept :k/x :the xyz.k/x :as any)
+             (rule (deduce (?t :k/e ?v :in ?l)) (?t :k/x ?v :in ?l))
+             (rule (deduce (?t :k/x ?v :in ?l)) (?t :k/e ?v :in ?l))
+             (concept :k/f :the xyz.k/f :as any) (concept :k/g :the xyz.k/g :as any)
+             (rule (deduce (?t :k/f ?v :in ?l)) (?t :k/g ?v :in ?l))
+             (rule (deduce (?t :k/g ?v :in ?l)) (?t :k/f ?v :in ?l))",
         )
         .await?;
     let reads = [

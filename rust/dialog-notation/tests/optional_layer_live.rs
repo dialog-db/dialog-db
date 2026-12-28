@@ -116,10 +116,10 @@ impl<E: Writer> Replica<E> {
 /// asked anew, before and after a value is written in another layer (#1528).
 #[dialog_common::test]
 async fn it_concludes_from_what_may_be_missing_in_every_layer() -> Result<()> {
-    const PROGRAM: &str = "(claim :n/w* :the app.n/w :as natural)
-(claim :h/one :the app.h/one :as natural) (claim :h/many* :the app.h/many :as natural)
-(claim :o/r* :the app.o/r :as natural)
-(claim :o/y* :the app.o/y :as {:x natural :y (option natural)})
+    const PROGRAM: &str = "(concept :n/w :the app.n/w :as natural)
+(concept :h/one :the app.h/one :as natural) (concept :h/many :the app.h/many :as natural)
+(concept :o/r :the app.o/r :as natural)
+(concept :o/y :the app.o/y :as {:x natural :y (option natural)})
 (assert (n:1 :n/w* 1)) (assert (n:2 :n/w* 1))
 (assert (n:1 :h/one 7)) (assert (n:1 :h/many* 7))";
     let plain = ["(n:1 :o/r* 1)", "(n:2 :o/r* 1)"];
@@ -146,8 +146,8 @@ async fn it_concludes_from_what_may_be_missing_in_every_layer() -> Result<()> {
             let optional = format!("(?t {relation} (option {value}) :in _)");
             let there = "(?t :n/w* ?x)";
             for rule in [
-                format!("(assert {head} {optional} {there})"),
-                format!("(assert {head} {there} {optional})"),
+                format!("(rule (deduce {head}) {optional} {there})"),
+                format!("(rule (deduce {head}) {there} {optional})"),
             ] {
                 let mut replica = Replica::open(PROGRAM).await?;
                 replica.write(&rule).await?;
@@ -176,36 +176,36 @@ async fn it_concludes_from_what_may_be_missing_in_every_layer() -> Result<()> {
     Ok(())
 }
 
-const CLAIMS: &str = "(claim :n/w* :the app.n/w :as natural) (claim :h/one :the app.h/one :as natural)
-(claim :h/r* :the app.h/r :as natural) (claim :h/o* :the app.h/o :as {:x natural :y (option natural)})";
+const CLAIMS: &str = "(concept :n/w :the app.n/w :as natural) (concept :h/one :the app.h/one :as natural)
+(concept :h/r :the app.h/r :as natural) (concept :h/o :the app.h/o :as {:x natural :y (option natural)})";
 
 /// The two facts in either order, concluded by a `deduce` and by a concept,
 /// with the value that may be missing left out and kept.
 const RULES: [(&str, &str); 6] = [
     (
-        "(assert (?a :h/r* ?x) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(rule (deduce (?a :h/r* ?x)) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :h/r* ?x",
     ),
     (
-        "(assert (?a :h/r* ?x) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(rule (deduce (?a :h/r* ?x)) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :h/r* ?x",
     ),
     (
-        "(claim :k/r* :the demo.k/r :as {:x natural})
-         (assert (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(concept :k/r :the demo.k/r :as {:x natural})
+         (rule (deduce (?a :k/r* {:x ?x})) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
-        "(claim :k/r* :the demo.k/r :as {:x natural})
-         (assert (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(concept :k/r :the demo.k/r :as {:x natural})
+         (rule (deduce (?a :k/r* {:x ?x})) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
-        "(assert (?a :h/o* {:x ?x :y (option ?y)}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(rule (deduce (?a :h/o* {:x ?x :y (option ?y)})) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :h/o* ?r",
     ),
     (
-        "(assert (?a :h/o* {:x ?x :y (option ?y)}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(rule (deduce (?a :h/o* {:x ?x :y (option ?y)})) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :h/o* ?r",
     ),
 ];
@@ -217,7 +217,7 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
         for layer in ["", " :in memory:a", " :in session:s"] {
             let mut replica = Replica::open(&format!("{CLAIMS} {rule}")).await?;
             // A read of a concept in a layer a variable names is refused.
-            let reads: &[&str] = match rule.starts_with("(assert") {
+            let reads: &[&str] = match rule.starts_with("(rule (deduce") {
                 true => &["", " :in _"],
                 false => &["", " :in _", " :in ?in"],
             };
@@ -275,8 +275,8 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
 #[dialog_common::test]
 async fn it_answers_a_select_of_what_may_be_missing_in_every_layer() -> Result<()> {
     const PROGRAM: &str =
-        "(claim :n/w* :the app.n/w :as natural) (claim :h/one :the app.h/one :as natural)
-(claim :h/many* :the app.h/many :as natural)
+        "(concept :n/w :the app.n/w :as natural) (concept :h/one :the app.h/one :as natural)
+(concept :h/many :the app.h/many :as natural)
 (assert (n:1 :n/w* 1)) (assert (n:2 :n/w* 1))
 (assert (n:1 :h/one 7)) (assert (n:1 :h/many* 7))";
     for relation in [":h/one", ":h/many*"] {

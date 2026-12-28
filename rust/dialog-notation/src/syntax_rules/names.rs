@@ -3,11 +3,11 @@
 //!
 //! ```clj
 //! ; one author
-//! (claim :app/greeting :the demo.app/greeting :as text)
-//! (assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+//! (concept :app/greeting :the demo.app/greeting :as text)
+//! (rule (deduce (?form :syntax-expansion* `(assert (?who :app/greeting ?text))))
 //!   (?form :syntax-form `(app/greet ?who ?text)))
 //! ; another, in another document
-//! (claim :app/greeting :the other.app/salute :as text)
+//! (concept :app/greeting :the other.app/salute :as text)
 //! (app/greet person:ada "Hello") ; writes :demo.app/greeting
 //! ```
 //!
@@ -99,6 +99,18 @@ pub(crate) fn is_marked(name: &str) -> bool {
     unmarked(name).is_some()
 }
 
+/// Whether `on` is what an effect fires on: a relation, or a set of them.
+fn names_relations(on: &Syntax) -> bool {
+    match on {
+        Syntax::Constant(_) => true,
+        on => phase::members(on).is_some_and(|members| {
+            members
+                .iter()
+                .all(|member| matches!(member, Syntax::Constant(_)))
+        }),
+    }
+}
+
 /// `node` with each name in it that `rename` gives another written so: a
 /// keyword, wherever it stands, and the key of a map or of a field.
 fn renamed(node: &Syntax, rename: &mut dyn FnMut(&str) -> Option<String>) -> Syntax {
@@ -170,7 +182,7 @@ fn concluded(core: &Core) -> impl Iterator<Item = &Syntax> {
 /// The names the claims in `node` are of, with no star: those a template
 /// makes.
 fn claims_made(node: &Syntax, made: &mut BTreeSet<String>) {
-    if node.applies() == Some("claim")
+    if node.applies() == Some("concept")
         && let Some(name) = phase::claim::claimed(node)
     {
         made.insert(unstarred(name).0.to_string());
@@ -287,8 +299,15 @@ impl Named {
             self.relations.extend(relations_of(form));
             return;
         }
+        for rule in crate::rule::each(form) {
+            self.word(&rule, outermost);
+        }
+    }
+
+    /// Those of `form`, one of Dialog's words or a host's.
+    fn word(&mut self, form: &Syntax, outermost: bool) {
         let items = form.operand().map_or(&[][..], |parts| &parts.items);
-        match form.word() {
+        match form.applies() {
             // The first part names what the form defines.
             Some(word @ (WHILE | HTML)) => {
                 if let Some((head, body)) = items.split_first() {
@@ -300,7 +319,7 @@ impl Named {
                     body.iter().for_each(|part| self.form(part, false));
                 }
             }
-            Some("effect" | "assert" | "retract" | "unless" | "select") => {
+            Some("rule" | "assert" | "retract" | "uninstall" | "unless" | "select") => {
                 items.iter().for_each(|part| self.form(part, false));
             }
             Some("deduce" | "induce") => {
@@ -313,7 +332,7 @@ impl Named {
                     .chain(sides)
                     .for_each(|part| self.form(part, false));
             }
-            Some("claim") | None => {}
+            Some("concept") | None => {}
             Some(_) => self.may_claim |= outermost,
         }
     }
@@ -376,13 +395,21 @@ pub(super) fn unclaimed(read: &Read, relations: &Relations) -> Option<Error> {
     })
 }
 
+/// Why the text that defines the rule `read` is refused for how a claim of a
+/// name its templates write is spelled, its own `:names` or one `relations`
+/// has. A rule already stored is not asked: it means what its claims say.
+pub(super) fn unspelled(read: &Read, relations: &Relations) -> Option<Error> {
+    let claims = of_author(&read.core, relations);
+    (read.names.iter().chain(&claims)).find_map(Claim::unspelled)
+}
+
 /// The claims `relations` has of `name` that a document wrote.
 fn own<'a>(relations: &'a Relations, name: &str) -> impl Iterator<Item = &'a Claim> {
     let claims = relations.claims(name).iter();
     claims.filter(|claim| !claim.concept && claim.layer.is_none())
 }
 
-/// The claims the rule `core` says its names by, `:names #{(claim …)}`; `None`
+/// The claims the rule `core` says its names by, `:names #{(concept …)}`; `None`
 /// where it says none. Each is of the name the templates use it by, with a star
 /// or without, whichever it is written with.
 pub(super) fn said(core: &Core) -> Result<Option<Vec<Claim>>, Error> {
@@ -391,14 +418,14 @@ pub(super) fn said(core: &Core) -> Result<Option<Vec<Claim>>, Error> {
     };
     let claims = phase::members(names).ok_or_else(|| {
         Error::Refused(format!(
-            "`:{NAMES}` {names}: it is the set of the claims of the names a rule's templates \
-             write, `#{{(claim :app/greeting :the demo.app/greeting :as text)}}`"
+            "`:{NAMES}` {names}: it is the set of the concepts of the names a rule's templates \
+             write, `#{{(concept :app/greeting :the demo.app/greeting :as text)}}`"
         ))
     })?;
     let written = templates(core);
     let mut said = Vec::new();
     for claim in claims {
-        let claim = Claim::read(claim).map_err(|(_, error)| error)?;
+        let (claim, _) = Claim::marked(claim).map_err(|(_, error)| error)?;
         let names = claim.names().into_iter();
         let used: Vec<_> = names.filter(|of| written.contains(&of.name)).collect();
         match used.is_empty() {
@@ -411,7 +438,7 @@ pub(super) fn said(core: &Core) -> Result<Option<Vec<Claim>>, Error> {
 
 /// `claims` as a rule about syntax says them ([`said`]).
 pub(super) fn form(claims: &[Claim]) -> Syntax {
-    phase::set(claims.iter().map(|claim| claim.form.clone()).collect())
+    phase::set(claims.iter().map(Claim::unstarred).collect())
 }
 
 /// `claims` as they are stored with the rule.
@@ -435,19 +462,23 @@ pub(super) fn read(names: &Names) -> Result<Vec<Claim>, Error> {
         for held in held {
             let unread = || {
                 Error::Refused(format!(
-                    "what it says the name `:{name}` means is no claim this release reads"
+                    "what it says the name `:{name}` means is no concept this release reads"
                 ))
             };
             let claim = of(name, held)
-                .and_then(|form| Claim::read(&form).ok())
+                .and_then(|form| Claim::held(&form).ok())
+                .map(|(claim, _)| claim)
                 .ok_or_else(unread)?;
             // One claim is written in one way, and is one line to write.
-            let line = crate::parse(&claim.form.to_string()).map_err(|_| unread())?;
+            let line = crate::parse(&claim.unstarred().to_string()).map_err(|_| unread())?;
             let [line] = line.as_slice() else {
                 return Err(unread());
             };
-            let again = Claim::read(line).ok().and_then(|line| claimed(&line).ok());
-            if again.as_ref() != Some(held) {
+            // It is held for one of the names it gives, with a star or without.
+            let again = Claim::marked(line).is_ok_and(|(line, _)| {
+                (line.names().iter()).any(|name| claimed(name).is_ok_and(|name| name == *held))
+            });
+            if !again {
                 return Err(unread());
             }
             claims.push(claim);
@@ -496,7 +527,7 @@ fn of(name: &str, held: &Claimed) -> Option<Syntax> {
     );
     let the = held.the.as_str();
     let the = phase::keyword(the.strip_prefix('/').unwrap_or(the));
-    Some(phase::apply("claim", vec![head, the]))
+    Some(phase::apply("concept", vec![head, the]))
 }
 
 /// `kind` as plain data.
@@ -874,7 +905,7 @@ impl Meanings {
                     .map(|claim| format!("`{}`", phase::claim::spelled(&claim.form)))
                     .collect();
                 others.push(format!(
-                    "`:{plain}` is what the author of the macro claims, {}",
+                    "`:{plain}` is what the author of the macro declares, {}",
                     claims.join(" and ")
                 ));
             }
@@ -931,7 +962,7 @@ impl Meanings {
                     Syntax::Reference(word) => Some(word.as_str()),
                     _ => None,
                 };
-                if matches!(word, Some(QUOTE | QUASIQUOTE | "claim")) {
+                if matches!(word, Some(QUOTE | QUASIQUOTE | "concept")) {
                     return self.shown(form);
                 }
                 // A handler's send has the parts of its record as its own.
@@ -965,19 +996,19 @@ impl Meanings {
                 let mut items: Vec<Syntax> = Vec::with_capacity(operand.items.len());
                 for (at, item) in operand.items.iter().enumerate() {
                     // What an effect is triggered by, and what `:on` names.
-                    let trigger = (at == 0 && word == Some("effect"))
+                    let trigger = (at == 0 && word == Some("rule"))
                         || (at
                             .checked_sub(1)
                             .and_then(|before| operand.items.get(before)))
                         .is_some_and(|before| before.as_label() == Some("on"));
                     items.push(match (trigger, item) {
-                        (true, Syntax::Constant(_)) => renamed(item, named),
+                        (true, on) if names_relations(on) => renamed(item, named),
                         _ => self.place(item, named),
                     });
                 }
                 let terms = operand.terms.iter().map(|(key, term)| {
                     let term = match (key.as_str(), term) {
-                        ("on", Syntax::Constant(_)) => renamed(term, named),
+                        ("on", on) if names_relations(on) => renamed(term, named),
                         _ => self.place(term, named),
                     };
                     let key = self.meaning(key).map_or_else(|| key.clone(), |of| of.0);
@@ -992,8 +1023,8 @@ impl Meanings {
             Syntax::Map(entries) => Syntax::Map(
                 (entries.iter())
                     .map(|(key, value)| {
-                        let names = matches!(phase::member(key), Some("on"))
-                            && matches!(value, Syntax::Constant(_));
+                        let names =
+                            matches!(phase::member(key), Some("on")) && names_relations(value);
                         let value = match names {
                             true => renamed(value, named),
                             false => self.place(value, named),
@@ -1029,7 +1060,7 @@ impl Meanings {
                 let form = renamed(&claim.form, &mut |of| {
                     (of == claim.name).then(|| name.clone())
                 });
-                Claim::read(&form).ok()
+                Claim::held(&form).ok().map(|(claim, _)| claim)
             })
         })
     }

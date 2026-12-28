@@ -12,6 +12,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::Error;
+use crate::primitive::QUASIQUOTE;
+use crate::supplied;
 use crate::syntax::{Parameters, Syntax};
 use crate::written::{Path, Segment};
 
@@ -28,8 +30,70 @@ fn is_resolver(item: &Syntax) -> bool {
 /// `syntax-expand`, `syntax-analyze`).
 fn asks_supplied(items: &[Syntax]) -> bool {
     items.iter().any(|item| {
-        formula_parts(item).is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
+        asks_stored(item)
+            || formula_parts(item)
+                .is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
     })
+}
+
+/// The variable that holds the form a pattern in a select's head finds.
+fn found_form() -> Syntax {
+    Syntax::Variable(crate::syntax::tagged("matched", "form"))
+}
+
+/// Whether `item` asks for the form of a definition the branch stores,
+/// `(?def :syntax ?form)`.
+pub(crate) fn asks_stored(item: &Syntax) -> bool {
+    super::fact_parts(item)
+        .is_some_and(|(_, relation, _)| relation.as_label() == Some(crate::supplied::SYNTAX))
+}
+
+/// `(?def :syntax ?form)` as the application the supplied resolver is read
+/// by, `(:syntax-stored {:of ?def :is ?form})`.
+///
+/// A form in the place of `?form` says which definitions are asked for.
+/// `` `(rule (_ :todo/toggle! _) ... _) `` is a pattern, read as one of
+/// `:syntax-form` is: `_` and `... _` take anything, and a variable takes
+/// what stands there ([`supplied::asked`]).
+fn stored_definition(tree: &Syntax) -> Result<Syntax, Error> {
+    if super::applied_layer(tree).is_some() {
+        return Err(Error::Refused(format!(
+            "{tree} names a layer: `:syntax` gives the form of a definition, which is one in \
+             every layer"
+        )));
+    }
+    let shape = || {
+        Error::Refused(format!(
+            "{tree}: `:syntax` gives a definition's form to a variable, `(?def :syntax ?form)`, \
+             or finds those a pattern fits, `` (?def :syntax `(rule (_ :todo/toggle! _) ... \
+             _)) ``"
+        ))
+    };
+    let Some((Some(of), _, asked)) = super::fact_parts(tree) else {
+        return Err(shape());
+    };
+    let mut terms = BTreeMap::from([("of".to_string(), of.clone())]);
+    if let Some(pattern) = super::wrapped(&asked, QUASIQUOTE) {
+        supplied::asked::read(pattern)?;
+        let found = (supplied::parts(pattern).into_iter().enumerate())
+            .map(|(at, name)| (super::keyword(&supplied::part(at)), Syntax::Variable(name)))
+            .collect::<Vec<_>>();
+        terms.insert("like".into(), Syntax::Constant(pattern.value()?));
+        if !found.is_empty() {
+            terms.insert("found".into(), Syntax::Map(found));
+        }
+    } else if matches!(asked, Syntax::Variable(_) | Syntax::Blank) {
+        terms.insert("is".into(), asked.clone());
+    } else {
+        return Err(shape());
+    }
+    Ok(Syntax::Application(
+        Box::new(super::keyword(crate::supplied::STORED)),
+        Parameters {
+            items: Vec::new(),
+            terms,
+        },
+    ))
 }
 
 /// Lowers an infix supplied formula `({:text ?s} syntax-read {:at ?n :tree ?t})`
@@ -191,7 +255,7 @@ fn lowered(
         )
             .into());
     }
-    let Some(first) = operand.items.first() else {
+    let Some(first) = operand.items.first().cloned() else {
         return Err((
             Path::new(),
             Error::Refused(format!(
@@ -200,20 +264,31 @@ fn lowered(
         )
             .into());
     };
-    if !is_fact(first) && !is_resolver(first) {
+    if !is_fact(&first) && !is_resolver(&first) {
         return Err((vec![Segment::Item(0)], Error::Unknown(first.to_string())).into());
     }
+    // `(select (?def :syntax ?form) …)` reports what it asks, so the head is
+    // a premise too.
+    let asks_itself = usize::from(asks_stored(&first));
+    if asks_itself > 0 {
+        operand.items.insert(1, first);
+    }
+    let first = &operand.items[0];
     // A select asking a supplied formula (`syntax-read`, `syntax-expand`)
     // cannot store its shape as a `concept` (Dialog-DB refuses a stored
     // rule holding a supplied formula), so an undeclared single-relation
     // fact head `(?c :cell/form {:at ?n …})` projects the row from what
     // the premises bind.
     let mut projected = if asks_supplied(&operand.items[1..])
-        && let Some((Some(subject), relation, value)) = super::fact_parts(first)
+        && let Some((Some(subject), relation, mut value)) = super::fact_parts(first)
         && let Some(name) = relation.as_label()
         && relations.claims(name).is_empty()
         && relations.contested(name).is_none()
     {
+        // What a pattern finds is reported as the form it is.
+        if asks_itself > 0 && !matches!(value, Syntax::Variable(_) | Syntax::Blank) {
+            value = found_form();
+        }
         Some(Syntax::Application(
             Box::new(Syntax::Reference(crate::select::ROW.into())),
             Parameters {
@@ -270,8 +345,8 @@ fn lowered(
     } else {
         None
     };
-    let taken = row.as_ref().map_or(0, |row| row.taken.len());
-    *places = Places::taking(operand.items.len(), taken);
+    let taken = row.as_ref().map_or(asks_itself, |row| row.taken.len());
+    *places = Places::taking(operand.items.len() - asks_itself, taken);
     if let Some(row) = &row {
         operand.items[0] = row.named.clone();
         for (at, taken) in row.taken.iter().enumerate() {
@@ -281,10 +356,15 @@ fn lowered(
     // The report of a group is no read of what it reports: the premises bind
     // that, and are checked as those of a rule are.
     let check_from = usize::from(projected.is_some() || reports_a_group(&operand.items));
-    let checked = &operand.items[check_from..];
+    let checked: Vec<Syntax> = (operand.items[check_from..].iter())
+        // A pattern of a definition reads nothing it names.
+        .filter(|item| !asks_stored(item))
+        .cloned()
+        .collect();
+    let checked = checked.as_slice();
     // What the premises say together, as in a rule: the checks of
     // `super::resolve::resolve`, what the first to refuse refuses said.
-    let checks: [&dyn Fn() -> Vec<(Syntax, Error)>; 6] = [
+    let checks: [&dyn Fn() -> Vec<(Syntax, Error)>; 7] = [
         // Arithmetic whose operands are no one kind of number.
         &|| super::view::arithmetic_misfit(checked, &[], relations),
         &|| super::resolve::tied_across_number_types(checked, relations),
@@ -293,6 +373,8 @@ fn lowered(
         &|| super::resolve::tied_to_what_its_read_cannot_hold(checked, relations),
         // Nor may one tied so make an `unless` leave nothing out.
         &|| super::resolve::tied_to_what_no_unless_holds(checked, relations),
+        // A formula whose result is a value it never makes.
+        &|| super::view::made_of_no_such_value(checked, relations),
         // One value read as two types no value is of.
         &|| super::resolve::read_as_disjoint_types(checked, relations),
         // Arithmetic not of one number type.
@@ -302,8 +384,9 @@ fn lowered(
         let refused: Vec<Refusal> = check()
             .into_iter()
             .map(|(form, error)| {
-                let at = checked.iter().position(|item| *item == form);
-                let way = at.map(|at| vec![Segment::Item(at + check_from)]);
+                let at = operand.items.iter().skip(check_from);
+                let at = at.zip(check_from..).find(|(item, _)| **item == form);
+                let way = at.map(|(_, at)| vec![Segment::Item(at)]);
                 (way.unwrap_or_default(), error)
             })
             .collect();
@@ -361,6 +444,15 @@ fn lowered(
     // reads both and reports the name, and writing the report again as a
     // premise reads it once more, which answers the same.
     if let Some(report) = projected {
+        // The head asked, the first of its kind, gives the form reported.
+        let stored = super::keyword(crate::supplied::STORED);
+        let head = read.iter_mut().find_map(|premise| match premise {
+            Syntax::Application(asked, operand) if **asked == stored => Some(&mut operand.terms),
+            _ => None,
+        });
+        if let Some(terms) = head.filter(|_| asks_itself > 0) {
+            terms.entry("is".into()).or_insert_with(found_form);
+        }
         read.insert(0, report);
     } else if let Some(row) = row {
         read.insert(0, row.report);
@@ -632,11 +724,15 @@ impl Asking<'_> {
                 Error::Unsupported(format!(
                     "(?{count} count ?{counted}) in a select: a count is a read's term, \
                      `(?l :list/item* (count ?{count}))`, binding ?{count} to how many \
-                     items ?l has, or a field of a rule's head, `(assert (?l :list/size {{:n \
-                     (count ?t)}}) (?l :list/item* ?t))`"
+                     items ?l has, or a field of a rule's head, `(rule (deduce (?l :list/size {{:n \
+                     (count ?t)}})) (?l :list/item* ?t))`"
                 )),
             )
                 .into());
+        }
+        if asks_stored(item) {
+            let lowered = stored_definition(item).map_err(|error| (at, error))?;
+            return Ok(vec![lowered]);
         }
         if is_fact(item) {
             let mut read = Vec::new();

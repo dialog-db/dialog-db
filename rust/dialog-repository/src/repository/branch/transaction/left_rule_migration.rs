@@ -13,6 +13,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::statement::RuleFact;
 use dialog_query::{
     ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters, Term, the,
 };
@@ -236,7 +237,7 @@ async fn leaves_one<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
             assert!(said.starts_with(leaves), "{name}: {said}");
             assert!(said.contains(why), "{name}: {said}");
             assert!(
-                said.ends_with("retract the rule and write it again"),
+                said.ends_with("uninstall the rule and write it again"),
                 "{said}"
             );
         }
@@ -264,6 +265,19 @@ async fn leaves_one<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
         assert_eq!(answered, [(one.clone(), "said".to_string())], "{name}");
         let after = read(&branch, session, "dialog.rule/error", None).await?;
         assert_eq!(after, before, "{name}");
+
+        // As its author is told to: nothing is said of it then.
+        if why.is_some() {
+            let uninstalls = branch.transaction().retract(RuleFact {
+                the: "dialog.rule/derives".parse()?,
+                of: bad.clone(),
+                is: Value::Entity("on:x/v".parse()?),
+            });
+            uninstalls.commit().publish().perform(session).await?;
+            branch.refresh(session).await?;
+            let after = read(&branch, session, "dialog.rule/error", None).await?;
+            assert_eq!(after, [], "{name}: uninstalled");
+        }
     }
     Ok(())
 }
@@ -348,6 +362,38 @@ async fn it_works_out_what_the_upgrade_does_only_where_it_is_said() -> Result<()
     let again = read(&branch, &session, "dialog.rule/error", None).await?;
     assert_eq!(again, all);
     assert_eq!(judged::take(), 0, "which is remembered");
+    Ok(())
+}
+
+/// The body a rule leaves when it is uninstalled is judged once, though each
+/// report of the rules held meets it.
+#[dialog_common::test]
+async fn it_judges_the_body_of_an_uninstalled_rule_once() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let rule: DeductiveRule = serde_json::from_value(relay("x/v"))?;
+    let mut changes = Changes::new();
+    changes.associate(
+        "dialog.rule/source".parse()?,
+        rule.this(),
+        Value::Bytes(rule.encode()),
+        Cardinality::Many,
+    );
+    arrive(&branch, &session, changes).await?;
+    branch.refresh(&session).await?;
+
+    judged::take();
+    assert_eq!(
+        read(&branch, &session, "dialog.rule/error", None).await?,
+        []
+    );
+    assert_eq!(judged::take(), 1, "the body, once");
+    assert_eq!(
+        read(&branch, &session, "dialog.rule/error", None).await?,
+        []
+    );
+    assert_eq!(judged::take(), 0, "and it is remembered");
     Ok(())
 }
 

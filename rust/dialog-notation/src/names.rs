@@ -112,7 +112,9 @@ where
     &'a S: Into<StoredRules<'a>>,
     E: Reader,
 {
-    let trees = parse_document(text).trees;
+    let mut parsed = parse_document(text);
+    let read = crate::rule::take(&mut parsed);
+    let trees = parsed.trees;
     let rules: StoredRules<'a> = store.into();
     let mut wanted = wanted(&trees);
     let (held, ..) = join3(
@@ -154,6 +156,7 @@ where
     }
     for aside in held.set_aside.iter().take(WARNED) {
         let at = wanted.get(&aside.name).copied().flatten();
+        let at = at.map(|at| read.form(at));
         let path = at.map(Segment::Item).into_iter().collect();
         let mut warning = Diagnostic::warned(None, path, aside.to_string());
         warning.span = warning.place(&checked.written);
@@ -161,7 +164,7 @@ where
     }
     if let Some(more @ 1..) = held.set_aside.len().checked_sub(WARNED) {
         let message = format!(
-            "{more} more names in the database that name no claim this document could use are set \
+            "{more} more names in the database that name no concept this document could use are set \
              aside"
         );
         checked
@@ -282,7 +285,7 @@ async fn ahead<S: Read<E>, E: Reader>(
             Syntax::Said(form, _) => form,
             form => form,
         };
-        let claim = (form.applies() == Some("claim")).then(|| Claim::read(form).ok());
+        let claim = (form.applies() == Some("concept")).then(|| Claim::read(form).ok());
         let stored = claim
             .flatten()
             .and_then(|claim| claimed::StoredClaim::of(&claim).ok());
@@ -459,12 +462,17 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     let written = checked
         .steps()
         .iter()
-        .filter_map(|step| match step {
-            Step::Assert(facts) | Step::Retract(facts) => Some(facts.this.clone()),
+        .flat_map(|step| match step {
+            Step::Assert(facts) | Step::Retract(facts) => vec![facts.this.clone()],
             // A rule is looked for where it is stored.
-            Step::Deduce(rule) => Some(rule.this()),
-            Step::Induce(rule) => Some(rule.this()),
-            _ => None,
+            Step::Deduce(rule) => vec![rule.this()],
+            Step::Induce(rule) => vec![rule.this()],
+            Step::Shaped(shaped) => {
+                let replaced = shaped.replaced.as_deref();
+                let rules = shaped.stored.iter().chain(replaced);
+                rules.map(|rule| rule.this()).collect()
+            }
+            _ => Vec::new(),
         })
         .collect();
     let asked = checked.steps().iter().filter_map(|step| match step {
@@ -518,10 +526,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
 /// Whether `step` writes, whatever is said of a claim aside, which is
 /// written only where it does not stand.
 fn writes(step: &Step) -> bool {
-    !matches!(
-        step,
-        Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) | Step::Relate(_)
-    )
+    !matches!(step, Step::Query(_) | Step::Subscribed(_) | Step::Relate(_))
 }
 
 /// The entities `trees` write or ask for facts of by their own name, each
@@ -571,7 +576,7 @@ fn wanted(trees: &[Syntax]) -> BTreeMap<String, Option<usize>> {
                         used(name);
                     } else if let Syntax::Reference(_) = &**operator {
                         // A word given a relation by its name, `(retract
-                        // (effect :todo/toggle! …))`.
+                        // (rule :todo/toggle! …))`.
                         let names = items.iter().filter_map(Syntax::as_label);
                         names.filter(|name| name.contains('/')).for_each(&mut used);
                     }
@@ -625,7 +630,7 @@ fn claimed_by<'a>(trees: impl IntoIterator<Item = &'a Syntax>) -> BTreeSet<Strin
             Syntax::Said(form, _) => form,
             form => form,
         };
-        let claims = form.applies() == Some("claim");
+        let claims = form.applies() == Some("concept");
         let name = claims.then(|| crate::phase::claim::claimed(form))??;
         Some(bare(name).to_string())
     });

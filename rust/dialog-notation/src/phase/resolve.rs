@@ -5,8 +5,8 @@
 //!
 //! ```clj
 //! (?item :grocery/done ?done)
-//! ; resolves, through (claim (:grocery/done boolean)
-//! ;                     {:the :demo.grocery/done :cardinality :one}), to
+//! ; resolves, through
+//! ; (concept :grocery/done :the demo.grocery/done :as boolean), to
 //! (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //! ```
 //!
@@ -74,6 +74,8 @@
 //!   ```
 //!
 //! A refusal says the part of the form as written it is about.
+
+use std::collections::BTreeSet;
 
 use dialog_corpus::Value;
 
@@ -417,7 +419,13 @@ fn together(
         .iter()
         .map(|member| member.form.clone())
         .collect();
-    // Each at the member it is of.
+    // Each at the member it is of, one asked as `(unless …)` below too.
+    let negates = |form: &Syntax, member: &Member| {
+        form.applies() == Some("unless")
+            && form
+                .operand()
+                .is_some_and(|it| it.items == [member.form.clone()])
+    };
     let at_members = |found: Vec<(Syntax, Error)>| -> Result<(), Vec<Refusal>> {
         let refused: Vec<Refusal> = found
             .into_iter()
@@ -426,7 +434,7 @@ fn together(
                     .when
                     .iter()
                     .chain(&core.unless)
-                    .find(|member| member.form == form)
+                    .find(|member| member.form == form || negates(&form, member))
                     .map(|member| member.written(&[]))
                     .unwrap_or_default();
                 (at, error)
@@ -458,6 +466,7 @@ fn together(
     at_members(tied_across_number_types(&asked, relations))?;
     at_members(tied_to_what_its_read_cannot_hold(&premises, relations))?;
     at_members(tied_to_what_no_unless_holds(&asked, relations))?;
+    at_members(super::view::made_of_no_such_value(&asked, relations))?;
     at_members(read_as_disjoint_types(&premises, relations))
 }
 
@@ -600,7 +609,9 @@ fn concluded(
 /// effect is stored with the attribute it fires on, whatever short name
 /// it was written with (OQ7). `when` is `core`'s `:when`, resolved, one
 /// premise a member. A trigger written in full, the attribute, is one a
-/// premise reads by any name. `None` where `core` names no trigger.
+/// premise reads by any name. A set names several, each resolved so. `:on _`,
+/// an effect's, is told from what it reads ([`told`]). `None` where `core`
+/// names no trigger.
 ///
 /// A `deduce` fires on nothing, [`Error::Untriggerable`]; a trigger that
 /// is no relation is [`Error::Unnamed`], one no premise reads,
@@ -614,6 +625,35 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
     if core.kind == Kind::Deduce {
         return Err((Vec::new(), Error::Untriggerable(on.to_string())));
     }
+    if *on == Syntax::Blank {
+        return told(core, when).map(Some);
+    }
+    if let Some(several) = super::members(on) {
+        let mut fires = BTreeSet::new();
+        for on in &several {
+            fires.insert(triggered(core, when, on)?);
+        }
+        return match fires.is_empty() {
+            true => Err((Vec::new(), Error::Unnamed("on".into(), on.to_string()))),
+            false => Ok(Some(firing(fires))),
+        };
+    }
+    let fires = triggered(core, when, on)?;
+    Ok(Some(keyword(&fires)))
+}
+
+/// `relations` as an `:on` names them: one alone, several as a set.
+pub(crate) fn firing(relations: BTreeSet<String>) -> Syntax {
+    let mut named: Vec<Syntax> = relations.iter().map(|the| keyword(the)).collect();
+    match named.len() {
+        1 => named.remove(0),
+        _ => super::set(named),
+    }
+}
+
+/// The attribute the premises `when` of `core` read by `on`, a relation its
+/// `:on` names, as [`trigger`] says.
+fn triggered(core: &Core, when: &[Premise], on: &Syntax) -> Result<String, Refusal> {
     let Some(name) = on.as_label().filter(|name| name.contains('/')) else {
         return Err((Vec::new(), Error::Unnamed("on".into(), on.to_string())));
     };
@@ -637,7 +677,7 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
         }
     }
     match read.as_slice() {
-        [one] => Ok(Some(keyword(one))),
+        [one] => Ok(one.to_string()),
         [] if entry => Err((Vec::new(), Error::EntryTrigger(on.to_string()))),
         [] => Err((Vec::new(), Error::Untriggered(on.to_string()))),
         several => Err((
@@ -651,6 +691,81 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
             ),
         )),
     }
+}
+
+/// What an effect fires on, `:on _`, told from the premises `when` of
+/// `core`, in whatever order they are written:
+///
+/// - the command it reads. A command is there for one round, so nothing else
+///   it reads can fire it without the command. Of several commands it is the
+///   first by name: they are all there in one round, or the effect does
+///   nothing, so which one is asked makes no difference;
+/// - each relation it reads, where it reads no command, stored or concluded
+///   by rules. An effect fires when all its premises match, whichever fact
+///   completes the match.
+///
+/// Only what must hold counts: nothing under `unless` does, and an optional
+/// read, `(?x :r (option ?v))`, only where nothing else is read. One that
+/// reads no fact is refused: nothing would fire it. One entry of a
+/// collection fires no effect, [`Error::EntryTrigger`].
+fn told(core: &Core, when: &[Premise]) -> Result<Syntax, Refusal> {
+    let read: Vec<(&Member, &Fact)> = core
+        .when
+        .iter()
+        .zip(when)
+        .filter_map(|(member, premise)| match premise {
+            Premise::Fact(fact) => Some((member, &**fact)),
+            _ => None,
+        })
+        .collect();
+    let required: Vec<_> = read
+        .iter()
+        .copied()
+        .filter(|(_, fact)| crate::phase::option(&fact.is).is_none())
+        .collect();
+    let read = if required.is_empty() { read } else { required };
+    let commands: BTreeSet<&str> = read
+        .iter()
+        .filter(|(_, fact)| is_channel(&fact.layer))
+        .filter_map(|(_, fact)| match &fact.the {
+            The::Attribute(attribute) => Some(attribute.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let Some(command) = commands.first() {
+        return Ok(keyword(command));
+    }
+    if read.is_empty() {
+        let written = core.assert.first().or(core.retract.first());
+        let written = written.map(|member| member.form.to_string());
+        return Err((
+            Vec::new(),
+            Error::Refused(format!(
+                "nothing fires this effect: it writes {} and reads no fact that must hold, so \
+                 write the command or the fact it answers, `(_ :todo/toggle! {{:todo ?todo}})`",
+                written.unwrap_or_default()
+            )),
+        ));
+    }
+    let written = |member: &Member| {
+        fact_parts(&member.form).map_or_else(
+            || member.form.to_string(),
+            |(_, relation, _)| relation.to_string(),
+        )
+    };
+    let mut fires = BTreeSet::new();
+    for (member, fact) in read {
+        match &fact.the {
+            The::Attribute(attribute) => fires.insert(attribute.clone()),
+            The::Entry { .. } => {
+                return Err((Vec::new(), Error::EntryTrigger(written(member))));
+            }
+            The::Variable(_) => {
+                return Err((Vec::new(), Error::Unnamed("on".into(), written(member))));
+            }
+        };
+    }
+    Ok(firing(fires))
 }
 
 /// Whether `name`, a relation written in full, is one a premise that reads
@@ -2443,7 +2558,7 @@ impl<'a> Giving<'a> {
                 Type::Word(word) if fit == Fit::Open => {
                     format!("read ?{name} as that type where it is read, `({word} ?{name})`")
                 }
-                _ => format!("read ?{name} through a claim of {}", declared.form()),
+                _ => format!("read ?{name} through a concept of {}", declared.form()),
             };
             found.insert(Misfit {
                 fit,
@@ -3040,7 +3155,7 @@ pub(crate) fn premise(
                 member.written(&[]),
                 Error::Refused(format!(
                     "{right} is not a term: a `coalesce` gives a variable, `?t`, of the type of \
-                     the claim it is written into"
+                     the concept it is written into"
                 )),
             ));
         }
@@ -3153,10 +3268,11 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
             _ => Ok(()),
         },
         engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => Ok(()),
+        source if crate::compile::cells(source).is_some() => Ok(()),
         "count" => Err(Error::Unsupported(format!(
             "{tree} counts the rows its premises match: a count of rows is a read's term, \
              `(?l :list/item* (count ?n))`, binding ?n to how many items ?l has, or a field of a \
-             rule's head, `(assert (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, \
+             rule's head, `(rule (deduce (?l :list/size {{:n (count ?t)}})) (?l :list/item* ?t))`, \
              grouped by the rest of its record"
         ))),
         asked if crate::supplied::NAMES.contains(&asked) => Err(Error::Unsupported(format!(
@@ -3247,6 +3363,15 @@ fn resolved(
             )),
         ));
     };
+    if name == crate::supplied::SYNTAX {
+        return Err((
+            member.written(&relation_at),
+            Error::Unsupported(format!(
+                "{form} asks for the form of a definition, which is asked in a `select` alone: \
+                 its code is the notation's, and no stored rule can hold it"
+            )),
+        ));
+    }
     let claim = relations
         .fitting(name, subject, value, role == Role::Retract)
         .map_err(|(part, error)| {
@@ -4157,9 +4282,9 @@ pub(crate) fn tied_across_number_types(
             refused.push((
                 (*premise).clone(),
                 Error::Refused(format!(
-                    "{premise} ties {constant} to ?{this}, which a claim of {word} reads, and \
+                    "{premise} ties {constant} to ?{this}, which a concept of {word} reads, and \
                      {constant} is no {word}: no value is both, so the premises would match \
-                     nothing. Write a number {word} holds, or read ?{this} through a claim \
+                     nothing. Write a number {word} holds, or read ?{this} through a concept \
                      that holds {constant}"
                 )),
             ));
@@ -4853,8 +4978,8 @@ fn optional_across_refused(
     let read = two_reads(premise, this, word, first, was, other);
     Error::Unsupported(format!(
         "{read}, one of them a fact that may be missing: a value read through a fact that may \
-         be missing and through a claim of another number type is not matched by its exact \
-         value yet (#1078); read it through claims of one number type"
+         be missing and through a concept of another number type is not matched by its exact \
+         value yet (#1078); read it through concepts of one number type"
     ))
 }
 
@@ -4882,8 +5007,8 @@ fn disjoint_refused(
 fn tie_refused(premise: &Syntax, this: &str, constant: &Syntax, read: &[Type]) -> Error {
     let types: Vec<String> = read.iter().map(|kind| kind.form().to_string()).collect();
     Error::Unsupported(format!(
-        "{premise} ties a number written out to {this}, which facts of claims of two number \
-         types read ({}): each read would match {constant} as its own claim holds it, while \
+        "{premise} ties a number written out to {this}, which facts of concepts of two number \
+         types read ({}): each read would match {constant} as its own concept holds it, while \
          the reads joined through {this} compare in the type they share, so the two need not \
          agree, and a value read as two number types is not compared with a number written \
          out in milestone 1",

@@ -131,7 +131,7 @@ async fn it_says_to_write_a_rule_again_that_the_upgrade_leaves() -> Result<()> {
     ] {
         let expected = format!(
             "older: the body is in format 3, and `upgrade_rules` leaves it as it is ({why}): \
-             retract the rule and write it again"
+             uninstall the rule and write it again"
         );
         let (rule, before, upgraded, branch, operator) = upgraded(head).await?;
         assert_eq!(before, expected, "{head}");
