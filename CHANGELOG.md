@@ -3035,9 +3035,9 @@ What this changes for you:
   takes a replica that holds none of them 5 round trips where it took 16. The
   same for a comparison of the two, for `coalesce`, for several computed steps
   one after another, and for each of them under `unless`.
-- `(?p :a/v ?x) (?p :b/v (option ?f))` over 2,000 things takes 5 where it took
+- `(?p :a/v ?x) (?p :b/v (option ?f))` over 2,000 things takes 6 where it took
   19.
-- Two reads of one thing alone take the round trips they did, or one less.
+- Two reads of one thing alone take the round trips they did.
 - Where few things have the relation a rule reads first, a rule that also
   computes may fetch one block more than it did, in no more round trips.
 - A rule that compares with a constant, `(?x < 4000)`, and one that computes
