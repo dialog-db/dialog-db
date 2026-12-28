@@ -3,8 +3,10 @@
 //! or made by a formula (#2161, #2177).
 
 use anyhow::Result;
+use dialog_corpus::{Cardinality, Changes, Entity, Relation, Update as _, Value};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error};
+use dialog_repository::helpers::arrive;
 
 #[path = "support/session.rs"]
 mod session;
@@ -260,6 +262,74 @@ async fn it_keeps_the_digits_inside_a_value() -> Result<()> {
             assert_eq!(rows, [format!("(x:1 :s/v {held})")], "{held}");
             let rows = after(&[&write], &format!("(select (?p :s/v {held}))")).await?;
             assert_eq!(rows.len(), 1, "{held}: {rows:?}");
+        }
+    }
+    Ok(())
+}
+
+/// What `max` and `min` pick of one number past 64 bits, held as the natural
+/// the notation writes and as the decimal a peer wrote, is the number as it is
+/// written, whichever of the two an entity earlier in the order holds: a
+/// premise that writes it meets what is picked, in a select, in a rule and in
+/// either order (#2246).
+#[dialog_common::test]
+async fn it_meets_what_a_fold_picks_of_a_number_past_64_bits() -> Result<()> {
+    let number = "18446744073709551616";
+    for (author, peer) in [("x:1", "x:2"), ("x:2", "x:1")] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook
+            .submit(&format!(
+                "(concept :s/in :the xyz.s/in :as entity)
+                 (concept :o/most :the xyz.o/most :as any)
+                 (concept :o/least :the xyz.o/least :as any)
+                 (assert (x:1 :s/in g:1)) (assert (x:2 :s/in g:1))
+                 (assert ({author} :s/v {number}))
+                 (rule (deduce (?g :o/most (max ?v))) (?x :s/in ?g) (?x :s/v ?v))
+                 (rule (deduce (?g :o/least (min ?v))) (?x :s/in ?g) (?x :s/v ?v))"
+            ))
+            .await?;
+        let mut changes = Changes::new();
+        changes.associate(
+            "xyz.s/v".parse::<Relation>()?,
+            peer.parse::<Entity>()?,
+            Value::Decimal(number.parse()?),
+            Cardinality::One,
+        );
+        arrive(&notebook.branch, &notebook.operator, changes).await?;
+        let (rows, _) = notebook
+            .submit(&format!("(select (?x :s/v {number}))"))
+            .await?;
+        assert_eq!(rows.len(), 2, "both hold the number: {rows:?}");
+        for picked in ["o/most", "o/least"] {
+            let (rows, _) = notebook
+                .submit(&format!("(select (g:1 :{picked} ?m))"))
+                .await?;
+            assert_eq!(rows, [format!("(g:1 :{picked} {number})")]);
+            for body in [
+                format!("(?g :{picked} ?m) (?m = {number})"),
+                format!("(?g :{picked} {number})"),
+            ] {
+                let (rows, _) = notebook.submit(&format!("(select {body})")).await?;
+                assert_eq!(rows.len(), 1, "{body}: {rows:?}");
+            }
+            for (at, body) in [
+                format!("(?g :{picked} ?m) (?m = {number})"),
+                format!("(?m = {number}) (?g :{picked} ?m)"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let met = format!("{picked}-met-{at}");
+                notebook
+                    .submit(&format!(
+                        "(concept :{met} :the xyz.{met} :as natural)
+                         (rule (deduce (?g :{met} 1)) {body})"
+                    ))
+                    .await?;
+                let (rows, _) = notebook.submit(&format!("(select (?g :{met} ?v))")).await?;
+                assert_eq!(rows, [format!("(g:1 :{met} 1)")], "{body}");
+            }
         }
     }
     Ok(())
