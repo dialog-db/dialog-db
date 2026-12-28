@@ -624,10 +624,13 @@ impl TypeEnv {
         }
 
         Self::check_written(premises, head)?;
+        let reads = Self::number_reads(premises, &[]);
+        let mut apart = Self::typed_by_others(premises, &reads, &by_name);
+        apart.extend(Self::read_apart(Self::number_ways(premises, &[], true)));
         Ok(Self {
             tied,
             typed_slots: fit::typed(premises, &by_name),
-            apart: Self::read_apart(Self::number_ways(premises, &[], true)),
+            apart,
             concluded,
             by_name,
             narrowings,
@@ -1144,6 +1147,12 @@ impl TypeEnv {
                 .filter(|kind| Self::number(kind).is_some())
                 .filter_map(|kind| kind.intersect(&Kind::from(open)))
                 .reduce(|a, b| a.meet_values(&b).unwrap_or(a))
+                // How far a sized result goes says nothing of what it is
+                // made of: `300 - 299` is a `natural:8`.
+                .map(|kind| match (kind.sized_view(), Self::number(&kind)) {
+                    (Some(_), Some(number)) => Kind::from(number),
+                    _ => kind,
+                })
                 .unwrap_or_else(|| Kind::from(open)),
         };
         let mut proposed: Vec<(VarId, Kind)> = Vec::new();
@@ -1731,6 +1740,68 @@ impl TypeEnv {
             }
         }
         read
+    }
+
+    /// The variables of a formula, or tied to one of a formula, that no read
+    /// gives a number type of its own and `types` holds in fewer number types
+    /// than there are: what stands beside such a variable in the formula, or
+    /// the head, says the type. That type keeps a number out that it does not
+    /// hold, and converts none (#1992): read through it, a stored `1.5` beside
+    /// a natural would be the `1` it is not. So the variable is read as it is
+    /// stored, and the formula takes the same number in the type.
+    fn typed_by_others(
+        premises: &[Premise],
+        reads: &HashMap<String, Vec<Kind>>,
+        types: &HashMap<String, Kind>,
+    ) -> HashSet<String> {
+        let mut near: HashSet<String> = HashSet::new();
+        let mut ties: Vec<(&str, &str)> = Vec::new();
+        for premise in premises {
+            match premise {
+                Premise::Assert(Proposition::Formula(formula)) => {
+                    let terms = formula.parameters();
+                    near.extend(
+                        terms
+                            .iter()
+                            .filter_map(|(_, term)| Some(term.name()?.to_string())),
+                    );
+                }
+                Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) => {
+                    if let (Pattern::Term(this), Pattern::Term(is)) = (&tie.this, &tie.is) {
+                        ties.extend(this.name().zip(is.name()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if near.is_empty() {
+            return near;
+        }
+        let mut reached = 0;
+        while reached != near.len() {
+            reached = near.len();
+            for (this, is) in &ties {
+                if near.contains(*this) || near.contains(*is) {
+                    near.extend([this.to_string(), is.to_string()]);
+                }
+            }
+        }
+        let gives_every = |way: &Kind| {
+            way.sized_view().is_none() && way.primitive_part().includes(Primitive::NUMERIC)
+        };
+        let narrower = |kind: &Kind| {
+            kind.primitive_part()
+                .intersect(Primitive::NUMERIC)
+                .is_some_and(|numbers| numbers != Primitive::NUMERIC)
+                || kind.sized_view().is_some()
+        };
+        near.retain(|name| {
+            reads
+                .get(name)
+                .is_some_and(|ways| ways.iter().all(gives_every))
+                && types.get(name).is_some_and(narrower)
+        });
+        near
     }
 
     /// The variables that `reads` read a number of in more than one way.
