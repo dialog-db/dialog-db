@@ -10,6 +10,9 @@
 //! read of the relation can be made of it. It is refused as it compiles and as
 //! it is committed, and one a peer wrote is set aside, with why, and fails no
 //! read.
+//!
+//! A rule that is accepted answers as well once another derives a collection it
+//! reads, which rebuilds it to read that one.
 
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
@@ -295,4 +298,120 @@ async fn it_sets_aside_a_rule_of_a_number_its_relation_does_not_hold_on_a_filesy
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     misfit_scenario(&session, &peer).await
+}
+
+/// The first rule reads an entry of the dictionary `doc.list` with no type,
+/// where it may be missing, beside the same variable as an integer and as a
+/// natural. The second derives entries of it, from a relation without facts,
+/// and changes no answer.
+///
+/// Where the variable is `counted`, each read finds a `3`, which an integer
+/// and a natural do not share where it may be missing: the rule concludes
+/// nothing. Where it is not, the rule concludes the title.
+async fn derived_entry_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    counted: bool,
+) -> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let rule: DeductiveRule = serde_json::from_value(json!({
+        "deduce": { "with": {
+            "text": { "the": "out/text", "as": "text:" },
+            "v": {
+                "the": "out/v",
+                "as": if counted { "integer:" } else { "text:" },
+                "optional": true
+            }
+        } },
+        "when": [
+            {
+                "assert": {
+                    "the": { "symbol:": "doc.list/x" },
+                    "optional": true,
+                    "cardinality": "many"
+                },
+                "where": { "of": var("this"), "is": var("v") }
+            },
+            titled("doc/count", "integer:", "v"),
+            titled("doc/size", "natural:", "v")
+        ]
+    }))?;
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": {
+                "the": { "domain": "doc.list", "keyed": "dictionary" },
+                "cardinality": "many"
+            },
+            "of": var("this"),
+            "key": "x",
+            "is": var("is")
+        }],
+        "when": [{
+            "assert": { "the": { "symbol:": "doc/other" }, "cardinality": "many" },
+            "where": { "of": var("this"), "is": var("is") }
+        }]
+    }))?;
+    let deriving = descriptor.compile()?;
+
+    let repo = test_repo(session, peer).await;
+    let local = repo.branch("main").open().perform(session).await?;
+    let title = dialog_query::the!("doc/title")
+        .of("doc:1".parse::<Entity>()?)
+        .is("hello".to_owned());
+    let mut transaction = local.transaction().assert(title).assert(rule);
+    let mut hello = vec![("doc:1".parse::<Entity>()?, Value::String("hello".into()))];
+    if counted {
+        for the in [
+            dialog_query::the!("doc.list/x"),
+            dialog_query::the!("doc/count"),
+            dialog_query::the!("doc/size"),
+        ] {
+            transaction = transaction.assert(the.of("doc:1".parse::<Entity>()?).is(3u128));
+        }
+        hello.clear();
+    }
+    transaction.commit().publish().perform(session).await?;
+    let said = answers(&local, session, "out/text", "text:").await?;
+    assert_eq!(said, hello, "before a rule derives the entry");
+
+    let remote = repo.branch("remote").open().perform(session).await?;
+    let mut changes = Changes::new();
+    (&deriving).assert(&mut changes);
+    arrive(&remote, session, changes).await?;
+    local
+        .pull(crate::Download::MinimalRanges)
+        .from(&remote)
+        .perform(session)
+        .await?;
+    let local = repo.branch("main").open().perform(session).await?;
+    let said = answers(&local, session, "out/text", "text:").await?;
+    assert_eq!(said, hello, "once a peer's rule derives it");
+    let said = answers(&local, session, "dialog.rule/quarantined", "entity:").await?;
+    assert_eq!(said, Vec::new());
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_rule_once_another_derives_an_entry_it_reads_on_a_volatile_branch() -> Result<()>
+{
+    for counted in [false, true] {
+        let (session, peer) = test_session_with_peer().await;
+        derived_entry_scenario(&session, &peer, counted).await?;
+    }
+    Ok(())
+}
+
+/// A browser has no filesystem:
+/// `it_reads_a_rule_once_another_derives_an_entry_it_reads_on_a_volatile_branch`
+/// runs the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_rule_once_another_derives_an_entry_it_reads_on_a_filesystem_branch()
+-> Result<()> {
+    for counted in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        derived_entry_scenario(&session, &peer, counted).await?;
+    }
+    Ok(())
 }

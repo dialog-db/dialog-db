@@ -5384,6 +5384,10 @@ What this changes for you:
 - A deduction one of whose relations cannot be made of it by itself, as one that
   concludes `-4` for a natural, is refused as it compiles, and at the commit. It
   was taken, and every read of that relation then failed.
+- A rule keeps its answer when another rule derives a relation or a collection it
+  reads where it may be missing. Beside an integer and a natural read of the same
+  variable it could begin to answer rows it had not, with the value left out, or
+  fail every read of what it concludes.
 
 Why: which fact is written first says what a select shows, and never whether it
 is answered.

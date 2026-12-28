@@ -6163,7 +6163,18 @@ impl<'a> QueryEnv<'a> {
                         let read = match read {
                             Ok(read) => read,
                             Err(_) if self.verdict_on().is_some() => continue,
-                            Err(error) => return Err(EvaluationError::Store(error.to_string())),
+                            // It costs the rule and not whoever reads the
+                            // relation: a peer's rule can bring it about.
+                            Err(error) => {
+                                skipped.push(Entry::RuleSkipped {
+                                    rule: rule.this(),
+                                    concludes: on.clone(),
+                                    reason: RuleError::IllTyped {
+                                        reason: error.to_string(),
+                                    },
+                                });
+                                continue;
+                            }
                         };
                         let head = read.unwrap_or_else(|| head.clone());
                         if let Some(every) = every.as_mut() {
