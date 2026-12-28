@@ -8,21 +8,19 @@
 //! [`Memo`](crate::recall::Memo), and each entity looks its own up.
 
 use super::fixpoint::{self, Answer};
+use super::lookup::{At, Lookup};
 use super::nesting::Descent;
 use super::rules::ConceptRules;
 use super::{ConceptQuery, Election, by_layer, declared, layer_slot, pick_rows};
 use crate::concept::descriptor::ConceptDescriptor;
-use crate::corpus::Value;
 use crate::error::EvaluationError;
-use crate::parameters::Parameters;
 use crate::selection::Match;
 use crate::selective::Ranking;
 use crate::session::ProgramAnalysis;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
-use dialog_corpus::Entity;
-use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use crate::types::Any;
+use std::sync::{Arc, Mutex};
 
 /// How a read takes the rows of a cycle out of it.
 #[derive(Debug, Clone, PartialEq)]
@@ -120,8 +118,8 @@ pub(crate) struct Exit {
     rows: Vec<Answer>,
     /// Whether some row reads as one before it.
     pub(crate) repeats: bool,
-    /// Where the rows of each entity are, once one is asked for.
-    by_entity: OnceLock<HashMap<Entity, Vec<usize>>>,
+    /// Where the rows of each value are, sorted once a caller asks by one.
+    lookup: Mutex<Lookup>,
 }
 
 impl Exit {
@@ -185,7 +183,7 @@ impl Exit {
             reading,
             repeats: rows.iter().any(|answer| answer.repeats),
             rows,
-            by_entity: OnceLock::new(),
+            lookup: Mutex::default(),
         });
         match memo {
             Some(memo) => memo.remember_exit(exit.clone()),
@@ -227,41 +225,16 @@ impl Exit {
         }
     }
 
-    /// The rows `input` may meet as `terms` ask, in order: those of the
-    /// entity it asks about, or every one where it names none.
-    pub(crate) fn rows_for<'e>(
+    /// The rows `input` can meet by what it binds to `operands`, in order
+    /// ([`Lookup::find`]). The rows are sorted by an operand once for all the
+    /// reads of the query, however many there are of one entity each.
+    pub(super) fn rows_for<'e, 't>(
         &'e self,
         input: &Match,
-        terms: &Parameters,
-    ) -> impl Iterator<Item = &'e Answer> + use<'e> {
-        let asked = match terms.get("this") {
-            Some(Term::Constant(value)) => Some(value),
-            Some(Term::Variable {
-                name: Some(name), ..
-            }) => input.value_of(name),
-            _ => None,
-        };
-        let own = match asked {
-            Some(Value::Entity(entity)) => {
-                Some(self.by_entity().get(entity).map_or(&[][..], Vec::as_slice))
-            }
-            _ => None,
-        };
-        let every = own.is_none().then_some(self.rows.iter());
-        let own = own.unwrap_or_default().iter().map(|at| &self.rows[*at]);
-        every.into_iter().flatten().chain(own)
-    }
-
-    fn by_entity(&self) -> &HashMap<Entity, Vec<usize>> {
-        self.by_entity.get_or_init(|| {
-            let mut index: HashMap<Entity, Vec<usize>> = HashMap::new();
-            for (at, answer) in self.rows.iter().enumerate() {
-                if let Some(Value::Entity(entity)) = answer.row.get("this") {
-                    index.entry(entity.clone()).or_default().push(at);
-                }
-            }
-            index
-        })
+        operands: impl Iterator<Item = (&'t str, &'t Term<Any>)>,
+    ) -> At<'e, Answer> {
+        let mut lookup = self.lookup.lock().expect("lookup lock");
+        lookup.find(&self.rows, operands, input)
     }
 }
 
@@ -273,6 +246,7 @@ mod tests {
     use super::*;
     use crate::attribute::AttributeStatement;
     use crate::concept::query::fixpoint::Continuation;
+    use crate::concept::query::lookup::tally;
     use crate::corpus::Fact;
     use crate::query::Output as _;
     use crate::recall::{BodyMemo as _, evaluations};
@@ -398,6 +372,8 @@ mod tests {
         found.add("d");
         found.add("x");
         evaluations::take_settled();
+        tally::take();
+        tally::take_sorted();
         let rows = Planner::from(query.collect::<Result<Vec<_>>>()?)
             .plan(&found)?
             .evaluate(stream::iter(documents.into_iter().map(Ok)), &source)
@@ -451,6 +427,55 @@ mod tests {
         expected.sort();
         assert_eq!(rows, expected);
         assert_eq!(evaluated, 1);
+        Ok(())
+    }
+
+    /// Each entity finds its own among the rows that left the cycle, whether it
+    /// asks of a row's subject or by its value. The rows are sorted for that
+    /// once a query, however many entities ask.
+    #[dialog_common::test]
+    async fn it_sorts_the_rows_of_a_cycle_once_for_every_entity_that_asks() -> Result<()> {
+        let found = |premise| rule(entity("folder/found"), vec![premise], None);
+        let above = entity("folder/above");
+        let nearest = json!({
+            "assert": {
+                "the": { "symbol:": "folder/above" },
+                "cardinality": "one",
+                "pick": { "aggregate": "max", "listed": [] }
+            },
+            "where": { "of": var("is"), "is": var("x") }
+        });
+        let pairs = (0..FOLDERS).flat_map(|at| (0..at).map(move |above| (at, above)));
+        for (name, reader, query, expected) in [
+            (
+                "of its subject",
+                Some(found(read(above.clone(), "this", var("is")))?),
+                of_each_document(entity("folder/found")),
+                pairs.clone().collect::<Vec<_>>(),
+            ),
+            (
+                "by its value",
+                Some(found(read(above, "is", var("this")))?),
+                of_each_document(entity("folder/found")),
+                pairs.map(|(at, above)| (above, at)).collect(),
+            ),
+            (
+                "by the value picked",
+                None,
+                vec![read(entity("doc/folder"), "d", var("x")), nearest],
+                (1..FOLDERS).map(|at| (at - 1, at)).collect(),
+            ),
+        ] {
+            let (rows, evaluated) = asked(reader, query).await?;
+            let counted = (evaluated, tally::take_sorted(), tally::take());
+            let mut expected: Vec<String> = expected
+                .into_iter()
+                .map(|(of, is)| format!("doc:{of} folder:{is}"))
+                .collect();
+            expected.sort();
+            assert_eq!(rows, expected, "{name}");
+            assert_eq!(counted, (1, 1, expected.len()), "{name}");
+        }
         Ok(())
     }
 
@@ -587,7 +612,7 @@ mod tests {
                 reading: elected(stored),
                 rows: Vec::new(),
                 repeats: false,
-                by_entity: OnceLock::new(),
+                lookup: Mutex::default(),
             })
         };
         let analyses: Vec<_> = (0..3)
