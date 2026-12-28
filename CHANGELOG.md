@@ -931,7 +931,7 @@ Why: every other kind of value is drawn as it is written.
 [#2174](https://github.com/dialog-db/dialog-db/pull/2174), for [#2106](https://github.com/dialog-db/dialog-db/issues/2106).
 
 ```clojure
-(claim :node/fetch :the dialog.node.fetch/node :as entity)
+(concept :node/fetch :the dialog.node.fetch/node :as entity)
 (induce {:when #{(_ :look/into! ?node)} :assert #{(?node :node/fetch! ?node)}})
 ```
 
