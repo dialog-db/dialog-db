@@ -71,7 +71,9 @@ async fn it_answers_the_value_equal_to_the_constant() -> Result<()> {
                     format!("(rule (deduce (?t :out/v* ?v)) {})", pair(&read)),
                     format!("(rule (deduce (?t :out/v* ?v)) {})", pair(&member)),
                     format!("(rule (deduce (?t :k/v {{:v ?v}})) {})", pair(&read)),
-                    format!("(rule {read} @name :app/e {tie} (assert (?t :c/one ?v)))"),
+                    format!(
+                        "(rule {read} @name :app/e {tie} (unless (?t :c/one ?v)) (assert (?t :c/one ?v)))"
+                    ),
                     format!("(assert (t:1 :c/any {constant}))"),
                     format!("(assert (t:2 :c/any {other}))"),
                     format!("(assert (t:3 :c/r {{:m {constant}}}))"),

@@ -19,6 +19,15 @@
 //! relation or where a rule is stored, can wait one round trip more the
 //! first time a replica uses the name (`tests/evaluation_trips.rs`).
 //!
+//! A relation the document names in the primitive form, `{:the :app.todo/title
+//! …}`, has no short name to look up. What claims it is stored under the
+//! relation too, and is asked for beside the names, whatever it is called
+//! there: a write in that form is held to it as one in the relation's own name
+//! is. It gives the document no name. A document with no primitive form asks
+//! for none. What a rule about syntax writes in that form is known once it is
+//! expanded, and is not looked up: it is held to what the document asked for
+//! and the analyzer was told, and where that is nothing, a warning names it.
+//!
 //! The rules about syntax its operators lead to are read beside the names too.
 //! What such a rule writes means what its author claims, which the rule says,
 //! so it asks for nothing here. A name its author claims nowhere means what it
@@ -56,6 +65,7 @@ use crate::diagnostic::Diagnostic;
 use crate::live::Reader;
 use crate::parse::parse_document;
 use crate::phase::claim::{Claim, attribute_shape, bare, dialogs, overlaps};
+use crate::phase::primitive::{Fact, The};
 use crate::store::Read;
 use crate::syntax::Syntax;
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
@@ -117,12 +127,19 @@ where
     let trees = parsed.trees;
     let rules: StoredRules<'a> = store.into();
     let mut wanted = wanted(&trees);
+    let relations = named(&trees);
+    let looks = !(wanted.is_empty() && relations.is_empty());
     let (held, ..) = join3(
-        held(wanted.keys().cloned().collect(), store, env),
-        ahead(&trees, &wanted, store, env),
+        held(
+            wanted.keys().cloned().collect(),
+            relations.keys().cloned().collect(),
+            store,
+            env,
+        ),
+        ahead(&trees, &wanted, &relations, store, env),
         async {
             // With no name to look up the check is the first to read.
-            if !wanted.is_empty() {
+            if looks {
                 rules.begin(analyzer, &trees, env).await;
             }
         },
@@ -137,6 +154,11 @@ where
     // nothing by a check, and none of it is the document's to land.
     let mut supplied = None;
     let mut taken = supply(analyzer, &mut supplied, std::mem::take(&mut held.claims));
+    if !held.of_relations.is_empty() {
+        let supplied = supplied.get_or_insert_with(|| analyzer.clone());
+        let claims = std::mem::take(&mut held.of_relations);
+        supplied.relations_mut().supply_of_relations(claims);
+    }
     let mut checked = check(supplied.as_ref().unwrap_or(analyzer)).await?;
     // A name a rule about syntax wrote and its author claims nowhere means
     // what it does in this document, which has not said the name itself: it is
@@ -145,7 +167,7 @@ where
     let claimed = claimed_by(trees.iter().chain(&checked.made));
     more.retain(|name, _| !wanted.contains_key(name) && !claimed.contains(name));
     if !more.is_empty() {
-        let late = self::held(more.keys().cloned().collect(), store, env).await?;
+        let late = self::held(more.keys().cloned().collect(), Vec::new(), store, env).await?;
         held.set_aside.extend(late.set_aside);
         if !late.claims.is_empty() {
             taken.extend(supply(analyzer, &mut supplied, late.claims));
@@ -154,9 +176,43 @@ where
         // Which form of the text it came of is not known.
         wanted.extend(more.into_keys().map(|name| (name, None)));
     }
+    // What such a rule writes of a relation in the primitive form is held to
+    // the claims this document or the analyzer knows: to look the relation up
+    // now would be one round trip more. One that none is known of is said.
+    let known = supplied.as_ref().unwrap_or(analyzer).relations();
+    let own: BTreeSet<&str> = checked
+        .declarations()
+        .iter()
+        .filter_map(|declaration| match declaration {
+            Declaration::Claim(claim) => Some(claim.claim.the.as_str()),
+            _ => None,
+        })
+        .collect();
+    let unasked: Vec<String> = written(&checked.made)
+        .into_iter()
+        .filter(|names| {
+            !names.iter().any(|name| {
+                relations.contains_key(name)
+                    || own.contains(name.as_str())
+                    || !known.kept_under(name).is_empty()
+            })
+        })
+        .filter_map(|names| names.into_iter().next())
+        .collect();
+    for relation in unasked {
+        let message = format!(
+            "a rule about syntax writes `:{relation}` here in the primitive form, and no concept of \
+             it is known, so the value is not checked: a concept the database holds of it is looked \
+             up where the document declares `:{relation}` or names it in that form itself"
+        );
+        checked
+            .diagnostics
+            .push(Diagnostic::warned(None, Vec::new(), message));
+    }
     for aside in held.set_aside.iter().take(WARNED) {
-        let at = wanted.get(&aside.name).copied().flatten();
-        let at = at.map(|at| read.form(at));
+        // Both read the forms after the reader's were taken out.
+        let at = wanted.get(&aside.name).or(relations.get(&aside.name));
+        let at = at.copied().flatten().map(|at| read.form(at));
         let path = at.map(Segment::Item).into_iter().collect();
         let mut warning = Diagnostic::warned(None, path, aside.to_string());
         warning.span = warning.place(&checked.written);
@@ -172,6 +228,7 @@ where
             .push(Diagnostic::warned(None, Vec::new(), message));
     }
     checked.taken = taken;
+    checked.looked_up = !relations.is_empty();
     checked.set_aside = held.set_aside;
     Ok(checked)
 }
@@ -203,39 +260,49 @@ fn supply(
 #[derive(Default)]
 struct Held {
     claims: BTreeMap<String, Vec<Claim>>,
+    /// Those found under a relation, each called by it.
+    of_relations: Vec<Claim>,
     set_aside: Vec<SetAside>,
 }
 
-/// What the primary of `store` holds under each of `names`, all of them read
-/// together. Another layer's claims, a session's among them, are not looked
-/// at: what a document means does not turn on which session reads it.
+/// What the primary of `store` holds under each of `names` and each of
+/// `relations`, all of them read together. Another layer's claims, a session's
+/// among them, are not looked at: what a document means does not turn on which
+/// session reads it.
 async fn held<S: Read<E>, E: Reader>(
     names: Vec<String>,
+    relations: Vec<String>,
     store: &S,
     env: &E,
 ) -> Result<Held, Error> {
     let Some(primary) = primary() else {
         return Ok(Held::default());
     };
-    let named = names.iter().filter_map(|name| {
+    let names = names.iter().map(|name| (name, false));
+    let all = names.chain(relations.iter().map(|relation| (relation, true)));
+    let named = all.filter_map(|(name, relation)| {
         let query = values_of(name)?.with_layer(Term::from(primary.clone()));
         Some(async move {
             let rows = store.read(query, &[], env).await?.rows;
             let values: Vec<Value> = rows.into_iter().map(|row| row.is).collect();
-            Ok::<_, EvaluationError>((name, values))
+            Ok::<_, EvaluationError>((name, relation, values))
         })
     });
     let mut held = Held::default();
     let named = try_join_all(named).await;
-    for (name, values) in named.map_err(|error| Error::Read(error.to_string()))? {
+    for (name, relation, values) in named.map_err(|error| Error::Read(error.to_string()))? {
         // In the order of the claims' entities, whichever came first.
         let values: BTreeMap<Entity, Value> = values
             .into_iter()
             .filter_map(|value| Some((claimed::entity(&value).ok()?, value)))
             .collect();
         for (this, value) in &values {
-            let read = claimed::read(name, this, value);
+            let read = match relation {
+                true => claimed::read_of(name, this, value),
+                false => claimed::read(name, this, value),
+            };
             match read {
+                Ok(claim) if relation => held.of_relations.push(claim),
                 Ok(claim) => held.claims.entry(name.clone()).or_default().push(claim),
                 Err(why) => held.set_aside.push(SetAside {
                     name: name.clone(),
@@ -260,13 +327,14 @@ const AHEAD: usize = 64;
 /// Read what applying `trees` reads whatever `wanted` comes to, so that it
 /// is there once the names are: one entry of each index a write looks its
 /// rules up in, and one fact of each entity the document writes or asks
-/// about. Nothing is read of a document that wants no name.
+/// about. Nothing is read of a document that wants no name and no relation.
 ///
 /// What it answers is not used, a failure neither: whatever needs the same
 /// blocks reads them again, and says what is wrong with them.
 async fn ahead<S: Read<E>, E: Reader>(
     trees: &[Syntax],
     wanted: &BTreeMap<String, Option<usize>>,
+    relations: &BTreeMap<String, Option<usize>>,
     store: &S,
     env: &E,
 ) {
@@ -274,6 +342,7 @@ async fn ahead<S: Read<E>, E: Reader>(
     // is the name's own: it is by the entries that are there.
     let Some(on) = wanted
         .keys()
+        .chain(relations.keys())
         .find_map(|name| on_entity(&name.parse().ok()?))
     else {
         return;
@@ -400,10 +469,10 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         })
         .collect();
     // A document that says all it means, and claims nothing, asks nothing
-    // here. One whose names were looked up asks what is read by the relations
-    // they came to, which nothing could ask before: together, so that the
-    // lookup is paid for.
-    if claims.is_empty() && checked.taken.is_empty() {
+    // here. One whose names or relations were looked up asks what is read by
+    // the relations they came to, which nothing could ask before: together,
+    // so that the lookup is paid for.
+    if claims.is_empty() && checked.taken.is_empty() && !checked.looked_up {
         return Standing::default();
     }
     let Some(primary) = primary() else {
@@ -685,6 +754,108 @@ fn wanted(trees: &[Syntax]) -> BTreeMap<String, Option<usize>> {
     }
     let claimed = claimed_by(trees);
     found.retain(|name, _| !claimed.contains(name));
+    found
+}
+
+/// The relations `trees` write or read in the primitive form, and the domain
+/// of the collection each may be an entry of, each with the first form that
+/// does.
+fn named(trees: &[Syntax]) -> BTreeMap<String, Option<usize>> {
+    let mut found = BTreeMap::new();
+    for (at, tree) in trees.iter().enumerate() {
+        let mut open = vec![tree];
+        while let Some(part) = open.pop() {
+            for name in relations_of(part) {
+                found.entry(name).or_insert(Some(at));
+            }
+            match part {
+                Syntax::Application(operator, operand) => {
+                    open.push(operator);
+                    open.extend(&operand.items);
+                    open.extend(operand.terms.values());
+                }
+                Syntax::Map(entries) => {
+                    open.extend(entries.iter().flat_map(|(key, value)| [key, value]));
+                }
+                Syntax::Tuple(items) => open.extend(items),
+                Syntax::Said(form, said) => {
+                    open.push(form);
+                    open.extend(said.iter().flat_map(|said| &said.values));
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// The relation `fact` names where it is a fact in the primitive form, and the
+/// domain of the collection it may be an entry of: what a claim of it is
+/// stored under. None of what Dialog keeps for itself, which no claim types.
+fn relations_of(fact: &Syntax) -> Vec<String> {
+    let Ok(Some(fact)) = Fact::read(fact) else {
+        return Vec::new();
+    };
+    let (relation, domain) = match fact.the {
+        The::Attribute(attribute) => {
+            let domain = attribute.split_once('/').map(|(domain, _)| domain.into());
+            (Some(attribute), domain)
+        }
+        The::Entry { domain, key, .. } => {
+            let relation = match key {
+                Syntax::Constant(Value::String(name)) => Some(format!("{domain}/{name}")),
+                _ => None,
+            };
+            (relation, Some(domain))
+        }
+        The::Variable(_) => (None, None),
+    };
+    relation
+        .into_iter()
+        .chain(domain)
+        .filter(|name| !name.starts_with("dialog."))
+        .collect()
+}
+
+/// What each fact that `trees` assert in the primitive form names, as
+/// [`relations_of`] says it, each once: in an `assert`, and among what a
+/// definition asserts.
+fn written(trees: &[Syntax]) -> BTreeSet<Vec<String>> {
+    let mut found = BTreeSet::new();
+    let mut open: Vec<&Syntax> = trees.iter().collect();
+    while let Some(part) = open.pop() {
+        match part {
+            Syntax::Application(operator, operand) => {
+                if part.applies() == Some("assert") {
+                    // Its first part is what it asserts, and what follows is
+                    // what that holds of.
+                    found.extend(operand.items.first().map(relations_of));
+                }
+                open.push(operator);
+                open.extend(&operand.items);
+                open.extend(operand.terms.values());
+            }
+            Syntax::Map(entries) => {
+                for (key, value) in entries {
+                    if crate::phase::member(key) == Some("assert") {
+                        let facts = match value {
+                            Syntax::Application(_, operand) if relations_of(value).is_empty() => {
+                                operand.items.as_slice()
+                            }
+                            Syntax::Tuple(facts) => facts,
+                            fact => std::slice::from_ref(fact),
+                        };
+                        found.extend(facts.iter().map(relations_of));
+                    }
+                    open.push(value);
+                }
+            }
+            Syntax::Tuple(items) => open.extend(items),
+            Syntax::Said(form, _) => open.push(form),
+            _ => {}
+        }
+    }
+    found.remove(&Vec::new());
     found
 }
 
