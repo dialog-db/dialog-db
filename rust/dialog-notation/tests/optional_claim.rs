@@ -406,7 +406,7 @@ async fn it_refuses_an_optional_value_a_claim_says_is_always_there() -> Result<(
     notebook
         .submit(
             "(claim :app/card :the demo.app/card :as {:name text :nick (option text)})
-             (claim :app/tag* :the demo.app/tag :as text)",
+             (claim :app/tag :the demo.app/tag :as text)",
         )
         .await?;
     let effect = |name: &str, fact: &str| {

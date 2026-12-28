@@ -417,7 +417,7 @@ async fn it_takes_the_example_of_the_guide() -> Result<()> {
 #[dialog_common::test]
 async fn it_checks_a_form_as_it_checks_a_tuple() -> Result<()> {
     const CLAIMED: &str =
-        "(claim :t/tag* :the xyz.t/tag :as text) (claim :t/size :the xyz.t/size :as natural)";
+        "(claim :t/tag :the xyz.t/tag :as text) (claim :t/size :the xyz.t/size :as natural)";
     let mut notebook = open(&[CLAIMED]).await?;
     for document in [
         "(assert (?x :t/form `(f ?tag)) (?x :t/tag* ?tag))",
@@ -451,7 +451,7 @@ async fn it_checks_a_form_as_it_checks_a_tuple() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_a_quote_beside_a_fold_and_in_what_a_macro_makes() -> Result<()> {
     let mut notebook = open(&[
-        "(claim :t/tag* :the xyz.t/tag :as text)",
+        "(claim :t/tag :the xyz.t/tag :as text)",
         "(assert (?x :t/rest {:n (count ?tag) :as '(f ?tag)}) (?x :t/word _) (?x :t/tag* ?tag))",
         r#"(assert (x:1 :t/word 1)) (assert (x:1 :t/tag* "a")) (assert (x:1 :t/tag* "b"))"#,
         "(assert (?form :syntax-expansion* `(assert (?note :t/form '(todo ?x))))
@@ -535,7 +535,7 @@ async fn it_reads_a_form_beside_a_fold() -> Result<()> {
         ("'?q", "(f ?q)"),
     ] {
         let mut notebook = open(&[
-            "(claim :t/tag* :the xyz.t/tag :as text)",
+            "(claim :t/tag :the xyz.t/tag :as text)",
             r#"(assert (x:1 :t/tag* "a")) (assert (x:1 :t/tag* "b"))"#,
             &format!("(assert (x:1 :t/word {bound}))"),
             "(assert (?x :t/form {:n (count ?tag) :f `(f ?w)}) (?x :t/tag* ?tag) (?x :t/word ?w))",
