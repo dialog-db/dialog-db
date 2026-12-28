@@ -6620,8 +6620,9 @@ What this changes for you:
   the first save after a sync, or after any read, that fetched it. Pulling the
   branch by itself does not ask for it. Where the fact that needed it is
   retracted first, the effect fires for the other documents with that save. An
-  effect withdrawn or replaced while it waits, here or by a peer, is not listed
-  any more, and nothing asks for what it lacked.
+  effect withdrawn, uninstalled or replaced while it waits, here or by a peer, is
+  not listed any more, and nothing asks for what it lacked. Written again it is a
+  new effect, and runs once over what is stored.
 - New: `Stack::waiting` lists the effects that wait, each with the layer that
   holds it and the layers it waits for, also in a stack opened again.
 - A read of a large value that no store holds says which:
