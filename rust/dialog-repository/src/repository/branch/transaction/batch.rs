@@ -2276,6 +2276,16 @@ where
         ))
         .await?;
     }
+    let uninstalled = withdraw::uninstalled_rules(&changes);
+    if !uninstalled.is_empty() {
+        Box::pin(withdraw::withdraw_uninstalled_rules(
+            &view.to_source(),
+            &uninstalled,
+            &mut changes,
+            env,
+        ))
+        .await?;
+    }
     // The link's own writes into layers are its first tick: the rounds
     // read each layer as that tick leaves it, and they are stimulus of
     // the first round, as the link's writes into the primary are.

@@ -42,16 +42,23 @@ What this changes for you:
   `Error::NotInstalled`, and nothing of the document is written. It used to be
   reported and passed over. A document that uninstalls many leaves out those a person
   has taken out already.
-- Only the facts a definition is found by are withdrawn: `dialog.rule/derives`,
-  `dialog.rule/on` or `dialog.rule/operator`. `dialog.rule/source`, its name and what
-  was said of it stay. A definition without them is not reported by
+- Only the facts a definition is indexed by are withdrawn: `dialog.rule/derives`,
+  `conclusion`, `reads`, `on`, `induces` and `operator`. `dialog.rule/source`, its name
+  and what was said of it stay. A definition without them is not reported by
   `dialog.rule/invalid`, `dialog.rule/error` or `dialog.rule/quarantined`.
+- A definition uninstalled does nothing in the document that uninstalls it either: an
+  effect does not run on a command beside it, and a rule about syntax expands no form
+  there. What the document writes in its place does.
 - A definition uninstalled and written in one document, the `uninstall` first, stays in
   force. So does one that another replica writes again before it hears of it.
+- An effect written again in a later document is a new effect to the engine. One that
+  reads what is stored runs over all of it again, and writes over what a person has
+  changed since.
 - A claim is one fact, so uninstalling it leaves nothing to read.
 - Gone from `dialog_notation`: `Step::Revoke`, `Did::Revoked`, `Did::Strayed`,
   `Did::NoRule`, `apply::Stray` and `UNREVOCABLE`, with its warning. Gone from
-  `dialog_query::notation`: `REVOKED`. New: `dialog_query::rule::statement::finding_attrs`.
+  `dialog_query::notation`: `REVOKED`. New: `finding_attrs` and
+  `index_attrs` in `dialog_query::rule::statement`, and `SyntaxRules::without`.
 
 Why: a replacement that finds nothing to replace leaves two definitions in force, and
 a name can be that of several. In an effect `retract` takes a fact, so the one word
@@ -61,8 +68,10 @@ took two kinds of thing.
 
 - Nothing stored is rewritten. An older release finds a definition by the same facts, so
   it stops there too, and it reads a body that is left as that of a rule nothing finds.
-- `Branch::upgrade_rules` leaves the body of a definition out of force as it is, and an
-  import takes one in out of force.
+- A rule that an older release stored and `Branch::upgrade_rules` has not moved yet is
+  uninstalled with its body, and so is such a copy of a rule that is uninstalled, so the
+  upgrade installs neither again.
+- An import takes in a definition out of force as it is.
 - A document that retracts a definition has to be written with `uninstall`.
 
 ### A rule is taken out of force whatever a peer said of it

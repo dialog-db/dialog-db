@@ -5461,9 +5461,10 @@ impl<'a> QueryEnv<'a> {
     /// where a rule concluding a relation only the notation lays is no
     /// rule ([`stored`]), and not laid on an overlay.
     ///
-    /// A body no layer holds a fact of that finds it
-    /// ([`finding_attrs`]) is that of a rule uninstalled: it stays to be read,
-    /// and is no rule held.
+    /// A rule no layer holds a fact of that finds it ([`finding_attrs`]) is
+    /// uninstalled: its body stays to be read, and is no rule held. A body that
+    /// is no rule of its entity is held whatever is stored beside it, so that a
+    /// report says it.
     ///
     /// Each line is recorded, so a subscription re-evaluates when a durable
     /// layer is read at another tree.
@@ -5519,7 +5520,13 @@ impl<'a> QueryEnv<'a> {
             take(scanned(&|asked| layer.scan(asked)), true);
         }
         take(scanned(&|asked| self.overlay.scan(asked)), false);
-        bodies.retain(|(rule, _, _)| found.contains(rule));
+        bodies.retain(|(rule, body, _)| {
+            found.contains(rule)
+                || !match body {
+                    Value::Bytes(bytes) => judge(rule, bytes).is_ok(),
+                    body => judge_definition(rule, body).is_ok(),
+                }
+        });
         Ok(bodies)
     }
 

@@ -118,11 +118,23 @@ pub fn operator_attr() -> CorpusRelation {
 
 /// The attributes a stored rule is found by: what a deduction derives, what an
 /// effect reads, and the operator of a rule about syntax. Each kind is found by
-/// one of them. A rule with no fact of any is not in force, whatever else is
-/// stored of it: a document's `(uninstall rule:…)` takes these alone, so that
-/// the body stays to be read.
+/// one of them.
 pub fn finding_attrs() -> [CorpusRelation; 3] {
     [derives_attr(), on_attr(), operator_attr()]
+}
+
+/// The attributes a stored rule is indexed by: every fact a rule is stored as
+/// but its body. A document's `(uninstall rule:…)` takes these alone. The body
+/// stays to be read, and no read, dispatch or compile comes to it.
+pub fn index_attrs() -> [CorpusRelation; 6] {
+    [
+        conclusion_attr(),
+        derives_attr(),
+        reads_attr(),
+        induces_attr(),
+        on_attr(),
+        operator_attr(),
+    ]
 }
 
 /// The `dialog.rule/quarantined` attribute: a rule the program analysis

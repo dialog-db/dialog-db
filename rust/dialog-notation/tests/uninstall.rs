@@ -1,5 +1,5 @@
 //! `(uninstall rule:…)` takes a stored definition out of force by its
-//! entity: the facts it is found by go, and its body and what was said of it
+//! entity: the facts it is indexed by go, and its body and what was said of it
 //! stay. A claim is one fact, and goes whole.
 //!
 //! The scenarios that store run on the volatile and the filesystem
@@ -160,8 +160,7 @@ async fn stops_each_kind<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         let mut did = applied.report.forms.iter().flat_map(|form| &form.did);
         assert!(did.any(|did| matches!(did, Did::Uninstalled(of) if of.to_string() == *rule)));
         let mut left = before.clone();
-        let finding = ["derives", "on", "operator"].map(|name| format!("dialog.rule/{name}"));
-        left.retain(|name| !finding.contains(name));
+        left.retain(|name| !name.starts_with("dialog.rule/") || name == "dialog.rule/source");
         assert!(left.contains(&"dialog.rule/source".to_string()));
         assert_eq!(desk.stored(rule).await?, left);
     }
@@ -361,5 +360,154 @@ async fn it_counts_no_definition_out_of_force() -> Result<()> {
         assert_eq!(desk.rows(&select).await?, [""; 0], "{report}");
     }
     assert!(desk.in_force(&second).await?);
+    Ok(())
+}
+
+/// An effect does not run in the document that uninstalls it, on either side of
+/// the command, and neither does one that reads a rule the document uninstalls.
+async fn runs_nothing_it_uninstalls<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.apply(CLAIMS).await?;
+    let logged = "(select (?i :x/log ?t))";
+    for first in [true, false] {
+        let effect = desk.install(EFFECT).await?.remove(0);
+        let gone = format!("(uninstall {effect})");
+        let send = "(:x/toggle! {:item item:1})";
+        desk.apply(&match first {
+            true => format!("{gone} {send}"),
+            false => format!("{send} {gone}"),
+        })
+        .await?;
+        assert_eq!(desk.rows(logged).await?, [""; 0], "{first}");
+    }
+
+    let loud = desk.install(RULE).await?.remove(0);
+    let reads = "(effect (?i :x/loud ?t) (assert (?i :x/log ?t)))";
+    desk.install(reads).await?;
+    let text = format!("(uninstall {loud}) (assert (item:2 :x/title \"milk\"))");
+    desk.apply(&text).await?;
+    assert_eq!(desk.rows(logged).await?, [""; 0]);
+    desk.apply(EFFECT).await?;
+    desk.apply("(:x/toggle! {:item item:1})").await?;
+    assert_eq!(desk.rows(logged).await?.len(), 1, "one in force runs");
+    Ok(())
+}
+on_both!(
+    runs_nothing_it_uninstalls,
+    it_runs_no_effect_where_it_is_uninstalled_on_a_volatile_branch,
+    it_runs_no_effect_where_it_is_uninstalled_on_a_filesystem_branch
+);
+
+/// A rule about syntax that takes part whatever the operator, since it reads
+/// what the others conclude, says nothing once it is uninstalled.
+async fn silences_a_rule_of_every_form<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.apply(CLAIMS).await?;
+    desk.install(MACRO).await?;
+    let refuses = "(deduce {
+      :when   #{(?f :syntax-form `(app/greet ?x)) (?f :syntax-expansion* ?e)}
+      :assert #{(?f :syntax-error* \"not allowed\")}})";
+    let refuses = desk.install(refuses).await?.remove(0);
+    assert!(desk.apply("(app/greet item:1)").await.is_err());
+    desk.apply(&format!("(uninstall {refuses})")).await?;
+    desk.apply("(app/greet item:1)").await?;
+    let again = desk.apply(&format!("(uninstall {refuses})")).await;
+    assert_eq!(not_installed(again.expect_err("it is gone"))?, refuses);
+    Ok(())
+}
+on_both!(
+    silences_a_rule_of_every_form,
+    it_silences_a_rule_of_every_form_on_a_volatile_branch,
+    it_silences_a_rule_of_every_form_on_a_filesystem_branch
+);
+
+/// A document's forms are expanded by the rules about syntax that stand at its
+/// end: not by one it uninstalls, wherever the form is, and by the one it writes
+/// in its place. One it writes and then uninstalls is out of force, stored
+/// before or not, and one it uninstalls and writes again stands.
+async fn expands_by_what_stands<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    desk.apply(CLAIMS).await?;
+    let old = desk.install(MACRO).await?.remove(0);
+    let gone = format!("(uninstall {old})");
+    let new = MACRO.replace("hello", "welcome");
+    for text in [
+        format!("{gone} (app/greet item:1)"),
+        format!("(app/greet item:1) {gone}"),
+    ] {
+        assert!(desk.apply(&text).await.is_err(), "{text}");
+        assert!(desk.in_force(&old).await?, "nothing is written: {text}");
+    }
+    desk.apply(&format!("{gone} {new} (app/greet item:1)"))
+        .await?;
+    let logged = "(select (?i :x/log ?t))";
+    assert_eq!(desk.rows(logged).await?, ["(item:1 :x/log \"welcome\")"]);
+    assert!(!desk.in_force(&old).await?);
+
+    // Written and then uninstalled, out of force before and then in force.
+    for before in ["", MACRO] {
+        desk.apply(before).await?;
+        desk.apply(&format!("{MACRO} {gone}")).await?;
+        assert!(!desk.in_force(&old).await?, "{before}");
+        assert_eq!(desk.stored(&old).await?, ["dialog.rule/source"]);
+    }
+    // Uninstalled between two writings, it stands.
+    desk.apply(&format!("{MACRO} {gone} {MACRO}")).await?;
+    assert!(desk.in_force(&old).await?);
+    desk.apply(&format!("{gone} {MACRO}")).await?;
+    assert!(desk.in_force(&old).await?);
+    Ok(())
+}
+on_both!(
+    expands_by_what_stands,
+    it_expands_by_the_rules_that_stand_on_a_volatile_branch,
+    it_expands_by_the_rules_that_stand_on_a_filesystem_branch
+);
+
+/// A claim uninstalled in the document that claims its name of another
+/// attribute makes way for it, for the analyzer that knew it as for a new one.
+#[dialog_common::test]
+async fn it_claims_a_name_the_document_uninstalls() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    let first = "(claim :x/a :the demo.x/a :as text)";
+    let checked = check(&analyzer, &branch, first, &operator).await?;
+    let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
+    let mut did = applied.report.forms.iter().flat_map(|form| &form.did);
+    let claim = did.find_map(|did| match did {
+        Did::Claimed(claim) => Some(claim.this.to_string()),
+        _ => None,
+    });
+    let claim = claim.ok_or_else(|| anyhow!("one claim is saved"))?;
+    let other = "(claim :x/a :the demo.x/aa :as text)";
+    let alone = check(&analyzer, &branch, other, &operator).await?;
+    assert_eq!(
+        alone.refusals().count(),
+        1,
+        "it takes the place of the first"
+    );
+    let text = format!("(uninstall {claim}) {other} (assert (item:1 :x/a \"new\"))");
+    let checked = check(&analyzer, &branch, &text, &operator).await?;
+    assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+    apply(&mut analyzer, &branch, &checked, &operator).await?;
+    let selector = Selector::new().the("demo.x/aa".parse()?);
+    let rows = branch.claims().select(selector).perform(&operator).await?;
+    assert_eq!(rows.try_collect::<Vec<_>>().await?.len(), 1);
+    Ok(())
+}
+
+/// An effect takes no definition out, and says where an `uninstall` stands.
+#[dialog_common::test]
+async fn it_refuses_an_uninstall_inside_an_effect() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let analyzer = Analyzer::new()?;
+    let text = format!("{CLAIMS} (effect (_ :x/toggle! {{:item ?i}}) (uninstall ?i))");
+    let checked = check(&analyzer, &branch, &text, &operator).await?;
+    let refused: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(&refused[..], [one] if one.message.contains("stands on its own in a document")),
+        "{refused:?}"
+    );
     Ok(())
 }

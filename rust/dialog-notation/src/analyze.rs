@@ -1354,6 +1354,7 @@ impl Analyzer {
                 tree.operand().map(|operand| operand.items.as_slice())
             {
                 self.unrule(rule);
+                self.state.relations.unclaim_for(rule, trees);
                 self.retracted.push((at, rule.clone()));
             }
         }
@@ -1610,10 +1611,12 @@ impl Analyzer {
         use crate::phase::primitive::Definition;
         let mut named: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut name = |name: &str, rules: &[dialog_corpus::Entity]| {
+            // A concept is stored as no rule, and has no uninstall.
+            let rules = rules.iter().map(ToString::to_string);
             named
                 .entry(name.trim_end_matches('*').to_string())
                 .or_default()
-                .extend(rules.iter().map(ToString::to_string));
+                .extend(rules.filter(|rule| !rule.starts_with("concept:")));
         };
         for (rules, (concept, _), _) in &self.definitions {
             name(concept, rules);

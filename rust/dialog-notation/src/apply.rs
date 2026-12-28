@@ -692,10 +692,18 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     did.push(Did::Uninstalled(rule.clone()));
                     break 'step transaction;
                 }
-                let finding = dialog_query::rule::statement::finding_attrs();
-                let finding = finding.map(dialog_query::Relation::from);
-                let found = facts.iter().filter(|claim| finding.contains(claim.the()));
-                let found: Vec<_> = found.collect();
+                let indexes = dialog_query::rule::statement::index_attrs();
+                let indexes = indexes.map(dialog_query::Relation::from);
+                let found = facts.iter().filter(|claim| indexes.contains(claim.the()));
+                let mut found: Vec<_> = found.collect();
+                // A body that is no rule of the entity, a peer's, is found by
+                // nothing and reported. It goes whole.
+                if found.is_empty() && !facts.iter().any(|claim| is_rule(rule, claim)) {
+                    let stored = |claim: &&dialog_query::Claim| {
+                        claim.the().to_string().starts_with(RULE_FACTS)
+                    };
+                    found.extend(facts.iter().filter(stored));
+                }
                 if found.is_empty() {
                     return Err(refused(checked, *at, Error::NotInstalled(rule.to_string())));
                 }
@@ -779,6 +787,18 @@ const RULE_FACTS: &str = "dialog.rule/";
 fn goes_with_rule(the: &str) -> bool {
     (the.starts_with(RULE_FACTS) && dialog_corpus::tree::is_engine_written(the))
         || the.starts_with(dialog_corpus::tree::META)
+}
+
+/// Whether `claim` is the body of the rule `entity`.
+fn is_rule(entity: &Entity, claim: &dialog_query::Claim) -> bool {
+    match &claim.is {
+        Value::Bytes(body) => {
+            dialog_query::DeductiveRule::decode(body).is_ok_and(|rule| rule.this() == *entity)
+                || dialog_query::InductiveRule::decode(body)
+                    .is_ok_and(|rule| rule.this() == *entity)
+        }
+        body => dialog_query::definition::syntax::SyntaxRule::read(entity, body).is_ok(),
+    }
 }
 
 /// `transaction` with the fact `claim` of a rule withdrawn, as the

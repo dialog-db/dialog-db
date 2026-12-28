@@ -63,6 +63,15 @@ pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
         assert,
         retract,
     } = writes(members).map_err(|error| refused(form, error))?;
+    let uninstalls =
+        |premise: &Syntax| premise.applies() == Some(crate::phase::document::UNINSTALL);
+    if premises.iter().any(uninstalls) {
+        return Err(wrong(
+            form,
+            "uninstalls a definition: `(uninstall rule:…)` stands on its own in a document, and no \
+             effect does it",
+        ));
+    }
     if assert.is_empty() && retract.is_empty() {
         return Err(wrong(
             form,

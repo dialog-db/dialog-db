@@ -59,8 +59,8 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
     let mut relations = BTreeMap::new();
     let mut misplaced = Vec::new();
     for (at, tree) in trees.iter_mut().enumerate() {
-        // The name an uninstall tells its effect by is a pattern, read where
-        // the uninstall is (`phase::document`), and says nothing of a form.
+        // What stands inside an uninstall, or inside a retract of a
+        // definition, defines nothing here: `phase::document` refuses it.
         if crate::phase::document::of_definition(tree) {
             continue;
         }
