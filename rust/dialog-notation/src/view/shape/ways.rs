@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
-use super::{Part, above, determined, entry, fixes, is_entity, is_same, names, reach, read_parts};
+use super::{Part, above, determined, entry, fixes, is_entity, names, reach, read_parts};
 use crate::Syntax;
 
 /// What a part reads, and what tells its rows apart.
@@ -134,8 +134,7 @@ pub(super) struct Ways<'a> {
     /// The variables each premise names.
     read: &'a [Vec<String>],
     /// Whether each premise binds what it names. `unless` and a comparison
-    /// bind nothing, so no way goes through one, and neither does what says
-    /// that a value shown is the row's ([`is_same`]).
+    /// bind nothing, so no way goes through one.
     binds: Vec<bool>,
     /// The premises that bind each variable.
     of: BTreeMap<&'a str, Vec<usize>>,
@@ -152,10 +151,7 @@ impl<'a> Ways<'a> {
     ) -> Self {
         let binds: Vec<bool> = premises
             .iter()
-            .map(|premise| {
-                !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">="))
-                    && !is_same(premise, required)
-            })
+            .map(|premise| !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">=")))
             .collect();
         let mut of: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (at, names) in read.iter().enumerate().filter(|(at, _)| binds[*at]) {
@@ -396,16 +392,7 @@ impl<'a> Ways<'a> {
             let theirs = within(parts, at).into_iter();
             let theirs = theirs.flat_map(|(part, _)| own[part].stands_for.iter().cloned());
             let theirs: BTreeSet<String> = theirs.collect();
-            // That a value shown is the row's says something where the row has
-            // one, or one above it: the value is read again for what shows it,
-            // and that could find another's.
-            let ties = |premise: &usize| {
-                let has = |name: &String| part.known.contains(name) || part.tells.contains(name);
-                let mut names = self.read[*premise].iter();
-                !is_same(&self.premises[*premise], self.required)
-                    || names.any(|name| !self.required.contains(name) && has(name))
-            };
-            let mine = |premise: &usize| owners[*premise] == Some(at) && ties(premise);
+            let mine = |premise: &usize| owners[*premise] == Some(at);
             let mut premises: BTreeSet<usize> = (0..self.premises.len()).filter(mine).collect();
             premises.extend(&part.ways);
             let asked = self.names(&premises);
@@ -438,7 +425,7 @@ impl<'a> Ways<'a> {
                     let new = !premises.contains(premise) && !taken.contains(premise);
                     let about = names.iter().any(|name| found.contains(name));
                     let of_inside = names.iter().any(|name| theirs.contains(name));
-                    new && !self.binds[*premise] && about && !of_inside && ties(premise)
+                    new && !self.binds[*premise] && about && !of_inside
                 };
                 let more: BTreeSet<usize> = (0..self.premises.len())
                     .filter(|premise| finds(premise) || says(premise))

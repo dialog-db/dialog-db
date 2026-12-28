@@ -475,6 +475,7 @@ fn word(error: &Error) -> &str {
         Error::Unmarked(..) => "unmarked",
         Error::Circular(..) => "circular",
         Error::BlankInput(..) => "blank-input",
+        Error::NegatedPattern(..) => "negated-pattern",
         Error::Untriggered(_) => "untriggered",
         Error::EntryTrigger(_) => "entry-trigger",
         Error::Unending(_) => "unending",

@@ -120,8 +120,9 @@ async fn it_looks_two_keys_in_two_leaves_up_in_the_trips_of_one() -> Result<()> 
     };
     assert_eq!(
         one_leaf.1,
-        one_leaf.0 + 1,
-        "both lookups walk one path, and the stored facts are one leaf beside it: {costs:?}"
+        one_leaf.0 + 2,
+        "both lookups walk one path, the stored facts are one leaf beside it, and a range that \
+         goes on into a second leaf has both in one trip: {costs:?}"
     );
     assert_eq!(
         two_leaves.1,
