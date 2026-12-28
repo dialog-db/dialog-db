@@ -14,20 +14,20 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a claim is refused beside one that a written value could be of as well
+### Breaking: a concept is refused beside one of its name that a written value could be of as well
 
 [#2232](https://github.com/dialog-db/dialog-db/pull/2232), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
 
-A name may be claimed twice, as `text` and as `natural`, and a use is of the
-claim its value fits. Where the types share values, as `natural` and `integer`
-share `1`, both claims were accepted and then no write of `1` was: it fits both,
-and there is no way to write which. Such a claim is now refused where it is
-declared.
+A name may be declared twice, as `text` and as `natural`, and a use is of the
+one its value fits. Where the types share values, as `natural` and `integer`
+share `1`, both were accepted and then no write of `1` was: it fits both,
+and there is no way to write which. Such a concept is now refused where
+it is declared.
 
 What this changes for you:
 
-- `(claim :k/a :the xyz.k/a :as natural)` beside
-  `(claim :k/a :the xyz.k/b :as integer)` is refused, in one document or in a
+- `(concept :k/a :the xyz.k/a :as natural)` beside
+  `(concept :k/a :the xyz.k/b :as integer)` is refused, in one document or in a
   later one, in either order and in the same words. So is any other pair where a
   value of one, written out in full, is taken for one of the other:
   - two number types; `keyword`, `entity` and a listing; two listings that share a
@@ -57,6 +57,58 @@ What this changes for you:
 
 Why: what the check accepts has to work. The author learned that two claims could
 not be told apart at some later write, far from the claim that caused it.
+
+### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
+
+For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
+[#2247](https://github.com/dialog-db/dialog-db/issues/2247).
+
+```clj
+(concept :todo/title :the app.todo/title :as text)
+(concept :todo/seen :the app.todo/seen :as boolean)
+(concept :todo/new :the app.todo/new :as text)
+(concept :todo/see :the app.todo/see :as {:item entity})
+
+(rule (deduce (?item :todo/new ?title))
+  (?item :todo/title ?title)
+  (unless (?item :todo/seen true)))
+
+(rule (_ :todo/see! {:item ?item})
+  (?item :todo/title _)
+  (assert (?item :todo/seen true)))
+```
+
+A `concept` declares a relation: its short name, the attribute its facts are kept
+under and the type of its value. A `rule` has conditions. With a `deduce` it
+concludes a fact while they hold; with an `assert` or a `retract` it writes when they
+come to hold. Its parts stand in any order.
+
+What this changes for you:
+
+- **Refused**, as any word that is none: `(claim …)`, `(effect …)`, and
+  `(concept (?t :a/b ?x) premise…)`.
+- **Refused**, showing the rule it was: `(assert HEAD premise…)`, which is
+  `(rule (deduce HEAD) premise…)`. `(assert FACT)` stores the fact, wherever it is.
+- A rule may hold several `deduce`s, and is then as many rules, one a conclusion. One
+  that has a `deduce` beside an `assert` or a `retract` is refused, and so is one with
+  no condition: `(assert FACT)` stores what always holds.
+- **Refused** as well are the older spellings of a claim: its name applied to its
+  type, `(claim (:todo/title text) :app.todo/title)`, a star on its name, and a
+  keyword after `:the`. A use still says the star, `:todo/tag*`.
+- A macro gives a concept with `:syntax-concept*`, before `:syntax-claim*`.
+- The codes `claim-layer` and `bang-claim` are `concept-layer` and `bang-concept`,
+  and `claimless-concept` is `undeclared-conclusion`.
+- `python3 scripts/rename-words.py PATH…` rewrites documents, and the notation in
+  programs and in Markdown. It rewrites the older spellings too and lists what it
+  leaves. It may be run again.
+- `claim-one`, `claim-many`, `claim-max` and `claim-min` stay, and so do the names
+  of the Rust API.
+
+Why: "concept" was the word for two things, and "claim" named neither what it
+declares nor what it is for. An `assert` stored a fact in one place and held it for a
+while in another, and the two kinds of rule had two words that said nothing of what
+they share. Now `assert` always stores, and what a rule concludes says which kind it
+is.
 
 ### Breaking: a definition is uninstalled, and `retract` takes facts alone
 
@@ -21083,6 +21135,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **The renamed words** (#2130, #2247). A fact, a rule and an effect that an unreleased build
+  stored go on working: none holds the word. A macro keeps its template as it was
+  written. One that writes an older word is refused where it is used, and one that
+  gave a claim gives nothing: define it again, and retract the old one. Short names
+  are kept under `dialog.concept/value` and no longer `dialog.claim/value`, so apply
+  a document that declares them again. No release has stored either, and nothing is
+  rewritten.
 - **A record with a member such as `Bad` or `tags*`** that an older release or
   a peer stored is kept and read as before; nothing is rewritten. No claim of
   this release can declare the member, so it is read through a claim typed

@@ -78,7 +78,7 @@ async fn it_refuses_a_plain_variable_in_every_form() -> Result<()> {
         assert!(matches!(error, Error::ReadUnmarked(_)), "{form}: {error}");
         assert_eq!(
             error.to_string(),
-            "(?p :app/nick ?n) reads :app/nick as if it always had a value, and its claim types \
+            "(?p :app/nick ?n) reads :app/nick as if it always had a value, and its concept types \
              it `(option text)`: write `(option ?n)`, which gives a row with the value or with \
              none, and add the premise `(text ?n)` to keep only the rows with one",
             "{form}"
@@ -122,7 +122,7 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
         assert!(matches!(error, Error::ReadUnmarked(_)), "{form}: {error}");
         assert_eq!(
             error.to_string(),
-            "(?p :app/card {:nick ?n}) reads :nick as if it always had a value, and its claim \
+            "(?p :app/card {:nick ?n}) reads :nick as if it always had a value, and its concept \
              types it `(option text)`: write `(option ?n)`, which gives a row with the value or \
              with none, and add the premise `(text ?n)` to keep only the rows with one",
             "{form}"
@@ -439,8 +439,8 @@ async fn it_refuses_an_optional_value_a_claim_says_is_always_there() -> Result<(
         assert_eq!(
             error.to_string(),
             format!(
-                "`:{} (option ?n)` writes what may be missing where the claim, `text`, says that \
-                 there is always a value: claim it `(option text)`, or write `?n` where it is \
+                "`:{} (option ?n)` writes what may be missing where the concept, `text`, says that \
+                 there is always a value: declare it `(option text)`, or write `?n` where it is \
                  known to have one",
                 match key {
                     "title" => "app/title",

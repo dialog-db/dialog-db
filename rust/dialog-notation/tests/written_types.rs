@@ -442,7 +442,7 @@ async fn it_advises_what_tells_claims_of_one_name_apart() -> Result<()> {
         for value in [written, typed_too] {
             let (claims, advice) = refused(format!("(assert (c:1 :k/a {value}))"))?;
             assert_eq!(
-                advice, "claim the attribute meant under a name of its own, and use that name",
+                advice, "declare the attribute meant under a name of its own, and use that name",
                 "{value}"
             );
             assert_eq!(
