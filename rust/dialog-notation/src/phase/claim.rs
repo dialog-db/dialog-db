@@ -2070,6 +2070,15 @@ impl Declared {
         self.claims.is_empty()
     }
 
+    /// The claims it gives that keep their facts under `attribute`.
+    #[cfg(feature = "repository")]
+    pub(crate) fn given_under(&self, attribute: &str) -> impl Iterator<Item = &Claim> {
+        self.claims
+            .values()
+            .flat_map(|(_, given)| given)
+            .filter(move |claim| claim.the == attribute)
+    }
+
     /// Whether it changes only the relations the notation makes for the
     /// folds a document reads, each named by what it folds. No document
     /// writes one, and another that reads the same fold declares the same.
