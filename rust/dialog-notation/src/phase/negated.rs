@@ -11,7 +11,7 @@ use crate::Error;
 use crate::syntax::{Parameters, Syntax};
 use crate::written::{Path, Segment};
 
-use super::{apply, joined, members};
+use super::{apply, joined, members, subjectless_value};
 
 /// What to write where a pattern holds a `_`, or a variable nothing else says.
 pub(crate) const IN_TWO: &str = "Ask for it in a rule of its own, `(rule (deduce (?x :app/found \
@@ -49,8 +49,10 @@ pub(crate) fn premises(form: &Syntax) -> Vec<(Path, Syntax, Error)> {
         else {
             continue;
         };
-        for (index, fact) in operand.items.iter().enumerate() {
-            if let Some(instead) = instead(fact, &bound, &taken) {
+        let read: Vec<Syntax> = operand.items.iter().map(of_any_invocation).collect();
+        let premise = apply("unless", read.clone());
+        for (index, (fact, read)) in operand.items.iter().zip(&read).enumerate() {
+            if let Some(instead) = instead(read, &bound, &taken) {
                 let at = joined(at, [Segment::Item(index)]);
                 let error = Error::NegatedPattern(premise.to_string(), instead);
                 found.push((at, fact.clone(), error));
@@ -58,6 +60,20 @@ pub(crate) fn premises(form: &Syntax) -> Vec<(Path, Syntax, Error)> {
         }
     }
     found
+}
+
+/// `fact`, where it is written with no subject, as the fact of any
+/// invocation it is read as: `(:app/greet! {…})` is `(_ :app/greet! {…})`.
+fn of_any_invocation(fact: &Syntax) -> Syntax {
+    let (Syntax::Application(relation, said), Some(value)) = (fact, subjectless_value(fact)) else {
+        return fact.clone();
+    };
+    let mut items = vec![(**relation).clone(), value];
+    if said.terms.is_empty() {
+        items.extend(said.items.iter().skip(1).cloned());
+    }
+    let terms = Default::default();
+    Syntax::Application(Box::new(Syntax::Blank), Parameters { items, terms })
 }
 
 /// What to write for `(unless fact)`, where the fact takes a value apart: the
