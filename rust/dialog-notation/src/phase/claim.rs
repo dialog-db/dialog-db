@@ -2755,6 +2755,7 @@ impl Relations {
 
     /// Hold the document being read to `claims`, which a database holds of
     /// relations it names in the primitive form, whatever they are called.
+    #[cfg(feature = "repository")]
     pub(crate) fn supply_of_relations(&mut self, claims: Vec<Claim>) {
         self.of_relations.extend(claims);
     }
