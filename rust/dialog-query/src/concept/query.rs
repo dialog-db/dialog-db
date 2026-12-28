@@ -55,7 +55,7 @@ use crate::{
 };
 use dialog_capability::Provider;
 use dialog_corpus::{Holding, LayerId, Lookahead, encode_value_owned};
-use futures_util::future::try_join;
+use futures_util::future::{Either, try_join};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use lookup::{Elected, Holds, Lookup};
 use nesting::{Descent, Identity, Input, Nested};
@@ -69,7 +69,6 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
-use std::sync::OnceLock;
 use std::task::{Context, Poll};
 
 /// Extract a Match with parameter names from a Match with user
@@ -1548,58 +1547,51 @@ impl ConceptQuery {
         let back = self.terms.clone();
         // A set-widened read keeps every caller to tell, once the plan
         // has run, which of them nothing matched.
-        let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
+        let callers: Arc<Mutex<Callers>> = Arc::default();
         let kept = callers.clone();
-        // Under an election, the callers that ask by nothing but the value.
-        // Each asks the same question of the plan, as the value is asked of
-        // what was elected: the plan answers it once, for the first of them,
-        // and each finds the rows of its value among those.
-        let asking: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
-        let sharing = elect.is_some().then(|| (asking.clone(), back.clone()));
-        // The second of them goes through the plan too while blocks are
-        // fetched, and what it is answered is dropped. A scan with one row
-        // in hand fetches the first block of its range before the others, as
-        // its reader may stop early. This one never does, and a second row
-        // that asks the same has them all fetched at once.
-        let echo: Arc<OnceLock<usize>> = Arc::default();
-        let echoed = echo.clone();
+        // Under an election, the callers that ask by nothing but the value
+        // ask the plan the same question, as the value is asked of what was
+        // elected: the plan answers it once, for the first of them, and each
+        // finds the rows of its value among those.
+        let sharing = elect.is_some().then(|| back.clone());
         let scope = move |mut input: Match| {
             // Every result merges back into a clone of this row: share its
             // bindings rather than copy them into each.
             input.share();
-            let shared = sharing
-                .as_ref()
-                .filter(|(_, terms)| asks_by_value(terms, &input))
-                .map(|(asking, _)| asking);
+            let shared = (sharing.as_ref()).is_some_and(|terms| asks_by_value(terms, &input));
             let caller = Arc::new(input);
-            if widen {
-                kept.lock().expect("callers lock").push(caller.clone());
-            }
             let mut second = false;
-            if let Some(asking) = shared {
-                let mut asking = asking.lock().expect("asking lock");
-                asking.push(caller.clone());
-                if asking.len() > 2 {
-                    return Ok(None);
+            if widen || shared {
+                let mut kept = kept.lock().expect("callers lock");
+                if widen {
+                    kept.every.push(caller.clone());
                 }
-                second = asking.len() == 2;
-            }
-            if second {
-                let _ = echoed.set(Arc::as_ptr(&caller) as usize);
+                if shared {
+                    kept.sharing.push(caller.clone());
+                    if kept.sharing.len() > 2 {
+                        return Ok(None);
+                    }
+                    second = kept.sharing.len() == 2;
+                }
             }
             let inner = extract_parameters(&caller, &into)
                 .map_err(|e| EvaluationError::Store(e.to_string()))?;
             Ok(Some((inner.within(caller), second)))
         };
-        let scoped = rows.filter_map(move |each| {
-            let scoped = each.and_then(&scope).transpose();
-            async move {
-                match scoped? {
-                    Ok((_, true)) if !fetches(env).await => None,
-                    Ok((row, _)) => Some(Ok(row)),
-                    Err(error) => Some(Err(error)),
-                }
+        // The second that shares goes through the plan too while blocks are
+        // fetched, and what it is answered is dropped. A scan with one row
+        // in hand fetches the first block of its range before the others, as
+        // its reader may stop early. This one never does, and a second row
+        // that asks the same has them all fetched at once.
+        let scoped = rows.filter_map(move |each| match each.and_then(&scope) {
+            Ok(Some((row, true))) => {
+                Either::Right(Box::pin(
+                    async move { fetches(env).await.then_some(Ok(row)) },
+                ))
             }
+            Ok(Some((row, false))) => Either::Left(future::ready(Some(Ok(row)))),
+            Ok(None) => Either::Left(future::ready(None)),
+            Err(error) => Either::Left(future::ready(Some(Err(error)))),
         });
         let results = plan.clone().evaluate_within(scoped, env, descent);
         if elect.is_none() && !widen {
@@ -1646,7 +1638,7 @@ impl ConceptQuery {
                     )
                 })?;
                 let caller_id = Arc::as_ptr(&caller) as usize;
-                if echo.get() == Some(&caller_id) {
+                if elect.is_some() && callers.lock().expect("callers lock").is_second(caller_id) {
                     continue;
                 }
                 // Met by the number the rule concluded, before the field's
@@ -1719,11 +1711,12 @@ impl ConceptQuery {
                     carrier: (result, caller, written.map(|written| Box::new((written, met)))),
                 });
             }
-            let asking = mem::take(&mut *asking.lock().expect("asking lock"));
-            let first = asking.first().map(|caller| Arc::as_ptr(caller) as usize);
+            let Callers { every, sharing } = mem::take(&mut *callers.lock().expect("callers lock"));
+            let first = sharing.first().map(|caller| Arc::as_ptr(caller) as usize);
             if let Some(election) = &elect {
                 let exact_fields = exact.as_deref().map_or(&[][..], |n| &n.exact_fields);
-                let mut shared: Vec<Match> = Vec::new();
+                let most = if first.is_some() { groups.len() } else { 0 };
+                let mut shared: Vec<Match> = Vec::with_capacity(most);
                 for ((caller_id, _), entries) in groups {
                     for (mut result, caller, written) in election.resolve(entries)?.0 {
                         if let Some(written) = written {
@@ -1749,7 +1742,7 @@ impl ConceptQuery {
                     }
                 }
                 let mut shared = Elected::new(shared);
-                for caller in &asking {
+                for caller in &sharing {
                     for result in finding(&mut shared, &back, caller) {
                         if !agrees(result, caller, &back, &[ConceptDescriptor::VALUE, key_operand])? {
                             continue;
@@ -1764,11 +1757,10 @@ impl ConceptQuery {
             }
             // What the plan gave the first of them, it gave each.
             if widen && first.is_some_and(|first| matched.contains(&first)) {
-                matched.extend(asking.iter().map(|caller| Arc::as_ptr(caller) as usize));
+                matched.extend(sharing.iter().map(|caller| Arc::as_ptr(caller) as usize));
             }
             if widen {
-                let callers = mem::take(&mut *callers.lock().expect("callers lock"));
-                for caller in callers {
+                for caller in every {
                     if !matched.contains(&(Arc::as_ptr(&caller) as usize)) {
                         let row = widened(&caller, &back)?;
                         if let Some(row) = row {
@@ -3686,6 +3678,24 @@ fn elect(
         survivors.extend(election.resolve(entries)?.0);
     }
     Ok(survivors)
+}
+
+/// The callers a read keeps until its plan has run.
+#[derive(Default)]
+struct Callers {
+    /// Each, where one that nothing matched is answered too.
+    every: Vec<Arc<Match>>,
+    /// Those that ask an election by nothing but the value, and share what the
+    /// plan gives the first of them.
+    sharing: Vec<Arc<Match>>,
+}
+
+impl Callers {
+    /// Whether `caller` is the second that shares, whose rows are the first's
+    /// again.
+    fn is_second(&self, caller: usize) -> bool {
+        (self.sharing.get(1)).is_some_and(|second| Arc::as_ptr(second) as usize == caller)
+    }
 }
 
 /// What a caller of a read over `terms` can find a finished row by: every

@@ -14,6 +14,7 @@ use crate::matching::as_read;
 use crate::types::Any;
 use crate::{Match, Term, Value};
 use std::collections::HashMap;
+use std::{slice, vec};
 
 #[cfg(test)]
 mod tests;
@@ -105,13 +106,32 @@ impl Lookup {
 }
 
 /// The rows at `places`, or every row where those are not known.
-fn at<T>(rows: &[T], places: Option<Vec<usize>>) -> impl Iterator<Item = &T> {
-    let every = places.is_none().then(|| rows.iter());
-    let some = places.into_iter().flatten().map(|place| &rows[place]);
-    let rows = every.into_iter().flatten().chain(some);
-    #[cfg(test)]
-    let rows = rows.inspect(|_| tally::met());
-    rows
+fn at<T>(rows: &[T], places: Option<Vec<usize>>) -> At<'_, T> {
+    match places {
+        Some(places) => At::These(rows, places.into_iter()),
+        None => At::Every(rows.iter()),
+    }
+}
+
+/// See [`at`]. A read holds one while it answers, however few rows it reads,
+/// so it is written out to be small.
+enum At<'r, T> {
+    Every(slice::Iter<'r, T>),
+    These(&'r [T], vec::IntoIter<usize>),
+}
+
+impl<'r, T> Iterator for At<'r, T> {
+    type Item = &'r T;
+
+    fn next(&mut self) -> Option<&'r T> {
+        let row = match self {
+            At::Every(rows) => rows.next()?,
+            At::These(rows, places) => &rows[places.next()?],
+        };
+        #[cfg(test)]
+        tally::met();
+        Some(row)
+    }
 }
 
 /// See [`Lookup::places`].
