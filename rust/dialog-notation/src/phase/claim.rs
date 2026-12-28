@@ -3308,8 +3308,11 @@ impl Relations {
         retracts: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
         let several = self.claims(name).len() > 1;
-        let taken = retracts && several && self.supplied.iter().any(|claim| claim.name == name);
-        if !taken && let Some(claim) = self.fits(name, value) {
+        // What is retracted is a written claim's before a view's, whichever holds
+        // the value, which `fits` does not tell.
+        if !(retracts && several)
+            && let Some(claim) = self.fits(name, value)
+        {
             return Ok(claim);
         }
         let claims: Vec<&Claim> = self.claims(name).iter().collect();

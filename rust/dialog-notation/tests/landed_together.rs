@@ -1755,6 +1755,9 @@ fn levels(fetched: &[std::sync::Arc<Vec<u8>>]) -> Result<usize> {
 /// seventy here, the index is waited for: it takes one round more, of a trip
 /// for each level of the tree at most.
 ///
+/// A form in the primitive form names no claim, so one claim a peer writes of
+/// its relation leaves it in doubt, and it waits no longer either.
+///
 /// A form the branch holds no rule of is guessed in vain, and waits no longer
 /// for that.
 ///
@@ -1788,7 +1791,8 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                          (concept :k/end :the BY/end :as {:item entity})";
     const TREES: usize = 3;
     const GONE: &str = "a concept of no rule";
-    const MINE: [(&str, &str); 6] = [
+    const PRIMITIVE: &str = "primitive forms";
+    const MINE: [(&str, &str); 7] = [
         (GONE, "(rule (deduce (?t :app.o/gone ?n)) (?t :k/n ?n))"),
         ("concept", "(rule (deduce (?t :app.o/c ?n)) (?t :k/n ?n))"),
         (
@@ -1808,6 +1812,15 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
             "(rule (deduce (?t :app.o/x ?n)) (?t :k/n ?n)) (rule (deduce (?t :app.o/y ?n)) (?t :app.o/x ?n))
              (rule (deduce (?t :app.o/z ?n)) (?t :app.o/y ?n))",
         ),
+        // No peer claims the name these read, and one claims the relation they
+        // write, so that claim alone is in doubt, however many peers there are.
+        // The first is in no doubt, and is asked for in the first round.
+        (
+            PRIMITIVE,
+            "(rule (deduce (?t :app.o/p ?d)) (?t :k/d ?d))
+             (deduce {:when #{(?t :k/d _)} :assert #{(:memory claim-one {:the :app.a0/n :of ?t :is 7})}})
+             (deduce {:when #{(?t :k/d ?d)} :assert #{(:memory claim-one {:the :app.a0/n :of ?t :is ?d})}})",
+        ),
     ];
     let every: Vec<&str> = MINE[1..].iter().map(|(_, text)| *text).collect();
     let every = every.join("\n");
@@ -1817,12 +1830,12 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
         for (peers, more) in trees {
             // An entry ends a block by what it is, so a rule that always came to
             // one entity would meet the end of one on every tree or on none.
-            let mine =
-                ["c", "m", "x", "y", "z", "gone"]
-                    .iter()
-                    .fold(mine.to_string(), |mine, name| {
-                        mine.replace(&format!(":app.o/{name} "), &format!(":app.o/{name}{more} "))
-                    });
+            let mine = ["c", "m", "p", "x", "y", "z", "gone"].iter().fold(
+                mine.to_string(),
+                |mine, name| {
+                    mine.replace(&format!(":app.o/{name} "), &format!(":app.o/{name}{more} "))
+                },
+            );
             let mine = mine.as_str();
             let (owner, profile) = test_session_with_peer().await;
             let (_, vault) = test_session_with_peer().await;
@@ -1910,7 +1923,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                 height = height.max(levels(&counting.fetched())?);
             }
             let right = taken.chunks(2).all(|taken| match (peers, taken) {
-                (70, [none, doubted]) if case != GONE => {
+                (70, [none, doubted]) if ![GONE, PRIMITIVE].contains(&case) => {
                     *none == height && none < doubted && *doubted <= 2 * none
                 }
                 (_, taken) => taken == [height, height],
@@ -2846,5 +2859,42 @@ async fn it_reads_a_primitive_form_by_the_claims_its_author_knew() -> Result<()>
     }
     // Which claims were known tells the rules of one text apart.
     assert!(distinct.len() > 3, "{distinct:?}");
+    Ok(())
+}
+
+/// Where one author wrote a view of a name and another a claim of it, a value is
+/// taken back of the claim, whether or not the view's holds it: what a view
+/// brings yields to a claim that is written, and a retraction is of that,
+/// whatever its type.
+#[dialog_common::test]
+async fn it_takes_back_of_the_written_claim_beside_a_view() -> Result<()> {
+    const VIEW: &str = "(concept :item/title :the app.item/title :as text)
+(view/html (?i :item/page [:p ?t]) (?i :item/title ?t))";
+    const WRITTEN: &str = "(concept :item/page :the app.item/page :as text)";
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let knowing =
+        || -> Result<Analyzer> { Ok(Analyzer::new()?.with_policies(dialog_html::policies())) };
+    for text in [VIEW, WRITTEN] {
+        let mut author = knowing()?;
+        let checked = taken(check(&author, text))?;
+        apply(&mut author, &branch, &checked, &env).await?;
+    }
+    for texts in orders(&[VIEW, WRITTEN]) {
+        let mut analyzer = knowing()?;
+        for document in landed(&mut analyzer, &branch, &texts, &env).await? {
+            assert_eq!(refusals(&document), [], "{texts:?}");
+        }
+        for value in [r#""x""#, r#"{:html "x"}"#, "_"] {
+            let text = format!("(retract (i:1 :item/page {value}))");
+            let checked = taken(check(&analyzer, &text))?;
+            let steps = format!("{:?}", checked.steps());
+            assert!(
+                steps.contains("app.item/page") && !steps.contains("concept.item"),
+                "{text}: {steps}"
+            );
+        }
+    }
     Ok(())
 }
