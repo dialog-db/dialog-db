@@ -1838,10 +1838,10 @@ pub const META_NAME: &str = "dialog.meta/name";
 /// The attribute a claim is stored as, on the entity its short name is,
 /// `todo/title:`, and on the one its relation is, `app.todo/title:`: the
 /// relation in full and the type of a value, as one map. The claim itself is the entity the
-/// map's reference names (`claim:<reference>`), which nothing stores as a
+/// map's reference names (`concept:<reference>`), which nothing stores as a
 /// reader works it out. Written as [`META`]'s are: no transaction or rule
 /// names one.
-pub const CLAIM_VALUE: &str = "dialog.claim/value";
+pub const CLAIM_VALUE: &str = "dialog.concept/value";
 
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage

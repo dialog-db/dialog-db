@@ -20,16 +20,16 @@ mod filesystem;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = "(claim :x/toggle :the demo.x/toggle :as {:item entity})
-(claim :x/title :the demo.x/title :as text)
-(claim :x/log :the demo.x/log :as text)
-(claim :x/loud :the demo.x/loud :as text)
-(claim :x/quiet :the demo.x/quiet :as text)";
+const CLAIMS: &str = "(concept :x/toggle :the demo.x/toggle :as {:item entity})
+(concept :x/title :the demo.x/title :as text)
+(concept :x/log :the demo.x/log :as text)
+(concept :x/loud :the demo.x/loud :as text)
+(concept :x/quiet :the demo.x/quiet :as text)";
 
-const RULE: &str = "(assert (?i :x/loud ?t) @name :app.x/louder (?i :x/title ?t))";
+const RULE: &str = "(rule (deduce (?i :x/loud ?t)) @name :app.x/louder (?i :x/title ?t))";
 
 const EFFECT: &str =
-    "(effect (_ :x/toggle! {:item ?i}) @name :app.x/logs (assert (?i :x/log \"on\")))";
+    "(rule (_ :x/toggle! {:item ?i}) @name :app.x/logs (assert (?i :x/log \"on\")))";
 
 const MACRO: &str = "(deduce {
   :when   #{(?f :syntax-form `(app/greet ?who))}
@@ -198,7 +198,7 @@ async fn takes_a_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert!(desk.apply("(select (?i :x/title ?t))").await.is_err());
     let again = desk.apply(&format!("(uninstall {title})")).await;
     assert_eq!(not_installed(again.expect_err("it is gone"))?, *title);
-    desk.apply("(claim :x/title :the demo.x/title :as text)")
+    desk.apply("(concept :x/title :the demo.x/title :as text)")
         .await?;
     assert_eq!(desk.rows("(select (?i :x/title ?t))").await?.len(), 1);
     Ok(())
@@ -254,7 +254,7 @@ async fn it_refuses_a_retract_of_a_definition() -> Result<()> {
     let analyzer = Analyzer::new()?;
     for definition in [
         effect.as_str(),
-        "(effect :x/toggle! @name :app.x/logs)",
+        "(rule :x/toggle! @name :app.x/logs)",
         EFFECT,
     ] {
         let text = format!("(retract {definition})");
@@ -267,7 +267,7 @@ async fn it_refuses_a_retract_of_a_definition() -> Result<()> {
         assert!(refused[0].message.contains("(uninstall rule:"));
     }
     for text in [
-        "(uninstall (effect :x/toggle! @name :app.x/logs))",
+        "(uninstall (rule :x/toggle! @name :app.x/logs))",
         "(uninstall)",
         "(uninstall ?rule)",
     ] {
@@ -289,15 +289,15 @@ async fn it_refuses_a_retract_of_a_definition() -> Result<()> {
 /// person added. One a person has taken out already is left out of the
 /// document, or it is refused, whole.
 async fn upgrades_a_library<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    let dropped = "(assert (?i :x/quiet ?t) (?i :x/title ?t))";
+    let dropped = "(rule (deduce (?i :x/quiet ?t)) (?i :x/title ?t))";
     let changed = EFFECT.replace("\"on\"", "\"off\"");
-    let added = "(assert (?i :x/quiet \"new\") (?i :x/title ?t))";
+    let added = "(rule (deduce (?i :x/quiet \"new\")) (?i :x/title ?t))";
     let first = [RULE, EFFECT, MACRO, dropped].join("\n");
     let next = [RULE, &changed, MACRO, added].join("\n");
     desk.apply(CLAIMS).await?;
     let old = desk.install(&first).await?;
     assert_eq!(old.len(), 4);
-    let own = "(assert (?i :x/loud \"mine\") (?i :x/title ?t))";
+    let own = "(rule (deduce (?i :x/loud \"mine\")) (?i :x/title ?t))";
     let mine = desk.install(own).await?.remove(0);
     let out: String = old.iter().map(|it| format!("(uninstall {it})\n")).collect();
 
@@ -342,8 +342,8 @@ async fn it_counts_no_definition_out_of_force() -> Result<()> {
         env: &operator,
     };
     desk.apply(CLAIMS).await?;
-    let one = "(assert (?i :x/loud ?t) (?i :x/title ?t) (unless (?i :x/quiet ?t)))";
-    let other = "(assert (?i :x/quiet ?t) (?i :x/title ?t) (unless (?i :x/loud ?t)))";
+    let one = "(rule (deduce (?i :x/loud ?t)) (?i :x/title ?t) (unless (?i :x/quiet ?t)))";
+    let other = "(rule (deduce (?i :x/quiet ?t)) (?i :x/title ?t) (unless (?i :x/loud ?t)))";
     let first = desk.install(one).await?.remove(0);
     let closes = desk.install(MACRO).await?.remove(0);
     for rule in [&first, &closes] {
@@ -354,7 +354,7 @@ async fn it_counts_no_definition_out_of_force() -> Result<()> {
     assert_eq!(desk.rows("(select (?i :x/quiet ?t))").await?.len(), 1);
     for report in ["quarantined", "invalid", "error"] {
         let select = format!(
-            "(claim :rule/{report} :the dialog.rule/{report} :as any) \
+            "(concept :rule/{report} :the dialog.rule/{report} :as any) \
              (select (?r :rule/{report}* ?why))"
         );
         assert_eq!(desk.rows(&select).await?, [""; 0], "{report}");
@@ -381,7 +381,7 @@ async fn runs_nothing_it_uninstalls<E: Writer>(desk: Desk<'_, E>) -> Result<()> 
     }
 
     let loud = desk.install(RULE).await?.remove(0);
-    let reads = "(effect (?i :x/loud ?t) (assert (?i :x/log ?t)))";
+    let reads = "(rule (?i :x/loud ?t) (assert (?i :x/log ?t)))";
     desk.install(reads).await?;
     let text = format!("(uninstall {loud}) (assert (item:2 :x/title \"milk\"))");
     desk.apply(&text).await?;
@@ -469,7 +469,7 @@ async fn it_claims_a_name_the_document_uninstalls() -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let mut analyzer = Analyzer::new()?;
-    let first = "(claim :x/a :the demo.x/a :as text)";
+    let first = "(concept :x/a :the demo.x/a :as text)";
     let checked = check(&analyzer, &branch, first, &operator).await?;
     let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
     let mut did = applied.report.forms.iter().flat_map(|form| &form.did);
@@ -478,7 +478,7 @@ async fn it_claims_a_name_the_document_uninstalls() -> Result<()> {
         _ => None,
     });
     let claim = claim.ok_or_else(|| anyhow!("one claim is saved"))?;
-    let other = "(claim :x/a :the demo.x/aa :as text)";
+    let other = "(concept :x/a :the demo.x/aa :as text)";
     let alone = check(&analyzer, &branch, other, &operator).await?;
     assert_eq!(
         alone.refusals().count(),
@@ -502,7 +502,7 @@ async fn it_refuses_an_uninstall_inside_an_effect() -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let analyzer = Analyzer::new()?;
-    let text = format!("{CLAIMS} (effect (_ :x/toggle! {{:item ?i}}) (uninstall ?i))");
+    let text = format!("{CLAIMS} (rule (_ :x/toggle! {{:item ?i}}) (uninstall ?i))");
     let checked = check(&analyzer, &branch, &text, &operator).await?;
     let refused: Vec<_> = checked.refusals().collect();
     assert!(
