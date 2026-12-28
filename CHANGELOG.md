@@ -2417,7 +2417,7 @@ supplies it.
 
 ### An effect on a derived relation looks its rows up together
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2201](https://github.com/dialog-db/dialog-db/issues/2201).
+[#2243](https://github.com/dialog-db/dialog-db/pull/2243), for [#2201](https://github.com/dialog-db/dialog-db/issues/2201).
 
 An effect can fire on a relation that a rule derives from other documents, such
 as a label that is the title of a linked one. When a title changes, the commit
