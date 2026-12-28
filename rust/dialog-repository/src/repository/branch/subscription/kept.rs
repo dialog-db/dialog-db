@@ -91,6 +91,11 @@ where
             .get_or_init(|| self.rows.values().cloned().collect())
     }
 
+    /// How many rows are kept, read from none of them.
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
     /// The rows kept for `entity`, in the order they were kept.
     fn of<'k>(&'k self, entity: &Entity) -> impl Iterator<Item = &'k T> + 'k {
         self.entities
