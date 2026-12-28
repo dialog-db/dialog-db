@@ -82,6 +82,27 @@ fn values(rows: &[String]) -> BTreeSet<String> {
         .collect()
 }
 
+/// Opens every node below `root`, which is open, and gives them all. How many
+/// levels a tree has and which entries a node of it holds differs from run to
+/// run, as a notebook signs with a key of its own, so no one child is sure to
+/// be a segment, or to hold an attribute's key.
+async fn open_below(notebook: &mut Notebook, root: &Entity) -> Result<BTreeSet<String>> {
+    let mut open = BTreeSet::from([root.to_string()]);
+    loop {
+        let children = values(&rows(notebook, "(select (?n :node/child* ?c))").await?);
+        let below: Vec<String> = children.difference(&open).cloned().collect();
+        if below.is_empty() {
+            return Ok(open);
+        }
+        let looks: Vec<String> = below
+            .iter()
+            .map(|node| format!("(assert (look:1 :look/open* {node}))"))
+            .collect();
+        notebook.submit(&looks.join("\n")).await?;
+        open.extend(below);
+    }
+}
+
 /// The refusals of `text`, after [`CLAIMS`].
 fn refused(text: &str) -> Result<Vec<Error>> {
     let mut analyzer = Analyzer::new()?;
@@ -120,12 +141,9 @@ async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
     let parts = rows(&mut notebook, "(select (?s :span/part* ?p))").await?;
     assert!(values(&parts).contains("\"min\""), "{parts:?}");
 
-    // A child, a segment.
-    let child = values(&children).into_iter().next().context("a child")?;
-    notebook
-        .submit(&format!("(assert (look:1 :look/open* {child}))"))
-        .await?;
+    let open = open_below(&mut notebook, &root).await?;
     let kinds = rows(&mut notebook, "(select (?n :node/kind ?k))").await?;
+    assert_eq!(kinds.len(), open.len());
     assert_eq!(
         values(&kinds),
         BTreeSet::from(["\"index\"".into(), "\"segment\"".into()])
@@ -136,7 +154,7 @@ async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
     let named = rows(&mut notebook, "(select (?e :entry/part* ?t))").await?;
     assert!(!named.is_empty());
 
-    for open in [root.to_string(), child] {
+    for open in open {
         notebook
             .submit(&format!("(retract (look:1 :look/open* {open}))"))
             .await?;
@@ -408,14 +426,8 @@ async fn it_reads_on_another_replica_what_its_author_reads() -> Result<()> {
         assert!(!expected.is_empty(), "{select}");
         assert_eq!(rows(&mut other, select).await?, expected, "{select}");
     }
-    let child = values(&rows(&mut other, "(select (?n :node/child* ?c))").await?)
-        .into_iter()
-        .next()
-        .context("a child")?;
-    let open = format!("(assert (look:1 :look/open* {child}))");
-    for notebook in [&mut author, &mut other] {
-        notebook.submit(&open).await?;
-    }
+    let open = open_below(&mut other, &root).await?;
+    assert_eq!(open_below(&mut author, &root).await?, open);
     let select = "(select (?e :entry/part* ?t))";
     let expected = rows(&mut author, select).await?;
     assert!(!expected.is_empty());
