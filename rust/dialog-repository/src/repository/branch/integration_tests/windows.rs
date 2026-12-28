@@ -2,6 +2,7 @@
 //! query fetches, and how many fetches wait for one another.
 
 use super::*;
+use crate::helpers::Order;
 use crate::{Download, LayerDeclaration, LayerType, Stack, session_layer};
 use dialog_corpus::{Cardinality, Changes, Statement as _};
 use dialog_query::attribute::statement::AttributeStatement;
@@ -279,7 +280,7 @@ async fn it_waits_less_for_a_window_that_comes_back_to_what_a_peer_edited(
     for name in ["window-b", "window-c"] {
         let mut follower = window_follower(&s3, repo.did(), name, None, pull.clone()).await?;
         // What is read is fetched, and nothing on a hint.
-        follower.env = follower.env.in_rounds().on_demand();
+        follower.env = follower.env.on_demand();
         let kept = follower.stack.subscription(shown()?.1);
         followers.push((follower, kept, 0));
     }
@@ -305,11 +306,11 @@ async fn it_waits_less_for_a_window_that_comes_back_to_what_a_peer_edited(
             let env = &follower.env;
             follower.branch.pull(pull.clone()).perform(env).await?;
             follower.branch.refresh(env).await?;
-            let before = env.round_trips();
-            kept.poll(env).await?;
+            let (polled, took) = env.rounds(Order::Together, kept.poll(env)).await;
+            polled?;
             // Both have been in both places by then.
             if round >= 4 {
-                *trips += env.round_trips() - before;
+                *trips += took.len();
             }
             assert_eq!(kept.results().len(), 5, "round {round}");
             if at == 1 {
