@@ -126,6 +126,30 @@ fn it_reads_back_a_rule_with_a_constant_on_either_side() -> Result<()> {
     Ok(())
 }
 
+/// A number past 64 bits is a whole number inside a constant, and the rule
+/// that holds one reads back as itself: a body was refused as one that does
+/// not decode, since what reads it holds a constant as JSON, which has no such
+/// number.
+#[dialog_common::test]
+fn it_reads_back_a_rule_with_a_number_past_64_bits() -> Result<()> {
+    let h = variable("h");
+    for number in [1e19, 1e30, -1e30, 1e38, 1e39, 1e300] {
+        let one = json!({ "float:": number });
+        for constant in [
+            json!({ "match": { "tuple": [one] } }),
+            json!({ "match": { "set": [one] } }),
+            json!({ "match": { "map": [[one, { "list": [one] }]] } }),
+        ] {
+            let read = [reads(&constant)];
+            for spelled in [&[equal(&h, &constant)], &[equal(&constant, &h)], &read] {
+                let (rule, read, _) = stored(spelled, &[])?;
+                assert_eq!(rule, read, "{spelled:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A constant inside a pattern that holds a variable stays part of the
 /// pattern, and the rule reads back as itself, beside the same with `1.0`
 /// too.
@@ -198,7 +222,7 @@ impl Dice {
         if depth > 0 && self.below(3) == 0 {
             return self.composite(depth - 1, varies);
         }
-        [
+        let parts = [
             json!({ "natural:": 1 }),
             json!({ "float:": 1.0 }),
             json!({ "integer:": 1 }),
@@ -206,8 +230,21 @@ impl Dice {
             json!({ "float:": 1.5 }),
             json!({ "text:": "x" }),
             json!({ "symbol:": "a/b" }),
-        ][self.below(7)]
-        .clone()
+            json!({ "natural:": u64::MAX }),
+            json!({ "integer:": i64::MIN }),
+            json!({ "float:": 1e19 }),
+            json!({ "float:": -1e30 }),
+            json!({ "float:": 1e300 }),
+            json!({ "float:": 1e-30 }),
+            json!({ "decimal:": "0.1" }),
+            json!({ "boolean:": true }),
+            json!({ "entity:": "id:a" }),
+            json!({ "text:": "id:a" }),
+            json!({ "bytes:": [1, 2] }),
+        ];
+        // The first few half of the time, so that some are drawn twice.
+        let among = [7, parts.len()][self.below(2)];
+        parts[self.below(among)].clone()
     }
 
     fn composite(&mut self, depth: usize, varies: bool) -> Value {

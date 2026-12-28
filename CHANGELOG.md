@@ -1620,6 +1620,10 @@ What this changes for you:
 
 - Such a rule is stored and answers. `[:a 1]` and `[:a 1.0]` in it are one
   constant, and a fact said twice in a head is said once.
+- So is one that compares a list or a map holding a number past 64 bits,
+  `(?h = [1e30])`: its stored body was read as one that does not decode.
+- As JSON, a whole number past 64 bits inside a `Composite` is a `decimal:`, whose
+  digits are text. It was a number that JSON does not hold.
 - The check reads back the body of every rule in a document, and refuses one that
   would not be stored as itself, `Error::Unkept`. No text is known that gets it.
   It reads nothing from the branch.
@@ -1630,6 +1634,8 @@ Why: what a check accepts has to run.
 
 - Nothing stored is rewritten, and no stored rule gets another identity. A rule of
   this kind that a replica set aside stays set aside: submit it again.
+- An older release sets aside a rule whose constant holds a number past 64 bits,
+  and answers the rest as before.
 
 ### A rule about syntax tests the parts of its form by what they write
 

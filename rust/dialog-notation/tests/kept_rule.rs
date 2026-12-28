@@ -18,7 +18,7 @@ const SETUP: &str = "(claim :c/v :the xyz.c/v :as natural) (claim :c/w :the xyz.
     (claim :o/r :the xyz.o/r :as any) (claim :o/m :the xyz.o/m :as natural) (assert (c:1 :c/v 3)) (assert (c:1 :c/w 4))";
 
 /// Rules, and the values each concludes of `c:1`.
-const RULES: [(&str, &[&str]); 10] = [
+const RULES: [(&str, &[&str]); 12] = [
     (
         "(assert (?e :o/r* 1) (?e :c/v ?v) (?h = [:a 1]) (?h = [:a 1.0]))",
         &["1"],
@@ -30,6 +30,15 @@ const RULES: [(&str, &[&str]); 10] = [
     (
         "(assert (?e :o/r* ?h) (?e :c/v ?v) (?h = [:a 1]))",
         &["[:a 1]"],
+    ),
+    // In a list it is a whole number, past what 64 bits hold.
+    (
+        "(assert (?e :o/r* ?h) (?e :c/v ?v) (?h = [1e19 {:k -1e19}]))",
+        &["[10000000000000000000 {:k -10000000000000000000}]"],
+    ),
+    (
+        "(assert (?e :o/r* ?v) (?e :c/v ?v) (?h = [1e30 {:k -1e30}]))",
+        &["3"],
     ),
     (
         "(assert (?e :o/r* ?v) (?e :c/v ?v) (unless ([1] = ?v)))",
