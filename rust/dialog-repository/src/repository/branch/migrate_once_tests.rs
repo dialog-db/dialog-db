@@ -39,19 +39,19 @@ use replica::{Replica, SPACE};
 
 mod joined;
 
-const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");
+pub(super) const DEVICES: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-devices.json.zst");
 const LAYERED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-layered.json.zst");
 const COUNTED: &[u8] = include_bytes!("transaction/fixtures/v0.5.0-counted.json.zst");
 
 /// A replica 0.5.0 wrote, open here.
-struct Store {
+pub(super) struct Store {
     repo: Repository<Credential>,
-    session: Peer<NativeSpace, Session>,
+    pub(super) session: Peer<NativeSpace, Session>,
     _replica: Replica,
 }
 
 impl Store {
-    async fn open(packed: &[u8]) -> Result<Self> {
+    pub(super) async fn open(packed: &[u8]) -> Result<Self> {
         let replica = Replica::open(packed).await?;
         let session = replica.session.clone();
         let repo = replica.peer.space(SPACE).open().perform(&session).await?;
@@ -62,7 +62,7 @@ impl Store {
         })
     }
 
-    async fn branch(&self, name: &str) -> Result<Branch> {
+    pub(super) async fn branch(&self, name: &str) -> Result<Branch> {
         Ok(self.repo.branch(name).open().perform(&self.session).await?)
     }
 

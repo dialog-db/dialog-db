@@ -17,7 +17,7 @@ use tempfile::TempDir;
 use super::replica::unpack;
 use super::*;
 use crate::SiteAddress;
-use crate::helpers::{Counting, Failing, Fault, connect};
+use crate::helpers::{Counting, Failing, Fault, Order, connect};
 use crate::repository::branch::cold_lookup_tests::replica_of;
 
 const SHARED: [(usize, &[u8]); 2] = [
@@ -77,7 +77,7 @@ impl Joined {
         let branch = replica.branch("main").open().perform(&session).await?;
         let tracked = origin.branch("main").open().perform(&session).await?;
         branch.set_upstream(tracked).perform(&session).await?;
-        let env = Counting::new(session).in_rounds();
+        let env = Counting::new(session);
         let pulled = branch.pull(Download::MinimalRanges).perform(&env).await?;
         assert!(pulled.is_some(), "the device adopts the head");
         env.reset();
@@ -228,26 +228,24 @@ async fn note(branch: &Branch, env: &Failing<Env>) -> Result<()> {
 /// bodies are asked for together.
 #[dialog_common::test]
 async fn it_migrates_in_as_few_round_trips_whatever_the_rules() -> Result<()> {
-    let mut trips = Vec::new();
-    for (rules, packed) in SHARED {
-        let device = Joined::open(packed).await?;
-        assert!(device.branch.needs_migration(&device.env).await?);
-        assert_eq!(device.env.round_trips(), 0, "{rules} rules: the question");
-        let begun = device.branch.migration().perform(&device.env).await?;
-        let begins = device.env.round_trips();
-        let batch = begun.expect("the branch has a head").batch;
-        batch.migrate().perform(&device.env).await?;
-        trips.push((rules, begins, device.env.round_trips()));
+    for ((rules, packed), most) in SHARED.into_iter().zip(TRIPS) {
+        for order in Order::ALL {
+            let device = Joined::open(packed).await?;
+            let question = device.branch.needs_migration(&device.env);
+            let (needed, waits) = device.env.rounds(order, question).await;
+            assert!(needed?);
+            assert!(waits.is_empty(), "{rules} rules: the question");
+            let migrate = device.branch.migrate().perform(&device.env);
+            let (migrated, waits) = device.env.rounds(order, migrate).await;
+            assert_eq!(migrated?.rules.reinstalled.len(), rules);
+            assert!(waits.len() <= most, "{rules} rules, {order:?}: {waits:?}");
+        }
     }
-    assert!(
-        trips.iter().all(|(_, _, trips)| *trips <= TRIPS),
-        "{trips:?}"
-    );
     Ok(())
 }
 
-/// The most a cold device waits for the space to migrate it.
-const TRIPS: u64 = 1;
+/// The most a cold device waits for the space of each fixture to migrate it.
+const TRIPS: [usize; 2] = [1, 1];
 
 /// On a space this release wrote the question costs no wait: it reads the
 /// block at the top of the tree, which every read of the branch starts at.
@@ -268,7 +266,6 @@ async fn it_asks_a_space_of_this_release_at_no_wait_of_its_own() -> Result<()> {
     let mut alone = None;
     for asked in ["not", "before", "beside", "after"] {
         let (env, branch) = replica_of(&Seed::new(2036), written).await?;
-        let env = env.in_rounds();
         let question = async || -> Result<()> {
             assert!(!branch.needs_migration(&env).await?);
             Ok(())
@@ -281,20 +278,25 @@ async fn it_asks_a_space_of_this_release_at_no_wait_of_its_own() -> Result<()> {
             assert_eq!(facts.len(), 1);
             Ok(())
         };
-        match asked {
-            "before" => {
-                question().await?;
-                assert_eq!(env.fetched_blocks().0, 1, "the top of the tree");
-                read().await?;
+        let work = async {
+            match asked {
+                "before" => {
+                    question().await?;
+                    assert_eq!(env.fetched_blocks().0, 1, "the top of the tree");
+                    read().await?;
+                }
+                "beside" => drop(try_join(question(), read()).await?),
+                "after" => {
+                    read().await?;
+                    question().await?;
+                }
+                _ => read().await?,
             }
-            "beside" => drop(try_join(question(), read()).await?),
-            "after" => {
-                read().await?;
-                question().await?;
-            }
-            _ => read().await?,
-        }
-        let cost = (env.round_trips(), env.fetched_blocks());
+            anyhow::Ok(())
+        };
+        let (worked, waits) = env.rounds(Order::Together, work).await;
+        worked?;
+        let cost = (waits.len(), env.fetched_blocks());
         let alone = alone.get_or_insert(cost);
         assert!(alone.0 > 1, "the tree has levels");
         assert_eq!(cost, *alone, "asked {asked}");
@@ -358,18 +360,11 @@ async fn zz_trips() -> Result<()> {
         return Ok(());
     };
     let device = Joined::open(&std::fs::read(packed)?).await?;
-    let begun = device.branch.migration().perform(&device.env).await?;
-    let begins = device.env.round_trips();
     let levels = crate::helpers::levels(&device.branch, &device.env).await?;
-    begun
-        .expect("a head")
-        .batch
-        .migrate()
-        .perform(&device.env)
-        .await?;
-    eprintln!(
-        "DBG TOTAL {begins} {} levels {levels}",
-        device.env.round_trips()
-    );
+    let device = Joined::open(&std::fs::read(std::env::var("DBG_STORE")?)?).await?;
+    let migrate = device.branch.migrate().perform(&device.env);
+    let (migrated, waits) = device.env.rounds(Order::Together, migrate).await;
+    migrated?;
+    eprintln!("DBG TOTAL {} {waits:?} levels {levels}", waits.len());
     Ok(())
 }

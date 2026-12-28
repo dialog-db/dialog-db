@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### A claim's name, and each member's of its record, is lowercase words joined by `-`
+
+[#2071](https://github.com/dialog-db/dialog-db/pull/2071), for [#1976](https://github.com/dialog-db/dialog-db/issues/1976).
+
+A claim took any name, `:t/Todo`, `:t/to_do`, `:t/to--do`, `:t/todo-`, and
+any member, `{:Bad text}`, `{:tags* text}`, where every other name a document
+declares has been held to one spelling: each part between `/` is lowercase
+words of letters and digits joined by one `-`, starting with a letter. A
+claim is now held to it too, and so are a view's name and the members of a
+record written in the head of an `assert` with no claim to declare them.
+
+What this changes for you:
+
+- `(claim :t/Todo :the demo.t/x :as text)` and `(claim :t/a :the demo.t/a :as
+  {:Bad text})` are refused at the check, `Error::Unspelled`, saying which
+  part of which name is wrong. Rename the claim; its facts stay where `:the`
+  says.
+- A member is part of what is stored, so renaming one leaves the records
+  already written under the old member. Read those through a claim that types
+  the value `any`, and write them again.
+- What a claim of `any` holds is free, as a value's own keys are: `{:Bad "x"}`
+  is written and read there. So are those of a record a premise builds or a
+  member holds.
+
+Why: a name accepted by 0.6 has to stay accepted. Holding claims to the rule
+later would have refused text that worked, and a member's name is in stored
+records.
+
 ### The check warns of a claim written in an older way
 
 [#2109](https://github.com/dialog-db/dialog-db/pull/2109), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -132,6 +160,74 @@ What this changes for you:
 
 Why: a rule says what it concludes itself. No rule decides how a relation that
 others conclude too is read.
+
+### An import takes back what an export wrote, and says what it leaves out
+
+[#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
+
+`Branch::import` refused the whole of a file that held a rule, the mark of a
+command or a revision, so the whole of nearly every file `Branch::export`
+wrote. It knows them now.
+
+What this changes for you:
+
+- `Import::perform` answers `ImportedFacts`: the `revision`, which was all it
+  answered, and `left_out`, each thing that did not go in and why (`LeftOut`).
+  Nothing is printed any more. `revision` is `None` where nothing went in, and
+  no commit is made then.
+- A file that cannot be trusted as a whole is refused, and nothing of it is
+  written: `DialogCorpusError::Input`, with an `InputError` that says why. That
+  is a file whose last row has no line end or an open quote, one that could not
+  be read to its end, and one whose heading lacks a column. A last row cut short
+  went in as if it were whole. So end a file written by hand with a line end.
+- A file cut exactly between two rows reads as a shorter one, and an empty file
+  as an export of nothing. Neither can be told.
+- NaN is left out, as a commit refuses it.
+- Rules, rules about syntax, declarations of attributes, the marks of commands
+  and what is said of a definition, such as its name, go in. A rule is read from its body and judged
+  as a commit judges it, and what it is found by is written from the body, not
+  taken from the file.
+- Every other fact under `dialog.` stays out. A copy has a history of its own,
+  so the revisions of a file are left out, and so are delegations, the assets
+  a space held and where its layers stood: no file gives a grant.
+- A row that is no fact does not keep the rest out, as before. It is
+  `LeftOut::Row`, by its number.
+- A declaration of a layer that no stack can build is left out. It went in and
+  was set aside.
+- A relation of one value a subject may hold two after two peers wrote it, and
+  one is answered. An export writes both and does not say which that is, so a
+  copy may answer the other one.
+- An import runs no rule, as a pull runs none. An effect it brought runs from
+  the next commit on.
+
+Why: a file is somebody else's text. What it says goes in where a commit or a
+peer could have written it, and the caller learns of the rest.
+
+#### Compatibility and migration
+
+- Nothing stored changes, nor does what an export writes.
+- A file written by 0.5 goes in with its data. Its rules are left out, each
+  with `RuleError::Older`, since their bodies are of a format this release
+  does not read as it stands.
+
+### Bytes of any length go through text and CSV
+
+[#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
+
+Bytes are written as text in base58. What was written could be read back up to
+132 bytes only: a longer value in a CSV file, the body of a rule among them,
+was refused as `InvalidBase58Length`, and an import went on without it.
+
+What this changes for you:
+
+- `CsvImporter` and `Value::from_str` read bytes, records, maps and lists of
+  any length. The text is the same as before, so a file written by an earlier
+  release is read whole.
+- Writing and reading a value of 1 MB takes about a second each. Writing one
+  took minutes.
+- `dialog_corpus::base58btc` is what reads and writes them.
+
+Why: an export is a backup, and it held what no import could read.
 
 ### A constant that several claims of one name hold is refused with advice that works
 
@@ -1237,6 +1333,24 @@ What this changes for you:
 - No API changes.
 
 Why: on a cold replica each round trip is a wait for the network.
+
+### An attribute named `of` can be claimed
+
+[#2127](https://github.com/dialog-db/dialog-db/pull/2127), for [#2094](https://github.com/dialog-db/dialog-db/issues/2094).
+
+`(claim :a/of :the xyz.a/of :as text)` was refused with "says `:of` twice", and
+so was a fact of the attribute in the primitive form. It is claimed, written and
+read as an attribute of any other name.
+
+What this changes for you:
+
+- Facts stored under such an attribute, as 0.5 or another program writes them,
+  can be read and written in the notation.
+- No rule's identity changes: a stored rule keeps the attribute and the entity
+  apart, whatever the attribute is called.
+
+Why: the name was taken for the `:of` that says what a fact is about, and the
+data that has it could not be said.
 
 ### Breaking: a number is written through its claim's type
 
@@ -2920,6 +3034,29 @@ What this changes for you:
 Why: the planner chooses which premise runs first and how the reads are made, and
 neither choice may show in an answer.
 
+### A quotient of any whole number has a result
+
+[#2167](https://github.com/dialog-db/dialog-db/pull/2167), for [#2154](https://github.com/dialog-db/dialog-db/issues/2154).
+
+A quotient divides floats, and past 2^53 not every whole number is one. One that
+is not, `9007199254740993` say, had no quotient, and nothing said so. A quotient
+reads it as the float nearest it.
+
+What this changes for you:
+
+- `({:of ?n :by 1} math-quotient ?r)` answers `9007199254740992.0` where `?n` is
+  `9007199254740993`. It answered nothing.
+- `(unless ({:of ?n :by 1} math-quotient 5))` keeps that row. It left it out.
+- What else reads `?n` in the same rule reads the exact number, as before.
+
+Why: a row that a rule leaves out without a word looks like a row that is not
+there.
+
+#### Compatibility and migration
+
+- Nothing stored changes. A rule stored before answers so too, once it is read by
+  this release.
+
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
 [#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
@@ -3103,6 +3240,20 @@ Why: how many rows there are is not part of the question.
 - Nothing stored or synced changes, and there is nothing to run. A rule that
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
+
+### A commit that installs a rule no longer makes the next one read every rule's index
+
+([#2064](https://github.com/dialog-db/dialog-db/pull/2064)) A commit asks which
+relations any rule watches before it looks for rules to run. A commit that installs a
+rule now carries the answer to the head it mints, with the rule's own relations added,
+where the next commit read both rule indexes again. One that withdraws a rule still
+leaves it to be read, as another rule may watch the same relation.
+
+What this changes for you: a commit after one that installs a rule costs about a third of what
+it did where the branch holds 1,000 rules. No result changes, and nothing stored does.
+
+Why: an application that installs its rules one by one, or a rule that installs another,
+paid for every rule held at each of them.
 
 ### A rule costs the same to run however it is written and whatever it is called
 
@@ -3747,6 +3898,48 @@ What this changes for you:
 
 Why: none of them depends on another's rows, so nothing was gained by waiting.
 
+### A live query over a recursion takes in a change by what the change moves
+
+[#1760](https://github.com/dialog-db/dialog-db/pull/1760), for
+[#1335](https://github.com/dialog-db/dialog-db/issues/1335),
+[#1337](https://github.com/dialog-db/dialog-db/issues/1337) and
+[#1338](https://github.com/dialog-db/dialog-db/issues/1338).
+
+A subscription to a relation that derives itself kept its rows between
+changes, and still walked all of them at each one: every changed fact was
+paired with every row held, and the whole answer was built and compared to
+find the few rows that differ. It now finds its rows by the entities they
+hold, and compares the rows of the things a change moved.
+
+What this changes for you:
+
+- One more fact, or one fewer, under a recursion of 10,000 rows is taken in
+  within about 1.5 ms where it took between 29 ms and 2.2 s. The time follows
+  what the change moves and not what is held. The first poll takes as long as
+  before.
+- Such a subscription keeps more in memory for as long as it lives: at 10,000
+  rows between 15.5 and 25 MB, where it kept between 15 and 22.
+- Its other answers and what each poll reports are the same. In what
+  `Subscription::results` gives, the rows of a thing that a change moved
+  stand after the others.
+- Three answers that were wrong are right. A recursion over numbers stored in
+  two types, `2` and `2.0`, could keep a row after the last fact it rested on
+  was taken away. One read as a single value could keep another value than a
+  query asked anew elects. A rule that binds the layer it reads a recursion in
+  could keep a row after the fact it came from was retracted
+  ([#2056](https://github.com/dialog-db/dialog-db/issues/2056)).
+- A poll that fails, or that is dropped before it ends, makes the next one
+  evaluate the recursion again from the start, as a first poll does.
+- A live query of a rule that only reads a recursion is not helped: it still
+  evaluates the whole of it at each change it depends on.
+- Neither is a live read of one value through a type where nothing declares
+  the relation's own: it answers from stored claims the recursion does not
+  hold, so it still builds and compares the whole answer.
+- Nothing stored or synced changes.
+
+Why: a page that draws at 60 frames a second has 16 ms for each. A tree of
+folders or an org chart passed that at about 1,000 rows.
+
 ### A composite costs what its bytes do, however deep it nests
 
 [#1712](https://github.com/dialog-db/dialog-db/pull/1712), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
@@ -3775,6 +3968,37 @@ finish reading.
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
 
+### A delegation this replica cannot read costs itself and no other
+
+[#2076](https://github.com/dialog-db/dialog-db/pull/2076), for [#2061](https://github.com/dialog-db/dialog-db/issues/2061) and [#2091](https://github.com/dialog-db/dialog-db/issues/2091).
+
+A peer, or a newer release, can store a fact on a delegation that this replica
+cannot use: text that is not UTF-8, a value no store holds, an issuer that is no
+DID. `Delegations::prove` stopped at the first one it met, though another grant
+proved the claim. It also followed every way through the delegations, so that 64
+sound ones could hold up a refusal for half a minute.
+
+What this changes for you:
+
+- `prove` skips such a delegation as a whole and goes on. With no other grant it
+  answers `AuthorizeError::UnprovenSubject`, where it was `Malformed`.
+- `issued_by` and `issued_to` pass over such a fact, and `retained` finds a
+  certificate behind one.
+- `prove` reads the `dialog.ucan/*` facts of a delegation and nothing else on its
+  entity, and fetches no value too large for its key. Such a value costs no round
+  trip, whether a remote holds it or not.
+- `prove` expands each audience once, the shortest chains first. The verdict is
+  the same. Where several chains prove a claim, the one it returns can be
+  another than before, and with it the time the proof holds for.
+- `prove` looks up all grantors that are as many links away together. A cold
+  proof with up to 16 grantors takes about the round trips of its links alone:
+  with eight grantors and chains of four links 14, where it took 44. It asks for
+  more at once: at most 16 audiences and the facts of 16 delegations, then 16
+  envelopes.
+- A store that does not answer for the tree is an error, as before.
+
+Why: what one peer writes may not take the grants of a holder away, or the time to
+prove them.
 ### Breaking: what a formula makes is compared by its value, and has no operand's size
 
 [#1883](https://github.com/dialog-db/dialog-db/pull/1883), for [#1785](https://github.com/dialog-db/dialog-db/issues/1785) and [#1845](https://github.com/dialog-db/dialog-db/issues/1845).
@@ -4767,6 +4991,42 @@ What this changes for you:
 
 Why: what one layer's writes read does not depend on what another's do, so
 nothing has to wait.
+
+### A constant at what a formula makes has one verdict in every form
+
+[#1880](https://github.com/dialog-db/dialog-db/pull/1880), for [#1044](https://github.com/dialog-db/dialog-db/issues/1044) and [#1156](https://github.com/dialog-db/dialog-db/issues/1156).
+
+`({:of ?x :with 1} math-sum ?y) (?y = 3.5)` of an integer `?x` was refused in a
+select and a concept, and accepted in a `deduce`, which concluded nothing.
+`(?x text-length ?y) (?y = 2.0)` was answered by a `deduce` and refused by the
+other two. Each form gives the same verdict and the same answer now, whether the
+constant is written in the formula or tied to its result.
+
+What this changes for you:
+
+- A `deduce` tying a formula's result to a value the formula never makes is
+  refused at the check: 3.5 to an integer sum, `-1` to a `text-length`. Some
+  of them answered, and wrongly: `({:of ?r :by 2} math-modulo ?k) (?k = 0.5)`
+  gave each even natural.
+- Under `unless` too, whatever the formula makes: `(unless (?x text-length ?k))
+  (?k = "HI")` left nothing out in the forms that took it.
+- `2.0` where a formula makes a whole number is the number 2 in a select and a
+  concept too, which refused it for `math-floor`, `math-round`,
+  `math-truncate` and `text-length`. So is one past 64 bits, `(?x math-floor
+  1.0e30)`, which every form refused.
+- The size an operand is read as does not limit the constant: over a `natural8`
+  that holds 255, `({:of ?r :with 1} math-sum ?k) (?k = 256)` answers in every
+  form, and `math-sum 256` too. An `assert` and a concept refused the first, and
+  every form the second.
+- The refusal of a value of another kind, `(?x text-upper-case 3)`, says the
+  formula and the value as you wrote them.
+
+Why: one body means one thing, whichever form holds it.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule already stored, or a peer's, is kept and runs as
+  before.
 
 ### Breaking: a claim that stands in several layers is elected at its newest version
 
@@ -6960,6 +7220,40 @@ principles, "What is accepted runs"), never later.
   v0.5.0, and a build of this line from before #1125, cannot read its
   body; they set it aside as `dialog.rule/invalid`, and every other rule
   and fact answers as before.
+
+### A sync that merges a layer reads what the two sides do not share
+
+[#1655](https://github.com/dialog-db/dialog-db/pull/1655), for [#1578](https://github.com/dialog-db/dialog-db/issues/1578).
+
+When two replicas both moved a durable layer, the merge compared the
+upstream's side with an empty tree and so read all of it. It now compares it
+with this replica's own side, and fetches nothing of that side to do so.
+
+What this changes for you:
+
+- A sync that merges a layer fetches a path or two of it, however much it
+  holds: 3 blocks in 3 round trips for a layer of 2,000 notes with one new on
+  each side, where it took 73 blocks in 7, and 3 where it took 7,730 in 500
+  for 200,000.
+- Where one side holds much that the other lacks, it fetches what it did.
+- The merged layer is the same.
+- A stack's sync pushes on what its pull just learned of the remote and does
+  not ask again where it stands, one round trip less for every sync that has
+  something to push. Where another replica publishes in between, the remote
+  refuses the head as before (`PushError::NonFastForward`), after the new
+  blocks were uploaded and not before.
+- The first sync of a large layer no longer downloads all of it, so a later
+  one may fetch a leaf the replica would have held, and wait a round trip
+  longer for it.
+- After such a sync the replica no longer holds the whole layer, so the first
+  read fetches what it needs of the rest: a round trip, whatever the number
+  of layers, and two for a short attribute of 10,000 notes read whole. It
+  waited for nothing before. A live query that is kept waits for none.
+- A sync merges the layers of a stack at once, up to 32 of them, where it
+  waited for one after another.
+
+Why: what a sync fetches should go by what was written since, and a layer
+only grows.
 
 ### Breaking: a document that writes a concept's relation is refused at the check
 
@@ -19697,6 +19991,13 @@ around it, with nothing reported. Setting the rule aside is reported,
 and names the rule.
 
 ### Compatibility and migration
+
+- **A record with a member such as `Bad` or `tags*`** that an older release or
+  a peer stored is kept and read as before; nothing is rewritten. No claim of
+  this release can declare the member, so it is read through a claim typed
+  `any`. A rule about syntax that an unreleased build stored with a claim of
+  such a name goes on expanding. One whose template writes such a claim, or the
+  head of such a record, is refused where it is used: define it again.
 
 - A rule that writes a variable into a listing has a new identity (#1257),
   unless it was written with the listing on its read. A stored one runs as it

@@ -21,8 +21,8 @@ use dialog_effects::authority::{Attest, AuthorityError, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_search_tree::{
-    Cache, Change, ConditionalSendFuture, DialogSearchTreeError, Differential, Entry,
-    TransientTree, nodes,
+    Cache, Change, ConditionalSendFuture, DialogSearchTreeError, Entry, Prefetch, TransientTree,
+    Wanted, nodes,
 };
 use futures_util::future::{Either, join, join_all, ready, try_join, try_join_all};
 use futures_util::{TryStreamExt as _, poll, stream};
@@ -1439,10 +1439,13 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 } else {
                     Either::Right(merge::screen_data(data_changes, their_context.clone()))
                 };
-                let screened = followed_by(screened_history, screened_data);
 
                 let mut delta = ArchiveDelta::zero();
-                let integrated = Box::pin(merged.edit().integrate(screened, &tree_store));
+                let integrated = Box::pin(merged.edit().integrate_in_turn(
+                    screened_history,
+                    screened_data,
+                    &tree_store,
+                ));
                 let (integrated, doubts) = join(integrated, asked).await;
                 if let Some(doubts) = doubts? {
                     let merge = doubting(branch, upstream, upstream_revision, doubts, env);
@@ -1560,7 +1563,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             None => Arc::clone(&local_context),
         };
         let integrated = Box::pin(integrate::<PullError>(
-            (&base_tree, &upstream_tree, local_index),
+            (Some(&base_tree), &upstream_tree, local_index),
             local_context,
             unacquainted,
             doubts.and_then(|doubts| doubts.theirs),
@@ -1576,6 +1579,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             mut merged,
             mut delta,
             context: merged_context,
+            unseen: _,
         } = integrated?;
         let merged_tree = TreeReference::from(*merged.root().as_bytes());
         let had_local_head = local_revision.is_some();
@@ -1784,43 +1788,6 @@ type CoveredBy<'a> = Pin<
     >,
 >;
 
-/// The changes of `first` and then those of `second`, as chaining them
-/// gives, except that `second` starts to read while `first` waits: both are
-/// read to the end, so their first blocks share a round trip.
-///
-/// `second` is read up to its first change and no further before `first`
-/// is done, so no more than that one change is held.
-fn followed_by<'a>(
-    first: impl Differential<Key, State<Datum>> + 'a,
-    second: impl Differential<Key, State<Datum>> + 'a,
-) -> impl Differential<Key, State<Datum>> + 'a {
-    // Every change passes through here, so it is handed on as it was polled:
-    // a generator would move it once more.
-    let mut first = Some(Box::pin(first));
-    let mut second = Box::pin(second);
-    let mut ahead = None;
-    stream::poll_fn(move |context| {
-        if let Some(changes) = &mut first {
-            match changes.as_mut().poll_next(context) {
-                Poll::Ready(None) => first = None,
-                Poll::Pending => {
-                    if ahead.is_none()
-                        && let Poll::Ready(change) = second.as_mut().poll_next(context)
-                    {
-                        ahead = Some(change);
-                    }
-                    return Poll::Pending;
-                }
-                change => return change,
-            }
-        }
-        if ahead.is_some() {
-            return Poll::Ready(ahead.take().flatten());
-        }
-        second.as_mut().poll_next(context)
-    })
-}
-
 /// What [`integrate`] leaves: the merged tree, its new nodes in `delta`
 /// (persisted into it, not yet into the archive), and the merged head's
 /// causal context, the local context absorbing every revision the
@@ -1829,6 +1796,11 @@ pub(crate) struct Integrated {
     pub(crate) merged: Index,
     pub(crate) delta: ArchiveDelta,
     pub(crate) context: Context,
+    /// Whether a claim was taken in of a revision `context` has not seen.
+    /// Only integrating without a base looks. A claim comes with the record
+    /// of its revision, or both trees hold that record and the local head
+    /// has seen it, so between honest heads this is never so.
+    pub(crate) unseen: bool,
 }
 
 /// Integrate the *upstream's* changes since the sync base onto the local
@@ -1842,6 +1814,16 @@ pub(crate) struct Integrated {
 /// empty tree as the base, every claim and record the upstream holds is
 /// integrated, screened as on a first contact.
 ///
+/// With no base, the upstream is compared with the local tree itself, and
+/// what it adds to that is integrated. That is the empty base without the
+/// entries both trees hold: an honest local head has observed every claim
+/// and every record its own tree holds, so the screens drop them, and an
+/// entry that stands already changes nothing. What the local tree alone
+/// holds is its own, and stays. A head a peer signed may say it has seen
+/// less than its tree holds; the caller tells that by the context answered
+/// and [`Integrated::unseen`], and integrates from the empty tree then
+/// (`stack::durable::integrate_difference`).
+///
 /// The trees come aligned (see [`aligned`]), and `local_context` is the
 /// local head's full context. `unacquainted` integrates unscreened, for
 /// sides that have never observed one another (`merge::unacquainted`).
@@ -1849,7 +1831,7 @@ pub(crate) struct Integrated {
 /// A branch pull and the merge of a durable layer two replicas moved
 /// (`stack::durable::merge`) both merge through this.
 pub(crate) async fn integrate<E>(
-    (base_tree, upstream_tree, local_index): (&Index, &Index, Index),
+    (base_tree, upstream_tree, local_index): (Option<&Index>, &Index, Index),
     local_context: Arc<Context>,
     unacquainted: bool,
     doubts: Option<Doubts>,
@@ -1862,13 +1844,13 @@ where
     let tree_store = store;
     let screen_store = store;
     let mut merged = local_index.clone();
-    let local_snapshot = local_index;
+    let local_snapshot = local_index.clone();
 
     // History changes are screened + emitted first, data changes
-    // second; chaining them into one stream integrated in a single
-    // pass keeps that order (so R3's coverage removes precede the
-    // R1 data adds that would otherwise contest the same slots)
-    // without an intermediate persist. `integrate` applies changes
+    // second. Integrating them in turn, in a single pass, keeps that
+    // order (so R3's coverage removes precede the R1 data adds that
+    // would otherwise contest the same slots) without an intermediate
+    // persist. `integrate` applies changes
     // in stream order.
     let history_scope = merge::history_scope();
     let data_scope = merge::data_scope();
@@ -1876,20 +1858,22 @@ where
     // fetches each frontier level in one network round trip instead
     // of one per block (the serial chain a fresh clone otherwise
     // degenerates into).
-    let history_changes = base_tree.differentiate_within_with(
-        upstream_tree,
-        &history_scope,
-        &tree_store,
-        &tree_store,
-        dialog_search_tree::Prefetch::Eager,
-    );
-    let data_changes = base_tree.differentiate_within_with(
-        upstream_tree,
-        &data_scope,
-        &tree_store,
-        &tree_store,
-        dialog_search_tree::Prefetch::Eager,
-    );
+    let (base_tree, wanted) = match base_tree {
+        Some(base_tree) => (base_tree, Wanted::Difference),
+        None => (&local_index, Wanted::Additions),
+    };
+    let changes = |scope| {
+        base_tree.compare_within(
+            upstream_tree,
+            scope,
+            &tree_store,
+            &tree_store,
+            Prefetch::Eager,
+            wanted,
+        )
+    };
+    let history_changes = changes(&history_scope);
+    let data_changes = changes(&data_scope);
     let (history_changes, data_changes) = match doubts {
         None => (Either::Left(history_changes), Either::Left(data_changes)),
         Some(doubts) => (
@@ -1921,12 +1905,28 @@ where
     } else {
         Either::Right(merge::screen_data(observed_data, local_context.clone()))
     };
-    let screened = followed_by(screened_history, screened_data);
+
+    let taken = Arc::new(Mutex::new(BTreeSet::new()));
+    let screened_data = match wanted {
+        Wanted::Difference => Either::Left(screened_data),
+        Wanted::Additions => {
+            let taken = taken.clone();
+            Either::Right(screened_data.inspect_ok(move |change| {
+                if let Change::Add(entry) = change
+                    && let State::Added(datum) = &entry.value
+                {
+                    let mut taken = taken.lock().expect("the claims taken are never poisoned");
+                    taken.extend(datum.versions().copied());
+                }
+            }))
+        }
+    };
 
     let mut delta = ArchiveDelta::zero();
-    merged = Box::pin(merged.edit().integrate(screened, &tree_store))
-        .await?
-        .persist(delta.nodes())?;
+    let merging = merged
+        .edit()
+        .integrate_in_turn(screened_history, screened_data, &tree_store);
+    merged = Box::pin(merging).await?.persist(delta.nodes())?;
 
     // The merged head's context, derived incrementally: the local
     // context absorbing every revision that rode the delta
@@ -1946,10 +1946,16 @@ where
         context.absorb(observed);
         context
     };
+    let unseen = taken
+        .lock()
+        .expect("the claims taken are never poisoned")
+        .iter()
+        .any(|version| !context.observes(version));
     Ok(Integrated {
         merged,
         delta,
         context,
+        unseen,
     })
 }
 
