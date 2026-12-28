@@ -27,7 +27,8 @@
 //! writes a body of the rule there again. Such a body is looked for under
 //! the rule's entity and under every entity indexed as concluding what
 //! the rule concludes (`dialog.rule/conclusion`, or `dialog.rule/induces`
-//! for an inductive rule), which is where an earlier release stored it
+//! for an inductive rule), by the name the concept has now or had in an
+//! earlier release, which is where an earlier release stored it
 //! with its indexes. A body that arrived without them (a sync cut short)
 //! is indexed nowhere and is not found: it stays, and `upgrade_rules`
 //! installs the retracted rule again from it. That is a known limit;
@@ -67,15 +68,20 @@ use dialog_query::rule::statement::{
     conclusion_attr, derives_attr, induces_attr, on_attr, source_attr,
 };
 use futures_util::TryStreamExt as _;
+use futures_util::future::try_join_all;
 use std::collections::HashSet;
+use std::iter::once;
 use std::sync::LazyLock;
 
 /// The relation a rule's body is stored under, built once: every commit
 /// looks for it.
 static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
 
-/// The relations a deduction and an effect are found by.
-static FINDING: LazyLock<[Relation; 2]> = LazyLock::new(|| [derives_attr(), on_attr()]);
+/// The relations that say of an entity that it is a deduction or an effect:
+/// what each is found by, and what each concludes, which is all a release
+/// before `dialog.rule/derives` stored of a deduction.
+static INDEXING: LazyLock<[Relation; 4]> =
+    LazyLock::new(|| [derives_attr(), on_attr(), conclusion_attr(), induces_attr()]);
 
 /// Each entity `changes` retracts a rule body from, in the order first
 /// retracted. A commit retracting no body pays for one pass over its
@@ -96,18 +102,18 @@ pub(crate) fn retracted_rules(changes: &Changes) -> Vec<Entity> {
     entities
 }
 
-/// Each entity `changes` uninstalls the rule of: it takes a fact the rule is
-/// found by and none back, and writes nothing of the body.
+/// Each entity `changes` may uninstall the rule of: it takes a fact the rule is
+/// indexed by ([`INDEXING`]) and puts none back, and writes nothing of the body.
 pub(crate) fn uninstalled_rules(changes: &Changes) -> Vec<Entity> {
     let mut taken: Vec<Entity> = Vec::new();
     let mut kept: HashSet<Entity> = HashSet::new();
     for (of, the, change) in changes.iter() {
         let retracts = matches!(change, Change::Retract(_));
-        if FINDING.contains(the) && retracts {
+        if INDEXING.contains(the) && retracts {
             if !taken.contains(of) {
                 taken.push(of.clone());
             }
-        } else if FINDING.contains(the) || *the == *SOURCE {
+        } else if INDEXING.contains(the) || *the == *SOURCE {
             kept.insert(of.clone());
         }
     }
@@ -116,7 +122,7 @@ pub(crate) fn uninstalled_rules(changes: &Changes) -> Vec<Entity> {
 }
 
 /// Withdraw, beside the index facts `changes` takes from each of `entities`
-/// (see [`uninstalled_rules`]), every body `upgrade_rules` would install a rule
+/// (see [`uninstalled_rules`]) that is left with none, every body `upgrade_rules` would install a rule
 /// of again: one under the entity that is not the rule's own as this release
 /// writes it, and one stored for a rule of the entity elsewhere.
 pub(crate) async fn withdraw_uninstalled_rules(
@@ -127,9 +133,20 @@ pub(crate) async fn withdraw_uninstalled_rules(
 ) -> Result<(), CommitError> {
     let body: &Relation = &SOURCE;
     for entity in entities {
-        let selector = Selector::new().the(body.clone()).of(entity.clone());
+        let held = stored(source, env, Selector::new().of(entity.clone())).await?;
+        // One index fact taken where others stay, as a caller clears one a peer
+        // wrote, uninstalls nothing.
+        let taken = |the: &Relation, is: &Value| {
+            changes.iter().any(|(of, at, change)| {
+                of == entity && at == the && matches!(change, Change::Retract(was) if was == is)
+            })
+        };
+        if (held.iter()).any(|(the, _, is)| INDEXING.contains(the) && !taken(the, is)) {
+            continue;
+        }
+        let bodies = held.into_iter().filter(|(the, _, _)| the == body);
         let mut withdraw = Vec::new();
-        for (_, _, is) in stored(source, env, selector).await? {
+        for (_, _, is) in bodies {
             let Value::Bytes(bytes) = is else {
                 continue;
             };
@@ -163,22 +180,34 @@ pub(crate) async fn withdraw_uninstalled_rules(
 }
 
 /// Where `rule` may be stored: its entity, and each entity indexed as
-/// concluding what it concludes.
+/// concluding what it concludes, by the name its concept has now or had in an
+/// earlier release.
 async fn places(source: &Source, env: &Erased, rule: &Decoded) -> Result<Vec<Entity>, CommitError> {
     let mut places = vec![rule.identity()];
     let mut facts = Changes::new();
     rule.assert_into(&mut facts);
     let (conclusion, induces) = (conclusion_attr(), induces_attr());
-    let probes: Vec<(Relation, Value)> = facts
-        .iter()
-        .filter(|(_, the, _)| **the == conclusion || **the == induces)
-        .map(|(_, the, change)| (the.clone(), change.value().clone()))
-        .collect();
-    for (the, is) in probes {
-        for (_, of, _) in stored(source, env, Selector::new().the(the).is(is)).await? {
-            if !places.contains(&of) {
-                places.push(of);
+    let mut probes: Vec<(Relation, Value)> = Vec::new();
+    for (_, the, change) in facts.iter() {
+        if *the != conclusion && *the != induces {
+            continue;
+        }
+        let earlier = rule.earlier_conclusions().map(Value::Entity);
+        for is in once(change.value().clone()).chain(earlier) {
+            if !probes.contains(&(the.clone(), is.clone())) {
+                probes.push((the.clone(), is));
             }
+        }
+    }
+    let found = try_join_all(
+        probes
+            .into_iter()
+            .map(|(the, is)| stored(source, env, Selector::new().the(the).is(is))),
+    )
+    .await?;
+    for (_, of, _) in found.into_iter().flatten() {
+        if !places.contains(&of) {
+            places.push(of);
         }
     }
     Ok(places)
