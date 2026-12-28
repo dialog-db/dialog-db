@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::tree::APPROVED_WITH;
 use dialog_corpus::{Entity, Value};
-use dialog_query::rule::canonical::Label;
+use dialog_query::rule::canonical::{Label, Trigger};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
 
 use crate::Error;
@@ -348,14 +348,16 @@ fn shaped(
     };
     crate::view::shape::recursive(relation, &premises)?;
     let calls = premises != reads || value != whole;
-    let (value, premises) = crate::view::shape::elided(&value, premises);
-    let mut shaped = crate::view::shape::Shaped::new(relation, &fact.of, &value, premises)?;
+    let (value, premises, required) = crate::view::shape::elided(&value, premises);
+    let mut shaped =
+        crate::view::shape::Shaped::new(relation, &fact.of, &value, premises, &required)?;
     shaped.lowerable()?;
     shaped.stored = match calls {
         false => crate::view::stored::rules(&shaped, fact)?,
         true => {
-            let (value, reads) = crate::view::shape::elided(&whole, reads);
-            let whole = crate::view::shape::Shaped::new(relation, &fact.of, &value, reads)?;
+            let (value, reads, required) = crate::view::shape::elided(&whole, reads);
+            let whole =
+                crate::view::shape::Shaped::new(relation, &fact.of, &value, reads, &required)?;
             crate::view::stored::rules(&whole, fact)?
         }
     };
@@ -569,21 +571,27 @@ fn label(definition: &Definition) -> Result<Label, Error> {
     if definition.kind == Kind::Deduce {
         return Err(Error::Untriggerable(on.to_string()));
     }
-    let trigger = on
-        .as_label()
-        .filter(|name| name.parse::<dialog_query::attribute::Relation>().is_ok())
-        .map(str::to_string)
-        .ok_or_else(|| Error::Unnamed("on".into(), on.to_string()))?;
-    let read = definition.when.iter().any(|premise| {
-        matches!(premise, Premise::Fact(fact)
-            if matches!(&fact.the, The::Attribute(attribute) if *attribute == trigger))
-    });
-    if !read {
-        return Err(Error::Untriggered(on.to_string()));
+    let relations = super::members(on).unwrap_or_else(|| vec![on]);
+    let mut fires = Vec::with_capacity(relations.len());
+    for relation in relations {
+        let trigger = relation
+            .as_label()
+            .filter(|name| name.parse::<dialog_query::attribute::Relation>().is_ok())
+            .ok_or_else(|| Error::Unnamed("on".into(), on.to_string()))?;
+        let read = definition.when.iter().any(|premise| {
+            matches!(premise, Premise::Fact(fact)
+                if matches!(&fact.the, The::Attribute(attribute) if attribute == trigger))
+        });
+        if !read {
+            return Err(Error::Untriggered(relation.to_string()));
+        }
+        fires.push(trigger.to_string());
     }
-    Ok(Label {
-        trigger: Some(trigger),
-    })
+    let trigger = Trigger::new(fires);
+    match trigger {
+        Some(_) => Ok(Label { trigger }),
+        None => Err(Error::Unnamed("on".into(), on.to_string())),
+    }
 }
 
 /// Whether `fact` is on the channel, a command's: the channel or a
