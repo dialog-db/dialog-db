@@ -2415,6 +2415,25 @@ otherwise name a rule that fired for the other. A rule cannot conclude its
 own entity (the entity is the hash of its own form), so the compiler
 supplies it.
 
+### An effect on a derived relation looks its rows up together
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2201](https://github.com/dialog-db/dialog-db/issues/2201).
+
+An effect can fire on a relation that a rule derives from other documents, such
+as a label that is the title of a linked one. When a title changes, the commit
+looks up who links to it, and past 64 of them it reads the relation whole. Each
+lookup waited for the one before it. They are now asked for together.
+
+What this changes for you:
+
+- The first commit after a pull waits less on a replica that holds little of the
+  space. Over 6,000 documents, where 50 link to the one that changed, it takes 4
+  to 6 round trips instead of 40, and where 100 do, 17 to 19 instead of 67. It
+  fetches the same blocks.
+- What an effect does is unchanged.
+
+Why: a round trip is what a person waits for.
+
 ### Breaking: a range of values under one attribute passes over blocks that hold only the others
 
 [#1913](https://github.com/dialog-db/dialog-db/pull/1913), for [#1889](https://github.com/dialog-db/dialog-db/issues/1889).

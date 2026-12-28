@@ -76,6 +76,8 @@ enum Shape {
     Linked,
     /// How many titles the documents it links to have.
     Counted,
+    /// As linked, where this many documents link to the one the pull changes.
+    Hub(usize),
 }
 
 /// The rule `doc/label` is derived by.
@@ -97,7 +99,7 @@ fn label(shape: Shape) -> Result<DeductiveRule> {
     }
     let when = match shape {
         Shape::Own => json!([read("doc/title", "text:", "this", "is")]),
-        Shape::Linked | Shape::Counted => json!([
+        Shape::Linked | Shape::Counted | Shape::Hub(_) => json!([
             read("doc/link", "entity:", "this", "to"),
             read("doc/title", "text:", "to", "is")
         ]),
@@ -110,7 +112,7 @@ fn label(shape: Shape) -> Result<DeductiveRule> {
 fn effect(shape: Shape) -> Result<InductiveRule> {
     let on = match shape {
         Shape::Counted => json!({ "the": "doc/label" }),
-        Shape::Own | Shape::Linked => json!({ "the": "doc/label", "as": "text:" }),
+        Shape::Own | Shape::Linked | Shape::Hub(_) => json!({ "the": "doc/label", "as": "text:" }),
     };
     let rule: InductiveRule = serde_json::from_value(json!({
         "assert!": { "with": { "seen": { "the": "log/seen", "as": "text:" } } },
@@ -219,7 +221,11 @@ async fn cost(at: u64, case: Case) -> Result<[Cost; 2]> {
     for at in 0..case.titles {
         note(&mut documents, PRIMARY, "doc/kind", at, "kind")?;
         if case.shape != Shape::Own {
-            let to = format!("doc:{}", (at + 2) % case.titles).parse()?;
+            let to = match case.shape {
+                Shape::Hub(links) if (10..10 + links).contains(&at) => 8,
+                _ => (at + 2) % case.titles,
+            };
+            let to = format!("doc:{to}").parse()?;
             let (the, of) = ("doc/link".parse()?, format!("doc:{at}").parse()?);
             documents.associate(the, of, Value::Entity(to), Cardinality::Many);
         }
@@ -311,7 +317,7 @@ async fn bounded(sizes: &[usize], shapes: &[Shape]) -> Result<()> {
         let trips = match shape {
             Shape::Own => 2,
             Shape::Counted => 4,
-            Shape::Linked => 5,
+            Shape::Linked | Shape::Hub(_) => 5,
         };
         for (layered, layers) in [(false, 1), (false, 3), (true, 1), (true, 3)] {
             for ahead in [true, false] {
@@ -343,5 +349,25 @@ async fn bounded(sizes: &[usize], shapes: &[Shape]) -> Result<()> {
 #[tokio::test(start_paused = true)]
 async fn it_costs_an_effect_the_same_whatever_the_relation_holds() -> Result<()> {
     let shapes = [Shape::Own, Shape::Linked, Shape::Counted];
-    bounded(&[20, 1_500, 6_000], &shapes).await
+    bounded(&[20, 1_500, 6_000], &shapes).await?;
+
+    // Who links to the document is one lookup for each that does, and they
+    // are asked for together. More than 64 are not looked up one by one: the
+    // relation is read whole, which looks a title up for each of its rows.
+    // One after another these took 40 and 67 round trips.
+    for (links, trips) in [(50, 8), (100, 20)] {
+        for ahead in [true, false] {
+            let case = Case {
+                shape: Shape::Hub(links),
+                titles: 6_000,
+                layers: 1,
+                layered: false,
+                ahead,
+            };
+            let [pulled, written] = cost(0, case).await?;
+            println!("{case:?}: {pulled:?}, then {written:?}");
+            assert!(pulled.trips <= trips, "{case:?}: {pulled:?}");
+        }
+    }
+    Ok(())
 }
