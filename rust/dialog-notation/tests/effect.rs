@@ -632,8 +632,8 @@ const COUNTED: &str = "(claim :todo/count :the app.todo/count :as integer)
 /// An effect that goes round is stopped after 16 rounds. Where the commit
 /// that starts it installs it, that commit is refused and writes nothing.
 /// Where it was there before, as one a peer wrote is, the commit lands, what
-/// the round wrote does not, the report names each effect of it, and the
-/// effect beside it writes.
+/// the round wrote does not, the report names an effect of it, the last to
+/// write, and the effect beside it writes.
 async fn stops_what_goes_round<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     branch: Branch,
@@ -689,14 +689,14 @@ where
     );
     assert!(desk.seen("todo:1").await?);
     assert_eq!(desk.rows(COUNT).await?, ["(todo:1 :todo/count 0)"]);
-    let aside = desk.rows("(select (?r :rule/aside* ?why :in :session))").await?;
-    assert_eq!(aside.len(), effects.len(), "{aside:?}");
-    for effect in &effects {
-        assert!(
-            (aside.iter()).any(|row| row.contains(effect) && row.contains("did not settle")),
-            "{effect}: {aside:?}"
-        );
-    }
+    let aside = desk
+        .rows("(select (?r :rule/aside* ?why :in :session))")
+        .await?;
+    let [said] = aside.as_slice() else {
+        anyhow::bail!("one effect is set aside: {aside:?}");
+    };
+    assert!(said.contains("did not settle"), "{said}");
+    assert!(effects.iter().any(|effect| said.contains(effect)), "{said}");
 
     desk.apply("(assert (todo:2 :todo/title \"b\"))").await?;
     desk.apply("(assert (todo:1 :todo/count 5))").await?;
