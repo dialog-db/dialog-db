@@ -54,7 +54,7 @@ fn written(form: &Syntax) -> Vec<(Path, &Syntax, bool)> {
     let mut written = Vec::new();
     let head = !matches!(form.applies(), Some("select" | super::document::EFFECT));
     for (at, item) in operand.items.iter().enumerate().skip(usize::from(head)) {
-        if !matches!(item.applies(), Some("assert" | "retract")) {
+        if !matches!(item.applies(), Some("deduce" | "assert" | "retract")) {
             gather(item, vec![Segment::Item(at)], false, &mut written);
         }
     }

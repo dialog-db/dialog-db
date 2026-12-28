@@ -1088,7 +1088,7 @@ refuses it, and a source or a fallback built of what may have no value,
 
 What this changes for you:
 
-- `Error::OwnFallback` is new, in a select, a rule, an `induce` and an `effect`.
+- `Error::OwnFallback` is new, in a select, a rule, an `induce` and an effect.
   A fallback that an `=` makes equal to the source, `(?f = ?a)`, is refused too:
   both are read by one name. Write a value as the `:fallback`, or a variable that
   another premise binds.
