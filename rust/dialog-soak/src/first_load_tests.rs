@@ -137,7 +137,7 @@ fn about_syntax(count: usize) -> Vec<String> {
     let each = (0..count).map(|at| {
         format!(
             "(deduce {{:when #{{(?f :syntax-form `(app{}/w{at} {{:title ?t :rank ?r}}))}} \
-             :assert #{{(?f :syntax-expansion* `(claim (:open/title{at} text) :demo.open/t{at}))}}}})",
+             :assert #{{(?f :syntax-expansion* `(concept :open/title{at} :the demo.open/t{at} :as text))}}}})",
             at % 5
         )
     });

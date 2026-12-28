@@ -190,10 +190,10 @@ async fn expanded_claims_keep_their_written_form() -> anyhow::Result<()> {
     let analyzer = Analyzer::new()?;
     use dialog_notation::parse;
     let forms = [
-        "(deduce {:when #{(?f :syntax-form `(app/declare-text ?r ?a))} :assert #{(?f :syntax-expansion* `(claim (?r text) ?a))}} @name :declare-text)",
-        "(deduce {:when #{(?f :syntax-form `(app/declare-pair ?r ?s))} :assert #{(?f :syntax-expansion* `(claim (?r entity) :app.test/id)) (?f :syntax-expansion* `(claim (?s text) :app.test/title))}} @name :declare-pair)",
+        "(deduce {:when #{(?f :syntax-form `(app/declare-text ?r ?a))} :assert #{(?f :syntax-expansion* `(concept ?r :the ?a :as text))}} @name :declare-text)",
+        "(deduce {:when #{(?f :syntax-form `(app/declare-pair ?r ?s))} :assert #{(?f :syntax-expansion* `(concept ?r :the app.test/id :as entity)) (?f :syntax-expansion* `(concept ?s :the app.test/title :as text))}} @name :declare-pair)",
         "(concept :test/send :the app.test/send :as {:text text})",
-        "(app/declare-text  :test/text :app.test/text)",
+        "(app/declare-text  :test/text app.test/text)",
         "(app/declare-pair :test/id\n              :test/title)",
         "(concept :test/count :the app.test/count :as natural)",
     ];
