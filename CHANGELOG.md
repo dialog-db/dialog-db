@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### Breaking: a record says which of its members may be missing
 
-Part of [#2308](https://github.com/dialog-db/dialog-db/issues/2308).
+[#2324](https://github.com/dialog-db/dialog-db/pull/2324), part of
+[#2308](https://github.com/dialog-db/dialog-db/issues/2308).
 
 A variable that only `(option ?note)` reads may hold nothing. A record that holds
 it has to say so too, with the same mark:
