@@ -9,10 +9,10 @@ Both apps keep their facts in the repository, and a fact does not belong to the 
 The recipe app has a vocabulary of its own, in a domain of its own:
 
 ```clj
-(claim :recipe/title :the app.recipe/title :as text)
-(claim :recipe/needs :the app.recipe/needs :as entity)
-(claim :food/name :the app.food/name :as text)
-(claim :dinner/cook :the app.dinner/cook :as entity)
+(concept :recipe/title :the app.recipe/title :as text)
+(concept :recipe/needs :the app.recipe/needs :as entity)
+(concept :food/name :the app.food/name :as text)
+(concept :dinner/cook :the app.dinner/cook :as entity)
 
 (assert (recipe:pancakes :recipe/title "Pancakes"))
 (assert (recipe:pancakes :recipe/needs* food:flour))
@@ -33,13 +33,13 @@ Bob says what one vocabulary means in the other:
 
 ```clj
 ; What a planned dinner needs is on the grocery list.
-(assert (?food :grocery/name ?name)
+(rule (deduce (?food :grocery/name ?name))
   (_ :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food)
   (?food :food/name ?name))
 
 ; It is bought at the market.
-(assert (?food :grocery/shop shop:market)
+(rule (deduce (?food :grocery/shop shop:market))
   (_ :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food))
 ```
@@ -122,33 +122,35 @@ A tick is not about flour. It is about *this dinner's* flour.
 So the item should be an entity that stands for one dinner's need of one food. [Adding an item](./commands.md#adding-an-item) had the same need, and got its entity from the command. A rule can make one the same way, with the formula `entity-from`:
 
 ```clj
-(claim :grocery/need :the demo.grocery/need :as {:dinner entity :food entity})
+(concept :grocery/need :the demo.grocery/need :as {:dinner entity :food entity})
 
 ; One dinner's need of one food, as a thing of its own.
-(assert (?item :grocery/need {:dinner ?dinner :food ?food})
+(rule (deduce (?item :grocery/need {:dinner ?dinner :food ?food}))
   (?dinner :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food)
   ({:relation :demo.grocery/need :payload {:dinner ?dinner :food ?food}}
    entity-from ?item))
 
 ; A need is on the grocery list, under the food's name.
-(assert (?item :grocery/name ?name)
+(rule (deduce (?item :grocery/name ?name))
   (?item :grocery/need {:food ?food})
   (?food :food/name ?name))
 
 ; It is bought at the market.
-(assert (?item :grocery/shop shop:market)
+(rule (deduce (?item :grocery/shop shop:market))
   (?item :grocery/need _))
 ```
 
 The same record always gives the same entity, so the need of `dinner:1` for flour is one item however often it is asked for, on any device. The need of `dinner:2` for flour is another.
 
-Written beside the first two rules, these would give the list a second line for each food, because a rule written again in other words is another rule, and the first two are still in force. A rule is changed by taking the old one back. Every definition has a name, a hash of what it means, which Dialog gives when the text is applied, and a rule is retracted by it:
+Written beside the first two rules, these would give the list a second line for each food, because a rule written again in other words is another rule, and the first two are still in force. A rule is changed by taking the old one back. Every definition has a name, a hash of what it means, which Dialog gives when the text is applied, and `uninstall` takes a rule out by it:
 
 ```clj
-(retract rule:D8QfmJSVCF8Jquw3rHzWCFS6WQPJLM8yyHQSHe1FBeSe)
-(retract rule:2uNnz7RecNkXgYELXci4NbYyaeWPaet4keJf4FQ6GD5J)
+(uninstall rule:D8QfmJSVCF8Jquw3rHzWCFS6WQPJLM8yyHQSHe1FBeSe)
+(uninstall rule:2uNnz7RecNkXgYELXci4NbYyaeWPaet4keJf4FQ6GD5J)
 ```
+
+`retract` is for facts, and `uninstall` is for definitions. An `uninstall` that finds nothing to take out is refused, with everything applied beside it. A rule taken out answers nothing from then on. What it said stays in the space to be read, and writing the rule again puts it back in force. An effect that is written again starts over: one that reads what is stored runs on all of it, as a new effect does. A claim is a single fact, so nothing of it is left once it is uninstalled.
 
 The list shows the same three lines for Saturday's pancakes. Bob ticks the flour, and the fact is about the need. Next week's pancakes put flour on the list not done, because that is a need nobody has ticked.
 
@@ -158,21 +160,21 @@ The fix was not in the grocery list and not in the recipe app. It was in the rul
 
 One effect of the list does not carry over. [Clear](./commands.md#one-command-many-writes) takes an item off the list by retracting its name and its shop. A need's name and shop are derived, and there is nothing stored to retract. So clear takes back the only stored fact the need has, its tick, and the flour Bob just bought is on the list again, not done.
 
-What it means to clear a need is for the join to say, like everything else about a need. A command may have [more than one effect](./channels.md#an-effect-that-asks-for-more), so Bob adds one to the clear. He also replaces the first of his rules with one that has a condition more, taking the old one back by its name:
+What it means to clear a need is for the join to say, like everything else about a need. A command may have [more than one effect](./channels.md#an-effect-that-asks-for-more), so Bob adds one to the clear. He also replaces the first of his rules with one that has a condition more, uninstalling the old one by its name:
 
 ```clj
-(claim :grocery/got :the demo.grocery/got :as boolean)
+(concept :grocery/got :the demo.grocery/got :as boolean)
 
 ; Clearing the basket marks a dinner's need as got.
-(effect (_ :grocery/clear! {:shop ?shop})
+(rule (_ :grocery/clear! {:shop ?shop})
   (?item :grocery/need _)
   (?item :grocery/shop ?shop :grocery/done true)
   (assert (?item :grocery/got true)))
 
-(retract rule:AVLVG1EciS8q2BDWAjBpF6e31D5aLsRDn6LHXWHjGjtE)
+(uninstall rule:AVLVG1EciS8q2BDWAjBpF6e31D5aLsRDn6LHXWHjGjtE)
 
 ; One dinner's need of one food, until it is got.
-(assert (?item :grocery/need {:dinner ?dinner :food ?food})
+(rule (deduce (?item :grocery/need {:dinner ?dinner :food ?food}))
   (?dinner :dinner/cook ?recipe)
   (?recipe :recipe/needs* ?food)
   ({:relation :demo.grocery/need :payload {:dinner ?dinner :food ?food}}

@@ -19,20 +19,20 @@ use session::Notebook;
 
 /// Boards and the claims a rule reading their view needs.
 const CLAIMS: &str = r#"
-(claim :board/name :the app.board/name :as text)
-(claim :list/board :the app.list/board :as entity)
-(claim :list/name :the app.list/name :as text)
-(claim :board/view :the app.board/view :as any)
-(claim :board/busy :the app.board/busy :as boolean)"#;
+(concept :board/name :the app.board/name :as text)
+(concept :list/board :the app.list/board :as entity)
+(concept :list/name :the app.list/name :as text)
+(concept :board/view :the app.board/view :as any)
+(concept :board/busy :the app.board/busy :as boolean)"#;
 
 /// The board's view, kept as a shape.
 const VIEW: &str = r#"
-(assert (?b :board/view {:name ?bn :lists [... #{{:name ?ln}}]})
+(rule (deduce (?b :board/view {:name ?bn :lists [... (distinct {:name ?ln})]}))
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln))"#;
 
 /// A rule reading the board's view as stored.
-const BUSY: &str = "(assert (?b :board/busy true) (?b :board/view ?v))";
+const BUSY: &str = "(rule (deduce (?b :board/busy true)) (?b :board/view ?v))";
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
@@ -59,13 +59,13 @@ fn refusal(checked: &Checked) -> Option<Error> {
 fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let document = r#"
-(claim :card/name :the app.card/name :as text)
-(claim :card/view :the app.card/view :as {:html any})
-(claim :list/name :the app.list/name :as text)
-(claim :list/item :the app.list/item :as entity)
-(claim :card/title :the app.card/title :as text)
-(claim :list/view :the app.list/view :as any)
-(assert (?l :list/view {:first ?i :items [... #{{:title ?t}}]})
+(concept :card/name :the app.card/name :as text)
+(concept :card/view :the app.card/view :as {:html any})
+(concept :list/name :the app.list/name :as text)
+(concept :list/item :the app.list/item :as entity)
+(concept :card/title :the app.card/title :as text)
+(concept :list/view :the app.list/view :as any)
+(rule (deduce (?l :list/view {:first ?i :items [... (distinct {:title ?t})]}))
   (?l :list/name _)
   (?l :list/item* ?i)
   (?i :card/view {:html ?h})
@@ -162,7 +162,7 @@ fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
     checked(&mut analyzer, CLAIMS)?;
     checked(
         &mut analyzer,
-        "(claim :board/tag :the app.board/tag :as text)",
+        "(concept :board/tag :the app.board/tag :as text)",
     )?;
     let waiting = check(&analyzer, VIEW);
     for facts in [
@@ -186,7 +186,7 @@ fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
         })
         .context("the rule reading the view")?;
     let waiting = check(&analyzer, CLAIMS);
-    checked(&mut analyzer, &format!("(retract {rule})"))?;
+    checked(&mut analyzer, &format!("(uninstall {rule})"))?;
     assert!(!analyzer.is_current(&waiting), "a rule was retracted");
     Ok(())
 }
@@ -213,12 +213,12 @@ fn it_tells_the_copies_of_an_analyzer_apart() -> Result<()> {
 /// on the branch, and the rule brings its own.
 #[dialog_common::test]
 async fn it_answers_a_rule_folding_what_a_select_folded() -> Result<()> {
-    let claims = r#"(claim :board/tag :the app.board/tag :as text)
-        (claim :board/tags :the app.board/tags :as {:n any})
+    let claims = r#"(concept :board/tag :the app.board/tag :as text)
+        (concept :board/tags :the app.board/tags :as {:n any})
         (assert (b:1 :board/tag* "a"))
         (assert (b:1 :board/tag* "b"))"#;
     let select = "(select (?b :board/tag* (count ?n)))";
-    let rule = "(assert (?b :board/tags {:n ?n}) (?b :board/tag* (count ?n)))";
+    let rule = "(rule (deduce (?b :board/tags {:n ?n})) (?b :board/tag* (count ?n)))";
     let mut answered = Vec::new();
     for first in ["", select] {
         let mut notebook = Notebook::open().await?;

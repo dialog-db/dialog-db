@@ -332,12 +332,19 @@ fn closed_keeping(
             }
             // A head parameter keeps its name; otherwise a variable
             // naming a read's layer does, so a refusal of that read's
-            // layer names the variable its author wrote there.
+            // layer names the variable its author wrote there: of several,
+            // the first by name, so that no order of the premises shows.
             None => Syntax::Variable(
                 heads
                     .first()
                     .map(|name| (*name).clone())
-                    .or_else(|| members.iter().find(|name| layers.contains(*name)).cloned())
+                    .or_else(|| {
+                        members
+                            .iter()
+                            .filter(|name| layers.contains(*name))
+                            .min()
+                            .cloned()
+                    })
                     .unwrap_or_else(|| members[0].clone()),
             ),
         };
@@ -989,7 +996,7 @@ fn of_a_row(row: &Syntax, found: &mut Vec<String>) {
     }
 }
 
-/// Into `found`, the variables of each row `head` repeats, `... #{[:li ?v]}`,
+/// Into `found`, the variables of each row `head` repeats, `... (distinct [:li ?v])`,
 /// and the key of each it repeats in the order of one.
 fn repeated(head: &Syntax, found: &mut Vec<Vec<String>>) {
     match head {
@@ -1221,7 +1228,7 @@ fn apart(members: &[String], values: &[Syntax]) -> String {
     )
 }
 
-/// `definition`, an `(assert head …)`, closed over its body's equalities
+/// `definition`, a `(rule (deduce head) …)`, closed over its body's equalities
 /// (see [`closed`]); a variable only an optional field binds is never
 /// tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
@@ -1335,7 +1342,7 @@ pub(crate) fn closed_core(definition: &Syntax) -> Result<Syntax, Vec<Error>> {
     })
 }
 
-/// `(effect part :key value… part…)`, its premises and what it writes in
+/// `(rule part :key value… part…)`, its premises and what it writes in
 /// whatever order, closed over the equalities among its premises, as
 /// [`closed_core`] closes the `induce` it stands for.
 pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Vec<Error>> {

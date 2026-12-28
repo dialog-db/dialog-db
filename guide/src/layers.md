@@ -25,7 +25,7 @@ A layer is a property of a fact, not of its relation. The same relation can hold
 A fact names its layer with `:in`, at the end:
 
 ```clj
-(claim :grocery/here :the demo.grocery/here :as entity)
+(concept :grocery/here :the demo.grocery/here :as entity)
 
 (assert (app:grocery :grocery/here shop:bakery :in :session))
 ```
@@ -55,10 +55,10 @@ The same holds in the other direction. `(select (item:3 :grocery/name ?name :in 
 The page should not assert facts by hand any more than it did for the list. Walking into a shop is a command, and the effect that receives it says where its write goes:
 
 ```clj
-(claim :grocery/enter :the demo.grocery/enter :as {:shop entity})
+(concept :grocery/enter :the demo.grocery/enter :as {:shop entity})
 
 ; Walking into a shop says where this device is.
-(effect (_ :grocery/enter! {:shop ?shop})
+(rule (_ :grocery/enter! {:shop ?shop})
   (assert (app:grocery :grocery/here ?shop :in :session)))
 ```
 
@@ -73,10 +73,10 @@ The page should not assert facts by hand any more than it did for the list. Walk
 What Bob wants in front of him is what is still to get in the shop he is in. That takes one fact from his session and the rest from the shared list, and a rule may read both:
 
 ```clj
-(claim :grocery/nearby :the demo.grocery/nearby :as boolean)
+(concept :grocery/nearby :the demo.grocery/nearby :as boolean)
 
 ; What is still to get in the shop this device is in.
-(assert (?item :grocery/nearby true)
+(rule (deduce (?item :grocery/nearby true))
   (app:grocery :grocery/here ?shop :in :session)
   (?item :grocery/shop ?shop :grocery/left true))
 ```
@@ -100,7 +100,7 @@ A view is a rule, so a view reads the session the same way:
 ; The shop this device is in, and what to get there.
 (view/html (app:grocery :grocery/aisle [:aside
                                         [:h2 "You are at " ?where]
-                                        [:ul ... #{?row}]])
+                                        [:ul ... (distinct ?row)]])
   (app:grocery :grocery/here ?shop :in :session)
   (?shop :shop/name ?where)
   (?item :grocery/nearby true)

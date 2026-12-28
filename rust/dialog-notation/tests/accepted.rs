@@ -19,13 +19,13 @@ use session::Notebook;
 
 /// What the claims of every row's document declare.
 const CLAIMS: &str = r#"
-(claim :app/title :the demo.app/title :as text)
-(claim :app/tag :the demo.app/tag :as text)
-(claim :app/source :the demo.app/source :as text)
-(claim :app/label :the demo.app/label :as {:name text})
-(claim :app/score :the demo.app/score :as integer)
-(claim :app/local-card :the demo.app/local-card :as {:state [:draft :published] :title text})
-(claim :app/page :the demo.app/page :as {:html any})"#;
+(concept :app/title :the demo.app/title :as text)
+(concept :app/tag :the demo.app/tag :as text)
+(concept :app/source :the demo.app/source :as text)
+(concept :app/label :the demo.app/label :as {:name text})
+(concept :app/score :the demo.app/score :as integer)
+(concept :app/local-card :the demo.app/local-card :as {:state [:draft :published] :title text})
+(concept :app/page :the demo.app/page :as {:html any})"#;
 
 /// What a row's document does at the check.
 enum Then {
@@ -58,7 +58,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             "a notation formula in a shape's premises (was `Error::Unsupported` at watch): \
              a rule's premise asks only the engine's formulas, so the check refuses it \
              before a shape is laid out",
-            r#"(assert (?p :app/page {:html [:p ?a]})
+            r#"(rule (deduce (?p :app/page {:html [:p ?a]}))
                  (?p :app/source ?s)
                  ({:text ?s} syntax-read ?a))"#,
             Then::Refused(
@@ -67,7 +67,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "a shown variable no premise binds (was `Error::Refused` at watch)",
-            r#"(assert (?p :app/page {:html [:p ?x]}) (?p :app/title _))"#,
+            r#"(rule (deduce (?p :app/page {:html [:p ?x]})) (?p :app/title _))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unbound(_)))),
         ),
         (
@@ -77,7 +77,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "a root that shows a starred value (was `LowerError::Undetermined` at poll)",
-            r#"(assert (?p :app/page {:html [:p ?t]}) (?p :app/tag* ?t))"#,
+            r#"(rule (deduce (?p :app/page {:html [:p ?t]})) (?p :app/tag* ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
@@ -94,34 +94,34 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a spread of text placed in markup (was `PlaceError::Unplaced` when drawn): a page \
              draws a row as an element",
-            r#"(assert (?p :app/page {:html [:ul ... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))"#,
+            r#"(rule (deduce (?p :app/page {:html [:ul ... (distinct ?t)]})) (?p :app/title _) (?p :app/tag* ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unelemented(_)))),
         ),
         (
             "the whole of a read put in markup (was `PlaceError::Unplaced` when drawn)",
-            r#"(claim :app/tags :the demo.app/tags :as {:all any})
-               (assert (?p :app/tags {:all [... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))
-               (assert (?p :app/page {:html [:ul ?all]}) (?p :app/tags {:all ?all}))"#,
+            r#"(concept :app/tags :the demo.app/tags :as {:all any})
+               (rule (deduce (?p :app/tags {:all [... (distinct ?t)]})) (?p :app/title _) (?p :app/tag* ?t))
+               (rule (deduce (?p :app/page {:html [:ul ?all]})) (?p :app/tags {:all ?all}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
         ),
         (
             "election table: a root showing a starred record's value",
-            r#"(assert (?p :app/page {:html [:p ?l]}) (?p :app/label* {:name ?l}))"#,
+            r#"(rule (deduce (?p :app/page {:html [:p ?l]})) (?p :app/label* {:name ?l}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
             "election table: a root showing a read `:in` a free layer, one value a layer (R45)",
-            r#"(assert (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in ?layer))"#,
+            r#"(rule (deduce (?p :app/page {:html [:p ?t]})) (?p :app/title ?t :in ?layer))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
             "election table: a root showing a read of a blank subject",
-            r#"(assert (?p :app/page {:html [:p ?n ?t]}) (?p :app/source ?n) (_ :app/title ?t))"#,
+            r#"(rule (deduce (?p :app/page {:html [:p ?n ?t]})) (?p :app/source ?n) (_ :app/title ?t))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
             "election table: a root showing a formula over a starred value",
-            r#"(assert (?p :app/page {:html [:p ?s]})
+            r#"(rule (deduce (?p :app/page {:html [:p ?s]}))
                  (?p :app/title _)
                  (?p :app/tag* ?x)
                  (?x text-length ?s))"#,
@@ -129,8 +129,8 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "election table: a ranked sentinel in a concept head (A2, not built)",
-            r#"(claim :app/card :the demo.app/card :as {:state any :title text})
-               (assert (?d :app/card {:state ([:draft :published] ?state) :title ?t})
+            r#"(concept :app/card :the demo.app/card :as {:state any :title text})
+               (rule (deduce (?d :app/card {:state ([:draft :published] ?state) :title ?t}))
                  (?d :app/local-card {:state ?state :title ?t}))"#,
             Then::Refused(
                 |error| matches!(error, Error::Unbuilt(_, what) if what.contains("ranked")),
@@ -138,7 +138,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "election table: `:in (max ?layer)` (not built)",
-            r#"(assert (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in (max ?layer)))"#,
+            r#"(rule (deduce (?p :app/page {:html [:p ?t]})) (?p :app/title ?t :in (max ?layer)))"#,
             Then::Refused(
                 |error| matches!(error, Error::Unbuilt(_, what) if what.contains("layer")),
             ),
@@ -146,22 +146,22 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         (
             "a claim that says how many values its relation has: each use says so, so \
              the check refuses it",
-            r#"(claim (:app/note {:text text}) {:the :demo.app/note :cardinality :many})"#,
-            Then::Refused(|error| matches!(error, Error::Cardinality(..))),
+            r#"(concept :app/note :the demo.app/note :as {:text text} :cardinality :many)"#,
+            Then::Refused(|error| matches!(error, Error::Refused(_))),
         ),
         (
             "a positional relation used without a star: a position holds every member \
              written at it, as the engine keeps a sequence",
-            r#"(claim :app/item :the demo.app.item :as {position entity})
-               (claim :app/first :the demo.app/first :as {:item entity})
-               (assert (?p :app/first {:item ?t}) (?p :app/item {?at ?t}))"#,
+            r#"(concept :app/item :the demo.app.item :as {position entity})
+               (concept :app/first :the demo.app/first :as {:item entity})
+               (rule (deduce (?p :app/first {:item ?t})) (?p :app/item {?at ?t}))"#,
             Then::Refused(
                 |error| matches!(error, Error::UnstarredPosition(_, starred) if starred == ":app/item*"),
             ),
         ),
         (
             "a view with a starred head: a view holds one page a subject",
-            r#"(claim :app/pages :the demo.app/pages :as {:html any})
+            r#"(concept :app/pages :the demo.app/pages :as {:html any})
                (view/html (?p :app/pages* [:p ?t]) (?p :app/title ?t))"#,
             Then::Refused(
                 |error| matches!(error, Error::StarredView(relation) if relation.contains("app/pages*")),
@@ -258,21 +258,23 @@ fn it_reads_a_views_markup_under_a_renderer_or_refuses_it() -> Result<()> {
 fn it_refuses_a_repeat_whose_row_is_a_repeat_before_laying_it_out() -> Result<()> {
     let page = |markup: &str| {
         format!(
-            "{CLAIMS}\n(assert (?p :app/page {{:html {markup}}}) (?p :app/title _) \
+            "{CLAIMS}\n(rule (deduce (?p :app/page {{:html {markup}}})) (?p :app/title _) \
              (?p :app/label* {{:name ?l}}) (?p :app/tag* ?t))"
         )
     };
-    let (refusal, _) = checked(&page("[:ul ... #{... #{[:li ?t]}}]"))?;
+    let (refusal, _) = checked(&page("[:ul ... #{... (distinct [:li ?t])}]"))?;
     assert!(
         matches!(refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
         "{refusal:?}"
     );
-    let (refusal, _) = checked(&page("[:ul ... #{[... #{[:li ?t]}]}]"))?;
+    let (refusal, _) = checked(&page("[:ul ... (distinct [... (distinct [:li ?t])])]"))?;
     assert!(
         matches!(refusal, Some(Error::Shape(ShapeError::Unread(_)))),
         "{refusal:?}"
     );
-    let (refusal, _) = checked(&page("[:ul ... #{[:li ?l ... #{[:b ?t]}]}]"))?;
+    let (refusal, _) = checked(&page(
+        "[:ul ... (distinct [:li ?l ... (distinct [:b ?t])])]",
+    ))?;
     assert!(refusal.is_none(), "{refusal:?}");
     Ok(())
 }
@@ -290,18 +292,18 @@ fn it_refuses_a_repeat_whose_row_is_a_repeat_before_laying_it_out() -> Result<()
 #[dialog_common::test]
 async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()> {
     const TYPES: &str = r#"
-(claim :message/t :the app.message/t :as text)
-(claim :message/n :the app.message/n :as integer)
-(claim :message/k :the app.message/k :as text)
-(claim :message/any :the app.message/any :as any)
-(claim :message/at :the app.message.at :as {text text})
-(claim :message/score :the app.message/score :as float)"#;
+(concept :message/t :the app.message/t :as text)
+(concept :message/n :the app.message/n :as integer)
+(concept :message/k :the app.message/k :as text)
+(concept :message/any :the app.message/any :as any)
+(concept :message/at :the app.message.at :as {text text})
+(concept :message/score :the app.message/score :as float)"#;
     let mut notebook = Notebook::open().await?;
     notebook.submit(TYPES).await?;
     for rule in [
         "(induce {:when   #{(?m :message/n ?n)}
                   :assert #{(?m :message/t ?n)}})",
-        "(assert (?m :message/t ?n) (?m :message/n ?n))",
+        "(rule (deduce (?m :message/t ?n)) (?m :message/n ?n))",
         "(induce {:when   #{(?m :message/n ?n)
                             (?m :message/k ?k)}
                   :assert #{(?m :message/at* {?n ?k})}})",
@@ -401,10 +403,10 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
         ("integer", "natural", "-3", Err(("natural", "integer"))),
     ] {
         let program = format!(
-            "(claim :a/n :the x.a/n :as {from})\n(claim :b/n :the x.b/n :as {to})\n\
-             (claim :c/t :the x.c/t :as text)"
+            "(concept :a/n :the x.a/n :as {from})\n(concept :b/n :the x.b/n :as {to})\n\
+             (concept :c/t :the x.c/t :as text)"
         );
-        let rule = "(assert (?x :b/n ?n) (?x :a/n ?n))";
+        let rule = "(rule (deduce (?x :b/n ?n)) (?x :a/n ?n))";
         let mut notebook = Notebook::open().await?;
         notebook.submit(&program).await?;
         let submitted = notebook.submit(rule).await;
@@ -446,7 +448,7 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
         assert_eq!(rows, expected, "{from} into {to}, {value}");
     }
     let (refusal, _) = checked(
-        "(claim :a/n :the x.a/n :as integer)\n(claim :c/t :the x.c/t :as text)\n\
+        "(concept :a/n :the x.a/n :as integer)\n(concept :c/t :the x.c/t :as text)\n\
          (induce {:when    #{(?x :a/n ?n)}
                   :retract #{(?x :c/t ?n)}})",
     )?;
