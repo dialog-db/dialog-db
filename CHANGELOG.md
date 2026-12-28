@@ -14,7 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-<<<<<<< HEAD
 ### What `max` and `min` pick is read together with the reads beside it
 
 [#2193](https://github.com/dialog-db/dialog-db/pull/2193), for [#1814](https://github.com/dialog-db/dialog-db/issues/1814).
@@ -35,7 +34,7 @@ What this changes for you:
 
 Why: which value of an entity is picked is decided by the entity's own claims,
 which a merge has beside each other too.
-=======
+
 ### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
 
 For [#2130](https://github.com/dialog-db/dialog-db/issues/2130) and
@@ -87,7 +86,6 @@ declares nor what it is for. An `assert` stored a fact in one place and held it 
 while in another, and the two kinds of rule had two words that said nothing of what
 they share. Now `assert` always stores, and what a rule concludes says which kind it
 is.
->>>>>>> 531668ffa
 
 ### Breaking: a definition is uninstalled, and `retract` takes facts alone
 
