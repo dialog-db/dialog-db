@@ -30,7 +30,12 @@ What this changes for you:
 - Nothing to change: no signature moved.
 - A sync overtaken by commits more than `MAX_RERUNS` times in a row fails with
   `SyncError::Commit(CommitError::Publish(PublishError::VersionMismatch))`. What
-  it pulled and what was committed stay, and the next sync merges them.
+  it pulled and what was committed stay, and the layer is left at two revisions,
+  as after a plain `Branch::pull`. A later sync merges them where its pull moves
+  the primary. **Until then, a commit into the layer on each replica can lose
+  one of the two for good**
+  ([#2207](https://github.com/dialog-db/dialog-db/issues/2207), not cured in
+  0.5).
 - A layer that already reads as empty for this is not repaired.
 
 Why: a commit that has succeeded is kept, and so is what was there before it.
