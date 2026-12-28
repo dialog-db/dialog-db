@@ -235,7 +235,7 @@ pub(crate) fn called(name: &str) -> Option<Entity> {
 
 /// The entity the claim stored as `value` is stored on for its relation:
 /// `app.todo/title:`, or `app.todo.list:` of the domain of a collection.
-fn kept_under(value: &Value) -> Option<Entity> {
+pub(crate) fn kept_under(value: &Value) -> Option<Entity> {
     let Value::Composite(claim) = value else {
         return None;
     };
