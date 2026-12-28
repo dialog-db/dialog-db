@@ -1492,7 +1492,7 @@ async fn a_live_query_stops_naming_a_rule_left_out_once_it_is_retracted() -> Res
         other => bail!("the rule is left out: {other:?}"),
     };
 
-    replica.write(&format!("(retract {rule})")).await?;
+    replica.write(&format!("(uninstall {rule})")).await?;
     kept.poll(&replica).await?;
     let (rows, warned) = replica.warned(&kept.select).await?;
     assert_eq!(rows, ["(c:3 :c/mark \"m\")"]);

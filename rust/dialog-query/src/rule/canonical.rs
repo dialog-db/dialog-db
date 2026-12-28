@@ -138,8 +138,7 @@ pub struct Identity {
     pub label: Label,
 }
 
-/// What an inductive rule written as an effect fires on, `trigger`: what a
-/// writer finds it by to revoke it. It is not set for a rule written without one, whose
+/// What an inductive rule written as an effect fires on, `trigger`. It is not set for a rule written without one, whose
 /// identity is what it was. What an effect is called is no part of it: a
 /// name is a fact beside the rule, `dialog.meta/name`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

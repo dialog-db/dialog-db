@@ -80,6 +80,8 @@ mod counts_in_layers;
 mod cycle_beside_number;
 #[path = "cycle_pick.rs"]
 mod cycle_pick;
+#[path = "cycle_trips.rs"]
+mod cycle_trips;
 #[path = "declared_names.rs"]
 mod declared_names;
 #[path = "deep_chain.rs"]
@@ -412,6 +414,8 @@ mod review_port_a_5;
 mod review_port_a_6;
 #[path = "revision_relations.rs"]
 mod revision_relations;
+#[path = "rewriting_rule.rs"]
+mod rewriting_rule;
 #[path = "round_trip.rs"]
 mod round_trip;
 #[path = "rule_identities.rs"]
@@ -506,8 +510,12 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "uninstall.rs"]
+mod uninstall;
 #[path = "unless_any_key.rs"]
 mod unless_any_key;
+#[path = "unless_beyond_floats.rs"]
+mod unless_beyond_floats;
 #[path = "unless_missing.rs"]
 mod unless_missing;
 #[path = "unless_number_types.rs"]
