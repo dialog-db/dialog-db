@@ -499,8 +499,9 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
 }
 
 /// A retraction of a record its claim does not describe is refused, and says
-/// so: the record is read through the claim it is retracted from, which takes
-/// back one stored before that does not fit too.
+/// so: the record is read through the claim it is retracted from. One stored
+/// before that does not fit is no record of that claim, and is read and taken
+/// back through a concept of `any`.
 #[dialog_common::test]
 async fn it_takes_back_a_record_through_the_claim_it_is_retracted_from() -> Result<()> {
     let retract = |read: &str| {
@@ -534,6 +535,18 @@ async fn it_takes_back_a_record_through_the_claim_it_is_retracted_from() -> Resu
         assert_eq!(stored.len(), 2, "{stored:?}");
         notebook
             .submit("(assert (d:1 :do/clean! {:on c:1}))")
+            .await?;
+        let left = notebook.submit("(select (?t :raw/r* ?v))").await?.0;
+        assert_eq!(left, ["(c:1 :raw/r* {:b 1})"], "{rule}");
+        notebook
+            .submit(
+                &rule
+                    .replace(":out/r*", ":raw/r*")
+                    .replace("app.out/clean", "app.raw/clean"),
+            )
+            .await?;
+        notebook
+            .submit("(assert (d:2 :do/clean! {:on c:1}))")
             .await?;
         let left = notebook.submit("(select (?t :raw/r* ?v))").await?.0;
         assert_eq!(left, Vec::<String>::new(), "{rule}");
@@ -740,15 +753,16 @@ async fn it_judges_no_write_into_a_relation_claimed_as_any() -> Result<()> {
 }
 
 /// A rule that writes a record whole and is taken compiles to the rule it
-/// was, so one a replica holds is the one its document writes again: the
-/// identities are those of integration before the check, which stored a
-/// `deduce`'s member that names no layer as one written `:in _` is now.
+/// was, so one a replica holds is the one its document writes again. The
+/// read of the record says the type of its claim (#1891), which moved each of
+/// these once.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
+    let mut moved = Vec::new();
     for (rule, expected) in [
         (
             "(rule (deduce (?t :out/r* ?v)) (?t :in/same* ?v :in _))",
-            "rule:4qyHC12iJpvcXWfBPVKZK9A8MidkyQqwovdwN5bJCMAk",
+            "rule:CWRVnaecE7YpCoGpUa6uoxT1TVcFP69CGdqq5bEf6vNP",
         ),
         (
             "(rule (deduce (?t :out/may* ?v)) (?t :in/more* ?v :in _))",
@@ -770,7 +784,10 @@ fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
                 _ => None,
             })
             .collect();
-        assert_eq!(found, [expected], "{rule}");
+        if found != [expected] {
+            moved.push(format!("{rule}: {found:?}"));
+        }
     }
+    assert!(moved.is_empty(), "{moved:#?}");
     Ok(())
 }

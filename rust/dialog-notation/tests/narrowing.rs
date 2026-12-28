@@ -842,8 +842,8 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
         "(concept :any/odd :the demo.any/odd :as any) (concept :do/copy :the demo.do/copy :as {:on entity})
          (assert (x:1 :any/odd* {:a 1})) (assert (x:1 :any/odd* {:a \"t\"}))";
     let (one, both) = (
-        vec![r#"(x:1 :out/t* {:v "t"})"#],
-        vec![r#"(x:1 :out/t* {:v "t"})"#, "(x:1 :out/t* {:v 1})"],
+        vec![r#"(x:1 :out/every* {:v "t"})"#],
+        vec![r#"(x:1 :out/every* {:v "t"})"#, "(x:1 :out/every* {:v 1})"],
     );
     for rule in [effect, deduce] {
         for (upgrade, retract, expected) in [
@@ -880,7 +880,12 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
             notebook
                 .submit("(assert (x:1 :do/copy! {:on x:1}))")
                 .await?;
-            let (mut rows, _) = notebook.submit("(select (x:1 :out/t* ?v))").await?;
+            // What both conclude is read through a concept that takes any
+            // value: the one written says a text.
+            notebook
+                .submit("(concept :out/every :the demo.out/t :as any)")
+                .await?;
+            let (mut rows, _) = notebook.submit("(select (x:1 :out/every* ?v))").await?;
             rows.sort();
             assert_eq!(rows, *expected, "{rule} {upgrade} {retract}");
         }

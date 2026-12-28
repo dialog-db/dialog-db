@@ -127,8 +127,9 @@ async fn it_answers_the_listed_cases_only() -> Result<()> {
 }
 
 /// A listing filters, whatever the claims of the attribute: another claim
-/// that lists more stores a case the first does not, which a bare read
-/// answers and the listing does not.
+/// that lists more stores a case the first does not, which a read through the
+/// first answers no more than one that writes the listing, and a read through
+/// a concept of `any` answers.
 #[dialog_common::test]
 async fn it_answers_no_case_another_claim_stored() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -136,7 +137,10 @@ async fn it_answers_no_case_another_claim_stored() -> Result<()> {
         "(concept :x/a :the xyz.x/a :as [:done :todo])",
         "(concept :out/v :the xyz.out/v :as any)",
         "(concept :out/w :the xyz.out/w :as any)",
-        "(rule (deduce (?t :out/v* ?v)) (?t :x/a* ?v))",
+        "(concept :out/u :the xyz.out/u :as any)",
+        "(concept :x/every :the xyz.x/a :as any)",
+        "(rule (deduce (?t :out/v* ?v)) (?t :x/every* ?v))",
+        "(rule (deduce (?t :out/u* ?v)) (?t :x/a* ?v))",
         "(rule (deduce (?t :out/w* ?v)) (?t :x/a* ([:done :todo] ?v)))",
         "(concept :x/b :the xyz.x/a :as [:done :huge])",
         "(assert (t:1 :x/b* :huge))",
@@ -149,6 +153,8 @@ async fn it_answers_no_case_another_claim_stored() -> Result<()> {
     assert_eq!(bare, ["(t:1 :out/v* :done)", "(t:1 :out/v* :huge)"]);
     for asked in [
         "(select (?t :out/w* ?v))",
+        "(select (?t :out/u* ?v))",
+        "(select (?t :x/a* ?v))",
         "(select (?t :x/a* ([:done :todo] ?v)))",
     ] {
         let answers = notebook.submit(asked).await?.0;

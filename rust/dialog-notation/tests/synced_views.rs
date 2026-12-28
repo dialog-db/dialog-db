@@ -749,7 +749,7 @@ async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result
                 ),
                 (
                     Some(format!(
-                        "(rule (deduce (?l :list/again {{:got [... (distinct ?v)]}})) {read})"
+                        "(rule (deduce (?l :list/again {{:got [... (distinct ?v)]}})) (?l :list/name _) {read})"
                     )),
                     "(select (?l :list/again ?v))".to_string(),
                 ),
@@ -772,7 +772,7 @@ async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result
                     author
                         .write(
                             "(rule (deduce (?l :list/shape {:r [... (distinct ?t)]}))
-                               (?i :item/list ?l) (?i :item/title ?t))",
+                               (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t))",
                         )
                         .await?;
                     let mut other = Program::open(&branch, &env).await?;

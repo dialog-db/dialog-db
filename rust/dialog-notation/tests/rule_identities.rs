@@ -203,7 +203,7 @@ const BEFORE: &[(&str, &[&str])] = &[
             "induce rule:v6MrmTud8eAK3oFwikvk8fqAksQNd4FPxbtsdCh24xm",
             "induce rule:ApreTRhdkqh8THQD9qDqjgA3kHNUrtDcqpsLJAjk7DNY",
             "induce rule:CEqne857u3e2nJuhkTruMviKHTcCEsRGuJGn9cZAPHcK",
-            "deduce rule:2YMePEJGpk8qoegf2bZTxWxSCt4SUmrxoQSHkoi1dq86",
+            "deduce rule:CdF4z1rmP5LAfFttcjE6fdWuFVZ5jc6fQo9Jq44nLQuB",
             "induce rule:K4AFSGsKjbkMo1QNwoqzyoqK72MwzLjPsCDijtTTpLJ",
         ],
     ),
