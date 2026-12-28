@@ -30,7 +30,7 @@ use std::collections::BTreeSet;
 
 use super::claim::{Relations, Type};
 use super::core::{Core, Kind};
-use super::{fact_parts, listing, member, option, written_type};
+use super::{fact_parts, member, option, written_type};
 use crate::Error;
 use crate::syntax::{Syntax, unwritten};
 

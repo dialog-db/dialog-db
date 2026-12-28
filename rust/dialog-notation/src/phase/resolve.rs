@@ -3207,7 +3207,7 @@ fn derivation(
     };
     let derived = super::claim::invocation(
         &claim.the,
-        &annotate(payload, &claim.value, Role::Write),
+        &annotate(payload, &claim.value, false, Role::Write),
         output,
     );
     Ok((derived, Some(used)))
@@ -3535,12 +3535,12 @@ fn resolved(
                         false => crate::primitive::Keyed::Name,
                     },
                 },
-                declared(annotate(entry, kind, role), kind, role),
+                declared(annotate(entry, kind, false, role), kind, role),
             )
         }
         kind => (
             The::Attribute(claim.the.clone()),
-            declared(annotate(value, kind, role), kind, role),
+            declared(annotate(value, kind, !claim.concept, role), kind, role),
         ),
     };
     let fact = Fact {
@@ -3626,11 +3626,16 @@ fn written(form: &Syntax, name: &str, value: &Syntax, claim: &Claim) -> Result<(
 /// read of a record holds members it does not name, `... _`. A write's
 /// value, and a constant, is as written, but for a number written out
 /// where a float stands, which is the float nearest it ([`nearest`]).
-fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
+///
+/// One read whole is of the record or the listing a claim `states`. The
+/// type found of a concept no claim is written for is not stated: it is
+/// that of the definitions held so far, so a rule that said it would be
+/// another rule in another order of arrival.
+fn annotate(value: &Syntax, kind: &Type, states: bool, role: Role) -> Syntax {
     // A value that may be missing is typed wherever it stands: the
     // engine tells a member that may be missing by its type.
     if let Some(inner) = option(value) {
-        return super::apply("option", vec![annotate(inner, kind, Role::Read)]);
+        return super::apply("option", vec![annotate(inner, kind, states, Role::Read)]);
     }
     if role != Role::Read {
         return match (value, kind) {
@@ -3644,7 +3649,7 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                             .unwrap_or(Type::Any);
                         // A member is written as the field it is in is
                         // ([`declared`]).
-                        let written = annotate(member_value, &field, role);
+                        let written = annotate(member_value, &field, false, role);
                         let written = match written {
                             Syntax::Variable(_) => declared(written, &field, role),
                             written => written,
@@ -3657,13 +3662,15 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
         };
     }
     if let Some(inner) = super::wrapped(value, "distinct") {
-        return super::apply("distinct", vec![annotate(inner, kind, role)]);
+        return super::apply("distinct", vec![annotate(inner, kind, states, role)]);
     }
     match (value, kind) {
-        // What is read whole is of all its claim says, where a word does not
-        // say it: one of the cases listed, or a record of its members.
-        (Syntax::Variable(_) | Syntax::Blank, Type::Enum(_)) => super::stated(kind, value.clone()),
-        (Syntax::Variable(_) | Syntax::Blank, Type::Record(members)) if !members.is_empty() => {
+        (Syntax::Variable(_) | Syntax::Blank, Type::Enum(_)) if states => {
+            super::stated(kind, value.clone())
+        }
+        (Syntax::Variable(_) | Syntax::Blank, Type::Record(members))
+            if states && !members.is_empty() =>
+        {
             super::stated(kind, value.clone())
         }
         (Syntax::Variable(_) | Syntax::Blank, kind) => match kind.word() {
@@ -3684,15 +3691,7 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                         (false, Syntax::Constant(_)) => {
                             (key.clone(), nearest(member_value, &field))
                         }
-                        // One read by name is of the word its claim gives it,
-                        // an entity where that lists its cases.
-                        (false, _) => {
-                            let field = match field {
-                                Type::Enum(_) => Type::Word("entity".into()),
-                                field => field,
-                            };
-                            (key.clone(), annotate(member_value, &field, role))
-                        }
+                        (false, _) => (key.clone(), annotate(member_value, &field, false, role)),
                     }
                 })
                 .collect();

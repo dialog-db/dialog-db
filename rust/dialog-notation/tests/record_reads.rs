@@ -99,3 +99,43 @@ async fn it_reads_a_whole_record_by_its_claim() -> Result<()> {
     }
     Ok(())
 }
+
+/// A member its claim types `any` holds every value there is, a composite
+/// among them, whether a fact or a rule gave it.
+#[dialog_common::test]
+async fn it_reads_a_member_of_any_type_whole() -> Result<()> {
+    let mut wrong = Vec::new();
+    for value in ["1", "\"p\"", ":a", "2.5", "[:p \"x\"]", "#{1 2}", "{:n 1}"] {
+        for (from, written) in [
+            (
+                "a fact",
+                format!("(assert (s:1 :s/in {{:rank \"p\" :state {value}}}))"),
+            ),
+            (
+                "a rule",
+                format!(
+                    "(assert (?s :s/in {{:rank ?r :state {value}}}) (?s :s/any ?r))
+                     (assert (s:1 :s/any \"p\"))"
+                ),
+            ),
+        ] {
+            let mut notebook = notebook().await?;
+            let (_, refused) = notebook
+                .submitted(&written)
+                .await
+                .with_context(|| written.clone())?;
+            assert!(refused.is_empty(), "{written}: {refused:?}");
+            for read in [
+                "(select (?s :s/in ?v))",
+                "(select (?s :s/in {:rank ?r :state ?v}))",
+            ] {
+                let found = rows(&mut notebook, read).await?;
+                if found != 1 {
+                    wrong.push(format!("{value} of {from}: {read}: {found}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}

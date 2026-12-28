@@ -1662,6 +1662,11 @@ fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)>
             (crate::primitive::CHANNEL, None) if inner.terms.is_empty() && layer.is_none() => {
                 layer = Some(wrapper);
             }
+            // The record a concept says its value is, which the rule that
+            // keeps the value as a shape was held to where it was defined.
+            (crate::primitive::ONLY, None)
+                if inner.terms.len() == 1
+                    && matches!(inner.terms.get("cases"), Some(Syntax::Map(_))) => {}
             _ if inner.terms.is_empty() => {}
             _ => break,
         }
