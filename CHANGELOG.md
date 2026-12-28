@@ -55,48 +55,30 @@ into its place. A row was lost and nothing said so.
 - A rule stored with a plain variable there, or with the mark on another part,
   runs and answers as before: the list is there where all its parts are.
 
-### Breaking: a count, a pick or a list of what may be missing says `(option ?x)`
+### A rule may conclude or write one value that may be missing
 
-For [#2308](https://github.com/dialog-db/dialog-db/issues/2308), rows 6 and 10.
+For [#2308](https://github.com/dialog-db/dialog-db/issues/2308), row 10.
 
-A variable that only `(option ?note)` reads may have no value. What a rule makes
-of many rows now takes the same mark, and passes over the rows with none:
-
-```clj
-; How many items have a note.
-(rule (deduce (?list :list/notes (count (option ?note))))
-  (?list :list/item* ?item)
-  (?item :grocery/note (option ?note)))
-```
+`(rule (deduce (?item :grocery/copy (option ?note))) …)` concludes nothing for an
+item with no note.
 
 What this changes for you:
 
-- `(count ?note)`, `(distinct ?note)`, `(max ?size)`, `(min ?size)`, `:size
-  (max ?size)`, `[... (distinct ?note)]`, `[... {?name ?note}]` and `(list ?note
-  :by ?name)` are refused where the variable may be missing, also beside other
-  members and in a page. The error, `Error::WritesUnmarked`, says to write
-  `(count (option ?note))`, or to add `(text ?note)`. With the mark they answer
-  what they did without it.
-- The key of a row, `{?note ?name}`, has to have a value. The error says to make
-  one with `coalesce`.
-- A rule that concludes one value that may be missing, `(deduce (?item
-  :grocery/copy (option ?note)))`, is accepted, and concludes nothing for an
-  item with no note. So is a rule that writes or retracts one such value, or
-  several facts of the same one. They were refused. A plain `?note` still is.
-  Facts of several values, any of which may be missing, are refused as before.
+- Such a rule was refused, with the mark and without. So was one that writes or
+  retracts one such value, or several facts of the same one. With the mark they
+  are accepted now.
+- A plain `?note` there is still refused, now with `Error::WritesUnmarked`, which
+  says what to write. Facts of several values, any of which may be missing, are
+  refused as before.
 - The concept has to allow it: under one typed `text` the error says to ask for
   the items that have a note.
 
-Why: `(option ?x)` means one thing wherever it stands, and a plain variable that
-may be missing never drops a row without saying so.
+Why: `(option ?x)` means one thing wherever it stands.
 
 #### Compatibility and migration
 
-- Nothing is rewritten. A rule stored with a plain variable in one of these
-  places runs and answers as before. It has to say `(option …)` only when it is
-  written again.
-- The mark is not stored in a count or a list: with it, a rule is stored as the
-  form an older release reads.
+- Nothing is rewritten. Such a rule is stored as one that reads a note that is
+  always there, `(?item :grocery/note ?note)`, which an older release reads.
 
 ### Breaking: a record says which of its members may be missing
 

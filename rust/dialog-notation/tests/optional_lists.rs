@@ -1,9 +1,7 @@
-//! What only `(option ?x)` reads may be missing, and what is made of many rows
-//! says so too: a `count`, a `distinct`, a `max`, a `min` and a list after the
-//! dots take `(option ?x)`, which passes over the rows with none, and a plain
-//! `?x` there is refused. A rule that concludes, writes or retracts one such
-//! value alone does nothing where there is none. A list takes the mark on its last
-//! part, and ends before it.
+//! What only `(option ?x)` reads may be missing, and what a rule makes of it says
+//! so too. A list takes the mark on its last part, and ends before it. A rule
+//! that concludes, writes or retracts one such value alone does nothing where
+//! there is none, and a record inside a record leaves the member out.
 
 use anyhow::{Context as _, Result, bail};
 use dialog_corpus::{Changes, Statement as _};
@@ -145,121 +143,6 @@ struct Case {
 
 const LIST: &str = "(select (?l :list/all ?x))";
 const ANY: &str = "(select (?i :item/any ?x))";
-
-/// Each place a value of many rows takes one that may be missing, at `%`.
-const FOLDS: &[Case] = &[
-    Case {
-        rule: "(rule (deduce (?l :list/all (count %note))) ROWS)",
-        select: LIST,
-        answers: [
-            &["(l:1 :list/all 1)"],
-            &["(l:1 :list/all 2)"],
-            &["(l:1 :list/all 0)"],
-        ],
-    },
-    Case {
-        rule: "(rule (deduce (?l :list/all (distinct %note))) ROWS)",
-        select: LIST,
-        answers: [
-            &[r#"(l:1 :list/all #{"oat"})"#],
-            &[r#"(l:1 :list/all #{"free range" "oat"})"#],
-            &["(l:1 :list/all #{})"],
-        ],
-    },
-    Case {
-        rule: "(rule (deduce (?l :list/all (max %size))) ROWS)",
-        select: LIST,
-        answers: [&["(l:1 :list/all 2)"], &["(l:1 :list/all 12)"], &[]],
-    },
-    Case {
-        rule: "(rule (deduce (?l :list/all (min %size))) ROWS)",
-        select: LIST,
-        answers: [&["(l:1 :list/all 2)"], &["(l:1 :list/all 2)"], &[]],
-    },
-    // The record of the row that has the greatest.
-    Case {
-        rule: "(rule (deduce (?l :list/all {:name ?name :size (max %size)})) ROWS)",
-        select: LIST,
-        answers: [
-            &[r#"(l:1 :list/all {:name "Milk" :size 2})"#],
-            &[r#"(l:1 :list/all {:name "Eggs" :size 12})"#],
-            &[],
-        ],
-    },
-    Case {
-        rule: "(rule (deduce (?l :list/all [... (distinct %note)])) ROWS)",
-        select: LIST,
-        answers: [
-            &[r#"(l:1 :list/all ["oat"])"#],
-            &[r#"(l:1 :list/all ["oat" "free range"])"#],
-            &["(l:1 :list/all [])"],
-        ],
-    },
-    Case {
-        rule: "(rule (deduce (?l :list/all [... {?name %note}])) ROWS)",
-        select: LIST,
-        answers: [
-            &[r#"(l:1 :list/all ["oat"])"#],
-            &[r#"(l:1 :list/all ["free range" "oat"])"#],
-            &["(l:1 :list/all [])"],
-        ],
-    },
-    // Beside another member, also where nothing else is read of the item.
-    Case {
-        rule: "(rule (deduce (?l :list/all {:name ?t :notes (count %note)})) ROWS)",
-        select: LIST,
-        answers: [
-            &[r#"(l:1 :list/all {:name "Groceries" :notes 1})"#],
-            &[r#"(l:1 :list/all {:name "Groceries" :notes 2})"#],
-            &[r#"(l:1 :list/all {:name "Groceries" :notes 0})"#],
-        ],
-    },
-    Case {
-        rule: "(rule (deduce (?i :item/any {:name ?name :notes (count %note)})) ITEM)",
-        select: ANY,
-        answers: [
-            &[
-                r#"(i:1 :item/any {:name "Milk" :notes 1})"#,
-                r#"(i:2 :item/any {:name "Eggs" :notes 0})"#,
-            ],
-            &[
-                r#"(i:1 :item/any {:name "Milk" :notes 1})"#,
-                r#"(i:2 :item/any {:name "Eggs" :notes 1})"#,
-            ],
-            &[
-                r#"(i:1 :item/any {:name "Milk" :notes 0})"#,
-                r#"(i:2 :item/any {:name "Eggs" :notes 0})"#,
-            ],
-        ],
-    },
-    Case {
-        rule: "(rule (deduce (?i :item/any {:name ?name :notes [... (distinct %note)]})) ITEM)",
-        select: ANY,
-        answers: [
-            &[
-                r#"(i:1 :item/any {:name "Milk" :notes ["oat"]})"#,
-                r#"(i:2 :item/any {:name "Eggs" :notes []})"#,
-            ],
-            &[
-                r#"(i:1 :item/any {:name "Milk" :notes ["oat"]})"#,
-                r#"(i:2 :item/any {:name "Eggs" :notes ["free range"]})"#,
-            ],
-            &[
-                r#"(i:1 :item/any {:name "Milk" :notes []})"#,
-                r#"(i:2 :item/any {:name "Eggs" :notes []})"#,
-            ],
-        ],
-    },
-    Case {
-        rule: "(view/html (?l :list/view [:p ?t [:b (count %note)]]) ROWS)",
-        select: "(select (?l :list/view {:html ?x}))",
-        answers: [
-            &[r#"(l:1 :list/view {:html [:p "Groceries" [:b 1]]})"#],
-            &[r#"(l:1 :list/view {:html [:p "Groceries" [:b 2]]})"#],
-            &[r#"(l:1 :list/view {:html [:p "Groceries" [:b 0]]})"#],
-        ],
-    },
-];
 
 /// A rule that concludes one value alone, at `%`, and one whose record holds a
 /// record.
@@ -456,16 +339,14 @@ const LISTS: &[Case] = &[
 
 /// Each rule, with a variable that may be missing at `%`.
 fn cases() -> impl Iterator<Item = &'static Case> {
-    FOLDS.iter().chain(ALONE).chain(INNER).chain(LISTS)
+    ALONE.iter().chain(INNER).chain(LISTS)
 }
 
 fn filled(rule: &str, marked: bool) -> String {
     let rule = rule.replace("ROWS", ROWS).replace("ITEM", ITEM);
     match marked {
-        true => rule
-            .replace("%note", "(option ?note)")
-            .replace("%size", "(option ?size)"),
-        false => rule.replace("%note", "?note").replace("%size", "?size"),
+        true => rule.replace("%note", "(option ?note)"),
+        false => rule.replace("%note", "?note"),
     }
 }
 
@@ -492,18 +373,12 @@ fn it_refuses_a_plain_variable_that_may_be_missing() -> Result<()> {
             wrong.push(format!("{text}: {found:?}"));
             continue;
         };
-        let (variable, kind) = match case.rule.contains("%size") {
-            true => ("?size", "natural"),
-            false => ("?note", "text"),
-        };
         let error = error.to_string();
-        if !error.contains(&format!("(option {variable})"))
-            || !error.contains(&format!("add the premise `({kind} {variable})`"))
-        {
+        if !error.contains("(option ?note)") || !error.contains("add the premise `(text ?note)`") {
             wrong.push(format!("{text}: {error}"));
         }
         let end = text.len() - 1;
-        let kept = format!("{} ({kind} {variable}))", &text[..end]);
+        let kept = format!("{} (text ?note))", &text[..end]);
         for text in [filled(case.rule, true), kept] {
             let found = refusals(&text)?;
             if !found.is_empty() {
@@ -519,19 +394,6 @@ fn it_refuses_a_plain_variable_that_may_be_missing() -> Result<()> {
 #[dialog_common::test]
 fn it_says_what_to_write() -> Result<()> {
     for (rule, says) in [
-        (FOLDS[0].rule, "`(count ?note)`|`(count (option ?note))`"),
-        (
-            FOLDS[4].rule,
-            "`:size (max ?size)`|`:size (max (option ?size))`",
-        ),
-        (
-            FOLDS[5].rule,
-            "`... (distinct ?note)`|`... (distinct (option ?note))`",
-        ),
-        (
-            FOLDS[6].rule,
-            "`... {?name ?note}`|`... {?name (option ?note)}`",
-        ),
         (
             ALONE[0].rule,
             "(?i :item/copy ?note) is concluded as if|`(option ?note)`",
@@ -550,17 +412,6 @@ fn it_says_what_to_write() -> Result<()> {
             "{text}: {error}"
         );
     }
-    // A key takes no mark: a row has to have one.
-    let found = refusals(&format!(
-        "(rule (deduce (?l :list/all [... {{?size ?name}}])) {ROWS})"
-    ))?;
-    let [error @ Error::WritesUnmarked(_)] = &found[..] else {
-        bail!("{found:?}");
-    };
-    assert!(
-        error.to_string().contains(":fallback …} coalesce ?key)"),
-        "{error}"
-    );
     // A concept that always has a value takes none that may be missing.
     let found = refusals(&format!("(rule (deduce (?i :item/told ?note)) {ITEM})"))?;
     let [error @ Error::WritesUnmarked(_)] = &found[..] else {
@@ -620,10 +471,9 @@ async fn answers<E: Writer>(branch: &Branch, env: &E, case: &Case) -> Result<()>
     Ok(())
 }
 
-/// A marked value is passed over where it is missing, and counted, picked or
-/// listed once it is there.
+/// A marked value is left out where it is missing, and what holds it stands.
 #[dialog_common::test]
-async fn it_passes_over_what_is_missing() -> Result<()> {
+async fn it_leaves_out_what_is_missing() -> Result<()> {
     for case in cases() {
         let notebook = Notebook::open().await?;
         answers(&notebook.branch, &notebook.operator, case).await?;
@@ -632,11 +482,11 @@ async fn it_passes_over_what_is_missing() -> Result<()> {
 }
 
 /// The same on the filesystem. A web page has none of its own; there the
-/// provider is the one `it_passes_over_what_is_missing` runs on.
+/// provider is the one `it_leaves_out_what_is_missing` runs on.
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test]
-async fn it_passes_over_what_is_missing_on_the_filesystem() -> Result<()> {
-    for case in [&FOLDS[8], &ALONE[0], &INNER[1], &LISTS[0], &LISTS[5]] {
+async fn it_leaves_out_what_is_missing_on_the_filesystem() -> Result<()> {
+    for case in [&ALONE[0], &INNER[1], &LISTS[0], &LISTS[5]] {
         let root = tempfile::tempdir()?;
         let (session, branch) = filesystem::branch(root.path()).await?;
         answers(&branch, &session, case).await?;
