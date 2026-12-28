@@ -318,7 +318,7 @@ async fn a_type_filters_a_cycle<S: PeerSpace>(
                     for (kind, of, asked) in &mut asked {
                         let expected: Vec<PremiseRow> = every
                             .iter()
-                            .filter(|row| row.get("v").is_some_and(of))
+                            .filter(|row| row.get("v").is_some_and(*of))
                             .cloned()
                             .collect();
                         let expected = spelled(&expected);
