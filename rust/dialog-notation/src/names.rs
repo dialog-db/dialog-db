@@ -379,7 +379,7 @@ pub(crate) fn definitions(step: &Step) -> Vec<(Entity, Vec<(Relation, Value)>)> 
         let of = changes.iter().next()?.0.clone();
         let facts = changes.iter();
         let facts = facts.map(|(_, the, change)| (the.clone(), change.value().clone()));
-        Some((of, facts.collect()))
+        Some((of, facts.collect::<Vec<_>>()))
     };
     let one = match step {
         Step::Deduce(rule) => stored(&|changes| rule.as_ref().clone().assert(changes)),
@@ -416,7 +416,7 @@ async fn beside<S: Read<E>, E: Reader>(
     let deriving = AttributeQueryAll::new(
         Term::from(dialog_query::Relation::from(derives_attr())),
         Term::var("of"),
-        Term::from(Value::Entity(on)),
+        Term::Constant(Value::Entity(on)),
         Term::var("cause"),
     );
     let rules = store.read(deriving, &[], env).await.ok()?.rows;
@@ -649,7 +649,7 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     let ((claims, definitions), said) = match select(answered, commit).await {
         Either::Left(((held, said, _), commit)) => {
             let stands = held.0.iter().all(Option::is_some)
-                && (checked.steps().iter().flat_map(definitions))
+                && (checked.steps().iter().flat_map(self::definitions))
                     .all(|(of, _)| held.1.contains_key(&of))
                 && said.iter().all(Option::is_some)
                 && !writes;

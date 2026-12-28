@@ -107,7 +107,7 @@ mod from_branch {
     use dialog_repository::Branch;
     use futures_util::future::{try_join, try_join_all};
 
-    use super::{SHAPE, Shaped, read};
+    use super::{Shaped, read, shape_attr};
     use crate::analyze::{read_attributes, read_values};
     use crate::live::Reader;
     use crate::phase::claim::{Claim, Type};

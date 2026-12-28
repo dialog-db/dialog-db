@@ -19,7 +19,7 @@ use dialog_peer::helpers::{test_session_with_peer, unique_name};
 use dialog_query::definition::syntax::{SyntaxRule, SyntaxRuleError};
 use dialog_query::definition::{Definition, Member, Premise, Shape, Term};
 use dialog_repository::helpers::{Counting, Failing, Order};
-use dialog_repository::{Branch, RepositoryExt as _, helpers};
+use dialog_repository::{Branch, Download, RepositoryExt as _, helpers};
 use futures_util::TryStreamExt as _;
 use std::collections::BTreeSet;
 
