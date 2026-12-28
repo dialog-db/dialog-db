@@ -13,11 +13,13 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::{
-    AttributeDescriptor, Cardinality, DeductiveRule, InductiveRule, Parameters, Term, Type,
+    AttributeDescriptor, Cardinality, ConceptConclusion, DeductiveRule, InductiveRule, Parameters,
+    Term, Type,
 };
 use serde_json::json;
 use std::iter::once;
 
+use crate::Subscription;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
@@ -44,33 +46,53 @@ fn tie(name: &str, is: serde_json::Value) -> serde_json::Value {
     json!({ "assert": "==", "where": { "this": { "?": { "name": name } }, "is": is } })
 }
 
+/// A read of `attribute` of every subject, as `?text`.
+fn texts_of(attribute: &str) -> Result<ConceptQuery> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    Ok(ConceptQuery {
+        predicate: serde_json::from_value(json!({ "with": {
+            "text": { "the": attribute, "as": "text:" }
+        }}))?,
+        terms,
+    })
+}
+
+/// Each subject and text of `rows`, sorted.
+fn said(rows: &[ConceptConclusion]) -> Vec<(Entity, String)> {
+    let mut said: Vec<_> = rows
+        .iter()
+        .filter_map(|row| match row.source().value_of("text")? {
+            Value::String(text) => Some((row.entity().clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    said.sort();
+    said
+}
+
 /// What a read of `attribute` answers on `branch`: each subject and text.
 async fn texts<S: PeerSpace>(
     branch: &crate::Branch,
     session: &Peer<S, Session>,
     attribute: &str,
 ) -> Result<Vec<(Entity, String)>> {
-    let mut terms = Parameters::new();
-    terms.insert("this".into(), Term::var("this"));
-    terms.insert("text".into(), Term::var("text"));
-    let rows = branch
-        .query()
-        .select(ConceptQuery {
-            predicate: serde_json::from_value(serde_json::json!({ "with": {
-                "text": { "the": attribute, "as": "text:" }
-            }}))?,
-            terms,
-        })
-        .perform(session)
-        .try_vec()
-        .await?;
-    Ok(rows
-        .iter()
-        .filter_map(|row| match row.source().value_of("text")? {
-            Value::String(text) => Some((row.entity().clone(), text.clone())),
-            _ => None,
-        })
-        .collect())
+    let read = branch.query().select(texts_of(attribute)?);
+    Ok(said(&read.perform(session).try_vec().await?))
+}
+
+/// What `live`, a subscription to the warnings of `branch`, holds once it is
+/// polled, which a read asked anew answers too.
+async fn warned<S: PeerSpace>(
+    live: &mut Subscription<ConceptQuery>,
+    branch: &crate::Branch,
+    session: &Peer<S, Session>,
+) -> Result<Vec<(Entity, String)>> {
+    live.poll(session).await?;
+    let told = texts(branch, session, "dialog.rule/warning").await?;
+    assert_eq!(said(live.results()), told, "a subscription follows");
+    Ok(told)
 }
 
 /// `of`'s title, `is`, committed on `branch`.
@@ -169,6 +191,8 @@ async fn never_holds_scenario<S: PeerSpace>(
     }
     (&matching).assert(&mut changes);
     arrive(&remote, session, changes).await?;
+    let mut live = local.subscribe(texts_of("dialog.rule/warning")?);
+    assert_eq!(warned(&mut live, &local, session).await?, Vec::new());
     local
         .pull(crate::Download::MinimalRanges)
         .from(&remote)
@@ -216,9 +240,8 @@ async fn never_holds_scenario<S: PeerSpace>(
         );
     }
     assert_eq!(read("mail/matching").await?, both);
-    let mut told = read("dialog.rule/warning").await?;
+    let told = warned(&mut live, &local, session).await?;
     let mut expected: Vec<Entity> = unmatched.iter().map(|(_, rule)| rule.this()).collect();
-    told.sort();
     expected.sort();
     let rules: Vec<Entity> = told.iter().map(|(rule, _)| rule.clone()).collect();
     assert_eq!(rules, expected, "{told:?}");
@@ -256,7 +279,7 @@ async fn retyped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     let branch = repo.branch("main").open().perform(session).await?;
     entitled(&branch, session, "doc:1", "hello").await?;
     let hello = vec![("doc:1".parse::<Entity>()?, "hello".to_string())];
-    let warned = async || texts(&branch, session, "dialog.rule/warning").await;
+    let mut live = branch.subscribe(texts_of("dialog.rule/warning")?);
     branch
         .transaction()
         .declare(&ratio(Type::Float))?
@@ -265,7 +288,7 @@ async fn retyped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         .publish()
         .perform(session)
         .await?;
-    assert_eq!(warned().await?, Vec::new());
+    assert_eq!(warned(&mut live, &branch, session).await?, Vec::new());
 
     branch
         .transaction()
@@ -274,7 +297,11 @@ async fn retyped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         .publish()
         .perform(session)
         .await?;
-    assert_eq!(warned().await?, Vec::new(), "a float may still be there");
+    assert_eq!(
+        warned(&mut live, &branch, session).await?,
+        Vec::new(),
+        "a float may still be there"
+    );
 
     branch
         .transaction()
@@ -283,13 +310,23 @@ async fn retyped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         .publish()
         .perform(session)
         .await?;
-    let told = warned().await?;
+    let told = warned(&mut live, &branch, session).await?;
     assert!(
         matches!(told.as_slice(), [(of, why)] if *of == rule.this()
             && why.starts_with("unmatched: `unless` asks for doc/ratio with 3.5, which is no integer:")),
         "{told:?}"
     );
     assert_eq!(texts(&branch, session, "mail/uneven").await?, hello);
+
+    // Declared as a float again, it can match again.
+    branch
+        .transaction()
+        .declare(&ratio(Type::Float))?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(warned(&mut live, &branch, session).await?, Vec::new());
     for diagnostic in ["dialog.rule/invalid", "dialog.rule/error"] {
         assert_eq!(texts(&branch, session, diagnostic).await?, Vec::new());
     }

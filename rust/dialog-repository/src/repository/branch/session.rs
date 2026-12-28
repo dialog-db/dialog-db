@@ -5077,7 +5077,7 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// `dialog.rule/warning` rows: one per thing to say of a rule the layers
-    /// hold and evaluate, of the rule's entity and valued with what, narrowed
+    /// hold and this release reads, of the rule's entity and valued with what, narrowed
     /// by the selector's entity and value. Nothing stored under the attribute
     /// is read (see [`warnings`](Self::warnings)).
     async fn select_warning(
@@ -5251,8 +5251,8 @@ impl<'a> QueryEnv<'a> {
 
     /// The facts `selector` reads of `source`'s committed tree, recorded
     /// as demand, so a subscription re-evaluates when one arrives or
-    /// goes: what dormancy reads of revocations and declarations, which
-    /// are no rule facts.
+    /// goes: what dormancy and a warning read of revocations and
+    /// declarations, which are no rule facts.
     async fn select_declared(
         &self,
         source: &Source,

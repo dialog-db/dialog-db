@@ -3188,7 +3188,7 @@ not in the next.
 #### Compatibility and migration
 
 - Nothing is rewritten. A rule already stored, or a peer's, is kept and runs as
-  before. Nothing reports it yet
+  before. `dialog.rule/warning` names one whose `unless` can never match
   ([#1228](https://github.com/dialog-db/dialog-db/issues/1228)).
 
 ### A write reads the nodes its buffered writes go to together
