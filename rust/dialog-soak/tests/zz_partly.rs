@@ -92,6 +92,11 @@ fn text(layer: Option<&str>, the: &str, of: &str, is: &str) -> Result<Changes> {
 /// The body of a document, copied to `log/seen` when `cmd/done` is written of
 /// it. It names no layer, so it reads all of them.
 fn effect() -> Result<InductiveRule> {
+    effect_of("doc/body")
+}
+
+/// [`effect`], copying what `body` holds.
+fn effect_of(body: &str) -> Result<InductiveRule> {
     let var = |name: &str| serde_json::json!({ "?": { "name": name } });
     let read = |field: &str, the: &str, is: &str| {
         serde_json::json!({
@@ -101,7 +106,7 @@ fn effect() -> Result<InductiveRule> {
     };
     let rule: InductiveRule = serde_json::from_value(serde_json::json!({
         "assert!": { "with": { "seen": { "the": "log/seen", "as": "text:" } } },
-        "when": [read("done", "cmd/done", "done"), read("body", "doc/body", "seen")]
+        "when": [read("done", "cmd/done", "done"), read("body", body, "seen")]
     }))?;
     Ok(rule.labeled(Label {
         trigger: Some("cmd/done".into()),
@@ -134,7 +139,7 @@ async fn stack_assert(branch: &Branch, operator: &Operator) -> Result<()> {
     Ok(())
 }
 
-async fn partly(way: &str, ahead: bool, withdraw: bool) -> Result<()> {
+async fn partly(way: &str, ahead: bool, withdraw: &str) -> Result<()> {
     let seed = Seed::new(1_348);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -351,12 +356,45 @@ async fn partly(way: &str, ahead: bool, withdraw: bool) -> Result<()> {
         );
     }
     into("after the save, still away", "doc:2001").await?;
-    if withdraw {
-        // The effect itself is taken back while it waits, and what it waits
-        // for never comes.
-        let stack = branch.stack().perform(&session).await?;
-        let transaction = stack.transaction().retract(effect()?);
-        transaction.commit().publish().perform(&session).await?;
+    if !withdraw.is_empty() {
+        // The effect is taken back while it waits, or replaced by one that
+        // reads another attribute, or its waking fact is taken back, here or
+        // by a peer; and what it waits for never comes.
+        let by_peer = withdraw.starts_with("peer");
+        let (at, who) = match by_peer {
+            true => (&upstream, &operator),
+            false => (&branch, &session),
+        };
+        if by_peer {
+            sync(&branch, &session).await?;
+            upstream.refresh(&operator).await?;
+            sync(&upstream, &operator).await?;
+            upstream.refresh(&operator).await?;
+        }
+        let stack = at.stack().perform(who).await?;
+        let mut transaction = stack.transaction();
+        if withdraw.ends_with("fact") {
+            let mut changes = Changes::new();
+            let is = Value::String("a".into());
+            changes.dissociate("cmd/done".parse()?, document.parse()?, is);
+            transaction = transaction.assert(changes);
+        } else {
+            transaction = transaction.retract(effect()?);
+        }
+        if withdraw.ends_with("newer") {
+            transaction = transaction.assert(effect_of("doc/kind")?);
+        }
+        let taken = transaction.commit().publish().perform(who).await;
+        println!(
+            "ZZ WITHDRAWN {way} {ahead} {withdraw}: {:?}",
+            taken.map(|_| ()).map_err(|it| it.to_string())
+        );
+        if by_peer {
+            upstream.refresh(&operator).await?;
+            sync(&upstream, &operator).await?;
+            branch.refresh(&session).await?;
+            sync(&branch, &session).await?;
+        }
         for step in ["withdrawn", "one save on", "a sync on", "a save after it"] {
             branch.refresh(&session).await?;
             match step {
@@ -364,24 +402,30 @@ async fn partly(way: &str, ahead: bool, withdraw: bool) -> Result<()> {
                     let note = text(None, "other/note", &format!("doc:{}", step.len()), "a")?;
                     write(&branch, &session, note).await?;
                 }
-                "a sync on" => sync(&branch, &session).await?,
+                "a sync on" => {
+                    let synced = sync(&branch, &session).await;
+                    println!("ZZ WITHDRAWN synced {}", synced.is_ok());
+                }
                 _ => {}
             }
             branch.refresh(&session).await?;
             let stack = branch.stack().perform(&session).await?;
             let waiting = stack.waiting().perform(&session).await?;
             println!(
-                "ZZ WITHDRAWN {way} {ahead} {step}: waiting {}",
+                "ZZ WITHDRAWN {way} {ahead} {withdraw} {step}: waiting {}",
                 waiting.len()
             );
         }
         // Installed again, it owes nothing of before.
         let away_still = stack_assert(&branch, &session).await;
         println!(
-            "ZZ WITHDRAWN {way} {ahead} installed while away: {:?}",
+            "ZZ WITHDRAWN {way} {ahead} {withdraw} installed while away: {:?}",
             away_still.map_err(|it| it.to_string())
         );
         for path in &away {
+            if way.ends_with("offline") {
+                std::fs::remove_file(path)?;
+            }
             rename(aside(path), path)?;
         }
         branch.refresh(&session).await?;
@@ -394,7 +438,7 @@ async fn partly(way: &str, ahead: bool, withdraw: bool) -> Result<()> {
             let stack = branch.stack().perform(&session).await?;
             let waiting = stack.waiting().perform(&session).await?.len();
             println!(
-                "ZZ WITHDRAWN {way} {ahead} {step}: waiting {waiting} seen {:?}",
+                "ZZ WITHDRAWN {way} {ahead} {withdraw} {step}: waiting {waiting} seen {:?}",
                 seen(&branch).await?
             );
         }
@@ -404,7 +448,7 @@ async fn partly(way: &str, ahead: bool, withdraw: bool) -> Result<()> {
         branch.refresh(&session).await?;
         let stack = branch.stack().perform(&session).await?;
         println!(
-            "ZZ WITHDRAWN {way} {ahead} installed again: landed {} waiting {} seen {:?}",
+            "ZZ WITHDRAWN {way} {ahead} {withdraw} installed again: landed {} waiting {} seen {:?}",
             wrote.is_ok(),
             stack.waiting().perform(&session).await?.len(),
             seen(&branch).await.map_err(|it| it.to_string())
@@ -452,10 +496,15 @@ async fn partly(way: &str, ahead: bool, withdraw: bool) -> Result<()> {
 async fn zz_partly() -> Result<()> {
     for ahead in [true, false] {
         for way in ["leaf", "value", "offline", "absent", "value-offline"] {
-            partly(way, ahead, false).await?;
+            partly(way, ahead, "").await?;
         }
-        for way in ["leaf", "value"] {
-            partly(way, ahead, true).await?;
+        for withdraw in ["effect", "newer", "fact"] {
+            for way in ["value", "absent", "offline"] {
+                partly(way, ahead, withdraw).await?;
+            }
+        }
+        for withdraw in ["peer effect", "peer newer", "peer fact"] {
+            partly("value", ahead, withdraw).await?;
         }
     }
     Ok(())
