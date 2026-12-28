@@ -68,18 +68,18 @@ fn shapes() -> Vec<String> {
     vec![
         of("{:name ?n :many (count ?i)}", ITEMS),
         of("{:name ?n :titles (distinct ?t)}", ITEMS),
-        of("{:name ?n :items [... #{?t}]}", ITEMS),
-        of("{:name ?n :items [... #{{:title ?t}}]}", ITEMS),
+        of("{:name ?n :items [... (distinct ?t)]}", ITEMS),
+        of("{:name ?n :items [... (distinct {:title ?t})]}", ITEMS),
         of(
-            "{:name ?n :items [... #{{:title ?t :tags (count ?g)}}]}",
+            "{:name ?n :items [... (distinct {:title ?t :tags (count ?g)})]}",
             &format!("{ITEMS} (?i :item/tag* ?g)"),
         ),
         of(
-            "{:name ?n :items [... #{{:title ?t :tags [... #{?g}]}}]}",
+            "{:name ?n :items [... (distinct {:title ?t :tags [... (distinct ?g)]})]}",
             &format!("{ITEMS} (?i :item/tag* ?g)"),
         ),
         of(
-            "{:name ?n :items [... #{?t}] :tags (distinct ?g)}",
+            "{:name ?n :items [... (distinct ?t)] :tags (distinct ?g)}",
             &format!("{ITEMS} (?i :item/tag* ?g)"),
         ),
         // Rows in the order of a value: texts as texts stand, of any length,
@@ -94,7 +94,10 @@ fn shapes() -> Vec<String> {
             "(?l :list/name _) (?i :item/list ?l) (?i :item/rank ?r)",
         ),
         // Rows that share nothing with what they stand under.
-        of("{:all [... #{?a}]}", "(?l :list/name _) (?m :list/name ?a)"),
+        of(
+            "{:all [... (distinct ?a)]}",
+            "(?l :list/name _) (?m :list/name ?a)",
+        ),
         "(assert (all:lists :list/shape {:many (count ?l)}) (?l :list/name _))".into(),
         "(assert (all:lists :list/shape {:names [... #{?n}]}) (?l :list/name ?n))".into(),
         // A count and rows of every item, beside rows of those with a note.
