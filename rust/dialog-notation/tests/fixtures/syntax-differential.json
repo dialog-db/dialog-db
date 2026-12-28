@@ -15,7 +15,7 @@
  },
  {
   "name": "a_form_comes_to_a_claim_and_a_deduction#1",
-  "rules": "(assert (?f :syntax-deduction* `(deduce ?head ?premise)) @name :app.kept/deduce (?f :syntax-form `(app/kept ?relation ?head ?premise)))\n(assert (?f :syntax-concept* `(claim (?relation any))) @name :app.kept/claim (?f :syntax-form `(app/kept ?relation ?head ?premise)))",
+  "rules": "(assert (?f :syntax-deduction* `(deduce ?head ?premise)) @name :app.kept/deduce (?f :syntax-form `(app/kept ?relation ?head ?premise)))\n(assert (?f :syntax-concept* `(concept ?relation :the xyz.item/seen :as any)) @name :app.kept/claim (?f :syntax-form `(app/kept ?relation ?head ?premise)))",
   "forms": [
    "(app/kept :item/seen (?i :item/seen true) (?i :item/tag* ?t))"
   ]

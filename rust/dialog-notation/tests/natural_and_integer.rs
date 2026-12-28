@@ -231,7 +231,7 @@ async fn it_computes_with_what_is_equal_to_an_integer() -> Result<()> {
                 ),
             ] {
                 let made_by = format!(":made/{form}{at}");
-                let claim = format!("(claim ({made_by} integer) :xyz.made/{form}{at})");
+                let claim = format!("(concept {made_by} :the xyz.made/{form}{at} :as integer)");
                 let (_, refusal) = submitted(&mut notebook, &format!("{claim} {rule}")).await?;
                 let read = format!("(select (?p {made_by} {made}))");
                 let (rows, _) = submitted(&mut notebook, &read).await?;

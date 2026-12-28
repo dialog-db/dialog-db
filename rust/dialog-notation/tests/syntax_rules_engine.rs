@@ -773,7 +773,7 @@ async fn a_form_comes_to_a_claim_and_a_deduction() -> Result<()> {
     let rules = r#"
 (assert (?f :syntax-deduction* `(assert ?head ?premise)) @name :app.kept/deduce
   (?f :syntax-form `(app/kept ?relation ?head ?premise)))
-(assert (?f :syntax-concept* `(claim (?relation any))) @name :app.kept/claim
+(assert (?f :syntax-concept* `(concept ?relation :the xyz.item/seen :as any)) @name :app.kept/claim
   (?f :syntax-form `(app/kept ?relation ?head ?premise)))"#;
     let mut expanded = expanded(
         rules,
@@ -785,7 +785,7 @@ async fn a_form_comes_to_a_claim_and_a_deduction() -> Result<()> {
     assert_eq!(
         texts,
         [
-            "(claim (:item/seen any))",
+            "(concept :item/seen :the xyz.item/seen :as any)",
             "(assert (?i :item/seen true) (?i :item/tag* ?t))"
         ]
     );
@@ -1339,7 +1339,7 @@ async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
     Ok(())
 }
 
-/// A premise of an `effect` is expanded once the effect is its core
+/// A premise of a `rule` is expanded once the effect is its core
 /// form, as the expander before did, and one of a `select` where it stands.
 /// A form inside any other form that is no core form is left alone.
 #[dialog_common::test]
@@ -1350,7 +1350,7 @@ async fn a_core_form_and_a_select_are_looked_into() -> Result<()> {
                 (app/open ?todo) (assert (?todo :todo/done true)))";
     let made = one(rules, form).await?;
     // The form stays as its author spelled it, the form inside expanded.
-    assert_eq!(made.applies(), Some("effect"), "{made}");
+    assert_eq!(made.applies(), Some("rule"), "{made}");
     let [when, _, assert, _] = sets(&made)?;
     assert_eq!(
         when,

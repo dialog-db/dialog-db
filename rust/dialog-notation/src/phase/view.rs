@@ -41,7 +41,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::syntax::{CONCEPT, Parameters, Syntax};
+use crate::syntax::{Parameters, Syntax, WHILE};
 use crate::written::{Path, Segment};
 
 use super::claim::{Claim, Relations, Type};
@@ -86,7 +86,7 @@ impl Macro for Html {
         let word = match operand.premised() {
             true => "assert",
             // An `assert` of a head alone is a write.
-            false => CONCEPT,
+            false => WHILE,
         };
         Ok(Syntax::Application(
             Box::new(Syntax::Reference(word.into())),
@@ -3325,7 +3325,7 @@ fn posted(
         }
         if claimed.is_empty() {
             refused.push(at(Error::Refused(format!(
-                ":on{} posts {}, which is no claim in the channel: a page posts a claim in the \
+                ":on{} posts {}, which is no concept in the channel: a page posts a concept in the \
                  channel by its `!` name, `(concept :{bare} :the … :as {{…}})` sent as `(:{bare}! {{…}})`",
                 event.kind,
                 command,

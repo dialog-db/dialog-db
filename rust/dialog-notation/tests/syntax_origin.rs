@@ -299,7 +299,7 @@ async fn every_kind_of_conclusion_has_an_origin_that_says_its_relation() -> Resu
     let text = r#"
 (assert (?f :syntax-expansion* `(app/made ?x)) @name :app/expand
   (?f :syntax-form `(app/expand ?x)))
-(assert (?f :syntax-concept* `(claim (?name text) ?the)) @name :app/claim
+(assert (?f :syntax-concept* `(concept ?name :the ?the :as text)) @name :app/claim
   (?f :syntax-form `(app/text ?name ?the)))
 (assert (?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}})) @name :app/induce
   (?f :syntax-form `(app/when ?when ?then)))
@@ -314,7 +314,7 @@ async fn every_kind_of_conclusion_has_an_origin_that_says_its_relation() -> Resu
 "#;
     let forms = [
         "(app/expand 1)",
-        "(app/text :item/name :demo.item/name)",
+        "(app/text :item/name demo.item/name)",
         "(app/when (?i :item/name ?n) (?i :item/label ?n))",
         "(app/no 1)",
         "(app/old 1)",
@@ -1132,7 +1132,7 @@ async fn two_rules_that_differ_are_warned_of_and_nothing_else_is() -> Result<()>
             "a claim and a deduction",
             format!(
                 "{}\n{}",
-                rule("a", "claim", "`(claim (:a/one any))"),
+                rule("a", "claim", "`(concept :a/one :the xyz.a/one :as any)"),
                 rule("b", "deduction", "`(assert (?t :a/two true) (?t :a/one _))")
             ),
             1,

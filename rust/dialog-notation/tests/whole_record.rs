@@ -247,7 +247,7 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
             panic!("{program}: {said}");
         };
         let (claim, beside): (Vec<&str>, Vec<&str>) =
-            more.iter().partition(|part| part.starts_with("(claim"));
+            more.iter().partition(|part| part.starts_with("(concept"));
         let mut by_name = concluded(
             &format!(
                 "{definitions} (assert (?x :{out} {as_written}) {} {})",
@@ -640,10 +640,13 @@ fn it_takes_a_whole_record_exactly_where_every_one_fits() -> Result<()> {
         format!("{{{}}}", members.join(" "))
     };
     let judged = |sources: &[[Written; 2]], target: &[Written; 2]| -> Result<()> {
-        let mut text = format!("(claim (:out/z* {}) :xyz.out/z)", form(target));
+        let mut text = format!("(concept :out/z :the xyz.out/z :as {})", form(target));
         let mut premises = String::new();
         for (at, source) in sources.iter().enumerate() {
-            text += &format!(" (claim (:in/z{at}* {}) :xyz.in/z{at})", form(source));
+            text += &format!(
+                " (concept :in/z{at} :the xyz.in/z{at} :as {})",
+                form(source)
+            );
             premises += &format!(" (?t :in/z{at}* ?v)");
         }
         text += &format!(" (deduce {{:when #{{{premises}}} :assert #{{(?t :out/z* ?v)}}}})");

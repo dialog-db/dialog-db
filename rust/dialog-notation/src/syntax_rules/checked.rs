@@ -111,7 +111,7 @@ pub async fn check_written<E: Reader>(
     // Each says what its names mean, as it does where it is stored.
     let known = relations(analyzer, &trees);
     let theirs = theirs.iter().map(|tree| match tree.applies() {
-        Some("claim") => Ok(tree.clone()),
+        Some("concept") => Ok(tree.clone()),
         _ => saying_names(&one_spelling(tree)?, &known),
     });
     let theirs = theirs.collect::<Result<Vec<_>, _>>()?;
@@ -304,7 +304,7 @@ async fn check_drawn<E: Reader>(
     env: &E,
     by: By,
 ) -> Result<Checked, Error> {
-    let asks = |tree: &Syntax| !matches!(tree.applies(), Some("claim" | "retract"));
+    let asks = |tree: &Syntax| !matches!(tree.applies(), Some("concept" | "retract"));
     let StoredRules::Of(branch) = from_branch else {
         return check_as(analyzer, from_branch, parsed, env, by).await;
     };
@@ -635,7 +635,7 @@ impl Own {
         let known = relations(analyzer, &standing);
         let claims: Vec<Syntax> = standing
             .into_iter()
-            .filter(|tree| tree.applies() == Some("claim"))
+            .filter(|tree| tree.applies() == Some("concept"))
             .collect();
         let beside: Vec<Syntax> = (place.iter().filter(|at| !about.contains(at)))
             .map(|at| trees[*at].bare().clone())
@@ -716,7 +716,6 @@ impl Expansion {
         });
         let mut said = Vec::new();
         for (at, rule) in own {
-            said.extend(compiler::older_word(&trees[*at], *at));
             if let Some(why) = aside(rule.entity()) {
                 said.push(Diagnostic::refused(
                     Some(trees[*at].clone()),
@@ -777,7 +776,7 @@ pub(crate) fn relations(analyzer: &Analyzer, trees: &[Syntax]) -> Relations {
     let mut relations = analyzer.relations().clone();
     trees
         .iter()
-        .filter(|tree| tree.applies() == Some("claim"))
+        .filter(|tree| tree.applies() == Some("concept"))
         // One misspelled is refused where it is read as the document's.
         .filter_map(|tree| Claim::marked(tree).ok())
         .for_each(|(claim, _)| relations.declare(claim));
@@ -916,7 +915,7 @@ fn parted(trees: &[Syntax]) -> Parted {
     let mut from = Vec::new();
     let mut others = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
-        let claims = (tree.applies() == Some("claim"))
+        let claims = (tree.applies() == Some("concept"))
             .then(|| claimed(tree))
             .flatten()
             .map(|relation| relation.trim_end_matches('*'));
@@ -1168,16 +1167,6 @@ fn compiled(
         written_at(again);
         written_at(first);
     }
-    // The older word in what a rule made is the template's, which whoever
-    // uses the rule did not write.
-    checked.diagnostics.retain(|diagnostic| {
-        let Some(Segment::Item(at)) = diagnostic.path.first() else {
-            return true;
-        };
-        matches!(origin.get(*at), None | Some((_, true)))
-            || compiler::older_word(&made[*at], *at)
-                .is_none_or(|older| older.message != diagnostic.message)
-    });
     for diagnostic in &mut checked.diagnostics {
         let Some(Segment::Item(at)) = diagnostic.path.first().cloned() else {
             continue;
@@ -1599,7 +1588,7 @@ fn is_definition(form: &Syntax, words: &phase::Words) -> bool {
         return parts.iter().any(|part| is_definition(part, words));
     }
     match form.word() {
-        Some("deduce" | "deduce*" | "induce" | "effect" | WHILE | "claim") => true,
+        Some("deduce" | "deduce*" | "induce" | "rule" | WHILE | "concept") => true,
         Some(word) if words.builtins().any(|own| own == word) => {
             let made = words.steps(form).ok();
             let made = made.and_then(|mut steps| steps.pop());

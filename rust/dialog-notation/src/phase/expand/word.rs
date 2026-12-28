@@ -1,4 +1,4 @@
-//! Dialog's own written forms, `assert` with premises, `effect` and
+//! Dialog's own written forms, `assert` with premises, `rule` and
 //! `deduce`, each expanded by Rust: one module a word, one function a
 //! step.
 //!
@@ -9,7 +9,7 @@
 //! | word | what keeps it from being a rule about syntax |
 //! |---|---|
 //! | `assert` with premises | A rule about syntax is itself written as one, or as a `deduce`, so one of the two is expanded before any rule is there to do it. A rule gives the `deduce` and no claim, and a relation with no claim is refused, `Undeclared`. Its two electors, `(max ?rank)` and `(min ?rank)` in a head, name relations by a hash of the one it concludes, which no rule computes ([#1413](https://github.com/dialog-db/dialog-db/issues/1413)). |
-//! | `effect` | A rule for it is written and passes, but for the engine evaluating alone, which does not read a gathered set beside the other members of a set. |
+//! | `rule` | A rule for it is written and passes, but for the engine evaluating alone, which does not read a gathered set beside the other members of a set. |
 //! | `deduce` with its head first, `deduce*` | They are refused ([#1625](https://github.com/dialog-db/dialog-db/issues/1625)). |
 //! | `view/html` | It checks a tree of any depth, which no rule does ([#1238](https://github.com/dialog-db/dialog-db/issues/1238)): a [`Macro`](super::Macro), in `phase/view.rs`. |
 //!
@@ -24,7 +24,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::Error;
-use crate::syntax::{CONCEPT, Parameters, Syntax, WHILE, numbered};
+use crate::syntax::{Parameters, Syntax, WHILE, numbered};
 
 use super::super::member_key;
 use super::is_shaped;
@@ -66,12 +66,12 @@ const WORDS: [(&str, Expand); 4] = [
     (WHILE, conclude::expand),
     ("deduce", deduce::expand),
     ("deduce*", deduce::expand),
-    ("effect", effect::expand),
+    ("rule", effect::expand),
 ];
 
-/// Whether `word` is one of [`WORDS`], or the older word of one.
+/// Whether `word` is one of [`WORDS`].
 pub(super) fn is_word(word: &str) -> bool {
-    word == CONCEPT || WORDS.iter().any(|(own, _)| *own == word)
+    WORDS.iter().any(|(own, _)| *own == word)
 }
 
 /// What the word `form` applies makes of it in one step; `None` where it

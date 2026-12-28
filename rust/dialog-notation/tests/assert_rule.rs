@@ -1,8 +1,5 @@
-//! older-rule-word: both words are written here on purpose.
-//!
 //! `(assert HEAD premise…)` concludes its head while its premises hold, and
-//! `(assert FACT)` stores the fact until it is retracted. The older word of
-//! the first, `concept`, is the same rule.
+//! `(assert FACT)` stores the fact until it is retracted.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -78,30 +75,6 @@ fn warnings(text: &str) -> Result<Vec<String>> {
 
 async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
     Ok(notebook.submit(select).await?.0)
-}
-
-/// Both words are one rule, stored under one entity: a relation of one
-/// value, a record, an election, a relation written in full, and a value
-/// bound to a list.
-#[dialog_common::test]
-fn it_is_one_rule_under_either_word() -> Result<()> {
-    for rule in [
-        OPEN,
-        "(assert (?item :grocery/open ?name) :description \"To buy.\"
-           (?item :grocery/name ?name))",
-        "(assert (?item :grocery/card {:name ?name}) (?item :grocery/name ?name))",
-        "(assert (?item :grocery/top {:tag (max ?tag)}) (?item :grocery/tag* ?tag))",
-        "(assert (?item :app.shelf/label ?name) (?item :grocery/name ?name))",
-        "(assert (?item :grocery/page {:html ?page})
-           (?item :grocery/name ?name)
-           (?page = [:p ?name]))",
-    ] {
-        let older = rule.replacen("(assert ", "(concept ", 1);
-        assert!(older.starts_with("(concept "));
-        assert_eq!(rules(rule)?, rules(&older)?, "{rule}");
-    }
-    assert!(!rules(OPEN)?.is_empty());
-    Ok(())
 }
 
 /// What is concluded holds while the premises do, and comes back with them.
@@ -198,57 +171,9 @@ async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
     );
     let error = refused("(assert (?item :grocery/top {:name ?n}) (?item :grocery/name ?n))")?;
     assert!(
-        matches!(&error, Error::Refused(why) if why.contains("no claim of `:grocery/top` with its record")),
+        matches!(&error, Error::Refused(why) if why.contains("no concept of `:grocery/top` with its record")),
         "{error:?}"
     );
-    Ok(())
-}
-
-/// `concept` is warned of, once a form, where it is written on its own and in
-/// the template of a macro. `assert` is not.
-#[dialog_common::test]
-async fn it_warns_of_the_older_word() -> Result<()> {
-    let template = "(assert (?f :syntax-expansion* `(assert (?i :grocery/open ?n)
-                      (?i :grocery/name ?n)))
-                    (?f :syntax-form `(app/open)))";
-    for (text, older) in [
-        (OPEN.to_string(), false),
-        (template.to_string(), false),
-        (OPEN.replace("(assert ", "(concept "), true),
-        (template.replace("`(assert ", "`(concept "), true),
-        (template.replace("(assert ", "(concept "), true),
-    ] {
-        let mut notebook = Notebook::open().await?;
-        notebook.submit(CLAIMS).await?;
-        let (_, said) = notebook.submit(&text).await?;
-        let said: Vec<&str> = said.iter().map(|said| said.message.as_str()).collect();
-        match older {
-            false => assert!(said.is_empty(), "{text}: {said:?}"),
-            true => assert!(
-                matches!(said.as_slice(), [one] if one.starts_with("`concept` is the older word")),
-                "{text}: {said:?}"
-            ),
-        }
-    }
-    Ok(())
-}
-
-/// A stored macro whose template writes `concept` is not warned of where it is
-/// used: whoever uses it did not write it.
-#[dialog_common::test]
-async fn it_warns_of_the_older_word_where_it_is_written() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(CLAIMS).await?;
-    let (_, said) = notebook
-        .submit(
-            "(assert (?f :syntax-expansion* `(concept (?i :grocery/open ?n)
-                       (?i :grocery/name ?n)))
-               (?f :syntax-form `(app/open)))",
-        )
-        .await?;
-    assert_eq!(said.len(), 1, "{said:?}");
-    let (_, said) = notebook.submit("(app/open)").await?;
-    assert!(said.is_empty(), "{said:?}");
     Ok(())
 }
 

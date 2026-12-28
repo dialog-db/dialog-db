@@ -170,7 +170,7 @@ fn concluded(core: &Core) -> impl Iterator<Item = &Syntax> {
 /// The names the claims in `node` are of, with no star: those a template
 /// makes.
 fn claims_made(node: &Syntax, made: &mut BTreeSet<String>) {
-    if node.applies() == Some("claim")
+    if node.applies() == Some("concept")
         && let Some(name) = phase::claim::claimed(node)
     {
         made.insert(unstarred(name).0.to_string());
@@ -300,7 +300,7 @@ impl Named {
                     body.iter().for_each(|part| self.form(part, false));
                 }
             }
-            Some("effect" | "assert" | "retract" | "unless" | "select") => {
+            Some("rule" | "assert" | "retract" | "unless" | "select") => {
                 items.iter().for_each(|part| self.form(part, false));
             }
             Some("deduce" | "induce") => {
@@ -313,7 +313,7 @@ impl Named {
                     .chain(sides)
                     .for_each(|part| self.form(part, false));
             }
-            Some("claim") | None => {}
+            Some("concept") | None => {}
             Some(_) => self.may_claim |= outermost,
         }
     }
@@ -399,7 +399,7 @@ pub(super) fn said(core: &Core) -> Result<Option<Vec<Claim>>, Error> {
     };
     let claims = phase::members(names).ok_or_else(|| {
         Error::Refused(format!(
-            "`:{NAMES}` {names}: it is the set of the claims of the names a rule's templates \
+            "`:{NAMES}` {names}: it is the set of the concepts of the names a rule's templates \
              write, `#{{(concept :app/greeting :the demo.app/greeting :as text)}}`"
         ))
     })?;
@@ -419,7 +419,7 @@ pub(super) fn said(core: &Core) -> Result<Option<Vec<Claim>>, Error> {
 
 /// `claims` as a rule about syntax says them ([`said`]).
 pub(super) fn form(claims: &[Claim]) -> Syntax {
-    phase::set(claims.iter().map(|claim| claim.form.clone()).collect())
+    phase::set(claims.iter().map(Claim::unstarred).collect())
 }
 
 /// `claims` as they are stored with the rule.
@@ -443,22 +443,23 @@ pub(super) fn read(names: &Names) -> Result<Vec<Claim>, Error> {
         for held in held {
             let unread = || {
                 Error::Refused(format!(
-                    "what it says the name `:{name}` means is no claim this release reads"
+                    "what it says the name `:{name}` means is no concept this release reads"
                 ))
             };
             let claim = of(name, held)
-                .and_then(|form| Claim::marked(&form).ok())
+                .and_then(|form| Claim::held(&form).ok())
                 .map(|(claim, _)| claim)
                 .ok_or_else(unread)?;
             // One claim is written in one way, and is one line to write.
-            let line = crate::parse(&claim.form.to_string()).map_err(|_| unread())?;
+            let line = crate::parse(&claim.unstarred().to_string()).map_err(|_| unread())?;
             let [line] = line.as_slice() else {
                 return Err(unread());
             };
-            let again = Claim::marked(line)
-                .ok()
-                .and_then(|(line, _)| claimed(&line).ok());
-            if again.as_ref() != Some(held) {
+            // It is held for one of the names it gives, with a star or without.
+            let again = Claim::marked(line).is_ok_and(|(line, _)| {
+                (line.names().iter()).any(|name| claimed(name).is_ok_and(|name| name == *held))
+            });
+            if !again {
                 return Err(unread());
             }
             claims.push(claim);
@@ -507,7 +508,7 @@ fn of(name: &str, held: &Claimed) -> Option<Syntax> {
     );
     let the = held.the.as_str();
     let the = phase::keyword(the.strip_prefix('/').unwrap_or(the));
-    Some(phase::apply("claim", vec![head, the]))
+    Some(phase::apply("concept", vec![head, the]))
 }
 
 /// `kind` as plain data.
@@ -885,7 +886,7 @@ impl Meanings {
                     .map(|claim| format!("`{}`", phase::claim::spelled(&claim.form)))
                     .collect();
                 others.push(format!(
-                    "`:{plain}` is what the author of the macro claims, {}",
+                    "`:{plain}` is what the author of the macro declares, {}",
                     claims.join(" and ")
                 ));
             }
@@ -942,7 +943,7 @@ impl Meanings {
                     Syntax::Reference(word) => Some(word.as_str()),
                     _ => None,
                 };
-                if matches!(word, Some(QUOTE | QUASIQUOTE | "claim")) {
+                if matches!(word, Some(QUOTE | QUASIQUOTE | "concept")) {
                     return self.shown(form);
                 }
                 // A handler's send has the parts of its record as its own.
@@ -976,7 +977,7 @@ impl Meanings {
                 let mut items: Vec<Syntax> = Vec::with_capacity(operand.items.len());
                 for (at, item) in operand.items.iter().enumerate() {
                     // What an effect is triggered by, and what `:on` names.
-                    let trigger = (at == 0 && word == Some("effect"))
+                    let trigger = (at == 0 && word == Some("rule"))
                         || (at
                             .checked_sub(1)
                             .and_then(|before| operand.items.get(before)))
@@ -1040,7 +1041,7 @@ impl Meanings {
                 let form = renamed(&claim.form, &mut |of| {
                     (of == claim.name).then(|| name.clone())
                 });
-                Claim::marked(&form).ok().map(|(claim, _)| claim)
+                Claim::held(&form).ok().map(|(claim, _)| claim)
             })
         })
     }

@@ -321,7 +321,7 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
     let branch = repo.branch("main").open().perform(&operator).await?;
     let claims: String = RULES
         .lines()
-        .filter(|line| line.starts_with("(claim"))
+        .filter(|line| line.starts_with("(concept"))
         .map(|line| format!("{line}\n"))
         .collect();
     let mut analyzer = Analyzer::new()?;

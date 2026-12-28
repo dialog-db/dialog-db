@@ -14,6 +14,46 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: `claim` is `concept`, `effect` is `rule`, and the older words are gone
+
+For [#2130](https://github.com/dialog-db/dialog-db/issues/2130).
+
+```clj
+(concept :todo/title :the app.todo/title :as text)
+(concept :todo/seen :the app.todo/seen :as boolean)
+(concept :todo/see :the app.todo/see :as {:item entity})
+
+(rule (_ :todo/see! {:item ?item})
+  (?item :todo/title _)
+  (assert (?item :todo/seen true)))
+```
+
+A `concept` declares a relation: its short name, the attribute its facts are kept
+under and the type of its value. A `rule` writes when what it reads comes to hold,
+its parts in any order. What holds only while its premises do is `(assert HEAD
+premise…)`, as before.
+
+What this changes for you:
+
+- **Refused**, as any word that is none: `(claim …)`, `(effect …)`, and
+  `(concept (?t :a/b ?x) premise…)`, the older word for `(assert HEAD premise…)`.
+- An effect is taken back by `(retract (rule :todo/see! @name :app.todo/sees))`.
+- **Refused** as well are the older spellings of a claim: its name applied to its
+  type, `(claim (:todo/title text) :app.todo/title)`, a star on its name, and a
+  keyword after `:the`. A use still says the star, `:todo/tag*`.
+- A macro gives a concept with `:syntax-concept*`, before `:syntax-claim*`.
+- The codes `claim-layer` and `bang-claim` are `concept-layer` and `bang-concept`,
+  and `claimless-concept` is `undeclared-conclusion`.
+- `python3 scripts/rename-words.py PATH…` rewrites documents, and the notation in
+  programs and in Markdown. It rewrites the older spellings too and lists what it
+  leaves. It may be run again.
+- `claim-one`, `claim-many`, `claim-max` and `claim-min` stay, and so do the names
+  of the Rust API.
+
+Why: "concept" was the word for two things, and "claim" named neither what it
+declares nor what it is for. An `effect` in most languages is what a program does to
+the world, and here it is a rule.
+
 ### Breaking: a count where a row stands is refused
 
 For [#2097](https://github.com/dialog-db/dialog-db/issues/2097).
@@ -20723,6 +20763,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **The renamed words** (#2130). A fact, a rule and an effect that an unreleased build
+  stored go on working: none holds the word. A macro keeps its template as it was
+  written. One that writes an older word is refused where it is used, and one that
+  gave a claim gives nothing: define it again, and retract the old one. Short names
+  are kept under `dialog.concept/value` and no longer `dialog.claim/value`, so apply
+  a document that declares them again. No release has stored either, and nothing is
+  rewritten.
 - **A record with a member such as `Bad` or `tags*`** that an older release or
   a peer stored is kept and read as before; nothing is rewritten. No claim of
   this release can declare the member, so it is read through a claim typed

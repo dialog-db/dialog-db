@@ -332,8 +332,9 @@ async fn it_answers_of_a_member_what_it_answers_of_a_plain_value() -> Result<()>
                         let head = if read.contains("?v") { "?v" } else { "1" };
                         notebook
                             .submit(&format!(
-                                "(concept {out} :the xyz.o/{}{at} :as any)
+                                "(concept {} :the xyz.o/{}{at} :as any)
                                  (assert (?x {out} {head}) {read})",
+                                out.trim_end_matches('*'),
                                 &relation[3..4]
                             ))
                             .await?;

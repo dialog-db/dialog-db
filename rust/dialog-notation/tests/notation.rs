@@ -1697,7 +1697,7 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Result<()> {
     let kind = "(deduce {:when #{(?form :syntax-form `(app/memo-kind ?name))}
-                 :assert #{(?form :syntax-expansion* `(claim (?name {:text text}) :xyz.memo/note))
+                 :assert #{(?form :syntax-expansion* `(concept ?name :the xyz.memo/note :as {:text text}))
                            (?form :syntax-expansion* `(assert (?t ?name {:text ?x}) (?t :memo/text ?x)))}} @name :app/memo-kind)";
     let rule = "(assert (?t :out/v ?x) (?t :memo/note {:text ?x}))";
     let declare = "(app/memo-kind :memo/note)";
@@ -3229,7 +3229,7 @@ async fn it_holds_a_symbol_with_no_domain_as_a_value_and_not_as_an_attribute() -
     );
 
     let claim = notebook
-        .submit(r#"(claim (:form/text text) /text)"#)
+        .submit(r#"(concept :form/text :the /text :as text)"#)
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(matches!(claim, Err(Ok(Error::Refused(_)))));
@@ -3753,10 +3753,10 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
             "xyz.t/9name",
         ),
         (
-            "(claim (:t/name text) :xyz.t/caf\u{e9})",
+            "(concept :t/name :the xyz.t/caf\u{e9} :as text)",
             "invalid relation \"xyz.t/caf\u{e9}\": name must contain only lowercase letters, \
              digits, or hyphens",
-            ":xyz.t/caf\u{e9}",
+            "xyz.t/caf\u{e9}",
         ),
         (
             "(concept :t/name :the xyz.t/name/more :as text)",
@@ -4964,7 +4964,7 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
     let beside = |kind: &str, other: &str| {
         format!(
             "(deduce {{:when #{{(?form :syntax-form `(app/mc ?n ?f ?a))}}
-                       :assert #{{(?form :syntax-expansion* `(claim (?n {kind}) ?f)) (?form :syntax-expansion* `{other})}}}} @name :app/mc)
+                       :assert #{{(?form :syntax-expansion* `(concept ?n :the ?f :as {kind})) (?form :syntax-expansion* `{other})}}}} @name :app/mc)
              (app/mc :k/c :xyz.k/c :k/a)"
         )
     };
@@ -5423,7 +5423,7 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
          (concept :k/b :the xyz.k/b :as natural)
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
-                  :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
+                  :assert #{(?form :syntax-expansion* `(concept ?n :the ?f :as {:x natural}))
                             (?form :syntax-expansion* `(assert (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
     const CONCEPT: &str = "(concept :k/a :the xyz.k/a :as {:x natural})
                            (assert (?t :k/a {:x ?x}) (?t :c/k ?x))";
@@ -5467,7 +5467,7 @@ async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() 
          (concept :k/b :the xyz.k/b :as natural)
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
-                  :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
+                  :assert #{(?form :syntax-expansion* `(concept ?n :the ?f :as {:x natural}))
                             (?form :syntax-expansion* `(assert (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
     const CONCEPT: &str = "(assert (?t :k/a {:y ?x}) (?t :c/k ?x))";
     const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
@@ -5952,7 +5952,7 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
          (concept :k/c :the xyz.k/c :as natural)
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
-                  :assert #{(?form :syntax-expansion* `(claim (?n {:html any}) ?f))
+                  :assert #{(?form :syntax-expansion* `(concept ?n :the ?f :as {:html any}))
                             (?form :syntax-expansion* `(assert (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
     const VIEW: &str = "(view/html (?t :k/a [:b ?x]) (?t :c/k ?x))";
     const SELECT: &str = "(select (?t :k/a {:html ?x}))";

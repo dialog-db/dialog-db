@@ -1,4 +1,4 @@
-//! `effect`, the prelude's word for an inductive rule, called by a name
+//! `rule`, the prelude's word for an inductive rule, called by a name
 //! (target notation C4, R59 to R61). Its parts stand in any order
 //! (#2132, the maintainer, 2026-12-27):
 //!
@@ -906,7 +906,7 @@ fn an_unlabeled_induce_keeps_its_identity() -> Result<()> {
 /// that is no relation's, `Error::Unnamed`; a name that is no keyword,
 /// `Error::SaidType`; a name among its parts,
 /// `Error::NameWithin`; `:on` on a `deduce`, `Error::Untriggerable`; and
-/// an `effect` that reads or writes nothing, the prelude's refusal,
+/// a `rule` that reads or writes nothing, the prelude's refusal,
 /// `Error::Refused`, saying which.
 #[dialog_common::test]
 fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
@@ -1964,8 +1964,8 @@ const OLD_FLIP_RULE: &str = "rule:5Yc3H89oncAAuyNzMrxVmzCQMXuAYjHiBQf4LzukAYoC";
 
 /// A top-level `retract` or `retract*` with premises, with or without
 /// `:name` and `:on`, and one a document's own rule about syntax writes, is
-/// refused at the check, `Error::PremisedWrite`, saying to write an
-/// `effect`; a document holding one is refused whole and writes nothing. An
+/// refused at the check, `Error::PremisedWrite`, saying to write a
+/// `rule`; a document holding one is refused whole and writes nothing. An
 /// `assert` with premises is a rule (`assert_rule.rs`).
 #[dialog_common::test]
 async fn a_premised_top_level_retract_is_refused_at_the_check() -> Result<()> {
@@ -1998,7 +1998,7 @@ async fn a_premised_top_level_retract_is_refused_at_the_check() -> Result<()> {
             matches!(&refused, Error::PremisedWrite(form) if form.starts_with(word)),
             "{text}: {refused:?}"
         );
-        assert!(refused.to_string().contains("(effect "), "{refused}");
+        assert!(refused.to_string().contains("(rule "), "{refused}");
     }
     let (operator, branch) = volatile().await?;
     let mut desk = Desk::new(operator, branch)?;

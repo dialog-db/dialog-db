@@ -455,7 +455,7 @@ fn stray(traced: &Traced, words: &Words) -> Option<crate::Error> {
 /// The claims a declaration expands to. A concept also expands to a rule,
 /// so its inferred relation is handled separately by `infer`.
 fn claims(tree: &Syntax, words: &Words) -> Vec<Syntax> {
-    if tree.applies() == Some("claim") {
+    if tree.applies() == Some("concept") {
         return vec![tree.clone()];
     }
     let Ok(steps) = words.steps(tree) else {
@@ -465,7 +465,7 @@ fn claims(tree: &Syntax, words: &Words) -> Vec<Syntax> {
         return Vec::new();
     };
     let forms = forms_of(&last.form);
-    if forms.iter().all(|form| form.applies() == Some("claim")) {
+    if forms.iter().all(|form| form.applies() == Some("concept")) {
         forms
     } else {
         Vec::new()
@@ -918,8 +918,8 @@ fn declare_concept(
                 ),
             };
             Err(crate::Error::Refused(format!(
-                "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
-                 declared: declare a claim for it, `{claim}`{in_full}"
+                "{tree} derives `:{name}`, and no concept of `:{name}` with its record is \
+                 declared: declare a concept for it, `{claim}`{in_full}"
             )))
         }
     }
@@ -1115,7 +1115,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     if folding {
         for tree in &trees {
             for claim in claims(tree, words) {
-                if let Ok(claim) = Claim::read(&claim) {
+                if let Ok((claim, _)) = Claim::held(&claim) {
                     declared.declare(claim);
                 }
             }
@@ -1156,7 +1156,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                     relations.answer_fold(fold, domain, name);
                 }
                 for claim in &lifted.claims {
-                    match (Claim::read(claim), &fold) {
+                    // A fold's relation has the one name it is declared by,
+                    // which a document's claim is not written with.
+                    match (Claim::held(claim).map(|(claim, _)| claim), &fold) {
                         (Ok(claim), Some(fold)) if lifted.transient => {
                             relations.declare_transient(claim, fold.clone())
                         }
@@ -1327,7 +1329,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                 let mut known = relations.clone();
                 for tree in written {
                     for claim in claims(tree, words) {
-                        if let Ok(claim) = Claim::read(&claim) {
+                        if let Ok((claim, _)) = Claim::held(&claim) {
                             known.declare(claim);
                         }
                     }
@@ -1539,7 +1541,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                     let named =
                         super::fold::named(&fold, &the, &mut claim, &mut laid, asked.as_mut())
                             .map_err(|error| (Path::new(), error))
-                            .and_then(|named| Ok((named, Claim::read(&claim)?)));
+                            .and_then(|named| Ok((named, Claim::held(&claim)?.0)));
                     match named {
                         Ok((named, claim)) => {
                             relations.declare_transient(claim, named.clone());
@@ -1603,7 +1605,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
 /// The word of an effect: `(rule head @name … premise… (assert …))`
 /// defines one (`expand/word/effect.rs`), and `(retract (rule trigger @name …))`
 /// revokes the effects stored on a trigger under a name.
-pub(crate) const EFFECT: &str = "effect";
+pub(crate) const EFFECT: &str = "rule";
 
 /// The effects `tree` revokes, `(rule trigger @name …)`, where it is
 /// their retraction, `(retract (rule trigger @name …))`, with or
@@ -1623,7 +1625,7 @@ pub(crate) fn revoking(tree: &Syntax) -> Option<&Syntax> {
 }
 
 /// The primitive form of `(retract (rule :todo/toggle! @name
-/// :app.todo/flip))`, `effect` its operand: the revoke of every effect
+/// :app.todo/flip))`, `rule` its operand: the revoke of every effect
 /// stored firing on the trigger that is called the name, or, of `@name
 /// _`, of every effect on the trigger
 /// ([`Step::Revoke`](crate::Step::Revoke)). The trigger is written as an

@@ -1157,7 +1157,7 @@ async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Re
     const BOTH: &str = "(deduce {:when #{(?form :syntax-form `(app/both ?a ?b))}
                                  :assert #{(?form :syntax-expansion* `(assert (?t ?a {:m ?y}) (?t :c/k ?y)))
                                            (?form :syntax-expansion* `(assert (?t ?b {:m ?y}) (?t :c/k ?y)))}})";
-    const FORM: &str = "(app/both :demo.k/w :demo.k/z)";
+    const FORM: &str = "(app/both demo.k/w demo.k/z)";
     const READS: [&str; 2] = [
         "(select (?x :demo.k/w {:m ?v}))",
         "(select (?x :demo.k/z {:m ?v}))",

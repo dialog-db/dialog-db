@@ -156,7 +156,7 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
                     "(concept :n/w :the app.n/w :as natural)
                      (concept :n/one :the app.n/one :as natural)
                      (concept :n/v :the app.n/v :as natural)
-                     (concept :h/i{many} :the demo.h/i :as natural)
+                     (concept :h/i :the demo.h/i :as natural)
                      (concept :h/j :the demo.h/j :as natural)
                      (concept :h/r :the demo.h/r :as natural)
                      (assert (?a :h/i{many} ?x) (?a :n/{weight} ?x) (?a :n/v* (option ?y)))
@@ -168,7 +168,7 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
         }
     }
     for program in programs {
-        let many = if program.contains("(concept :h/i* ") {
+        let many = if program.contains("(assert (?a :h/i* ") {
             "*"
         } else {
             ""

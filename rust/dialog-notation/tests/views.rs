@@ -69,7 +69,7 @@ fn uses(resolved: &phase::Resolved) -> Vec<String> {
                 .to_string()
                 .split_whitespace()
                 .map(|word| match word.split_once(':') {
-                    Some((kind @ ("claim" | "concept"), _)) => format!("{kind}:‹›"),
+                    Some((kind @ ("concept" | "inferred"), _)) => format!("{kind}:‹›"),
                     _ => word.to_string(),
                 })
                 .collect::<Vec<_>>()
@@ -155,8 +155,8 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     assert_eq!(
         uses(&resolved),
         [
-            "{:name :grocery/item :refers claim:‹› :produced [:when 0]}",
-            "{:name :grocery/row :refers claim:‹› :produced [:assert 0]}",
+            "{:name :grocery/item :refers concept:‹› :produced [:when 0]}",
+            "{:name :grocery/row :refers concept:‹› :produced [:assert 0]}",
         ]
     );
     // The primitive form reads back as itself.
@@ -205,7 +205,7 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Result<()> {
     let claims: String = phase::read(GROCERY)?
         .iter()
-        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
+        .filter(|form| matches!(form.applies(), Some("concept" | "command")))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
@@ -481,7 +481,7 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
     assert!(
         uses(&after)
             .iter()
-            .any(|used| used.starts_with("{:name :grocery/check! :refers claim:‹›")),
+            .any(|used| used.starts_with("{:name :grocery/check! :refers concept:‹›")),
         "{:?}",
         uses(&after)
     );
@@ -618,7 +618,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
     );
     let claims: String = phase::read(&format!("{GROCERY}\n{MORE}"))?
         .iter()
-        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
+        .filter(|form| matches!(form.applies(), Some("concept" | "command")))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");

@@ -335,7 +335,7 @@ fn typed(key: &str, node: &Syntax, claims: bool) -> Result<Value, Error> {
     if key == "name" && claims && called(&is).is_some_and(|name| !short(&name)) {
         return Err(Error::SaidType(
             key.to_string(),
-            "a short name on a claim, with no `*` and no `!`, `@name :todo/title`",
+            "a short name on a concept, with no `*` and no `!`, `@name :todo/title`",
             node.to_string(),
         ));
     }

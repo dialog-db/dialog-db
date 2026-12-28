@@ -16,9 +16,8 @@ use dialog_notation::{Analyzer, Error};
 mod session;
 use session::Notebook;
 
-/// The claim, and the same with the star claims had before.
+/// The claim: its name has no star, and a use may give it one.
 const CLAIM: &str = "(concept :grocery/tag :the demo.grocery/tag :as text)";
-const STARRED: &str = "(concept :grocery/tag* :the demo.grocery/tag :as text)";
 
 /// Every value of `item:1`, and the one elected.
 const ALL: &str = "(select (item:1 :grocery/tag* ?tag))";
@@ -57,20 +56,16 @@ fn refusal(text: &str) -> Result<Option<Error>> {
 /// The claim is of both names whichever it is written with, once or twice,
 /// in one document or in two.
 #[dialog_common::test]
-async fn it_reads_both_names_of_one_claim_however_it_is_written() -> Result<()> {
+async fn it_reads_both_names_of_one_claim() -> Result<()> {
     for documents in [
         vec![CLAIM.to_string()],
-        vec![STARRED.to_string()],
-        vec![format!("{CLAIM} {STARRED}")],
-        vec![STARRED.to_string(), CLAIM.to_string()],
-        // (older-claim-spelling)
-        vec!["(claim (:grocery/tag* text) :demo.grocery/tag)".to_string()],
+        vec![format!("{CLAIM} {CLAIM}")],
+        vec![CLAIM.to_string(), CLAIM.to_string()],
     ] {
         let mut notebook = Notebook::open().await?;
         for document in &documents {
             let (_, said) = notebook.submit(document).await?;
-            // A star in the claim is an older way to write it, and is warned of.
-            assert_eq!(said.is_empty(), document == CLAIM, "{document}: {said:?}");
+            assert!(said.is_empty(), "{document}: {said:?}");
         }
         for tag in ["dairy", "organic"] {
             notebook
@@ -83,11 +78,11 @@ async fn it_reads_both_names_of_one_claim_however_it_is_written() -> Result<()> 
     Ok(())
 }
 
-/// The two names are of one relation: a claim of either under another
-/// attribute than the other has is refused where it is written.
+/// The two names are of one relation: a second claim of it under
+/// another attribute is refused where it is written.
 #[dialog_common::test]
 fn it_refuses_the_two_names_as_two_relations() -> Result<()> {
-    let other = "(concept :grocery/tag* :the demo.grocery/label :as text)";
+    let other = "(concept :grocery/tag :the demo.grocery/label :as text)";
     let refused = refusal(&format!("{CLAIM} {other}"))?;
     assert!(
         matches!(&refused, Some(Error::Supplants(..))),
@@ -409,7 +404,7 @@ async fn it_retracts_every_number_that_reads_as_the_one_named() -> Result<()> {
 /// other.
 #[dialog_common::test]
 fn it_judges_a_definition_of_one_value_by_the_name_it_reads_through() -> Result<()> {
-    for claims in [CLAIM, STARRED] {
+    for claims in [CLAIM] {
         let claims = format!(
             "{claims} (concept :grocery/label :the demo.grocery/label :as text)
              (concept :grocery/card :the demo.grocery/card :as {{:tag text}})
@@ -434,12 +429,12 @@ fn it_judges_a_definition_of_one_value_by_the_name_it_reads_through() -> Result<
 }
 
 /// Stored rules read and write the relation by the name each was written
-/// with, and a replica that reads them back with the claim starred answers
+/// with, and a replica that reads them back with the claim answers
 /// the same.
 #[dialog_common::test]
 async fn it_keeps_what_a_stored_rule_reads_and_writes() -> Result<()> {
     let mut notebook = tagged().await?;
-    let rules = "(concept :grocery/found* :the demo.grocery/found :as text)
+    let rules = "(concept :grocery/found :the demo.grocery/found :as text)
          (concept :grocery/first :the demo.grocery/first :as text)
          (concept :grocery/set :the demo.grocery/set :as {:item entity :tag text})
          (concept :grocery/add :the demo.grocery/add :as {:item entity :tag text})
@@ -458,7 +453,7 @@ async fn it_keeps_what_a_stored_rule_reads_and_writes() -> Result<()> {
         .await?;
     assert_eq!(values(&mut notebook, found).await?, ["breakfast", "dairy"]);
     assert_eq!(values(&mut notebook, first).await?, ["breakfast"]);
-    notebook.reopen(&[STARRED, rules])?;
+    notebook.reopen(&[CLAIM, rules])?;
     notebook
         .submit(r#"(:grocery/add! {:item item:1 :tag "vegan"})"#)
         .await?;

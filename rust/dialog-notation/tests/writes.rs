@@ -303,18 +303,14 @@ fn it_refuses_a_name_among_the_parts_of_a_deduce() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_description_of_a_claim_that_is_not_text() -> Result<()> {
     for said in [":description 5", ":description", ":description :a/b"] {
-        for form in [
-            format!("(claim (:n/one text) :xyz.n/one {said})"),
-            format!("(claim (:n/one text) {{:the :xyz.n/one}} {said})"),
-        ] {
-            let error = refused(&form)?;
-            assert!(
-                matches!(&error, Some(Error::Unread(unread)) if unread == &["`:description`"]),
-                "{form}: {error:?}"
-            );
-        }
+        let form = format!("(concept :n/one :the xyz.n/one :as text {said})");
+        let error = refused(&form)?;
+        assert!(
+            matches!(&error, Some(Error::Unread(unread)) if unread == &["`:description`"]),
+            "{form}: {error:?}"
+        );
     }
-    let twice = r#"(claim (:n/one text) :xyz.n/one :description "a" :description "b")"#;
+    let twice = r#"(concept :n/one :the xyz.n/one :as text :description "a" :description "b")"#;
     let error = refused(twice)?;
     assert!(
         matches!(&error, Some(Error::Refused(said)) if said.contains("says `:description` twice")),
@@ -2004,7 +2000,7 @@ fn unmet(checked: &Checked) -> Vec<String> {
 
 /// The warning at the retraction is the one the rule is given written after
 /// it, word for word after what names the rule retracted: of a `deduce` and
-/// of an `effect`, which keeps a number written with its type, into every
+/// of a `rule`, which keeps a number written with its type, into every
 /// type of number and into text.
 #[dialog_common::test]
 async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Result<()> {

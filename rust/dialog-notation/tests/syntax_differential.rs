@@ -115,7 +115,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
     (
         "origin/every-kind",
-        "(assert (?f :syntax-concept* `(claim (?name text) ?the)) @name :app/claim
+        "(assert (?f :syntax-concept* `(concept ?name :the ?the :as text)) @name :app/claim
            (?f :syntax-form `(app/text ?name ?the)))
          (assert (?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}}))
            @name :app/induce
@@ -127,10 +127,10 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?f :syntax-form `(app/no ?x)))
          (assert (?f :syntax-warning* \"app/old is old\") @name :app/old
            (?f :syntax-form `(app/old ?x)))
-         (assert (?f :syntax-expansion* `(app/text ?x :demo.item/name)) @name :app/old-expand
+         (assert (?f :syntax-expansion* `(app/text ?x demo.item/name)) @name :app/old-expand
            (?f :syntax-form `(app/old ?x)))",
         &[
-            "(app/text :item/name :demo.item/name)",
+            "(app/text :item/name demo.item/name)",
             "(app/when (?i :item/name ?n) (?i :item/label ?n))",
             "(app/no 1)",
             "(app/old :item/name)",

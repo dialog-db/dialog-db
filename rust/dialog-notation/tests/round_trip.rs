@@ -682,7 +682,7 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
         let mut shown = 0;
         for tree in phase::read(text)?
             .iter()
-            .filter(|tree| tree.applies() == Some("claim"))
+            .filter(|tree| tree.applies() == Some("concept"))
         {
             let claim =
                 phase::Claim::read(tree).map_err(|(_, error)| anyhow!("{name}: {error}"))?;

@@ -28,7 +28,7 @@ const CLAIMS: &str = r#"
 (concept :grocery/done :the demo.grocery/done :as boolean)
 
 ; Labels. An item can have several.
-(concept :grocery/tag* :the demo.grocery/tag :as text)
+(concept :grocery/tag :the demo.grocery/tag :as text)
 
 ; How an item is shown.
 (concept :grocery/card :the demo.grocery/card
@@ -301,33 +301,32 @@ fn declared(text: &str, name: &str) -> Result<Vec<dialog_notation::phase::Claim>
     Ok(relations.claims(name).to_vec())
 }
 
-/// A claim's head is its short name applied to its value's type,
-/// `(:grocery/done boolean)`, the shape of a command's. A claim is shown
-/// back in its head, and what it shows reads as the same claim and shows
-/// back unchanged. A claim written with its members in order is shown as
-/// it was written.
+/// A claim is shown back with its parts named, and what it shows reads as the
+/// same claim and shows back unchanged, to the character.
 #[dialog_common::test]
-fn it_shows_a_claim_back_in_its_head() -> Result<()> {
+fn it_shows_a_claim_back_as_it_is_written() -> Result<()> {
     for (name, new) in CLAIM_HEADS {
         let [written] = declared(new, name)?.try_into().expect("one claim");
-        let shown = written.form.to_string();
-        assert!(shown.starts_with(&format!("(claim (:{name} ")), "{shown}");
+        let shown = written.spelled().to_string();
+        assert!(
+            shown.starts_with(&format!("(concept :{name} :the ")),
+            "{shown}"
+        );
         let [again] = declared(&shown, name)?.try_into().expect("one claim");
         assert_eq!(again, written, "{shown}");
-        assert_eq!(again.form.to_string(), shown);
+        assert_eq!(again.spelled().to_string(), shown);
     }
-    // Written in the head with its members in order, it shows back as
-    // written, to the character.
-    // (older-claim-spelling: a claim's form is kept in it.)
     let card =
-        "(claim (:grocery/card {:note (option text) :title text}) {:the :demo.grocery/card})";
-    assert_eq!(declared(card, "grocery/card")?[0].form.to_string(), card);
+        "(concept :grocery/card :the demo.grocery/card :as {:note (option text) :title text})";
+    assert_eq!(
+        declared(card, "grocery/card")?[0].spelled().to_string(),
+        card
+    );
     Ok(())
 }
 
-/// The claims [`it_shows_a_claim_back_in_its_head`] and
-/// [`it_reads_a_claim_in_the_older_head_as_the_same_claim`] read: a
-/// relation's short name and the claim in its head.
+/// The claims [`it_shows_a_claim_back_as_it_is_written`] reads: a relation's
+/// short name and its claim.
 const CLAIM_HEADS: [(&str, &str); 6] = [
     (
         "grocery/done",
@@ -351,13 +350,13 @@ const CLAIM_HEADS: [(&str, &str); 6] = [
         "(concept :todo/status :the app.todo/status :as [:todo :done])",
     ),
     (
-        "html/render*",
-        "(concept :html/render* :the app.html/render :as any)",
+        "html/render",
+        "(concept :html/render :the app.html/render :as any)",
     ),
 ];
 
 /// A claim names a short relation and keeps its facts under the
-/// attribute `:the` says: a relation named in full in its head is refused
+/// attribute `:the` says: a relation named in full is refused
 /// at the name, saying so (the maintainer, 2026-12-07: "you should not be
 /// able to claim full names is kind of the point"). Nothing is declared,
 /// and a document that writes such a claim writes nothing.

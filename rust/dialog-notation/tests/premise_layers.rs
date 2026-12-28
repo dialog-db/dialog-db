@@ -559,7 +559,7 @@ async fn it_answers_a_wide_record_several_layers_hold_once() -> Result<()> {
             }
             text += &format!(
                 "(concept :k/card :the app.k/card :as {{{types}}})\n\
-                 (concept (?t :k/card* {{{fields}}}){body})\n(concept :n/seen :the app.n/seen :as natural)\n\
+                 (assert (?t :k/card* {{{fields}}}){body})\n(concept :n/seen :the app.n/seen :as natural)\n\
                  (rule (?t :k/card* {{:f0 ?x}}) @name :app/seen (assert (?t :n/seen* ?x)))"
             );
             let select = "(select (?t :k/card* {:f0 ?x}))";

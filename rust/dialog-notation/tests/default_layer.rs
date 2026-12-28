@@ -1,9 +1,9 @@
 //! Where a read that names no layer reads: `:in :memory`, the primary (the
-//! maintainer's rule), a `select`'s, a premise of an `induce` or an `effect`,
+//! maintainer's rule), a `select`'s, a premise of an `induce` or a `rule`,
 //! and a member of a definition, a concept's, a view's or a `deduce`'s,
 //! alike, for a stored relation and a deduced one. `:in _` elects one value
 //! across every layer, and a `!` name reads the channel. A claim says no
-//! layer: `(claim (:x/y text :in :session) …)` is refused at the check,
+//! layer: `(concept :x/y … :in :session)` is refused at the check,
 //! `Error::ClaimLayer`, and nothing of the document is written. What a
 //! concept's members read is `concept_layer`'s.
 
@@ -196,14 +196,14 @@ async fn it_follows_the_primary_alone_on_a_cycle_naming_no_layer() -> Result<()>
     Ok(())
 }
 
-/// A claim says no layer: one saying `:in` in its head or in its map is
+/// A claim says no layer: one saying `:in`, wherever it says it, is
 /// refused at the check with `Error::ClaimLayer`, and nothing of the
 /// document is written when it is submitted.
 #[dialog_common::test]
 async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
     for claim in [
-        "(claim (:todo/hidden boolean :in :session) :app.todo/hidden)",
-        "(claim (:todo/hidden boolean) {:the :app.todo/hidden :in :session})",
+        "(concept :todo/hidden :in :session :the app.todo/hidden :as boolean)",
+        "(concept :todo/hidden :the app.todo/hidden :as boolean :in :session)",
     ] {
         let document = format!(
             r#"{claim} (concept :todo/note :the app.todo/note :as text)
@@ -413,7 +413,7 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
     Ok(())
 }
 
-/// A fold in an `effect`'s premise is refused at the check, saying a fold
+/// A fold in a `rule`'s premise is refused at the check, saying a fold
 /// stands only in a head that derives or as the term of a read in a
 /// premise, and nothing of the document is written: an effect's premises
 /// are not lifted to a fold's relation (#1154). A fold in a map-form

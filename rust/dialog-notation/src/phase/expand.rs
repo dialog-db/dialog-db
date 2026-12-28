@@ -36,7 +36,7 @@
 //! may define them" and "Forms inside a form", says what holds:
 //!
 //! - The form around is expanded first. A word reads the parts of its
-//!   form as they were written: an `effect` takes its `(assert …)` as
+//!   form as they were written: a `rule` takes its `(assert …)` as
 //!   what it writes, and no word sees that part on its own.
 //! - Once no word takes the form, each form inside it is expanded where
 //!   it stands, and nothing else of the form changes. What a step made
@@ -692,7 +692,7 @@ fn parts(form: &Syntax) -> (Option<Syntax>, Option<Syntax>) {
     let mut claim = None;
     for form in forms {
         match form.word() {
-            Some("claim") => claim = Some(form),
+            Some("concept") => claim = Some(form),
             Some(word) if Kind::of(word).is_some() => core = Some(form),
             _ => {}
         }
@@ -1722,7 +1722,7 @@ impl Words {
         let of_several = forms.len() > 1;
         for each in forms {
             match each.word() {
-                Some("claim") => claims.push(each),
+                Some("concept") => claims.push(each),
                 Some(word) if Kind::of(word).is_some() => written.push(each),
                 // A command on its own is the write of it.
                 None if matches!(Core::read(&each), Ok(Some(_))) => written.push(each),
@@ -1836,7 +1836,7 @@ pub(crate) fn owned(claims: &[Syntax], core: &Core) -> Option<Syntax> {
     claims
         .iter()
         .find(|claim| {
-            claim
+            super::claim::in_head(claim)
                 .operand()
                 .and_then(|operand| operand.items.get(1))
                 .and_then(|attributes| match attributes {

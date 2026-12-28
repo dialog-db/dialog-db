@@ -727,7 +727,7 @@ async fn it_folds_a_member_in_the_layer_it_names() -> Result<()> {
 
 /// A rule's premise reading one value a subject `:in ?layer`, a record by
 /// its members or an entry of a keyed relation, with `?layer` used
-/// nowhere else, reads a row a layer, so an `induce` and an `effect` write
+/// nowhere else, reads a row a layer, so an `induce` and a `rule` write
 /// a fact for each: they wrote the session's alone, the variable being
 /// spelled as every layer's.
 #[dialog_common::test]

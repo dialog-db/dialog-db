@@ -148,7 +148,7 @@ pub(super) fn owned(tree: &Syntax) -> Option<String> {
         OWNED.iter().any(|namespace| name.starts_with(namespace))
     };
     // Each part, with whether a text there names a relation.
-    let claim = tree.bare().applies() == Some("claim");
+    let claim = tree.bare().applies() == Some("concept");
     let mut open = vec![(tree, claim)];
     while let Some((node, names)) = open.pop() {
         match node {
@@ -528,7 +528,7 @@ impl Conclusion {
     pub fn kind(self) -> &'static str {
         match self {
             Conclusion::Expansion => "expansion",
-            Conclusion::Claim => "claim",
+            Conclusion::Claim => "concept",
             Conclusion::Induction => "induction",
             Conclusion::Deduction => "deduction",
             Conclusion::Error => "error",
@@ -3020,7 +3020,7 @@ mod tests {
         "(assert (?f :syntax-expansion* `(?t :todo/overdue true))
            (?f :syntax-form `(app/overdue ?t))
            (unless (?f :syntax-form `(app/overdue :never))))",
-        "(assert (?f :syntax-concept* `(claim (?name text) ?the))
+        "(assert (?f :syntax-concept* `(concept ?name :the ?the :as text))
            (?f :syntax-form `(app/text ?name ?the)))",
         "(deduce {:when #{(?f :syntax-form `(app/when ?when ?then))}
                   :assert #{(?f :syntax-induction* `(induce {:when #{?when} :assert #{?then}}))
@@ -3103,23 +3103,19 @@ mod tests {
                 Some("syntax.rule/origin"),
             ),
             (
-                "(concept :a/b :the syntax.rule/origin :as any)",
+                "(concept :a/b :the :syntax.rule/origin :as any)",
                 Some(":syntax.rule/origin"),
             ),
             (
-                "(concept :a/b :the syntax.rule/origin :as any)",
-                Some("syntax.rule/origin"),
-            ),
-            (
-                "(claim (:a/b any) {:the :syntax.form/value :cardinality :many})",
-                Some(":syntax.form/value"),
+                "(concept :a/b :as any :the syntax.form/value)",
+                Some("syntax.form/value"),
             ),
             (
                 "(assert (?f :a/b `(app/x :syntax-form/value)) (?f :a/c ?x))",
                 Some(":syntax-form/value"),
             ),
             (
-                r#"(claim (:a/b any) "syntax.rule/origin")"#,
+                r#"(concept :a/b :the "syntax.rule/origin" :as any)"#,
                 Some("syntax.rule/origin"),
             ),
             (

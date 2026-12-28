@@ -292,7 +292,7 @@ fn it_refuses_a_misplaced_fact_with_no_subject() -> Result<()> {
 }
 
 /// A claim is declared by its plain name: one declared under a `!`
-/// name, `(claim (:demo/go! …) …)`, is refused at the check,
+/// name, `(concept :demo/go! :the … :as …)`, is refused at the check,
 /// `Error::BangClaim`, naming the plain name to declare and the `!` send,
 /// and nothing of the document is written (taken by agents 2026-12-20, to
 /// confirm). It was accepted, as the claim a `!` names, kept in the
@@ -332,8 +332,7 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
         .is_empty(),
         "nothing is written"
     );
-    // A `!` before the star is a `!` name too: declare the plain starred
-    // name, `:demo/go*`.
+    // A star is no part of a claim's name, after a `!` as after any.
     let errors: Vec<Error> = check(
         &Analyzer::new()?,
         "(concept :demo/go!* :the demo.go/go :as text)",
@@ -342,8 +341,7 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     .filter_map(|said| said.refusal.clone())
     .collect();
     assert!(
-        matches!(errors.as_slice(), [Error::BangClaim(_, name, plain)]
-            if name == ":demo/go!*" && plain == ":demo/go*"),
+        matches!(errors.as_slice(), [Error::Refused(_)]),
         "{errors:?}"
     );
     let checked = check(

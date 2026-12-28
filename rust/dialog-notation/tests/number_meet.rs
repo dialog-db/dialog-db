@@ -437,8 +437,12 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
                 for body in [body, against] {
                     let k = format!(":k{rule}/v");
                     for install in [
-                        format!("(claim ({k}* any) :xyz.k{rule}/v)\n(assert (?q {k}* ?p) {body})"),
-                        format!("(claim ({k}r any) :xyz.k{rule}/vr)\n(assert (?q {k}r ?y) {body})"),
+                        format!(
+                            "(concept {k} :the xyz.k{rule}/v :as any)\n(assert (?q {k}* ?p) {body})"
+                        ),
+                        format!(
+                            "(concept {k}r :the xyz.k{rule}/vr :as any)\n(assert (?q {k}r ?y) {body})"
+                        ),
                         format!(
                             "(concept :c{rule}/k :the demo.c{rule}/k :as {{:y any}})
                                  (assert (?q :c{rule}/k {{:y ?y}}) {body})"

@@ -277,13 +277,13 @@ fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises
     let operand = tree.operand()?;
     match tree.word()? {
         "select" => Some(Premises::Items(0)),
-        WHILE | "rule" | "deduce" | "induce"
+        WHILE | "deduce" | "induce"
             if matches!(operand.items.first(), Some(Syntax::Map(_)))
                 || operand.terms.contains_key("when") =>
         {
             Some(Premises::When)
         }
-        WHILE | "rule" | "deduce" => Some(Premises::Items(1)),
+        WHILE | "deduce" => Some(Premises::Items(1)),
         // A display macro's view, `(view/html head premise…)`, is read
         // as the concept it expands to.
         word if display(word) => Some(Premises::Items(1)),
@@ -832,7 +832,7 @@ fn lift_head(
     if defined.contains(named) {
         return Err(refuse(Error::Unsupported(format!(
             "{head} folds the select's rows into {relation_name}, which a rule concludes: a \
-             select's head folds into a claim of a word whose values are ordered, \
+             select's head folds into a concept of a word whose values are ordered, \
              `integer`, `natural`, `float`, `text` or `entity`"
         ))));
     }
@@ -850,11 +850,11 @@ fn lift_head(
     if claim.concept || !matches!(&claim.value, super::claim::Type::Word(word) if ordered(word)) {
         let kind = match claim.concept {
             true => "which a rule concludes".to_string(),
-            false => format!("a claim of {}", claim.value.form()),
+            false => format!("a concept of {}", claim.value.form()),
         };
         return Err(refuse(Error::Unsupported(format!(
             "{head} folds the select's rows into {relation_name}, {kind}: a select's head \
-             folds into a claim of a word whose values are ordered, `integer`, `natural`, \
+             folds into a concept of a word whose values are ordered, `integer`, `natural`, \
              `float`, `text` or `entity`"
         ))));
     }
@@ -968,7 +968,7 @@ fn lift_head(
     if by_a_concept(&out) || tied_to_a_concept {
         return Err(refuse(Error::Unsupported(format!(
             "{head} folds ?{out}, which a read of what a rule concludes binds: a select's head \
-             folds a value a read of a claim binds; fold it in the rule, or read the claims the \
+             folds a value a read of a concept binds; fold it in the rule, or read the concepts the \
              rule reads"
         ))));
     }
@@ -1001,8 +1001,8 @@ fn lift_head(
         if !super::view::arithmetic_mixed(rest, &[], &[write], &[], relations).is_empty() {
             return Err(refuse(Error::Unsupported(format!(
                 "{head} folds ?{out}, which arithmetic makes of another kind than {}, the \
-                 claim of {relation_name}: make ?{out} of the arithmetic's kind, or declare \
-                 the claim's type",
+                 concept of {relation_name}: make ?{out} of the arithmetic's kind, or declare \
+                 the concept's type",
                 claim.value.form()
             ))));
         }
@@ -1334,7 +1334,7 @@ fn folding(
             true => ("gives", String::new()),
             false => (
                 "reads",
-                format!("declare that claim's type `{identity}`, or "),
+                format!("declare that concept's type `{identity}`, or "),
             ),
         };
         return Err(Error::Refused(format!(

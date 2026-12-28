@@ -214,16 +214,16 @@ async fn it_refuses_rule_with_a_fact_head() -> Result<()> {
     Ok(())
 }
 
-/// L10: the claim head `(entity :name type)`, refused as any head that
-/// is no short name applied to a type.
+/// L10: the claim head `(entity :name type)`, refused as any claim that
+/// doesn't name its parts.
 #[dialog_common::test]
 async fn it_refuses_the_entity_claim_head() -> Result<()> {
     for word in ["entity", "frob"] {
-        let case = format!("(claim ({word} :grocery/done boolean) :xyz.grocery/done)");
+        let case = format!("(concept ({word} :grocery/done boolean) :the xyz.grocery/done)");
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
-                if why.starts_with(&format!("{case} is of {word}: a claim says its short name"))),
+                if why.starts_with(&format!("{case} is no concept"))),
             "{case}: {refusal:?}"
         );
     }

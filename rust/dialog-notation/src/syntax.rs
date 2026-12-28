@@ -478,21 +478,16 @@ pub fn declarable(name: &str) -> bool {
 }
 
 /// The word [`Syntax::word`] reads a rule that concludes a relation by. It
-/// holds a space, so nothing written is it.
+/// holds a space, so nothing written is it. A macro of Dialog's own gives a
+/// rule that has no premise under it, since `(assert HEAD)` is a write.
 pub(crate) const WHILE: &str = "assert while";
-
-/// The older word of the same rule, `(assert HEAD premise…)`. It is still
-/// read. It is also how a macro of Dialog's own gives a rule that has no
-/// premise, since `(assert HEAD)` is a write.
-pub(crate) const CONCEPT: &str = "concept";
 
 /// The notation's own words: its forms, the formula of a position,
 /// the formulas whose code is the notation's, and the folds. A macro
 /// registered under one would shadow what the notation means by it, so
 /// none may be.
-pub const FORMS: [&str; 22] = [
+pub const FORMS: [&str; 21] = [
     "concept",
-    "claim",
     "command",
     "deduce",
     "deduce*",
@@ -1078,14 +1073,13 @@ impl Syntax {
 
     /// The word this form is read by: [`Syntax::applies`], but for a rule
     /// that concludes a relation while its premises hold, which is
-    /// [`WHILE`] in either of its spellings.
+    /// [`WHILE`].
     ///
     /// `(assert HEAD premise…)` is such a rule, and `(assert FACT)` is a
     /// write, read by `assert`. What follows the head is its attributes, each
     /// a keyword and its value, then its premises.
     pub(crate) fn word(&self) -> Option<&str> {
         match self.applies()? {
-            CONCEPT => Some(WHILE),
             "assert" if self.operand()?.premised() => Some(WHILE),
             word => Some(word),
         }

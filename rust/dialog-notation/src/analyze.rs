@@ -468,7 +468,7 @@ fn written<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<&'a Syntax>
     let write = |word: Option<&str>| matches!(word, Some("assert" | "retract"));
     match tree.word() {
         word if write(word) => operand.items.iter().collect(),
-        Some("effect") => operand
+        Some("rule") => operand
             .items
             .iter()
             .filter(|item| write(item.applies()))
@@ -566,7 +566,7 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
         return;
     };
     let read = match tree.word() {
-        Some("select" | "effect") => operand.items.as_slice(),
+        Some("select" | "rule") => operand.items.as_slice(),
         Some("deduce" | "induce" | crate::syntax::WHILE) => {
             // `{:when #{…}}` and `when: #{…}`.
             let within = match operand.items.first() {
@@ -1891,7 +1891,7 @@ impl Analyzer {
 
 /// Adds to `found` each sized float type written in `tree`, `float32` or
 /// `float64`, with the way to it, `way` being that to `tree`:
-/// `(claim (:a/b float32) …)`, `(float64 ?x)`, or `(:float32 ?x)`. Data
+/// `(concept :a/b … :as float32)`, `(float64 ?x)`, or `(:float32 ?x)`. Data
 /// quoted holds no type, and a keyword alone, a case of an enum, and the
 /// name of a record's member are names.
 fn sized_floats(tree: &Syntax, way: &mut Path, found: &mut Vec<(Path, String)>) {

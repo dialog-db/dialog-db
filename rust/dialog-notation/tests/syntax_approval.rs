@@ -473,8 +473,7 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
 /// A rule about syntax makes no claim of the relation either, by whose name it
 /// or another could write an approval: one that says the relation in a template
 /// is refused where it is written, and one given it is refused at the form that
-/// uses it, in whichever way the claim is written (older-claim-spelling: older
-/// ones too). Nothing is stored.
+/// uses it. Nothing is stored.
 #[dialog_common::test]
 async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
     let expands = |made: &str, form: &str| {
@@ -482,8 +481,6 @@ async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
     };
     for claim in [
         "(concept :app/ok :the dialog.syntax/approved-with :as entity)",
-        "(concept :app/ok* :the dialog.syntax/approved-with :as entity)",
-        "(claim (:app/ok entity) :dialog.syntax/approved-with)",
         "(concept ?ok :the dialog.syntax/approved-with :as entity)",
     ] {
         let refused = syntax_rules::stored(&tree(&expands(claim, "app/sneak ?ok"))?, &[]);
@@ -502,7 +499,6 @@ async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
             "(concept ?n :the ?the :as ?kind)",
             "app/claim ?n ?the ?kind",
         ),
-        expands("(claim (?n entity) ?the)", "app/claim-older ?n ?the"),
         expands("(assert (rule:a :app/ok* rule:evil))", "app/write"),
         expands("(assert (rule:a :app/ok rule:evil))", "app/write-last"),
         expands(

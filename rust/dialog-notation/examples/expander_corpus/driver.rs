@@ -33,7 +33,7 @@ fn wanted(case: &Case, kept: &Outcome) -> Result<Outcome> {
 }
 
 /// The core forms and claims `given` comes to. The driver leaves a form
-/// of the notation's own spelling as it is, a `concept` or an `effect`,
+/// of the notation's own spelling as it is, a `concept` or a `rule`,
 /// and the prelude brings it to its core form while there is a prelude.
 fn finished(given: &[dialog_notation::Syntax]) -> Outcome {
     let prelude = phase::Words::new();
