@@ -448,6 +448,8 @@ mod store;
 mod stored_pick;
 #[path = "stored_shapes.rs"]
 mod stored_shapes;
+#[path = "stored_views_review.rs"]
+mod stored_views_review;
 #[path = "supplied.rs"]
 mod supplied;
 #[path = "synced_views.rs"]
