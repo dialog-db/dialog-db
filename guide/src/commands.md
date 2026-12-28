@@ -20,7 +20,7 @@ Its value is a record that says which item was tapped. The page writes the fact 
 (:grocery/toggle! {:item item:3})
 ```
 
-A fact written this way is a **command**, and writing it is **invoking** the command. A command needs no form of its own to declare it: it is a concept, used with `!`. The `!` says that this fact is not to be kept. It is there for one turn, long enough for whoever cares to see it, and then it is gone. It is never stored, so it is not among the facts a question finds:
+A fact written this way is a **command**, and writing it is **invoking** the command. Its relation is declared by a concept like any other, and the `!` is what makes the fact a command. The `!` says that this fact is not to be kept. It is there for one turn, long enough for whoever cares to see it, and then it is gone. It is never stored, so it is not among the facts a question finds:
 
 ```clj
 (select (?tap :grocery/toggle ?what))
@@ -281,7 +281,7 @@ So far Bob still invokes them by typing. The next chapter draws the list, and pu
 |---|---|
 | `(:name! VALUE)` | Invokes a command: a fact that is there for one turn and is not stored |
 | `(rule COMMAND condition… write…)` | When the command arrives, does its writes once for each way the conditions are met. Its parts stand in any order |
-| `(rule FACT condition… write…)` | The same, when every condition is met by stored facts |
+| `(rule FACT condition… write…)` | The same with no command, when every condition is met |
 | `(assert FACT)` in a rule | Writes one fact |
 | `(retract FACT)` in a rule | Takes a fact back. A `_` as its value takes back whatever is there |
 | `(deduce FACT)` in a rule | The fact holds while the conditions are met, and is not stored. Never beside a write |

@@ -197,7 +197,7 @@ A **rule** says it once. `(deduce …)` holds a fact, and after it come the cond
   ({:source ?ticked :fallback false} coalesce ?done))
 ```
 
-Read it as: *an item has this line while it has a name and a shop, and the shop has a name*. The value is a **record**, several named values held as one, and the concept says what each member is. The fourth condition reads `done` with `(option …)`. A plain `?ticked` there would leave out every item nobody has ticked, as it left out the eggs. The last condition is a **formula**, which computes a value from others. It is written as its input, its name and a blank for its output, and an input of several parts is a record. `coalesce` gives `?ticked` where there is one and `false` where there is none. A formula Dialog does not have is refused, and the message lists the ones there are.
+Read it as: *an item has this line while it has a name and a shop, and the shop has a name*. The value is a **record**, several named values held as one, and the concept says what each member is. The third condition reads `done` with `(option …)`. A plain `?ticked` there would leave out every item nobody has ticked, as it left out the eggs. The last condition is a **formula**, which computes a value from others. It is written as its input, its name and a blank for its output, and an input of several parts is a record. `coalesce` gives `?ticked` where there is one and `false` where there is none. A formula Dialog does not have is refused, and the message lists the ones there are.
 
 The rule's relation is asked for like any other:
 

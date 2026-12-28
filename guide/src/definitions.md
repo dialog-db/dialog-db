@@ -58,7 +58,7 @@ The **second rule** writes, and does the work. When a toggle arrives for an item
 
 The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a rule whose value is markup, and `view/html` checks that markup while it compiles. It needs no concept.
 
-Two more forms are not definitions. `(assert FACT)` and `(retract FACT)` write one fact, once, and `(select PATTERN)` asks. Neither takes conditions. To find something and then write to it, define a rule that writes and invoke the command it reads.
+Three more forms are not definitions. `(assert FACT)` and `(retract FACT)` write one fact, once, and take no conditions. `(select PATTERN)` asks. To find something and then write to it, define a rule that writes and invoke the command it reads.
 
 All the forms in one source text are applied together. If one is refused, none is.
 
@@ -128,9 +128,9 @@ A comment directly above a form is that form's description. An `@key value` amon
 
 ## Expanding
 
-Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts that hold for as long as its premises hold, and are never written down. An **inductive** rule, `induce`, writes: when its premises come to hold, it asserts and retracts facts in a commit. Each is written as a map: a set `:when` of premises, a set `:assert` of the facts it concludes or writes, and for an `induce` a set `:retract` too.
+Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts that hold for as long as its premises hold, and are never written down. An **inductive** rule, `induce`, writes: when its premises come to hold, it asserts and retracts facts in a commit. Each is written as a map: a set `:when` of premises, a set `:assert` of the facts it concludes or writes, and for an `induce` a set `:retract` too. In this stored form the key is `:assert` for both kinds, and the word in front, `deduce` or `induce`, says which the rule is.
 
-`rule` expands to an `induce`. A rule and `view/html` expand to a `deduce`.
+A rule that writes expands to an `induce`. A rule that deduces and a `view/html` expand to a `deduce`.
 
 **Out:**
 
@@ -143,7 +143,7 @@ Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts
    :on     _})
 ```
 
-`:on` is the trigger: of the relations the premises read, those whose facts fire the rule as they arrive. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
+`:on` is what the rule waits for: of the relations the premises read, those whose facts fire the rule as they arrive. The parts of a rule stand in any order, so their order does not say which these are, and `_` leaves it to the next step.
 
 The premises are the ones Bob wrote. A premise in `(unless …)`, which holds when nothing matches it, stays among them.
 
@@ -214,7 +214,7 @@ What comes out is what Bob typed. Because each use points at its concept and not
 
 ## The rule and the view
 
-The rule takes the same steps. It expands to a `deduce`, since what it derives holds only while its premises do:
+The first rule, the one that deduces, takes the same steps. It expands to a `deduce`, since what it derives holds only while its premises do:
 
 ```clj
 (deduce
@@ -342,7 +342,7 @@ This is the state of the branch `feat/notation-integration` at the end of Decemb
 
 <div class="aside">
 
-**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes the trigger, `:on` here, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
+**What is still open.** In what order the parts of a canonical form are sorted, and how that numbers the variables ([#1614](https://github.com/dialog-db/dialog-db/issues/1614)). The numbers above only show the idea. How the canonical form writes what a rule waits for, `:on` here, and a form taken as data, as in a rule about syntax ([#1613](https://github.com/dialog-db/dialog-db/issues/1613)).
 
 </div>
 
