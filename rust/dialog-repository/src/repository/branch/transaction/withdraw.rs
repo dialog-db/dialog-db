@@ -50,6 +50,7 @@
 //! for them: the lookups run only for a rule body a commit retracts.
 
 use crate::CommitError;
+use crate::placement::memory_layer;
 use crate::repository::branch::session::{Erased, select_from_source};
 use crate::repository::branch::upgrade::{Decoded, Read};
 use crate::repository::source::Source;
@@ -59,7 +60,7 @@ use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::rule::source::names_attr;
 use dialog_query::rule::statement::{conclusion_attr, induces_attr, source_attr};
 use futures_util::TryStreamExt as _;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::LazyLock;
 
 /// The relation a rule's body is stored under, built once: every commit
@@ -107,6 +108,57 @@ fn written_bodies(changes: &Changes, entity: &Entity) -> (Vec<Vec<u8>>, Vec<Vec<
         }
     }
     (retracted, asserted)
+}
+
+/// The rules `writes` leaves without a body: a body of the rule that belongs
+/// under its entity leaves, and none comes back. Each is a body written under
+/// an entity, and whether it is asserted, in the order written.
+pub(crate) fn withdrawn_rules<'w>(
+    writes: impl Iterator<Item = (&'w Entity, &'w Value, bool)>,
+) -> BTreeSet<Entity> {
+    let mut last: BTreeMap<(&Entity, &[u8]), bool> = BTreeMap::new();
+    for (of, is, asserted) in writes {
+        if let Value::Bytes(body) = is {
+            last.insert((of, body), asserted);
+        }
+    }
+    let belongs = |of: &Entity, body: &[u8]| matches!(Decoded::read(body), Read::Rule(rule) if rule.identity() == *of);
+    let (mut gone, mut stays) = (BTreeSet::new(), BTreeSet::new());
+    for ((of, body), asserted) in last {
+        let seen = if asserted { &mut stays } else { &mut gone };
+        if belongs(of, body) {
+            seen.insert(of.clone());
+        }
+    }
+    gone.retain(|rule| !stays.contains(rule));
+    gone
+}
+
+/// The rules a commit withdraws, by the layer that held them: from the primary
+/// by `changes`, where it retracts a body of any (`retracts`), and from the
+/// layers by `shares`.
+pub(crate) fn withdrawals<'w>(
+    changes: &'w Changes,
+    retracts: bool,
+    shares: impl Iterator<Item = &'w (Entity, Changes)>,
+) -> Vec<(Entity, BTreeSet<Entity>)> {
+    let body: &Relation = &SOURCE;
+    let bodies = |changes: &'w Changes| {
+        let written = changes.iter().filter(move |(_, the, _)| *the == body);
+        withdrawn_rules(written.map(|(of, _, change)| {
+            let asserted = matches!(change, Change::Assert(..) | Change::AssertThrough(..));
+            (of, change.value(), asserted)
+        }))
+    };
+    let mut withdrawn = Vec::new();
+    if retracts {
+        withdrawn.push((memory_layer(), bodies(changes)));
+    }
+    for (layer, share) in shares.filter(|(_, share)| share.has_recorded()) {
+        withdrawn.push((layer.clone(), bodies(share)));
+    }
+    withdrawn.retain(|(_, rules)| !rules.is_empty());
+    withdrawn
 }
 
 /// Every fact `selector` reads from `source`.

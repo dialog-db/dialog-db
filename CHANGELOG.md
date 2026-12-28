@@ -5317,11 +5317,15 @@ What this changes for you:
   that wakes it meanwhile fires with it later, once. The layer goes on being
   read and written, and other effects over it fire.
 - No save asks a remote again for what a waiting effect lacks, a large value or a
-  block of the layer's tree. `Stack::sync` asks for it beside its pull, with no
-  round trip more, and what does not come fails no sync. So the effect fires with
+  block of the layer's tree. `Stack::sync` asks the remotes it pulls from beside
+  its pull, with no round trip more. It waits for their answers, so a large value
+  that comes makes that sync longer by its download; what does not come fails no
+  sync, and the next one asks again. So the effect fires with
   the first save after a sync, or after any read, that fetched it. Pulling the
   branch by itself does not ask for it. Where the fact that needed it is
-  retracted first, the effect fires for the other documents with that save.
+  retracted first, the effect fires for the other documents with that save. An
+  effect withdrawn or replaced while it waits, here or by a peer, is not listed
+  any more, and nothing asks for what it lacked.
 - New: `Stack::waiting` lists the effects that wait, each with the layer that
   holds it and the layers it waits for, also in a stack opened again.
 - A read of a large value that no store holds says which:

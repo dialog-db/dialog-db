@@ -11,9 +11,10 @@ use dialog_effects::memory::Publish;
 use futures_util::future::{join, join_all};
 use thiserror::Error;
 
-use crate::hydrate::fetch_everywhere;
+use crate::hydrate::fetch_from;
 use crate::repository::branch::resolve::resolve;
 use crate::repository::branch::transaction::probe_lines;
+use crate::routes::route_of;
 use crate::stack::durable::{Durables, merge};
 use crate::stack::invoke::MAX_RERUNS;
 
@@ -22,8 +23,8 @@ use crate::{
     ResolveUpstreamsError, Stack, StackEnv,
 };
 
-/// Ask the remotes for what the effects of `primary` wait for, all of it at
-/// once, so that it is held here. What does not come is left: the effects go on
+/// Ask the remotes `primary` pulls from, and no other, for what its effects wait
+/// for, all of it at once, so that it is held here. What does not come is left: the effects go on
 /// waiting for it.
 async fn ask_lacking<Env: SyncEnv>(primary: &Branch, durables: &Durables, env: &Env) {
     let head = primary.revision();
@@ -38,8 +39,11 @@ async fn ask_lacking<Env: SyncEnv>(primary: &Branch, durables: &Durables, env: &
     // Once each, however many effects wait for it.
     let blocks: HashMap<_, _> = blocks.map(|it| (&it.block, it.value)).collect();
     let archive = durables.archive();
+    let pulls = primary.pulls();
+    let routes = pulls.iter().filter_map(|it| route_of(&it.fallback()));
+    let routes: Vec<_> = routes.collect();
     let blocks = blocks.into_iter();
-    let blocks = blocks.map(|(block, value)| fetch_everywhere(env, &archive, block, value));
+    let blocks = blocks.map(|(block, value)| fetch_from(env, &routes, &archive, block, value));
     join_all(blocks).await;
 }
 

@@ -635,6 +635,7 @@ where
                         Box::new(Lack {
                             blocks: vec![missing],
                             reads: take(&mut waits.reads),
+                            again: false,
                         })
                     });
                     tracing::warn!(

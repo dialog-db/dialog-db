@@ -520,14 +520,15 @@ where
     }
 }
 
-/// Fetch the block `digest` of `archive` from every remote it could come from,
-/// all asked at once, and keep it here: one round trip, whether any has it or
+/// Fetch the block `digest` of `archive` from the remotes `routes` lead to, all
+/// asked at once, and keep it here: one round trip, whether any has it or
 /// none does. Where it is a spilled `value`, the blob stores are asked beside
 /// the block catalogs, which hold those spilled before values moved to blobs.
 ///
 /// Nobody waits to read it, so what fails or is not there is left.
-pub(crate) async fn fetch_everywhere<Env>(
+pub(crate) async fn fetch_from<Env>(
     env: &Env,
+    routes: &[HydrationRoute],
     archive: &ArchiveScope,
     digest: &Blake3Hash,
     value: bool,
@@ -541,19 +542,18 @@ pub(crate) async fn fetch_everywhere<Env>(
         + 'static,
 {
     let catalog = archive.index();
-    let routes = Routes::of(env).to(catalog.subject());
-    let asked = routes.into_iter().map(async |route| {
+    let asked = routes.iter().map(async |route| {
         let HydrationRoute::Remote { address, subject } = route else {
             return;
         };
         let blob = async {
-            if value && let Ok(Some(bytes)) = remote_blob(env, &address, &subject, digest).await {
+            if value && let Ok(Some(bytes)) = remote_blob(env, address, subject, digest).await {
                 keep_blob(env, archive, digest, &bytes).await;
             }
         };
         let block = async {
             let index = subject.clone().reader().archive().catalog("index");
-            let block = index.get(digest.clone()).fork(&address).perform(env);
+            let block = index.get(digest.clone()).fork(address).perform(env);
             if let Ok(Some(bytes)) = block.await {
                 let kept = catalog.clone().put(Buffer::from(bytes));
                 let _ = kept.perform(env).await;

@@ -1502,6 +1502,7 @@ impl TransactionCommit<TransactionBatch> {
             };
         batch.durables = durables;
         batch.owing.installed.extend(owing.installed);
+        batch.owing.withdraw(owing.withdrawn);
         batch.owing.woke |= owing.woke;
         batch.owing.alone.extend(owing.alone);
         if batch.stack.is_some() {
@@ -2291,7 +2292,7 @@ where
         changes.merge(share.clone().into_layer(layer.clone()));
     }
     // Boxed, as it is most of what a commit holds.
-    let (induced, rounds, ran, mut aside, asserted, owing) = Box::pin(induce(
+    let (induced, rounds, ran, mut aside, asserted, mut owing) = Box::pin(induce(
         &view,
         Reads {
             composite: &composite,
@@ -2353,6 +2354,12 @@ where
         ))
         .await?;
     }
+    let written_in = shares.iter().chain(ticks.iter().flatten());
+    owing.withdraw(withdraw::withdrawals(
+        &changes,
+        !retracted.is_empty(),
+        written_in,
+    ));
     let machinery = machinery(&changes);
     // The layers the link declares in the primary, looked for only in a
     // link through a stack that writes a declaration at all.

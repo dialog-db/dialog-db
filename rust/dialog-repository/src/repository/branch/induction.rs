@@ -202,6 +202,11 @@ pub(crate) struct Lack {
     /// What the rule reads, as the rule indexes name it: a commit that touches
     /// none of it leaves the rule waiting as it is.
     pub(crate) reads: BTreeSet<Entity>,
+    /// Whether the last commit touched some of it, and the rule could not run
+    /// there. A commit reads through the rules it withdraws, and what it takes
+    /// back still arrives in it, so the rule is tried once more in the next.
+    #[serde(default)]
+    pub(crate) again: bool,
 }
 
 /// A block a layer names that was not held here.
@@ -476,6 +481,10 @@ pub(crate) struct Outstanding {
     pub(crate) moved: Vec<(BTreeSet<Entity>, Vec<Owing>)>,
     /// The rules the commit installed itself, which stand with the others.
     pub(crate) installed: BTreeSet<Entity>,
+    /// The rules the commit withdrew, by the layer that held them: they are owed
+    /// nothing any more ([`restart`](Self::restart)), here and in the commit it
+    /// follows in a batch.
+    pub(crate) withdrawn: Vec<(Entity, BTreeSet<Entity>)>,
     /// Whether what the commit writes or what arrived before it touched a
     /// rule, or it goes on from a head named ahead of the mark
     /// ([`OwedCell::goes_on`]): any other leaves nothing that could fire
@@ -540,6 +549,14 @@ impl Outstanding {
                 asleep.retain(keep);
             }
         }
+    }
+
+    /// Forget what the rules of `withdrawn` were left owed.
+    pub(crate) fn withdraw(&mut self, withdrawn: Vec<(Entity, BTreeSet<Entity>)>) {
+        for (layer, rules) in &withdrawn {
+            self.restart(layer, rules);
+        }
+        self.withdrawn.extend(withdrawn);
     }
 
     /// Leave `rule` of `layer`, whose firing met a layer that does not read,

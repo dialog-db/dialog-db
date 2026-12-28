@@ -47,6 +47,7 @@ use crate::repository::archive::erased;
 use crate::repository::branch::induction::{
     Asleep, Behind, Debt, Lagging, Mark, Missing, Outstanding, Owes, Owing, Stand,
 };
+use crate::repository::branch::transaction::withdraw::withdrawn_rules;
 use crate::repository::branch::upgrade::moved_to;
 use crate::repository::source::{Source, View};
 use crate::rules::{derives_attr, on_attr, reads_attr, source_attr};
@@ -86,6 +87,32 @@ pub(super) struct Arrivals<'a> {
 }
 
 impl Arrivals<'_> {
+    /// Forget what the rules that left the primary since the last commit were
+    /// left owed. Those of a layer are told by what it holds ([`lag`]).
+    fn leave(&mut self) {
+        if self.owing.behind.is_empty() {
+            return;
+        }
+        let (own, source) = (memory_layer(), source_attr());
+        let rows = self.rows.iter().filter(|(layer, _)| *layer == own);
+        let bodies = rows.flat_map(|(_, rows)| rows);
+        let bodies = bodies.filter(|row| row.fact().the == source);
+        let gone = withdrawn_rules(bodies.map(|row| {
+            let fact = row.fact();
+            (&fact.of, &fact.is, !matches!(row, Instruction::Retract(_)))
+        }));
+        if gone.is_empty() {
+            return;
+        }
+        self.owing.restart(&own, &gone);
+        for turn in &mut self.turns {
+            let rules = turn.own.rules.as_mut();
+            if let Some(rules) = rules.filter(|_| turn.own.layer == own) {
+                rules.retain(|rule| !gone.contains(rule));
+            }
+        }
+    }
+
     /// Read each layer of `beside` at those lines too.
     fn reads_beside(&mut self, beside: Vec<(Entity, Vec<Source>)>) {
         for (layer, sources) in beside {
@@ -285,7 +312,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             &archive,
             store,
         ));
-        return Ok(Arrivals {
+        let mut arrivals = Arrivals {
             rows: vec![(memory_layer(), primary.rows)],
             dated: within(&memory_layer(), dated).collect(),
             owing: Outstanding {
@@ -303,7 +330,9 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
                 ..Outstanding::default()
             },
             ..Arrivals::default()
-        });
+        };
+        arrivals.leave();
+        return Ok(arrivals);
     }
     let now = Stand {
         at: watermark.clone(),
@@ -439,6 +468,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         arrivals.turns.push(*turn);
     }
     arrivals.stand = Some(now);
+    arrivals.leave();
     Ok(arrivals)
 }
 
@@ -571,6 +601,12 @@ async fn lag<Env: RuleEnv>(
     let mut left = Behind::level(layer.clone());
     let marks = free(&mut behind);
     left.marks = take(&mut behind.marks);
+    if !in_part {
+        for mark in &mut left.marks {
+            mark.rules.retain(|rule| holds.contains(rule));
+        }
+        left.marks.retain(|mark| !mark.rules.is_empty());
+    }
     let mut asleep = left.asleep().rules.unwrap_or_default();
     let mut catching: Vec<(BTreeSet<Entity>, Stand)> = Vec::new();
     // A rule that no claim holds any more, where all of them read, is gone.
@@ -660,7 +696,8 @@ fn free(behind: &mut Behind) -> Vec<Mark> {
 /// and only where some of what they lack is held now, or `changes` or
 /// `arrived`, what came into each layer since the last commit, touches what
 /// they read: a fact retracted or replaced may leave them with nothing to ask
-/// for. What does not read there either they wait for too.
+/// for, and so may a rule installed or withdrawn. The commit after tries once
+/// more ([`Lack::again`]). What does not read there either they wait for too.
 #[allow(clippy::too_many_arguments)]
 async fn wake<Env: RuleEnv>(
     view: &View<'_>,
@@ -689,15 +726,14 @@ async fn wake<Env: RuleEnv>(
             let lacked = lack.blocks.len();
             lack.blocks.retain(|_| held.next() != Some(true));
             if !lack.blocks.is_empty() {
-                let mut again = lack.blocks.len() < lacked;
-                if !again {
-                    if touched.is_none() {
-                        touched = Some(touches(view, reads, changes, arrived, env).await?);
-                    }
-                    again = touched
-                        .as_ref()
-                        .is_some_and(|it| !it.is_disjoint(&lack.reads));
+                if touched.is_none() {
+                    touched = Some(touches(view, reads, changes, arrived, env).await?);
                 }
+                let feeds = touched
+                    .as_ref()
+                    .is_some_and(|(it, rules)| *rules || !it.is_disjoint(&lack.reads));
+                let again = feeds || lack.again || lack.blocks.len() < lacked;
+                lack.again = feeds;
                 let layer = &behind.layer;
                 let tried = async {
                     let tried = tried(view, reads, changes, &mark, layer, head, archive, env);
@@ -710,6 +746,11 @@ async fn wake<Env: RuleEnv>(
                     Ok(true) => None,
                     Ok(false) => Some(lack),
                     Err(error) => {
+                        tracing::debug!(
+                            layer = %behind.layer,
+                            %error,
+                            "effects that wait for a block do not read without it"
+                        );
                         let next = lacking(&reads, changes, &error, false, erased(env)).await;
                         let known = |next: &Missing| lack.blocks.contains(next);
                         lack.blocks.extend(next.filter(|next| !known(next)));
@@ -724,26 +765,30 @@ async fn wake<Env: RuleEnv>(
 }
 
 /// What `changes` and `arrived` touch, as the rule indexes name it, with what
-/// is derived from that.
+/// is derived from that, and whether they install or withdraw a rule.
 async fn touches<Env: RuleEnv>(
     view: &View<'_>,
     reads: Reads<'_>,
     changes: &Changes,
     arrived: &[(Entity, Vec<Instruction>)],
     env: &Env,
-) -> Result<BTreeSet<Entity>, CommitError> {
+) -> Result<(BTreeSet<Entity>, bool), CommitError> {
     let written = changes.iter().map(|(_, the, _)| the.clone());
     let layered = changes.iter_in().map(|(_, _, the, _)| the.clone());
     let written = written.chain(layered);
     let came = arrived.iter().flat_map(|(_, rows)| rows);
     let came = came.map(|row| row.fact().the.clone());
     let mut touched: BTreeSet<Reach> = written.chain(came).map(Reach::Relation).collect();
+    // What a rule that goes derived is not told from the relations it wrote,
+    // and an effect that goes has nothing to wait for.
+    let source = Reach::Relation(source_attr());
+    let rules = touched.contains(&source);
     let dispatch = Dispatch::over(view.clone(), reads.composite, env).await?;
     let overlay = OverlayTriggers::scan(changes);
     dispatch
         .expand_through_deduction(&mut touched, &mut BTreeSet::new(), &overlay, env)
         .await?;
-    Ok(touched.iter().flat_map(Reach::probes).collect())
+    Ok((touched.iter().flat_map(Reach::probes).collect(), rules))
 }
 
 /// Make the reads the rules of `mark` make once they run, over the local store
