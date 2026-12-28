@@ -273,7 +273,7 @@ async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
         .await?;
     let rows = notebook
         .submit(&format!(
-            "{claims} (assert (?b :board/view {{:titles [... #{{{{:title ?x}}}}]}})
+            "{claims} (assert (?b :board/view {{:titles [... (distinct {{:title ?x}})]}})
                (?b :board/name _) (?b :board/todo* ?t) (?t :todo/title ?x :in ?layer))
              (select (?b :board/view ?v))"
         ))

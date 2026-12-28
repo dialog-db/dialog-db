@@ -40,7 +40,7 @@ use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::{derives_attr, operator_attr, reads_attr, source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
 use dialog_query::rule::source::{SourceMap, body_variables, names_attr};
-use dialog_query::rule::statement::{on_entity, reads_entities};
+use dialog_query::rule::statement::{index_attrs, on_entity, reads_entities};
 
 /// Why a rule a branch holds is not evaluated there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1073,7 +1073,7 @@ pub(crate) fn refuse_invalid_rules(
         });
     for (layer, rule, body) in primary.chain(shares.collect::<Vec<_>>()) {
         if matches!(body, Value::Composite(_)) && names_definition(&rule) {
-            syntax.push(refuse_definition(rule, &body, layer, written)?);
+            syntax.extend(refuse_definition(rule, &body, layer, written)?);
             continue;
         }
         match refuse_body(rule.clone(), &body, cache, written)? {
@@ -1088,20 +1088,26 @@ pub(crate) fn refuse_invalid_rules(
 
 /// Refuse the definition `value` written under `rule` unless it is a rule
 /// about syntax, written to the branch and not into a layer, with the index
-/// facts it says and no others: what a commit takes, every compile finds.
+/// facts it says and no others: what a commit takes, every compile finds. One
+/// with none of them is written and uninstalled at once: it is stored, and is no
+/// rule, `None`.
 fn refuse_definition(
     rule: Entity,
     value: &Value,
     layer: Option<Entity>,
     written: &Staged,
-) -> Result<SyntaxRule, CommitError> {
+) -> Result<Option<SyntaxRule>, CommitError> {
     let judged = match layer {
         Some(layer) => Err(RuleError::SyntaxInLayer { layer }),
         None => judge_definition(&rule, value).and_then(|read| {
             let facts = written.scan(&Selector::new().of(rule.clone()));
+            let indexes = index_attrs();
+            if !facts.iter().any(|fact| indexes.contains(&fact.the)) {
+                return Ok(None);
+            }
             match misindexed(&read, facts.iter().map(|fact| (&fact.the, &fact.is))) {
                 Some(error) => Err(error),
-                None => Ok(read),
+                None => Ok(Some(read)),
             }
         }),
     };
