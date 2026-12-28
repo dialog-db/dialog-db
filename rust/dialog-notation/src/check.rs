@@ -68,6 +68,11 @@ pub struct Checked {
     /// rule's author claims marked with what it means there.
     #[cfg(feature = "repository")]
     pub(crate) made: Vec<Syntax>,
+    /// The views its selects are drawn by, and those they read: the rule
+    /// each is of, `None` for a relation that is looked for as one and that
+    /// no view is drawn of.
+    #[cfg(feature = "repository")]
+    pub(crate) views: BTreeMap<String, Option<dialog_corpus::Entity>>,
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
@@ -268,6 +273,8 @@ impl Checked {
                 set_aside: Vec::new(),
                 #[cfg(feature = "repository")]
                 made: Vec::new(),
+                #[cfg(feature = "repository")]
+                views: BTreeMap::new(),
                 diagnostics: parsed.diagnostics,
                 #[cfg(feature = "repository")]
                 origin: Origins::default(),

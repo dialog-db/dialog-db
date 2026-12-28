@@ -18,7 +18,11 @@ use dialog_effects::Rejection;
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, ApplyError, answer, apply, check, check_on, compiler, stage};
+use dialog_notation::live::Live;
+use dialog_notation::view::followed::Shown;
+use dialog_notation::{
+    Analyzer, ApplyError, Step, answer, apply, check, check_on, compiler, stage,
+};
 use dialog_peer::Peer;
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
@@ -277,7 +281,7 @@ async fn device_of(
     held.push_str(SAY);
     // The author knows the claims of the concepts and does not store them, so
     // what is held stays what the numbers below were counted over.
-    let mut author = Analyzer::new()?;
+    let mut author = Analyzer::new()?.with_policies(dialog_html::policies());
     let mut known: String = RULES
         .map(|at| format!("(concept :k{at}/card :the concept.k{at}/card :as {{:v text}})\n"))
         .collect();
@@ -1221,5 +1225,70 @@ async fn it_waits_no_longer_to_apply_a_shape_again_than_a_rule() -> Result<()> {
         );
     }
     assert_eq!(waited[1..], [waited[0]; 2], "{waited:?}");
+    Ok(())
+}
+
+/// A page that follows its view waits, on a replica that holds nothing, for
+/// the trips a page that keeps the view it was checked with does, where the
+/// program knows the view and where it reads it of the branch; and for none
+/// once it is drawn, whatever fact changes.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let claim = "(concept :k400/view :the app.k400/view :as {:html any})\n";
+    let view = "(view/html (?t :k400/view [:p ?v ?x]) (?t :k7/v ?v) (?t :k8/v ?x))";
+    let text = format!("{claim}{view}");
+    let shown = "(select (id:7-3 :k400/view {:html ?html}))";
+    for known in [true, false] {
+        let mut waited = Vec::new();
+        for follow in [false, true] {
+            let Device {
+                session,
+                branch,
+                claims,
+                ..
+            } = device(Before::Evaluated, &text, 1, true).await?;
+            let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+            for told in [claims.as_str(), if known { &text } else { claim }] {
+                let told = compiler::check(&analyzer, told);
+                assert_eq!(told.refusals().next(), None);
+                analyzer.applied(&told);
+            }
+            let live = Live::from(&branch);
+            simulation::lockstep(true);
+            let started = tokio::time::Instant::now();
+            let mut costs = Vec::new();
+            let write = "(assert (id:7-3 :k8/v \"new\"))";
+            if follow {
+                let mut followed = live.follow(&analyzer, shown, &session).await?;
+                let first = followed.poll(&session).await?;
+                assert!(matches!(first, Shown::Drawn { .. }), "{first:?}");
+                costs.push(started.elapsed().as_millis());
+                let checked = check(&analyzer, &branch, write, &session).await?;
+                apply(&mut analyzer, &branch, &checked, &session).await?;
+                let started = tokio::time::Instant::now();
+                let changed = followed.poll(&session).await?;
+                assert!(matches!(changed, Shown::Changed(_)), "{changed:?}");
+                costs.push(started.elapsed().as_millis());
+            } else {
+                let checked = check(&analyzer, &branch, shown, &session).await?;
+                let [Step::Subscribed(select)] = checked.steps() else {
+                    anyhow::bail!("no view: {:?}", checked.diagnostics());
+                };
+                let mut leveled = live.watch(select)?;
+                leveled.poll(&session).await?;
+                costs.push(started.elapsed().as_millis());
+                let checked = check(&analyzer, &branch, write, &session).await?;
+                apply(&mut analyzer, &branch, &checked, &session).await?;
+                let started = tokio::time::Instant::now();
+                assert!(!leveled.poll(&session).await?.is_empty());
+                costs.push(started.elapsed().as_millis());
+            }
+            simulation::lockstep(false);
+            waited.push(costs);
+        }
+        assert!(waited[0][0] > 0, "{waited:?}");
+        assert_eq!(waited[0], waited[1], "known: {known}");
+    }
     Ok(())
 }
