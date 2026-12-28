@@ -91,10 +91,7 @@ const UNLESS_RECORD: &str = r#"
 /// an item whose record says it is flagged is left out, one whose record
 /// says it is not, or that has none, is kept.
 #[dialog_common::test]
-#[ignore = "known gap: `unless` over a concept's record is refused: \"Dialog-DB refuses the \
-            rule: Type inference failed: … concept.item/flagged … is negated: a read or a \
-            formula holding a pattern, or a read by key, is more than one premise, and a \
-            negation is of one\""]
+#[ignore = "known gap: `unless` over a concept's record is refused, `Error::NegatedPattern` (#2034)"]
 async fn it_reads_unless_over_a_concepts_record() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     submit(&mut notebook, UNLESS_RECORD).await?;
@@ -123,9 +120,7 @@ async fn it_reads_unless_over_a_concepts_record() -> Result<()> {
 /// no other premise binds, `(unless (?x :some/concept {:field ?v}))`:
 /// an item that has the record at all is left out.
 #[dialog_common::test]
-#[ignore = "known gap: `unless` over a concept's record is refused, as with a constant field: \
-            \"… is negated: a read or a formula holding a pattern, or a read by key, is more \
-            than one premise, and a negation is of one\""]
+#[ignore = "known gap: `unless` over a concept's record is refused, as with a constant field (#2034)"]
 async fn it_reads_unless_over_a_concepts_record_with_a_free_field() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     submit(

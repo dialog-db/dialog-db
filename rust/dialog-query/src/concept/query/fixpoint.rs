@@ -55,6 +55,7 @@ use super::growth::{
     Body, Counting, Finds, Growing, Limit, Made, Read, Site, Step, Weight, growing, is_outgrown,
     opened, outgrown,
 };
+use super::lookup::Lookup;
 use super::nesting::Descent;
 use super::rules::Installed;
 use super::turn::Turn;
@@ -1559,9 +1560,11 @@ fn meet(
 }
 
 /// `input` joined with each row of `folded` it meets ([`meet`]), two rows
-/// that read as one being one answer.
-pub(crate) fn meeting(
+/// that read as one being one answer. `lookup` finds them, and is kept from
+/// one input to the next.
+pub(super) fn meeting(
     folded: &[Answer],
+    lookup: &mut Lookup,
     input: &Match,
     terms: &Parameters,
 ) -> Result<Vec<Match>, EvaluationError> {
@@ -1570,7 +1573,8 @@ pub(crate) fn meeting(
     let mut answered =
         (!written.is_empty() && folded.iter().any(|answer| answer.repeats)).then(HashSet::new);
     let mut merged = Vec::new();
-    for answer in folded {
+    let operands = terms.iter().map(|(operand, term)| (operand.as_str(), term));
+    for answer in lookup.find(folded, operands, input) {
         if let Some(row) = meet(answer, input, terms, &written, None)?
             && answered
                 .as_mut()

@@ -7,7 +7,8 @@ use crate::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
 use crate::source::{
-    AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Settled, Unsettled, Verdict,
+    AsideEpoch, DerivesRelation, MissedCycle, PassedOver, SelectRules, SetAside, Settled,
+    Unsettled, Verdict,
 };
 use dialog_capability::Provider;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -534,6 +535,11 @@ impl Provider<Settled> for RuleRegistry {
 #[dialog_capability::provider]
 impl Provider<Unsettled> for RuleRegistry {
     async fn execute(&self, _: Unsettled) {}
+}
+
+#[dialog_capability::provider]
+impl Provider<PassedOver> for RuleRegistry {
+    async fn execute(&self, _: PassedOver) {}
 }
 
 impl Provider<AsideEpoch> for RuleRegistry {
