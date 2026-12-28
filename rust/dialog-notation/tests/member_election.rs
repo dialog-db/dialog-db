@@ -159,11 +159,11 @@ async fn unlike_the_table<E: Writer>(
         ));
 
         let effect = format!(
-            "(effect (_ :c/go* \"{name}\") {read} @name :app.elect/{name}
+            "(effect (_ :c/go! \"{name}\") {read} @name :app.elect/{name}
                (assert (?x :eff/{name}* ?v)))"
         );
         let refused = said(notebook, &effect).await;
-        let go = format!("(assert (c:8 :c/go* \"{name}\"))");
+        let go = format!("(assert (c:8 :c/go! \"{name}\"))");
         notebook.submit(&go).await?;
         let written = said(notebook, &format!("(select (?x :eff/{name}* ?v))")).await;
         cells.push((
@@ -547,33 +547,61 @@ async fn it_elects_alike_whatever_order_the_definitions_come_in() -> Result<()> 
 }
 
 /// A member read under `option` may be left out: the record without it is
-/// one, and the record with another type there is none.
+/// one, and the record with another type there is none. A select and a rule
+/// agree, over what two definitions conclude and over what two branches wrote.
 #[dialog_common::test]
 async fn it_elects_a_record_without_a_member_that_may_be_absent() -> Result<()> {
     const READ: &str = "{:n ?v :m (option (text ?w))}";
-    for (loser, winner, wanted) in [
-        ("{:m \"t\" :n 1}", "{:n 2}", "{:n 2}"),
-        ("{:n 1}", "{:m :k :n 2}", "{:n 1}"),
-        ("{:m \"t\" :n 1}", "{:m :k :n 2}", "{:m \"t\" :n 1}"),
-    ] {
-        let mut notebook = Notebook::open().await?;
-        for text in [
-            "(claim :c/a :the xyz.c/a :as any) (claim :c/b :the xyz.c/b :as any)
-             (claim :k/p :the app.k/p :as any)
-             (assert (?x :k/p ?v) (?x :c/a ?v))
-             (assert (?x :k/p ?v) (?x :c/b ?v))"
-                .to_string(),
-            format!("(assert (c:1 :c/a {loser}))"),
-            format!("(assert (c:1 :c/b {winner}))"),
+    const CLAIMS: &str = "(claim :c/a :the xyz.c/a :as any) (claim :c/b :the xyz.c/b :as any)
+        (claim :k/p :the app.k/p :as any) (claim :o/v :the xyz.o/v :as any)";
+    let mut wrong = Vec::new();
+    for derived in [true, false] {
+        for (loser, winner, wanted, number) in [
+            ("{:m \"t\" :n 1}", "{:n 2}", "{:n 2}", 2),
+            ("{:n 1}", "{:m :k :n 2}", "{:n 1}", 1),
+            ("{:m \"t\" :n 1}", "{:m :k :n 2}", "{:m \"t\" :n 1}", 1),
         ] {
-            notebook.submit(&text).await?;
+            let (mut here, mut there) = Notebook::open_two().await?;
+            here.submit(CLAIMS).await?;
+            if derived {
+                here.submit("(assert (?x :k/p ?v) (?x :c/a ?v))").await?;
+                here.submit("(assert (?x :k/p ?v) (?x :c/b ?v))").await?;
+                here.submit(&format!("(assert (c:1 :c/a {loser}))")).await?;
+                here.submit(&format!("(assert (c:1 :c/b {winner}))"))
+                    .await?;
+            } else {
+                here.submit(&format!("(assert (c:1 :k/p {loser}))")).await?;
+                // One commit more, so this one is the newer.
+                there.submit(CLAIMS).await?;
+                there.submit("(assert (c:2 :c/a 1))").await?;
+                there
+                    .submit(&format!("(assert (c:1 :k/p {winner}))"))
+                    .await?;
+                pull!(here, there);
+            }
+            here.submit(&format!("(assert (?x :o/v* ?v) (?x :k/p {READ}))"))
+                .await?;
+            let whole = said(&mut here, "(select (?x :k/p ?r))").await;
+            assert_eq!(whole, format!("(c:1 :k/p {winner})"), "derived {derived}");
+            for (read, expected) in [
+                (
+                    format!("(select (?x :k/p {READ}))"),
+                    format!("(c:1 :k/p {wanted})"),
+                ),
+                (
+                    "(select (?x :o/v* ?v))".to_string(),
+                    format!("(c:1 :o/v* {number})"),
+                ),
+            ] {
+                let answered = said(&mut here, &read).await;
+                if answered != expected {
+                    wrong.push(format!(
+                        "{loser} then {winner}, derived {derived}: {read} answers {answered}, not {expected}"
+                    ));
+                }
+            }
         }
-        let answered = said(&mut notebook, &format!("(select (?x :k/p {READ}))")).await;
-        assert_eq!(
-            answered,
-            format!("(c:1 :k/p {wanted})"),
-            "{loser} then {winner}"
-        );
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }

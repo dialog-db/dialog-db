@@ -243,6 +243,8 @@ mod outgrown_value_tests;
 #[cfg(test)]
 mod overlay_standing_tests;
 #[cfg(test)]
+mod own_field_tests;
+#[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
 mod pattern_rule_tests;
