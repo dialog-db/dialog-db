@@ -298,7 +298,7 @@ pub enum Premise {
         of: Syntax,
     },
     /// A resolver, a read of content-addressed storage:
-    /// `({:of ?n} tree-node {:kind ?k})`.
+    /// `(?n tree-node {:kind ?k})`.
     Resolver {
         /// Its input.
         input: Syntax,
@@ -449,6 +449,76 @@ impl Definition {
                 matches!(premise, Premise::Formula { name, output: Syntax::Variable(_), .. }
                     if name == "entity-from")
             })
+    }
+
+    /// The attributes this rule reads where they must hold.
+    pub(crate) fn read_attributes(&self) -> impl Iterator<Item = &str> {
+        self.when.iter().filter_map(|premise| match premise {
+            Premise::Fact(fact) => match &fact.the {
+                The::Attribute(attribute) => Some(attribute.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// The relation this rule asserts though it fires it, as it stands or
+    /// through what `rests_on` says an attribute is concluded from: `None` where it reads a
+    /// command, which is there for one round, and where it asserts nothing
+    /// that fires it.
+    pub(crate) fn refires(
+        &self,
+        rests_on: impl Fn(&str) -> std::collections::BTreeSet<String>,
+    ) -> Option<&str> {
+        let read = self.when.iter().filter_map(|premise| match premise {
+            Premise::Fact(fact) => Some(&**fact),
+            _ => None,
+        });
+        if read
+            .clone()
+            .any(|fact| super::resolve::is_channel(&fact.layer))
+        {
+            return None;
+        }
+        // A fact in one layer is no write into another.
+        let apart = |one: &Syntax, other: &Syntax| {
+            let named = |layer: &Syntax| matches!(layer, Syntax::Constant(_));
+            named(one) && named(other) && one != other
+        };
+        let read: Vec<_> = read
+            .filter_map(|fact| match &fact.the {
+                The::Attribute(read) if self.fires_on(read) => Some((fact, rests_on(read))),
+                _ => None,
+            })
+            .collect();
+        self.assert.iter().find_map(|written| {
+            let The::Attribute(the) = &written.the else {
+                return None;
+            };
+            read.iter()
+                .any(|(fact, rests)| {
+                    rests.contains(the)
+                        && !(fact.the == written.the && apart(&fact.layer, &written.layer))
+                })
+                .then_some(the.as_str())
+        })
+    }
+
+    /// The relations it fires on, `:on`: one, or the members of a set.
+    fn triggers(&self) -> impl Iterator<Item = &str> {
+        let on = self.key("on").into_iter();
+        on.flat_map(|on| super::members(on).unwrap_or_else(|| vec![on]))
+            .filter_map(Syntax::as_label)
+    }
+
+    /// Whether a fact of the relation `attribute` fires it: one of its
+    /// triggers where it is written with any, `:on`, and any relation its
+    /// premises read where it is not.
+    fn fires_on(&self, attribute: &str) -> bool {
+        match self.key("on") {
+            Some(_) => self.triggers().any(|on| on == attribute),
+            None => self.read_attributes().any(|read| read == attribute),
+        }
     }
 
     /// The value of the key `name`.

@@ -28,7 +28,7 @@ use crate::corpus::{Entity, Value};
 use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
-use dialog_corpus::tree::{META, is_rule_storage, is_source_storage};
+use dialog_corpus::tree::{META, is_engine_written, is_rule_storage};
 use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
 
 /// The `dialog.rule/source` body attribute, validated at compile time.
@@ -77,8 +77,8 @@ pub fn name_attr() -> CorpusRelation {
 
 /// The `dialog.rule/trigger` attribute: the attribute an inductive rule
 /// written as an effect fires on, by its identifier, a symbol, beside its
-/// body, which holds it too. A writer finds an effect to revoke by it
-/// and the name beside it.
+/// body, which holds it too. An effect is listed by it. An effect that needs two commands is under each
+/// of them ([`InductiveRule::triggers`]).
 pub fn trigger_attr() -> CorpusRelation {
     static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/trigger").into());
     THE.clone()
@@ -113,6 +113,28 @@ pub fn derives_attr() -> CorpusRelation {
 pub fn operator_attr() -> CorpusRelation {
     static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/operator").into());
     THE.clone()
+}
+
+/// The attributes a stored rule is found by: what a deduction derives, what an
+/// effect reads, and the operator of a rule about syntax. Each kind is found by
+/// one of them.
+pub fn finding_attrs() -> [CorpusRelation; 3] {
+    [derives_attr(), on_attr(), operator_attr()]
+}
+
+/// The attributes a stored rule is indexed by: every fact a rule is stored as
+/// but its body. A document's `(uninstall rule:…)` takes these alone. The body
+/// stays to be read, and no read, dispatch or compile comes to it.
+pub fn index_attrs() -> [CorpusRelation; 7] {
+    [
+        conclusion_attr(),
+        derives_attr(),
+        reads_attr(),
+        induces_attr(),
+        on_attr(),
+        trigger_attr(),
+        operator_attr(),
+    ]
 }
 
 /// The `dialog.rule/quarantined` attribute: a rule the program analysis
@@ -387,13 +409,14 @@ pub fn head_entities(concept: &crate::ConceptDescriptor) -> BTreeSet<Entity> {
         .collect()
 }
 
-/// What an inductive rule fires on, where it is written with a trigger:
-/// the value of its `dialog.rule/trigger`, a symbol.
-fn trigger(rule: &InductiveRule) -> Option<Value> {
-    // It was checked as a relation's name when the rule was labeled or
+/// What an inductive rule is listed by, where it is written with a
+/// trigger: the values of its `dialog.rule/trigger`, symbols
+/// ([`InductiveRule::triggers`]).
+fn triggers(rule: &InductiveRule) -> impl Iterator<Item = Value> {
+    // Each was checked as a relation's name when the rule was labeled or
     // its body decoded (`InductiveRule::labeled`), by a parse stricter
-    // than this one.
-    rule.label().trigger.as_ref().map(|trigger| {
+    // than this one, or is a relation a premise reads.
+    rule.triggers().map(|trigger| {
         Value::Symbol(
             trigger
                 .parse::<CorpusRelation>()
@@ -404,7 +427,7 @@ fn trigger(rule: &InductiveRule) -> Option<Value> {
 
 /// One fact of a rule's storage (`dialog.rule/source` and the indexes
 /// beside it, [`dialog_corpus::tree::RULE_STORAGE`]), written as the
-/// engine's own ([`Update::record`]): what an upgrade or a `(retract
+/// engine's own ([`Update::record`]): what an upgrade or an `(uninstall
 /// rule:…)` withdraws one fact at a time, having read it from a branch.
 /// A fact of a rule's source map
 /// ([`dialog_corpus::tree::SOURCE_STORAGE`]) is withdrawn as the engine's
@@ -412,8 +435,10 @@ fn trigger(rule: &InductiveRule) -> Option<Value> {
 /// carries a map, so a map asserted one fact at a time is no rule's. What
 /// is said of a definition ([`dialog_corpus::tree::META`]) is written and
 /// withdrawn as the engine's own, so that an upgrade moves it with its
-/// rule. A fact under any other attribute is written as an application's, so a
-/// commit refuses it where its attribute is reserved.
+/// rule. The engine's report of a rule (`dialog.rule/set-aside`), where a
+/// peer stored one, is withdrawn as the engine's own and asserted as an
+/// application's. A fact under any other attribute is written as an
+/// application's, so a commit refuses it where its attribute is reserved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleFact {
     /// The attribute.
@@ -434,10 +459,7 @@ impl Statement for RuleFact {
     }
 
     fn retract(self, update: &mut impl Update) {
-        if is_rule_storage(self.the.as_str())
-            || is_source_storage(self.the.as_str())
-            || self.the.as_str().starts_with(META)
-        {
+        if is_engine_written(self.the.as_str()) {
             update.unrecord(self.the, self.of, self.is);
         } else {
             update.dissociate(self.the, self.of, self.is);
@@ -569,7 +591,7 @@ impl Statement for &InductiveRule {
                 dialog_corpus::Cardinality::Many,
             );
         }
-        if let Some(is) = trigger(self) {
+        for is in triggers(self) {
             update.record(
                 trigger_attr(),
                 rule_entity.clone(),
@@ -592,7 +614,7 @@ impl Statement for &InductiveRule {
         for on in on_entities(self) {
             update.unrecord(on_attr(), rule_entity.clone(), Value::Entity(on));
         }
-        if let Some(is) = trigger(self) {
+        for is in triggers(self) {
             update.unrecord(trigger_attr(), rule_entity.clone(), is);
         }
     }

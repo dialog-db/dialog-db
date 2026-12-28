@@ -70,9 +70,9 @@ pub fn leaks(message: &str) -> Vec<String> {
                 .chars()
                 .take_while(char::is_ascii_alphanumeric)
                 .collect();
-            // A rule is retracted by its identity, `(retract rule:…)`, and by
+            // A rule is retracted by its identity, `(uninstall rule:…)`, and by
             // nothing else, so a message may say that form.
-            let retracted = marker == "rule:" && rest[..at].ends_with("(retract ");
+            let retracted = marker == "rule:" && rest[..at].ends_with("(uninstall ");
             if id.len() >= 32 && !retracted {
                 found.push(format!("{marker}{id}"));
             }
@@ -176,6 +176,17 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
             branch,
             analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
         })
+    }
+
+    /// `text` checked, with nothing written to the branch. Where it is taken,
+    /// its definitions are known from here on.
+    #[allow(dead_code)]
+    pub fn check(&mut self, text: &str) -> dialog_notation::Checked {
+        let checked = check(&self.analyzer, text);
+        if checked.refusals().next().is_none() {
+            self.analyzer.applied(&checked);
+        }
+        checked
     }
 
     /// Submit a document: one transaction for what it writes, installs

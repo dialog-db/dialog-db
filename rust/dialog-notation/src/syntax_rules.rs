@@ -206,13 +206,16 @@ mod checked;
 mod engine;
 mod fit;
 mod names;
+mod node;
 pub(crate) use names::is_marked;
+pub(crate) use node::quoted_as_nodes;
 mod reading;
 mod record;
 mod spelling;
 
 #[doc(hidden)]
 pub use checked::check_written;
+pub(crate) use checked::relations;
 pub use checked::{StoredRules, check, check_forms, check_trees};
 
 pub use approval::Approvals;

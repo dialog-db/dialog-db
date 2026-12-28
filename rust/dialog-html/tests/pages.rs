@@ -24,10 +24,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// Items with a title, a list of them with a field to rename each, a
 /// list of the done ones, and a page that holds both.
 const NOTEBOOK: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:item/title text) :app.item/title)
-(claim (:item/done boolean) :app.item/done)
-(claim (:item/rename {:item entity :title text}) :app.item/rename)
+(claim :app/name :the app.app/name :as text)
+(claim :item/title :the app.item/title :as text)
+(claim :item/done :the app.item/done :as boolean)
+(claim :item/rename :the app.item/rename :as {:item entity :title text})
 (induce {:when   #{(_ :item/rename! {:item ?item :title ?title})}
          :assert #{(?item :item/title ?title)}})
 (assert (app:main :app/name "Items"))
@@ -36,16 +36,16 @@ const NOTEBOOK: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul {:class "items"}
-             ... #{[:li {:data-item ?item}
+             ... (distinct [:li {:data-item ?item}
                     [:span {:class "title"} ?title]
-                    [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]]}]))
+                    [:input {:onchange (:item/rename! {:item ?item :title .target.value})}]])]))
 
 (view/html (app:main :app/done ?html)
   (app:main :app/name _)
   (?item :item/done true)
   (?item :item/title ?title)
   (?html = [:ol {:class "done"}
-             ... #{[:li {:data-item ?item} ?title]}]))
+             ... (distinct [:li {:data-item ?item} ?title])]))
 
 (view/html (app:main :app/page ?html)
   (app:main :app/list {:html ?list})
@@ -348,9 +348,9 @@ async fn a_fired_read_that_does_not_convert_is_refused_naming_the_field() -> Res
 /// only prevents the default, which a drop needs, and posts nothing;
 /// `drop` posts a rename, prevents the default and stops the event.
 const DROPPABLE: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:item/title text) :app.item/title)
-(claim (:item/rename {:item entity :title text}) :app.item/rename)
+(claim :app/name :the app.app/name :as text)
+(claim :item/title :the app.item/title :as text)
+(claim :item/rename :the app.item/rename :as {:item entity :title text})
 (induce {:when   #{(_ :item/rename! {:item ?item :title ?title})}
          :assert #{(?item :item/title ?title)}})
 (assert (app:main :app/name "Items"))
@@ -359,12 +359,12 @@ const DROPPABLE: &str = r#"
   (app:main :app/name _)
   (?item :item/title ?title)
   (?html = [:ul
-             ... #{[:li {:data-item ?item
+             ... (distinct [:li {:data-item ?item
                          :ondragover {:prevent-default true}
                          :ondrop {:assert (:item/rename! {:item ?item :title "dropped"})
                                   :prevent-default true
                                   :stop-propagation true}}
-                    ?title]}]))
+                    ?title])]))
 "#;
 
 /// The bindings of each `<li>` the ops create.

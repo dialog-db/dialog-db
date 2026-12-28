@@ -163,8 +163,8 @@ pub(super) mod tests {
     pub(in crate::syntax_rules) type Env = Peer<VolatileSpace, Session>;
 
     pub(in crate::syntax_rules) const CLAIMS: &str =
-        "(claim (:app/greeting text) :demo.app/greeting)
-        (claim (:app/name text) :demo.app/name)";
+        "(claim :app/greeting :the demo.app/greeting :as text)
+        (claim :app/name :the demo.app/name :as text)";
 
     const USE: &str = "(app/greet person:1 \"hello\")";
 
@@ -178,11 +178,11 @@ pub(super) mod tests {
 
     /// Two of these with values of two types are refused only together.
     fn concludes(value: &str) -> Result<SyntaxRule> {
-        let claim = tree("(claim (:app.loop/a* any) :app.loop/a)")?;
+        let claim = tree("(claim :app-loop/a :the app.loop/a :as any)")?;
         let rule = format!(
             "(deduce {{
-              :when   #{{(?f :syntax-form `(app/greet ?who ?what)) (?f :app.loop/a* ?x)}}
-              :assert #{{(?f :app.loop/a* {value})}}}})"
+              :when   #{{(?f :syntax-form `(app/greet ?who ?what)) (?f :app-loop/a* ?x)}}
+              :assert #{{(?f :app-loop/a* {value})}}}})"
         );
         Ok(stored(&tree(&rule)?, &[claim])?)
     }
@@ -301,13 +301,13 @@ pub(super) mod tests {
         assert_eq!(read(&env), before, "an approval is no reason to read");
 
         // A rule withdrawn takes no part, and the set before it is held yet.
-        run(&branch, &format!("(retract {})", name.entity()), &env).await?;
+        run(&branch, &format!("(uninstall {})", name.entity()), &env).await?;
         let before = read(&env);
         let [_, steps, _] = alike(&branch, &env).await?;
         assert!(!steps.contains("demo.app/name"), "{steps}");
         assert_eq!(read(&env), before, "a set read before was read again");
 
-        run(&branch, &format!("(retract {})", greeting.entity()), &env).await?;
+        run(&branch, &format!("(uninstall {})", greeting.entity()), &env).await?;
         let [none, ..] = alike_without_rules(&branch, &env).await?;
         assert!(none.contains("app/greet"), "{none}");
         Ok(())

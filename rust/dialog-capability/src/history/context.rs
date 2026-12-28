@@ -181,6 +181,9 @@ impl Watermark {
     /// wherever it was read from: a head's published context
     /// ([`Revision::verify`](crate::identity::Revision::verify)) or a
     /// tree's context region.
+    ///
+    /// What a head of another origin may say is bounded further, see
+    /// [`believed_of`](Self::believed_of).
     pub fn check(&self) -> Result<(), HistoryError> {
         if self.edition.value() >= EDITION_CEILING {
             return Err(HistoryError::InvalidReference(format!(
@@ -197,6 +200,23 @@ impl Watermark {
             )));
         }
         Ok(())
+    }
+
+    /// This watermark, as far as a head at `edition` can have seen it.
+    ///
+    /// Every head is minted one edition past the highest it was built on, so
+    /// whatever it has seen stands below it. A watermark at or above the
+    /// head is one its writer made up, and it is cut down to the head: were
+    /// it believed, the origin it names would find the versions it mints
+    /// next, one past the head, already seen, and could not count them.
+    pub fn believed_of(&self, edition: Edition) -> Watermark {
+        if self.edition <= edition {
+            return *self;
+        }
+        Watermark {
+            edition,
+            count: self.count.min(edition.value().saturating_add(1)),
+        }
     }
 }
 
@@ -230,6 +250,20 @@ impl<'de> Deserialize<'de> for Context {
 }
 
 impl Context {
+    /// This context as far as a head at `edition` can have seen it: see
+    /// [`Watermark::believed_of`].
+    pub fn believed_of(mut self, edition: Edition) -> Context {
+        let beyond: Vec<_> = self
+            .iter()
+            .filter(|(_, watermark)| watermark.edition > edition)
+            .map(|(origin, watermark)| (*origin, watermark.believed_of(edition)))
+            .collect();
+        for (origin, watermark) in beyond {
+            self.set(origin, watermark);
+        }
+        self
+    }
+
     /// An empty context: observes nothing.
     pub fn new() -> Self {
         Self::default()
@@ -702,5 +736,27 @@ mod tests {
         assert!(a.observes(&version(2, 1)));
         assert!(a.observes(&version(3, 7)));
         assert!(!a.observes(&version(3, 8)));
+    }
+
+    /// A head is minted one edition past all it has seen, so a watermark
+    /// above it is cut down to it, and one at or below it is left alone.
+    #[test]
+    fn it_believes_a_watermark_no_further_than_its_head() {
+        let head = Edition::new(4);
+        for (edition, count, believed, counted) in [
+            (3, 2, 3, 2),
+            (4, 5, 4, 5),
+            (5, 6, 4, 5),
+            (5, 1, 4, 1),
+            (EDITION_CEILING - 1, EDITION_CEILING, 4, 5),
+        ] {
+            let watermark = |edition, count| Watermark {
+                edition: Edition::new(edition),
+                count,
+            };
+            let seen = watermark(edition, count).believed_of(head);
+            assert_eq!(seen, watermark(believed, counted));
+            seen.check().expect("what is believed holds");
+        }
     }
 }
