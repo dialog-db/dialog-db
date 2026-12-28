@@ -97,7 +97,7 @@ impl Display for Unmatched {
             "unmatched: `unless` asks for {} {place} {}, which is no {}, so it leaves nothing out",
             read.the,
             serde_json::to_string(&read.value).map_err(|_| FmtError)?,
-            kind.uri(),
+            kind.uri().trim_end_matches(':'),
         )
     }
 }

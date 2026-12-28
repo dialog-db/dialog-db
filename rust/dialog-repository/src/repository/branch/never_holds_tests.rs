@@ -249,8 +249,8 @@ async fn never_holds_scenario<S: PeerSpace>(
     assert_eq!(rules, expected, "{told:?}");
     for (rule, why) in told {
         let says = match rule == subject.this() {
-            true => "unmatched: `unless` asks for doc/count of 4, which is no entity:",
-            false => "unmatched: `unless` asks for doc/count with 3.5, which is no integer:",
+            true => "unmatched: `unless` asks for doc/count of 4, which is no entity,",
+            false => "unmatched: `unless` asks for doc/count with 3.5, which is no integer,",
         };
         assert!(why.starts_with(says), "{why}");
     }
@@ -315,7 +315,7 @@ async fn retyped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     let told = warned(&mut live, &branch, session).await?;
     assert!(
         matches!(told.as_slice(), [(of, why)] if *of == rule.this()
-            && why.starts_with("unmatched: `unless` asks for doc/ratio with 3.5, which is no integer:")),
+            && why.starts_with("unmatched: `unless` asks for doc/ratio with 3.5, which is no integer,")),
         "{told:?}"
     );
     assert_eq!(texts(&branch, session, "mail/uneven").await?, hello);
