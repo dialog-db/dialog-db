@@ -301,13 +301,13 @@ pub(super) mod tests {
         assert_eq!(read(&env), before, "an approval is no reason to read");
 
         // A rule withdrawn takes no part, and the set before it is held yet.
-        run(&branch, &format!("(retract {})", name.entity()), &env).await?;
+        run(&branch, &format!("(uninstall {})", name.entity()), &env).await?;
         let before = read(&env);
         let [_, steps, _] = alike(&branch, &env).await?;
         assert!(!steps.contains("demo.app/name"), "{steps}");
         assert_eq!(read(&env), before, "a set read before was read again");
 
-        run(&branch, &format!("(retract {})", greeting.entity()), &env).await?;
+        run(&branch, &format!("(uninstall {})", greeting.entity()), &env).await?;
         let [none, ..] = alike_without_rules(&branch, &env).await?;
         assert!(none.contains("app/greet"), "{none}");
         Ok(())
