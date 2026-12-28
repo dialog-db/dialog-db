@@ -110,6 +110,8 @@ mod display_macro;
 mod effect;
 #[path = "effect_trigger.rs"]
 mod effect_trigger;
+#[path = "elected_shapes.rs"]
+mod elected_shapes;
 #[path = "election.rs"]
 mod election;
 #[path = "engine_rules.rs"]
@@ -270,6 +272,8 @@ mod made_numbers;
 mod many_negated;
 #[path = "match_bound.rs"]
 mod match_bound;
+#[path = "member_election.rs"]
+mod member_election;
 #[path = "merge_order.rs"]
 mod merge_order;
 #[path = "model.rs"]
@@ -466,10 +470,16 @@ mod syntax_value_cost;
 mod tied_constants;
 #[path = "tied_number_types.rs"]
 mod tied_number_types;
+#[path = "tied_shapes.rs"]
+mod tied_shapes;
 #[path = "ties_any_order.rs"]
 mod ties_any_order;
 #[path = "transaction.rs"]
 mod transaction;
+#[path = "tree_reads.rs"]
+mod tree_reads;
+#[path = "tree_trips.rs"]
+mod tree_trips;
 #[path = "type_hole.rs"]
 mod type_hole;
 #[path = "typed_blanks.rs"]
