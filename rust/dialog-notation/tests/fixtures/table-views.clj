@@ -8,7 +8,7 @@
 ; CHANGED: each view was a query whose answer is markup, and the page
 ; placed the rows by collecting them. A view is
 ; now a `view` of a claim of `{:html any}`, and one placing another's
-; markup reads it and repeats it, `... #{?sheets}`. A handler is written
+; markup reads it and repeats it, `... (distinct ?sheets)`. A handler is written
 ; `:on<type>`, `:oncreatesheet`, where it was `:on/createsheet`.
 
 ; CHANGED: the nine handlers were all on `tonk-table`, each reading the
@@ -110,10 +110,10 @@
                                                              :order .detail.order
                                                              :time .detail.time})}
            [:div {:hidden true}
-             [:div {:class "table-sheet-rows"} ... #{?sheets}]
-             [:div {:class "table-cell-rows"} ... #{?cells}]
-             [:div {:class "table-column-rows"} ... #{?columns}]
-             [:div {:class "table-rowsize-rows"} ... #{?sizes}]]]))
+             [:div {:class "table-sheet-rows"} ... (distinct ?sheets)]
+             [:div {:class "table-cell-rows"} ... (distinct ?cells)]
+             [:div {:class "table-column-rows"} ... (distinct ?columns)]
+             [:div {:class "table-rowsize-rows"} ... (distinct ?sizes)]]]))
 
 ; It stands once, and empty when there is no table, as tonk's YAML keeps
 ; the outer div and repeats the display inside it. YAML 543-549.
@@ -123,4 +123,4 @@
 
 (view/html (tonk:table/directory :table/directory ?directory)
   (?t :table/ui {:html ?tables})
-  (?directory = [:div {:class "table-directory"} ... #{?tables}]))
+  (?directory = [:div {:class "table-directory"} ... (distinct ?tables)]))

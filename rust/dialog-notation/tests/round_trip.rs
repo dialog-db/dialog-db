@@ -57,6 +57,16 @@ const TOGGLE: &str = "(claim :grocery/name :the demo.grocery/name :as text)
          :retract #{(?item :grocery/done* ?done)}
          :assert  #{(?item :grocery/done* ?flipped)}})";
 
+/// A node's entries and the parts of their keys, read of the tree, and a node
+/// that must not be of a kind.
+const TREE: &str = "(claim :look/open* :the demo.look/open :as entity)
+(claim :entry/part* :the demo.entry/part :as text)
+(deduce {:when   #{(_ :look/open* ?node)
+                   (?node tree-entry {:entry ?entry :key ?key})
+                   (?key key-part {:kind \"attribute\" :text ?text})
+                   (unless (?node tree-node {:kind \"index\"}))}
+         :assert #{(?entry :entry/part* ?text)}})";
+
 /// A rule writing two entities from one match.
 const PAIR: &str = r#"(claim :pair/left :the demo.pair/left :as text)
 (claim :pair/right :the demo.pair/right :as text)
@@ -184,9 +194,16 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
 /// reads and writes.
 fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
     if let Some(trigger) = &rule.label().trigger {
-        let [keyword] = dialog_notation::parse(&format!(":{trigger}"))?
+        let relations: Vec<String> = (trigger.relations())
+            .map(|relation| format!(":{relation}"))
+            .collect();
+        let on = match relations.as_slice() {
+            [one] => one.clone(),
+            several => format!("#{{{}}}", several.join(" ")),
+        };
+        let [keyword] = dialog_notation::parse(&on)?
             .try_into()
-            .map_err(|_| anyhow!("one keyword"))?;
+            .map_err(|_| anyhow!("one form"))?;
         shown.keys.push(("on".into(), keyword));
     }
     Ok(shown)
@@ -506,6 +523,7 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         ("grocery", GROCERY, 2),
         ("haiku-todo", TODO, 5),
         ("toggle", TOGGLE, 1),
+        ("tree", TREE, 1),
         ("pair", PAIR, 1),
         ("ping", PING, 2),
         ("schedule", SCHEDULE, 2),

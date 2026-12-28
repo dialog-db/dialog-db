@@ -282,7 +282,6 @@ async fn a_second_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         MILK,
         LOUD,
         "(assert (?t :todo/title ?x) (?t :todo/loud ?x))",
-        "(retract (effect :todo/title @name _))",
         "(select (?t :todo/title (text ?x)))",
     ] {
         assert_eq!(desk.refused(text).await?, open, "{text}");
@@ -483,10 +482,10 @@ async fn writes_a_claim_once<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert_eq!(desk.branch.revision(), third);
     let this = stored(renamed)?.this;
     // Retracted and claimed again in one document, all of it stands.
-    desk.submit(&format!("(retract {this}) {said}")).await?;
+    desk.submit(&format!("(uninstall {this}) {said}")).await?;
     let what = "(select (?t :todo/what ?x))";
     no_refusal(&desk.check(what).await?);
-    desk.submit(&format!("(retract {this})")).await?;
+    desk.submit(&format!("(uninstall {this})")).await?;
     assert!(matches!(desk.refused(what).await?, Error::Undeclared(_)));
     desk.submit(renamed).await?;
     assert_eq!(desk.submit("(select (?t :task/label ?x))").await?.len(), 0);
@@ -919,6 +918,41 @@ on_both!(
     it_sets_aside_a_claim_a_peer_wrote_that_is_none_on_a_filesystem_branch
 );
 
+/// A claim stored under a name in full, as an older check took with a star,
+/// `(claim :app.do/part* :the app.do.form/part :as any)`, names nothing: a use
+/// of the name in full is told to claim the relation it spells, as where
+/// nothing is stored, and the claim it is told to write is taken.
+async fn names_nothing_in_full<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let text = "(claim :k/part :the app.do/part :as text) (assert (f:1 :k/part \"door\"))";
+    desk.submit(text).await?;
+    let older = stored("(claim :do/part :the app.do.form/part :as any)")?;
+    let under = Meta {
+        the: "dialog.claim/value".parse()?,
+        of: "app.do/part:".parse()?,
+        is: older.value.clone(),
+    };
+    desk.arrive(|changes| under.assert(changes)).await?;
+    let claim = "(claim :do/part :the app.do/part :as text)";
+    for relation in [":app.do/part*", ":app.do/part"] {
+        let select = format!("(select (f:1 {relation} ?part))");
+        let refused = desk.refused(&select).await?;
+        assert_eq!(refused, Error::Undeclared(relation.to_string()));
+        assert!(refused.to_string().contains(claim), "{refused}");
+    }
+    assert_eq!(
+        desk.submit(&format!("{claim} (select (f:1 :do/part ?part))"))
+            .await?,
+        ["(f:1 :do/part \"door\")"]
+    );
+    Ok(())
+}
+
+on_both!(
+    names_nothing_in_full,
+    it_names_nothing_by_a_claim_stored_under_a_name_in_full_on_a_volatile_branch,
+    it_names_nothing_by_a_claim_stored_under_a_name_in_full_on_a_filesystem_branch
+);
+
 /// The entities the claim `stored` is stored on.
 async fn places<E: Writer>(desk: &Desk<'_, E>, stored: &StoredClaim) -> Result<Vec<String>> {
     let all = AttributeQueryAll::new(
@@ -991,7 +1025,7 @@ async fn stores_under_its_relation<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         places(&desk, &claim).await?,
         [relation, "task/label:", name]
     );
-    let retract = format!("(retract {})", claim.this);
+    let retract = format!("(uninstall {})", claim.this);
     desk.submit(&retract).await?;
     assert_eq!(places(&desk, &claim).await?, Vec::<String>::new());
     let alone = at(relation)?;
@@ -1023,9 +1057,9 @@ async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         .await?;
     let own = "(claim :todo/title :the app.todo/title :as text)";
     let this = stored(own)?.this;
-    desk.submit(&format!("(retract {this}) {own}")).await?;
+    desk.submit(&format!("(uninstall {this}) {own}")).await?;
     assert_eq!(desk.submit(TITLES).await?.len(), 1);
-    desk.submit_with(&mut session, &format!("(retract {this})"))
+    desk.submit_with(&mut session, &format!("(uninstall {this})"))
         .await?;
     assert!(matches!(desk.refused(TITLES).await?, Error::Undeclared(_)));
     let told = check_on(&session, desk.branch, TITLES, desk.operator).await?;
@@ -1050,7 +1084,7 @@ async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     .await?;
     let label = "(select (?t :peer/label ?x) (?t :task/label ?x))";
     no_refusal(&desk.check(label).await?);
-    desk.submit(&format!("(retract {this})")).await?;
+    desk.submit(&format!("(uninstall {this})")).await?;
     for name in ["peer/label", "task/label"] {
         let refused = desk.refused(&format!("(select (?t :{name} ?x))")).await?;
         assert!(matches!(&refused, Error::Undeclared(_)), "{refused:?}");

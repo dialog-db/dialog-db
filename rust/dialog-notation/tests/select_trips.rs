@@ -65,7 +65,7 @@ impl Kind {
                         text,
                         "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* ?x)
-                           (?line = [:li ... #{{[:b ?x]}} ... #{{[:i ?x]}}]))
+                           (?line = [:li ... (distinct [:b ?x]) ... (distinct [:i ?x])]))
                          (select (?t :v{at}/line {{:html ?line}}))"
                     ),
                     Kind::Page => writeln!(
@@ -73,7 +73,7 @@ impl Kind {
                         "(claim :v{at}/line :the app.v{at}/line :as {{:html any}})
                          (view/html (app:main :v{at}/line ?line)
                            (?a :k{at}/v* ?x) (?b :k{other}/v* ?y)
-                           (?line = [:li ... #{{[:b {{:id ?a}} ?x]}} ... #{{[:i {{:id ?b}} ?y]}}]))
+                           (?line = [:li ... (distinct [:b {{:id ?a}} ?x]) ... (distinct [:i {{:id ?b}} ?y])]))
                          (select (?t :v{at}/line {{:html ?line}}))",
                         other = (at + HELD / 2) % HELD,
                     ),
@@ -370,7 +370,7 @@ async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result
         for at in lists {
             let held = relation(at, 16);
             let _ = write!(premises, " (?t{at} :k{held}/v* ?x{at})");
-            let _ = write!(shown, " ... #{{[:b {{:id ?t{at}}} ?x{at}]}}");
+            let _ = write!(shown, " ... (distinct [:b {{:id ?t{at}}} ?x{at}])");
         }
         format!(
             "(claim :page/line :the app.page/line :as {{:html any}})

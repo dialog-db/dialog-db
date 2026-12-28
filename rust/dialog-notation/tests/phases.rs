@@ -14,6 +14,7 @@ use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Core, Relations};
 use dialog_notation::{Analyzer, Error, Segment, Step, Syntax};
+use dialog_query::DeductiveRule;
 
 #[path = "support/driven.rs"]
 mod driven;
@@ -107,7 +108,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
                                  (?done boolean-not ?flipped)}
                   :assert      #{(?item :grocery/done ?flipped)}
                   :retract     #{}
-                  :on          :grocery/toggle!
+                  :on          _
                   :description "Toggling an item flips whether it is done."})"#
         )
     );
@@ -268,7 +269,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
                                  (?done boolean-not ?flipped)}
                   :assert      #{(?item :grocery/done ?flipped)}
                   :retract     #{}
-                  :on          :grocery/toggle!
+                  :on          _
                   :description "Toggling an item flips whether it is done."})"#
         )]
     );
@@ -739,7 +740,15 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
         .filter_map(|step| match step {
             Step::Induce(rule) => Some(format!("induce {}", rule.this())),
             Step::Deduce(rule) => Some(format!("deduce {}", rule.this())),
-            Step::Shaped(shaped) => Some(format!("shaped {shaped:?}")),
+            Step::Shaped(shaped) => {
+                // The rules it is stored as by their entities: a compiled
+                // rule holds variables numbered as it was compiled.
+                let stored: Vec<_> = shaped.stored.iter().map(DeductiveRule::this).collect();
+                let mut shape = (**shaped).clone();
+                shape.stored.clear();
+                shape.source = None;
+                Some(format!("shaped {shape:?} stored {stored:?}"))
+            }
             _ => None,
         })
         .collect())
@@ -976,7 +985,8 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         (r#"(?name starts-with "Oat")"#, "starts-with"),
         ("(text ?name)", "type"),
         ("({:source ?a :fallback ?b} coalesce ?c)", "coalesce"),
-        ("({:of ?node} tree-block {:bytes ?bytes})", "resolver"),
+        ("(?node tree-block {:bytes ?bytes})", "resolver"),
+        ("(?key key-part {:kind ?kind})", "formula"),
     ] {
         let premise = Premise::read(&one(text))?;
         let proposition = engine::proposition(&premise)?;
@@ -1496,7 +1506,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
            (?list :list/name ?name)
            (?list :list/item {?position ?todo})
            (?todo :todo/title ?title)
-           (?view = [:section [:h1 ?name] [:ul ... #{[:li ?title]}]]))",
+           (?view = [:section [:h1 ?name] [:ul ... (distinct [:li ?title])]]))",
     )?;
     assert!(view.is_empty(), "{view:?}");
     Ok(())

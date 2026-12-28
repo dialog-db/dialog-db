@@ -363,6 +363,11 @@ impl AttributeQueryAll {
         &self.is
     }
 
+    /// This query with `is` for the value it reads.
+    pub(crate) fn with_value(self, is: Term<Any>) -> Self {
+        Self { is, ..self }
+    }
+
     /// Return a copy of this query with the `is` term's type
     /// narrowed to `kind`. The planner uses this to stamp the
     /// rule-inferred kind onto the value variable before evaluation;
@@ -1568,9 +1573,7 @@ pub(crate) fn asked<'a>(
 /// is no claim it reads, and takes no part in the election (#1308).
 pub(crate) fn read_kind(is: &Term<Any>) -> Option<Kind> {
     match is {
-        Term::Constant(value) if value.data_type().is_number() => {
-            Some(Kind::Primitive(Primitive::NUMBERS))
-        }
+        Term::Constant(value) => Some(Kind::of_equal(value)),
         term => term.kind(),
     }
 }
