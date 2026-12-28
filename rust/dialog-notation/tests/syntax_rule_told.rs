@@ -585,21 +585,21 @@ fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
             "(concept :{name} :the {the} :as any)
 (rule (deduce (?f :syntax-expansion* `(app/parted #{{... ?t}} #{{... ?x}})))
   (?f :syntax-form `(app/part {set}))
-  (?f :{name} (distinct ?z)) (?z = '(a 1)))"
+  (?f :{name}* (distinct ?z)) (?z = '(a 1)))"
         )
     };
     let set = "#{... {:the ?t :b (option _)} ... (assert ?x)}";
-    let text = rule("app/m*", "demo.app/one", set);
+    let text = rule("app/m", "demo.app/one", set);
     let told = |text: &str| -> Result<Entity> {
         let rules = Rules::read_by(text, Eval::Inverted)?;
         Ok(rules.told().first().context("a rule")?.clone())
     };
     let one = told(&text)?;
     assert!(one.to_string().starts_with("rule:"), "it is stored: {one}");
-    assert_ne!(told(&rule("app/m*", "demo.app/two", set))?, one);
-    assert_eq!(told(&rule("app/n*", "demo.app/one", set))?, one);
+    assert_ne!(told(&rule("app/m", "demo.app/two", set))?, one);
+    assert_eq!(told(&rule("app/n", "demo.app/one", set))?, one);
     let turned = "#{... (assert ?x) ... {:b (option _) :the ?t}}";
-    assert_eq!(told(&rule("app/m*", "demo.app/one", turned))?, one);
+    assert_eq!(told(&rule("app/m", "demo.app/one", turned))?, one);
     Ok(())
 }
 
@@ -607,10 +607,10 @@ fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
 /// for: one entity, one expansion, and the check of a text finds it. One
 /// that says nothing of syntax stays a form of the text.
 #[dialog_common::test]
-async fn a_rule_about_syntax_may_be_written_as_an_assert() -> Result<()> {
-    let body = "(?f :syntax-expansion* `(assert (?t :todo/overdue true)))
+async fn a_rule_about_syntax_may_be_written_with_deduce() -> Result<()> {
+    let body = "(deduce (?f :syntax-expansion* `(assert (?t :todo/overdue true))))
   (?f :syntax-form `(app/overdue ?t))";
-    let concept = format!("(assert {body})");
+    let concept = format!("(rule {body})");
     for eval in [Eval::Inverted, Eval::Engine] {
         assert_eq!(
             told(&concept, eval)?,
