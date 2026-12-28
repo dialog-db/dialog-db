@@ -453,7 +453,7 @@ async fn it_lays_out_only_the_asked_lists_rows_through_a_view_it_spreads() -> Re
               (?l :list/name _)
               (?t :todo/list ?l)
               (?t :todo/row {:html ?row})
-              (?page = [:ol ... #{?row}]))"#,
+              (?page = [:ol ... (distinct ?row)]))"#,
         )
         .await?;
     assert_eq!(

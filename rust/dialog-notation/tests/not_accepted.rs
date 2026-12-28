@@ -321,13 +321,16 @@ async fn it_refuses_a_write_that_runs_once() -> Result<()> {
     Ok(())
 }
 
-/// L15: `(retract rule:…)` is the one row kept: the inventory keeps it
+/// L15: `(uninstall rule:…)` is the one row kept: the inventory keeps it
 /// until the maintainer agrees a spelling for retracting a stored rule
 /// (`tests/retract_rule.rs`). It passes the check; applying it to an
 /// entity no rule is stored under is refused there.
 #[dialog_common::test]
 async fn it_keeps_retracting_a_rule_by_its_entity_until_a_spelling_is_agreed() -> Result<()> {
-    let checked = check(&Analyzer::new()?, &format!("{CLAIMS}\n(retract rule:abc)"));
+    let checked = check(
+        &Analyzer::new()?,
+        &format!("{CLAIMS}\n(uninstall rule:abc)"),
+    );
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
