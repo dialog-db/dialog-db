@@ -5170,8 +5170,8 @@ impl<'a> QueryEnv<'a> {
     /// beside a rule that is evaluated among them ([`RuleError::Beside`]),
     /// and each rule the program analysis sets aside for closing a cycle.
     pub(crate) async fn rule_errors(&self) -> Result<Vec<(Entity, RuleError)>, EvaluationError> {
-        self.read_every_rule().await?;
-        let bodies = self.rule_bodies_held().await?;
+        // Read together: neither read says what the other asks for.
+        let (_, bodies) = try_join(self.read_every_rule(), self.rule_bodies_held()).await?;
         // What is said of one rule waits for nothing another's reads find.
         let said = try_join_all(self.held_rules(bodies).into_iter().map(
             |HeldRule {
@@ -5313,10 +5313,10 @@ impl<'a> QueryEnv<'a> {
         // cycle that no read of this one goes round (a keyed collection's
         // rules, which a read of one of its entries by relation runs none
         // of), and says nothing of what this one answers.
-        self.read_every_rule().await?;
+        let (_, every) = try_join(self.read_every_rule(), self.every_rule()).await?;
         let mut seen: HashSet<Entity> = HashSet::new();
         let mut concluded: Vec<ConceptDescriptor> = Vec::new();
-        for rule in self.every_rule().await? {
+        for rule in every {
             for (_, field) in rule.conclusion().with().iter() {
                 let descriptor = ConceptDescriptor::of_attribute(field);
                 if seen.insert(descriptor.this()) {

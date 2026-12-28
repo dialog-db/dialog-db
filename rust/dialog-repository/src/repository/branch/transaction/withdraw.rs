@@ -27,7 +27,8 @@
 //! writes a body of the rule there again. Such a body is looked for under
 //! the rule's entity and under every entity indexed as concluding what
 //! the rule concludes (`dialog.rule/conclusion`, or `dialog.rule/induces`
-//! for an inductive rule), which is where an earlier release stored it
+//! for an inductive rule), by the name the concept has now or had in an
+//! earlier release, which is where an earlier release stored it
 //! with its indexes. A body that arrived without them (a sync cut short)
 //! is indexed nowhere and is not found: it stays, and `upgrade_rules`
 //! installs the retracted rule again from it. That is a known limit;
@@ -67,7 +68,9 @@ use dialog_query::rule::statement::{
     conclusion_attr, derives_attr, induces_attr, on_attr, source_attr,
 };
 use futures_util::TryStreamExt as _;
+use futures_util::future::try_join_all;
 use std::collections::HashSet;
+use std::iter::once;
 use std::sync::LazyLock;
 
 /// The relation a rule's body is stored under, built once: every commit
@@ -166,22 +169,34 @@ pub(crate) async fn withdraw_uninstalled_rules(
 }
 
 /// Where `rule` may be stored: its entity, and each entity indexed as
-/// concluding what it concludes.
+/// concluding what it concludes, by the name its concept has now or had in an
+/// earlier release.
 async fn places(source: &Source, env: &Erased, rule: &Decoded) -> Result<Vec<Entity>, CommitError> {
     let mut places = vec![rule.identity()];
     let mut facts = Changes::new();
     rule.assert_into(&mut facts);
     let (conclusion, induces) = (conclusion_attr(), induces_attr());
-    let probes: Vec<(Relation, Value)> = facts
-        .iter()
-        .filter(|(_, the, _)| **the == conclusion || **the == induces)
-        .map(|(_, the, change)| (the.clone(), change.value().clone()))
-        .collect();
-    for (the, is) in probes {
-        for (_, of, _) in stored(source, env, Selector::new().the(the).is(is)).await? {
-            if !places.contains(&of) {
-                places.push(of);
+    let mut probes: Vec<(Relation, Value)> = Vec::new();
+    for (_, the, change) in facts.iter() {
+        if *the != conclusion && *the != induces {
+            continue;
+        }
+        let earlier = rule.earlier_conclusions().map(Value::Entity);
+        for is in once(change.value().clone()).chain(earlier) {
+            if !probes.contains(&(the.clone(), is.clone())) {
+                probes.push((the.clone(), is));
             }
+        }
+    }
+    let found = try_join_all(
+        probes
+            .into_iter()
+            .map(|(the, is)| stored(source, env, Selector::new().the(the).is(is))),
+    )
+    .await?;
+    for (_, of, _) in found.into_iter().flatten() {
+        if !places.contains(&of) {
+            places.push(of);
         }
     }
     Ok(places)
