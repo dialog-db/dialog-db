@@ -129,13 +129,14 @@ use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
+use later::{Brought, Carried, Cause, Later, Order};
 use std::fmt::Display;
-use std::iter::once;
+use std::iter::{empty, once};
 use std::mem::take;
 use std::ops::Range;
 use std::pin::pin;
 use std::slice::from_ref;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, triggered_matches};
 
 /// What [`induce`] gives back: the transients the rules emitted, each
@@ -419,6 +420,7 @@ where
     let composite = reads.composite;
     let given = &reads;
     let reads_layers = reads.stacked;
+    let held_layers = reads.durables;
     // A write into the loopback is a dispatch: it is this tick's
     // stimulus, read as a row of `channel:`, and lands nowhere.
     let dispatched = take_dispatched(&mut transients);
@@ -464,6 +466,7 @@ where
         mut owing,
         dated,
         stand,
+        later: said,
     } = {
         let mut arrivals = arrivals(view, reads, changes, env).await?;
         upgraded(view, reads, changes, &mut arrivals, env).await?;
@@ -489,15 +492,21 @@ where
         .cloned()
         .collect();
     let upgraded = (!upgraded.is_empty()).then(|| Arc::new(upgraded));
+    // What was done after which of the facts that arrived: an effect one of
+    // them runs does not undo it (see `later`).
+    let mut later: BTreeMap<Entity, Later> = BTreeMap::new();
+    Later::merge(&mut later, said);
     for (at, turn) in turns.into_iter().enumerate() {
         let Turn {
             own,
             stand,
             rows,
             dated,
+            later: told,
             moved,
             upgraded: _,
         } = turn;
+        Later::merge(&mut later, told);
         let mut stimulus = stimulus.clone();
         for (layer, rows) in rows {
             stimulus.land_in(layer, rows);
@@ -521,6 +530,7 @@ where
             upgraded: upgraded.clone(),
         });
     }
+    Later::own(&mut later, stimulus.placed(&(0..arrived)));
     for (layer, rows) in rows {
         stimulus.land_in(layer, rows);
     }
@@ -535,9 +545,9 @@ where
             read.sources.push(source);
             read.names.push(Some(layer));
         }
-        read
+        Box::new(read)
     });
-    let composite = beside.as_ref().unwrap_or(composite);
+    let composite = beside.as_deref().unwrap_or(composite);
     stimulus.dispatch(&transients);
     let mut induced = Changes::new();
     let mut ticks = Vec::new();
@@ -621,7 +631,8 @@ where
     // layers after the first two are writes that land: the state before
     // this round is it without that round's transients. `None` in the
     // first round, which starts from the head without what arrived.
-    let mut previous: Option<(QueryEnv<'_>, usize)> = None;
+    // Boxed, as few commits run a second round.
+    let mut previous: Option<(Box<QueryEnv<'_>>, usize)> = None;
     // What a read for a rule's firing answered. Where it met a layer that does
     // not read, the rule waits for the layer if it may, and the round goes on.
     macro_rules! or_later {
@@ -662,6 +673,10 @@ where
         };
     }
 
+    // The facts the last round's effects wrote for, and the layer of each
+    // revision something arrived by.
+    let mut carried = Carried::default();
+    let revisions = OnceLock::new();
     'rounds: while !every.stimulus.is_empty() || !behind.is_empty() {
         round += 1;
         if round > MAX_ROUNDS || rerun {
@@ -720,6 +735,7 @@ where
             every = start.every.clone();
             behind = start.behind.clone();
             previous = None;
+            carried = Carried::default();
             transient_overlay = start.transients.clone();
             induced = Changes::new();
             ticks = Vec::new();
@@ -776,6 +792,7 @@ where
         // an assertion under one succeeds (see `note_held_claim`).
         let mut held_claims = HeldClaims::default();
         let mut emitted_transients = Changes::new();
+        let mut carrying = Carried::beside(&later);
         // One pass runs the rules over what the round reacts to. In the
         // first, each layer that was behind the others then runs its own
         // over what came since it last did.
@@ -1063,11 +1080,14 @@ where
             // Where that is not known any may be one: better one that runs
             // twice than one that never does.
             let is_alone = |rule: &Entity| alone.as_ref().is_none_or(|alone| alone.contains(rule));
+            // The rules the commit installs itself, over what holds already.
+            let mut installs: BTreeSet<Entity> = BTreeSet::new();
             // The rules held and saved again that ran on the branch alone,
             // and so have met what it holds and nothing else.
             let mut apart: BTreeSet<Entity> = BTreeSet::new();
             for (held, new) in saves {
                 for (rule, _) in new {
+                    installs.insert(rule.clone());
                     installing.insert(rule.clone());
                     installed.insert(rule);
                 }
@@ -1121,6 +1141,12 @@ where
                     }
                 }
             }
+            // What the commit's own writes change derivedly, where something
+            // was done after a fact that arrived.
+            let own = match round == 1 && !later.is_empty() {
+                true => Box::pin(own_reach(stimulus, arrived, &dispatch, &overlay, env)).await?,
+                false => None,
+            };
 
             let mut woken = Vec::new();
             for (entity, named) in candidates {
@@ -1302,7 +1328,32 @@ where
                 let mut derived = Changes::new();
                 let mut held = HeldClaims::default();
                 let mut emitted = Changes::new();
+                // Boxed, for a commit to stay small where nothing arrived.
+                let effect = match later.is_empty() {
+                    true => None,
+                    false => Trigger::of(&rule).map(Box::new),
+                };
+                let order = effect.as_ref().map(|trigger| {
+                    Box::new(Order {
+                        later: &later,
+                        carried: &carried,
+                        trigger,
+                        stimulus,
+                        arrived: if round == 1 { arrived.clone() } else { 0..0 },
+                        brought: match &own {
+                            _ if round > 1 || installs.contains(&entity) => Brought::Unknown,
+                            Some(own) if !trigger.derived(own) => Brought::All,
+                            _ => {
+                                let arrived = arrivals_undone(&view, composite, empty(), &[]);
+                                Brought::Of(Box::new(arrived), OnceLock::new())
+                            }
+                        },
+                        layers: (!held_layers.is_empty()).then_some(&revisions),
+                    })
+                });
                 let mut emits = Emits {
+                    order: order.as_deref(),
+                    carrying: &mut carrying,
                     rule: &entity,
                     novelty: &mut derived,
                     held_claims: &mut held,
@@ -1433,6 +1484,7 @@ where
                 transients: take(&mut transient_overlay),
             });
         }
+        carried = carrying;
         every = Pass {
             own: None,
             stand,
@@ -1459,7 +1511,7 @@ where
             emitted_transients.merge(marked);
         }
         transient_overlay = emitted_transients;
-        previous = Some((view, landing));
+        previous = Some((Box::new(view), landing));
     }
 
     if let Some(report) = reads.report {
@@ -1682,6 +1734,29 @@ fn unread_layer(given: &Reads<'_>) -> Option<CommitError> {
     })
 }
 
+/// What the writes of `stimulus` that did not arrive change derivedly.
+/// `None` where a rule is among them, which can change anything.
+async fn own_reach<Env: RuleEnv>(
+    stimulus: &Stimulus,
+    arrived: &Range<usize>,
+    dispatch: &Dispatch<'_>,
+    overlay: &OverlayTriggers,
+    env: &Env,
+) -> Result<Option<BTreeSet<Reach>>, CommitError> {
+    let rows = stimulus.rows.iter().enumerate();
+    let own = rows.filter(|(at, _)| !arrived.contains(at));
+    let own: Vec<_> = own.map(|(_, row)| &row.fact().the).collect();
+    if own.iter().any(|the| the.to_string().starts_with("dialog.")) {
+        return Ok(None);
+    }
+    let mut touched = own.into_iter().cloned().map(Reach::Relation).collect();
+    let mut derived = BTreeSet::new();
+    dispatch
+        .expand_through_deduction(&mut touched, &mut derived, overlay, env)
+        .await?;
+    Ok(Some(derived))
+}
+
 /// Merge one firing's `firing` into the round's `round`. A round where
 /// one rule fires, the common case, takes the firing's batch as it is:
 /// it was written as the round's would have been, and a merge into an
@@ -1791,7 +1866,7 @@ fn holder(layer: &Entity) -> Option<Holder> {
 /// in memory, as [`held`](Self::held).
 struct Dispatch<'a> {
     view: View<'a>,
-    footprint: TriggerFootprint,
+    footprint: Arc<TriggerFootprint>,
     /// Each durable layer's committed tree, by the layer's name,
     /// dispatched as the primary's is.
     layers: Vec<(Entity, Dispatch<'a>)>,
@@ -2153,7 +2228,7 @@ impl<'a> Dispatch<'a> {
             // A line with no commits has no committed rules.
             return Ok(Dispatch {
                 view,
-                footprint: TriggerFootprint::default(),
+                footprint: Arc::default(),
                 layers: Vec::new(),
                 held: OverlayTriggers::default(),
             });
@@ -2174,6 +2249,7 @@ impl<'a> Dispatch<'a> {
                         footprint.reads.insert(key);
                     }
                 }
+                let footprint = Arc::new(footprint);
                 cache.record_footprint(head.clone(), footprint.clone());
                 footprint
             }
@@ -2814,6 +2890,11 @@ struct Emits<'e> {
     judge: Judge<'e>,
     /// Why what was set aside was.
     aside: &'e mut Vec<String>,
+    /// What was done after the facts the effect fires on, which it does not
+    /// undo.
+    order: Option<&'e Order<'e>>,
+    /// The facts the heads landing in a channel are sent for.
+    carrying: &'e mut Carried,
 }
 
 /// How a firing's matches are judged: against the layers the commit
@@ -2904,6 +2985,7 @@ struct Scratch {
     held_claims: HeldClaims,
     transients: Changes,
     aside: Vec<String>,
+    carrying: Carried,
 }
 
 impl Scratch {
@@ -2915,6 +2997,8 @@ impl Scratch {
             transients: &mut self.transients,
             judge: Judge { held: None },
             aside: &mut self.aside,
+            order: None,
+            carrying: &mut self.carrying,
         }
     }
 }
@@ -3628,7 +3712,24 @@ async fn emit_matches<'a>(
     view: &QueryEnv<'a>,
     emits: &mut Emits<'_>,
 ) -> Result<(), CommitError> {
-    let heads = written_heads(rule, &matches);
+    let mut heads = written_heads(rule, &matches);
+    // What an effect does for a fact that arrived is as old as that fact: a
+    // value replaced or taken back since is not written again.
+    let causes: Vec<Option<Cause>> = match emits.order {
+        Some(order) => matches.iter().map(|matched| order.cause(matched)).collect(),
+        None => vec![None; heads.len()],
+    };
+    if let Some(order) = emits.order {
+        for (head, cause) in heads.iter_mut().zip(&causes) {
+            if let (Ok(cells), Some(cause)) = (head, cause) {
+                cells.retain(|(polarity, of, the, is, _, _, layer)| {
+                    *polarity == Polarity::Retract
+                        || !cause.is_of(layer.as_ref())
+                        || !order.replaced_after(cause, of, the, is)
+                });
+            }
+        }
+    }
 
     // A seeded rule is evaluated once per stimulus row a premise names,
     // so an event that carries several of a premise's fields finds the
@@ -3648,7 +3749,7 @@ async fn emit_matches<'a>(
 
     let control = channel_layer();
     let this = emits.rule;
-    for (cells, first) in heads.into_iter().zip(first) {
+    for ((cells, first), cause) in heads.into_iter().zip(first).zip(causes) {
         if !first {
             continue;
         }
@@ -3664,11 +3765,18 @@ async fn emit_matches<'a>(
                 continue;
             }
         };
-        let cells = name_retracted(view, cells, |layer| match layer {
+        let mut cells = name_retracted(view, cells, |layer| match layer {
             None => transient_head,
             Some(layer) => *layer == control || view.is_channel(layer),
         })
         .await?;
+        if let Some((order, cause)) = emits.order.zip(cause.as_ref()) {
+            cells.retain(|(polarity, of, the, is, _, _, layer)| {
+                *polarity == Polarity::Assert
+                    || !cause.is_of(layer.as_ref())
+                    || !order.written_after(cause, of, the, is)
+            });
+        }
         // A cell landing in a channel, as a command's cell naming no layer
         // lands in the loopback, is that channel's data; every other one
         // is judged as a commit would judge it, were it staged.
@@ -3833,6 +3941,20 @@ async fn emit_matches<'a>(
             Err(error) => return Err(error),
         }
         emits.held_claims.absorb(kept);
+        emits.carrying.sent(&dispatched, cause.as_ref());
+        for (layer, write, polarity) in &shared {
+            if *polarity == Polarity::Assert
+                && let Some(fact) = write.asserted()
+            {
+                let fact = (&fact.of, &fact.the, &fact.is);
+                emits.carrying.stored(Some(layer), fact, cause.as_ref());
+            }
+        }
+        for (of, the, change) in asserted.iter() {
+            if let Some(is) = change.asserted() {
+                emits.carrying.stored(None, (of, the, is), cause.as_ref());
+            }
+        }
         dispatched.assert(emits.transients);
         if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
             continue;
@@ -4229,7 +4351,7 @@ async fn held_by<'a>(
 #[cfg(test)]
 mod oracle {
     use super::{
-        Emits, HeldClaims, InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches,
+        Carried, Emits, HeldClaims, InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches,
     };
     use crate::CommitError;
     use dialog_corpus::{Changes, Fact};
@@ -4314,6 +4436,8 @@ mod oracle {
                 transients: &mut expected_transients,
                 judge: emits.judge,
                 aside: &mut aside,
+                order: emits.order,
+                carrying: &mut Carried::default(),
             };
             emit_matches(rule, transient_head, per_row, view, &mut expected).await?;
         }
@@ -4342,10 +4466,14 @@ mod oracle {
 mod dormancy;
 pub(crate) mod held;
 mod lag;
+mod later;
 mod trigger;
 
 #[cfg(test)]
 mod seeded_number_tests;
+
+#[cfg(test)]
+mod footprint_tests;
 
 #[cfg(test)]
 mod subject_tests;
@@ -6521,12 +6649,14 @@ mod tests {
         Ok(())
     }
 
-    /// A rules-free transaction commit carries the trigger footprint
-    /// forward to the head it publishes, so the steady-state no-rules
-    /// commit never re-pays the footprint range scans; a commit that
-    /// installs a rule must NOT carry it (the next dispatch rescans).
+    /// A transaction commit carries the trigger footprint forward to the
+    /// head it publishes, so the steady-state commit never re-pays the
+    /// footprint range scans, whether it installs a rule or not. One that
+    /// withdraws a rule must NOT carry it (the next dispatch rescans), as
+    /// another rule may be filed under the same keys. What is carried is
+    /// held against the tree in `footprint_tests`.
     #[dialog_common::test]
-    async fn it_carries_the_footprint_across_rule_free_commits() -> Result<()> {
+    async fn it_carries_the_footprint_across_commits_that_withdraw_no_rule() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -6567,36 +6697,44 @@ mod tests {
             "the carried footprint keeps riding rules-free commits"
         );
 
-        let stamp: InductiveRule = serde_json::from_value(json!({
-            "assert!": {
-                "with": { "target": { "the": "result.carry/target", "as": "entity:" } }
-            },
-            "when": [{
-                "assert": {
-                    "with": { "target": { "the": "cmd.carry/target", "as": "entity:" } }
+        let stamping = |on: &str| -> InductiveRule {
+            serde_json::from_value(json!({
+                "assert!": {
+                    "with": { "target": { "the": "result.carry/target", "as": "entity:" } }
                 },
-                "where": {
-                    "this": { "?": { "name": "this" } },
-                    "target": { "?": { "name": "target" } }
-                }
-            }]
-        }))
-        .expect("rule compiles");
-        branch
-            .transaction()
-            .assert(stamp)
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
+                "when": [{
+                    "assert": {
+                        "with": { "target": { "the": on, "as": "entity:" } }
+                    },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "target": { "?": { "name": "target" } }
+                    }
+                }]
+            }))
+            .expect("rule compiles")
+        };
+        let stamp = stamping("cmd.carry/target");
+        let stays = stamping("cmd.stays/target");
+        let install = branch.transaction().assert(stamp.clone()).assert(stays);
+        install.commit().publish().perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        let head = branch.revision().expect("committed");
+        let carried = branch.rule_cache().footprint(&head);
+        let carried = carried.expect("a commit that installs a rule carries it too");
+        assert!(!carried.on.is_empty(), "with what the rule watches in it");
+
+        let withdraw = branch.transaction().retract(stamp);
+        withdraw.commit().publish().perform(&operator).await?;
         branch.refresh(&operator).await?;
         let head = branch.revision().expect("committed");
         assert!(
             branch.rule_cache().footprint(&head).is_none(),
-            "a rule install invalidates the footprint; the next dispatch rescans"
+            "a withdrawal drops the footprint; the next dispatch rescans"
         );
 
-        // Read ahead of a commit, it is kept for the commit of that head.
+        // Read ahead of a commit, it is kept for the commit of that head,
+        // with what the rule that stays watches.
         branch.transaction().read_ahead(&operator).await;
         let ahead = branch.rule_cache().footprint(&head);
         let ahead = ahead.expect("what was read ahead is kept");
