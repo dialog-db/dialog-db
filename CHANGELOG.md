@@ -3084,6 +3084,41 @@ What this changes for you:
 Why: neither the order premises are listed in nor the name of what they read
 says anything of what they cost.
 
+### A value derived in several ways has the facts of each behind it
+
+[#2080](https://github.com/dialog-db/dialog-db/pull/2080), for [#2040](https://github.com/dialog-db/dialog-db/issues/2040).
+
+A derived value is as new as the newest fact that contributed to it, and of two
+as new as one fact the one that comes from the newer fact is read. Where two
+rules derive one value, or one rule derives it by several facts, all of those
+facts contributed to it. So it is as new as the newest of them, and comes from
+the newest fact any of them took it from. This was so only where the relation
+was on a cycle of rules. Elsewhere one derivation counted, and the others did
+not.
+
+What this changes for you:
+
+- A rule that derives nothing changes no answer. Adding one that puts a
+  relation on a cycle, as `(deduce {:when #{(?i :item/like ?x) (?x :item/price ?n)} :assert #{(?i :item/price ?n)}})`
+  does, could change which value was read.
+- A relation of one value, and a `last`, that several rules conclude may read
+  another of the values than before, where the newest fact behind both is the
+  same one. A value that is derived in one way only is read as before.
+- What `max`, `min`, `top` and `last` choose is as new as the newest of the rows
+  that hold it, not of one of them.
+- A fact that contributed to another value of the same thing does not count.
+- A value computed from several facts, such as a `(count ?x)`, comes from none
+  of them in particular, on a cycle as off it.
+
+Why: which rules derive a value, and in how many ways, is not what makes it
+new. The facts behind it are.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A replica on an
+  older release holds the same facts, and may read another of the competing
+  values from them until it is upgraded.
+
 ### A refusal of tied variables names what you wrote, in one order
 
 [#1805](https://github.com/dialog-db/dialog-db/pull/1805), for [#1251](https://github.com/dialog-db/dialog-db/issues/1251).
@@ -3156,41 +3191,6 @@ What this changes for you:
 
 Why: over a network the time of a commit is its round trips, and these reads
 do not depend on one another.
-
-### A value derived in several ways has the facts of each behind it
-
-[#2080](https://github.com/dialog-db/dialog-db/pull/2080), for [#2040](https://github.com/dialog-db/dialog-db/issues/2040).
-
-A derived value is as new as the newest fact that contributed to it, and of two
-as new as one fact the one that comes from the newer fact is read. Where two
-rules derive one value, or one rule derives it by several facts, all of those
-facts contributed to it. So it is as new as the newest of them, and comes from
-the newest fact any of them took it from. This was so only where the relation
-was on a cycle of rules. Elsewhere one derivation counted, and the others did
-not.
-
-What this changes for you:
-
-- A rule that derives nothing changes no answer. Adding one that puts a
-  relation on a cycle, as `(deduce {:when #{(?i :item/like ?x) (?x :item/price ?n)} :assert #{(?i :item/price ?n)}})`
-  does, could change which value was read.
-- A relation of one value, and a `last`, that several rules conclude may read
-  another of the values than before, where the newest fact behind both is the
-  same one. A value that is derived in one way only is read as before.
-- What `max`, `min`, `top` and `last` choose is as new as the newest of the rows
-  that hold it, not of one of them.
-- A fact that contributed to another value of the same thing does not count.
-- A value computed from several facts, such as a `(count ?x)`, comes from none
-  of them in particular, on a cycle as off it.
-
-Why: which rules derive a value, and in how many ways, is not what makes it
-new. The facts behind it are.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten and there is nothing to run. A replica on an
-  older release holds the same facts, and may read another of the competing
-  values from them until it is upgraded.
 
 ### A form that can never hold, or whose `unless` leaves nothing out, is refused in every form
 
