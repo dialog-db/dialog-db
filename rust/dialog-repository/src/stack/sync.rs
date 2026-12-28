@@ -168,6 +168,16 @@ impl SyncStack<'_> {
     }
 }
 
+/// What [`Pass::merge`] did.
+pub(crate) struct LayersMerged {
+    /// The head no layer waits to be merged at: the one the merged pointers
+    /// left, or the one whose layers had nothing to merge. Another handle may
+    /// have moved the primary on since, to one whose layers wait.
+    pub(crate) head: Option<Revision>,
+    /// Whether there were merged pointers to write, which moved the primary.
+    pub(crate) pointed: bool,
+}
+
 /// One pass of a stack over its upstreams, a part at a time: what
 /// [`Stack::sync`] does once, and [`Stack::replicate`] each time there is
 /// something to take or to give.
@@ -267,12 +277,8 @@ impl<'a> Pass<'a> {
     }
 
     /// Merge every durable layer whose claims contest it, and record what
-    /// moved in the stack's own layer. Answers the head the merged pointers
-    /// left, where there were any to write.
-    pub(crate) async fn merge<Env: SyncEnv>(
-        &self,
-        env: &Env,
-    ) -> Result<Option<Revision>, CommitError> {
+    /// moved in the stack's own layer.
+    pub(crate) async fn merge<Env: SyncEnv>(&self, env: &Env) -> Result<LayersMerged, CommitError> {
         let (stack, durables, before) = (self.stack, &self.durables, &self.before);
         let primary = stack.primary();
         // Where the primary points the layers now. A layer its claims
@@ -364,10 +370,18 @@ impl<'a> Pass<'a> {
             // them: a dispatch reads back the pointers it writes itself.
             if merged.is_empty() {
                 record(stack, env).await?;
-                return Ok(None);
+                return Ok(LayersMerged {
+                    head: at,
+                    pointed: false,
+                });
             }
             match Box::pin(stack.pointing(merged, at).perform(env)).await {
-                Ok(report) => return Ok(Some(report.revision().clone())),
+                Ok(report) => {
+                    return Ok(LayersMerged {
+                        head: Some(report.revision().clone()),
+                        pointed: true,
+                    });
+                }
                 // Somebody committed while the layers were merged, into one
                 // of them perhaps: they are merged again where the head
                 // points them now.

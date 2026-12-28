@@ -19,7 +19,7 @@ use futures_util::{Stream, StreamExt as _};
 use std::collections::VecDeque;
 
 use super::resolve::resolve;
-use crate::stack::sync::{Pass, push, record};
+use crate::stack::sync::{LayersMerged, Pass, push, record};
 use crate::{
     Branch, ConnectedBranch, Download, Observation, PullError, RemoteSite, ReplicateError,
     ResolveEnv, Revision, Stack, SyncEnv, SyncError, Target, Upstream, WatchRemoteBranchError,
@@ -514,7 +514,10 @@ where
                             _ => true,
                         };
                         let done = pass(stack, env, &step, merges, &mut merged, &download).await;
-                        follow.taken(&step, &done);
+                        match merged.unbegun {
+                            true => follow.unmade(&step),
+                            false => follow.taken(&step, &done),
+                        }
                         for item in done {
                             yield item;
                         }
@@ -725,13 +728,28 @@ where
     /// Take note that `step` answered `done`: a pull that failed is to be
     /// tried again.
     fn taken(&mut self, step: &Step, done: &[Result<Replicated, ReplicateError>]) {
-        let targets = match &step.pull {
-            Take::Nothing => return,
-            Take::Upstreams => pulled(self.branch),
-            Take::Upstream(upstream) => vec![upstream.target()],
-        };
+        let targets = self.targets(step);
         self.owed
             .settle(&targets, done, step.confirm, step.unsure, Instant::now());
+    }
+
+    /// Take note that `step` failed before its pull: each upstream it was to
+    /// pull from is still to be pulled from, and asked where it stands if the
+    /// step was to ask it.
+    fn unmade(&mut self, step: &Step) {
+        for target in self.targets(step) {
+            let confirm = step.confirm || step.unsure;
+            self.owed.note(&target, false, confirm, Instant::now());
+        }
+    }
+
+    /// The upstreams `step` pulls from.
+    fn targets(&self, step: &Step) -> Vec<Target> {
+        match &step.pull {
+            Take::Nothing => Vec::new(),
+            Take::Upstreams => pulled(self.branch),
+            Take::Upstream(upstream) => vec![upstream.target()],
+        }
     }
 
     /// Watch the upstreams that no watch follows.
@@ -885,6 +903,9 @@ struct Merged {
     /// How long the last wait to try again was, and when it ends, where the
     /// last merge failed.
     failed: Option<(Duration, Instant)>,
+    /// Whether the last step failed before its pull, as it could not read
+    /// where the layers stand.
+    unbegun: bool,
 }
 
 impl Merged {
@@ -933,11 +954,13 @@ async fn pass<Env: SyncEnv>(
 ) -> Vec<Result<Replicated, ReplicateError>> {
     let mut done = Vec::new();
     let pulls = !matches!(step.pull, Take::Nothing);
+    merged.unbegun = false;
     let begun = match merges {
         true => match Pass::begin(stack, env).await {
             Ok(begun) => Some(begun),
             Err(error) => {
                 merged.fail();
+                merged.unbegun = true;
                 done.push(Err(error.into()));
                 None
             }
@@ -963,9 +986,11 @@ async fn pass<Env: SyncEnv>(
             }
             let outcome = pass.merge(env).await;
             match outcome {
-                Ok(pointed) => {
-                    left = pointed.or(left);
-                    merged.head = stack.primary().revision();
+                Ok(LayersMerged { head, pointed }) => {
+                    if pointed {
+                        left = head.clone();
+                    }
+                    merged.head = head;
                     merged.failed = None;
                     done.extend(left.map(|head| Ok(Replicated::Pulled(head))));
                 }
