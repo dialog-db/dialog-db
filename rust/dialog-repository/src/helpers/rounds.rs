@@ -148,6 +148,7 @@ impl Gate {
                 return None;
             }
             let ((make, made), (give, given)) = (oneshot::channel(), oneshot::channel());
+            if dialog_query::concept::query::affected::ZSAY.load(std::sync::atomic::Ordering::SeqCst) { eprintln!("ZP   fetch {}", block.to_string().chars().take(12).collect::<String>()); }
             let (began, here) = (Arc::default(), Arc::default());
             state.moves += 1;
             state.held.push(Held {
@@ -256,6 +257,7 @@ impl Gate {
                 );
                 let blocks: HashSet<_> = held.iter().map(|read| read.block.clone()).collect();
                 state.rounds.push(blocks.len());
+                if dialog_query::concept::query::affected::ZSAY.load(std::sync::atomic::Ordering::SeqCst) { eprintln!("ZP --- trip"); }
                 state.answered.extend(blocks);
                 held
             };

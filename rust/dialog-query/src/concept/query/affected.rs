@@ -367,6 +367,10 @@ where
         negated: bool,
         moved: &Heads,
     ) -> Result<Option<Heads>, EvaluationError> {
+        if ZOLD.load(std::sync::atomic::Ordering::SeqCst) {
+            let all = moved.sides().filter(|(_, moved)| !moved.is_empty()).map(|(side, _)| Join { side: side.derivation(negated), matched: Match::new(), scope: Environment::new() });
+            return self.joined(body, all.collect()).await;
+        }
         let Some(named) = asserted_of(&body.premises()[at], Term::var(MOVED)) else {
             return Ok(None);
         };
@@ -534,6 +538,13 @@ const TOGETHER: usize = 64;
 /// that hold through one that moved are looked for. No premise can spell it: a
 /// variable's name begins with a letter.
 const MOVED: &str = "~moved";
+/// Scratch.
+pub static ZOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Scratch.
+pub static ZSAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Scratch.
+pub static ZNOFOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 
 /// `premise` as it holds, a negated one as what it denies, with `entity` in
 /// the place of the entity it is about. `None` for a premise about none.
@@ -980,7 +991,7 @@ where
                 // A row more in what a rule folds gives the fold another
                 // value, and takes the one it had: a greater maximum, a
                 // count of one more.
-                if !rule.reduce().is_empty() {
+                if !ZNOFOLD.load(std::sync::atomic::Ordering::SeqCst) && !rule.reduce().is_empty() {
                     found = found.on_both();
                 }
                 heads.before.append(&mut found.before);

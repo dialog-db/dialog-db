@@ -2407,6 +2407,7 @@ impl<'a> QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<A::Out, DialogCorpusError>> + ConditionalSend + '_ {
+        if dialog_query::concept::query::affected::ZSAY.load(std::sync::atomic::Ordering::SeqCst) { eprintln!("ZP read {input:?}"); }
         self.select_ordered::<A, Forward>(input)
     }
 
