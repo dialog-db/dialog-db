@@ -476,13 +476,14 @@ async fn defined<S: Read<E>, E: Reader>(
             Term::var("cause"),
         );
         let others = beside(&views, &of, store, env);
+        // Why it is not in force is waited for only where it is stored: a
+        // definition that is new waits for no more than that it is.
+        let told = pin!(join(store.read(failed, &[], env), others));
+        let (stored, told) = match select(pin!(store.read(stored, &[], env)), told).await {
+            Either::Left((stored, told)) => (stored, Either::Left(told)),
+            Either::Right((told, stored)) => (stored.await, Either::Right(told)),
+        };
         // One held where the read fails is written.
-        let (stored, failed, others) = join3(
-            store.read(stored, &[], env),
-            store.read(failed, &[], env),
-            others,
-        )
-        .await;
         let stored = stored.ok()?.rows;
         let holds = facts.iter().all(|(the, is)| {
             let the = dialog_query::Relation::from(the.clone());
@@ -490,13 +491,20 @@ async fn defined<S: Read<E>, E: Reader>(
                 .iter()
                 .any(|fact| *fact.the() == the && fact.is == *is)
         });
+        if !holds {
+            return None;
+        }
+        let (failed, others) = match told {
+            Either::Left(told) => told.await,
+            Either::Right(told) => told,
+        };
         let why = failed.ok().and_then(|failed| {
             failed.rows.into_iter().find_map(|fact| match fact.is {
                 Value::String(why) => Some(format!("and is not in force: {why}")),
                 _ => None,
             })
         });
-        holds.then_some((of, why.or(others)))
+        Some((of, why.or(others)))
     });
     join_all(held).await.into_iter().flatten().collect()
 }
