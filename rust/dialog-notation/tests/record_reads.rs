@@ -18,7 +18,7 @@ const CLAIMS: &str = "(concept :s/pick :the x.s/pick :as {:rank natural :state [
 
 async fn notebook() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
-    let (_, refused) = notebook.submitted(CLAIMS).await?;
+    let (_, refused) = notebook.submit(CLAIMS).await?;
     assert!(refused.is_empty(), "{refused:?}");
     Ok(notebook)
 }
