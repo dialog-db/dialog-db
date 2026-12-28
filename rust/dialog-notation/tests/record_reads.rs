@@ -11,10 +11,10 @@ use anyhow::{Context, Result};
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :s/pick :the x.s/pick :as {:rank natural :state [:a :b]})
-    (claim :s/other :the x.s/pick :as {:rank text :state any})
-    (claim :s/any :the x.s/pick :as any)
-    (claim :s/in :the x.s/in :as {:rank text :state any})";
+const CLAIMS: &str = "(concept :s/pick :the x.s/pick :as {:rank natural :state [:a :b]})
+    (concept :s/other :the x.s/pick :as {:rank text :state any})
+    (concept :s/any :the x.s/pick :as any)
+    (concept :s/in :the x.s/in :as {:rank text :state any})";
 
 async fn notebook() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
@@ -74,7 +74,7 @@ async fn it_reads_a_whole_record_by_its_claim() -> Result<()> {
         ("(assert (s:1 :s/any {:rank 1}))", false),
         ("(assert (s:1 :s/any 4))", false),
         (
-            "(assert (?s :s/any {:rank ?r :state ?c}) (?s :s/in {:rank ?r :state ?c}))
+            "(rule (deduce (?s :s/any {:rank ?r :state ?c})) (?s :s/in {:rank ?r :state ?c}))
              (assert (s:1 :s/in {:rank \"p\" :state :a}))",
             false,
         ),
@@ -114,7 +114,7 @@ async fn it_reads_a_member_of_any_type_whole() -> Result<()> {
             (
                 "a rule",
                 format!(
-                    "(assert (?s :s/in {{:rank ?r :state {value}}}) (?s :s/any ?r))
+                    "(rule (deduce (?s :s/in {{:rank ?r :state {value}}})) (?s :s/any ?r))
                      (assert (s:1 :s/any \"p\"))"
                 ),
             ),

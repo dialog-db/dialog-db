@@ -46,7 +46,7 @@ pub(crate) fn headed(form: &Syntax) -> Option<Error> {
     } = parts(operand)?;
     let short = match word {
         "deduce" if is_fact(head) => "(deduce HEAD premise…)",
-        "deduce*" => "(deduce* [HEAD…] premise…)",
+        "deduce*" => "(deduce {:when #{premise…} :assert #{HEAD…}})",
         _ => return None,
     };
     let heads = match head {
@@ -99,7 +99,7 @@ fn instead(
     // In a template a variable may stand for the heads, and the rule is
     // written only where the template is used.
     if !heads.iter().all(is_fact) {
-        return "a rule is `(assert HEAD premise…)`, or `(deduce {:when #{premise…} :assert \
+        return "a rule is `(rule (deduce HEAD) premise…)`, or `(deduce {:when #{premise…} :assert \
                 #{fact…}})` where it concludes several facts"
             .to_string();
     }
