@@ -14,6 +14,44 @@ says how to cut a release.
 
 ## Unreleased
 
+### An effect a pull fires leaves alone what was changed after its fact
+
+[#2186](https://github.com/dialog-db/dialog-db/pull/2186), for [#2164](https://github.com/dialog-db/dialog-db/issues/2164).
+
+An effect on a stored fact runs on every replica the fact reaches. When a pull
+brings the fact, the effect no longer writes a value that somebody replaced or
+took back after that fact, and no longer takes back a value written after it.
+The effect files new butter under "unsorted", a person moves it to "dairy", and
+it is under "dairy" on every replica that pulls. It went back to "unsorted" on
+all of them.
+
+What this changes for you:
+
+- It holds for each fact by itself: a value replaced before the fact is written
+  again, as the fact asks for it anew. Milk runs low, is bought and runs low
+  again: it is back on the list.
+- What the commit after the pull writes itself is later than the fact too: it
+  replaces what the effect would have written.
+- A command an effect sends for the fact counts as written with the fact, so
+  what it stores is held to the same.
+- A result of the pulled facts together, such as a total a rule gives, is
+  written as before.
+- An effect that reads the number it writes and adds to it still counts once on
+  each replica. A rule with `count` counts each fact once.
+- An edit made here before the pull, and one in another layer than the fact, do
+  not hold an effect back, as before.
+- `PersistentTree::asserted_since` in `dialog-search-tree` and `record_claim` in
+  `dialog-corpus` are new.
+
+Why: one edit on one device was enough to lose it on every device, and nothing
+said so.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A replica on an older release still writes
+  the value again for what it pulls, and its write reaches the others as an
+  edit does.
+
 ### Breaking: a claim never names its relation in full, with a star or without
 
 [#2171](https://github.com/dialog-db/dialog-db/pull/2171), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
@@ -1838,6 +1876,37 @@ What this changes for you:
 
 Why: a record in a rule over data takes the entries it does not name, so
 the two parts are two questions about one member and not two claims on it.
+
+### A rule the check accepts is stored, whatever constants it holds
+
+[#2142](https://github.com/dialog-db/dialog-db/pull/2142), for [#2058](https://github.com/dialog-db/dialog-db/issues/2058) and [#2068](https://github.com/dialog-db/dialog-db/issues/2068).
+
+A rule that compared a list or a map of constants, `([:a 1] = ?h)`, or that said
+one fact twice in its head, could pass the check and fail at the commit as
+"forged: the body does not hash to the identity it is stored under". The rule
+was named from what was written, and its stored body holds the constant as one
+value and the fact once. It is named from those now.
+
+What this changes for you:
+
+- Such a rule is stored and answers. `[:a 1]` and `[:a 1.0]` in it are one
+  constant, and a fact said twice in a head is said once.
+- So is one that compares a list or a map holding a number past 64 bits,
+  `(?h = [1e30])`: its stored body was read as one that does not decode.
+- As JSON, a whole number past 64 bits inside a `Composite` is a `decimal:`, whose
+  digits are text. It was a number that JSON does not hold.
+- The check reads back the body of every rule in a document, and refuses one that
+  would not be stored as itself, `Error::Unkept`. No text is known that gets it.
+  It reads nothing from the branch.
+
+Why: what a check accepts has to run.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no stored rule gets another identity. A rule of
+  this kind that a replica set aside stays set aside: submit it again.
+- An older release sets aside a rule whose constant holds a number past 64 bits,
+  and answers the rest as before.
 
 ### Breaking: a document is checked by the rules about syntax its branch stores
 
