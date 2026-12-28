@@ -56,6 +56,7 @@ url = { workspace = true, features = ["serde"] }
 [dev-dependencies]
 dialog-capability = { workspace = true, features = ["test-features"] }
 dialog-corpus = { workspace = true, features = ["helpers"] }
+dialog-csv = { workspace = true }
 dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-peer-iroh = { workspace = true }
 dialog-ucan-core = { workspace = true, features = ["helpers"] }

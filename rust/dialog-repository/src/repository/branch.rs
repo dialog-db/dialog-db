@@ -136,6 +136,8 @@ mod format_tests;
 #[cfg(test)]
 mod growing_text_tests;
 #[cfg(test)]
+mod import_tests;
+#[cfg(test)]
 mod isolation_tests;
 #[cfg(all(
     test,

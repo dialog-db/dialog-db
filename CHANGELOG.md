@@ -166,8 +166,8 @@ What this changes for you:
   it with [#1638](https://github.com/dialog-db/dialog-db/issues/1638).
 - `DeductiveRule::covering` returns `Option<DeductiveRule>`, where it returned a
   `Result` of one: a body that does not compile under the concept read is no
-  shortcut, and no error. `Exact` has a new field, `source`, the identities its
-  rule is installed under.
+  shortcut, and no error. `Exact` has a new field, `source`, the rules it
+  stands for.
 
 Why: a rule a peer wrote must not stop a working replica from reading.
 
@@ -187,9 +187,12 @@ was refused as `InvalidBase58Length`, and an import went on without it.
 
 What this changes for you:
 
-- `CsvImporter` and `Value::from_str` read bytes, records, maps and lists of
-  any length. The text is the same as before, so a file written by an earlier
-  release is read whole.
+- `CsvImporter` and `Value::from_str` read bytes and records of any length. The
+  text is the same as before, so a file written by an earlier release is read
+  whole.
+- `Branch::import` leaves out the revisions an export holds (`dialog.db/revision`):
+  the copy has a history of its own. They stayed out before because they could
+  not be read. A `CsvImporter` used by itself now gives them.
 - Writing and reading a value of 1 MB takes about a second each. Writing one
   took minutes.
 - `dialog_corpus::base58btc` is what reads and writes them.

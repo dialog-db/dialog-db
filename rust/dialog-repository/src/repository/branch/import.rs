@@ -1,5 +1,6 @@
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSend, ConditionalSync};
+use dialog_corpus::history::REVISION_ATTRIBUTE;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{Importer, Instruction};
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -28,6 +29,9 @@ impl<'a, I> Import<'a, I> {
 
 impl<I: Importer + Unpin + ConditionalSend> Import<'_, I> {
     /// Execute the import, reading facts and committing them as assertions.
+    ///
+    /// The revisions an export holds are left out: they are the history of
+    /// the branch it was written from, and this one has its own.
     pub async fn perform<Env>(self, env: &Env) -> Result<Revision, CommitError>
     where
         Env: Provider<BlobImport>
@@ -53,6 +57,7 @@ impl<I: Importer + Unpin + ConditionalSend> Import<'_, I> {
     {
         let instructions = self.importer.filter_map(|result| async {
             match result {
+                Ok(fact) if fact.the.as_str() == REVISION_ATTRIBUTE => None,
                 Ok(fact) => Some(Instruction::Assert(fact, dialog_corpus::Pick::All)),
                 Err(error) => {
                     eprintln!("Skipping incompatible datum: {error}");
