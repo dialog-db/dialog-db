@@ -21,6 +21,10 @@ use dialog_search_tree::{NodeBody, PersistentNode};
 use parking_lot::Mutex;
 use std::collections::HashSet;
 
+mod rounds;
+use rounds::Gate;
+pub use rounds::Order;
+
 // Operator-dependent helpers (test_session, unique_name, ...) live in
 // `dialog_peer::helpers`: the operator sits above this crate, so tests
 // import them from there via the dev-dependency. `test_repo` is the one
@@ -289,6 +293,7 @@ use dialog_effects::authority::{Attest, Identify};
 use dialog_effects::blob::Write;
 #[cfg(test)]
 use dialog_effects::memory::{Publish, Resolve};
+use dialog_network::HydrationRequest;
 #[cfg(test)]
 use dialog_network::Network;
 
@@ -320,6 +325,7 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
+    gate: Arc<Gate>,
     loads: Loads<P>,
 }
 
@@ -452,6 +458,10 @@ struct InFlight {
     /// the longest such run seen. See [`Counting::longest_serial_fetch_run`].
     alone: Vec<&'static str>,
     longest_alone: Vec<&'static str>,
+    /// The greatest depth of a read answered so far, and of any issued: a
+    /// read is one deeper than every read answered before it was issued.
+    answered: u64,
+    longest_chain: u64,
 }
 
 /// Yields to the executor exactly once, so work polled alongside the
@@ -478,6 +488,7 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
+            gate: Arc::default(),
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -529,6 +540,55 @@ impl<P> Counting<P> {
     /// loop that owns it rather than guessed at.
     pub fn longest_serial_fetch_run_effects(&self) -> Vec<&'static str> {
         self.forks.lock().longest_alone.clone()
+    }
+
+    /// The round trips the remote fetches so far took: the longest run of
+    /// them in which each was issued only after the one before it had been
+    /// answered. Fetches open together count once. Two that only chance put
+    /// one after the other count as two, so this is never too low.
+    pub fn fetch_chain(&self) -> u64 {
+        self.forks.lock().longest_chain
+    }
+
+    /// Runs `work`, a read over this env, and counts the round trips it
+    /// takes by what waits for what: each remote block read is held until
+    /// the program can go no further, then all that is held is made, and
+    /// once all of it is here the answers are given, in `order`. Returns how
+    /// many blocks each round fetched, one asked for twice counted once.
+    ///
+    /// Unlike [`fetch_chain`](Self::fetch_chain), this does not count two
+    /// reads as two because chance answered one of them first. Nor does
+    /// how soon the store answers decide what the program finds answered
+    /// when it looks. What it asks for may still depend on the order of the
+    /// answers, and so may the trips, so a test asks in each ([`Order::ALL`]).
+    ///
+    /// Two things still make the count vary: another tree, so a test builds
+    /// its own from a fixed seed, and a program that itself asks in another
+    /// order from run to run.
+    ///
+    /// That a program can go no further is seen by looking, so it goes by
+    /// time in four cases:
+    ///
+    /// - A wait of some 6 ms with no effect running and nothing waking the
+    ///   program, as for a timer, ends a round. Where no read is held then,
+    ///   it panics.
+    /// - So does a local read that takes 200 ms.
+    /// - Beside an effect the program left, a remote read that takes 4 s loses
+    ///   its turn, and is answered once it is here.
+    /// - A timer that wakes the program every few milliseconds keeps the
+    ///   round open, and the count never ends.
+    ///
+    /// The first three can put a read that waited for nothing in a round of
+    /// its own, which counts a trip too many.
+    pub async fn rounds<T>(&self, order: Order, work: impl Future<Output = T>) -> (T, Vec<usize>) {
+        self.gate.rounds(order, work).await
+    }
+
+    /// How many rounds the [`rounds`](Self::rounds) that is under way has
+    /// answered: what is run inside of it tells its own trips by the
+    /// difference. None once it is over.
+    pub fn rounds_so_far(&self) -> usize {
+        self.gate.rounds_so_far()
     }
 
     /// Total executions of effects whose type name contains `needle`
@@ -613,10 +673,13 @@ impl<P> Counting<P> {
     async fn counted<C>(&self, input: C::Input) -> C::Output
     where
         C: Command + 'static,
+        C::Input: 'static,
         P: Provider<C> + ConditionalSync,
     {
         let name = type_name::<C>();
         *self.counts.lock().entry(name).or_insert(0) += 1;
+        let fetched = (&input as &dyn Any).downcast_ref::<HydrationRequest>();
+        let fetched = fetched.map(|request| request.digest.clone());
 
         // What costs a round trip, and what does not.
         //
@@ -635,11 +698,14 @@ impl<P> Counting<P> {
         } else if name.contains("archive::Get") {
             &self.reads
         } else {
+            let _running = self.gate.begin(None).await;
             return self.inner.execute(input).await;
         };
 
-        {
+        let depth = {
             let mut open = gauge.lock();
+            let depth = open.answered + 1;
+            open.longest_chain = open.longest_chain.max(depth);
             open.current += 1;
             open.peak = open.peak.max(open.current);
             if open.current == 1 {
@@ -650,15 +716,20 @@ impl<P> Counting<P> {
             } else {
                 open.alone.clear();
             }
-        }
+            depth
+        };
         // Yield before answering, so a read issued by work polled
         // alongside this one is in flight together with it. Without this
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
+        let running = self.gate.begin(fetched).await;
         let output = self.inner.execute(input).await;
-        gauge.lock().current -= 1;
-
+        running.answered().await;
+        let mut open = gauge.lock();
+        open.current -= 1;
+        open.answered = open.answered.max(depth);
+        drop(open);
         output
     }
 }
