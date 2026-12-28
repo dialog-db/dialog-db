@@ -14,13 +14,13 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :a/f :the xyz.a/f :as float)
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/i :the xyz.a/i :as integer)
-(claim :a/u :the xyz.a/u :as any)
-(claim :a/t :the xyz.a/t :as text)
-(claim :hit/yes :the xyz.hit/yes :as boolean)
-(claim :hit/stored :the xyz.hit/stored :as boolean)"#;
+(concept :a/f :the xyz.a/f :as float)
+(concept :a/n :the xyz.a/n :as natural)
+(concept :a/i :the xyz.a/i :as integer)
+(concept :a/u :the xyz.a/u :as any)
+(concept :a/t :the xyz.a/t :as text)
+(concept :hit/yes :the xyz.hit/yes :as boolean)
+(concept :hit/stored :the xyz.hit/stored :as boolean)"#;
 
 /// The subjects `premises` hold of in each form, `(form, subjects)`.
 async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTreeSet<String>)>> {
@@ -29,7 +29,7 @@ async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTree
         ("select", String::new(), format!("(select {premises})")),
         (
             "deduce",
-            format!("(assert (?p :hit/yes true) {premises})"),
+            format!("(rule (deduce (?p :hit/yes true)) {premises})"),
             "(select (?p :hit/yes ?y))".to_string(),
         ),
         (
@@ -43,8 +43,8 @@ async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTree
         (
             "concept",
             format!(
-                "(claim :hit/one :the xyz.hit/one :as {{:x any}})
-                     (assert (?p :hit/one {{:x ?x}}) {premises})"
+                "(concept :hit/one :the xyz.hit/one :as {{:x any}})
+                     (rule (deduce (?p :hit/one {{:x ?x}})) {premises})"
             ),
             "(select (?p :hit/one {:x ?x}))".to_string(),
         ),

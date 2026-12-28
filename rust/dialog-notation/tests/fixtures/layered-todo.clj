@@ -10,14 +10,14 @@
 ; stays declared, with its contents, across restarts. A layer's label
 ; and its place in the sidebar are facts in the primary; which layers are
 ; hidden and which one edits go to are this person's own, in `session:`.
-(claim :layer/type :the dialog.layer/type :as entity)
-(claim :layer/label :the app.layer/label :as text)
-(claim :layer/hidden :the app.layer/hidden :as boolean)
-(claim :sidebar/destination :the app.todo/destination :as entity)
+(concept :layer/type :the dialog.layer/type :as entity)
+(concept :layer/label :the app.layer/label :as text)
+(concept :layer/hidden :the app.layer/hidden :as boolean)
+(concept :sidebar/destination :the app.todo/destination :as entity)
 
 ; A todo's fields. Each layer may hold its own value of each.
-(claim :todo/title :the app.todo/title :as text)
-(claim :todo/done :the app.todo/done :as boolean)
+(concept :todo/title :the app.todo/title :as text)
+(concept :todo/done :the app.todo/done :as boolean)
 
 ; The layers of the sidebar and the todos of the list: two reorderable
 ; sets (`design/notation-integration.md`, "Lists and reorderable sets").
@@ -32,59 +32,59 @@
 ; position the first member of an empty list takes. The list's todos and
 ; their positions are kept per layer, in the layer edits go to; the
 ; sidebar's layers live in memory.
-(claim :sidebar/layer :the app.sidebar/layer :as entity)
-(claim :layer/position :the app.layer/position :as text)
-(claim :todo/item :the app.todo/item :as entity)
-(claim :todo/position :the app.todo/position :as text)
+(concept :sidebar/layer :the app.sidebar/layer :as entity)
+(concept :layer/position :the app.layer/position :as text)
+(concept :todo/item :the app.todo/item :as entity)
+(concept :todo/position :the app.todo/position :as text)
 
 (assert (memory: :layer/label "Base" :layer/position "N"))
 (assert (cfg:sidebar :sidebar/layer* :memory))
 
 ; What the page's controls send. Each names the layer or the todo it is
 ; about, and nothing of where it is written: the rules below route it.
-(claim :todo/create-layer :the app.todo/create-layer :as {:name text})
-(claim :todo/raise-layer :the app.todo/raise-layer :as {:layer entity})
-(claim :todo/lower-layer :the app.todo/lower-layer :as {:layer entity})
-(claim :todo/select-layer :the app.todo/select-layer :as {:layer entity})
-(claim :todo/hide-layer :the app.todo/hide-layer :as {:layer entity :hidden boolean})
-(claim :todo/add :the app.todo/add :as {:title text :at float})
-(claim :todo/rename :the app.todo/rename :as {:item entity :title text})
-(claim :todo/check :the app.todo/check :as {:item entity :done boolean})
-(claim :todo/remove :the app.todo/remove :as {:item entity})
+(concept :todo/create-layer :the app.todo/create-layer :as {:name text})
+(concept :todo/raise-layer :the app.todo/raise-layer :as {:layer entity})
+(concept :todo/lower-layer :the app.todo/lower-layer :as {:layer entity})
+(concept :todo/select-layer :the app.todo/select-layer :as {:layer entity})
+(concept :todo/hide-layer :the app.todo/hide-layer :as {:layer entity :hidden boolean})
+(concept :todo/add :the app.todo/add :as {:title text :at float})
+(concept :todo/rename :the app.todo/rename :as {:item entity :title text})
+(concept :todo/check :the app.todo/check :as {:item entity :done boolean})
+(concept :todo/remove :the app.todo/remove :as {:item entity})
 
-(claim :layer/rank :the app.layer/rank :as {:at text})
+(concept :layer/rank :the app.layer/rank :as {:at text})
 ; A layer's rank: its position in the sidebar, one a layer. A higher
 ; position ranks higher, so which title wins and what Up and Down do
 ; follow the order shown.
-(assert (?layer :layer/rank {:at ?at})
+(rule (deduce (?layer :layer/rank {:at ?at}))
   (cfg:sidebar :sidebar/layer* ?layer)
   (?layer :layer/position ?at))
 
-(claim :sidebar/top :the app.sidebar/top :as {:at text})
+(concept :sidebar/top :the app.sidebar/top :as {:at text})
 ; The highest position any layer has.
-(assert (cfg:sidebar :sidebar/top {:at (max ?at)})
+(rule (deduce (cfg:sidebar :sidebar/top {:at (max ?at)}))
   (?layer :layer/rank {:at ?at}))
 
-(claim :sidebar/last :the app.sidebar/last :as {:at text})
+(concept :sidebar/last :the app.sidebar/last :as {:at text})
 ; The highest valid position any layer has, which a new layer goes after.
 ; `position` between a place and itself is that place, and for a
 ; text that is no position, as a peer can write, another one: so only
 ; valid positions are ranked, and no text a peer wrote stands in for the
 ; last of them.
-(assert (cfg:sidebar :sidebar/last {:at (max ?at)})
+(rule (deduce (cfg:sidebar :sidebar/last {:at (max ?at)}))
   (?layer :layer/rank {:at ?at})
   ({:member ?layer :after ?at :before ?at} position ?at))
 
-(claim :layer/below :the app.layer/below :as {:at text :layer entity})
+(concept :layer/below :the app.layer/below :as {:at text :layer entity})
 ; The layer just below another: of the lower ranks, the highest.
-(assert (?layer :layer/below {:at (max ?at) :layer ?other})
+(rule (deduce (?layer :layer/below {:at (max ?at) :layer ?other}))
   (?layer :layer/rank {:at ?mine})
   (?other :layer/rank {:at ?at})
   (?at < ?mine))
 
-(claim :layer/covered :the app.layer/covered :as {:covered boolean})
+(concept :layer/covered :the app.layer/covered :as {:covered boolean})
 ; Whether a layer has one above it.
-(assert (?layer :layer/covered {:covered ?covered})
+(rule (deduce (?layer :layer/covered {:covered ?covered}))
   (_ :layer/below {:layer ?layer})
   (?covered = true))
 
@@ -140,14 +140,14 @@
 (induce {:when   #{(_ :todo/hide-layer! {:layer ?layer :hidden ?hidden})}
          :assert #{(?layer :layer/hidden ?hidden :in :session)}})
 
-(claim :layer/visibility :the app.layer/visibility :as {:visible boolean})
+(concept :layer/visibility :the app.layer/visibility :as {:visible boolean})
 ; A layer is shown unless this person hid it, so every layer is shown
 ; when the notebook opens again.
-(assert (?layer :layer/visibility {:visible ?visible})
+(rule (deduce (?layer :layer/visibility {:visible ?visible}))
   (?layer :layer/rank _)
   (unless (?layer :layer/hidden true :in :session))
   (?visible = true))
-(assert (?layer :layer/visibility {:visible ?visible})
+(rule (deduce (?layer :layer/visibility {:visible ?visible}))
   (?layer :layer/hidden true :in :session)
   (?visible = false))
 
@@ -160,14 +160,14 @@
 ; lands, and when the host sends the page its stream from `Begin`, as
 ; it does a page loaded again (`:page/begun!`), which no `dragend`
 ; follows.
-(claim :sidebar/dragging :the app.sidebar/dragging :as entity)
-(claim :sidebar/over :the app.sidebar/over :as entity)
-(claim :todo/drag-layer :the app.todo/drag-layer :as {:layer entity})
-(claim :todo/drag-enter :the app.todo/drag-enter :as {:layer entity})
-(claim :todo/drag-leave :the app.todo/drag-leave :as {:layer entity})
-(claim :todo/drop-layer :the app.todo/drop-layer :as {:onto entity})
-(claim :todo/drag-end :the app.todo/drag-end :as {:layer entity})
-(claim :page/begun :the app.page/begun :as {})
+(concept :sidebar/dragging :the app.sidebar/dragging :as entity)
+(concept :sidebar/over :the app.sidebar/over :as entity)
+(concept :todo/drag-layer :the app.todo/drag-layer :as {:layer entity})
+(concept :todo/drag-enter :the app.todo/drag-enter :as {:layer entity})
+(concept :todo/drag-leave :the app.todo/drag-leave :as {:layer entity})
+(concept :todo/drop-layer :the app.todo/drop-layer :as {:onto entity})
+(concept :todo/drag-end :the app.todo/drag-end :as {:layer entity})
+(concept :page/begun :the app.page/begun :as {})
 
 (induce {:when   #{(_ :todo/drag-layer! {:layer ?layer})}
          :assert #{(cfg:sidebar :sidebar/dragging ?layer :in :session)}})
@@ -219,40 +219,40 @@
                     (cfg:sidebar :sidebar/over ?layer :in :session)}
          :retract #{(cfg:sidebar :sidebar/over ?layer :in :session)}})
 
-(claim :layer/dragged :the app.layer/dragged :as {:on boolean})
+(concept :layer/dragged :the app.layer/dragged :as {:on boolean})
 ; Whether a layer is the one dragged, and whether the pointer is over it.
-(assert (?layer :layer/dragged {:on ?on})
+(rule (deduce (?layer :layer/dragged {:on ?on}))
   (cfg:sidebar :sidebar/dragging ?layer :in :session)
   (?on = true))
-(assert (?layer :layer/dragged {:on ?on})
+(rule (deduce (?layer :layer/dragged {:on ?on}))
   (?layer :layer/rank _)
   (unless (cfg:sidebar :sidebar/dragging ?layer :in :session))
   (?on = false))
-(claim :layer/hovered :the app.layer/hovered :as {:on boolean})
-(assert (?layer :layer/hovered {:on ?on})
+(concept :layer/hovered :the app.layer/hovered :as {:on boolean})
+(rule (deduce (?layer :layer/hovered {:on ?on}))
   (cfg:sidebar :sidebar/over ?layer :in :session)
   (?on = true))
-(assert (?layer :layer/hovered {:on ?on})
+(rule (deduce (?layer :layer/hovered {:on ?on}))
   (?layer :layer/rank _)
   (unless (cfg:sidebar :sidebar/over ?layer :in :session))
   (?on = false))
 
-(claim :sidebar/editing :the app.sidebar/editing :as {:layer entity})
+(concept :sidebar/editing :the app.sidebar/editing :as {:layer entity})
 ; Edits go to the selected layer, Base until one is selected, and
 ; nowhere else. Selecting changes what is written next, and nothing that
 ; is shown.
-(assert (cfg:sidebar :sidebar/editing {:layer ?layer})
+(rule (deduce (cfg:sidebar :sidebar/editing {:layer ?layer}))
   (cfg:sidebar :sidebar/destination ?layer :in :session))
-(assert (cfg:sidebar :sidebar/editing {:layer ?layer})
+(rule (deduce (cfg:sidebar :sidebar/editing {:layer ?layer}))
   (unless (cfg:sidebar :sidebar/destination _ :in :session))
   (?layer = :memory))
 
-(claim :layer/editing :the app.layer/editing :as {:on boolean})
+(concept :layer/editing :the app.layer/editing :as {:on boolean})
 ; Whether a layer is the one edits go to.
-(assert (?layer :layer/editing {:on ?on})
+(rule (deduce (?layer :layer/editing {:on ?on}))
   (cfg:sidebar :sidebar/editing {:layer ?layer})
   (?on = true))
-(assert (?layer :layer/editing {:on ?on})
+(rule (deduce (?layer :layer/editing {:on ?on}))
   (cfg:sidebar :sidebar/editing {:layer ?editing})
   (?layer :layer/rank _)
   (unless (?layer = ?editing))
@@ -267,7 +267,7 @@
                    (cfg:sidebar :sidebar/editing {:layer ?layer})}
          :assert #{(?todo :todo/title ?title :in ?layer)}})
 
-(claim :todo/listed :the app.todo/listed :as {:rank text})
+(concept :todo/listed :the app.todo/listed :as {:rank text})
 ; The list is what the shown layers list: a todo is on it where any
 ; shown layer lists it, and stands at the position the highest-ranked
 ; shown layer that places it gives. Every change to the list, adding,
@@ -275,20 +275,20 @@
 ; a title is. A todo stands on the list only where a shown layer also
 ; places it; the app lists and places a todo in one layer at once, so a
 ; todo it lists is placed there too.
-(assert (?todo :todo/listed {:rank (max ?rank)})
+(rule (deduce (?todo :todo/listed {:rank (max ?rank)}))
   (?layer :layer/visibility {:visible true})
   (?layer :layer/rank {:at ?rank})
   (cfg:sidebar :todo/item* ?todo :in ?layer))
-(claim :todo/placed :the app.todo/placed :as {:at text :rank text})
-(assert (?todo :todo/placed {:rank (max ?rank) :at ?at})
+(concept :todo/placed :the app.todo/placed :as {:at text :rank text})
+(rule (deduce (?todo :todo/placed {:rank (max ?rank) :at ?at}))
   (?layer :layer/visibility {:visible true})
   (?layer :layer/rank {:at ?rank})
   (?todo :todo/position ?at :in ?layer))
 
-(claim :todo/last :the app.todo/last :as {:at text})
+(concept :todo/last :the app.todo/last :as {:at text})
 ; The greatest valid position of the todo list, as `:sidebar/last` is of
 ; the layers.
-(assert (cfg:sidebar :todo/last {:at (max ?at)})
+(rule (deduce (cfg:sidebar :todo/last {:at (max ?at)}))
   (?todo :todo/listed _)
   (?todo :todo/placed {:at ?at})
   ({:member ?todo :after ?at :before ?at} position ?at))
@@ -314,10 +314,10 @@
                     (cfg:sidebar :todo/item* ?todo :in ?layer)}
          :retract #{(cfg:sidebar :todo/item* ?todo :in ?layer)}})
 
-(claim :todo/previous :the app.todo/previous :as {:at text :item entity})
+(concept :todo/previous :the app.todo/previous :as {:at text :item entity})
 ; The todo just above another in the list: of the lesser positions, the
 ; greatest.
-(assert (?todo :todo/previous {:at (max ?at) :item ?other})
+(rule (deduce (?todo :todo/previous {:at (max ?at) :item ?other}))
   (?todo :todo/listed _)
   (?todo :todo/placed {:at ?mine})
   (?other :todo/listed _)
@@ -330,10 +330,10 @@
 ; when the page begins again. Dropped on itself, or on the todo just
 ; below it, it is where it would go, and nothing moves. A drop writes
 ; the dragged todo's position and nothing else.
-(claim :list/dragging :the app.list/dragging :as entity)
-(claim :todo/drag-todo :the app.todo/drag-todo :as {:item entity})
-(claim :todo/drop-todo :the app.todo/drop-todo :as {:onto entity})
-(claim :todo/drag-todo-end :the app.todo/drag-todo-end :as {:item entity})
+(concept :list/dragging :the app.list/dragging :as entity)
+(concept :todo/drag-todo :the app.todo/drag-todo :as {:item entity})
+(concept :todo/drop-todo :the app.todo/drop-todo :as {:onto entity})
+(concept :todo/drag-todo-end :the app.todo/drag-todo-end :as {:item entity})
 
 (induce {:when   #{(_ :todo/drag-todo! {:item ?todo})}
          :assert #{(cfg:sidebar :list/dragging ?todo :in :session)}})
@@ -374,26 +374,26 @@
                    (cfg:sidebar :sidebar/editing {:layer ?layer})}
          :assert #{(?todo :todo/done ?done :in ?layer)}})
 
-(claim :todo/visible-title :the app.todo/visible-title :as {:layer entity :rank text :title text})
+(concept :todo/visible-title :the app.todo/visible-title :as {:layer entity :rank text :title text})
 ; Per field, the value of the highest-ranked shown layer that has one,
 ; with the layer it came from. Title and completion are elected apart,
 ; so a title from one layer can sit beside a completion from another.
-(assert (?todo :todo/visible-title {:rank (max ?rank) :layer ?layer :title ?title})
+(rule (deduce (?todo :todo/visible-title {:rank (max ?rank) :layer ?layer :title ?title}))
   (?layer :layer/visibility {:visible true})
   (?layer :layer/rank {:at ?rank})
   (?todo :todo/title ?title :in ?layer))
-(claim :todo/completed :the app.todo/completed :as {:done boolean :layer entity :rank text})
-(assert (?todo :todo/completed {:rank (max ?rank) :layer ?layer :done ?done})
+(concept :todo/completed :the app.todo/completed :as {:done boolean :layer entity :rank text})
+(rule (deduce (?todo :todo/completed {:rank (max ?rank) :layer ?layer :done ?done}))
   (?layer :layer/visibility {:visible true})
   (?layer :layer/rank {:at ?rank})
   (?todo :todo/done ?done :in ?layer))
 
-(claim :todo/status :the app.todo/status :as {:done boolean})
+(concept :todo/status :the app.todo/status :as {:done boolean})
 ; Whether a shown todo is done: as elected, or not done where no shown
 ; layer says.
-(assert (?todo :todo/status {:done ?done})
+(rule (deduce (?todo :todo/status {:done ?done}))
   (?todo :todo/completed {:done ?done}))
-(assert (?todo :todo/status {:done ?done})
+(rule (deduce (?todo :todo/status {:done ?done}))
   (?todo :todo/visible-title _)
   (unless (?todo :todo/completed _))
   (?done = false))
