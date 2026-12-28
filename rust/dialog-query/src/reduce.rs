@@ -1471,7 +1471,10 @@ mod tests {
                 let rows = order.map(|at| rows[at].clone()).to_vec();
                 let entry = ReduceEntry::new("n", apply, Term::var("x"));
                 let reduce = Reduce::new(vec!["dept".to_string()], vec![entry]).over(["x"]);
-                let folded = reduce.fold(selection(rows)).await.unwrap();
+                let folded = reduce
+                    .fold(selection(rows), &mut LimitsMet::new())
+                    .await
+                    .unwrap();
                 let given = folded[0].lookup(&Term::<Any>::var("n")).unwrap();
                 assert_eq!(
                     given,
