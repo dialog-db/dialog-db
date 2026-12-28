@@ -35,7 +35,7 @@ Here is the list cut down to one of each, so that each can be followed all the w
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 
-A **claim** gives a relation a short name and says what it holds. `:the` names the relation and `:as` the type of its value: `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. A claim says nothing of a layer, and nothing of how many values an entity has. Its name is short: lowercase words joined by `-`, one before the `/` and one after, and never the relation in full. The members of a record are spelled the same way.
+A **claim** gives a relation a short name and says what it holds. `:the` names the relation and `:as` the type of its value: `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. A claim says nothing of a layer, and nothing of how many values an entity has. Its name is short, one part before the `/` and one after, and never the relation in full. Each part is lowercase words of letters and digits joined by `-`. The members of a record are spelled the same way.
 
 A claim is stored when its text is applied, under the name it gives, and it syncs. A later text that uses `:grocery/done` and does not claim it is read by the stored claim, on this device or on one that pulled it. A text's own claim of a name comes first.
 

@@ -209,7 +209,7 @@ const NEW_CLAIMS: &str = r#"
 (claim :shop/size :the demo.shop/size :as natural)
 "#;
 
-const AISLE: &str = r#"
+const SHELF: &str = r#"
 (effect (?item :grocery/name _)
   (assert (?item :grocery/shelf "unsorted")))
 "#;
@@ -227,7 +227,7 @@ async fn it_keeps_a_shelf_the_effect_would_write_again() -> Result<()> {
     let (mut bob, mut alice) = two().await?;
     run(&mut bob, NEW_CLAIMS).await?;
     run(&mut alice, NEW_CLAIMS).await?;
-    run(&mut bob, AISLE).await?;
+    run(&mut bob, SHELF).await?;
     run(&mut bob, SIZE).await?;
     pull(&mut alice, &bob).await?;
     run(&mut alice, r#"(assert (item:4 :grocery/name "Butter"))"#).await?;

@@ -43,7 +43,7 @@ The first pattern names two relations of one entity, which is short for two patt
 
 An item has one name, and may have several tags. Dialog stores both the same way, as facts, and a question says which it means where it names the relation.
 
-A plain name asks for one value. If two are stored, because Bob renamed the oat milk or because Alice and he each wrote a name before they synced, the read runs the **election** of the [Sync](./sync.md#when-both-change-the-same-thing) chapter and gives the winner. Every replica elects the same one.
+A plain name asks for one value. If two are stored, because Alice and Bob each wrote a name before they synced, the read runs the **election** of the [Sync](./sync.md#when-both-change-the-same-thing) chapter and gives the winner. Every replica elects the same one.
 
 A star asks for every value:
 
@@ -116,7 +116,7 @@ Storage never records that a relation has no value (see [Facts](./facts.md#nothi
 
 Before running a question, Dialog decides how to match its patterns. Each pattern has a cost, and the cost depends on which of its parts are already known. A pattern with only its relation known has to scan a whole run of AEV. A pattern whose entity is known is a short lookup in EAV. At each step, the planner picks the cheapest pattern it can run given the blanks filled so far. The order the patterns were written in plays no part.
 
-Which index a pattern reads follows directly from the [Keys](./keys.md) chapter: if the entity is known, EAV; if not, but the value is, VAE; otherwise AEV. For `(select (?item :grocery/name ?name :grocery/done ?done))`, both patterns know only their relation, so both are AEV scans. AEV sorts each relation's run by entity, so Dialog walks the two runs side by side and joins them on the entity, like a zipper:
+Which index a pattern reads follows directly from the [Keys](./keys.md) chapter: if the entity is known, EAV; if not, but the value is, VAE; otherwise AEV. For `(select (?item :grocery/name ?name :grocery/done ?done))`, both patterns know only their relation, so both are AEV scans. AEV sorts each relation's run by entity, so Dialog walks the two runs side by side and joins them on the entity, like a zipper. In the figure the oat milk holds two names, as it did after the merge in [Sync](./sync.md#when-both-change-the-same-thing):
 
 <figure class="dg">
 <svg class="dg" viewBox="0 0 640 244" width="640" height="244" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two AEV scans sorted by entity, walked in step and joined on the entity">
@@ -140,7 +140,7 @@ Which index a pattern reads follows directly from the [Keys](./keys.md) chapter:
 <rect class="entity" x="420" y="50" width="70" height="22"/>
 <text class="entity" x="455.0" y="65" text-anchor="middle">item:1</text>
 <rect class="value" x="494" y="50" width="60" height="22"/>
-<text class="value" x="524.0" y="65" text-anchor="middle">false</text>
+<text class="value" x="524.0" y="65" text-anchor="middle">true</text>
 <rect class="entity" x="420" y="76" width="70" height="22"/>
 <text class="entity" x="455.0" y="91" text-anchor="middle">item:2</text>
 <rect class="value" x="494" y="76" width="60" height="22"/>
@@ -156,7 +156,7 @@ Which index a pattern reads follows directly from the [Keys](./keys.md) chapter:
 <rect class="value" x="84" y="186" width="130" height="22"/>
 <text class="value" x="149.0" y="201" text-anchor="middle">the elected name</text>
 <rect class="value" x="218" y="186" width="60" height="22"/>
-<text class="value" x="248.0" y="201" text-anchor="middle">false</text>
+<text class="value" x="248.0" y="201" text-anchor="middle">true</text>
 <rect class="entity" x="10" y="212" width="70" height="22"/>
 <text class="entity" x="45.0" y="227" text-anchor="middle">item:2</text>
 <rect class="value" x="84" y="212" width="130" height="22"/>
@@ -167,7 +167,7 @@ Which index a pattern reads follows directly from the [Keys](./keys.md) chapter:
 </figure>
 
 
-When one pattern is much narrower than the other, as `(?item :grocery/shop shop:bakery)` was above, the planner drives from that pattern instead and looks up each row's other relations in EAV. Either way, every step is a range scan over sorted keys, streamed. A question never loads a whole index. On a phone that has fetched only part of the tree, a question should fetch only the nodes along the ranges it reads: its patterns' ranges, and the rules that conclude one of the relations it asks for. Rules it does not use should stay where they are. Today the first read still fetches something of every rule ([#1305](https://github.com/dialog-db/dialog-db/issues/1305)).
+When one pattern is much narrower than the other, as `(?item :grocery/shop shop:bakery)` was above, the planner drives from that pattern instead and looks up each row's other relations in EAV. Either way, every step is a range scan over sorted keys, streamed. A question never loads a whole index. On a phone that has fetched only part of the tree, a question fetches the nodes along the ranges it reads, and never the whole tree.
 
 ## Rules
 
@@ -188,9 +188,9 @@ What a rule derives is a fact in a relation, like the ones an app asserts. So an
 
 Rules are stored as facts in the tree, under `dialog.rule/`. So a rule syncs with the data like everything else. When Bob's phone pulls Alice's rule, his questions start using it.
 
-A rule is named by a hash of what it means, not of the text its author wrote. Before hashing, its variables are renamed by where they appear and its patterns are put in order. Two people who write the same rule with different variable names store one rule. That canonical form is what is stored and run. The names an author chose are no part of it. They belong in a source map beside the rule, from which the rule can be shown as it was written (see [Definitions](./definitions.md#compiling)).
+A rule is named by a hash of what it means, not of the text its author wrote. Before hashing, its variables are renamed by where they appear and its patterns are put in order. Two people who write the same rule with different variable names store one rule. That canonical form is what is stored and run, and the names an author chose are no part of it (see [Definitions](./definitions.md#compiling)).
 
-Most rules run when a question is asked. A rule can also run when a commit is made, and write its conclusions into the tree. That is how an app reacts to a [command](./commands.md), in the next chapter.
+These rules run when a question is asked. What runs when a commit is made, and writes, is an [effect](./commands.md), and the next chapter is about those.
 
 ### Rules that say "not"
 
@@ -258,6 +258,6 @@ Attributes and concepts have identities of their own. An attribute is named by a
 
 <div class="aside">
 
-**Implementations.** The query engine is [`dialog-query`](https://github.com/dialog-db/dialog-db/tree/main/rust/dialog-query): concepts in `src/concept`, the planner in `src/planner.rs`, rules in `src/rule.rs`, and the identities of attributes, concepts and rules in `src/identity.rs` and `src/rule/canonical.rs`, built on [`merkle-reference`](https://github.com/dialog-db/dialog-db/tree/main/rust/merkle-reference). The attribute and concept derives are in [`dialog-macros`](https://github.com/dialog-db/dialog-db/tree/main/rust/dialog-macros). Choosing an index for a pattern is `selector_range` in [`dialog-corpus/src/tree.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-corpus/src/tree.rs). Subscriptions are [`branch/subscription.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-repository/src/repository/branch/subscription.rs) in `dialog-repository`.
+**Implementations.** The examples of this chapter are run by [`dialog-notation/tests/guide_queries.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_queries.rs). The query engine is [`dialog-query`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-query): concepts in `src/concept`, the planner in `src/planner.rs`, rules in `src/rule.rs`, and the identities of attributes, concepts and rules in `src/identity.rs` and `src/rule/canonical.rs`, built on [`merkle-reference`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/merkle-reference). The attribute and concept derives are in [`dialog-macros`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-macros). Choosing an index for a pattern is `selector_range` in [`dialog-corpus/src/tree.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-corpus/src/tree.rs). Subscriptions are [`branch/subscription.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-repository/src/repository/branch/subscription.rs) in `dialog-repository`.
 
 </div>
