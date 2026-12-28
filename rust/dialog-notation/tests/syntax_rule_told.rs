@@ -64,18 +64,18 @@ const NARROWED_RESPELLED: &str = r#"(assert (?form :syntax-expansion* `(?todo :t
 /// The claims of the relations the rules with a set and a rest reach
 /// their result through.
 const DO_CLAIMS: &str = r#"
-(claim :app.do/assert* :the app.do.form/assert :as any)
-(claim :app.do/retract* :the app.do.form/retract :as any)
+(claim :app-do/assert :the app.do.form/assert :as any)
+(claim :app-do/retract :the app.do.form/retract :as any)
 "#;
 
 /// What a rule with a set and a rest reads: each fact an effect asserts
 /// and each one it retracts, a row for each member of the set.
 const DO_PARTS: &str = r#"
-(assert (?f :app.do/assert* ?fact) @name :app.do/assert
+(assert (?f :app-do/assert* ?fact) @name :app.do/assert
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))
-(assert (?f :app.do/retract* ?fact) @name :app.do/retract
+(assert (?f :app-do/retract* ?fact) @name :app.do/retract
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))
@@ -83,19 +83,19 @@ const DO_PARTS: &str = r#"
 
 /// A rule with a set and a rest: every member of a set, one at a time,
 /// and the rest of the keys of a record.
-const SET: &str = r#"(assert (?f :app.do/assert* ?fact) @name :app.do/assert
+const SET: &str = r#"(assert (?f :app-do/assert* ?fact) @name :app.do/assert
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#;
 
 /// The same under another name, with other names for its variables.
-const SET_RESPELLED: &str = r#"(assert (?form :app.do/assert* ?asserted) @name :app.do/asserted
+const SET_RESPELLED: &str = r#"(assert (?form :app-do/assert* ?asserted) @name :app.do/asserted
   (?form :syntax-form `(app/do {:effect #{... ?all} ... ?more}))
   (?all collection-member ?one)
   (?one = `(assert ?asserted)))"#;
 
 /// The same under no name.
-const SET_NO_NAME: &str = r#"(assert (?f :app.do/assert* ?fact)
+const SET_NO_NAME: &str = r#"(assert (?f :app-do/assert* ?fact)
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#;
@@ -106,22 +106,22 @@ const SET_NO_NAME: &str = r#"(assert (?f :app.do/assert* ?fact)
 const INDUCE: &str = r#"(assert (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when #{... ?premises} ... ?keys}))
-  (?f :app.do/assert* (distinct ?asserts))
-  (?f :app.do/retract* (distinct ?retracts)))"#;
+  (?f :app-do/assert* (distinct ?asserts))
+  (?f :app-do/retract* (distinct ?retracts)))"#;
 
 /// The same under another name, with other names for its variables and
 /// its premises in the opposite order.
 const INDUCE_RESPELLED: &str = r#"(assert (?form :syntax-induction* `(induce {:when #{... ?when} :assert ?a :retract ?r}))
   @name :app.do/pull
-  (?form :app.do/retract* (distinct ?r))
-  (?form :app.do/assert* (distinct ?a))
+  (?form :app-do/retract* (distinct ?r))
+  (?form :app-do/assert* (distinct ?a))
   (?form :syntax-form `(app/do {:when #{... ?when} ... ?rest})))"#;
 
 /// The same under no name, its premises in a third order.
 const INDUCE_NO_NAME: &str = r#"(assert (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
-  (?f :app.do/assert* (distinct ?asserts))
+  (?f :app-do/assert* (distinct ?asserts))
   (?f :syntax-form `(app/do {:when #{... ?premises} ... ?keys}))
-  (?f :app.do/retract* (distinct ?retracts)))"#;
+  (?f :app-do/retract* (distinct ?retracts)))"#;
 
 /// Retagging, a form the rules with a set and a rest take.
 const RETAG: &str = r#"(app/do {:effect #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))}
@@ -248,7 +248,7 @@ fn the_premises_of_a_rule_are_in_no_order() -> Result<()> {
 /// another order.
 #[dialog_common::test]
 fn a_rule_with_a_set_and_a_rest_is_one_entity_however_it_is_written() -> Result<()> {
-    let retract = r#"(assert (?f :app.do/retract* ?fact) @name :app.do/assert
+    let retract = r#"(assert (?f :app-do/retract* ?fact) @name :app.do/assert
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#;
@@ -259,7 +259,7 @@ fn a_rule_with_a_set_and_a_rest_is_one_entity_however_it_is_written() -> Result<
     let without = r#"(assert (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts}))
   @name :app.do/induce
   (?f :syntax-form `(app/do {:when #{... ?premises} ... ?keys}))
-  (?f :app.do/assert* (distinct ?asserts)))"#;
+  (?f :app-do/assert* (distinct ?asserts)))"#;
     let induce = one_entity(
         &before,
         &[INDUCE, INDUCE_RESPELLED, INDUCE_NO_NAME],
