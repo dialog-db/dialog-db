@@ -7969,7 +7969,7 @@ writing it out and reading it back may not change it.
 
 ### A change that touches every row of a live query is answered the cheaper way
 
-[#1360](https://github.com/dialog-db/dialog-db/issues/1360).
+[#2224](https://github.com/dialog-db/dialog-db/pull/2224).
 
 Where every row a subscription holds is derived through one cell, a
 single-valued attribute of an entity its query names, a change to that cell
@@ -8009,7 +8009,7 @@ alone, where a frame is 16.7 ms.
 
 ### A rule that names the entity it is about joins only until it finds a row
 
-[#1360](https://github.com/dialog-db/dialog-db/issues/1360).
+[#2224](https://github.com/dialog-db/dialog-db/pull/2224).
 
 Where a rule fixes its head to one entity by an equality, a change can only
 touch that entity. The rest of the rule was joined with the change in full,
@@ -8027,7 +8027,7 @@ for an entity the rule already names.
 
 ### A fold of a query over its own rows evaluates the query once
 
-[#1360](https://github.com/dialog-db/dialog-db/issues/1360).
+[#2224](https://github.com/dialog-db/dialog-db/pull/2224).
 
 `Fold::over(query, reduce)` folds a query's rows grouped by those same rows.
 The innermost level of a view is folded so.
