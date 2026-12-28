@@ -62,6 +62,7 @@ What stays as it was: a value of the variable's type that disagrees with what th
 | plain concept read | passed over; absent when it may be | the same, and `it_reads_a_value_of_another_type_as_absent_when_it_may_be` |
 | plain concept read under an electing pick | not elected among; absent when it may be | `it_reads_a_value_of_another_type_as_absent_when_it_may_be` (`max:`) |
 | concept read a rule derives | not elected among; absent when it may be | `it_elects_among_the_values_of_its_type_in_a_derived_field` |
+| concept read as a premise of a rule or a select, one that is denied too | not elected among; it was read as any value until #2271 | `it_holds_a_type_where_the_field_declares_none` |
 | recursive concept read | passed over; absent when it may be | `it_reads_the_values_of_its_type_through_a_recursive_untyped_field`, and the fixpoint case of the absent test |
 
 Not looked at: a recursive concept read whose optional variable an earlier premise bound to another value of its own type. By reading `fixpoint::join` and `widened`, it would try to bind the bound variable absent. No test here reaches it.

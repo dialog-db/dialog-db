@@ -38,7 +38,10 @@ What this changes for you:
 - The notation is not affected: it says a type it reads by on the field itself,
   which so declares one. This is of rules and queries built in Rust or JSON.
 
-Why: a type that is accepted and then not held is neither refused nor kept.
+Why: a variable's type says which values it reads
+([design/typed-read-of-untyped-field.md](./design/typed-read-of-untyped-field.md)).
+#782 made it so for a concept read by itself, and a read among premises was
+left out.
 
 ### Breaking: a relation is a `concept`, every rule is a `rule`, and the older words are gone
 
