@@ -420,9 +420,13 @@ impl Error {
             }
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             Error::BlankInput(premise, part) => Error::BlankInput(say(&premise), part),
+            Error::NegatedPattern(premise, instead) => {
+                Error::NegatedPattern(say(&premise), instead)
+            }
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
             Error::EntryTrigger(on) => Error::EntryTrigger(on),
+            Error::Unending(facts) => Error::Unending(facts),
             Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
@@ -915,6 +919,12 @@ fn dialog_owned(attribute: &str) -> String {
             "`{attribute}` is Dialog-DB's own: it holds the body of a rule installed \
              through Dialog-DB, and a document writes no rule as a fact; write the rule with \
              `deduce` (or `induce`), and read `{attribute}` if you need it"
+        );
+    }
+    if dialog_corpus::tree::is_answered(attribute) {
+        return format!(
+            "`{attribute}` is a command Dialog-DB answers: an `induce` invokes it, by the name \
+             of its claim with a `!`, and nothing else writes it"
         );
     }
     format!(
@@ -1623,6 +1633,11 @@ pub enum Error {
          there, or a variable that a premise binds"
     )]
     BlankInput(String, String),
+    /// A premise under `unless` that takes a value apart, `(unless (?i
+    /// :grocery/shop {:name "Corner"}))`, in a rule: the premise as written,
+    /// and how to say it.
+    #[error("{0} takes a value apart, which a rule can't do under `unless` yet. {1}")]
+    NegatedPattern(String, String),
     /// An effect's trigger, its `:on` as written, that no premise under
     /// its `:when` reads: an effect fires when a fact of its trigger
     /// comes to hold, so it reads it there.
@@ -1642,6 +1657,19 @@ pub enum Error {
          #{{(?x :todo/home ?v)}}}})`, which fires on a write of any relation its premises read"
     )]
     EntryTrigger(String),
+    /// An effect that does not end what it acts on, with the facts it acted
+    /// on: once the commit that installs it has settled, everything it reads
+    /// holds as before, so it would act on them again for good. It ends a
+    /// match by retracting a fact it reads, or by an `unless` its own write
+    /// meets. A command ends by itself.
+    #[error(
+        "this rule acted on {0}, and everything it reads holds as before: it would act again \
+         for good. Have it retract a fact it reads, `(retract (?m :app/inbox ?text))`, or say \
+         when nothing is left to do, `(unless (?m :app/queued _))`. If a fact should \
+         hold only while others do, write `deduce` in place of `assert`, `(rule (deduce FACT) \
+         condition…)`"
+    )]
+    Unending(String),
     /// An effect's `:on` that names no relation, or a `:name` of a `deduce`
     /// that is no keyword: the key and the value, as written. An effect
     /// fires on a relation, `domain/name`.
