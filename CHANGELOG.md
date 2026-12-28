@@ -867,8 +867,9 @@ the rows it fetches for alone.
 What this changes for you:
 
 - A read of many short values takes fewer instructions: 11% fewer over a range
-  of numbers of several types, 6% fewer over a whole relation. It asks the
-  allocator for 38 to 87% fewer bytes.
+  of numbers of several types, 4% fewer over a whole relation. It asks the
+  allocator for 38 to 87% fewer bytes. A lookup of one fact takes 2% fewer
+  instructions and 7% fewer bytes.
 - The rows, their order and the round trips are the same.
 
 Why: a scan with nothing to fetch paid for each row as if there were.

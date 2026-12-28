@@ -44,6 +44,10 @@ pub(super) struct FetchedAhead<Entries, Ready, Fetch, Fetching> {
     ended: bool,
     fetch: Fetch,
     ahead: usize,
+    /// The row that is due, held apart: most reads are of one row, and
+    /// allocate no line for it.
+    due: Option<Slot<Ready, Fetching>>,
+    /// The rows after it, none where there is no row due.
     line: VecDeque<Slot<Ready, Fetching>>,
 }
 
@@ -65,7 +69,8 @@ where
         ended: false,
         fetch,
         ahead,
-        line: VecDeque::with_capacity(ahead),
+        due: None,
+        line: VecDeque::new(),
     }
 }
 
@@ -80,7 +85,10 @@ where
 
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        while !this.ended && this.line.len() < this.ahead {
+        if this.due.is_none() {
+            this.due = this.line.pop_front();
+        }
+        while !this.ended && (this.due.is_none() || this.line.len() + 1 < this.ahead) {
             let slot = match this.staged.as_mut().poll_next(context) {
                 Poll::Ready(Some(Ok(Staged::Ready(row)))) => Slot::Done(Ok(Some(row))),
                 Poll::Ready(Some(Ok(Staged::Skip))) => Slot::Done(Ok(None)),
@@ -94,17 +102,24 @@ where
                 }
                 Poll::Pending => break,
             };
+            if this.due.is_none() {
+                this.due = Some(slot);
+                continue;
+            }
+            if this.line.capacity() == 0 {
+                this.line.reserve_exact(this.ahead - 1);
+            }
             this.line.push_back(slot);
         }
         // The row that is due goes first. Where it is finished nothing behind it
         // is begun, so a reader that stops here has asked for nothing more.
-        match this.line.pop_front().map(|due| due.polled(context)) {
+        match this.due.take().map(|due| due.polled(context)) {
             Some(Slot::Done(row)) => return Poll::Ready(Some(row)),
-            Some(waiting) => this.line.push_front(waiting),
+            Some(waiting) => this.due = Some(waiting),
             None if this.ended => return Poll::Ready(None),
             None => return Poll::Pending,
         }
-        for slot in this.line.iter_mut().skip(1) {
+        for slot in &mut this.line {
             if let Slot::Fetching(fetching) = slot
                 && let Poll::Ready(row) = fetching.as_mut().poll(context)
             {
