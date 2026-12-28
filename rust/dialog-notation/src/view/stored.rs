@@ -245,16 +245,33 @@ impl Split<'_> {
                 .iter()
                 .flat_map(|child| self.named[child].under.clone()),
         );
-        let under: Vec<String> = read
+        // The rows stand under what tells the ones above apart. A variable
+        // they share that does not, the item a group of several is made of, is
+        // no part of that: which of them a row above has is read in the fold,
+        // by the premises that lead there.
+        let (told, reads) = self.told_above(&above);
+        let shared: BTreeSet<String> = read
             .into_iter()
             .filter(|name| outer.contains(name))
             .collect();
+        let known = shape::determined(&told.iter().cloned().collect(), &reads);
+        let several = shared.iter().any(|name| !known.contains(name));
+        let under: BTreeSet<String> = match several {
+            false => shared,
+            true => {
+                let shown = shared.into_iter().filter(|name| known.contains(name));
+                shown.chain(told.iter().cloned()).collect()
+            }
+        };
+        let mut reads = reads;
+        reads.extend(level.premises.iter().cloned());
+        let under = shape::placed(under, &told, &reads);
         let mut body = Body::default();
         // The level is read under what the rows above bind: by its own
         // premises where they bind that, and by the ones above with them
         // where they do not.
         let bound = bound(&level.premises);
-        if under.iter().any(|name| !bound.contains(name)) {
+        if several || under.iter().any(|name| !bound.contains(name)) {
             for part in &above {
                 body.premises
                     .extend(shaped.parts[*part].premises.iter().cloned());
@@ -299,6 +316,22 @@ impl Split<'_> {
         let the = self.folded(&under, word, folded, body)?;
         self.named.insert(part, Level { the, under, firsts });
         Ok(())
+    }
+
+    /// What tells the rows of the parts `above` apart, the root's first, in
+    /// the order they stand in, and the premises that read them.
+    fn told_above(&self, above: &[usize]) -> (Vec<String>, Vec<Syntax>) {
+        let mut told = shape::names(&self.shaped.subject);
+        let mut reads = Vec::new();
+        for part in above.iter().map(|part| &self.shaped.parts[*part]) {
+            for name in part.identity.iter().chain(&part.order) {
+                if !told.contains(name) {
+                    told.push(name.clone());
+                }
+            }
+            reads.extend(part.premises.iter().cloned());
+        }
+        (told, reads)
     }
 
     /// The relation the rule folding `folded` by `word` over `body` derives,
@@ -354,10 +387,10 @@ impl Split<'_> {
                 .filter(|premise| phase::wrapped(premise, "unless").is_none())
                 .flat_map(shape::names)
                 .collect();
-            let under: Vec<String> = shape::names(&absent)
+            let under = shape::names(&absent)
                 .into_iter()
-                .filter(|name| bound.contains(name))
-                .collect();
+                .filter(|name| bound.contains(name));
+            let under = shape::placed(under, &[], std::slice::from_ref(&absent));
             let mut counted = Body::default();
             // What the read is asked by and does not bind itself is a
             // variable it reads all the same: a part of the value.
