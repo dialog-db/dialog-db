@@ -1458,7 +1458,7 @@ fn as_one_rule(analyzer: &Analyzer, made: &[Syntax], parted: &[Either]) -> Vec<D
     let mut trees: Vec<Syntax> = others.map(|(_, form)| form.clone()).collect();
     let from = trees.len();
     trees.extend(asked.iter().map(|one| one.read.clone()));
-    let claim = format!("(claim :{EITHER_PREMISE}* :the syntax.{EITHER_PREMISE} :as any)");
+    let claim = format!("(concept :{EITHER_PREMISE} :the syntax.{EITHER_PREMISE} :as any)");
     trees.extend(crate::parse(&claim).into_iter().flatten());
     // Each form is checked by itself, so one that is refused hides nothing of
     // another.

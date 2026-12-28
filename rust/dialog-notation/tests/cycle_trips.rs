@@ -28,8 +28,8 @@ use dialog_varsig::Principal as _;
 /// How many entities have a value of each relation.
 const HELD: usize = 1000;
 
-const CLAIMS: &str = "(claim :n/e :the app.n/e :as text) (claim :n/i :the app.n/e :as integer)
-     (claim :n/any :the app.n/e :as any) (claim :a/e :the app.a/e :as text)";
+const CLAIMS: &str = "(concept :n/e :the app.n/e :as text) (concept :n/i :the app.n/e :as integer)
+     (concept :n/any :the app.n/e :as any) (concept :a/e :the app.a/e :as text)";
 
 /// What the entity at `at` holds: a text, an integer, or both.
 fn held(at: usize) -> Vec<Value> {
@@ -275,13 +275,16 @@ async fn it_reads_a_relation_in_several_ways_in_the_trips_of_one() -> Result<()>
     let _alone = simulation::counting().await;
     // By how many ways the cycle reads the relation.
     let programs = [
-        ("one", r#"(assert (?p :n/e "b") (?p :n/e "a"))"#),
-        ("two types", r#"(assert (?p :n/e "b") (?p :n/i 1))"#),
-        ("last and every", r#"(assert (?p :n/e "b") (?p :n/e* "a"))"#),
+        ("one", r#"(rule (deduce (?p :n/e "b")) (?p :n/e "a"))"#),
+        ("two types", r#"(rule (deduce (?p :n/e "b")) (?p :n/i 1))"#),
+        (
+            "last and every",
+            r#"(rule (deduce (?p :n/e "b")) (?p :n/e* "a"))"#,
+        ),
         (
             "five",
-            r#"(assert (?p :n/e "b") (?p :n/i 1)) (assert (?p :n/e "c") (?p :n/i* 4))
-               (assert (?p :n/e "d") (?p :n/e* "a")) (assert (?p :n/e "f") (?p :n/any 7))"#,
+            r#"(rule (deduce (?p :n/e "b")) (?p :n/i 1)) (rule (deduce (?p :n/e "c")) (?p :n/i* 4))
+               (rule (deduce (?p :n/e "d")) (?p :n/e* "a")) (rule (deduce (?p :n/e "f")) (?p :n/any 7))"#,
         ),
     ];
     let texts = [
@@ -328,7 +331,7 @@ async fn it_reads_a_relation_in_several_ways_in_the_trips_of_one() -> Result<()>
 async fn it_waits_no_longer_for_a_recursion_than_for_its_facts() -> Result<()> {
     let _alone = simulation::counting().await;
     let texts = ["(select (?p :n/e ?v))"];
-    let rule = r#"(assert (?p :n/e "b") (?p :n/e "a"))"#;
+    let rule = r#"(rule (deduce (?p :n/e "b")) (?p :n/e "a"))"#;
     for (layers, ahead) in [(1, false), (1, true), (3, false), (3, true)] {
         let facts = costs("", &texts, layers, ahead).await?.remove(0);
         let recursion = costs(rule, &texts, layers, ahead).await?.remove(0);
@@ -355,7 +358,7 @@ async fn it_waits_no_longer_for_a_recursion_than_for_its_facts() -> Result<()> {
 #[tokio::test(start_paused = true)]
 async fn it_takes_no_place_from_a_query_under_way() -> Result<()> {
     let _alone = simulation::counting().await;
-    let rules = r#"(assert (?p :n/e "b") (?p :n/e "a")) (assert (?p :a/e "b") (?p :a/e "a"))"#;
+    let rules = r#"(rule (deduce (?p :n/e "b")) (?p :n/e "a")) (rule (deduce (?p :a/e "b")) (?p :a/e "a"))"#;
     let (one, other) = ("(select (?p :n/e ?v))", "(select (?p :a/e ?v))");
     let runs: [&[&str]; 2] = [&[one, other], &[other, one]];
     for (ahead, before) in [(false, [[4, 3], [3, 4]]), (true, [[3, 4], [3, 4]])] {

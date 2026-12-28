@@ -163,8 +163,8 @@ pub(super) mod tests {
     pub(in crate::syntax_rules) type Env = Peer<VolatileSpace, Session>;
 
     pub(in crate::syntax_rules) const CLAIMS: &str =
-        "(claim :app/greeting :the demo.app/greeting :as text)
-        (claim :app/name :the demo.app/name :as text)";
+        "(concept :app/greeting :the demo.app/greeting :as text)
+        (concept :app/name :the demo.app/name :as text)";
 
     const USE: &str = "(app/greet person:1 \"hello\")";
 
@@ -178,7 +178,7 @@ pub(super) mod tests {
 
     /// Two of these with values of two types are refused only together.
     fn concludes(value: &str) -> Result<SyntaxRule> {
-        let claim = tree("(claim :app-loop/a :the app.loop/a :as any)")?;
+        let claim = tree("(concept :app-loop/a :the app.loop/a :as any)")?;
         let rule = format!(
             "(deduce {{
               :when   #{{(?f :syntax-form `(app/greet ?who ?what)) (?f :app-loop/a* ?x)}}
