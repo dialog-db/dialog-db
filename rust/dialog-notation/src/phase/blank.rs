@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 
 use crate::Error;
+use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
@@ -120,6 +121,9 @@ fn refusal(item: &Syntax, negated: bool) -> Option<Error> {
     if matches!(premise, Premise::Fact(_)) {
         return None;
     }
+    if let Some(error) = composite_cell(item, &premise, negated) {
+        return Some(error);
+    }
     let engine = match compile::engine_premise(&premise) {
         Ok(engine) => engine,
         // The one a compile refuses itself: Dialog-DB takes a `coalesce` with
@@ -142,6 +146,50 @@ fn refusal(item: &Syntax, negated: bool) -> Option<Error> {
         return Some(Error::OpenMap(item.to_string(), instead));
     }
     Some(Error::BlankInput(item.to_string(), part(&premise, &cell)))
+}
+
+/// The refusal of `item`, a `coalesce` whose source or fallback is a list, a
+/// map or a set that cannot be built: it holds a `_`, or stands under
+/// `unless`, where Dialog-DB negates one proposition and the building of it is
+/// another.
+fn composite_cell(item: &Syntax, premise: &Premise, negated: bool) -> Option<Error> {
+    let Premise::Constraint { left, name, .. } = premise else {
+        return None;
+    };
+    let Syntax::Map(entries) = left else {
+        return None;
+    };
+    if name != "coalesce" {
+        return None;
+    }
+    entries.iter().find_map(|(key, part)| {
+        let cell = super::member(key)?;
+        if !matches!(part, Syntax::Map(_) | Syntax::Tuple(_))
+            && !matches!(part.applies(), Some(QUOTE | QUASIQUOTE))
+        {
+            return None;
+        }
+        if holds_blank(part) {
+            return Some(Error::BlankInput(item.to_string(), format!("`:{cell}`")));
+        }
+        negated.then(|| {
+            Error::Unsupported(format!(
+                "{item}: `{part}` as the `:{cell}` of a `coalesce` under `unless`, where \
+                 Dialog-DB negates one proposition: bind it outside, `(?value = {part})`, and \
+                 write the variable here"
+            ))
+        })
+    })
+}
+
+/// Whether `part`, outside of what is quoted, holds a `_`, or a `...` with no
+/// variable after it.
+fn holds_blank(part: &Syntax) -> bool {
+    *part == Syntax::Blank
+        || (part.applies() != Some(QUOTE)
+            && super::expand::children(part)
+                .into_iter()
+                .any(|(_, part)| holds_blank(part)))
 }
 
 /// What to write in place of `left = right` under `unless`, each side a map or

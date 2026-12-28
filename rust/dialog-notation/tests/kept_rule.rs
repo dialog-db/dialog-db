@@ -1,5 +1,6 @@
 //! A rule the check accepts is stored and answers, where its body holds a
-//! list or a map of constants (#2058) or its head says a fact twice (#2068).
+//! list or a map of constants (#2058) or builds one for a `coalesce` (#2047),
+//! or its head says a fact twice (#2068).
 
 use anyhow::Result;
 
@@ -18,7 +19,7 @@ const SETUP: &str = "(claim :c/v :the xyz.c/v :as natural) (claim :c/w :the xyz.
     (claim :o/r :the xyz.o/r :as any) (claim :o/m :the xyz.o/m :as natural) (assert (c:1 :c/v 3)) (assert (c:1 :c/w 4))";
 
 /// Rules, and the values each concludes of `c:1`.
-const RULES: [(&str, &[&str]); 12] = [
+const RULES: [(&str, &[&str]); 16] = [
     (
         "(assert (?e :o/r* 1) (?e :c/v ?v) (?h = [:a 1]) (?h = [:a 1.0]))",
         &["1"],
@@ -58,6 +59,27 @@ const RULES: [(&str, &[&str]); 12] = [
         "(deduce {:when #{(?e :c/v ?v) (?e :c/w ?w)} \
          :assert #{(?e :o/m (count ?v)) (?e :o/m (count ?v))}})",
         &["1"],
+    ),
+    // A fallback or a source that the rule builds.
+    (
+        "(assert (?e :o/r* ?h) (?e :c/v ?v) (?e :o/m (option ?m)) \
+         ({:source ?m :fallback [?v 1]} coalesce ?h))",
+        &["[3 1]"],
+    ),
+    (
+        "(assert (?e :o/r* ?h) (?e :c/v ?v) (?e :o/m (option ?m)) \
+         ({:source ?m :fallback {:k ?v}} coalesce ?h))",
+        &["{:k 3}"],
+    ),
+    (
+        "(assert (?e :o/r* ?h) (?e :c/v ?v) (?e :o/m (option ?m)) \
+         ({:source ?m :fallback #{?v}} coalesce ?h))",
+        &["#{3}"],
+    ),
+    (
+        "(assert (?e :o/r* ?h) (?e :c/v ?v) \
+         ({:source [?v 1] :fallback ?v} coalesce ?h))",
+        &["[3 1]"],
     ),
 ];
 
