@@ -211,7 +211,7 @@ fn warned_of(text: &str, form: &str, names: [&str; 2], warnings: &[String]) -> R
     for name in names {
         anyhow::ensure!(warning.contains(&said(text, name)?), "{name}: {warning}");
     }
-    for advice in ["retract one", "rename the operator", "`unless`"] {
+    for advice in ["uninstall one", "rename the operator", "`unless`"] {
         anyhow::ensure!(warning.contains(advice), "{warning}");
     }
     Ok(())
@@ -1363,7 +1363,7 @@ async fn a_core_form_and_a_select_are_looked_into() -> Result<()> {
     let expected = tree("(select (?t :todo/title ?x) (?t :todo/done false))")?;
     assert_eq!(asked, expected);
 
-    let left = "(retract (effect :todo/toggle! :name :app.todo/flip))";
+    let left = "(uninstall (effect :todo/toggle! :name :app.todo/flip))";
     let mut expanded = expanded(rules, &[left]).await?;
     let expanded = expanded.remove(0)?;
     assert!(expanded.through.is_empty(), "{left}");

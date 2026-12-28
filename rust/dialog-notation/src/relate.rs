@@ -59,9 +59,9 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
     let mut relations = BTreeMap::new();
     let mut misplaced = Vec::new();
     for (at, tree) in trees.iter_mut().enumerate() {
-        // The name a revoke tells its effects by is a pattern, read where
-        // the revoke is (`phase::document`), and says nothing of a form.
-        if crate::phase::document::revoking(tree).is_some() {
+        // The name an uninstall tells its effect by is a pattern, read where
+        // the uninstall is (`phase::document`), and says nothing of a form.
+        if crate::phase::document::of_definition(tree) {
             continue;
         }
         if let Syntax::Said(form, said) = tree {

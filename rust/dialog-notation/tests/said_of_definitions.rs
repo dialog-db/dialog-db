@@ -178,14 +178,14 @@ async fn it_keeps_what_two_forms_say_of_one_rule_and_drops_it_with_the_rule() ->
         &mut analyzer,
         &branch,
         &operator,
-        &format!("(retract {rule})"),
+        &format!("(uninstall {rule})"),
     )
     .await?;
     assert_eq!(
         submit(&mut analyzer, &branch, &operator, NAMES).await?,
         Vec::<String>::new()
     );
-    let and_gone = format!("{} (retract {rule})", named("n/a"));
+    let and_gone = format!("{} (uninstall {rule})", named("n/a"));
     submit(&mut analyzer, &branch, &operator, &and_gone).await?;
     assert_eq!(
         submit(&mut analyzer, &branch, &operator, NAMES).await?,
@@ -351,7 +351,7 @@ fn it_keeps_the_names_of_the_rules_a_document_does_not_retract() -> Result<()> {
     let [rule] = rules(&loud)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("one"))?;
-    let text = format!("{loud} {seen} (retract {rule})");
+    let text = format!("{loud} {seen} (uninstall {rule})");
     for checked in [check(&analyzer()?, &text), check_forms(&analyzer()?, &text)] {
         assert_eq!(checked.refusals().next(), None);
         let said: Vec<usize> = checked
@@ -378,7 +378,7 @@ async fn it_keeps_the_name_of_a_rule_written_again_without_it() -> Result<()> {
     let [rule] = rules(&named)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("one"))?;
-    let gone = format!("(retract {rule})");
+    let gone = format!("(uninstall {rule})");
     let [named, gone, bare] = [named.as_str(), gone.as_str(), bare.as_str()];
     for (documents, stands, has_name) in [
         (vec![[named, gone, bare].join(" ")], true, true),

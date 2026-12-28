@@ -79,10 +79,6 @@ pub struct Diagnostic {
 /// What is said of a send of a command no rule reads.
 pub const UNREAD: &str = "no rule reads this command";
 
-/// What the warning on an `induce` given a name and no `:on` says after the
-/// name (`check.rs`, `unrevocable`).
-pub const UNREVOCABLE: &str = "is written with no `:on`, so no revoke finds it by its name";
-
 /// How the warning on a rule that asserts one value of a subject and another
 /// beside it (`:x` and `:x*` of one entity) says why neither is the last.
 pub const UNORDERED: &str = "at once, so neither is written last";

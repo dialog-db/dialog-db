@@ -534,7 +534,7 @@ async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
     Ok(())
 }
 
-/// Who does not want an effect to write where the field is missing retracts
+/// Who does not want an effect to write where the field is missing uninstalls
 /// it, or installs in its place one whose body requires the field.
 #[dialog_common::test]
 async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Result<()> {
@@ -546,7 +546,6 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
                (assert (?t :todo/seen {{:x ?x :y ?y}})))"
         )
     };
-    let retracted = "(retract (effect :todo/title @name :app/seen))";
     let wakes = r#"(assert (t:3 :todo/title "new"))"#;
     for replacement in [None, Some(effect("?y"))] {
         let mut notebook = Notebook::open().await?;
@@ -554,8 +553,16 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
         notebook
             .submit("(claim :todo/seen :the app.todo/seen :as any)")
             .await?;
-        notebook.submit(&effect("(option ?y)")).await?;
-        notebook.submit(retracted).await?;
+        let optional = effect("(option ?y)");
+        notebook.submit(&optional).await?;
+        let told = format!("{DEFINED} (claim :todo/seen :the app.todo/seen :as any) {optional}");
+        let checked = compiler::check(&Analyzer::new()?, &told);
+        let stored = checked.steps().iter().find_map(|step| match step {
+            Step::Induce(rule) => Some(rule.this()),
+            _ => None,
+        });
+        let stored = stored.expect("the effect is a rule");
+        notebook.submit(&format!("(uninstall {stored})")).await?;
         if let Some(replacement) = &replacement {
             notebook.submit(replacement).await?;
         }

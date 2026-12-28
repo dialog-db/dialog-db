@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::phase::claim::{Concept, Defined, Derivation, Type};
+use crate::phase::document::UNINSTALL;
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::written::{Path, Segment};
 use crate::{Error, Syntax};
@@ -213,34 +214,15 @@ impl State {
                             && alike.is_none_or(|first| origin == first || origin == at)
                     })
                 });
-                // An effect a revoke between may take is no repeat: it is
-                // installed again, and a revoke that left it leaves it the
-                // one rule it is. Which names it goes by a branch says, so
-                // any revoke on its trigger counts.
-                let revoked = kept.is_some()
-                    && triggered(&rule).is_some_and(|trigger| {
-                        primitives
-                            .iter()
-                            .rev()
-                            .take_while(|kept| **kept != rule)
-                            .any(|kept| revokes(kept, &trigger))
-                    });
                 match kept {
-                    _ if revoked => {
-                        numbered.entry(number).or_default().push(primitives.len());
-                        primitives.push(rule);
-                        self.origin.push(at);
-                    }
                     Some(first) if stored_fold && self.origin[first] != at => {
                         numbered.entry(number).or_default().push(primitives.len());
                         primitives.push(rule);
                         self.origin.push(at);
                     }
                     Some(first)
-                        if matches!(
-                            rule.applies(),
-                            Some(crate::compile::UNRULED | crate::compile::REVOKED)
-                        ) && defining.range(self.origin[first]..at).next().is_some() =>
+                        if rule.applies() == Some(crate::compile::UNRULED)
+                            && defining.range(self.origin[first]..at).next().is_some() =>
                     {
                         primitives.push(rule);
                         self.origin.push(at);
@@ -598,29 +580,6 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
     read.iter().for_each(|item| premise(item, found));
 }
 
-/// The trigger of the effect `rule` is, by the attribute it fires on.
-fn triggered(rule: &Syntax) -> Option<String> {
-    use crate::phase::core::Kind;
-    use crate::phase::primitive::Definition;
-    if rule.applies() != Some("induce") {
-        return None;
-    }
-    let definition = Definition::read(rule).ok()?;
-    (definition.kind == Kind::Induce)
-        .then(|| definition.key("on")?.as_label().map(str::to_string))
-        .flatten()
-}
-
-/// Whether `rule` is a revoke of effects on `trigger`.
-fn revokes(rule: &Syntax, trigger: &str) -> bool {
-    rule.applies() == Some(crate::compile::REVOKED)
-        && rule
-            .operand()
-            .and_then(|operand| operand.items.first())
-            .and_then(Syntax::as_label)
-            == Some(trigger)
-}
-
 /// Whether `rule`, a primitive tree, writes where it stands, so that
 /// written again it writes again: `(assert (x:1 :n/v 1))`, `(retract …)`
 /// or an `induce` with no premise. An `induce` with premises is a rule,
@@ -661,7 +620,7 @@ pub(crate) struct Landing {
     /// The definitions of concepts it gives that no rule kept on the
     /// branch carries: a view's, which is kept as a shape.
     definitions: Vec<(Concept, Arc<Defined>)>,
-    /// The rules it keeps on the branch and the effects it revokes, in the
+    /// The rules it keeps on the branch, and what it calls them, in the
     /// order the branch applies them.
     rules: Vec<Ruled>,
 }
@@ -714,8 +673,6 @@ enum Ruled {
         /// The core forms of the form it is of, as its author wrote them.
         cores: Vec<Arc<crate::phase::Core>>,
     },
-    /// It revokes what the step does, of the effects kept by then.
-    Revokes(crate::Step),
     /// It gives a definition a name.
     Calls(crate::Meta),
     /// It retracts a rule by its entity, and what the rule was called.
@@ -1028,12 +985,6 @@ impl Analyzer {
                 derivations,
                 cores,
             } => (rules, tree, definitions, derivations, cores),
-            Ruled::Revokes(step) => {
-                for rule in self.revoking(step) {
-                    self.unrule(&rule);
-                }
-                return;
-            }
             Ruled::Calls(said) => {
                 if let Some(name) = crate::relate::called(&said.is) {
                     let names = self.names.entry(said.of.clone()).or_default();
@@ -1067,26 +1018,6 @@ impl Analyzer {
         if !self.stored.contains(&kept) {
             self.stored.push(kept);
         }
-    }
-
-    /// Take the name `step` revokes where it is a revoke, and retract the
-    /// rules it leaves without one, in a check's own copy. One the document defines again after it, as `standing` says,
-    /// stands. A rule retracted by its entity is taken before the document
-    /// is read ([`retract_first`](Self::retract_first)).
-    pub(crate) fn revoke(
-        &mut self,
-        step: &crate::Step,
-        standing: impl Fn(&dialog_corpus::Entity) -> bool,
-    ) {
-        if !matches!(step, crate::Step::Revoke { .. }) {
-            return;
-        }
-        for rule in self.revoking(step) {
-            if !standing(&rule) {
-                self.unrule(&rule);
-            }
-        }
-        self.ruled.push(Ruled::Revokes(step.clone()));
     }
 
     /// What the document this copy checked defines and retracts, the
@@ -1264,8 +1195,8 @@ impl Analyzer {
     }
 
     /// Keep the name `said` gives a definition, one it goes by beside any
-    /// other: what a revoke finds an effect by
-    /// ([`retracting`](Self::retracting)), in a check's own copy. Anything
+    /// other: what a refusal of a name in place of an entity lists
+    /// ([`name_rules`](Self::name_rules)), in a check's own copy. Anything
     /// else said is not kept.
     pub(crate) fn keep_name(&mut self, said: &crate::Meta) {
         if said.the.as_str() == dialog_corpus::tree::META_NAME {
@@ -1275,34 +1206,12 @@ impl Analyzer {
         }
     }
 
-    /// Forget what `rule` was called: it was retracted, and every name
-    /// said of it with it, whether or not a later form defines it again. In
-    /// a check's own copy.
+    /// Forget what `rule` was called: it was uninstalled. In a check's own
+    /// copy.
     pub(crate) fn unname(&mut self, rule: &dialog_corpus::Entity) {
         let uncalled = Ruled::Uncalls(rule.clone());
         self.rule(&uncalled);
         self.ruled.push(uncalled);
-    }
-
-    /// Forget the name the revoke `step` takes, every name where it takes
-    /// all, of the effects kept that it finds, and answer those it leaves
-    /// without one: they go with their last name. No other step revokes.
-    fn revoking(&mut self, step: &crate::Step) -> Vec<dialog_corpus::Entity> {
-        let crate::Step::Revoke { name, .. } = step else {
-            return Vec::new();
-        };
-        let mut gone = self.retracting(step);
-        gone.retain(|rule| {
-            if let (Some(name), Some(names)) = (name, self.names.get_mut(rule)) {
-                names.remove(name);
-                if !names.is_empty() {
-                    return false;
-                }
-            }
-            self.names.remove(rule);
-            true
-        });
-        gone
     }
 
     /// What to warn of each concept a tree of the document last analyzed
@@ -1334,7 +1243,7 @@ impl Analyzer {
                 }
                 let retract: BTreeSet<String> = rules
                     .iter()
-                    .map(|rule| format!("(retract {rule})"))
+                    .map(|rule| format!("(uninstall {rule})"))
                     .collect();
                 let retract: Vec<String> = retract.into_iter().collect();
                 others.insert(format!(
@@ -1359,40 +1268,6 @@ impl Analyzer {
             ));
         }
         said
-    }
-
-    /// The rules kept on a branch through this analyzer that `step`, a
-    /// revoke, takes: each an `induce` kept firing on its trigger that was
-    /// called its name ([`keep_name`](Self::keep_name)), or any on the
-    /// trigger for `@name _`. A revoke of a rule this
-    /// analyzer never saw finds it where the document is applied
-    /// (`crate::apply`). Any other step retracts none.
-    fn retracting(&self, step: &crate::Step) -> Vec<dialog_corpus::Entity> {
-        use crate::phase::Kind;
-        use crate::phase::primitive::Definition;
-        match step {
-            crate::Step::Revoke { trigger, name } => self
-                .stored
-                .iter()
-                .filter(|(_, tree)| {
-                    Definition::read(tree).is_ok_and(|definition| {
-                        definition.kind == Kind::Induce
-                            && definition.key("on").and_then(Syntax::as_label)
-                                == Some(trigger.as_str())
-                    })
-                })
-                .flat_map(|(rules, _)| rules.iter())
-                .filter(|rule| {
-                    name.as_deref().is_none_or(|name| {
-                        self.names
-                            .get(rule)
-                            .is_some_and(|names| names.contains(name))
-                    })
-                })
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
-        }
     }
 
     /// Forget the claim stored as `claim`, which the form `at` of the
@@ -1448,8 +1323,8 @@ impl Analyzer {
         self.state.passing = passed;
     }
 
-    /// Take the rules a document of `trees` retracts by their entities,
-    /// `(retract rule:…)`, before it is read: every use in it is held to the
+    /// Take the rules a document of `trees` uninstalls by their entities,
+    /// `(uninstall rule:…)`, before it is read: every use in it is held to the
     /// definitions that stand at its end, wherever it is written, so a
     /// concept left with none is no relation in it, unless it claims or
     /// defines the name anew.
@@ -1463,7 +1338,7 @@ impl Analyzer {
         self.lost.clear();
         self.before = trees
             .iter()
-            .any(|tree| matches!(tree.applies(), Some("retract" | "revoke")))
+            .any(|tree| matches!(tree.applies(), Some(UNINSTALL)))
             .then(|| {
                 Arc::new(Before {
                     relations: self.state.relations.clone(),
@@ -1473,7 +1348,7 @@ impl Analyzer {
         for (at, tree) in trees
             .iter()
             .enumerate()
-            .filter(|(at, tree)| !passed.contains(at) && tree.applies() == Some("retract"))
+            .filter(|(at, tree)| !passed.contains(at) && tree.applies() == Some(UNINSTALL))
         {
             if let Some([crate::syntax::Syntax::Constant(Value::Entity(rule))]) =
                 tree.operand().map(|operand| operand.items.as_slice())
@@ -1534,7 +1409,7 @@ impl Analyzer {
                 said.insert((
                     rule.clone(),
                     format!(
-                        "{reader} reads of :{name} what only the definition `(retract {rule})` \
+                        "{reader} reads of :{name} what only the definition `(uninstall {rule})` \
                          takes away gave, and finds nothing there now: retract that rule, and \
                          write it again over what takes the definition's place"
                     ),

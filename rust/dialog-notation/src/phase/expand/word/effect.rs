@@ -13,8 +13,7 @@
 //! premise, `(unless …)` among them.
 //!
 //! Its trigger is part of what the rule is. Its name is not: `@name` is
-//! said of the rule and is no part of the form (`relate.rs`). It is revoked
-//! by both, `(retract (effect :todo/toggle! @name :app.todo/flip))`.
+//! said of the rule and is no part of the form (`relate.rs`).
 
 use crate::Error;
 use crate::syntax::Syntax;

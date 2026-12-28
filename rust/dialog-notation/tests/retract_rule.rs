@@ -1,4 +1,4 @@
-//! Retracting a stored rule by its entity, `(retract rule:<hash>)`
+//! Uninstalling a stored rule by its entity, `(uninstall rule:<hash>)`
 //! (`design/macros/definitions-on-the-branch.md`, section 10, piece 0).
 //!
 //! A rule is kept on a branch as `dialog.rule/*` facts under its entity:
@@ -150,6 +150,20 @@ async fn seen<E: Writer>(
     Ok(submit(analyzer, branch, operator, "(select (?t :todo/seen ?x))").await?)
 }
 
+/// Nothing finds `rule`, and its body stays.
+async fn out_of_force<E: Writer>(
+    analyzer: &mut Analyzer,
+    branch: &Branch,
+    operator: &E,
+    rule: &str,
+) -> Result<()> {
+    let left = stored(analyzer, branch, operator, rule).await?;
+    let holds = |attribute: &str| left.iter().any(|fact| fact.starts_with(attribute));
+    assert!(!holds("derives:") && !holds("on:"), "{left:?}");
+    assert!(holds("source:"), "{left:?}");
+    Ok(())
+}
+
 /// The analyzer of a branch that holds the concepts and `rules`.
 async fn installed<E: Writer>(branch: &Branch, operator: &E, rules: &str) -> Result<Analyzer> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
@@ -187,7 +201,7 @@ async fn retracts_a_deductive_rule<E: Writer>(branch: &Branch, operator: &E) -> 
             .is_empty()
     );
 
-    let checked = check(&analyzer, &format!("(retract {rule})"));
+    let checked = check(&analyzer, &format!("(uninstall {rule})"));
     let applied = apply(&mut analyzer, branch, &checked, operator).await?;
     let entity: Entity = rule.parse()?;
     assert!(
@@ -198,10 +212,7 @@ async fn retracts_a_deductive_rule<E: Writer>(branch: &Branch, operator: &E) -> 
         "{:?}",
         applied.report.forms
     );
-    assert_eq!(
-        stored(&mut analyzer, branch, operator, &rule).await?,
-        Vec::<String>::new()
-    );
+    out_of_force(&mut analyzer, branch, operator, &rule).await?;
     assert_eq!(
         loud(&mut analyzer, branch, operator).await?,
         Vec::<String>::new()
@@ -262,13 +273,10 @@ async fn retracts_an_inductive_rule<E: Writer>(branch: &Branch, operator: &E) ->
         &mut analyzer,
         branch,
         operator,
-        &format!("(retract {rule})"),
+        &format!("(uninstall {rule})"),
     )
     .await?;
-    assert_eq!(
-        stored(&mut analyzer, branch, operator, &rule).await?,
-        Vec::<String>::new()
-    );
+    out_of_force(&mut analyzer, branch, operator, &rule).await?;
     submit(
         &mut analyzer,
         branch,
@@ -347,7 +355,7 @@ async fn it_moves_a_watched_view_over_a_retracted_rule() -> Result<()> {
         &mut analyzer,
         &branch,
         &operator,
-        &format!("(retract {rule})"),
+        &format!("(uninstall {rule})"),
     )
     .await?;
     page.apply(&mount.apply(watched.poll(&operator).await?)?)?;
@@ -392,7 +400,7 @@ async fn it_moves_a_standing_selection_over_a_retracted_rule() -> Result<()> {
         &mut analyzer,
         &branch,
         &operator,
-        &format!("(retract {rule})"),
+        &format!("(uninstall {rule})"),
     )
     .await?;
     let moved = standing.poll(&operator).await?;
@@ -441,14 +449,11 @@ async fn it_stops_a_rule_on_a_branch_that_pulls_its_retraction() -> Result<()> {
         &mut analyzer,
         &here,
         &operator,
-        &format!("(retract {rule})"),
+        &format!("(uninstall {rule})"),
     )
     .await?;
     pull().await?;
-    assert_eq!(
-        stored(&mut theirs, &there, &operator, &rule).await?,
-        Vec::<String>::new()
-    );
+    out_of_force(&mut theirs, &there, &operator, &rule).await?;
     assert_eq!(
         loud(&mut theirs, &there, &operator).await?,
         Vec::<String>::new(),
@@ -477,9 +482,8 @@ fn in_format_4(rule: &dialog_query::DeductiveRule) -> Result<Vec<u8>> {
 /// before this one wrote it: encoding the rule again gives other bytes,
 /// and still the engine's retraction of the rule withdraws every body
 /// stored for it, the earlier one too, so nothing is left behind, as
-/// this pins. An earlier body that arrives again alone, `(retract
-/// rule:…)` retracts as it is stored, so `Branch::upgrade_rules` finds
-/// nothing of the rule to install again.
+/// this pins. Uninstalled by `(uninstall rule:…)`, it stays out of force
+/// over `Branch::upgrade_rules`, which leaves its body as it is.
 async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -541,36 +545,28 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         "the engine's retraction leaves no body behind"
     );
 
-    // A body in the earlier format that arrives alone, with no index
-    // (a sync cut short), is retracted by `(retract rule:…)` as it is
-    // stored.
+    // Uninstalled, the rule leaves that body, which nothing finds.
     branch
         .transact(|transaction| {
-            let earlier = earlier.clone();
+            let (current, earlier) = (current.clone(), earlier.clone());
+            let compiled = compiled.clone();
             async move {
-                Ok::<_, dialog_repository::CommitError>(transaction.assert(source(earlier)))
+                let written = transaction.assert(compiled).retract(source(current));
+                Ok::<_, dialog_repository::CommitError>(written.assert(source(earlier)))
             }
         })
         .perform(operator)
         .await?;
-    let left = stored(&mut analyzer, branch, operator, &rule).await?;
-    assert!(
-        matches!(left.as_slice(), [only] if only.starts_with("source:")),
-        "the earlier body alone: {left:?}"
-    );
     submit(
         &mut analyzer,
         branch,
         operator,
-        &format!("(retract {rule})"),
+        &format!("(uninstall {rule})"),
     )
     .await?;
-    assert_eq!(
-        stored(&mut analyzer, branch, operator, &rule).await?,
-        Vec::<String>::new()
-    );
-    // Nothing is left for the upgrade to find: it rewrites and installs
-    // nothing, and the rule derives nothing after it.
+    out_of_force(&mut analyzer, branch, operator, &rule).await?;
+    // An upgrade writes no body of a rule out of force, which would put it
+    // back in force, and the rule derives nothing after it.
     let upgraded = branch.upgrade_rules().perform(operator).await?;
     assert!(
         upgraded.rewritten.is_empty() && upgraded.reinstalled.is_empty(),
@@ -608,12 +604,12 @@ async fn it_retracts_a_rule_stored_in_an_earlier_format_on_a_filesystem_branch()
     retracts_a_rule_stored_in_an_earlier_format(&branch, &operator).await
 }
 
-/// Retracting an entity no rule is stored under takes nothing, and the
-/// report says so, `Did::NoRule`, naming it: an entity of other facts, one
-/// nothing is stored under, a rule's once its rule is gone, and one a
-/// peer left the indexes of a rule under with no body. What is stored
-/// under each stays, and the document's other forms are applied.
-async fn takes_nothing_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+/// Uninstalling an entity no definition is stored under is refused,
+/// `Error::NotInstalled`, naming it, and nothing of its document is
+/// written: an entity of other facts, one nothing is stored under, a
+/// rule's once its rule is gone, and one a peer left the indexes of a rule
+/// under with no body.
+async fn refuses_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
     let mut analyzer = installed(branch, operator, DEDUCE).await?;
     submit(
         &mut analyzer,
@@ -627,7 +623,7 @@ async fn takes_nothing_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E
         &mut analyzer,
         branch,
         operator,
-        &format!("(retract {rule})"),
+        &format!("(uninstall {rule})"),
     )
     .await?;
     let forged: Entity = "rule:forged".parse()?;
@@ -647,24 +643,22 @@ async fn takes_nothing_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E
         .into_iter()
         .enumerate()
     {
-        let entity: Entity = gone.parse()?;
         let before = branch.revision();
-        let checked = check(&analyzer, &format!("(retract {gone})"));
-        let applied = apply(&mut analyzer, branch, &checked, operator).await?;
-        assert!(
-            matches!(applied.report.forms.as_slice(), [form]
-                if matches!(form.did.as_slice(), [Did::NoRule(named)] if *named == entity)),
-            "{gone}: {:?}",
-            applied.report.forms
-        );
-        assert_eq!(branch.revision(), before, "{gone}: nothing is written");
-        submit(
-            &mut analyzer,
-            branch,
-            operator,
-            &format!(r#"(retract {gone}) (assert (todo:2{at} :todo/title "beside"))"#),
-        )
-        .await?;
+        let uninstall = format!("(uninstall {gone})");
+        let beside = format!(r#"(assert (todo:2{at} :todo/title "beside"))"#);
+        for text in [
+            uninstall.clone(),
+            format!("{uninstall} {beside}"),
+            format!("{beside} {uninstall}"),
+        ] {
+            let refused = submit(&mut analyzer, branch, operator, &text).await;
+            assert!(
+                matches!(&refused, Err(ApplyError::Refused(found))
+                    if matches!(&found.refusal, Some(Error::NotInstalled(named)) if named == gone)),
+                "{text}: {refused:?}"
+            );
+            assert_eq!(branch.revision(), before, "{text}: nothing is written");
+        }
     }
     assert_eq!(
         submit(
@@ -674,14 +668,8 @@ async fn takes_nothing_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E
             "(select (?t :todo/title ?x))"
         )
         .await?,
-        vec![
-            r#"(todo:1 :todo/title "milk")"#,
-            r#"(todo:20 :todo/title "beside")"#,
-            r#"(todo:21 :todo/title "beside")"#,
-            r#"(todo:22 :todo/title "beside")"#,
-            r#"(todo:23 :todo/title "beside")"#,
-        ],
-        "todo:1 is untouched, and what is beside each is written"
+        vec![r#"(todo:1 :todo/title "milk")"#],
+        "todo:1 is untouched, and nothing beside is written"
     );
     assert_eq!(
         stored(&mut analyzer, branch, operator, "rule:forged").await?,
@@ -692,20 +680,20 @@ async fn takes_nothing_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E
 }
 
 #[dialog_common::test]
-async fn it_takes_nothing_where_no_rule_is_on_a_volatile_branch() -> Result<()> {
+async fn it_refuses_an_uninstall_where_no_rule_is_on_a_volatile_branch() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    takes_nothing_where_no_rule_is(&branch, &operator).await
+    refuses_where_no_rule_is(&branch, &operator).await
 }
 
 /// On the filesystem provider; see the deductive rule's for the web.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_takes_nothing_where_no_rule_is_on_a_filesystem_branch() -> Result<()> {
+async fn it_refuses_an_uninstall_where_no_rule_is_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (operator, branch) = support::filesystem::branch(root.path()).await?;
-    takes_nothing_where_no_rule_is(&branch, &operator).await
+    refuses_where_no_rule_is(&branch, &operator).await
 }
 
 /// A rule installed and then retracted by one peer stops on another peer
@@ -751,7 +739,13 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
     );
 
     let rule = rule_of(&mut analyzer, &here, &writer, "derives").await?;
-    submit(&mut analyzer, &here, &writer, &format!("(retract {rule})")).await?;
+    submit(
+        &mut analyzer,
+        &here,
+        &writer,
+        &format!("(uninstall {rule})"),
+    )
+    .await?;
     here.push().perform(&writer).await?;
     pull().await?;
     assert_eq!(
@@ -787,7 +781,7 @@ async fn it_keeps_the_claim_of_a_concept_the_text_retracts() -> Result<()> {
             _ => None,
         })
         .expect("the concept's rule");
-    let retract = format!("(retract {rule})");
+    let retract = format!("(uninstall {rule})");
     let mut notebook = session::Notebook::open().await?;
     for text in [BASE, CONCEPT] {
         notebook.submit(text).await?;
@@ -833,7 +827,7 @@ async fn it_takes_a_claim_of_a_retracted_concepts_name() -> Result<()> {
         &mut analyzer,
         &branch,
         &operator,
-        &format!("(retract {rule})"),
+        &format!("(uninstall {rule})"),
     )
     .await?;
     let before = branch.revision();
@@ -902,7 +896,7 @@ fn retraction(definition: &str) -> Result<String> {
             _ => None,
         })
         .expect("a rule");
-    Ok(format!("(retract {rule})"))
+    Ok(format!("(uninstall {rule})"))
 }
 
 /// A text that retracts a concept's last definition and uses the concept is
@@ -1087,15 +1081,25 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
         ] {
             let text = forms.join(" ");
             let mut notebook = open().await?;
-            notebook.submit(&text).await?;
+            let before = notebook.branch.revision();
+            // The first `uninstall` finds what was in force before, or what a
+            // form before it writes.
+            let applies = held || forms == [W, r];
+            let submitted = notebook.submit(&text).await;
+            assert_eq!(submitted.is_ok(), applies, "{text}, held before: {held}");
+            if !applies {
+                let refused = format!("{:?}", submitted.expect_err("refused"));
+                assert!(refused.contains("no definition in force"), "{refused}");
+                assert_eq!(notebook.branch.revision(), before, "{text}");
+            }
             // The branch holds the rule or not, whatever the analyzer says.
-            let rule = r.trim_start_matches("(retract ").trim_end_matches(')');
+            let rule = r.trim_start_matches("(uninstall ").trim_end_matches(')');
             let mut asking = Analyzer::new()?;
             let checked = check(
                 &asking,
                 &format!(
-                    "(claim :rule/source :the dialog.rule/source :as any) \
-                     (select ({rule} :rule/source ?s))"
+                    "(claim :rule/derives :the dialog.rule/derives :as any) \
+                     (select ({rule} :rule/derives ?s))"
                 ),
             );
             let applied =
@@ -1104,8 +1108,13 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
             for form in applied.answers.forms {
                 rows += form.answered?.len();
             }
-            assert_eq!(rows, usize::from(stands), "{text}, held before: {held}");
-            assert_eq!(notebook.submit(READ).await.is_ok(), stands, "{text}");
+            let there = match applies {
+                true => stands,
+                false => held,
+            };
+            assert_eq!(rows, usize::from(there), "{text}, held before: {held}");
+            assert_eq!(notebook.submit(READ).await.is_ok(), there, "{text}");
+            let stands_after = applies && stands;
             // A use of it, in every place.
             for at in 0..=forms.len() {
                 let mut with = forms.to_vec();
@@ -1130,8 +1139,12 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
                 let mut notebook = open().await?;
                 let before = notebook.branch.revision();
                 let submitted = notebook.submit(&text).await;
-                assert_eq!(submitted.is_ok(), stands, "{text}, held before: {held}");
-                if stands {
+                assert_eq!(
+                    submitted.is_ok(),
+                    stands_after,
+                    "{text}, held before: {held}"
+                );
+                if stands_after {
                     let mut rows = notebook.submit("(select (?x :o/v* ?v))").await?.0;
                     rows.sort();
                     assert_eq!(rows, ROWS, "{text}, held before: {held}");
@@ -1175,7 +1188,7 @@ async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Re
     assert_eq!(rules.len(), 2);
     let w = rules.iter().find(|(_, of)| of.ends_with("k/w"));
     let (rule, relation) = w.expect("the rule of :k/w");
-    let retract = format!("(retract {rule})");
+    let retract = format!("(uninstall {rule})");
     let open = async || -> Result<session::Notebook> {
         let mut notebook = session::Notebook::open().await?;
         notebook.submit(KEPT).await?;
@@ -1213,7 +1226,7 @@ async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Re
     assert_eq!(notebook.submit(READS[1]).await?.0.len(), 2);
     let every: String = rules
         .iter()
-        .map(|(rule, _)| format!(" (retract {rule})"))
+        .map(|(rule, _)| format!(" (uninstall {rule})"))
         .collect();
     let mut notebook = open().await?;
     notebook.submit(&format!("{FORM}{every}")).await?;
@@ -1282,7 +1295,7 @@ async fn it_refuses_a_retract_by_a_name() -> Result<()> {
         let mut analyzer = Analyzer::new()?;
         submit(&mut analyzer, &branch, &operator, CONCEPTS).await?;
         for name in [":k/w*", ":k/w", ":todo/title", ":k/none"] {
-            let checked = check(&analyzer, &format!("(retract {name})"));
+            let checked = check(&analyzer, &format!("(uninstall {name})"));
             let refused: Vec<_> = checked
                 .refusals()
                 .filter_map(|d| d.refusal.clone())
@@ -1299,7 +1312,7 @@ async fn it_refuses_a_retract_by_a_name() -> Result<()> {
         let mut rules = Vec::new();
         for name in [":k/w*", ":k/w"] {
             let before = branch.revision();
-            let text = format!("(retract {name})");
+            let text = format!("(uninstall {name})");
             for checked in [check(&analyzer, &text), check_forms(&analyzer, &text)] {
                 let refused: Vec<_> = checked
                     .refusals()
@@ -1316,7 +1329,7 @@ async fn it_refuses_a_retract_by_a_name() -> Result<()> {
         told.push(rules.clone());
         let retract: String = rules
             .iter()
-            .map(|rule| format!("(retract {rule})"))
+            .map(|rule| format!("(uninstall {rule})"))
             .collect();
         submit(&mut analyzer, &branch, &operator, &retract).await?;
         let select = check(&analyzer, "(select (?t :k/w* ?x))");

@@ -14,21 +14,69 @@ says how to cut a release.
 
 ## Unreleased
 
-### A rule is retracted whatever a peer said of it
+### Breaking: a definition is uninstalled, and `retract` takes facts alone
+
+[#0000](https://github.com/dialog-db/dialog-db/pull/0000), for [#1774](https://github.com/dialog-db/dialog-db/issues/1774).
+
+`(uninstall rule:…)` takes a stored definition out of force, by its entity: a rule,
+an effect, a view or a rule about syntax. Its body stays, so it can still be read,
+and writing the definition again puts it back in force. With what replaces it written
+after it, one document is a whole upgrade, which happens or doesn't:
+
+```clj
+(uninstall rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742)
+
+(effect (_ :grocery/toggle! {:item ?item})
+  (?item :grocery/done (option ?done))
+  ({:source ?done :fallback false} coalesce ?now)
+  (?now boolean-not ?next)
+  (assert (?item :grocery/done ?next)))
+```
+
+What this changes for you:
+
+- `(retract rule:…)` and `(retract (effect …))` are refused, `Error::Uninstalls`, and
+  the message says what to write. There is no form that takes an effect by its trigger
+  and its name: find its entity, and uninstall that.
+- An `uninstall` of what is not in force is refused where the document is applied,
+  `Error::NotInstalled`, and nothing of the document is written. It used to be
+  reported and passed over. A document that uninstalls many leaves out those a person
+  has taken out already.
+- Only the facts a definition is found by are withdrawn: `dialog.rule/derives`,
+  `dialog.rule/on` or `dialog.rule/operator`. `dialog.rule/source`, its name and what
+  was said of it stay. A definition without them is not reported by
+  `dialog.rule/invalid`, `dialog.rule/error` or `dialog.rule/quarantined`.
+- A definition uninstalled and written in one document, the `uninstall` first, stays in
+  force. So does one that another replica writes again before it hears of it.
+- A claim is one fact, so uninstalling it leaves nothing to read.
+- Gone from `dialog_notation`: `Step::Revoke`, `Did::Revoked`, `Did::Strayed`,
+  `Did::NoRule`, `apply::Stray` and `UNREVOCABLE`, with its warning. Gone from
+  `dialog_query::notation`: `REVOKED`. New: `dialog_query::rule::statement::finding_attrs`.
+
+Why: a replacement that finds nothing to replace leaves two definitions in force, and
+a name can be that of several. In an effect `retract` takes a fact, so the one word
+took two kinds of thing.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An older release finds a definition by the same facts, so
+  it stops there too, and it reads a body that is left as that of a rule nothing finds.
+- `Branch::upgrade_rules` leaves the body of a definition out of force as it is, and an
+  import takes one in out of force.
+- A document that retracts a definition has to be written with `uninstall`.
+
+### A rule is taken out of force whatever a peer said of it
 
 [#2144](https://github.com/dialog-db/dialog-db/pull/2144)
 
-`(retract rule:…)` takes every fact a rule is stored as. Where a peer had stored
-one under a `dialog.rule/` name that this release does not write, as a later
-release may, the whole commit was refused and the rule could not be retracted. A
+Where a peer had stored a fact of a rule under a `dialog.rule/` name that this release
+does not write, as a later release may, a commit that took the rule out was refused. A
 report of a rule that a peer stored, `dialog.rule/set-aside`, did the same.
 
 What this changes for you:
 
-- The rule is retracted, by its entity or by the command it reads, with the
-  `dialog.rule/set-aside` a peer stored of it.
-- A fact under a name this release does not know stays on the rule's entity. It
-  puts no rule in force.
+- The rule is uninstalled by its entity. What a peer said of it stays, and puts no rule in
+  force.
 
 Why: data that a replica did not write may not stop it from working.
 
@@ -867,8 +915,7 @@ each definition the form comes to.
 What this changes for you:
 
 - `(app/toggle :grocery/toggle! :grocery/done @name :demo.grocery/flip)` names the
-  effect the form gives, and `(retract (effect :grocery/toggle! @name
-  :demo.grocery/flip))` finds it. So does an effect with a premise that a rule about
+  effect the form gives, and a select of `:meta/name` finds it. So does an effect with a premise that a rule about
   syntax takes.
 - A form that comes to several definitions has the fact stored of each.
 - On a form that comes to no definition, such as one that gives an `assert`, it is

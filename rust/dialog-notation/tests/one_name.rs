@@ -77,7 +77,7 @@ fn writes() -> Vec<(String, &'static str, Vec<&'static str>)> {
         // What is taken back is what was written; the rule still concludes.
         (
             format!(
-                "(retract {}) (retract (item:milk :grocery/label* \"White\"))",
+                "(uninstall {}) (retract (item:milk :grocery/label* \"White\"))",
                 item("Bought")
             ),
             "Whole milk",
@@ -356,7 +356,7 @@ async fn an_earlier_rule_stands(mut notebook: Notebook) -> Result<()> {
             _ => None,
         })
         .expect("a rule");
-    notebook.submit(&format!("(retract {rule})")).await?;
+    notebook.submit(&format!("(uninstall {rule})")).await?;
     assert!(notebook.submit(READ).await?.0.is_empty());
     assert_eq!(notebook.submit(ITEM).await?.0, [item("Oat milk")]);
     Ok(())

@@ -1141,7 +1141,7 @@ async fn it_carries_an_optional_field_absent_and_back_between_frames() -> Result
     let retired = r#"(account:bob :account/retired-at "2030")"#;
     write(&mut notebook, &format!("(assert {retired})")).await?;
     assert_eq!(receiver.step(&mut watched, &notebook).await?, with);
-    write(&mut notebook, &format!("(retract {retired})")).await?;
+    write(&mut notebook, &format!("(uninstall {retired})")).await?;
     assert_eq!(receiver.step(&mut watched, &notebook).await?, without);
     write(&mut notebook, &format!("(assert {retired})")).await?;
     assert_eq!(receiver.step(&mut watched, &notebook).await?, with);

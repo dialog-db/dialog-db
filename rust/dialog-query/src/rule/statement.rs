@@ -115,6 +115,15 @@ pub fn operator_attr() -> CorpusRelation {
     THE.clone()
 }
 
+/// The attributes a stored rule is found by: what a deduction derives, what an
+/// effect reads, and the operator of a rule about syntax. Each kind is found by
+/// one of them. A rule with no fact of any is not in force, whatever else is
+/// stored of it: a document's `(uninstall rule:…)` takes these alone, so that
+/// the body stays to be read.
+pub fn finding_attrs() -> [CorpusRelation; 3] {
+    [derives_attr(), on_attr(), operator_attr()]
+}
+
 /// The `dialog.rule/quarantined` attribute: a rule the program analysis
 /// sets aside, valued with the concept whose cycle it closed. Never
 /// stored: a branch answers it from the rules its layers hold, so it
@@ -404,7 +413,7 @@ fn trigger(rule: &InductiveRule) -> Option<Value> {
 
 /// One fact of a rule's storage (`dialog.rule/source` and the indexes
 /// beside it, [`dialog_corpus::tree::RULE_STORAGE`]), written as the
-/// engine's own ([`Update::record`]): what an upgrade or a `(retract
+/// engine's own ([`Update::record`]): what an upgrade or an `(uninstall
 /// rule:…)` withdraws one fact at a time, having read it from a branch.
 /// A fact of a rule's source map
 /// ([`dialog_corpus::tree::SOURCE_STORAGE`]) is withdrawn as the engine's
@@ -412,9 +421,10 @@ fn trigger(rule: &InductiveRule) -> Option<Value> {
 /// carries a map, so a map asserted one fact at a time is no rule's. What
 /// is said of a definition ([`dialog_corpus::tree::META`]) is written and
 /// withdrawn as the engine's own, so that an upgrade moves it with its
-/// rule. The engine's report of a rule (`dialog.rule/set-aside`), where a
-/// peer stored one, is withdrawn as the engine's own and asserted as an
-/// application's. A fact under any other attribute is written as an
+/// rule. One under any other name the engine writes
+/// ([`dialog_corpus::tree::is_engine_written`]), as its report of a rule
+/// (`dialog.rule/set-aside`) where a peer stored one, is withdrawn as the
+/// engine's own and asserted as an application's. A fact under any other attribute is written as an
 /// application's, so a commit refuses it where its attribute is reserved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleFact {

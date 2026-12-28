@@ -205,12 +205,14 @@ use dialog_query::migration::{
 };
 use dialog_query::rule::body::{TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
-use dialog_query::rule::statement::{name_attr, source_attr};
+use dialog_query::rule::statement::{finding_attrs, name_attr, source_attr};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
 use dialog_search_tree::nodes;
 use futures_util::TryStreamExt as _;
+use futures_util::future::{try_join, try_join_all};
 use futures_util::stream;
 use serde_json::Value as Json;
+use std::collections::HashSet;
 
 use crate::CHANNEL;
 
@@ -635,13 +637,19 @@ impl UpgradeRules<'_> {
             + 'static,
     {
         let branch = self.branch;
-        let sources: Vec<_> = branch
-            .claims()
-            .select(Selector::new().the(source_attr()))
-            .perform(env)
-            .await?
-            .try_collect::<Vec<_>>()
-            .await?;
+        let read = |the: CorpusRelation| async move {
+            let read = branch.claims().select(Selector::new().the(the));
+            read.perform(env).await?.try_collect::<Vec<_>>().await
+        };
+        // The rules in force are those a read finds. One uninstalled is found
+        // by nothing, and its body is left as it is: written anew, it would be
+        // found again.
+        let (sources, finding) =
+            try_join(read(source_attr()), try_join_all(finding_attrs().map(read))).await?;
+        let mut found: HashSet<Entity> = HashSet::new();
+        for fact in finding.into_iter().flatten() {
+            found.insert(fact.to_owned()?.of);
+        }
 
         let mut upgraded = RulesUpgraded::default();
         // Rules an earlier release stored that type a cycle's relation
@@ -667,6 +675,10 @@ impl UpgradeRules<'_> {
             let Value::Bytes(bytes) = &stored.is else {
                 continue;
             };
+            if !found.contains(&stored.of) {
+                left.push(stored.of);
+                continue;
+            }
             let read = match Decoded::read(bytes) {
                 Read::Rule(rule) => rule,
                 Read::Unmapped(unmapped) => {

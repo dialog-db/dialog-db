@@ -665,7 +665,7 @@ async fn it_keeps_the_map_an_earlier_build_wrote() -> Result<()> {
         "(select (?x :t/form {:type :application ... _}))",
     )
     .await?;
-    peer.submit(&format!("(retract {})", kept[0])).await?;
+    peer.submit(&format!("(uninstall {})", kept[0])).await?;
     let rows = answers(&mut peer, "(select (?x :t/form _))").await?;
     assert_eq!(rows, ["(x:1 :t/form '(greet 1))"]);
     Ok(())

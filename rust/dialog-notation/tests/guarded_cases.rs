@@ -197,7 +197,7 @@ async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()>
         let mut rows = notebook.submitted(READ).await?.0;
         rows.sort();
         assert_eq!(rows, both, "beside the one stored, upgraded {upgrade}");
-        notebook.submit(&format!("(retract {stored})")).await?;
+        notebook.submit(&format!("(uninstall {stored})")).await?;
         let rows = notebook.submitted(READ).await?.0;
         assert_eq!(rows, both[..1], "alone, upgraded {upgrade}");
     }
