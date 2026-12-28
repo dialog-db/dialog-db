@@ -42,6 +42,8 @@ const CLAIMS: &str = r#"(claim :g/title :the app.g/title :as text)
 (claim :g/add :the app.g/add :as {:item entity :title text})
 (claim :g/ask :the app.g/ask :as {:item entity :title text})
 (claim :g/asked :the app.g/asked :as text)
+(claim :g/me :the app.g/me :as text)
+(claim :g/owner :the app.g/owner :as text)
 (claim :rule/aside :the dialog.rule/set-aside :as text)"#;
 
 /// Files an item that has no aisle.
@@ -469,6 +471,85 @@ where
     Ok(())
 }
 
+/// What an effect writes comes from a value that does not sync, so two
+/// replicas write different ones. Guarded by any owner, both keep the one that
+/// won as they met, and no sync after that writes a version.
+async fn agrees_on_what_a_device_says<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let owns = "(effect (?i :g/title _) (x:here :g/me ?me :in :session) (unless (?i :g/owner _))
+        (assert (?i :g/owner ?me)))";
+    let owner = "(select (i:milk :g/owner* ?me))";
+    for apart in [true, false] {
+        let mut both = two(&operator, &repository, owns).await?;
+        for (desk, me) in both.iter_mut().zip(["one", "two"]) {
+            desk.submit(&format!(r#"(assert (x:here :g/me "{me}" :in :session))"#))
+                .await?;
+        }
+        let [theirs, ours] = &mut both;
+        theirs
+            .submit(r#"(assert (i:milk :g/title "Milk"))"#)
+            .await?;
+        if apart {
+            ours.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
+        }
+        let mut read = Vec::new();
+        for _ in 0..4 {
+            pull(ours, theirs).await?;
+            pull(theirs, ours).await?;
+            read.push([rows(ours, owner).await?, rows(theirs, owner).await?]);
+        }
+        let last = &read[3];
+        assert_eq!(last[0], last[1], "apart {apart}");
+        assert_eq!(&read[1], last, "apart {apart}: it settles");
+        if !apart {
+            assert_eq!(last[0], ["(i:milk :g/owner* \"one\")"]);
+        }
+        for desk in [theirs, ours] {
+            assert!(aside(desk).await?.is_empty());
+        }
+    }
+    Ok(())
+}
+
+/// What a session keeps does not outlive it. An effect that notes there that
+/// it asked does not ask by itself once the branch is opened again, but does
+/// when what it reads is written again.
+async fn asks_again_once_opened_again<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let rules =
+        "(effect (_ :g/ask! {:item ?i}) (?i :g/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?i :g/count ?m)))
+        (effect (?i :g/title ?t) (unless (?i :g/asked ?t :in :session))
+        (assert (:g/ask! {:item ?i :title ?t})) (assert (?i :g/asked ?t :in :session)))";
+    let name = dialog_peer::helpers::unique_name("branch");
+    let open = || repository.branch(name.clone()).open().perform(&operator);
+    let count = "(select (i:milk :g/count ?n))";
+    let mut desk = Notebook::on(operator.clone(), open().await?)?;
+    desk.submit(&format!("{CLAIMS}\n{rules}")).await?;
+    let title = r#"(assert (i:milk :g/title "Milk"))"#;
+    desk.submit(&format!("(assert (i:milk :g/count 0)) {title}"))
+        .await?;
+    desk.submit(title).await?;
+    assert_eq!(rows(&mut desk, count).await?, ["(i:milk :g/count 1)"]);
+
+    let mut desk = Notebook::on(operator.clone(), open().await?)?;
+    desk.submit(CLAIMS).await?;
+    desk.submit(r#"(assert (i:milk :g/shelf "3"))"#).await?;
+    assert_eq!(rows(&mut desk, count).await?, ["(i:milk :g/count 1)"]);
+    desk.submit(title).await?;
+    assert_eq!(rows(&mut desk, count).await?, ["(i:milk :g/count 2)"]);
+    Ok(())
+}
+
 async fn volatile() -> Result<(
     Peer<dialog_storage::provider::storage::VolatileSpace, Session>,
     Repository,
@@ -525,6 +606,12 @@ on_both_providers! {
     asks_once:
         it_asks_once_on_a_volatile_branch,
         it_asks_once_on_a_filesystem_branch;
+    agrees_on_what_a_device_says:
+        it_agrees_on_what_a_device_says_on_a_volatile_branch,
+        it_agrees_on_what_a_device_says_on_a_filesystem_branch;
+    asks_again_once_opened_again:
+        it_asks_again_once_opened_again_on_a_volatile_branch,
+        it_asks_again_once_opened_again_on_a_filesystem_branch;
     stays_with_the_relations_it_names:
         it_stays_with_the_relations_it_names_on_a_volatile_branch,
         it_stays_with_the_relations_it_names_on_a_filesystem_branch;

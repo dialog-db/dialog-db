@@ -14,6 +14,68 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: an effect has to end the match it acts on
+
+#PRNUM, #2240, #2164.
+
+An effect acts for as long as its conditions match. So it has to end each match
+it acts on, or it would act for good. There are three ways:
+
+```clj
+; It reads a command, which is gone after its turn.
+(effect (_ :grocery/buy! {:item ?item})
+  (assert (?item :grocery/done true)))
+
+; It retracts what it reads.
+(effect (?item :grocery/inbox ?text)
+  (assert (?item :grocery/queue ?text))
+  (retract (?item :grocery/inbox ?text)))
+
+; It says when there is nothing left to do.
+(effect (?item :grocery/name _)
+  (unless (?item :grocery/shelf _))
+  (assert (?item :grocery/shelf "unsorted")))
+```
+
+What this changes for you:
+
+- Once a commit has settled, no match an effect acted on in it may still hold
+  with the same values. A commit that installs such an effect over facts it
+  matches is refused, and nothing is written: `CommitError::EffectHolds`, and
+  `Error::Unending` where a document is applied, at the effect's form with the
+  facts it acted on. A commit that finds one stored lands without what it wrote,
+  and `dialog.rule/set-aside` says why.
+- Another effect may end the match a round later, and a match whose values
+  change counts as another one. 16 rounds are the limit, as before.
+- An effect fires where an `unless` is lifted, and where an optional read comes
+  to hold. Before, it wrote the next time a relation it requires was written.
+  An `induce` with an `:on` that leaves out a relation it requires still fires
+  on `:on` alone.
+- `(unless (?item :grocery/shelf _))` leaves a value a person put there, here
+  and after a sync. `(unless (?item :grocery/shelf "unsorted"))` puts the
+  effect's value back.
+- A value taken back is written again while the conditions match. To keep it
+  away, have the effect read something the person changes, or a command.
+- An effect that counts by adding to a stored number ends each match, and is
+  not refused; without a command it goes round until the 16th round, and the
+  error says to use a command, or a rule with `count`.
+- What #2186 did is gone again: after a pull, an effect asked the history
+  whether somebody had changed its value since. The guard says it, and also
+  holds for an edit made before the pull and through a rule between two effects.
+
+Why: whether an effect acts again follows from what is stored, on every device
+the same, and not from when a device heard of it. An effect that never ends its
+match is a mistake that showed only as an edit that did not stay.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, nor any identity.
+- A stored effect that ends no match is set aside by each commit it acts in, on
+  every replica with this release, and reported. Write it again with an
+  `unless`, and retract the older one. An older release still runs it.
+- A rule stored without a trigger, as 0.5 stores every one, is not subject to
+  this: it runs as before.
+
 ### Breaking: an effect fires when all it reads matches, whichever fact comes last
 
 [#2245](https://github.com/dialog-db/dialog-db/pull/2245), #2239.
@@ -23,6 +85,7 @@ Whichever fact completes the match, the effect writes:
 
 ```clj
 (effect (?order :order/paid true) (?order :order/packed true)
+  (unless (?order :order/shipped true))
   (assert (?order :order/shipped true)))
 ```
 
@@ -33,11 +96,8 @@ What this changes for you:
   and nothing was said where the other came last.
 - It fires as an effect of one relation does: each time a fact of one of them
   is written, for the matches that fact is part of. An optional read,
-  `(?order :order/note (option ?note))`, beside one that must hold fires
-  nothing.
-- A match that comes to hold because a fact under `unless` is retracted still
-  fires nothing (#2240): the effect writes the next time one of the relations
-  it requires is written.
+  `(?order :order/note (option ?note))`, and an `unless` fire it too (see the
+  entry above).
 - An effect may read what it writes. One that goes round, alone, with another
   effect or through a rule, is ended after 16 rounds: a commit that installs it
   is refused, `CommitError::InductionDivergence`, and a commit that finds it
@@ -51,8 +111,6 @@ What this changes for you:
   alone, as before.
 - One that also reads an entry of a collection, `(?order :order/tags* {"a"
   ?v})`, and no command is refused, `Error::EntryTrigger`.
-- After a pull, a match is as old as the newest of the facts it fires on. One
-  that reads a single relation twice was as old as the first.
 - In `dialog-query`, `Label::trigger` is a `Trigger`, which holds one relation
   or several (`"doc/title".into()` for one), and `definition::Induce::on` is a
   list. `InductiveRule::fires_on` gives the relations.
@@ -241,44 +299,6 @@ What this changes for you:
   puts no rule in force.
 
 Why: data that a replica did not write may not stop it from working.
-
-### An effect a pull fires leaves alone what was changed after its fact
-
-[#2186](https://github.com/dialog-db/dialog-db/pull/2186), for [#2164](https://github.com/dialog-db/dialog-db/issues/2164).
-
-An effect on a stored fact runs on every replica the fact reaches. When a pull
-brings the fact, the effect no longer writes a value that somebody replaced or
-took back after that fact, and no longer takes back a value written after it.
-The effect files new butter under "unsorted", a person moves it to "dairy", and
-it is under "dairy" on every replica that pulls. It went back to "unsorted" on
-all of them.
-
-What this changes for you:
-
-- It holds for each fact by itself: a value replaced before the fact is written
-  again, as the fact asks for it anew. Milk runs low, is bought and runs low
-  again: it is back on the list.
-- What the commit after the pull writes itself is later than the fact too: it
-  replaces what the effect would have written.
-- A command an effect sends for the fact counts as written with the fact, so
-  what it stores is held to the same.
-- A result of the pulled facts together, such as a total a rule gives, is
-  written as before.
-- An effect that reads the number it writes and adds to it still counts once on
-  each replica. A rule with `count` counts each fact once.
-- An edit made here before the pull, and one in another layer than the fact, do
-  not hold an effect back, as before.
-- `PersistentTree::asserted_since` in `dialog-search-tree` and `record_claim` in
-  `dialog-corpus` are new.
-
-Why: one edit on one device was enough to lose it on every device, and nothing
-said so.
-
-#### Compatibility and migration
-
-- Nothing stored or synced changes. A replica on an older release still writes
-  the value again for what it pulls, and its write reaches the others as an
-  edit does.
 
 ### Breaking: a claim never names its relation in full, with a star or without
 

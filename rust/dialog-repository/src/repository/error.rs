@@ -1625,6 +1625,10 @@ fn said(facts: &[Fact]) -> String {
     let facts = facts.iter().map(|fact| match &fact.is {
         Value::Entity(is) => format!("({} {} {is})", fact.of, fact.the),
         Value::String(is) => format!("({} {} {is:?})", fact.of, fact.the),
+        Value::Boolean(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::UnsignedInt(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::SignedInt(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::Float(is) => format!("({} {} {is})", fact.of, fact.the),
         is => format!("({} {} {is:?})", fact.of, fact.the),
     });
     facts.collect::<Vec<_>>().join(" and ")
