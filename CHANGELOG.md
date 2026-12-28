@@ -17,8 +17,9 @@ says how to cut a release.
 ### Breaking: a loop of some entries of a keyed collection says nothing of the others
 
 [#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for
-[#1693](https://github.com/dialog-db/dialog-db/issues/1693) and
-[#1084](https://github.com/dialog-db/dialog-db/issues/1084).
+[#1693](https://github.com/dialog-db/dialog-db/issues/1693),
+[#1084](https://github.com/dialog-db/dialog-db/issues/1084) and
+[#2300](https://github.com/dialog-db/dialog-db/issues/2300).
 
 Rules among the entries of one keyed collection now answer as the same rules
 among relations of their own do. Where the rules of an entry form a loop, that
@@ -28,7 +29,7 @@ that reads it after it.
 What this changes for you:
 
 - A wrong answer is gone. With `:k/s {"x" ?t}` inherited from a parent and
-  `(assert (?p :k/s {"w" "yes"}) (?p :k/s {"x" "open"}))`, a subject whose own
+  `(rule (deduce (?p :k/s {"w" "yes"})) (?p :k/s {"x" "open"}))`, a subject whose own
   `"x"` is `"shut"` over an inherited `"open"` had a `"w"` of `"yes"`. It has
   none.
 - Whether the rules of a collection close a cycle no longer rests on which of
@@ -41,10 +42,16 @@ What this changes for you:
   is now set aside and reported in `dialog.rule/quarantined`, as the same rule
   between two relations is. It was taken for a rule that rewrites the entry it
   concludes, and answered by a value no read gives.
+- A rule that reads an entry by the name of its own relation and picks among its
+  values, `(?p :ks/a* (max ?v))`, picks among those that rules conclude too, and
+  picks the greatest. It gave one of them, not always the greatest (#2300).
 - A rule that reads an entry on a loop and binds the layer it is in,
-  `{(?p :k/s {"a" ?t}) :in ?l}`, answers with every layer that holds it.
+  `(?p :k/s {"a" ?t} :in ?l)`, answers with every layer that holds it.
 - `fixpoint::Continuation::new` takes an `Arc<Mutex<Retained>>`, the tables of
   every loop a standing query rests on, where it took the one table.
+- A rule that reads and concludes an entry at a variable key, `{?k ?v}`, is still
+  taken as one for every key. It can be set aside for a loop its keys never
+  close, and the report then speaks of an absence test that is not in the rule.
 
 Why: a collection with a loop in it was analysed and evaluated as one relation,
 so every rule of it ran inside the loop. There a read sees each value the loop

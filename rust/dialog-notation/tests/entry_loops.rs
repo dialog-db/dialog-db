@@ -448,3 +448,51 @@ async fn it_runs_a_loop_over_every_key_that_binds_its_layer() -> Result<()> {
     }
     Ok(())
 }
+
+/// One query that reads a collection whole in two layers finds in each what a
+/// query of that layer alone does, of the entries on a loop and of those on
+/// none.
+#[dialog_common::test]
+async fn it_reads_the_entries_beside_a_loop_by_the_layer_of_each_read() -> Result<()> {
+    let program = Program {
+        star: "*",
+        forms: &[
+            "(assert (p:2 :r/up p:1))",
+            "(assert (p:1 @a \"open\"))",
+            "(assert (p:1 :r/from \"shut\"))",
+            "(rule (deduce (?p @a ?t)) (?p :r/up ?u) (?u @a ?t))",
+            "(rule (deduce (?p @b ?t)) (?p :r/from ?t))",
+            "(rule (deduce (?p @c ?t :in :session)) (?p :r/from ?t))",
+        ],
+    };
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(&Program::claims(Spelling::Entries)).await?;
+    for form in program.forms {
+        let form = program.spelled(Spelling::Entries, form);
+        notebook.submit(&form).await?;
+    }
+    let kept = "(?p :k/s* {?k ?v} :in memory:)";
+    let session = "(?q :k/s* {?j ?w} :in :session)";
+    let every = "(?r :k/s* {?i ?x} :in ?l)";
+    let mut alone = Vec::new();
+    for read in [kept, session, every] {
+        let (rows, _) = notebook.submit(&format!("(select {read})")).await?;
+        alone.push(rows.len());
+    }
+    assert_eq!(
+        alone,
+        [3, 1, 4],
+        "a of two things and b, c, and all of them"
+    );
+    for (one, other, rows) in [
+        (kept, session, 3),
+        (session, kept, 3),
+        (kept, every, 12),
+        (every, session, 4),
+    ] {
+        let both = format!("(select {one} {other})");
+        let (found, _) = notebook.submit(&both).await?;
+        assert_eq!(found.len(), rows, "{both}: {found:?}");
+    }
+    Ok(())
+}
