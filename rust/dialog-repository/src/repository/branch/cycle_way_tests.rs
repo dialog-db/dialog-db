@@ -366,3 +366,257 @@ async fn it_concludes_by_what_the_rule_reads_on_a_filesystem_branch() -> Result<
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     a_rule_reads_its_own_way(&session, &peer).await
 }
+
+struct Draws(u64);
+
+impl Draws {
+    fn below(&mut self, below: u64) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) % below) as usize
+    }
+}
+
+fn drawn_field(draws: &mut Draws) -> Json {
+    let cardinality = ["many", "one"][draws.below(2)];
+    match draws.below(5) {
+        4 => json!({ "the": { "domain": "best", "keyed": "dictionary" }, "cardinality": cardinality }),
+        at => {
+            let the = ["r/a", "r/b", "r/d", "best/x"][at];
+            let kind = [None, None, None, Some("natural:"), Some("text:")][draws.below(5)];
+            field(the, cardinality, kind)
+        }
+    }
+}
+
+fn concept_of(fields: &[Json]) -> Json {
+    let with: serde_json::Map<String, Json> = fields
+        .iter()
+        .enumerate()
+        .map(|(at, field)| (format!("f{at}"), field.clone()))
+        .collect();
+    json!({ "with": with })
+}
+
+fn read_of(fields: &[Json]) -> Json {
+    let mut terms = json!({ "this": var("e") });
+    for at in 0..fields.len() {
+        terms[format!("f{at}")] = var(&format!("f{at}"));
+    }
+    json!({ "assert": concept_of(fields), "where": terms })
+}
+
+/// The program of #1824 with a row too many, and random ones: a concept
+/// answers the values its relations do when each is read alone.
+#[dialog_common::test]
+async fn zz_probe_random_concepts() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    const NAMES: [&str; 4] = ["e", "f0", "f1", "f2"];
+    let (mut reads, mut rows_met, mut refused, mut concluded, mut aside) = (0, 0, 0, 0, 0);
+    let mut wrong = Vec::new();
+    let mut named_rules = std::collections::BTreeMap::new();
+    let mut reasons = std::collections::BTreeMap::new();
+    for seed in 1..=1500u64 {
+        let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let branch = open(&session, &peer, None).await?;
+        let mut said = Vec::new();
+        let mut concepts: Vec<Vec<Json>> = Vec::new();
+        let named = seed % 10 == 0;
+        let best = json!({ "the": { "domain": "best", "keyed": "dictionary" }, "cardinality": "many" });
+        for at in 0..(1 + draws.below(3)).max(2 * usize::from(named)) {
+            let (the, cardinality, fields) = match (named, at) {
+                (true, 0) => ("best/x", "one", vec![field("r/b", "many", None), field("r/d", "one", None), best.clone()]),
+                (true, 1) => ("r/b", "one", vec![field("best/x", "one", None), field("r/b", "one", None)]),
+                _ => (
+                    ["r/a", "r/b", "r/d", "best/x"][draws.below(4)],
+                    ["many", "one"][draws.below(2)],
+                    (0..1 + draws.below(3)).map(|_| drawn_field(&mut draws)).collect(),
+                ),
+            };
+            let mut read = read_of(&fields);
+            read["where"][format!("f{}", draws.below(fields.len() as u64))] = var("v");
+            let mut when = vec![read];
+            if draws.below(3) == 0 {
+                when[0]["where"]["this"] = var("x");
+                when.push(one("r/next", "e", typed("x", "entity")));
+            }
+            let made = rule(the, cardinality, when);
+            let line = format!("{the} {cardinality} <- {}", concept_of(&fields));
+            let why = match &made {
+                Ok(rule) => branch.transaction().assert(rule).commit().publish().perform(&session).await.err().map(|error| format!("commit: {error:#}")),
+                Err(error) => Some(format!("compile: {error:#}")),
+            };
+            let landed = why.is_none();
+            if named && at < 2 {
+                *named_rules.entry(format!("{line}: {}", why.clone().unwrap_or_else(|| "taken".into()))).or_insert(0usize) += 1;
+            }
+            if let Some(why) = why {
+                *reasons.entry(why.chars().take(60).collect::<String>()).or_insert(0usize) += 1;
+            }
+            if landed {
+                said.push(line);
+            } else {
+                refused += 1;
+            }
+            concepts.push(fields);
+        }
+        concepts.push((0..2).map(|_| drawn_field(&mut draws)).collect());
+        let mut asked = Vec::new();
+        for fields in &concepts {
+            let whole = Asked::new(&branch, read_of(fields), &NAMES[..=fields.len()])?;
+            let mut alone = Vec::new();
+            for field in fields {
+                alone.push(Asked::new(&branch, read_of(std::slice::from_ref(field)), &NAMES[..2])?);
+            }
+            asked.push((whole, alone));
+        }
+        for step in 0..5 {
+            let the = ["r/a", "r/b", "r/d", "best/x", "best/y", "r/next"][draws.below(6)];
+            let of = ["t:p", "t:q"][draws.below(2)];
+            let is = match (the, draws.below(6)) {
+                ("r/next", at) => Value::Entity(["t:p", "t:q"][at % 2].parse()?),
+                (_, 5) => text("x"),
+                (_, at) => number(at as u32),
+            };
+            let cardinality = [Cardinality::Many, Cardinality::One][draws.below(2)];
+            said.push(format!("{the} {of} {is:?} {cardinality:?}"));
+            write(&branch, &session, vec![fact(the, of, is, cardinality)?]).await?;
+            for (whole, alone) in &mut asked {
+                let found = match whole.rows(&branch, &session).await {
+                    Ok(found) => found,
+                    Err(error) => {
+                        wrong.push(format!("seed {seed} step {step}: {error:#}; {said:?}"));
+                        continue;
+                    }
+                };
+                let mut expected: BTreeSet<String> = ["t:p".to_string(), "t:q".to_string()].into();
+                for question in alone.iter_mut() {
+                    let held = question.rows(&branch, &session).await?;
+                    expected = expected
+                        .iter()
+                        .flat_map(|row| {
+                            let entity = &row[..3];
+                            held.iter()
+                                .filter(move |one| one.starts_with(entity))
+                                .map(move |one| format!("{row} {}", &one[4..]))
+                        })
+                        .collect();
+                }
+                reads += 1;
+                rows_met += found.len();
+                if found != expected {
+                    let fields = whole.query.clone();
+                    wrong.push(format!("seed {seed} step {step} named {named}: {found:?}, not {expected:?}; {fields:?}; {said:?}"));
+                }
+            }
+        }
+        let missed = one("dialog.rule/quarantined", "e", var("f0"));
+        let mut missed = Asked::new(&branch, missed, &NAMES[..2])?;
+        match missed.rows(&branch, &session).await {
+            Ok(rows) => aside += rows.len(),
+            Err(error) if seed == 1 => println!("M aside: {error:#}"),
+            Err(_) => {}
+        }
+        concluded += usize::from(seed > 0);
+    }
+    println!("M programs {concluded} reads {reads} rows {rows_met} refused rules {refused} aside {aside} wrong {}", wrong.len());
+    println!("M named {named_rules:#?}\nM reasons {reasons:#?}");
+    for line in wrong.iter().take(6) {
+        println!("M {}", &line[..line.len().min(2500)]);
+    }
+    Ok(())
+}
+
+/// The round trips of a cold recursion whose cycle reads its relation in one
+/// way, in two and in three.
+#[dialog_common::test]
+async fn zz_probe_ways_trips() -> Result<()> {
+    use super::cold_lookup_tests::{REPLICA, entity, replica_of};
+    use crate::helpers::Order;
+    use crate::{CommitError, LayerDeclaration, LayerType, memory_layer};
+    use dialog_peer::helpers::Seed;
+    use dialog_corpus::Statement as _;
+    use dialog_query::attribute::statement::AttributeStatement as Fact;
+    use futures_util::TryStreamExt as _;
+    type Way = (&'static str, Option<&'static str>);
+    let programs: [(&str, [Way; 3]); 5] = [
+        ("one way", [("one", None); 3]),
+        ("many as well", [("one", None), ("one", None), ("many", None)]),
+        ("a type as well", [("one", None), ("one", None), ("one", Some("uint"))]),
+        ("three ways", [("one", None), ("one", Some("text")), ("one", Some("uint"))]),
+        ("four ways", [("many", None), ("one", Some("text")), ("one", Some("uint"))]),
+    ];
+    for layers in [1usize, 3] {
+        for (name, ways) in &programs {
+            for order in Order::ALL {
+                let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
+                    let every = [memory_layer(), "memory:one".parse()?, "memory:two".parse()?];
+                    let every = &every[..layers];
+                    upstream
+                        .transact(|mut transaction| {
+                            for layer in &every[1..] {
+                                transaction = transaction
+                                    .assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+                            }
+                            async move { Ok::<_, CommitError>(transaction) }
+                        })
+                        .perform(operator)
+                        .await?;
+                    upstream.refresh(operator).await?;
+                    for (at, (cardinality, kind)) in ways.iter().enumerate() {
+                        let is = kind.map_or_else(|| var("v"), |kind| typed("v", kind));
+                        let mut read = one("k/e", "y", is);
+                        read["assert"]["cardinality"] = json!(cardinality);
+                        let up = one(&format!("k/up{at}"), "e", typed("y", "entity"));
+                        let rule = rule("k/e", "many", vec![up, read])?;
+                        upstream.transaction().assert(&rule).commit().publish().perform(operator).await?;
+                    }
+                    let stack = upstream.stack().perform(operator).await?;
+                    for (nth, layer) in every.iter().enumerate() {
+                        let mut transaction = stack.transaction();
+                        for at in 0..900 {
+                            let is = match at % 2 {
+                                0 => number((at + nth) as u32),
+                                _ => text(&format!("{at:0>200}{nth}")),
+                            };
+                            let held: Fact = fact("k/e", &entity(at), is, Cardinality::Many)?;
+                            transaction = transaction.assert(held.at(layer.clone()));
+                            if at % 30 == nth {
+                                let to = Value::Entity(entity(at + 1).parse()?);
+                                let up = fact(&format!("k/up{}", at / 30 % 3), &entity(at), to, Cardinality::One)?;
+                                transaction = transaction.assert(up.at(layer.clone()));
+                            }
+                        }
+                        transaction.commit().publish().perform(operator).await?;
+                    }
+                    Ok(())
+                })
+                .await?;
+                for cardinality in ["many"] {
+                    let query: dialog_query::ConceptQuery = serde_json::from_value(json!({
+                        "assert": { "with": { "v": field("k/e", cardinality, None) } },
+                        "where": { "this": var("e"), "v": var("v") }
+                    }))?;
+                    env.reset();
+                    let (rows, rounds) = if layers == 1 {
+                        let source = branch.query();
+                        let read = source.select(query).perform(&env);
+                        env.rounds(order, read.try_collect::<Vec<_>>()).await
+                    } else {
+                        let stack = branch.stack().perform(&env).await?;
+                        env.reset();
+                        let source = stack.query();
+                        let read = source.select(query).perform(&env);
+                        env.rounds(order, read.try_collect::<Vec<_>>()).await
+                    };
+                    println!(
+                        "T layers {layers}, {name}, {order:?}: {} rows, {} trips, {} blocks, {rounds:?}",
+                        rows?.len(), rounds.len(), rounds.iter().sum::<usize>()
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
