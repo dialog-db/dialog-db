@@ -336,6 +336,8 @@ mod passing_rule;
 mod phases;
 #[path = "pick_fits_its_claim.rs"]
 mod pick_fits_its_claim;
+#[path = "zz_pick_fits.rs"]
+mod zz_pick_fits;
 #[path = "pick_of_one_value.rs"]
 mod pick_of_one_value;
 #[path = "places.rs"]
