@@ -161,7 +161,7 @@ fn forms(read: &str, at: usize) -> (String, Vec<String>) {
          (assert (?t :out/rule{at}* true) {read})
          (assert (?t :c/v{at} {{:g ?g}}) (?t :c/go ?g) {read})
          (effect {read} @name :app/h{at} (assert (?t :out/head{at}* true)))
-         (effect (?t :c/go ?g) @name :app/e{at} {read} (assert (?t :out/effect{at}* true)))
+         (effect (?t :c/go! ?g) @name :app/e{at} {read} (assert (?t :out/effect{at}* true)))
          (induce {{:when #{{(?t :c/go ?g) {read}}} :assert #{{(?t :out/induce{at}* true)}}}})"
     );
     selects.push(format!("(select (?t :c/v{at} {{:g ?g}}))"));
@@ -234,7 +234,7 @@ async fn it_elects_among_the_values_of_a_shape_in_every_form() -> Result<()> {
                         pull(&mut there, &here).await?;
                     }
                     _ => {
-                        here.submit("(assert (t:1 :c/go 1))").await?;
+                        here.submit("(assert (t:1 :c/go 1) (t:1 :c/go! 1))").await?;
                         pull(&mut there, &here).await?;
                     }
                 }
