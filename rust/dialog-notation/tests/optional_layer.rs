@@ -246,7 +246,7 @@ async fn it_refuses_a_layer_only_optional_reads_name() -> Result<()> {
         for body in bodies {
             for form in [
                 format!(
-                    "(claim :row/r* :the demo.row/r :as {{:m (option text) :n (option text) :t text}})
+                    "(claim :row/r :the demo.row/r :as {{:m (option text) :n (option text) :t text}})
                      (assert (?d :row/r* {{:t ?t :n (option ?n) :m (option ?m)}}) {body})"
                 ),
                 format!("(assert (?d :doc/memo ?t) {body})"),
@@ -277,7 +277,7 @@ async fn it_refuses_a_layer_only_optional_reads_name() -> Result<()> {
     {
         let (rows, _) = notebook
             .submit(&format!(
-                "(claim :row/r{at}* :the demo.row/r{at} :as {{:m (option text) :n (option text) :t text}})
+                "(claim :row/r{at} :the demo.row/r{at} :as {{:m (option text) :n (option text) :t text}})
                  (assert (?d :row/r{at}* {{:t ?t :n (option ?n) :m (option ?m)}}) {title} {body})
                  (select (?d :row/r{at}* ?r))"
             ))
@@ -303,7 +303,7 @@ async fn it_refuses_a_note_and_an_aside_in_a_layer_neither_has_to_say() -> Resul
             r#"(claim :doc/title :the app.doc/title :as text)
                (claim :doc/note :the app.doc/note :as text)
                (claim :doc/aside :the app.doc/aside :as text)
-               (claim :row/r* :the app.row/r :as {:a (option text) :n (option text)})
+               (claim :row/r :the app.row/r :as {:a (option text) :n (option text)})
                (assert (doc:1 :doc/title "one")) (assert (doc:1 :doc/note "s1" :in :session))
                (assert (doc:4 :doc/title "four")) (assert (doc:4 :doc/note "s4" :in :session))
                (assert (doc:4 :doc/aside "am4"))"#,
@@ -347,7 +347,7 @@ async fn it_answers_one_optional_read_in_a_free_layer_the_same_in_every_order() 
     for (at, body) in orders(premises).into_iter().enumerate() {
         let (mut rows, _) = notebook
             .submit(&format!(
-                "(claim :row/r{at}* :the demo.row/r{at}
+                "(claim :row/r{at} :the demo.row/r{at}
                    :as {{:l (option entity) :n (option text) :p entity :t text}})
                  (assert (?d :row/r{at}* {{:t ?t :n (option ?n) :l (option ?l) :p ?p}}) {body})
                  (select (?d :row/r{at}* ?r))"
