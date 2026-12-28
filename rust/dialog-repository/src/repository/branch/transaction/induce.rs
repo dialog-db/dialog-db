@@ -135,7 +135,7 @@ use std::mem::take;
 use std::ops::Range;
 use std::pin::pin;
 use std::slice::from_ref;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, triggered_matches};
 
 /// What [`induce`] gives back: the transients the rules emitted, each
@@ -207,8 +207,8 @@ struct Pass {
     /// before. Their own rows install nothing anew.
     moved: BTreeSet<Entity>,
     /// Every rule an upgrade moved that takes a turn of its own, in whichever
-    /// pass.
-    upgraded: BTreeSet<Entity>,
+    /// pass: `None` where there is none.
+    upgraded: Option<Arc<BTreeSet<Entity>>>,
 }
 
 impl Pass {
@@ -229,7 +229,7 @@ impl Pass {
         for (rule, named) in filed {
             // A rule an upgrade moved runs in the turn of its own, unless a
             // layer holds it too, whose rules had it run.
-            if self.upgraded.contains(&rule) {
+            if self.is_upgraded(&rule) {
                 let mut holders = named.iter().filter_map(|at| holders.get(*at)).flatten();
                 let moved = self.owns(&primary, &rule);
                 if holders.any(|layer| !self.skips(layer, &rule)) != moved {
@@ -331,6 +331,13 @@ impl Pass {
         named.any(|it| it.rules.is_some() && it.holds(layer, rule))
     }
 
+    /// Whether an upgrade moved `rule` and it takes a turn of its own.
+    fn is_upgraded(&self, rule: &Entity) -> bool {
+        self.upgraded
+            .as_ref()
+            .is_some_and(|rules| rules.contains(rule))
+    }
+
     fn skips(&self, layer: &Entity, rule: &Entity) -> bool {
         self.skip.iter().any(|asleep| asleep.holds(layer, rule))
     }
@@ -353,7 +360,7 @@ impl Pass {
         }
         // The commit that moves a rule stages it.
         let arrived =
-            self.arrived.contains(&at) || *layer == memory_layer() && self.upgraded.contains(rule);
+            self.arrived.contains(&at) || *layer == memory_layer() && self.is_upgraded(rule);
         match self.own {
             Some(_) => arrived && self.owns(layer, rule),
             None => !arrived || !self.skips(layer, rule),
@@ -410,7 +417,7 @@ where
         + 'static,
 {
     let composite = reads.composite;
-    let given = reads;
+    let given = &reads;
     let reads_layers = reads.stacked;
     // A write into the loopback is a dispatch: it is this tick's
     // stimulus, read as a row of `channel:`, and lands nowhere.
@@ -481,6 +488,7 @@ where
         .flatten()
         .cloned()
         .collect();
+    let upgraded = (!upgraded.is_empty()).then(|| Arc::new(upgraded));
     for (at, turn) in turns.into_iter().enumerate() {
         let Turn {
             own,
@@ -627,7 +635,7 @@ where
                     // The first read to meet a block that a layer's tree
                     // lacks does not name the layer: the tree read wherever
                     // the stack reads it itself.
-                    let lacks = lacking(&given, changes, &error, true, crate::erased(env)).await;
+                    let lacks = lacking(given, changes, &error, true, crate::erased(env)).await;
                     if lacks.is_none() && !is_unread(&error) {
                         return Err(error);
                     }
@@ -1105,7 +1113,7 @@ where
                     continue;
                 };
                 if passing().wakes(&rule, &expanded) {
-                    match unread_layer(&given) {
+                    match unread_layer(given) {
                         Some(unread) => return Err(unread),
                         None => {
                             candidates.insert(entity, named);
@@ -1147,7 +1155,7 @@ where
                 }
                 if postponed.contains_key(&entity) {
                     if passing().wakes(&rule, &expanded)
-                        && let Some(unread) = unread_layer(&given)
+                        && let Some(unread) = unread_layer(given)
                     {
                         return Err(unread);
                     }
@@ -1433,7 +1441,7 @@ where
             arrived: 0..0,
             dated: Vec::new(),
             moved: BTreeSet::new(),
-            upgraded: BTreeSet::new(),
+            upgraded: None,
         };
         behind.clear();
         let shares = novelty.take_shares();
