@@ -14,8 +14,8 @@ use support::session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const SETUP: &str = "(claim :c/v :the xyz.c/v :as natural) (claim :o/r* :the xyz.o/r :as any) \
-    (claim :c/m :the xyz.c/m :as any) (claim :c/l :the xyz.c/l :as any) \
+const SETUP: &str = "(concept :c/v :the xyz.c/v :as natural) (concept :o/r :the xyz.o/r :as any) \
+    (concept :c/m :the xyz.c/m :as any) (concept :c/l :the xyz.c/l :as any) \
     (assert (c:1 :c/v 3)) (assert (c:1 :c/m {:k 3})) (assert (c:1 :c/l [{:k 3}])) \
     (assert (c:2 :c/v 4)) (assert (c:2 :c/m {:k 4 :j 1})) (assert (c:2 :c/l [4 1]))";
 
@@ -68,7 +68,7 @@ macro_rules! answers_alike {
             notebook.submit(SETUP).await?;
             let select = format!("(select (?e :c/v ?a) {premise})");
             let asked = notebook.submit(&select).await.map(|found| of(found.0));
-            let rule = format!("(assert (?e :o/r* {index}) (?e :c/v ?a) {premise})");
+            let rule = format!("(rule (deduce (?e :o/r* {index})) (?e :c/v ?a) {premise})");
             let ruled = match notebook.submit(&rule).await {
                 Ok(_) => notebook.submit("(select (?e :o/r* _))").await,
                 Err(error) => Err(error),

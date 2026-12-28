@@ -13,16 +13,16 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// Posts that hold their tags as one list, and a rule that says each
 /// tag of a post on its own.
 const POSTS: &str = r#"
-(claim :post/tags :the app.post/tags :as any)
-(claim :post/tag :the app.post/tag :as text)
-(claim :post/pinned :the app.post/pinned :as boolean)
+(concept :post/tags :the app.post/tags :as any)
+(concept :post/tag :the app.post/tag :as text)
+(concept :post/pinned :the app.post/pinned :as boolean)
 (assert (post:1 :post/tags ["rust" "datalog" "rust"]))
 (assert (post:2 :post/tags ["notes"]))
 (assert (post:3 :post/tags []))
-(assert (?p :post/tag* ?tag)
+(rule (deduce (?p :post/tag* ?tag))
   (?p :post/tags ?tags)
   (?tags collection-member ?tag))
-(assert (?p :post/pinned true)
+(rule (deduce (?p :post/pinned true))
   (?p :post/tags ?tags)
   (?tags collection-member "datalog"))"#;
 

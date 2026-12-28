@@ -19,17 +19,17 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = "(claim :c/v :the xyz.c/v :as natural) (claim :o/r :the xyz.o/r :as any) \
-    (claim :c/m :the xyz.c/m :as natural) (claim :c/l :the xyz.c/l :as any) \
-    (claim :k/r :the xyz.k/r :as any)";
+const CLAIMS: &str = "(concept :c/v :the xyz.c/v :as natural) (concept :o/r :the xyz.o/r :as any) \
+    (concept :c/m :the xyz.c/m :as natural) (concept :c/l :the xyz.c/l :as any) \
+    (concept :k/r :the xyz.k/r :as any)";
 
 /// Each form that holds premises, one of them at the `%`.
 const FORMS: [&str; 5] = [
     "(select (?e :c/v ?a) %)",
-    "(assert (?e :k/r* ?a) (?e :c/v ?a) %)",
-    "(assert (?e :o/r* 1) (?e :c/v ?a) %)",
+    "(rule (deduce (?e :k/r* ?a)) (?e :c/v ?a) %)",
+    "(rule (deduce (?e :o/r* 1)) (?e :c/v ?a) %)",
     "(induce {:when #{(?e :c/v ?a) %} :assert #{(?e :o/r* 1)}})",
-    "(effect (?e :c/v ?a) @name :xyz.e/f % (assert (?e :o/r* 1)))",
+    "(rule (?e :c/v ?a) @name :xyz.e/f % (assert (?e :o/r* 1)))",
 ];
 
 /// Premises that need a value where a blank stands, and the part it is.
@@ -344,7 +344,7 @@ async fn it_builds_of_what_is_given_a_value_first() -> Result<()> {
             .await?;
         assert_eq!(selected.0.len(), expected.len(), "{premises}");
         notebook
-            .submit(&format!("(assert (?e :o/r* ?b) {read} {premises})"))
+            .submit(&format!("(rule (deduce (?e :o/r* ?b)) {read} {premises})"))
             .await?;
         let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
         assert_eq!(answered.0, expected, "{premises}");
@@ -357,7 +357,9 @@ async fn it_builds_of_what_is_given_a_value_first() -> Result<()> {
 #[dialog_common::test]
 fn it_says_each_blank_whatever_order_they_are_written_in() -> Result<()> {
     let said = |premises: &str| -> Result<Vec<String>> {
-        let found = refusals(&format!("(assert (?e :o/r* 1) (?e :c/v ?a) {premises})"))?;
+        let found = refusals(&format!(
+            "(rule (deduce (?e :o/r* 1)) (?e :c/v ?a) {premises})"
+        ))?;
         let mut said: Vec<String> = found.iter().map(|(error, _)| error.to_string()).collect();
         assert_eq!(said.len(), 2, "{premises}: {found:?}");
         said.sort();
@@ -377,9 +379,9 @@ async fn it_says_a_premise_a_syntax_rule_made_of_the_form() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let claims = check(&analyzer, CLAIMS);
     analyzer.applied(&claims);
-    let rule = "(assert (?f :syntax-expansion* `(?x > _)) @name :app/above \
+    let rule = "(rule (deduce (?f :syntax-expansion* `(?x > _))) @name :app/above \
         (?f :syntax-form `(app/above ?x)))";
-    let used = "(assert (?e :o/r* 1) (?e :c/v ?a) (app/above ?a))";
+    let used = "(rule (deduce (?e :o/r* 1)) (?e :c/v ?a) (app/above ?a))";
     let text = format!("{rule} {used}");
     let checked = syntax_rules::check(&analyzer, StoredRules::None, &text, &session).await?;
     let refused: Vec<_> = checked.refusals().collect();
@@ -402,7 +404,7 @@ async fn it_writes_nothing_of_a_document_with_one() -> Result<()> {
         .submit("(assert (c:1 :c/v 3)) (assert (c:2 :o/r* 9))")
         .await?;
     let submitted = notebook
-        .submit("(assert (c:3 :o/r* 8)) (assert (?e :o/r* 1) (?e :c/v ?a) (?a > _))")
+        .submit("(assert (c:3 :o/r* 8)) (rule (deduce (?e :o/r* 1)) (?e :c/v ?a) (?a > _))")
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
@@ -436,7 +438,9 @@ async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
             .submit("(assert (c:1 :c/v 3)) (assert (c:1 :c/l [1 2]))")
             .await?;
         notebook
-            .submit(&format!("(assert (?e :o/r* 1) (?e :c/v ?a) {premise})"))
+            .submit(&format!(
+                "(rule (deduce (?e :o/r* 1)) (?e :c/v ?a) {premise})"
+            ))
             .await?;
         let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
         assert_eq!(answered.0, ["(c:1 :o/r* 1)"], "{premise}");
@@ -539,7 +543,7 @@ async fn it_answers_a_fallback_that_is_another_variable() -> Result<()> {
         let selected = notebook.submit(&format!("(select {premises})")).await?;
         assert_eq!(selected.0.len(), 2, "{premises}");
         notebook
-            .submit(&format!("(assert (?e :o/r* ?b) {premises})"))
+            .submit(&format!("(rule (deduce (?e :o/r* ?b)) {premises})"))
             .await?;
         let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
         let expected = ["(c:1 :o/r* 7)".to_string(), format!("(c:2 :o/r* {given})")];
@@ -641,7 +645,7 @@ async fn it_builds_a_source_or_a_fallback() -> Result<()> {
     ] {
         let premises = format!("(?e :c/v ?a) (?e :c/m (option ?m)) {premise}");
         for form in [
-            format!("(assert (?e :o/r* ?b) {premises})"),
+            format!("(rule (deduce (?e :o/r* ?b)) {premises})"),
             format!("(deduce {{:when #{{{premises}}} :assert #{{(?e :o/r* ?b)}}}})"),
         ] {
             let mut notebook = Notebook::open().await?;

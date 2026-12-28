@@ -1629,7 +1629,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     phased
 }
 
-/// The word of an effect: `(effect head @name … premise… (assert …))`
+/// The word of an effect: `(rule head @name … premise… (assert …))`
 /// defines one (`expand/word/effect.rs`).
 pub(crate) const EFFECT: &str = "effect";
 
@@ -1661,7 +1661,7 @@ pub(crate) fn of_definition(tree: &Syntax) -> bool {
     }
 }
 
-/// Whether `form` is an effect, `(effect trigger @name …)`, with or without
+/// Whether `form` is an effect, `(rule trigger @name …)`, with or without
 /// what is said of it.
 fn of_effect(form: &Syntax) -> bool {
     let form = match form {
