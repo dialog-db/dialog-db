@@ -24,7 +24,8 @@ use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
 use super::{
-    Line, Machinery, Transaction, TransactionCommit, carry_footprint, carry_revocations, machinery,
+    Line, Machinery, Transaction, TransactionCommit, carry_footprint, carry_revocations, filed,
+    machinery,
 };
 use crate::Channel;
 use crate::Ephemeral;
@@ -53,8 +54,8 @@ use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
-use crate::rules::source_attr;
 use crate::rules::syntax::refuse_joint;
+use crate::rules::{TriggerFootprint, source_attr};
 use crate::stack::durable::{
     Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, point, read_failure,
@@ -87,6 +88,7 @@ use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{Current, Publish, Resolve, Version as MemoryVersion};
 use dialog_query::query::Application;
 use dialog_query::query::Output as _;
+use dialog_query::rule::statement::operator_attr;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
@@ -2085,10 +2087,10 @@ where
                     env,
                 ))
             });
-            let source = source_attr();
+            let taken = [source_attr(), operator_attr()];
             let withdrawn = || {
                 let retracted = |(the, of, change): &(CorpusRelation, Entity, Change)| {
-                    let gone = *the == source && matches!(change, Change::Retract(_));
+                    let gone = taken.contains(the) && matches!(change, Change::Retract(_));
                     gone.then(|| of.clone())
                 };
                 changes.log().iter().filter_map(retracted).collect()
@@ -2269,6 +2271,16 @@ where
         Box::pin(withdraw::withdraw_retracted_rules(
             &view.to_source(),
             &retracted,
+            &mut changes,
+            env,
+        ))
+        .await?;
+    }
+    let uninstalled = withdraw::uninstalled_rules(&changes);
+    if !uninstalled.is_empty() {
+        Box::pin(withdraw::withdraw_uninstalled_rules(
+            &view.to_source(),
+            &uninstalled,
             &mut changes,
             env,
         ))
@@ -2479,6 +2491,10 @@ where
     } else {
         None
     };
+    let filed = match touches {
+        true => filed(&changes),
+        false => Some(TriggerFootprint::default()),
+    };
     let mut told = Vec::new();
     let writes = owing.woke || !owing.alone.installed.is_empty();
     let outcome = Mint {
@@ -2520,8 +2536,8 @@ where
                 durables.push(Stood::read(&stack.state, durable.layer.clone(), claims));
             }
         }
-        if !touches {
-            carry_footprint(&rule_cache, previous.as_ref(), &minted.revision);
+        if let Some(filed) = filed {
+            carry_footprint(&rule_cache, previous.as_ref(), &minted.revision, filed);
         }
         carry_revocations(
             &rule_cache,

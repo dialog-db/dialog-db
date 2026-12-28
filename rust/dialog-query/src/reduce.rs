@@ -91,7 +91,7 @@
 
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fmt::Display;
 use std::pin::pin;
@@ -653,7 +653,9 @@ impl Input {
     fn ranked(self, rank: Value) -> Self {
         let standing = match (self.standing, self.newer) {
             (Some(own), Some(newer)) => Some(own.beside(&newer)),
-            (own, newer) => newer.or(own),
+            // Computed in its row, and so drawn from no fact of its own.
+            (None, Some(newer)) => Some(newer.computed()),
+            (own, None) => own,
         };
         Self {
             value: self.value,
@@ -674,7 +676,9 @@ impl Input {
         row.bind(&Term::<Any>::var(out), self.value.clone())?;
         let standing = match (&self.standing, &self.newer) {
             (Some(own), Some(newer)) => Some(own.beside(newer)),
-            (own, newer) => newer.as_ref().or(own.as_ref()).cloned(),
+            // Computed in its row, and so drawn from no fact of its own.
+            (None, Some(newer)) => Some(newer.clone().computed()),
+            (own, None) => own.clone(),
         };
         if let Some(standing) = standing {
             row.cite_variable_standing(&Arc::from(out), standing);
@@ -840,8 +844,9 @@ impl Table {
             }
             for ((entry, read), column) in entries.iter().zip(&read).zip(group.columns) {
                 let out: Term<Any> = Term::var(entry.field.as_str());
-                // A chosen value stands as the row it was chosen from; a
-                // computed one as the newest of those it was computed from.
+                // A chosen value stands as the rows that hold it do
+                // together; a computed one as the newest of those it was
+                // computed from.
                 if entry.is_selective() {
                     match choose(entry, read.as_ref(), column.inputs)? {
                         Some(chosen) => chosen.bind(&entry.field, &mut row)?,
@@ -857,6 +862,7 @@ impl Table {
                     Some(value) => {
                         row.bind(&out, value)?;
                         if let Some(standing) = column.newest.or(column.absent) {
+                            let standing = standing.computed();
                             row.cite_variable_standing(&Arc::from(entry.field.as_str()), standing);
                         }
                     }
@@ -1022,15 +1028,16 @@ fn fault(entry: &ReduceEntry, reason: impl Into<String>) -> EvaluationError {
 /// cardinality-one read elects a cell's claims by
 /// ([`Cardinality::newer`]): `last` is that order alone, and the others
 /// take the newest among the values they hold equal. Among equal
-/// values the one standing greatest is returned, so the choice carries
-/// the newest fact that holds it.
+/// values the one standing greatest is returned, standing as every input
+/// that holds the value does together ([`Standing::raise`]): each is a
+/// derivation of it, as two rules concluding it are.
 ///
 /// Inputs held as stored are chosen among by what `read` reads them as,
 /// and by what they hold where that is one number.
 fn choose(
     entry: &ReduceEntry,
     read: Option<&Type>,
-    inputs: Vec<Input>,
+    mut inputs: Vec<Input>,
 ) -> Result<Option<Input>, EvaluationError> {
     // A fold that says what it ranks by ranks any two values.
     if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max)
@@ -1055,8 +1062,9 @@ fn choose(
             }
         }
     }
-    let mut best: Option<Input> = None;
-    for candidate in inputs {
+    join_inputs(&mut inputs);
+    let mut best: Option<&Input> = None;
+    for candidate in &inputs {
         best = Some(match best {
             None => candidate,
             Some(incumbent) => {
@@ -1085,7 +1093,53 @@ fn choose(
             }
         });
     }
-    Ok(best)
+    let Some(best) = best else {
+        return Ok(None);
+    };
+    let mut chosen = best.clone();
+    for input in &inputs {
+        if input.newer > chosen.newer && input.value.same_number(&chosen.value) {
+            chosen.newer = input.newer.clone();
+        }
+    }
+    chosen.newer = chosen
+        .newer
+        .filter(|newer| Some(newer) > chosen.standing.as_ref());
+    Ok(Some(chosen))
+}
+
+/// Stand each of `inputs` as all those of its value do together, so that a
+/// value is ranked by the facts behind it, whichever rows hold them. Of those
+/// ranked by something else, only the ones of its rank count: a row that is
+/// not chosen says nothing for the value where it is. Where each stands as the
+/// one claim it was drawn from, the greatest says what all of them do, and is
+/// the one chosen.
+fn join_inputs(inputs: &mut [Input]) {
+    let apart = |input: &Input| {
+        let standing = input.standing.as_ref();
+        standing.is_some_and(Standing::is_drawn_apart)
+    };
+    if inputs.len() < 2 || !inputs.iter().any(apart) {
+        return;
+    }
+    let key = |input: &Input| {
+        let rank = input.rank.as_ref().map(Value::identity_key);
+        (input.value.identity_key(), rank)
+    };
+    let mut together: HashMap<_, Standing> = HashMap::new();
+    for input in inputs.iter() {
+        if let Some(standing) = &input.standing {
+            together
+                .entry(key(input))
+                .and_modify(|held| held.raise(standing))
+                .or_insert_with(|| standing.clone());
+        }
+    }
+    for input in inputs {
+        if let Some(standing) = together.get(&key(input)) {
+            input.standing = Some(standing.clone());
+        }
+    }
 }
 
 /// Whether a selective fold takes `candidate` over `incumbent`: as the
@@ -1107,12 +1161,10 @@ fn prefers(
 }
 
 /// Fold one group's column of present inputs, each at the position
-/// beside it, into the list of them in the order of their positions:
-/// the order positions have where they are comparable
-/// ([`order_positions`]), two inputs at one position in the order of
-/// their identities, and an input held at one position twice listed
-/// once. Only a `list` takes positions; any other fold given them is
-/// refused.
+/// beside it, into the list of them in the order of their positions
+/// ([`Place`]), two inputs at one position in the order of their
+/// identities, and an input held at one position twice listed once. Only
+/// a `list` takes positions; any other fold given them is refused.
 fn fold_positioned(
     entry: &ReduceEntry,
     values: Vec<Value>,
@@ -1121,34 +1173,40 @@ fn fold_positioned(
     if entry.aggregator != Aggregator::List {
         return Err(fault(entry, "only a list is ordered by a position"));
     }
-    let mut placed: Vec<(Value, Vec<u8>, Value, Vec<u8>)> = positions
-        .into_iter()
+    let mut placed: Vec<(Place, Vec<u8>, Value)> = positions
+        .iter()
         .zip(values)
-        .map(|(position, value)| {
-            let at = position.identity_key();
-            let identity = value.identity_key();
-            (position, at, value, identity)
-        })
+        .map(|(position, value)| (Place::of(position), value.identity_key(), value))
         .collect();
-    placed.sort_by(|a, b| order_positions(&a.0, &a.1, &b.0, &b.1).then_with(|| a.3.cmp(&b.3)));
-    placed.dedup_by(|a, b| a.1 == b.1 && a.3 == b.3);
-    Composite::tuple(placed.into_iter().map(|(_, _, value, _)| value))
+    placed.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    placed.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+    Composite::tuple(placed.into_iter().map(|(_, _, value)| value))
         .map(|tuple| Some(Value::Composite(tuple)))
         .map_err(|error| fault(entry, error.to_string()))
 }
 
-/// The order of two positions: the range-predicate ordering where the
-/// two compare ([`order`]), so texts sort as texts and numbers as
-/// numbers; else, and between positions that compare equal but are not
-/// one value, by their kind and then their identities, so every replica
-/// orders any two positions alike.
-fn order_positions(a: &Value, a_key: &[u8], b: &Value, b_key: &[u8]) -> Ordering {
-    match order(a, b) {
-        Some(Ordering::Equal) | None => {
-            let kind = |value: &Value| u8::from(value.data_type());
-            kind(a).cmp(&kind(b)).then_with(|| a_key.cmp(b_key))
+/// Where a position stands among others: by its type, numbers of every
+/// type as one, and then as its values order, texts as texts and numbers
+/// as numbers. A tuple stands by its parts, the first first, each as it
+/// would alone. Every replica orders any two positions alike, and two
+/// stand together exactly when they are one value
+/// ([`Value::identity_key`]).
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    /// Any value but a tuple.
+    One(Vec<u8>),
+    /// A tuple, part by part.
+    Parts(Vec<Vec<u8>>),
+}
+
+impl Place {
+    fn of(position: &Value) -> Self {
+        match position {
+            Value::Composite(parts) if parts.is_tuple() => {
+                Self::Parts(parts.items().map(|part| part.identity_key()).collect())
+            }
+            one => Self::One(one.identity_key()),
         }
-        Some(ordering) => ordering,
     }
 }
 
@@ -1529,6 +1587,88 @@ mod tests {
         }
         let none = vec![rows[3].clone()];
         assert_eq!(stands(Aggregator::Count, none).await, Some(at(9)));
+    }
+
+    /// A value several rows hold is ranked by the facts behind all of them,
+    /// and stands as they do together: `7` is drawn from a newer fact than
+    /// `8`, though the row of it that cites the newest is not. A fact behind
+    /// the other value does not count.
+    #[dialog_common::test]
+    async fn it_ranks_a_value_by_every_row_that_holds_it() {
+        use dialog_corpus::history::Edition;
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let read = |x: u128, standing: Standing| {
+            let mut row = row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", Some(Value::UnsignedInt(x))),
+            ]);
+            row.cite_variable_standing(&Arc::from("x"), standing);
+            row
+        };
+        let rows = [
+            read(7, at(1).beside(&at(9))),
+            read(8, at(4).beside(&at(9))),
+            read(7, at(5)),
+        ];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            for (apply, value, stands) in [
+                (Aggregator::Last, 7, at(5).beside(&at(9))),
+                (Aggregator::Min, 7, at(5).beside(&at(9))),
+                (Aggregator::Max, 8, at(4).beside(&at(9))),
+            ] {
+                let entry = ReduceEntry::new("n", apply, Term::var("x"));
+                let rows = order.map(|at| rows[at].clone()).to_vec();
+                let folded = Reduce::new(vec!["dept".to_string()], vec![entry])
+                    .fold(selection(rows))
+                    .await
+                    .unwrap();
+                assert_eq!(present(&folded[0], "n"), Value::UnsignedInt(value));
+                assert_eq!(folded[0].standing_of("n"), Some(stands), "{apply:?}");
+            }
+        }
+    }
+
+    /// So is a value picked by a rank, among the rows of its rank: the newest
+    /// row of `7` is of a lower one and does not count.
+    #[dialog_common::test]
+    async fn it_ranks_a_value_picked_by_a_rank_by_the_rows_of_that_rank() {
+        use dialog_corpus::history::Edition;
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let read = |x: u128, rank: u128, standing: Standing| {
+            let mut row = row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", Some(Value::UnsignedInt(x))),
+                ("rank", Some(Value::UnsignedInt(rank))),
+            ]);
+            row.cite_variable_standing(&Arc::from("x"), standing);
+            row
+        };
+        let both = [
+            read(7, 2, at(1).beside(&at(9))),
+            read(8, 2, at(4).beside(&at(9))),
+            read(7, 2, at(5)),
+        ];
+        let lower = [
+            read(7, 1, at(9)),
+            read(8, 2, at(4).beside(&at(5))),
+            read(7, 2, at(1).beside(&at(5))),
+        ];
+        for (rows, value, stands) in [
+            (both, 7, at(5).beside(&at(9))),
+            (lower, 8, at(4).beside(&at(5))),
+        ] {
+            for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+                let mut entry = ReduceEntry::new("n", Aggregator::Max, Term::var("x"));
+                entry.by = Some(Term::var("rank"));
+                let rows = order.map(|at| rows[at].clone()).to_vec();
+                let folded = Reduce::new(vec!["dept".to_string()], vec![entry])
+                    .fold(selection(rows))
+                    .await
+                    .unwrap();
+                assert_eq!(present(&folded[0], "n"), Value::UnsignedInt(value));
+                assert_eq!(folded[0].standing_of("n"), Some(stands.clone()));
+            }
+        }
     }
 
     /// One number held as two types is one distinct value, and one
@@ -2098,6 +2238,45 @@ mod tests {
 
     /// min/max order through the range-predicate machinery for
     /// numerics and through natural order for strings.
+    /// Positions that are tuples order part by part, each as its values do:
+    /// a text by its letters and not its length, a number by its size
+    /// whatever type holds it, and a part that is no value at all, no bytes,
+    /// before any other.
+    #[dialog_common::test]
+    fn it_orders_tuple_positions_by_their_parts() {
+        let text = |text: &str| Value::String(text.into());
+        let tuple = |parts: Vec<Value>| Value::Composite(Composite::tuple(parts).unwrap());
+        let entry = ReduceEntry::new("answer", Aggregator::List, Term::var("row"));
+        let orders = |parts: Vec<Value>| {
+            for reversed in [false, true] {
+                let mut positions: Vec<Value> = parts
+                    .iter()
+                    .flat_map(|part| ["a", "b"].map(|then| tuple(vec![part.clone(), text(then)])))
+                    .collect();
+                let expected = tuple(positions.clone());
+                if reversed {
+                    positions.reverse();
+                }
+                let folded = fold_positioned(&entry, positions.clone(), positions).unwrap();
+                assert_eq!(folded, Some(expected));
+            }
+        };
+        orders(vec![text("Air"), text("Eggs"), text("Ice"), text("Milk")]);
+        orders(vec![
+            Value::SignedInt(-4),
+            Value::UnsignedInt(0),
+            Value::Float(2.5),
+            Value::UnsignedInt(3),
+            Value::UnsignedInt(12),
+        ]);
+        orders(vec![
+            Value::Bytes(Vec::new()),
+            text(""),
+            text("a"),
+            Value::Float(1.0),
+        ]);
+    }
+
     #[dialog_common::test]
     async fn it_orders_min_max_via_the_compare_machinery() {
         let reduce = Reduce::new(

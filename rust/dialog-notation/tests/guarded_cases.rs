@@ -104,13 +104,14 @@ async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
         (claim :c/s :the xyz.c/s :as [:done :todo]) (claim :c/other :the xyz.c/s :as [:done :huge])
         (claim :c/r :the xyz.c/r :as {:m [:done :todo]}) (claim :c/r2 :the xyz.c/r :as {:m [:done :huge]})
         (claim :c/k :the xyz.c.k :as {text [:done :todo]}) (claim :c/k2 :the xyz.c.k :as {text [:done :huge]})
-        (claim :c/many :the xyz.c/many :as [:done :todo]) (claim :c/many2 :the xyz.c/many :as [:huge])
+        (claim :c/many :the xyz.c/many :as any)
         (claim :c/any :the xyz.c/any :as any) (claim :c/list :the xyz.c/list :as any)
         (claim :c/none :the xyz.c/none :as [:done :todo])
         (claim :out/s :the xyz.out/s :as [:done :todo])";
     let facts = "(assert (c:1 :c/on \"a\")) (assert (c:2 :c/on \"a\"))
+        (assert (c:1 :c/on! \"a\")) (assert (c:2 :c/on! \"a\"))
         (assert (c:1 :c/s :done)) (assert (c:2 :c/other :huge))
-        (assert (c:1 :c/many* :done)) (assert (c:2 :c/many2* :huge))
+        (assert (c:1 :c/many* :done)) (assert (c:2 :c/many* :huge))
         (assert (c:1 :c/any {:m :done})) (assert (c:2 :c/any {:m :huge}))
         (assert (c:1 :c/list [\"x\" :done])) (assert (c:2 :c/list [\"x\" :huge]))
         (assert (c:1 :c/r {:m :done})) (assert (c:2 :c/r2 {:m :huge}))
@@ -134,7 +135,7 @@ async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
     ] {
         for rule in [
             "(assert (?t :out/s* ?v) (?t :c/on ?on) READ)",
-            "(effect (?t :c/on ?on) @name :xyz.app/e READ (assert (?t :out/s* ?v)))",
+            "(effect (?t :c/on! ?on) @name :xyz.app/e READ (assert (?t :out/s* ?v)))",
         ] {
             let rule = rule.replace("READ", read);
             let mut notebook = Notebook::open().await?;
@@ -197,7 +198,7 @@ async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()>
         let mut rows = notebook.submitted(READ).await?.0;
         rows.sort();
         assert_eq!(rows, both, "beside the one stored, upgraded {upgrade}");
-        notebook.submit(&format!("(retract {stored})")).await?;
+        notebook.submit(&format!("(uninstall {stored})")).await?;
         let rows = notebook.submitted(READ).await?.0;
         assert_eq!(rows, both[..1], "alone, upgraded {upgrade}");
     }
@@ -216,7 +217,7 @@ async fn it_gives_the_fallback_for_a_case_its_target_does_not_list() -> Result<(
     for order in orders(&premises) {
         for rule in [
             "(assert (?t :out/s* ?v) (?t :c/on _) READ)",
-            "(effect (?t :c/on _) @name :xyz.app/e READ (assert (?t :out/s* ?v)))",
+            "(effect (?t :c/on! _) @name :xyz.app/e READ (assert (?t :out/s* ?v)))",
         ] {
             let mut notebook = Notebook::open().await?;
             notebook
@@ -232,7 +233,8 @@ async fn it_gives_the_fallback_for_a_case_its_target_does_not_list() -> Result<(
             notebook
                 .submit(
                     "(assert (c:1 :c/s :done)) (assert (c:2 :c/other :huge))
-                     (assert (c:1 :c/on \"a\")) (assert (c:2 :c/on \"a\")) (assert (c:3 :c/on \"a\"))",
+                     (assert (c:1 :c/on \"a\")) (assert (c:2 :c/on \"a\")) (assert (c:3 :c/on \"a\"))
+                     (assert (c:1 :c/on! \"a\")) (assert (c:2 :c/on! \"a\")) (assert (c:3 :c/on! \"a\"))",
                 )
                 .await?;
             let mut rows = notebook.submitted(READ).await?.0;

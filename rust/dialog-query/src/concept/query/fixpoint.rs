@@ -58,8 +58,9 @@ use super::growth::{
 use super::nesting::Descent;
 use super::rules::Installed;
 use super::turn::Turn;
-use super::{ConceptQuery, Election};
+use super::{ConceptQuery, Election, reads_any};
 use crate::attribute::layer::{HeadLayer, layer_slot};
+use crate::attribute::query::all::read_kind;
 use crate::attribute::{LayersRead, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
@@ -324,7 +325,7 @@ impl Answer {
     /// fields of another derivation of this row.
     fn raise_fields(&mut self, others: &[Option<Standing>]) {
         for (held, other) in self.fields.iter_mut().zip(others) {
-            raise(held, other);
+            raise(held, other.as_ref());
         }
     }
 
@@ -342,7 +343,7 @@ impl Answer {
     /// and displaces what is displaced by either.
     fn take(&mut self, derived: Answer) {
         self.raise_fields(&derived.fields);
-        raise(&mut self.standing, &derived.standing);
+        raise(&mut self.standing, derived.standing.as_ref());
         self.displaced.extend(derived.displaced);
         self.given |= derived.given;
     }
@@ -357,7 +358,7 @@ fn raises(derived: &Option<Standing>, held: &Option<Standing>) -> bool {
 }
 
 /// Stand `held` as `other` too ([`Standing::raise`]).
-fn raise(held: &mut Option<Standing>, other: &Option<Standing>) {
+pub(super) fn raise(held: &mut Option<Standing>, other: Option<&Standing>) {
     match (held.as_mut(), other) {
         (Some(held), Some(other)) => held.raise(other),
         (None, Some(other)) => *held = Some(other.clone()),
@@ -532,7 +533,7 @@ fn stands_by<'t>(held: impl IntoIterator<Item = &'t Answer>) -> Option<Answer> {
     }
     let mut answer = chosen.clone();
     for other in rest {
-        raise(&mut answer.standing, &other.standing);
+        raise(&mut answer.standing, other.standing.as_ref());
         answer.displaced.extend(other.displaced.iter().cloned());
         answer.raise_fields(&other.fields);
     }
@@ -561,7 +562,7 @@ struct Finding {
 impl Finding {
     fn of(concept: &ConceptDescriptor) -> Self {
         Finding {
-            layers: LayersRead::of(concept, None),
+            layers: read_of(concept, None),
             binds: layer_slot(concept).is_some(),
         }
     }
@@ -1636,6 +1637,10 @@ struct SplitRule {
     /// cycle reads them in several ways, with the parameter that read binds
     /// the layer of each fact under, if it does.
     read: Option<(LayersRead, Option<String>)>,
+    /// The type the concept's own rule reads its stored facts through, where
+    /// it copies them for a read of a type: of a cell of one value it copies
+    /// the newest that type reads.
+    lens: Option<Kind>,
     /// The layer an installed rule concludes in.
     head: HeadLayer,
     /// Which reads find what the rule concludes ([`Answer::found`]), where
@@ -1691,7 +1696,7 @@ impl SplitRule {
                             && query.predicate.attribute_field().is_some()
                             && descriptor.attribute_field().is_some(),
                     );
-                    layers.push(LayersRead::of(&query.predicate, None));
+                    layers.push(read_of(&query.predicate, Some(&query.terms)));
                     reads.push(target);
                     slots.push(layer_slot(&query.predicate).map(str::to_string));
                     occurrences.push(query);
@@ -1718,12 +1723,26 @@ impl SplitRule {
             base,
             stored,
             read: None,
+            lens: None,
             found: match &head {
                 HeadLayer::In(layer) if !stored => Found::deduced(*layer),
                 _ => None,
             },
             head,
         })
+    }
+
+    /// `plan`, of premises of this rule. The concept's own rule reads each
+    /// value as it is stored.
+    fn reading(&self, plan: Conjunction) -> Conjunction {
+        if !self.stored {
+            return plan;
+        }
+        let plan = plan.reading_stored();
+        match &self.lens {
+            Some(kind) => plan.narrowed(&[(ConceptDescriptor::VALUE.to_string(), kind.clone())]),
+            None => plan,
+        }
     }
 
     /// Which reads find what `row`, a row of the body, concludes
@@ -1775,6 +1794,27 @@ struct Member {
     /// The layers the component reads the concept in, once for each way.
     reads: Vec<LayersRead>,
     key_operand: String,
+}
+
+/// How a component reads the stored facts of `concept`, asked for `terms`:
+/// the layers it reads and, of a relation, whether it elects one value of a
+/// cell and the type it reads through, the one the concept declares or else
+/// that of the caller's term. What another type holds is a fact of another
+/// attribute, and takes no part in an election.
+fn read_of(concept: &ConceptDescriptor, terms: Option<&Parameters>) -> LayersRead {
+    let layers = LayersRead::of(concept, None);
+    let Some((name, field)) = concept.attribute_field() else {
+        return layers;
+    };
+    let kind = match field.content_type() {
+        Some(declared) => Some(Kind::from(declared)),
+        None => terms
+            .and_then(|terms| terms.get(name))
+            .and_then(read_kind)
+            .map(|kind| kind.stored())
+            .filter(|kind| !reads_any(kind)),
+    };
+    layers.through(kind, Election::of(field).elects())
 }
 
 /// The premise's in-component occurrence, when it reads a concept in
@@ -1880,7 +1920,8 @@ fn bind_occurrence(
 
 /// Cite for every variable of `terms` that the row of `answer` binds what
 /// its operand stands as, keeping a newer standing the variable already
-/// cites. `matched` stands at least as new as the row.
+/// cites. `matched` stands at least as new as the row, also where the read
+/// binds nothing of it: one of constants alone.
 pub(crate) fn cite(matched: &mut Match, terms: &Parameters, answer: &Answer) {
     let Some(standing) = &answer.standing else {
         return;
@@ -1892,9 +1933,7 @@ pub(crate) fn cite(matched: &mut Match, terms: &Parameters, answer: &Answer) {
             matched.cite_variable_standing(name, standing.clone());
         }
     }
-    if !answer.fields.is_empty() {
-        matched.stand_as_new(standing);
-    }
+    matched.stand_as_new(standing);
 }
 
 /// Add every named term of a read to `scope`.
@@ -1977,20 +2016,20 @@ where
     // The spelling of each concept its rows are held under: the first met.
     let mut named: HashMap<Entity, ConceptDescriptor> =
         HashMap::from([(root_entity.clone(), root.clone())]);
-    let mut queue = vec![root.clone()];
-    while let Some(descriptor) = queue.pop() {
+    let mut queue = vec![(root.clone(), read_of(root, None))];
+    while let Some((descriptor, layers)) = queue.pop() {
         let entity = ProgramAnalysis::node(&descriptor);
         if !analysis.in_same_cycle(&root_entity, &entity) {
             continue;
         }
-        let layers = LayersRead::of(&descriptor, None);
         let known = members.get(&entity);
         if known.is_some_and(|member| member.reads.contains(&layers)) {
             continue;
         }
         let bundle = Provider::<SelectRules>::execute(env, descriptor.clone()).await?;
-        // A concept read in other layers than before is another copy of its
-        // stored facts, and the same rules.
+        // A concept read in other layers than before, or a relation read
+        // through another type or of every value where it was of the last, is
+        // another copy of its stored facts, and the same rules.
         let taken = match known {
             Some(_) => 1,
             None => usize::MAX,
@@ -2015,12 +2054,14 @@ where
             )?;
             if stored {
                 let slot = layer_slot(&descriptor).map(str::to_string);
+                split.lens = layers.lens().cloned();
                 split.read = Some((layers.clone(), slot));
                 split.found = Some(Arc::new(Found::Read(layers.clone(), None)));
             }
             split.installed = since;
             split.held = identity.map_or_else(Vec::new, |rule| bundle.held_as(&rule));
-            queue.extend(split.occurrences.iter().map(|read| read.predicate.clone()));
+            let reads = split.occurrences.iter().zip(&split.layers);
+            queue.extend(reads.map(|(read, layers)| (read.predicate.clone(), layers.clone())));
             rules.push(split);
         }
         match members.entry(entity) {
@@ -2147,10 +2188,7 @@ fn plan_stage(
         .map_err(|error| EvaluationError::Planning {
             message: error.to_string(),
         })?;
-    Ok(match split.stored {
-        true => plan.reading_stored(),
-        false => plan,
-    })
+    Ok(split.reading(plan))
 }
 
 /// Join `partials`, bound as `scope` says, through the rest of a
@@ -2297,10 +2335,7 @@ where
                 .map_err(|error| EvaluationError::Planning {
                     message: error.to_string(),
                 })?;
-            let plan = match split.stored {
-                true => plan.reading_stored(),
-                false => plan,
-            };
+            let plan = split.reading(plan);
             let mut rows = HashMap::new();
             partials = look_up(&plan, &of, &mut rows, partials, env, descent).await?;
             scope.absorb(&plan.binds);
@@ -3252,10 +3287,7 @@ where
             if !split.occurrences.is_empty() {
                 continue;
             }
-            let mut plan = split.rule.plan(&Environment::new());
-            if split.stored {
-                plan = plan.reading_stored();
-            }
+            let plan = split.reading(split.rule.plan(&Environment::new()));
             let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
             let results: Vec<Match> = match split.rule.reducer() {
                 Some(reducer) if split.stored => {
@@ -3600,11 +3632,11 @@ fn elected_fields(
 /// stored claims a read of it through `kind` elects. `stored` is the concept's
 /// own rule.
 ///
-/// The component reads its stored claims once for every reader, through the
-/// type `root` declares: of a cell of one value it holds the newest of any
-/// type, though a reader of a type elects among the claims of that type. What
-/// is added is a candidate for the reader alone, and concludes nothing on the
-/// cycle, whose rules read the newest. Where the read binds the layer of a
+/// The component gives `root` the stored claims read through the type it
+/// declares: with none, of a cell of one value the newest of any type, though
+/// a reader of a type elects among the claims of that type. What is added is a
+/// candidate for the reader alone, and concludes nothing on the cycle, whose
+/// rules read their own ([`read_of`]). Where the read binds the layer of a
 /// value, each is a candidate in the layer it is stored in.
 pub(crate) async fn with_stored_of<'a, Env>(
     rows: Vec<Answer>,
