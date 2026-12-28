@@ -2099,7 +2099,7 @@ async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()>
             _ => None,
         })
         .expect("the counting rule");
-    notebook.submit(&format!("(retract {rule})")).await?;
+    notebook.submit(&format!("(uninstall {rule})")).await?;
     let (_, said) = notebook
         .submit("(:counter/increment! {:counter counter:a})")
         .await?;

@@ -18,7 +18,7 @@ pub(super) fn expand(form: &Syntax, _: &str) -> Result<Option<Made>, Refused> {
     if let Some(the) = relation_said(form) {
         return Err(wrong(
             the,
-            "follows `:the`, and a rule written with `assert`, or a view, says `:the` nowhere: its relation is a concept \
+            "follows `:the`, and a rule, or a view, says `:the` nowhere: its relation is a concept \
              declared for it, or written in full in its head, `(?item :demo.grocery/item {…})`",
         ));
     }
@@ -44,6 +44,12 @@ pub(crate) fn headed(form: &Syntax) -> Option<Error> {
         attributes,
         body,
     } = parts(operand)?;
+    if let ("deduce", true, [], []) = (word, is_fact(head), attributes.as_slice(), body) {
+        return Some(Error::Refused(format!(
+            "{form} stands in no rule: what a rule concludes holds while its conditions do, \
+             `(rule {form} condition…)`. What always holds is stored, `(assert {head})`"
+        )));
+    }
     let short = match word {
         "deduce" if is_fact(head) => "(deduce HEAD premise…)",
         "deduce*" => "(deduce {:when #{premise…} :assert #{HEAD…}})",

@@ -47,7 +47,7 @@ const SEGMENT: usize = 6;
 
 /// What to do about two rules that conclude different things of a form,
 /// where one of them is to stand.
-const ADVICE: &str = "retract one of the rules, rename the operator one of them takes, or \
+const ADVICE: &str = "uninstall one of the rules, rename the operator one of them takes, or \
                       have one leave this shape to the other with an `unless`";
 
 /// The most rules one written form may come to by premises that mean either

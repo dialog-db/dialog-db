@@ -33,6 +33,7 @@
 //! prints it as the `rule` it is ([`written`]). One that writes is read as it
 //! is written (`phase/expand/word/effect.rs`).
 
+#[cfg(feature = "repository")]
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -96,7 +97,11 @@ impl<'a> Parts<'a> {
                     way.push(Segment::Item(0));
                     parts.deduced.push((way, deduced(item)?));
                 }
-                Some("assert" | "assert*" | "retract" | "retract*") => parts.writes.push(placed),
+                // An `uninstall` is no part of a rule either: what reads one
+                // that writes refuses it.
+                Some("assert" | "assert*" | "retract" | "retract*" | "uninstall") => {
+                    parts.writes.push(placed)
+                }
                 _ => parts.conditions.push(placed),
             }
         }
@@ -143,6 +148,7 @@ pub(crate) fn read(form: &Syntax) -> Result<Option<Syntax>, Error> {
 
 /// The rules `form` is, each as [`read`] gives it, or `form` as it is where it
 /// is no rule that deduces, or one that is refused.
+#[cfg(feature = "repository")]
 pub(crate) fn each(form: &Syntax) -> Vec<Cow<'_, Syntax>> {
     match placed(form) {
         Ok(rules) if !rules.is_empty() => {
@@ -154,6 +160,7 @@ pub(crate) fn each(form: &Syntax) -> Vec<Cow<'_, Syntax>> {
 
 /// `form` as [`read`] gives it, or as it is where it is no rule, or one
 /// that is refused.
+#[cfg(feature = "repository")]
 pub(crate) fn lenient(form: &Syntax) -> Cow<'_, Syntax> {
     match read(form) {
         Ok(Some(read)) => Cow::Owned(read),

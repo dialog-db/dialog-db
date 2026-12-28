@@ -50,8 +50,8 @@
 //! - What a rule about syntax holds, its pattern and its templates, is
 //!   syntax, and so is what is quoted: no form in it is expanded where
 //!   it stands. Nor is a form inside what is no core form, which the
-//!   notation reads itself: `(retract (rule :todo/toggle! :name
-//!   :app.todo/flip))` names an effect.
+//!   notation reads itself: nothing in `(uninstall (rule …))` is a
+//!   definition to expand, and the notation refuses it.
 //! - A member of the core form that a word made of a form inside is
 //!   said where that form was written ([`Member::made`]).
 //!
@@ -1323,8 +1323,8 @@ impl Words {
     /// built-in macro, at any depth of a core form: among its premises,
     /// under `unless`, in its head, in markup. A form that is no core
     /// form is the notation's own to read, and nothing inside it is
-    /// expanded: `(retract (rule :todo/toggle! :name :app.todo/flip))`
-    /// names an effect and writes none. Neither is what a rule about
+    /// expanded: `(uninstall (rule …))` defines no effect, and the notation
+    /// refuses it. Neither is what a rule about
     /// syntax holds, its pattern and its templates, nor what is quoted.
     ///
     /// The form around is expanded first, so a rule reads the parts of

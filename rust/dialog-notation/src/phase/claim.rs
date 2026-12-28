@@ -2684,6 +2684,29 @@ impl Relations {
         of.iter().for_each(|claim| self.leave(claim));
     }
 
+    /// Hold no claim stored as `entity` of a name one of `trees` claims: the
+    /// document uninstalls it, and its own claim takes the place.
+    pub(crate) fn unclaim_for(&mut self, entity: &dialog_corpus::Entity, trees: &[Syntax]) {
+        if !crate::claimed::is_claim(entity) {
+            return;
+        }
+        let entity = entity.to_string();
+        let claimed: Vec<Claim> = (trees.iter())
+            .filter(|tree| tree.applies() == Some("concept"))
+            .filter_map(|tree| Some(Claim::marked(tree).ok()?.0))
+            .collect();
+        let of: Vec<Claim> = (self.claims.values().flatten())
+            .filter(|held| held.refers() == entity)
+            .filter(|held| {
+                claimed
+                    .iter()
+                    .any(|claim| bare(&claim.name) == bare(&held.name))
+            })
+            .cloned()
+            .collect();
+        of.iter().for_each(|claim| self.leave(claim));
+    }
+
     fn leave(&mut self, supplied: &Claim) {
         if let Some(claims) = self.claims.get_mut(&supplied.name) {
             claims.retain(|claim| claim != supplied);

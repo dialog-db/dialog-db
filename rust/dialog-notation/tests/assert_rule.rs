@@ -259,6 +259,49 @@ fn it_says_of_a_rule_of_several_deduces_where_it_is_written() -> Result<()> {
     Ok(())
 }
 
+/// What a macro in such a rule says is said once, though each of the rules
+/// uses it.
+#[dialog_common::test]
+async fn it_says_once_what_a_macro_says_in_a_rule_of_several_deduces() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit(
+            "(rule (deduce (?f :syntax-expansion* `(?i :grocery/name ?n)))
+                   (deduce (?f :syntax-warning* \"soon gone\"))
+               (?f :syntax-form `(app/named ?i ?n)))",
+        )
+        .await?;
+    let (_, said) = notebook
+        .submit(
+            "(rule (deduce (?i :grocery/done true)) (deduce (?i :grocery/tag* 1))
+               (app/named ?i \"milk\"))",
+        )
+        .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].message.contains("soon gone"), "{said:?}");
+    Ok(())
+}
+
+/// A `deduce` alone, and one in a `retract`, are told what to write.
+#[dialog_common::test]
+fn it_says_what_to_write_for_a_deduce_out_of_place() -> Result<()> {
+    let error = refused("(deduce (item:1 :grocery/done true))")?;
+    assert!(
+        matches!(&error, Error::Refused(why)
+            if why.contains("`(assert (item:1 :grocery/done true))`")),
+        "{error:?}"
+    );
+    for text in [
+        "(retract (rule (deduce (?i :grocery/done true)) (?i :grocery/tag* 1)))",
+        "(retract (rule :grocery/done @name :app/two))",
+    ] {
+        let error = refused(text)?;
+        assert!(matches!(&error, Error::Uninstalls(_)), "{text}: {error:?}");
+    }
+    Ok(())
+}
+
 /// Each conclusion of a rule holds while the conditions do, and goes with
 /// them.
 #[dialog_common::test]

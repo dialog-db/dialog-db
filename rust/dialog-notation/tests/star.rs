@@ -705,7 +705,7 @@ async fn it_reveals_the_other_candidate_when_the_winners_definition_is_removed()
     let [rule] = shared.as_slice() else {
         anyhow::bail!("the shared definition is one rule: {shared:?}");
     };
-    notebook.submit(&format!("(retract {rule})")).await?;
+    notebook.submit(&format!("(uninstall {rule})")).await?;
     assert_eq!(
         rows(&mut notebook, CARD).await?,
         [card("doc:a", 2, "Zebra")]

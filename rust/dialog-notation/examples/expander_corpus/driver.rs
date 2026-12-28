@@ -39,7 +39,7 @@ fn finished(given: &[dialog_notation::Syntax]) -> Outcome {
     let prelude = phase::Words::new();
     let mut finished = Vec::new();
     for form in given {
-        if form.applies() == Some("claim") {
+        if form.applies() == Some("concept") {
             finished.push(form.clone());
             continue;
         }

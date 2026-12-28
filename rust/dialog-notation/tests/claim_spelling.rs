@@ -182,14 +182,10 @@ fn it_refuses_a_claim_of_a_name_in_full() -> Result<()> {
 
 /// The words and spellings of before #2130, each beside the one that took its
 /// place.
-const OLDER: [(&str, &str); 14] = [
+const OLDER: [(&str, &str); 13] = [
     (
         "(effect (_ :g/buy! {:item ?i}) (assert (?i :g/done true)))",
         "(rule (_ :g/buy! {:item ?i}) (assert (?i :g/done true)))",
-    ),
-    (
-        "(retract (effect :g/buy! @name :app.g/buys))",
-        "(retract (rule :g/buy! @name :app.g/buys))",
     ),
     ("(claim :g/tag :the demo.g/tag :as text)", TAG),
     ("(claim (:g/tag text) :demo.g/tag)", TAG),

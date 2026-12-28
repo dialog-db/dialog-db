@@ -120,10 +120,7 @@ pub const CORPUS: &[Macro] = &[
         new: r#"(rule (deduce (?f :syntax-concept* `(concept ?rel :the ?the :as text)))
   (?f :syntax-form `(app/memo-claim ?rel ?the)))"#,
         waits: None,
-        cases: &[same(
-            "a claim",
-            "(app/memo-claim :memo/note :xyz.memo/text)",
-        )],
+        cases: &[same("a claim", "(app/memo-claim :memo/note xyz.memo/text)")],
     },
     Macro {
         name: "frob",
@@ -135,7 +132,7 @@ pub const CORPUS: &[Macro] = &[
         waits: None,
         cases: &[same(
             "a claim of a record",
-            "(app/frob :app/go :demo.app/go)",
+            "(app/frob :app/go demo.app/go)",
         )],
     },
     Macro {
@@ -177,7 +174,7 @@ pub const CORPUS: &[Macro] = &[
          :assert #{(?g :syntax-expansion* `(concept ?n :the ?f :as {:x natural}))
                    (?g :syntax-expansion* `(rule (deduce (?t ?a ?y)) (?t :c/k ?y)))}})"#,
         waits: None,
-        cases: &[same("a claim and a concept", "(app/mc :k/a :xyz.k/a :k/b)")],
+        cases: &[same("a claim and a concept", "(app/mc :k/a xyz.k/a :k/b)")],
     },
     Macro {
         name: "both",
@@ -208,10 +205,22 @@ pub const CORPUS: &[Macro] = &[
                                         (assert (?item ?flag ?flipped)))))
   (?f :syntax-form `(app/toggle ?flag ?command)))"#,
         waits: None,
-        cases: &[same(
-            "an effect with variables of its own",
-            "(app/toggle :grocery/done :grocery/toggle!)",
-        )],
+        cases: &[Case {
+            what: "an effect with variables of its own",
+            form: "(app/toggle :grocery/done :grocery/toggle!)",
+            respelled: None,
+            decided: Some(Decided {
+                forms: Some(
+                    "(induce {:when #{(_ :grocery/toggle! {:item ?item_own})
+                                      (?item_own :grocery/done ?was_own)
+                                      (?was_own boolean-not ?flipped_own)}
+                              :assert #{(?item_own :grocery/done ?flipped_own)}
+                              :on _})",
+                ),
+                why: "#2132: the order of a rule's parts says nothing, so what fires it is told \
+                      from all of them",
+            }),
+        }],
     },
     Macro {
         name: "title",
@@ -526,7 +535,15 @@ pub const CORPUS: &[Macro] = &[
                 "a starred relation in full",
                 "(rule (deduce (?i :demo.grocery/label* ?n)) (?i :grocery/name ?n))",
             ),
-            same("no premise", "(concept (item:1 :grocery/kind \"fruit\"))"),
+            Case {
+                what: "no premise",
+                form: "(assert (item:1 :grocery/kind \"fruit\"))",
+                respelled: None,
+                decided: Some(Decided {
+                    forms: Some("(assert (item:1 :grocery/kind \"fruit\"))"),
+                    why: "#2247: what holds with no condition is stored",
+                }),
+            },
             same(
                 "a head of two relations",
                 "(rule (deduce (?i {:grocery/a ?n :grocery/b ?n})) (?i :grocery/name ?n))",

@@ -274,24 +274,24 @@ Alice mends it there. A flag that is missing should count as false. `(option ?va
 
 She applies it, and with it the two lines of the list's text again. Each line gets a warning:
 
-*`(app/toggle :grocery/toggle-weekly! :grocery/weekly)`: the rules `syntax-expansion*#4Buw6M` and `syntax-expansion*#CJ1oH5` conclude different forms of it, and every one of them is compiled. Where that is meant, approve the two together, once for every form: `(assert (deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp :syntax-approved-with* deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3))`. Where it is not, retract one of the rules, rename the operator one of them takes, or have one leave this shape to the other with an `unless`.*
+*`(app/toggle :grocery/toggle-weekly! :grocery/weekly)`: the rules `syntax-expansion*#4Buw6M` and `syntax-expansion*#CJ1oH5` conclude different forms of it, and every one of them is compiled. Where that is meant, approve the two together, once for every form: `(assert (deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp :syntax-approved-with* deduce:1:CJ1oH5W7hvZMvxXbz33FLwK3DG4xZ2o6cqT3Lgy8g4g3))`. Where it is not, uninstall one of the rules, rename the operator one of them takes, or have one leave this shape to the other with an `unless`.*
 
 A rule is named by what it means. Alice's rule means something else than Bob's, so it is another rule, with another name, and Bob's is still there. Nothing was edited. Both rules read the same form and both conclude. That is what the star in `:syntax-expansion*` says: a form can have several expansions, and Dialog compiles each one. The warning shows each rule by the start of its name, and gives both names in full in the fact it spells out.
 
-Here one rule is meant to replace the other. A rule is retracted by its name, and Alice takes Bob's from the warning:
+Here one rule is meant to replace the other. A rule is uninstalled by its name, and Alice takes Bob's from the warning:
 
 ```clj
-(retract deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp)
+(uninstall deduce:1:4Buw6M1X1gG9JpCTnvw7bskBB2G3B9m76Fc9jgtzbUFp)
 ```
 
 She applies the two lines again. They expand by her rule alone, and the warning is gone. A tap on the eggs marks them weekly. Bob pulls, and his phone holds her rule in place of his.
 
-One thing is left over. A rule about syntax says what a form means at the moment it is compiled. The effect that Bob's rule made of the weekly line was compiled and stored then, and it is a definition in its own right. Retracting the rule does not retract it. So the store now holds two effects for `:grocery/toggle-weekly!`, the old and the mended, and a tap runs both.
+One thing is left over. A rule about syntax says what a form means at the moment it is compiled. The effect that Bob's rule made of the weekly line was compiled and stored then, and it is a definition in its own right. Uninstalling the rule does not uninstall it. So the store now holds two effects for `:grocery/toggle-weekly!`, the old and the mended, and a tap runs both.
 
-That does no harm here. Both read the flag as it stood when the command arrived, so where there is a flag both write the same value, and where there is none only the mended one writes. It would do harm if the two disagreed. The old effect is retracted like the rule, by its name:
+That does no harm here. Both read the flag as it stood when the command arrived, so where there is a flag both write the same value, and where there is none only the mended one writes. It would do harm if the two disagreed. The old effect is uninstalled like the rule, by its name:
 
 ```clj
-(retract rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742)
+(uninstall rule:2pgJRF4UEjoQyecCMj1EJqYSVn85G2SSZskRRPmSr742)
 ```
 
 ## When both are meant

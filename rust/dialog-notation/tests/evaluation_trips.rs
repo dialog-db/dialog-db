@@ -951,7 +951,7 @@ async fn it_stores_no_unsaved_claim_of_a_closed_session_or_one_taken_back() -> R
         })
         .next()
         .context("a claim")?;
-    let text = format!("(retract {claim}) (assert (new:7 :k7/v \"new\"))");
+    let text = format!("(uninstall {claim}) (assert (new:7 :k7/v \"new\"))");
     let back = check_on(&analyzer, branch, &text, session).await?;
     assert_eq!(back.refusals().next(), None);
     let applied = apply(&mut analyzer, branch, &back, session).await?;

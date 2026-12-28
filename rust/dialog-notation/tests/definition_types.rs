@@ -528,7 +528,7 @@ fn it_warns_of_a_definition_of_other_members() -> Result<()> {
             assert!(told(&mut analyzer, first).is_empty());
             let said = told(&mut analyzer, second);
             assert_eq!(said.len(), 1, "{said:?}");
-            let retract = format!("(retract {})", rule(first));
+            let retract = format!("(uninstall {})", rule(first));
             assert!(said[0].contains(&retract), "{said:?}");
             let both = told(&mut base.clone(), &format!("{first} {second}"));
             assert_eq!(both.len(), 2, "{both:?}");
@@ -565,7 +565,7 @@ async fn it_forgets_the_record_of_a_retracted_definition() -> Result<()> {
             assert_eq!(landed(&mut analyzer, BASE).refusals().count(), 0);
             let mut fresh = analyzer.clone();
             let rule = identities(&landed(&mut analyzer, first)).remove(0);
-            let retract = format!("(retract {rule})");
+            let retract = format!("(uninstall {rule})");
             let documents = match together {
                 true => vec![format!("{retract} {second}")],
                 false => vec![retract, second.to_string()],
@@ -627,7 +627,7 @@ async fn it_reads_a_concept_named_in_full_by_every_definition() -> Result<()> {
         let mut base = Analyzer::new()?;
         landed(&mut base, BASE);
         let rule = identities(&check(&base, second)).remove(0);
-        notebook.submit(&format!("(retract {rule})")).await?;
+        notebook.submit(&format!("(uninstall {rule})")).await?;
         assert_eq!(notebook.submit(read).await?.0, both[..1], "{together}");
     }
     Ok(())

@@ -92,7 +92,9 @@ fn defined_by(form: &Syntax) -> BTreeSet<String> {
         return written_in([form]);
     };
     match (form.applies(), operand.items.first()) {
-        (Some("select" | "assert" | "retract" | "induce" | "rule"), _) => BTreeSet::new(),
+        (Some("select" | "assert" | "retract" | "uninstall" | "induce" | "rule"), _) => {
+            BTreeSet::new()
+        }
         // A rule written as a struct reads what is under `when`.
         (Some(WHILE | "deduce"), Some(Syntax::Map(entries))) => written_in(
             (entries.iter())
