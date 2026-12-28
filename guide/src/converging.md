@@ -110,6 +110,30 @@ Three loaves, on both devices. Nobody's ask was dropped to get there, and the an
 </svg>
 </figure>
 
+## An effect on both devices
+
+Bob wants a new item to have a shelf from the start:
+
+```clj
+(claim :grocery/shelf :the demo.grocery/shelf :as text)
+
+(effect (?item :grocery/name _)
+  (assert (?item :grocery/shelf "unsorted")))
+```
+
+This effect does not listen for a command. Its trigger is a stored fact, and a stored fact syncs, so the effect runs on every device the name reaches. Alice adds butter. Her laptop files it under "unsorted", and she moves it to "dairy". Then Bob syncs. The butter's name arrives on his phone, the effect runs there too, and the butter is still under "dairy", on both devices.
+
+It stays because of what came with the name. For a fact that a sync brought, an effect writes no value that somebody replaced or took back after that fact. Alice replaced "unsorted" after she named the butter, so Bob's phone does not write it again. When a new name is written later, the effect answers that one as it answered the first.
+
+Counting is the case to keep away from effects. An effect that reads a number, adds one and writes it back does so on each device, and one item is counted twice. A rule reads what is there and stores nothing, so it counts each item once wherever it runs:
+
+```clj
+(claim :shop/size :the demo.shop/size :as natural)
+
+(assert (?shop :shop/size (count ?item))
+  (?item :grocery/shop ?shop))
+```
+
 ## Choosing, relation by relation
 
 Each of these has an answer to *what if two people write it at once*, and Bob chose each by asking what the fact means.

@@ -40,7 +40,7 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Error {
 /// "Buy milk" is tagged `errand` and `home`. "Call mum" has no tag.
 const TODOS: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/tag* :the xyz.todo/tag :as text)
+    (claim :todo/tag :the xyz.todo/tag :as text)
 
     (assert (todo:1 :todo/title "Buy milk"))
     (assert (todo:1 :todo/tag* "errand"))
@@ -70,7 +70,7 @@ async fn it_answers_a_row_for_each_way_its_conditions_hold() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(
-            "(claim :todo/tagged* :the xyz.todo/tagged :as {:tag text :title text})
+            "(claim :todo/tagged :the xyz.todo/tagged :as {:tag text :title text})
              (assert (?t :todo/tagged* {:title ?title :tag ?g})
                (?t :todo/title ?title)
                (?t :todo/tag* ?g))",
@@ -383,7 +383,7 @@ async fn it_counts_what_was_collected() -> Result<()> {
 /// block's source. "Untitled" has no block, and block `c` has no source.
 const NOTEBOOK: &str = r##"
     (claim :notebook/title :the xyz.example.notebook/title :as text)
-    (claim :notebook/blocks* :the xyz.example.notebook :as {position entity})
+    (claim :notebook/blocks :the xyz.example.notebook :as {position entity})
     (claim :notebook/source :the xyz.example.notebook.block/source :as text)
 
     (assert (notebook:1 :notebook/title "Field notes"))
@@ -406,10 +406,10 @@ async fn notebooks() -> Result<Notebook> {
 /// one of the tag attribute and one of the label attribute.
 const LABELLED: &str = r#"
     (claim :item/title :the xyz.item/title :as text)
-    (claim :item/raw-tag* :the xyz.item/tag :as text)
-    (claim :item/label* :the xyz.item/label :as text)
+    (claim :item/raw-tag :the xyz.item/tag :as text)
+    (claim :item/label :the xyz.item/label :as text)
     (claim :item/source :the xyz.item/source :as text)
-    (claim :item/tag* :the demo.item/tag :as text)
+    (claim :item/tag :the demo.item/tag :as text)
     (assert (?t :item/tag* ?g) (?t :item/raw-tag* ?g))
     (assert (?t :item/tag* ?g) (?t :item/label* ?g) (?t :item/source _))
     (claim :item/card :the xyz.item/card :as {:tags any :title text})
@@ -780,14 +780,14 @@ async fn it_refuses_collect_as_the_word_before_distinct() -> Result<()> {
 
 /// A list's entries, and the claim of a page a view of them derives.
 const ENTRIES: &str = r#"
-    (claim :list/entry* :the app.list/entry :as {:todo entity :title text})
+    (claim :list/entry :the app.list/entry :as {:todo entity :title text})
     (claim :list/name :the app.list/name :as text)
     (claim :list/page :the app.list/page :as {:html any})
     (assert (l:1 :list/name "Errands"))
     (assert (l:1 :list/entry* {:todo t:1 :title "A"}))
     (assert (l:1 :list/entry* {:todo t:2 :title "B"}))"#;
 
-/// A view whose rows are a spread, `[:ul ... #{[:li ?title]}]`, is
+/// A view whose rows are a spread, `[:ul ... (distinct [:li ?title])]`, is
 /// accepted and draws a row an entry.
 #[dialog_common::test]
 async fn it_draws_a_row_an_entry_through_a_views_spread() -> Result<()> {
@@ -795,7 +795,7 @@ async fn it_draws_a_row_an_entry_through_a_views_spread() -> Result<()> {
     notebook.submit(ENTRIES).await?;
     let (_, diagnostics) = notebook
         .submit(
-            "(view/html (?l :list/page [:ul ... #{[:li ?title]}]) (?l :list/name _) \
+            "(view/html (?l :list/page [:ul ... (distinct [:li ?title])]) (?l :list/name _) \
              (?l :list/entry* {:title ?title}))",
         )
         .await?;

@@ -20,10 +20,10 @@ const CLAIMS: &str = "(claim :a/f :the xyz.a/f :as float)
     (claim :k/cell :the xyz.k/cell :as {:x any})
     (claim :k/tie :the xyz.k/tie :as {:x any})
     (claim :k/v :the xyz.k/v :as {:x any})
-    (claim :o/any* :the xyz.o/any :as any)
-    (claim :o/int* :the xyz.o/int :as integer)
-    (claim :o/one* :the xyz.o/one :as any)
-    (claim :o/fired* :the xyz.o/fired :as any)";
+    (claim :o/any :the xyz.o/any :as any)
+    (claim :o/int :the xyz.o/int :as integer)
+    (claim :o/one :the xyz.o/one :as any)
+    (claim :o/fired :the xyz.o/fired :as any)";
 
 /// What each relation holds of `t:0`, `t:1` and so on.
 const STORED: [(&str, &[&str]); 3] = [
@@ -73,7 +73,7 @@ async fn stored(kind: &str, documents: &[String]) -> Result<Notebook> {
                 .submit(&format!("(assert (t:{at} :a/{kind} {value}))"))
                 .await?;
             notebook
-                .submit(&format!("(assert (t:{at} :c/go 1))"))
+                .submit(&format!("(assert (t:{at} :c/go! 1))"))
                 .await?;
         }
     }
@@ -109,11 +109,11 @@ async fn it_compares_a_number_written_as_the_result_by_value_in_every_form() -> 
                         format!("(assert (?p :o/any* ?r) {read} {bound} {tie})"),
                         format!("(assert (?p :o/int* ?r) {read} {bound} {tie})"),
                         format!(
-                            "(effect (?p :c/go _) @name :app/cell {read} {cell}
+                            "(effect (?p :c/go! _) @name :app/cell {read} {cell}
                                (assert (?p :o/fired* :cell)))"
                         ),
                         format!(
-                            "(effect (?p :c/go _) @name :app/tie {read} {bound} {tie}
+                            "(effect (?p :c/go! _) @name :app/tie {read} {bound} {tie}
                                (assert (?p :o/fired* :tie)))"
                         ),
                     ],

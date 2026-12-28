@@ -24,17 +24,17 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// with two repeats of the authors under one `li` before a static `hr`.
 const AUTHORED: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author* :the xyz.todo/author :as text)
+    (claim :todo/author :the xyz.todo/author :as text)
     (claim :todo/byline :the xyz.todo/byline :as {:html any})
     (claim :todo/apart :the xyz.todo/apart :as {:html any})
     (view/html (?t :todo/byline ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li ?title ... #{[:span ?name]}]))
+      (?line = [:li ?title ... (distinct [:span ?name])]))
     (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]} [:hr]]))"#;
+      (?line = [:li {:title ?title} ... (distinct [:b ?name]) ... (distinct [:i ?name]) [:hr]]))"#;
 
 /// Notebooks, each a section of its cards.
 const NOTEBOOKS: &str = r#"
@@ -50,7 +50,7 @@ const NOTEBOOKS: &str = r#"
       (?n :notebook/name ?name)
       (?c :card/notebook ?n)
       (?c :card/item {:html ?item})
-      (?view = [:section [:h2 ?name] [:ul ... #{?item}]]))"#;
+      (?view = [:section [:h2 ?name] [:ul ... (distinct ?item)]]))"#;
 
 /// A host that keeps a tree as a page does: each node's children in
 /// order, a node placed again moved, not copied.
@@ -397,6 +397,96 @@ async fn it_draws_a_view_once_as_a_page_draws_it() -> Result<()> {
     Ok(())
 }
 
+/// A thing of a kind, drawn by one element that takes the kind from the
+/// row and one keyword from the template: as an attribute, as a part of
+/// one, as a part of a URL and as text.
+const KINDS: &str = r#"
+    (claim :thing/kind :the xyz.thing/kind :as keyword)
+    (claim :thing/size :the xyz.thing/size :as float)
+    (claim :thing/item :the xyz.thing/item :as {:html any})
+    (view/html (?t :thing/item ?item)
+      (?t :thing/kind ?kind)
+      (?t :thing/size ?size)
+      (?item = [:p {:data-a :xyz.tonk/x :data-b ?kind
+                    :title ["is " :xyz.tonk/x " or " ?kind]}
+                 [:a {:href ["/k/" :xyz.tonk/x "/" ?kind]} :xyz.tonk/x " " ?kind]
+                 [:i 1.0 " " ?size]]))"#;
+
+/// A constant of the template is drawn as the text the same value draws
+/// from a row, a keyword without its colon, in each place a template
+/// takes one: first drawn, after an update, and drawn once as text.
+#[dialog_common::test]
+async fn it_draws_a_constant_as_the_same_value_of_a_row() -> Result<()> {
+    let page = |kind: &str, encoded: &str, size: &str| {
+        format!(
+            "<p data-a=\"xyz.tonk/x\" data-b=\"{kind}\" title=\"is xyz.tonk/x or {kind}\">\
+             <a href=\"/k/xyz.tonk%2Fx/{encoded}\">xyz.tonk/x {kind}</a>\
+             <i>1 {size}</i></p>"
+        )
+    };
+    let select = "(select (?t :thing/item {:html ?item}))";
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, KINDS).await?;
+    write(
+        &mut notebook,
+        "(assert (thing:1 :thing/kind :xyz.tonk/x :thing/size 1.0))",
+    )
+    .await?;
+    let mut drawing = drawing(&mut notebook, select).await?;
+    notebook.frame(&mut drawing).await?;
+    let same = page("xyz.tonk/x", "xyz.tonk%2Fx", "1");
+    assert_eq!(drawing.html.host().render(), same);
+    assert_eq!(once(&notebook, KINDS, select).await?, same);
+
+    write(
+        &mut notebook,
+        "(assert (thing:1 :thing/kind :open :thing/size 2.5))",
+    )
+    .await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        page("open", "open", "2.5"),
+        "the element drawn again keeps the constant's text"
+    );
+    Ok(())
+}
+
+/// `true` and `false` written in the template are what a row's are in the
+/// same attribute: the text in one that reads a boolean as text,
+/// `aria-pressed`, where an empty one says nothing and one not there says
+/// something else than `false`; and in any other the attribute there with no
+/// value, or not there.
+#[dialog_common::test]
+async fn it_draws_a_boolean_as_a_rows_in_the_same_attribute() -> Result<()> {
+    const PRESSED: &str = r#"
+        (claim :thing/on :the xyz.thing/on :as boolean)
+        (claim :thing/item :the xyz.thing/item :as {:html any})
+        (view/html (?t :thing/item ?item)
+          (?t :thing/on ?on)
+          (?item = [:p [:b {:aria-pressed true :data-lit true :hidden true}]
+                       [:b {:aria-pressed false :data-lit false :hidden false}]
+                       [:b {:aria-pressed ?on :data-lit ?on :hidden ?on}]]))"#;
+    let select = "(select (?t :thing/item {:html ?item}))";
+    let on = r#"<b aria-pressed="true" data-lit="true" hidden=""></b>"#;
+    let off = r#"<b aria-pressed="false" data-lit="false"></b>"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, PRESSED).await?;
+    write(&mut notebook, "(assert (thing:1 :thing/on true))").await?;
+    let mut drawing = drawing(&mut notebook, select).await?;
+    notebook.frame(&mut drawing).await?;
+    let page = format!("<p>{on}{off}{on}</p>");
+    assert_eq!(drawing.html.host().render(), page);
+    assert_eq!(once(&notebook, PRESSED, select).await?, page);
+    write(&mut notebook, "(assert (thing:1 :thing/on false))").await?;
+    notebook.frame(&mut drawing).await?;
+    assert_eq!(
+        drawing.html.host().render(),
+        format!("<p>{on}{off}{off}</p>")
+    );
+    Ok(())
+}
+
 /// The elements a page parses with no end tag, `br`, `img` and `input`,
 /// are written with none: `</br>` is read as a second `<br>`, and an end
 /// tag of the others is a parse error. A browser's parse of the text is
@@ -497,7 +587,7 @@ const ACCOUNTS: &str = r#"
     (view/html (?a :account/row ?row)
       (?a :account/name ?n)
       (?a :account/retired-at ?r)
-      (?row = [:li ?n ... #{[:span {:title ?r} ?r]}]))"#;
+      (?row = [:li ?n ... (distinct [:span {:title ?r} ?r])]))"#;
 
 /// A field an account may not have, with no value, draws as nothing:
 /// the element that mentions it, in its text or an attribute, repeated

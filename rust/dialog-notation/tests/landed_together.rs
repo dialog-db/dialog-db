@@ -1577,7 +1577,29 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
     Ok(())
 }
 
-/// A branch opened over a remote, with nothing of the tree here but its root:
+/// How many levels the tree has whose nodes `fetched` are, each after the one
+/// that names it.
+#[cfg(not(target_arch = "wasm32"))]
+fn levels(fetched: &[std::sync::Arc<Vec<u8>>]) -> Result<usize> {
+    use dialog_corpus::tree::CorpusNode;
+    use dialog_search_tree::NodeBody;
+
+    let mut levels = BTreeMap::new();
+    let mut most = 0;
+    for block in fetched {
+        let node = CorpusNode::try_from(dialog_common::Buffer::from(block.as_ref().clone()))?;
+        let level = levels.get(node.hash()).copied().unwrap_or(1);
+        most = most.max(level);
+        if let NodeBody::Index(index) = node.body() {
+            for at in 0..index.len() {
+                levels.insert(index.hash_at(at)?.clone(), level + 1);
+            }
+        }
+    }
+    Ok(most)
+}
+
+/// A branch opened over a remote, with nothing of the tree here but its hash:
 /// a name that a peer claims too takes no round trip more than none does,
 /// whatever kind of form writes it, for all the kinds together and along a
 /// chain of concepts, as the rules a form may have come to are guessed and
@@ -1588,10 +1610,10 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
 /// A form the branch holds no rule of is guessed in vain, and waits no longer
 /// for that.
 ///
-/// What is asked for beside the rest may lie across the end of a block, whose
-/// next one is only then known to be wanted. Where that is, is by the
-/// identities of the authors and the names of the relations, so it is told from a
-/// wait by its not being so on each of ten trees, whose relations are named apart.
+/// Each opening takes one trip for each level of its tree, the leaves among
+/// them, also where the facts of a rule lie across the end of a block. How
+/// tall a tree is, is by the identities of the authors and the names of the
+/// relations, so several are read, whose relations are named apart.
 ///
 /// Each is measured beside the same documents without the peer's, on the same
 /// tree, by a replica of its own.
@@ -1616,7 +1638,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
     let _uncounted = simulation::uncounted().await;
     const NAMES: &str = "(claim :k/n :the BY/n :as text) (claim :k/i :the BY/i :as natural) \
                          (claim :k/end :the BY/end :as {:item entity})";
-    const TREES: usize = 10;
+    const TREES: usize = 3;
     const GONE: &str = "a concept of no rule";
     const MINE: [(&str, &str); 6] = [
         (GONE, "(assert (?t :app.o/gone ?n) (?t :k/n ?n))"),
@@ -1643,9 +1665,8 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
     let every = every.join("\n");
     let mut wrong = Vec::new();
     for (case, mine) in MINE.into_iter().chain([("every kind", every.as_str())]) {
-        let mut trips = Vec::new();
-        let mut trees = [1, 7, 70].map(|peers| (peers, TREES)).to_vec();
-        while let Some((peers, more)) = trees.pop() {
+        let trees = (0..TREES).flat_map(|more| [1, 7, 70].map(|peers| (peers, more)));
+        for (peers, more) in trees {
             // An entry ends a block by what it is, so a rule that always came to
             // one entity would meet the end of one on every tree or on none.
             let mine =
@@ -1696,6 +1717,7 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
             main.push().perform(&owner).await?;
 
             let mut taken = Vec::new();
+            let mut height = 0;
             for (ahead, doubted) in [(false, false), (false, true), (true, false), (true, true)] {
                 let (operator, mine_too) = test_session_with_peer().await;
                 let grant = source.access().claim(&source).delegate(mine_too.did());
@@ -1734,16 +1756,18 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
                     wrong.push(format!("{case}, {peers}: {said:?}"));
                 }
                 taken.push(rounds.len());
+                height = height.max(levels(&counting.fetched())?);
             }
-            trips.push((peers, taken.clone()));
             let right = taken.chunks(2).all(|taken| match (peers, taken) {
-                (70, [none, doubted]) if case != GONE => none < doubted && *doubted <= 2 * none,
-                (_, taken) => taken[0] == taken[1],
+                (70, [none, doubted]) if case != GONE => {
+                    *none == height && none < doubted && *doubted <= 2 * none
+                }
+                (_, taken) => taken == [height, height],
             });
-            match (right, more) {
-                (true, _) => {}
-                (false, 1) => wrong.push(format!("{case}: {trips:?} trips")),
-                (false, more) => trees.push((peers, more - 1)),
+            if !right {
+                wrong.push(format!(
+                    "{case}, {peers} peers: {taken:?} trips of {height} levels"
+                ));
             }
         }
     }
@@ -2473,6 +2497,60 @@ async fn it_reads_a_name_that_another_document_told_claims() -> Result<()> {
         matches!(said.as_slice(), [Error::ClaimlessConcept(..)]),
         "{said:?}"
     );
+    Ok(())
+}
+
+/// A document written when a claim took any name, `:t/Todo`, stays on the
+/// branch. Told to [`landed`], its claim is set aside under that document, with
+/// the name and what is wrong with it. What the branch stores of it answers,
+/// and every other document is in force, in every order, and one that claims
+/// the attribute by a name a claim takes reads its facts.
+#[dialog_common::test]
+async fn it_sets_aside_a_claim_whose_name_is_no_longer_taken_and_reads_the_rest() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    // The name is no part of what is stored, so the text with a name that is
+    // taken stores what the old one did.
+    let old = "(claim :t/Todo :the zz.t/todo :as text) (claim :t/done :the zz.t/done :as text)
+               (assert (?t :t/done ?n) (?t :t/Todo ?n)) (assert (t:1 :t/Todo \"one\"))";
+    let renamed = old.replace(":t/Todo", ":t/todo");
+    let other = "(claim :o/in :the zz.o/in :as text) (claim :o/out :the zz.o/out :as text)
+                 (assert (?t :o/out ?n) (?t :o/in ?n)) (assert (o:1 :o/in \"two\"))";
+    let anew = "(claim :n/todo :the zz.t/todo :as text) (claim :n/out :the zz.n/out :as text)
+                (assert (?t :n/out ?n) (?t :n/todo ?n))";
+    let mut meant = Vec::new();
+    for text in [renamed.as_str(), other, anew] {
+        let mut author = Analyzer::new()?;
+        let checked = taken(check(&author, text))?;
+        meant.push(rules(&checked));
+        apply(&mut author, &branch, &checked, &env).await?;
+    }
+    for texts in orders(&[old, other, anew]) {
+        let mut analyzer = Analyzer::new()?;
+        let documents = landed(&mut analyzer, &branch, &texts, &env).await?;
+        for (text, document) in texts.iter().zip(&documents) {
+            let said = refusals(document);
+            if *text == old {
+                assert!(
+                    said.iter()
+                        .any(|said| matches!(said, Error::Unspelled(name, _) if name == ":t/Todo")),
+                    "{said:?}"
+                );
+            } else {
+                assert_eq!(said, [], "{texts:?}");
+                let at = 1 + usize::from(*text == anew);
+                assert_eq!(rules(document), meant[at], "{texts:?}");
+            }
+        }
+        for (query, answer) in [
+            ("(select (?t :o/out ?n))", "two"),
+            ("(select (?t :n/out ?n))", "one"),
+        ] {
+            let found = rows(&analyzer, &branch, query, &env).await?;
+            assert!(format!("{found:?}").contains(answer), "{query}: {found:?}");
+        }
+    }
     Ok(())
 }
 

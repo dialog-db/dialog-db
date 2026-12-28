@@ -217,6 +217,7 @@ mod spelling;
 
 #[doc(hidden)]
 pub use checked::check_written;
+pub(crate) use checked::relations;
 pub use checked::{StoredRules, check, check_forms, check_trees};
 
 pub use approval::Approvals;

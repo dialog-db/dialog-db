@@ -130,8 +130,8 @@ impl<E: Holds> Holds for Flaky<E> {
 /// task's title and tag.
 const TAGGED: &str = r#"
     (claim :task/title :the xyz.task/title :as text)
-    (claim :task/tag* :the xyz.task/tag :as text)
-    (claim :task/pair* :the xyz.task/pair :as {:tag text :title text})
+    (claim :task/tag :the xyz.task/tag :as text)
+    (claim :task/pair :the xyz.task/pair :as {:tag text :title text})
     (assert (?t :task/pair* {:title ?title :tag ?g})
       (?t :task/title ?title)
       (?t :task/tag* ?g))
@@ -151,12 +151,12 @@ const PAIRS: &str = "(select (?t :task/title ?title) (?t :task/tag* ?g))";
 /// repeat is refused (`Undetermined`).
 const ROW: &str = r#"
     (claim :task/title :the xyz.task/title :as text)
-    (claim :task/tag* :the xyz.task/tag :as text)
+    (claim :task/tag :the xyz.task/tag :as text)
     (claim :task/row :the xyz.task/row :as {:html any})
     (view/html (?t :task/row ?row)
       (?t :task/title ?title)
       (?t :task/tag* ?g)
-      (?row = [:li ?title ... #{[:span {:class "tag"} ?g]}]))
+      (?row = [:li ?title ... (distinct [:span {:class "tag"} ?g])]))
     (select (?t :task/row {:html ?row}))"#;
 
 /// The select of the task row, as the subscription a watch keeps.
@@ -384,21 +384,20 @@ async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result
     Ok(())
 }
 
-/// A concept whose premise elects a claim of a listed type, `(?a
-/// :account/status* (min ?s))`, kept standing, follows the claims it
-/// elects among: each poll after a write or a retract answers what a
-/// select asked once answers, one row an account. The concept was
-/// refused at the check before (`Error::Mistyped`); what is accepted
-/// runs through a standing select as through a select asked once.
+/// A concept whose premise elects a claim, `(?a :account/status* (min ?s))`,
+/// kept standing, follows the claims it elects among: each poll after a write
+/// or a retract answers what a select asked once answers, one row an account.
+/// The statuses are entities, which go by their names. Over a listing of cases
+/// the election is refused (`unranked_listing.rs`).
 #[dialog_common::test]
-async fn it_keeps_a_select_of_a_premise_election_over_a_listed_type_standing() -> Result<()> {
+async fn it_keeps_a_select_of_a_premise_election_standing() -> Result<()> {
     let select = "(select (?a :account/standing {:status ?s}))";
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            "(claim :account/status* :the xyz.account/status
-               :as [:suspended :active :registered :archived])
-             (claim :account/standing :the xyz.account/standing :as {:status [:active :archived :registered :suspended]})
+            "(claim :account/status :the xyz.account/status
+               :as entity)
+             (claim :account/standing :the xyz.account/standing :as {:status entity})
              (assert (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",
         )
         .await?;

@@ -12,8 +12,9 @@
 //! beside the map, a layer, a name, a `retract`. [`MACROS`] lists rules
 //! about syntax.
 //!
-//! A view stores no rule, and nor does a concept with a field that counts or
-//! gathers, so neither has an entity to hold.
+//! A view, and a concept with a field that counts or gathers, are stored as
+//! several rules: `tests/lists.rs` holds that the spelling of one does not
+//! change them.
 //!
 //! This is not every spelling. Left out: arithmetic (an exchanged sum, `{:of ?n :with 1}` and `{:of 1 :with ?n}`, among it), `coalesce`,
 //! a constant under a key or in a list, a rule asserting several facts, a
@@ -41,7 +42,8 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "(claim :c/b :the xyz.c/b :as text)
-    (claim :c/other* :the xyz.c/other :as any)
+    (claim :c/go :the xyz.c/go :as text)
+    (claim :c/other :the xyz.c/other :as any)
     (claim :c/s :the xyz.c/s :as text)
     (claim :c/k :the xyz.c/k :as keyword)
     (claim :c/n :the xyz.c/n :as integer)
@@ -49,11 +51,11 @@ const CLAIMS: &str = "(claim :c/b :the xyz.c/b :as text)
     (claim :c/r :the xyz.c/r :as {:x text})
     (claim :c/card :the xyz.c/card :as {:name text :nick (option text)})
     (claim :c/page :the xyz.c/page :as {:html any})
-    (claim :k/v* :the xyz.k/v :as {:v text})
-    (claim :k/any* :the xyz.k/any :as {:v any})
+    (claim :k/v :the xyz.k/v :as {:v text})
+    (claim :k/any :the xyz.k/any :as {:v any})
     (claim :k/last :the xyz.k/last :as {:at any :item any})
     (claim :k/all :the xyz.k/all :as {:k text :all any})
-    (claim :out/v* :the xyz.out/v :as any)";
+    (claim :out/v :the xyz.out/v :as any)";
 
 /// What a rule is written as, what it concludes at `VALUE` and its
 /// premises at `%`.
@@ -66,7 +68,7 @@ const FORMS: [(&str, &str); 5] = [
     ),
     (
         "effect",
-        "(effect (?t :c/other* ?o) @name :app/e % (assert (?t :out/v* VALUE)))",
+        "(effect (?t :c/go! ?o) @name :app/e % (assert (?t :out/v* VALUE)))",
     ),
     (
         "induce, core",
@@ -343,11 +345,11 @@ const WHOLE: &[Case] = &[
         "a layer an effect writes in",
         &[
             (
-                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?b :in :session)))",
+                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b :in :session)))",
                 &["(?t :c/k _)"],
             ),
             (
-                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?b :in ?l)))",
+                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b :in ?l)))",
                 &["(?t :c/k _)", "(?l = :session)"],
             ),
         ],
@@ -391,16 +393,16 @@ const WHOLE: &[Case] = &[
         "an effect and the map it stands for",
         &[
             (
-                "(effect (?t :c/b ?b) % (assert (?t :out/v* :tui)))",
+                "(effect (?t :c/go! ?b) % (assert (?t :out/v* :tui)))",
                 &["(?t :c/k _)"],
             ),
             (
-                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?v)))",
+                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?v)))",
                 &["(?t :c/k _)", "(?v = :tui)"],
             ),
             (
-                "(induce {:when #{%} :assert #{(?t :out/v* ?v)} :on :c/b})",
-                &[B, "(?t :c/k _)", "(:tui = ?v)"],
+                "(induce {:when #{%} :assert #{(?t :out/v* ?v)} :on :c/go!})",
+                &["(?t :c/go! ?b)", "(?t :c/k _)", "(:tui = ?v)"],
             ),
         ],
     ),
@@ -408,11 +410,11 @@ const WHOLE: &[Case] = &[
         "what an effect retracts",
         &[
             (
-                "(effect (?t :c/b ?b) % (retract (?t :c/s \"a\")))",
+                "(effect (?t :c/go! ?b) % (retract (?t :c/s \"a\")))",
                 &["(?t :c/k _)"],
             ),
             (
-                "(effect (?t :c/b ?b) % (retract (?t :c/s ?s)))",
+                "(effect (?t :c/go! ?b) % (retract (?t :c/s ?s)))",
                 &["(?t :c/k _)", "(?s = \"a\")"],
             ),
         ],
@@ -482,11 +484,11 @@ const WHOLE: &[Case] = &[
         "two writes of an effect tied",
         &[
             (
-                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?b)))",
+                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?b)))",
                 &["(?t :c/s ?b)"],
             ),
             (
-                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?s)))",
+                "(effect (?t :c/go! ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?s)))",
                 &["(?t :c/s ?s)", "(?b = ?s)"],
             ),
         ],
@@ -681,7 +683,7 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
     let claims = "(claim :o/a :the xyz.o/a :as any) (claim :o/b :the xyz.o/b :as any) (claim :o/n :the xyz.o/n :as any) (claim :o/page :the xyz.o/page :as any)
-        (claim :c/item* :the xyz.c.item :as {text text}) (assert (t:1 :c/item* {\"one\" \"x\" }))
+        (claim :c/item :the xyz.c.item :as {text text}) (assert (t:1 :c/item* {\"one\" \"x\" }))
         (assert (t:1 :c/item* {\"two\" \"y\"}))";
     let gathered =
         "(assert (?t :k/all {:k ?k :all (FOLD ?p)}) (?t :c/b ?k) (?t :c/other* ?p) (?k = ?p))";
@@ -692,11 +694,11 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let alone = "(deduce {:when #{(?t :c/other* ?o) (?t = t:1)} :assert #{(?t :o/n (count ?o))}})";
     let row = "(assert (?t :o/n (count ?o)) (?t :c/other* ?o) (?t = t:1))";
     let rows = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/other* ?x) (?x = "x")}
-                           :assert #{(?t :o/page {:title ?b :items [... #{{:text ?x}}]})}})"#;
+                           :assert #{(?t :o/page {:title ?b :items [... (distinct {:text ?x})]})}})"#;
     let keyed = "(deduce {:when #{(?t :c/b ?b) (?t :c/item* {?at ?x}) TIE}
                           :assert #{(?t :o/page {:title ?b :items [... {?at {:text ?x}}]})}})";
     let nested = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/s ?y) (?t :c/other* ?x) (?y = "x")}
-        :assert #{(?t :o/page {:title ?b :items [... #{{:kind ?y :of [... #{{:text ?x}}]}}]})}})"#;
+        :assert #{(?t :o/page {:title ?b :items [... (distinct {:kind ?y :of [... (distinct {:text ?x})]})]})}})"#;
     let listed: &[&str] = &[
         r#"(t:1 :o/page {:title "x" :items [{:text "x"}]})"#,
         r#"(t:2 :o/page {:title "x" :items []})"#,
@@ -764,8 +766,8 @@ async fn it_repeats_the_same_rows_in_every_spelling() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
     let page = "(claim :o/page :the xyz.o/page :as any)";
-    let head = "(?t :o/page {:title ?b :items [... #{{:text ?x :kind KIND}}]})";
-    let of = "(?t :o/page {:title ?b :items [... #{{:text ?x}}]})";
+    let head = "(?t :o/page {:title ?b :items [... (distinct {:text ?x :kind KIND})]})";
+    let of = "(?t :o/page {:title ?b :items [... (distinct {:text ?x})]})";
     for (head, ways) in [
         (
             head,

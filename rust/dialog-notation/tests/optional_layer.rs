@@ -7,7 +7,10 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::collections::BTreeSet;
+
 use anyhow::Result;
+use dialog_notation::Error;
 use dialog_notation::apply::Writer;
 
 #[path = "support/session.rs"]
@@ -22,9 +25,9 @@ use session::Notebook;
 /// primary, so `doc:5` alone has a memo in the layer it is shared with.
 const DOCUMENTS: &str = r#"
 (claim :doc/title :the app.doc/title :as text)
-(claim :doc/shared* :the app.doc/shared :as entity)
+(claim :doc/shared :the app.doc/shared :as entity)
 (claim :doc/pick :the app.doc/pick :as entity)
-(claim :doc/lent* :the app.doc/lent :as entity)
+(claim :doc/lent :the app.doc/lent :as entity)
 (claim :doc/note :the app.doc/note :as text)
 (claim :doc/memo :the app.doc/memo :as text)
 (assert (?d :doc/lent* ?l) (?d :doc/shared* ?l))
@@ -76,7 +79,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                 at += 1;
                 let rows = match notebook
                     .submit(&format!(
-                        "(claim :row/r{at}* :the demo.row/r{at} :as {{:l entity :n (option text) :t text}})
+                        "(claim :row/r{at} :the demo.row/r{at} :as {{:l entity :n (option text) :t text}})
                          (assert (?d :row/r{at}* {{:l ?l :t ?t :n (option ?n)}}) {body})
                          (select (?d :row/r{at}* ?r))"
                     ))
@@ -101,7 +104,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                 }
                 let rows = match notebook
                     .submit(&format!(
-                        "(claim :seen/s{at}* :the app.seen/s{at} :as text)
+                        "(claim :seen/s{at} :the app.seen/s{at} :as text)
                          (assert (?d :seen/s{at}* ?t) {body})
                          (select (?d :seen/s{at}* ?t))"
                     ))
@@ -127,7 +130,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
             at += 1;
             let rows = match notebook
                 .submit(&format!(
-                    "(claim :row/r{at}* :the demo.row/r{at} :as {{:n (option text) :t text}})
+                    "(claim :row/r{at} :the demo.row/r{at} :as {{:n (option text) :t text}})
                      (assert (?d :row/r{at}* {{:t ?t :n (option ?n)}}) {body})
                      (select (?d :row/r{at}* ?r))"
                 ))
@@ -160,7 +163,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         let body = format!("(?d :doc/title {title}) (?d :doc/shared* ?l) {read}");
         let rows = match notebook
             .submit(&format!(
-                "(claim :row/r{at}* :the demo.row/r{at} :as {{:l entity :n (option text)}})
+                "(claim :row/r{at} :the demo.row/r{at} :as {{:l entity :n (option text)}})
                  (assert (?d :row/r{at}* {{:l ?l :n (option ?n)}}) {body})
                  (select (?d :row/r{at}* ?r))"
             ))
@@ -186,7 +189,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         at += 1;
         notebook
             .submit(&format!(
-                "(claim :row/r{at}* :the demo.row/r{at} :as {{:a (option text) :l entity :n (option text)}})
+                "(claim :row/r{at} :the demo.row/r{at} :as {{:a (option text) :l entity :n (option text)}})
                  (assert (?d :row/r{at}* {{:l ?l :n (option ?n) :a (option ?a)}}) {body})"
             ))
             .await?;
@@ -218,6 +221,149 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A layer that only two optional reads name is refused in the same words in
+/// every order, by a deduction, an effect and a concept. A third premise that
+/// binds it, or a variable for each, is not (#1929).
+#[dialog_common::test]
+async fn it_refuses_a_layer_only_optional_reads_name() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(DOCUMENTS).await?;
+    let title = "(?d :doc/title ?t)";
+    for tied in [false, true] {
+        let note = "(?d :doc/note (option ?n) :in ?l)";
+        let memo = match tied {
+            true => "(?d :doc/memo (option ?m) :in ?k)",
+            false => "(?d :doc/memo (option ?m) :in ?l)",
+        };
+        let bodies = match tied {
+            true => orders([title, &format!("{note} (?l = ?k)"), memo]),
+            false => orders([title, note, memo]),
+        };
+        let mut said = BTreeSet::new();
+        for body in bodies {
+            for form in [
+                format!(
+                    "(claim :row/r :the demo.row/r :as {{:m (option text) :n (option text) :t text}})
+                     (assert (?d :row/r* {{:t ?t :n (option ?n) :m (option ?m)}}) {body})"
+                ),
+                format!("(assert (?d :doc/memo ?t) {body})"),
+                format!("(induce {{:when #{{{body}}} :assert #{{(?d :doc/memo ?t)}}}})"),
+            ] {
+                let error = match notebook.submit(&form).await {
+                    Ok(answered) => panic!("{form}: {answered:?}"),
+                    Err(error) => error,
+                };
+                let Some(Error::SharedOptional(shared, first, second)) = error.downcast_ref()
+                else {
+                    panic!("{form}: {error:#}");
+                };
+                assert_eq!([first, second], ["app.doc/memo", "app.doc/note"], "{form}");
+                said.insert(shared.clone());
+            }
+        }
+        assert_eq!(said.len(), 1, "{said:?}");
+        let shared = said.first().expect("a refusal");
+        assert_eq!(shared, if tied { ":in ?k" } else { ":in ?l" });
+    }
+    for (at, body) in [
+        "(?d :doc/note (option ?n) :in ?l) (?d :doc/memo (option ?m) :in ?l) (?d :doc/shared* ?l)",
+        "(?d :doc/note (option ?n) :in ?l) (?d :doc/memo (option ?m) :in ?k)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (rows, _) = notebook
+            .submit(&format!(
+                "(claim :row/r{at} :the demo.row/r{at} :as {{:m (option text) :n (option text) :t text}})
+                 (assert (?d :row/r{at}* {{:t ?t :n (option ?n) :m (option ?m)}}) {title} {body})
+                 (select (?d :row/r{at}* ?r))"
+            ))
+            .await?;
+        let documents: BTreeSet<_> = rows
+            .iter()
+            .filter_map(|row| row.split_once(' '))
+            .map(|(doc, _)| doc)
+            .collect();
+        assert_eq!(documents.len(), 5, "{body}: {rows:?}");
+    }
+    Ok(())
+}
+
+/// The program of #1628: a document with a note in the session and an aside in
+/// memory answered the one or the other by which read was written first. It is
+/// refused in every order, and nothing is written.
+#[dialog_common::test]
+async fn it_refuses_a_note_and_an_aside_in_a_layer_neither_has_to_say() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim :doc/title :the app.doc/title :as text)
+               (claim :doc/note :the app.doc/note :as text)
+               (claim :doc/aside :the app.doc/aside :as text)
+               (claim :row/r :the app.row/r :as {:a (option text) :n (option text)})
+               (assert (doc:1 :doc/title "one")) (assert (doc:1 :doc/note "s1" :in :session))
+               (assert (doc:4 :doc/title "four")) (assert (doc:4 :doc/note "s4" :in :session))
+               (assert (doc:4 :doc/aside "am4"))"#,
+        )
+        .await?;
+    let before = notebook.branch.revision();
+    for body in orders([
+        "(?d :doc/title ?t)",
+        "(?d :doc/note (option ?n) :in ?l)",
+        "(?d :doc/aside (option ?a) :in ?l)",
+    ]) {
+        let rule = format!("(assert (?d :row/r* {{:n (option ?n) :a (option ?a)}}) {body})");
+        let Err(error) = notebook.submit(&rule).await else {
+            panic!("{rule} is taken");
+        };
+        let Some(Error::SharedOptional(layer, first, second)) = error.downcast_ref() else {
+            panic!("{rule}: {error:#}");
+        };
+        assert_eq!(
+            [layer, first, second],
+            [":in ?l", "app.doc/aside", "app.doc/note"],
+            "{rule}"
+        );
+    }
+    assert_eq!(notebook.branch.revision(), before);
+    Ok(())
+}
+
+/// One optional read whose layer nothing else names reads the fact of each
+/// layer, says which layer that is, and answers the same in every order.
+#[dialog_common::test]
+async fn it_answers_one_optional_read_in_a_free_layer_the_same_in_every_order() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(DOCUMENTS).await?;
+    let mut said = BTreeSet::new();
+    let premises = [
+        "(?d :doc/title ?t)",
+        "(?d :doc/note (option ?n) :in ?l)",
+        "(?d :doc/pick ?p)",
+    ];
+    for (at, body) in orders(premises).into_iter().enumerate() {
+        let (mut rows, _) = notebook
+            .submit(&format!(
+                "(claim :row/r{at} :the demo.row/r{at}
+                   :as {{:l (option entity) :n (option text) :p entity :t text}})
+                 (assert (?d :row/r{at}* {{:t ?t :n (option ?n) :l (option ?l) :p ?p}}) {body})
+                 (select (?d :row/r{at}* ?r))"
+            ))
+            .await?;
+        rows.sort();
+        // The fifth document has a note in each of two layers.
+        assert_eq!(rows.len(), 6, "{body}: {rows:?}");
+        let relation = format!(":row/r{at}*");
+        said.insert(
+            rows.iter()
+                .map(|row| row.replace(&relation, ":row/r*"))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(said.len(), 1, "{said:#?}");
     Ok(())
 }
 

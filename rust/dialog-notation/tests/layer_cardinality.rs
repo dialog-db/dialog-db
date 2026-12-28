@@ -59,7 +59,7 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
     );
     assert_eq!(
         answered(
-            "(claim :todo/titles* :the app.todo/titles :as {:title text})
+            "(claim :todo/titles :the app.todo/titles :as {:title text})
              (assert (?t :todo/titles* {:title ?x}) (?t :todo/title ?x :in ?layer))
              (select (?t :todo/titles* {:title ?x}))"
         )
@@ -71,7 +71,7 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
     );
     assert_eq!(
         answered(
-            "(claim :todo/titled* :the app.todo/titled :as {:layer any :title text})
+            "(claim :todo/titled :the app.todo/titled :as {:layer any :title text})
              (assert (?t :todo/titled* {:title ?x :layer ?layer}) (?t :todo/title ?x :in ?layer))
              (select (?t :todo/titled* {:title ?x :layer ?l}))"
         )
@@ -194,7 +194,7 @@ async fn it_refuses_a_write_into_every_layer() -> Result<()> {
 #[dialog_common::test]
 async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    let claims = "(claim :todo/label* :the app.todo/label :as text)";
+    let claims = "(claim :todo/label :the app.todo/label :as text)";
     notebook
         .submit(&format!(
             r#"{claims} (assert (todo:1 :todo/label* "a")) (assert (todo:1 :todo/label* "b"))
@@ -203,7 +203,7 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
         .await?;
     let mut rows = notebook
         .submit(&format!(
-            "{claims} (claim :todo/top* :the app.todo/top :as {{:label text}})
+            "{claims} (claim :todo/top :the app.todo/top :as {{:label text}})
                       (assert (?t :todo/top* {{:label ?l}}) (?t :todo/label* (max ?l) :in ?layer))
              (select (?t :todo/top* {{:label ?l}}))"
         ))
@@ -262,7 +262,7 @@ fn it_refuses_an_optional_read_in_a_free_layer() -> Result<()> {
 async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let claims = "(claim :board/name :the app.board/name :as text)
-                  (claim :board/todo* :the app.board/todo :as entity)
+                  (claim :board/todo :the app.board/todo :as entity)
                   (claim :todo/title :the app.todo/title :as text)
                   (claim :board/view :the app.board/view :as any)";
     notebook
@@ -273,7 +273,7 @@ async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
         .await?;
     let rows = notebook
         .submit(&format!(
-            "{claims} (assert (?b :board/view {{:titles [... #{{{{:title ?x}}}}]}})
+            "{claims} (assert (?b :board/view {{:titles [... (distinct {{:title ?x}})]}})
                (?b :board/name _) (?b :board/todo* ?t) (?t :todo/title ?x :in ?layer))
              (select (?b :board/view ?v))"
         ))
@@ -307,21 +307,21 @@ fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
     };
     assert_ne!(
         identity(
-            "(claim :todo/t* :the app.todo/t :as {:title text})
+            "(claim :todo/t :the app.todo/t :as {:title text})
                   (assert (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in ?layer))"
         )?,
         identity(
-            "(claim :todo/t* :the app.todo/t :as {:title text})
+            "(claim :todo/t :the app.todo/t :as {:title text})
                   (assert (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))"
         )?
     );
     assert_ne!(
         identity(
-            "(claim :todo/t* :the app.todo/t :as {:title text})
+            "(claim :todo/t :the app.todo/t :as {:title text})
                   (assert (?t :todo/t* {:title ?x}) (?t :todo/title ?x))"
         )?,
         identity(
-            "(claim :todo/t* :the app.todo/t :as {:title text})
+            "(claim :todo/t :the app.todo/t :as {:title text})
                   (assert (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))"
         )?
     );
@@ -349,7 +349,7 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
             "x",
         ),
         (
-            "(claim :todo/label* :the app.todo/label :as text)
+            "(claim :todo/label :the app.todo/label :as text)
              (claim :todo/top :the app.todo/top :as {:title text})
              (assert (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
             "x",
@@ -398,7 +398,7 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
 async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<()> {
     let refused = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?,
-        "(claim :todo/label* :the app.todo/label :as text)
+        "(claim :todo/label :the app.todo/label :as text)
          (claim :todo/top :the app.todo/top :as {:title text})
          (assert (?t :todo/top {:title ?x}) (?t :todo/label* (max ?x) :in ?layer))",
     );

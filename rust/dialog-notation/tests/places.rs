@@ -20,12 +20,12 @@ const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
 /// Two places under one `li` each hold the author: two sibling repeats.
 const APART: &str = r#"
     (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author* :the xyz.todo/author :as text)
+    (claim :todo/author :the xyz.todo/author :as text)
     (claim :todo/apart :the xyz.todo/apart :as {:html any})
     (view/html (?t :todo/apart ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
-      (?line = [:li {:title ?title} ... #{[:b ?name]} ... #{[:i ?name]}]))"#;
+      (?line = [:li {:title ?title} ... (distinct [:b ?name]) ... (distinct [:i ?name])]))"#;
 
 /// The shape of the view the select at the end of `text` asks.
 fn shaped(text: &str) -> Result<Shaped> {

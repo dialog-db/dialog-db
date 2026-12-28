@@ -138,7 +138,7 @@ const KIND: &str = r#"
 
 /// The concept of (c): a label for each thing, for the terminal.
 const TUI: &str = r#"
-    (claim :thing/label* :the xyz.thing/label :as {:display entity :label any})
+    (claim :thing/label :the xyz.thing/label :as {:display entity :label any})
     (assert (?x :thing/label* {:display :tui :label ?l})
       (?x :thing/kind {:is ?l}))
 "#;
@@ -272,7 +272,7 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
 /// The card of (f) and of (d) through a read: a concept passing its own
 /// `:display ?d` down to the label it reads.
 const CARD: &str = r#"
-    (claim :thing/card* :the xyz.thing/card :as {:card any :display any})
+    (claim :thing/card :the xyz.thing/card :as {:card any :display any})
     (assert (?x :thing/card* {:display ?d :card {:label ?l}})
       (?x :thing/label* {:display ?d :label ?l}))
 "#;
@@ -400,7 +400,7 @@ async fn it_keeps_a_definition_written_twice_once() -> Result<()> {
 async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
     let mut notebook = holding(&format!(
         "{KIND}
-        (claim :thing/label* :the xyz.thing/label :as {{:display entity :label entity}})
+        (claim :thing/label :the xyz.thing/label :as {{:display entity :label entity}})
         (assert (?x :thing/label* {{:display ?d :label ?l}})
           (?x :thing/kind {{:is ?l}})
           (?d = :tui))"
@@ -453,7 +453,7 @@ async fn it_lays_out_only_the_asked_lists_rows_through_a_view_it_spreads() -> Re
               (?l :list/name _)
               (?t :todo/list ?l)
               (?t :todo/row {:html ?row})
-              (?page = [:ol ... #{?row}]))"#,
+              (?page = [:ol ... (distinct ?row)]))"#,
         )
         .await?;
     assert_eq!(

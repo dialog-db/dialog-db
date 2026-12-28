@@ -10,9 +10,9 @@
 //! or by a spelling of it.
 //!
 //! ```clj
-//! (claim :app.do/part* :the app.do.form/part :as any)
+//! (claim :app-do/part :the app.do.form/part :as any)
 //! (deduce {:when   #{(?f :syntax-form `(app/do ?part))}
-//!          :assert #{(?f :app.do/part* ?part)}})
+//!          :assert #{(?f :app-do/part* ?part)}})
 //! ; is stored as
 //! (deduce {:version "1"
 //!          :when   #{(_ dialog/claim-one {:the :dialog.syntax/form :of ?0
@@ -254,15 +254,16 @@ pub(super) fn by_author(mut read: lower::Read, relations: &Relations) -> lower::
     read
 }
 
-/// Why `rule` is refused, where its templates name a relation that neither it
-/// nor `relations` claim ([`names::unclaimed`]).
-pub(super) fn unclaimed(rule: &Syntax, relations: &Relations) -> Option<Error> {
+/// Why `rule` is refused for the relations its templates name: one that
+/// neither it nor `relations` claim ([`names::unclaimed`]), or one claimed by
+/// a name no document may declare ([`names::unspelled`]).
+pub(super) fn misnamed(rule: &Syntax, relations: &Relations) -> Option<Error> {
     // One that does not read is refused for that.
     let mut read = lower::read(rule, &phase::Words::new()).ok()?;
     if let Some(said) = names::said(&read.core).ok()? {
         read.names = said;
     }
-    names::unclaimed(&read, relations)
+    names::unspelled(&read, relations).or_else(|| names::unclaimed(&read, relations))
 }
 
 /// `rule` with what `relations` say of the names its templates write said in it,
@@ -316,9 +317,9 @@ pub fn told<'a>(rules: impl IntoIterator<Item = &'a SyntaxRule>) -> Result<Vec<S
     let mut claims = BTreeSet::new();
     let mut told = Vec::new();
     for rule in rules {
-        for (the, many) in named(rule.definition()) {
+        for (the, _) in named(rule.definition()) {
             if !the.starts_with(KEPT) {
-                claims.insert(format!("(claim (:{} any) :{the})", called(&the, many)));
+                claims.insert(format!("(claim :{} :the {the} :as any)", short_of(&the)));
             }
         }
         told.push(form(rule)?);
@@ -1097,22 +1098,32 @@ fn compared(parts: &[Value]) -> Option<String> {
     Some(format!("({} {name} {})", operand(first)?, operand(last)?))
 }
 
-/// What the driver is given a relation kept under `the` as: one of syntax by the
-/// name it is written by, any other by its attribute. A claim of one value
-/// refuses an attribute for a name, so there the domain is written with no `.`,
-/// and in a way that tells every two apart.
+/// What the driver is given a relation kept under `the` as, with a star where
+/// every value is meant.
 fn called(the: &str, many: bool) -> String {
-    let name = match (the.strip_prefix(KEPT), the.split_once('/')) {
-        (Some(name), _) => format!("{WRITTEN}{name}"),
-        (None, Some((domain, name))) if !many => {
-            let domain = domain.replace('-', "-0").replace('.', "-1");
-            format!("{domain}/{name}")
-        }
-        _ => the.to_string(),
-    };
+    let name = short_of(the);
     match many {
         true => format!("{name}*"),
         false => name,
+    }
+}
+
+/// The short name of a relation kept under `the`: one of syntax by the name it
+/// is written by, any other by its attribute with no `.` in the domain, as a
+/// claim refuses an attribute for a name, and in a way that tells every two
+/// apart.
+fn short_of(the: &str) -> String {
+    match (the.strip_prefix(KEPT), the.split_once('/')) {
+        (Some(name), _) => format!("{WRITTEN}{name}"),
+        (None, Some((domain, name))) => {
+            let domain = domain.replace('-', "-0").replace('.', "-1");
+            // A claim's name holds no `--`, and an attribute's may.
+            match name.contains("--") {
+                true => format!("{domain}-2/{}", name.replace('-', "-0")),
+                false => format!("{domain}/{name}"),
+            }
+        }
+        (None, None) => the.to_string(),
     }
 }
 

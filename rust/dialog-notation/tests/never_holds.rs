@@ -20,7 +20,7 @@ const CLAIMS: &str = "
     (claim :n/ab :the xyz.n/ab :as {:a text :b natural})
     (claim :n/ba :the xyz.n/ba :as {:a natural :b text})
     (claim :it/is :the xyz.it/is :as {:f float})
-    (claim :out/f* :the xyz.out/f :as any)";
+    (claim :out/f :the xyz.out/f :as any)";
 
 /// Each form that holds premises, `%` where they stand.
 const FORMS: [&str; 7] = [
@@ -30,7 +30,7 @@ const FORMS: [&str; 7] = [
     "(induce {:when #{(?n :n/f ?f) %} :assert #{(?n :out/f* ?f)}})",
     "(assert (?n :it/is {:f ?f}) (?n :n/f ?f) %)",
     "(view/html (?n :it/page [:p ?f]) (?n :n/f ?f) %)",
-    "(effect (?n :n/f ?f) @name :app/effect % (assert (?n :out/f* ?f)))",
+    "(effect (?n :n/f! ?f) @name :app/effect % (assert (?n :out/f* ?f)))",
 ];
 
 /// What the check refuses `document` for.

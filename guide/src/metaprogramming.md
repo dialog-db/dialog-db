@@ -253,7 +253,7 @@ The message then names the part after the form: *`(app/toggle :grocery/toggle-we
 
 A form with an error is refused, and with it the whole text, as with any refusal. `:syntax-warning*` takes the same record and refuses nothing.
 
-A premise like `(text ?flag)` tests what kind of thing a part is. Neither of Bob's rules looks at how a name is spelled, so one mistake passes them: `(app/toggle :grocery/toggle-weekly :grocery/weekly)`, with the `!` left off the command. That names a relation in `:memory`, and the line compiles to another effect, on a stored fact and not on a command.
+A premise like `(text ?flag)` tests what kind of thing a part is. Neither of Bob's rules looks at how a name is spelled, so one mistake passes them: `(app/toggle :grocery/toggle-weekly :grocery/weekly)`, with the `!` left off the command. That names a relation in `:memory`, so the effect the line comes to reads two stored relations and no command, and writes one of the two. Dialog warns of it, in its own words: its own write fires it again.
 
 ## The tap that does nothing
 

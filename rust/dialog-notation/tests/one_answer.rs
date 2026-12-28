@@ -149,15 +149,15 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
             let body = order.join(" ");
             let forms = [
                 format!(
-                    "(claim :o/rule{at}* :the xyz.o/rule{at} :as any) (assert (?p :o/rule{at}* ?v) {body})"
+                    "(claim :o/rule{at} :the xyz.o/rule{at} :as any) (assert (?p :o/rule{at}* ?v) {body})"
                 ),
                 format!(
-                    "(claim :o/concept{at}* :the xyz.o/concept{at} :as {{:v any}})
+                    "(claim :o/concept{at} :the xyz.o/concept{at} :as {{:v any}})
                      (assert (?p :o/concept{at}* {{:v ?v}}) {body})"
                 ),
                 format!(
-                    "(claim :o/effect{at}* :the xyz.o/effect{at} :as any)
-                     (effect (?p :c/go ?g) @name :app/e{at} {body} (assert (?p :o/effect{at}* ?v)))"
+                    "(claim :o/effect{at} :the xyz.o/effect{at} :as any)
+                     (effect (?p :c/go! ?g) @name :app/e{at} {body} (assert (?p :o/effect{at}* ?v)))"
                 ),
             ];
             let mut taken = Vec::new();
@@ -200,7 +200,7 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
         };
         let going: String = things
             .iter()
-            .map(|thing| format!("(assert ({thing} :c/go 1))"))
+            .map(|thing| format!("(assert ({thing} :c/go 1)) (assert ({thing} :c/go! 1))"))
             .collect();
         notebook.submit(&going).await?;
         for (at, body) in &asked {
@@ -312,7 +312,7 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
             for line in [
                 "(claim :c/id :the xyz.c/id :as any) (claim :c/i :the xyz.c/i :as integer)
                  (claim :c/n :the xyz.c/n :as natural) (claim :c/sent :the xyz.c/sent :as any)
-                 (claim :o/v* :the xyz.o/v :as any) (claim :o/view :the xyz.o/view :as {:html any})
+                 (claim :o/v :the xyz.o/v :as any) (claim :o/view :the xyz.o/view :as {:html any})
                  (claim :o/send :the xyz.o/send :as {:n any}) (claim :o/top :the xyz.o/top :as integer)"
                     .to_string(),
                 "(assert (c:1 :c/id 1)) (assert (c:2 :c/id 1)) (assert (c:3 :c/id 1))
