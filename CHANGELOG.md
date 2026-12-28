@@ -3476,6 +3476,61 @@ What this changes for you:
 
 Why: which children take writes is known before any of them is read.
 
+### A map, a tuple or a list in a read elects among the values of its shape
+
+[#1850](https://github.com/dialog-db/dialog-db/pull/1850), for
+[#1753](https://github.com/dialog-db/dialog-db/issues/1753).
+
+A field of one value may hold `[4 5]` and, newer, `4`. `(?t :k/e 4)` elects
+among the numbers. `(?t :k/e [4 ?x])` elected among all values, met the `4`, and
+found nothing. Now a shape says what is elected among as a constant does: the
+values that match it once each value written in it is a blank of its type, and
+each variable one of the type it has in the rule.
+
+What this changes for you:
+
+- `[4 5]`, `[4 ?x]`, `{:k 4}` and `(?v = [4 ?x])` pass over a newer value of
+  another kind, of another length, with other keys, or whose members are of
+  other types. It is so in a select, a rule, a concept, an effect, an `induce`
+  and a live query, beside rules that conclude the field, on a cycle of them or
+  not, and for `(unless (?t :k/e ?v))` where `?v` is equal to a shape.
+- A newer value of the same shape still stands and hides the older one: with
+  `[6 5]` newer than `[4 5]`, `[4 ?x]` finds nothing.
+- A type counts: with a newer `[4 "a"]`, `[4 (integer ?x)]` finds the `[4 5]`,
+  as does `[4 ?x]` where another premise makes `?x` an integer. `[4 ?x]` alone
+  elects the `[4 "a"]`.
+- A shape with a rest, `[4 ... ?r]` or `{:k ?x ... _}`, elects among the longer
+  values too. That a variable stands twice, `[?x ?x]`, is no type: a newer
+  `[1 2]` stands and does not match.
+- Each item of a run is asked too: `[... {:a 4}]` passes over a newer
+  `[{:a "b"}]` and a `[{:a 4} 7]`.
+- A set is one of the sets, whatever they hold: `#{4 5}` and `#{4 ... ?r}` pass
+  over a newer `[4 5]`, and a newer `#{"a"}` stands and hides the older set.
+- A member is the number it is: `{:m (natural ?v)}` finds the `{:m 4}` beside a
+  newer `{:m 4.3}`.
+- What a rule writes or ties is as before: a head `[(natural ?a)]` over a
+  stored `4.3` concludes `[4.3]`, though the plain head `(natural ?a)`
+  concludes `4`.
+- Under `unless`, a map or a tuple of a variable that another premise types
+  calls absent only what the read outside `unless` does not find. The plain
+  variable there is still read as of any type (#1851).
+- A fact a peer wrote of a concept's relation, of a value that is no record of
+  the concept, no longer hides the row the concept derives of that subject from
+  a read of the record, `(?t :todo/home {:name ?n})`. A read of any value,
+  `(?t :todo/home ?v)`, still gives the newest of the two, and nothing reports
+  the peer's fact yet.
+- In the Rust API, `Refinement::among` holds an `Among`: the entities of a
+  listing, or shapes.
+
+Why: a read finds the newest value it could be asking for. A value of a shape it
+cannot match is none, and must not make a value that matches unreachable.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and there is nothing to run. Stored rules answer by
+this once this release reads them, so a replica of an older release may derive
+differently until it is upgraded.
+
 ### A report on the rules says which layer it could not read
 
 [#1808](https://github.com/dialog-db/dialog-db/pull/1808), for [#1637](https://github.com/dialog-db/dialog-db/issues/1637).
