@@ -351,6 +351,54 @@ where
     Env: crate::Scope<'a>,
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
+    /// The heads a derived row that moved, at one of `moved_heads`, reaches
+    /// through the premise at `at`, which names no entity: every head of the
+    /// body on the sides concerned where they are [`FEW`], and those the
+    /// values it moved between lead to where they are more. `None` as for
+    /// [`joined`](Self::joined).
+    async fn nameless(
+        &self,
+        body: Body<'_>,
+        at: usize,
+        negated: bool,
+        moved_heads: &Heads,
+    ) -> Result<Option<Heads>, EvaluationError> {
+        let moved_sides = || moved_heads.sides().filter(|(_, moved)| !moved.is_empty());
+        let all = moved_sides().map(|(side, _)| Join {
+            side: side.derivation(negated),
+            matched: Match::new(),
+            scope: Environment::new(),
+        });
+        let few = self.most.map_or(FEW, |most| most.min(FEW));
+        if let Some(heads) = self.joined(body, all.collect(), Some(few)).await? {
+            return Ok(Some(heads));
+        }
+        let joins = if negated {
+            let Some(joins) = self.denied(body, at, moved_heads).await? else {
+                return Ok(None);
+            };
+            joins
+        } else {
+            let entity = Term::<Any>::var(moved(at));
+            let mut joins = Vec::new();
+            for (side, entities) in moved_heads.sides() {
+                for moved in entities {
+                    let (mut matched, mut scope) = (Match::new(), Environment::new());
+                    let value = Value::Entity(moved.clone());
+                    if bind_changed(&mut matched, &mut scope, &entity, value) {
+                        joins.push(Join {
+                            side,
+                            matched,
+                            scope,
+                        });
+                    }
+                }
+            }
+            joins
+        };
+        self.joined(body, joins, self.most).await
+    }
+
     /// What to join the rest of `body` with where the negated premise at `at`
     /// names no entity, for what it denies having moved at `moved_heads`: the
     /// values it denied at each of them on the side they are on, for the
@@ -451,6 +499,7 @@ where
         &self,
         body: Body<'_>,
         joins: Vec<Join>,
+        most: Option<usize>,
     ) -> Result<Option<Heads>, EvaluationError> {
         let mut heads = Heads::default();
         let mut plans = Plans::default();
@@ -487,7 +536,7 @@ where
                 .map(|(side, plan, matched, env)| {
                     let head = &head;
                     async move {
-                        let found = sideways_heads(plan, matched, head, self.most, env).await;
+                        let found = sideways_heads(plan, matched, head, most, env).await;
                         match side {
                             Side::Before => Ok((side, found.unwrap_or(None))),
                             Side::After => found.map(|found| (side, found)),
@@ -510,6 +559,13 @@ where
 
 /// How many joins are asked for at once.
 const TOGETHER: usize = 64;
+
+/// How many rows a body may have for each of them to be asked for again when
+/// a derived row it finds by value alone moves. So few cost little, and the
+/// blocks they are found by are those the last answer read. To find by the
+/// value which rows moved reads the entity that did, which no answer read:
+/// a trip more where the replica holds little.
+const FEW: usize = 16;
 
 /// The variable that binds the entity of the premise at `at` where the
 /// premise leaves it blank and a changed entity is bound to it. No premise
@@ -534,15 +590,6 @@ fn asserted_of(premise: &Premise, entity: Term<Entity>) -> Option<Premise> {
         _ => return None,
     };
     Some(Premise::Assert(proposition))
-}
-
-/// What a changed entity is bound to in the premise at `at`, which holds
-/// `term` for the entity it is about.
-fn entity_slot(term: Option<&Term<Any>>, at: usize) -> Term<Any> {
-    match term {
-        Some(term) if !term.is_blank() => term.clone(),
-        _ => Term::var(moved(at)),
-    }
 }
 
 /// What a change bound into one premise of a body, for the rest to be joined
@@ -1091,7 +1138,7 @@ where
     let premises = body.premises();
     let mut heads = Heads::default();
     let mut joins = Vec::new();
-    let mut denials = Vec::new();
+    let mut nameless = Vec::new();
 
     for (at, premise) in premises.iter().enumerate() {
         // Attribute premises (positive, optional, or negated) are
@@ -1152,12 +1199,13 @@ where
             let Some(target_heads) = affected.get(&Target::of(query).key()) else {
                 return Ok(None);
             };
-            let this = query.terms.get("this");
-            if negated && this.is_none_or(Term::is_blank) {
-                denials.push((at, target_heads));
-                continue;
-            }
-            let this = &entity_slot(this, at);
+            let this = match query.terms.get("this") {
+                Some(this) if !this.is_blank() => this,
+                _ => {
+                    nameless.push((at, negated, target_heads));
+                    continue;
+                }
+            };
             for (target_side, entities) in target_heads.sides() {
                 let side = target_side.derivation(negated);
                 for entity in entities {
@@ -1194,14 +1242,12 @@ where
         let Some(Slots { of, bind, .. }) = attribute_premise(&premises[read.premise]) else {
             return Ok(None);
         };
-        let of = &match bind {
-            Bind::Exact { negated: true } if of.is_blank() => {
-                denials.push((read.premise, target_heads));
-                continue;
-            }
-            Bind::Exact { .. } => entity_slot(Some(&of.into()), read.premise),
-            Bind::Optional => of.into(),
-        };
+        if let Bind::Exact { negated } = bind
+            && of.is_blank()
+        {
+            nameless.push((read.premise, negated, target_heads));
+            continue;
+        }
         for (target_side, entities) in target_heads.sides() {
             let sides = match bind {
                 Bind::Exact { negated } => vec![target_side.derivation(negated)],
@@ -1210,7 +1256,8 @@ where
             for entity in entities {
                 let mut matched = Match::new();
                 let mut scope = Environment::new();
-                if !bind_changed(&mut matched, &mut scope, of, Value::Entity(entity.clone())) {
+                let value = Value::Entity(entity.clone());
+                if !bind_changed(&mut matched, &mut scope, of, value) {
                     continue;
                 }
                 joins.extend(sides.iter().map(|side| Join {
@@ -1222,16 +1269,13 @@ where
         }
     }
 
-    let denied = async |(at, moved_heads)| match states.denied(body, at, moved_heads).await? {
-        Some(joins) => states.joined(body, joins).await,
-        None => Ok(None),
-    };
-    let (joined, denied) = try_join(
-        states.joined(body, joins),
-        try_join_all(denials.into_iter().map(denied)),
+    let through = |(at, negated, moved_heads)| states.nameless(body, at, negated, moved_heads);
+    let (joined, through) = try_join(
+        states.joined(body, joins, states.most),
+        try_join_all(nameless.into_iter().map(through)),
     )
     .await?;
-    for found in iter::once(joined).chain(denied) {
+    for found in iter::once(joined).chain(through) {
         let Some(found) = found else {
             return Ok(None);
         };
@@ -1903,9 +1947,9 @@ mod tests {
     }
 
     /// A derived row found by its value alone, its entity named nowhere else,
-    /// reaches the heads that hold the values it moved between, however many
-    /// others there are (#2233): read or negated, by its relation or by its
-    /// concept.
+    /// reaches the heads that hold the values it moved between and none of
+    /// the others, however many (#2233): read or negated, by its relation or
+    /// by its concept. Where few heads stand, those are reached instead.
     #[dialog_common::test]
     async fn it_reaches_by_value_what_a_nameless_derived_row_moves() -> anyhow::Result<()> {
         let prized = concept("at", "prize/at", Type::String);
@@ -1925,7 +1969,7 @@ mod tests {
         )));
         let by_concept = Proposition::Concept(application(&resulted, &[("result", "at")]));
 
-        for others in [3, 30] {
+        for others in [3, 2 * FEW, 200] {
             let (operator, profile) = test_session_with_peer().await;
             let repo = test_repo(&operator, &profile).await;
             let before = repo.branch("before").open().perform(&operator).await?;
@@ -1950,6 +1994,7 @@ mod tests {
             let asserted = [fact("game/score", &game, "1")?];
             let retracted = [fact("game/score", &game, "0")?];
             let moved = BTreeSet::from([prizes[0].clone(), prizes[1].clone()]);
+            let every = BTreeSet::from_iter(prizes.iter().cloned());
             for read in [&by_relation, &by_concept] {
                 for premise_read in [
                     Premise::Assert(read.clone()),
@@ -1962,13 +2007,15 @@ mod tests {
                             premise_read.clone(),
                         ],
                     )?;
+                    let stand_few = others < FEW && matches!(premise_read, Premise::Unless(_));
+                    let reached = if stand_few { &every } else { &moved };
                     let found =
                         affected_by_body(Body::of(&rule), &asserted, &retracted, &after, || {
                             Some(&before)
                         });
                     assert_eq!(
                         found.await?,
-                        Some(moved.clone()),
+                        Some(reached.clone()),
                         "beside {others} others, {premise_read:?}"
                     );
                 }
