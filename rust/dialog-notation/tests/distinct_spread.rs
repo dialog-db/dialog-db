@@ -235,11 +235,24 @@ async fn it_leaves_out_a_row_of_a_missing_value_and_not_its_list() -> Result<()>
     Ok(())
 }
 
-/// `... #{ROW}` and `... (distinct ROW)` are checked to the same. A document
-/// that defines a view writes nothing, so a branch holds nothing of how one
-/// is spelled, and a view an older document defines draws the same.
+/// `... #{ROW}` and `... (distinct ROW)` are checked to the same: the same
+/// value and parts, stored as the same rules beside the same form. So a branch
+/// holds nothing of how a view is spelled, and one stored in the older
+/// spelling is drawn once that is refused in a document.
 #[dialog_common::test]
 fn it_keeps_a_view_the_same_in_either_spelling() -> Result<()> {
+    let kept = |view: &str| -> Result<Vec<String>> {
+        let steps = steps(view)?.into_iter().filter_map(|step| match step {
+            Step::Shaped(shaped) => {
+                let rules: Vec<_> = shaped.stored.iter().map(|rule| rule.this()).collect();
+                assert!(!rules.is_empty() && shaped.source.is_some(), "{view}");
+                let is = (&shaped.value, &shaped.premises, &shaped.parts);
+                Some(format!("{is:?} {rules:?} {:?}", shaped.source))
+            }
+            _ => None,
+        });
+        Ok(steps.collect())
+    };
     for view in [
         "(?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... SET[:li ?g]END])",
         "(?p :t/a ?a) (?p :t/log {?k ?m}) (?m :t/tag* ?g)
@@ -248,19 +261,9 @@ fn it_keeps_a_view_the_same_in_either_spelling() -> Result<()> {
          (?v = [:main [:p (count ?m)] [:ul ... SET[:li {:of ?m} ... SET[:b ?g]END]END]])",
     ] {
         let spelled = |set: &str, end: &str| view.replace("SET", set).replace("END", end);
-        let [old, new] = [spelled("#{", "}"), spelled("(distinct ", ")")]
-            .map(|view| steps(&view).map(|steps| format!("{steps:?}")));
-        assert_eq!(old?, new?, "{view}");
-        let written = steps(&spelled("#{", "}"))?
-            .into_iter()
-            .filter(|step| !matches!(step, Step::Shaped(_) | Step::Subscribed(_)))
-            .map(|step| format!("{step:?}"))
-            .filter(|step| step.contains("t/view"))
-            .collect::<Vec<_>>();
-        assert!(
-            written.iter().all(|step| step.starts_with("Claim")),
-            "{written:?}"
-        );
+        let old = kept(&spelled("#{", "}"))?;
+        assert_eq!(old.len(), 1, "{view}");
+        assert_eq!(old, kept(&spelled("(distinct ", ")"))?, "{view}");
     }
     Ok(())
 }

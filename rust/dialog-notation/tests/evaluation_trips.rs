@@ -1007,6 +1007,9 @@ async fn it_applies_nothing_offline_that_writes_more_than_claims() -> Result<()>
     for more in [
         "(assert (new:7 :k7/v \"new\"))",
         "(assert (?t :k500/v ?x) (?t :k7/v ?x))",
+        // Stored as rules, though its program keeps its shape as well.
+        "(claim :k502/v :the app.k502/v :as any)
+         (assert (?t :k502/v {:v ?v :many (count ?x)}) (?t :k7/v ?v) (?x :k8/v _))",
     ] {
         let text = format!("{FRESH} {more}");
         let checked = check_on(&analyzer, branch, &text, session).await?;
@@ -1218,5 +1221,35 @@ async fn it_saves_unsaved_claims_in_no_trip_more() -> Result<()> {
     }
     assert!(trips[0] > 0, "{trips:?}");
     assert_eq!(trips[0], trips[1]);
+    Ok(())
+}
+
+/// A rule stored for its shape, a count or rows in its value, is stored
+/// already where an app starts again: applying it waits no longer than
+/// applying a rule of plain facts does, as what the commit reads is asked for
+/// beside the rest.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_to_apply_a_shape_again_than_a_rule() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let text = |value: &str| {
+        format!(
+            "(claim :k400/loud :the app.k400/loud :as any)
+             (assert (?t :k400/loud {value}) (?t :k7/v ?v) (?t :k8/v ?x))"
+        )
+    };
+    let mut waited = Vec::new();
+    for value in [
+        "{:v ?v :x ?x}",
+        "{:v ?v :many (count ?x)}",
+        "{:v ?v :rows [... (distinct ?x)]}",
+    ] {
+        let text = text(value);
+        waited.push(
+            cost_after(Before::Evaluated, &text, Names::Told, 1, true)
+                .await?
+                .trips,
+        );
+    }
+    assert_eq!(waited[1..], [waited[0]; 2], "{waited:?}");
     Ok(())
 }

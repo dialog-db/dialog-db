@@ -14,6 +14,66 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a view, and a rule with a count, a set or a list in its value, are stored and synced
+
+[#2138](https://github.com/dialog-db/dialog-db/pull/2138), for [#2041](https://github.com/dialog-db/dialog-db/issues/2041).
+
+```clj
+(assert (?list :list/card {:name ?name :many (count ?item)})
+  (?list :list/name ?name)
+  (?item :item/list ?list))
+(view/html (?list :list/page [:ul ... (distinct [:li ?title])])
+  (?list :list/name _)
+  (?item :item/list ?list)
+  (?item :item/title ?title))
+```
+
+Each was kept by the program that read it alone, and a select of it on another
+device, or by the same app before it read its text again, found nothing. Each is
+now stored as rules, and answers wherever the branch is synced, asked once or
+kept live.
+
+What this changes for you:
+
+- Applying one writes to the branch. `Applied` says `Did::Installed` for each
+  rule after `Did::Shaped`, and `Did::Uninstalled` for the one a program defines
+  again. `@name` and `(retract deduce:…)` take a view as they take any rule.
+- A page's program that selects a view it did not define draws it. The view's
+  markup is held to that page's policy. A view that fails it, or whose stored
+  form is not the rule it is stored beside, is answered whole and warned of.
+- Claim a view's relation `:as {:html any}`. One claimed `:as any` is drawn by
+  another program only where the select reads `{:html ?html}`.
+- A rule may read such a value to filter by, `(?list :list/card {:many ?m}) (?m
+  > 1)`. `ShapeError::Filtered` and `ShapeError::Stored`, which refused that,
+  are gone.
+- Two programs that each define a view of one relation, neither knowing of the
+  other's, leave both stored. Each draws its own. Any other draws the one stored
+  last, and is told of both and which to retract to keep that one alone.
+- `collection-concatenate`, one list of two, and `collection-firsts`, the first
+  value of each key of a list of pairs, are new formulas.
+- A list ordered by a tuple, `(list ?row :by [?at ?id])`, orders by its parts,
+  the first first, each as its values do: `"Eggs"` before `"Ice"` and `-4` before
+  `3`. It ordered by how the tuple is written in bytes, a shorter text before a
+  longer one. Among positions of several types, a number now stands after a
+  record of bytes and a symbol.
+- A value nested too deep for a replica to read its rule back is refused where it
+  is written.
+- `Shaped` has `stored`, `source` and `replaced`.
+
+Why: everything a document defines is stored and synced, and what a view
+is was the exception.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A view or such a rule applied before is stored
+  once its text is applied again.
+- The name a stored count, set or list is kept under, `dialog.n.f.<hash>`, is
+  made from the rule itself and no longer from its text. What an unreleased
+  build of 0.6 stored under the old names answers nothing until its text is
+  applied again.
+- An older release has neither formula. It sets a rule that needs one aside and
+  answers the rest.
+
 ### A rule is retracted whatever a peer said of it
 
 [#2144](https://github.com/dialog-db/dialog-db/pull/2144)
@@ -939,6 +999,27 @@ beside one was refused where beside the other it was accepted.
 - Nothing stored changes, and there is nothing to run. An older release reads
   such facts beside the concept as this one does, and refuses to write them.
 
+### A document whose names the analyzer knows is applied in fewer round trips
+
+[#2229](https://github.com/dialog-db/dialog-db/pull/2229), for [#2136](https://github.com/dialog-db/dialog-db/issues/2136).
+
+What applying a document reads first is asked for together: the rules that
+watch what it reads and writes, the entities it writes, and what the commit
+reads. That was done only for a document that claims a name or had one looked
+up. A host that keeps one analyzer over many documents waited for these reads
+one after another.
+
+What this changes for you:
+
+- On a device that holds nothing yet, a write and a select by a known name wait
+  for 3 round trips, where they waited for 7, and sixteen of each for 8, where
+  they waited for 13. No document waits longer.
+- A write by a name that is looked up takes one round trip less too.
+- Over a stack of three layers a document makes up to four requests more, beside
+  the others.
+
+Why: on a cold replica each round trip is a wait for the network.
+
 ### Breaking: a derived value is as new as the newest fact that contributed to it
 
 [#1885](https://github.com/dialog-db/dialog-db/pull/1885), for [#1852](https://github.com/dialog-db/dialog-db/issues/1852).
@@ -984,26 +1065,31 @@ one that had changed since.
   older release holds the same facts, and may read another of the competing
   values from them until it is upgraded.
 
-### A document whose names the analyzer knows is applied in fewer round trips
+### A sync takes about a third of the stack it took
 
-[#2229](https://github.com/dialog-db/dialog-db/pull/2229), for [#2136](https://github.com/dialog-db/dialog-db/issues/2136).
+[#2227](https://github.com/dialog-db/dialog-db/pull/2227), for [#2210](https://github.com/dialog-db/dialog-db/issues/2210).
 
-What applying a document reads first is asked for together: the rules that
-watch what it reads and writes, the entities it writes, and what the commit
-reads. That was done only for a document that claims a name or had one looked
-up. A host that keeps one analyzer over many documents waited for these reads
-one after another.
+What a merge reads is held on the heap, not on the stack of whoever polls it.
+An optimized sync that merges a layer two replicas wrote takes 351 KiB of
+stack, and a pull that merges 95.
 
 What this changes for you:
 
-- On a device that holds nothing yet, a write and a select by a known name wait
-  for 3 round trips, where they waited for 7, and sixteen of each for 8, where
-  they waited for 13. No document waits longer.
-- A write by a name that is looked up takes one round trip less too.
-- Over a stack of three layers a document makes up to four requests more, beside
-  the others.
+- A host with a small stack has more of it left for its own calls. A sync took
+  975 KiB since [#1655](https://github.com/dialog-db/dialog-db/pull/1655), 511
+  before it, and a pull that merges took 543.
+- `PersistentTree::compare_within`, `differentiate_within` and
+  `differentiate_within_with` in `dialog-search-tree`, and `screen_data`,
+  `screen_history` and `observe_revisions` in `dialog-corpus`, allocate once a
+  call. Their signatures are the same.
 
-Why: on a cold replica each round trip is a wait for the network.
+Why: the linker gives a WebAssembly module 1 MiB of stack unless its host asks
+for more, and a sync came close to that before a host had made a call of its
+own.
+
+#### Compatibility and migration
+
+Nothing stored or synced changes, and an embedder runs nothing.
 
 ### Breaking: a form with a backtick is a value, and a form is kept as a list
 
@@ -17496,9 +17582,8 @@ What this changes for you:
   before one is elected, in every premise that reads the variable on the same
   side of an `unless`. A value written out is compared with the one elected
   among the values of its type, as before.
-- On a member of a one-valued record a listing does as `(text ?v)` does there
-  until [#1310](https://github.com/dialog-db/dialog-db/issues/1310): the record
-  is elected first, and one whose member is not listed answers nothing.
+- On a member of a one-valued record a listing does as `(text ?v)` does there:
+  the record is elected among those whose member is listed.
 - A variable read so may be written into a claim that lists every one of its
   cases, also where it is read from an attribute of `any` or `keyword`.
 - A listing no value of the claim fits is refused at the check,
