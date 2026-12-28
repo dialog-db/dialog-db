@@ -225,13 +225,15 @@ async fn a_claim_taken_back<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
                 desk.reopen()?;
                 desk.quietly(NATURAL).await?;
                 let refused = desk.submit(later).await?.expect_err(&case);
-                let [Error::Overlapping(name, claims, taking_back)] = refused.as_slice() else {
+                let [Error::Overlapping(name, claims, taking_back, again)] = refused.as_slice()
+                else {
                     return Err(anyhow!("{case}: {refused:?}"));
                 };
                 let mut both = vec![NATURAL.to_string(), later.to_string()];
                 both.sort();
                 assert_eq!((name.as_str(), claims), (":k/a", &both), "{case}");
                 assert_eq!(taking_back, &vec![back.clone()], "{case}");
+                assert!(again.is_empty(), "{case}: {again:?}");
                 // It is refused, and what stands does.
                 desk.quietly("(select (?x :k/a 1))").await?;
                 if anew {
@@ -249,6 +251,94 @@ async fn a_claim_taken_back<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
                 desk.quietly(&retracting_later).await?;
             }
         }
+    }
+    Ok(())
+}
+
+/// A document kept in a file is evaluated many times: the line that takes the
+/// first claim back is no error where that claim is out already, in the session
+/// that took it out as in a later one, and the name means the other claim after
+/// each. So is a document that keeps every line it ever had.
+async fn a_document_evaluated_again<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
+    let back = taking_back(NATURAL)?;
+    for (at, later) in [INTEGER, WIDER].into_iter().enumerate() {
+        for (nth, text) in [
+            format!("{back} {later}"),
+            format!("{later} {back}"),
+            format!("{NATURAL} {back} {later}"),
+            back.clone(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            desk.reopen()?;
+            desk.quietly(NATURAL).await?;
+            for round in 0..4 {
+                let case = format!("{text}, round {round}");
+                desk.quietly(&text).await?;
+                if text == back {
+                    desk.quietly(later).await?;
+                }
+                desk.quietly(&format!("(assert (e:{at}{nth}{round} :k/a -1))"))
+                    .await
+                    .map_err(|error| error.context(case))?;
+                if round == 1 {
+                    desk.reopen()?;
+                }
+            }
+            desk.quietly(&taking_back(later)?).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A text that makes the first claim itself makes it again after a line that
+/// takes it back above it, or in an earlier text, so there the refusal says to
+/// write the line below, in the same words at each claim, and that is taken.
+/// Where no line would help it offers none.
+async fn a_document_that_keeps_the_claim<E: Writer>(mut desk: Desk<'_, E>) -> Result<()> {
+    let back = taking_back(NATURAL)?;
+    for later in [INTEGER, WIDER] {
+        let retracting_later = taking_back(later)?;
+        let said = |refused: Vec<Error>| match refused.as_slice() {
+            [Error::Overlapping(_, _, before, again), other] if other == &refused[0] => {
+                Ok((before.clone(), again.clone(), refused[0].to_string()))
+            }
+            _ => Err(anyhow!("{later}: {refused:?}")),
+        };
+        desk.reopen()?;
+        desk.quietly(NATURAL).await?;
+        for text in [
+            format!("{NATURAL} {later}"),
+            format!("{later} {NATURAL}"),
+            format!("{back} {NATURAL} {later}"),
+        ] {
+            let (before, again, words) = said(desk.submit(&text).await?.expect_err(&text))?;
+            assert!(before.is_empty(), "{text}: {before:?}");
+            assert_eq!(again, [back.clone()], "{text}");
+            assert!(
+                words.contains(&format!("below it, `{back}`, in this text")),
+                "{words}"
+            );
+        }
+        for text in [
+            format!("{NATURAL} {back} {later}"),
+            format!("{NATURAL} {later} {back}"),
+            format!("{later} {NATURAL} {back}"),
+        ] {
+            desk.quietly(&text).await?;
+            desk.quietly("(assert (e:1 :k/a -1))").await?;
+            desk.quietly(&retracting_later).await?;
+            desk.quietly(NATURAL).await?;
+        }
+        desk.quietly(&back).await?;
+        let text = format!("{NATURAL} {later}");
+        let (before, again, words) = said(desk.submit(&text).await?.expect_err(&text))?;
+        assert!(before.is_empty() && again.is_empty(), "{words}");
+        assert!(
+            words.contains("leave one of them out of this text"),
+            "{words}"
+        );
     }
     Ok(())
 }
@@ -365,6 +455,16 @@ on_both!(
     it_takes_a_claim_once_the_other_is_taken_back_on_a_filesystem_branch
 );
 on_both!(
+    a_document_evaluated_again,
+    it_takes_the_line_that_takes_a_claim_back_again_on_a_volatile_branch,
+    it_takes_the_line_that_takes_a_claim_back_again_on_a_filesystem_branch
+);
+on_both!(
+    a_document_that_keeps_the_claim,
+    it_says_where_the_line_goes_in_a_text_that_makes_the_claim_on_a_volatile_branch,
+    it_says_where_the_line_goes_in_a_text_that_makes_the_claim_on_a_filesystem_branch
+);
+on_both!(
     a_name_left_open,
     it_keeps_the_claim_of_a_name_claimed_twice_later_on_a_volatile_branch,
     it_keeps_the_claim_of_a_name_claimed_twice_later_on_a_filesystem_branch
@@ -409,6 +509,10 @@ async fn it_reads_the_claim_that_stands_on_a_replica_that_synced() -> Result<()>
         .await?;
     there.reopen()?;
     there.quietly("(assert (e:3 :k/a -3))").await?;
+    // The document that took it back is evaluated there too.
+    there
+        .quietly(&format!("{} {WIDER}", taking_back(NATURAL)?))
+        .await?;
     there.quietly(WIDER).await?;
     Ok(())
 }

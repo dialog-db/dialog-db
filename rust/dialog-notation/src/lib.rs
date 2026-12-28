@@ -483,7 +483,7 @@ impl Error {
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b) => Error::Supplants(a, b),
-            Error::Overlapping(a, b, c) => Error::Overlapping(a, b, c),
+            Error::Overlapping(a, b, c, d) => Error::Overlapping(a, b, c, d),
             Error::ClaimlessConcept(a, b, c) => Error::ClaimlessConcept(say(&a), b, c),
             Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
             Error::ByName(a, b) => Error::ByName(a, b),
@@ -906,16 +906,33 @@ fn dialog_owned(attribute: &str) -> String {
 const LISTED: usize = 8;
 
 /// What [`Error::Overlapping`] says of the claims of `name`: `claims`, and the
-/// lines that take back those that stand.
-pub(crate) fn overlapping(name: &str, claims: &[String], taking_back: &[String]) -> String {
+/// lines that take back those that stand: `before` of those claimed before the
+/// document, which may stand anywhere in it, and `again` of those it makes
+/// itself, which has them claimed anew unless the line stands below.
+pub(crate) fn overlapping(
+    name: &str,
+    claims: &[String],
+    before: &[String],
+    again: &[String],
+) -> String {
     let claims = few(claims, " and as ");
-    let instead = match taking_back.is_empty() {
-        true => String::new(),
-        false => format!(
+    let mut instead = String::new();
+    if !before.is_empty() {
+        instead += &format!(
             ", or take back what was claimed before, `{}`, in this text or in one before it",
-            few(taking_back, " ")
-        ),
-    };
+            few(before, " ")
+        );
+    }
+    if !again.is_empty() {
+        instead += &format!(
+            ", or keep the claim this text makes again and take it back below it, `{}`, in this \
+             text",
+            few(again, " ")
+        );
+    }
+    if before.is_empty() && again.is_empty() {
+        instead += ", or leave one of them out of this text";
+    }
     format!(
         "{name} is claimed as {claims}, and a value written for one can be taken for the \
          other's, so no use could say which is meant: claim one of them under another name, or \
@@ -1489,11 +1506,12 @@ pub enum Error {
     /// Claims of one name where a value written for one can be taken for
     /// another's, as `1` is a `natural` and an `integer`, so that no use could
     /// say which it is of: the name; the claims, each as a document writes it,
-    /// sorted; and, of those claimed before this document, the lines that take
-    /// them back. Claims whose types share no value stand beside each other,
-    /// and a typed use tells them apart.
-    #[error("{}", overlapping(.0, .1, .2))]
-    Overlapping(String, Vec<String>, Vec<String>),
+    /// sorted; the lines that take back those claimed before this document; and
+    /// the lines that take back those this document makes again, which do so
+    /// where they stand below the claim. Claims whose types share no value stand
+    /// beside each other, and a typed use tells them apart.
+    #[error("{}", overlapping(.0, .1, .2, .3))]
+    Overlapping(String, Vec<String>, Vec<String>, Vec<String>),
     /// A retraction, by its entity, of one of several rules a form before
     /// it in the same text stands for, as a macro's that concludes two
     /// concepts: the rule and the relation it derives. A form of a text is

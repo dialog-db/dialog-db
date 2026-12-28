@@ -37,17 +37,20 @@ What this changes for you:
 - So is a claim of the same attribute as before under another type that shares
   values with the first, `:as natural` and later `:as integer`. To change a type,
   take the first claim back. The refusal says how: `(retract claim:…)`, in the
-  same document, before or after the new claim, or in an earlier one.
+  same document, before or after the new claim, or in an earlier one. A
+  document that still makes the first claim has the line below that claim, which
+  the refusal says. The line may stay in the document: it is no error where the
+  claim is out already.
 - Claims whose types share no value, `text` and `natural`, stand beside each other
   as before.
-- Claims that only the database holds refuse nothing, since a peer may have made
-  them. A document that claims such a name is evaluated, with a warning in
+- A claim is not refused for one that only the database holds, since a peer may
+  have made it. A document that claims such a name is evaluated, with a warning in
   `DocumentReport::diagnostics` that names the other claim and the line that
   takes it back. It waits for no round trip more.
 - What was compiled keeps the claim it was compiled with, and nothing stored is
   rewritten or refused: a replica that holds two such claims reads both, as
   before.
-- `Error::Overlapping(name, claims, taking_back)` is new, `overlapping` where
+- `Error::Overlapping(name, claims, taking_back, again)` is new, `overlapping` where
   refusals are named. It takes over from `Error::Supplants` where neither claim is
   a concept's. `Error::Supplants(claim, relation)` is for a claim that would take
   the place of a concept's, and has lost its third field, which said so.

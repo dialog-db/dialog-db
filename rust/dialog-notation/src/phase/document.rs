@@ -18,7 +18,7 @@ use crate::written::{Path, Segment};
 
 use super::claim::{
     Cardinality, Claim, Concept, Defined, Derivation, Relations, Type, attribute_shape, misnamed,
-    misspelled,
+    misspelled, overlaps,
 };
 use super::expand::{Expanded, Walk, Words, owned, placed, several};
 use super::resolve::Judged;
@@ -501,6 +501,33 @@ fn declare_with(
             }
         }
     }
+    // A claim that a later line of the document takes back, and none claims again
+    // after that, gives way to one it could not stand beside: a document may
+    // keep every line it ever had.
+    let taken: Vec<(usize, String)> = trees
+        .iter()
+        .enumerate()
+        .filter_map(|(at, tree)| Some((at, retracted_claim(tree)?)))
+        .collect();
+    let goes = |at: usize, claim: &Claim| {
+        let of = claim.refers();
+        let last = taken.iter().filter(|(_, taken)| *taken == of);
+        let last = last.map(|(at, _)| *at).max();
+        let again = |last: usize| {
+            read.iter()
+                .any(|(other, claim)| *other > last && claim.refers() == of)
+        };
+        last.is_some_and(|last| last > at && !again(last))
+    };
+    let gives_way = |(at, claim): &(usize, Claim)| {
+        goes(*at, claim)
+            && read.iter().any(|(other, beside)| {
+                super::claim::bare(&beside.name) == super::claim::bare(&claim.name)
+                    && overlaps(&beside.value, &claim.value)
+                    && !goes(*other, beside)
+            })
+    };
+    let (gone, read): (Vec<_>, Vec<_>) = read.iter().cloned().partition(gives_way);
     // Each claim is held against every other the document has of its name, and
     // refused alike wherever it stands. A name two of them leave open means
     // neither.
@@ -517,7 +544,7 @@ fn declare_with(
     let mut conflicts = BTreeSet::new();
     for (at, claim) in &read {
         let beside = &named[super::claim::bare(&claim.name)];
-        if let Some(error) = relations.conflicting(claim, beside) {
+        if let Some(error) = relations.conflicting(claim, beside, &retracted) {
             conflicts.insert(*at);
             refused.push((*at, (Vec::new(), error)));
         }
@@ -531,6 +558,9 @@ fn declare_with(
             relations.declare(claim);
         }
     }
+    // The name means none of them, and the form is a declaration still.
+    declared.extend(gone);
+    declared.sort_by_key(|(at, _)| *at);
     // What each concept or view declares: the claim it expands to, typed by
     // its body, or, with no `:the`, the claim of its name and signature
     // already declared. A concept may read one written after it, which
@@ -703,7 +733,7 @@ fn infer(
             match Relations::own(claim) {
                 Ok(declared) => {
                     relations.succeed(&declared, &retracted);
-                    match relations.conflicting(&declared, &[]) {
+                    match relations.conflicting(&declared, &[], &retracted) {
                         Some(error) => refused.push((*at, (vec![Segment::Item(0)], error))),
                         None => relations.declare(declared),
                     }

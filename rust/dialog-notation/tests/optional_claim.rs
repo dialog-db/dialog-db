@@ -377,7 +377,7 @@ async fn a_stored_rule_that_reads_a_member_plainly_still_answers() -> Result<()>
     // optional, by the line it is told.
     let anew = claim("(option text)");
     let error = refusal(&mut other, &anew).await?;
-    let Error::Overlapping(_, _, taking_back) = &error else {
+    let Error::Overlapping(_, _, taking_back, _) = &error else {
         anyhow::bail!("{error}");
     };
     other

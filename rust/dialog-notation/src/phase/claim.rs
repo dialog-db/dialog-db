@@ -2272,7 +2272,18 @@ impl Relations {
     /// or one of `beside`, those its document declares of the name. The claims
     /// are named sorted, so the refusal is the same whichever of them came
     /// first.
-    pub(crate) fn conflicting(&self, claim: &Claim, beside: &[Claim]) -> Option<crate::Error> {
+    ///
+    /// Of those that stand, a claim made before the document is taken back by a
+    /// line anywhere in it. One the document makes again stands after such a line
+    /// unless the line is below it, which is said of it apart; so is a claim that
+    /// one of `retracted`, the entities the document retracts, takes back above
+    /// where it is made.
+    pub(crate) fn conflicting(
+        &self,
+        claim: &Claim,
+        beside: &[Claim],
+        retracted: &BTreeSet<String>,
+    ) -> Option<crate::Error> {
         if let Some(known) = self.supplanted(claim) {
             return Some(crate::Error::Supplants(
                 claim.spelled().to_string(),
@@ -2283,7 +2294,21 @@ impl Relations {
         if held.is_empty() && beside.is_empty() {
             return None;
         }
-        let taking_back: BTreeSet<String> = held.iter().map(|held| held.taking_back()).collect();
+        let stands = |claim: &Claim| {
+            let mut known = self.claims.get(&claim.name).into_iter().flatten();
+            retracted.contains(&claim.refers()) || known.any(|known| known.is_again(claim))
+        };
+        let written: Vec<&Claim> = beside.iter().copied().chain([claim]).collect();
+        let again: BTreeSet<String> = written
+            .iter()
+            .filter(|claim| stands(claim))
+            .map(|claim| claim.taking_back())
+            .collect();
+        let before: BTreeSet<String> = held
+            .iter()
+            .filter(|held| !written.iter().any(|claim| held.is_again(claim)))
+            .map(|held| held.taking_back())
+            .collect();
         let lines: BTreeSet<String> = held
             .into_iter()
             .chain(beside)
@@ -2293,7 +2318,8 @@ impl Relations {
         Some(crate::Error::Overlapping(
             format!(":{}", bare(&claim.name)),
             lines.into_iter().collect(),
-            taking_back.into_iter().collect(),
+            before.into_iter().collect(),
+            again.into_iter().collect(),
         ))
     }
 
