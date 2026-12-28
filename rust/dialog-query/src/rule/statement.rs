@@ -77,8 +77,7 @@ pub fn name_attr() -> CorpusRelation {
 
 /// The `dialog.rule/trigger` attribute: the attribute an inductive rule
 /// written as an effect fires on, by its identifier, a symbol, beside its
-/// body, which holds it too. A writer finds an effect to revoke by it
-/// and the name beside it. An effect that needs two commands is under each
+/// body, which holds it too. An effect is listed by it. An effect that needs two commands is under each
 /// of them ([`InductiveRule::triggers`]).
 pub fn trigger_attr() -> CorpusRelation {
     static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/trigger").into());
@@ -114,6 +113,28 @@ pub fn derives_attr() -> CorpusRelation {
 pub fn operator_attr() -> CorpusRelation {
     static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/operator").into());
     THE.clone()
+}
+
+/// The attributes a stored rule is found by: what a deduction derives, what an
+/// effect reads, and the operator of a rule about syntax. Each kind is found by
+/// one of them.
+pub fn finding_attrs() -> [CorpusRelation; 3] {
+    [derives_attr(), on_attr(), operator_attr()]
+}
+
+/// The attributes a stored rule is indexed by: every fact a rule is stored as
+/// but its body. A document's `(uninstall rule:…)` takes these alone. The body
+/// stays to be read, and no read, dispatch or compile comes to it.
+pub fn index_attrs() -> [CorpusRelation; 7] {
+    [
+        conclusion_attr(),
+        derives_attr(),
+        reads_attr(),
+        induces_attr(),
+        on_attr(),
+        trigger_attr(),
+        operator_attr(),
+    ]
 }
 
 /// The `dialog.rule/quarantined` attribute: a rule the program analysis
@@ -402,7 +423,7 @@ pub fn head_entities(concept: &crate::ConceptDescriptor) -> BTreeSet<Entity> {
         .collect()
 }
 
-/// What a revoke finds an inductive rule by, where it is written with a
+/// What an inductive rule is listed by, where it is written with a
 /// trigger: the values of its `dialog.rule/trigger`, symbols
 /// ([`InductiveRule::triggers`]).
 fn triggers(rule: &InductiveRule) -> impl Iterator<Item = Value> {
@@ -420,7 +441,7 @@ fn triggers(rule: &InductiveRule) -> impl Iterator<Item = Value> {
 
 /// One fact of a rule's storage (`dialog.rule/source` and the indexes
 /// beside it, [`dialog_corpus::tree::RULE_STORAGE`]), written as the
-/// engine's own ([`Update::record`]): what an upgrade or a `(retract
+/// engine's own ([`Update::record`]): what an upgrade or an `(uninstall
 /// rule:…)` withdraws one fact at a time, having read it from a branch.
 /// A fact of a rule's source map
 /// ([`dialog_corpus::tree::SOURCE_STORAGE`]) is withdrawn as the engine's

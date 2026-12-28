@@ -10,7 +10,7 @@
 //!
 //! See `notes/attribute-heads.md`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::iter;
 
 use super::rename::{Rename, fresh_name, rename_premises, rename_term, variables};
@@ -38,6 +38,26 @@ pub struct Head {
     /// The source rule concluding the attribute concept of `field`,
     /// its body's variables renamed onto that concept's operands.
     pub rule: DeductiveRule,
+}
+
+/// Whether `premise` binds a variable to a value that may be missing: an
+/// attribute or a field read where it may be, or a member of a record.
+fn may_leave_missing(premise: &Premise) -> bool {
+    let Premise::Assert(_) = premise else {
+        return false;
+    };
+    let (schema, params) = (premise.schema(), premise.parameters());
+    schema.iter().any(|(slot, field)| match params.slot(slot) {
+        Some((_, Some(pattern))) => {
+            let mut members = HashSet::new();
+            pattern.optional_members(&mut members);
+            !members.is_empty()
+        }
+        Some((param, None)) => {
+            param.name().is_some() && field.content_type().is_some_and(Kind::is_optional)
+        }
+        None => false,
+    })
 }
 
 impl DeductiveRule {
@@ -77,7 +97,9 @@ impl DeductiveRule {
     /// them. It is so where every write is of variables, each operand one of
     /// its own, and none may be missing: a constant, an operand written
     /// twice, an optional value and a fold each add to the head's body what
-    /// the rule was never asked.
+    /// the rule was never asked. A body that reads what may be missing is
+    /// asked too: a head requires fewer variables than the rule does, and
+    /// what is required decides there what is present.
     pub(super) fn splits_by_renaming(&self) -> bool {
         self.is_attribute_headed()
             || self.reduce().is_empty()
@@ -87,6 +109,7 @@ impl DeductiveRule {
                         .iter()
                         .all(|write| !write.optional && write.has_operands_of_its_own())
                 })
+                && !self.analysis().premises().any(may_leave_missing)
     }
 
     /// This rule split into one rule per head attribute.
@@ -559,6 +582,71 @@ mod tests {
             matches!(refused, Err(TypeError::TypeInference { .. })),
             "{refused:?}"
         );
+        Ok(())
+    }
+
+    /// A variable a head requires is present through an `==`, whether it is
+    /// written as a value, as an entity or as a key: a rule of two writes
+    /// compiles where the rule of each does, and has both heads. With no `==`
+    /// the variable may be missing, and each is refused.
+    #[dialog_common::test]
+    fn it_requires_an_entity_and_a_key_as_it_does_a_value() -> anyhow::Result<()> {
+        use serde_json::{Value as Json, from_value, json};
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let write = |the: &str, of: &str, is: &str| {
+            json!({
+                "attribute": { "the": the, "cardinality": "many" }, "of": var(of), "is": var(is)
+            })
+        };
+        let entry = json!({
+            "attribute": {
+                "the": { "domain": "out.d", "keyed": "dictionary" }, "cardinality": "one"
+            },
+            "of": var("p"), "is": var("t"), "key": var("k")
+        });
+        let compile =
+            |deduce: &[&Json], tied: Option<&str>| {
+                let mut when = vec![
+                    json!({
+                        "assert": { "the": { "symbol:": "doc/title" }, "cardinality": "many" },
+                        "where": { "of": var("p"), "is": var("t") }
+                    }),
+                    json!({
+                        "assert": {
+                            "the": { "symbol:": "doc/a0" }, "cardinality": "many", "optional": true
+                        },
+                        "where": { "of": var("p"), "is": var("k") }
+                    }),
+                ];
+                when.extend(tied.map(
+                    |to| json!({ "assert": "==", "where": { "this": var("k"), "is": var(to) } }),
+                ));
+                from_value::<DeduceDescriptor>(json!({ "deduce": deduce, "when": when }))
+                    .map(|rule| rule.compile())
+            };
+        let title = write("out/f0", "p", "t");
+        let (value, entity) = (write("out/f0", "p", "k"), write("out/f1", "k", "p"));
+        for deduce in [
+            vec![&title, &value],
+            vec![&title, &entity],
+            vec![&value, &entity],
+            vec![&title, &entry],
+            vec![&value],
+            vec![&entity],
+            vec![&entry],
+        ] {
+            for tied in ["k", "m"] {
+                let rule = compile(&deduce, Some(tied))??;
+                assert_eq!(rule.heads()?.len(), deduce.len(), "{deduce:?} {tied}");
+            }
+            let refused = compile(&deduce, None)?;
+            assert!(
+                matches!(refused, Err(TypeError::RequiredHeadFromOptional { .. })),
+                "{deduce:?}: {refused:?}"
+            );
+        }
+        // Its heads are asked for, though each write is of its own variables.
+        assert!(!compile(&[&title, &entity], Some("k"))??.splits_by_renaming());
         Ok(())
     }
 

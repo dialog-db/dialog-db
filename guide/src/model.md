@@ -1,6 +1,6 @@
 # The Data Model
 
-The chapters so far followed one fact down to bytes and across to another device. This chapter and the ones after it go the other way. They build the grocery list as an app, one idea at a time, and each idea is there because the app needs it: the data first, then commands that change it, a view that shows it, Alice on her laptop, and what a second writer asks of the data.
+The chapters so far followed one fact down to bytes and across to another device. This chapter and the ones after it go the other way. They build the grocery list as an app, one idea at a time, and each idea is there because the app needs it: the data and the questions asked of it first, then commands that change it, a view that shows it, Alice on her laptop, and what a second writer asks of the data.
 
 Everything is written in Dialog's notation, which is text an app hands to Dialog. Each example on this page is run by a test, and each answer shown is what the test sees.
 
@@ -146,7 +146,7 @@ Here the second assert added a value and replaced none. Without the star the sam
 (retract (item:2 :grocery/tag* "baking"))
 ```
 
-The eggs are for breakfast only again.
+The eggs are for breakfast only again. A retraction without the star takes a value back only where it is the last one. `(retract (item:2 :grocery/tag "breakfast"))` would have taken nothing while baking was the last tag, and the report of what the text did would have said so.
 
 ## An entity as a value
 
@@ -345,9 +345,9 @@ The whole data model is eight claims and three rules:
 
 Five relations are written and three are derived, and a reader cannot tell which is which from a question. That is the point of the split. What is stored is only what somebody decided: a name, a shop, that something is in the basket. Everything that follows from those decisions is a rule, so it cannot fall out of step with them.
 
-The rules are data as well. Each is stored as facts in the same tree as the groceries (see [Queries](./queries.md#rules)), and travels with them when the repository syncs.
+The claims and the rules are data as well. Each is stored as facts in the same tree as the groceries (see [Queries](./queries.md#rules) and [Definitions](./definitions.md#bobs-list)), and travels with them when the repository syncs. A text Bob writes tomorrow can say `:grocery/name` without claiming it again, since the name is looked up among the stored claims.
 
-So far every change was a line Bob typed. An app does not type. The next chapter gives it a way to ask for a change.
+The next chapter stays with the questions: what one can say, and what Dialog does to answer it. After that the list gets what it still lacks. So far every change was a line Bob typed, and an app does not type. [Commands and Effects](./commands.md) gives it a way to ask for a change.
 
 ## The forms so far
 

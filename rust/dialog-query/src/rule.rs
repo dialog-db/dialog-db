@@ -61,6 +61,8 @@ pub mod source;
 pub mod statement;
 /// Type inference over a rule's premises.
 pub mod types;
+/// What the layer two optional reads share may be.
+pub mod unsettled;
 /// What a rule says that its author all but certainly did not mean.
 pub mod warning;
 /// When trait and tuple implementations.
@@ -822,6 +824,9 @@ fn compile_rule_as<T: Compile>(
     // surfaces unsatisfiable premises (e.g. a formula whose
     // required input is never bound) as a planning error.
     let binds = Planner::binds(&analysis.premises, &analysis.types)?;
+    if spelling == Spelling::Stored {
+        unsettled::check(&analysis.premises, &analysis.types)?;
+    }
 
     // Verify that every conclusion parameter is derived by one of
     // the premises; otherwise the rule could never fully bind its

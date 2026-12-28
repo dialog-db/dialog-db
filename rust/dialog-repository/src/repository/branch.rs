@@ -164,6 +164,10 @@ mod cycle_growth_tests;
 #[cfg(test)]
 mod cycle_pick_tests;
 #[cfg(test)]
+mod cycle_type_tests;
+#[cfg(test)]
+mod cycle_way_tests;
+#[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
 mod derived_standing_tests;
@@ -241,6 +245,8 @@ mod optional_layer_tests;
 mod other_attribute_tests;
 #[cfg(test)]
 mod overlay_standing_tests;
+#[cfg(test)]
+mod own_field_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
@@ -328,6 +334,8 @@ mod subscribe_rule_tests;
 mod supplied_tests;
 #[cfg(test)]
 mod syntax_rule_tests;
+#[cfg(test)]
+mod tied_beyond_floats_tests;
 #[cfg(test)]
 mod twin_tests;
 #[cfg(test)]

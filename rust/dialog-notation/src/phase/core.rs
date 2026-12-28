@@ -254,7 +254,7 @@ impl Core {
 
     /// The write made once `tree`, applying the word of `kind`, is: its
     /// fact, then its attributes, each a keyword and its value. `None`
-    /// where it writes no fact, as `(retract rule:…)`.
+    /// where it writes no fact, as `(retract list:home)`.
     fn write(kind: Kind, tree: &Syntax) -> Result<Option<Core>, Refusal> {
         let named = tree
             .operand()
