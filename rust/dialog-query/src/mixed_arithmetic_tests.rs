@@ -176,6 +176,14 @@ const CASES: &[Case] = &[
         [(4.5, None), (2.0, None), (2.0, NATURAL)],
         false,
     ),
+    // Two that are none make a whole number all the same.
+    ("math/sum", [(1.5, None), (0.5, None), (2.0, NATURAL)], true),
+    ("math/sum", [(1.5, None), (0.5, None), (2.0, EIGHT)], true),
+    (
+        "math/product",
+        [(1.5, None), (2.0, None), (3.0, NATURAL)],
+        true,
+    ),
     // One operand is read as a whole number: the other is not made one.
     (
         "math/sum",
@@ -319,6 +327,98 @@ async fn it_converts_no_operand_to_the_type_beside_it() -> anyhow::Result<()> {
         }
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    Ok(())
+}
+
+/// What a head reads of a computed number is what its type reads of it, sized
+/// or not, and no operand is of that type for it (#2297): 1.5 and 0.5 make
+/// the natural 2, and 1.5 and 2 make 3.5, which a natural reads as 3.
+#[dialog_common::test]
+async fn it_reads_a_computed_number_as_the_head_does() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let natural = |number| Some(Value::UnsignedInt(number));
+    let integer = |number| Some(Value::SignedInt(number));
+    for (formula, second, a, b, naturals, integers) in [
+        ("math/sum", "with", 1.5, 0.5, natural(2), integer(2)),
+        ("math/sum", "with", 1.5, 2.0, natural(3), integer(3)),
+        ("math/sum", "with", 1.0, 2.0, natural(3), integer(3)),
+        ("math/sum", "with", -1.5, 0.25, None, integer(-2)),
+        ("math/product", "times", 1.5, 2.0, natural(3), integer(3)),
+        ("math/product", "times", 1.5, 1.5, natural(2), integer(2)),
+        ("math/quotient", "by", 4.5, 1.5, natural(3), integer(3)),
+        ("math/quotient", "by", 7.0, 2.0, natural(3), integer(3)),
+    ] {
+        let who = Entity::new()?;
+        branch
+            .transaction()
+            .assert(statement("cell/a", &who, Value::Float(a))?)
+            .assert(statement("cell/b", &who, Value::Float(b))?)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        for kind in [None, Some("number:")] {
+            let read = |the: &str, name: &str| {
+                let mut field = json!({ "the": the, "cardinality": "many" });
+                if let Some(kind) = kind {
+                    field["as"] = kind.into();
+                }
+                json!({
+                    "assert": { "with": { "v": field } },
+                    "where": { "this": var("this"), "v": var(name) }
+                })
+            };
+            let premises = [
+                read("cell/a", "a"),
+                read("cell/b", "b"),
+                json!({
+                    "assert": formula,
+                    "where": { "of": var("a"), second: var("b"), "is": var("r") }
+                }),
+            ];
+            for (head, expected) in [
+                ("natural:", &naturals),
+                ("natural:8", &naturals),
+                ("integer:", &integers),
+                ("integer:16", &integers),
+            ] {
+                let field = json!({ "the": "cell/made", "as": head });
+                for order in orders(&premises) {
+                    let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                        "deduce": { "with": { "r": field } },
+                        "when": order
+                    }))?;
+                    let mut registry = RuleRegistry::new();
+                    registry.register(rule.compile()?)?;
+                    let source = TestEnv::new(&branch, &operator, registry);
+                    // Asked for the number too, which finds the row it reads.
+                    for asked in [None, expected.clone()] {
+                        let mut terms = Parameters::new();
+                        terms.insert("this".into(), Term::Constant(Value::Entity(who.clone())));
+                        terms.insert(
+                            "r".into(),
+                            asked.clone().map_or_else(|| Term::var("r"), Term::Constant),
+                        );
+                        let rows = ConceptQuery {
+                            terms,
+                            predicate: serde_json::from_value(json!({ "with": { "r": field } }))?,
+                        }
+                        .evaluate(Match::new().seed(), &source)
+                        .try_vec()
+                        .await?;
+                        let place = format!("{formula} of {a}, {b} as {kind:?} into {head}");
+                        assert_eq!(rows.len(), usize::from(expected.is_some()), "{place}");
+                        if let (None, Some(row)) = (&asked, rows.first()) {
+                            let made = row.lookup(&Term::<Any>::var("r"))?.content()?;
+                            assert_eq!(Some(&made), expected.as_ref(), "{place}");
+                        }
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 

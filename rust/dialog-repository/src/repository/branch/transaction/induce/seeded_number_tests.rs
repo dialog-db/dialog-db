@@ -707,16 +707,19 @@ async fn it_writes_a_number_two_reads_agree_on_into_a_sized_field_whichever_comm
 }
 
 /// An effect whose head is a whole number and that computes it of two numbers
-/// of any type sends the sum of two whole ones, and nothing of a fraction: it
-/// does not cut one off first (#1992). The same whichever commit the rows came
-/// in and in every order of the premises.
+/// of any type sends what the head reads their sum as, sized or not, and cuts
+/// no fraction off before (#1992, #2297). The same whichever commit the rows
+/// came in and wherever the premises begin.
 #[dialog_common::test]
 async fn it_sends_no_sum_of_numbers_cut_to_the_type_it_writes() -> Result<()> {
     let typed = |name: &str| json!({ "?": { "name": name } });
     for (head, first, second, expected) in [
-        ("natural:", 1.5, 0.5, None),
-        ("integer:", 1.5, 0.5, None),
-        ("natural:", 1.0, 0.5, None),
+        ("natural:", 1.5, 0.5, Some(Value::UnsignedInt(2))),
+        ("natural:8", 1.5, 0.5, Some(Value::UnsignedInt(2))),
+        ("integer:", 1.5, 0.5, Some(Value::SignedInt(2))),
+        ("natural:", 1.5, 2.0, Some(Value::UnsignedInt(3))),
+        ("natural:8", 1.5, 2.0, Some(Value::UnsignedInt(3))),
+        ("natural:", -1.5, 0.5, None),
         ("natural:", 1.0, 1.0, Some(Value::UnsignedInt(2))),
         ("integer:", 1.0, 1.0, Some(Value::SignedInt(2))),
         ("natural:8", 1.0, 1.0, Some(Value::UnsignedInt(2))),

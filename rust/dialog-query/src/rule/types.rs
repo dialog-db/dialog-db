@@ -643,9 +643,12 @@ impl TypeEnv {
         for (name, var_id) in ctx.named_vars() {
             by_name.insert(name.clone(), Self::resolve(&ctx, *var_id));
         }
-        concluded.retain(|field, _| {
+        concluded.retain(|field, kind| {
             let held = by_name.get(field).map(Kind::primitive_part);
-            held.is_some_and(|held| held.intersect(Primitive::NUMBERS).is_some())
+            let numbers = held.and_then(|held| held.intersect(Primitive::NUMBERS));
+            // One the body holds in the head's own type is read already.
+            let own = kind.sized_view().is_none() && Self::whole(kind);
+            numbers.is_some_and(|numbers| !(own && kind.primitive_part().includes(numbers)))
         });
 
         // Dead optionality: declared optional, inferred required.
@@ -1136,8 +1139,8 @@ impl TypeEnv {
     ///
     /// An operand the premises read in one number type keeps it, as a
     /// formula computes with the numbers as they are read. One still open
-    /// is of the type of the others, or else of that a read of the result
-    /// asks for. A result is of the widest type among the operands, met by
+    /// is of the type of the others, and else is left open: a read of the
+    /// result says nothing of it. A result is of the widest type among the operands, met by
     /// value with a read of it: a natural sum read as a float is a natural.
     ///
     /// Each round works out what every scheme says from the same types and
@@ -1296,22 +1299,10 @@ impl TypeEnv {
                 }
                 _ => kind,
             },
-            // No operand is of one type yet: a read of the result says
-            // which, where the numbers written in may be of it.
-            None => scheme
-                .results
-                .iter()
-                .map(|var| Self::held(ctx, *var).without_interval())
-                .filter(|kind| Self::number(kind).is_some())
-                .filter_map(|kind| kind.intersect(&Kind::from(open)))
-                .reduce(|a, b| a.meet_values(&b).unwrap_or(a))
-                // How far a sized result goes says nothing of what it is
-                // made of: `300 - 299` is a `natural:8`.
-                .map(|kind| match (kind.sized_view(), Self::number(&kind)) {
-                    (Some(_), Some(number)) => Kind::from(number),
-                    _ => kind,
-                })
-                .unwrap_or_else(|| Kind::from(open)),
+            // No operand is of one type. What the result is read as, by a
+            // premise or by the head, says nothing of them: two numbers that
+            // are no naturals, 1.5 and 0.5, make one (#2297).
+            None => Kind::from(open),
         };
         let mut proposed: Vec<(VarId, Kind)> = Vec::new();
         let open_one = |var: &VarId| Self::number(&Self::held(ctx, *var)).is_none();
@@ -1718,16 +1709,24 @@ impl TypeEnv {
     /// `decimals`, one read through another type that holds fractions and
     /// shares a number type with it ([`Self::read_through`]). One that shares
     /// none is refused ([`InferenceError::Conflict`]).
+    ///
+    /// Of `natural:` or `integer:`, and with `decimals` of a decimal of so
+    /// many places, one that a formula makes or takes: its other numbers are
+    /// not of that type for it, so what it makes may be a fraction, which the
+    /// head reads as it does any other.
     fn concluded_apart(
         premises: &[Premise],
         head: &[(String, Kind)],
         decimals: bool,
     ) -> BTreeMap<String, Kind> {
         let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
+        let computed = Self::computed_with(premises);
         for (field, declared) in head {
             // One written into two fields is read through both types.
             let kind = declared.clone().required();
-            if kind.sized_view().is_none() && !(decimals && Self::reads_fractions_as_others(&kind))
+            if kind.sized_view().is_none()
+                && !((decimals || !computed.is_empty() && Self::whole(&kind))
+                    && Self::reads_fractions_as_others(&kind))
             {
                 continue;
             }
@@ -1760,6 +1759,12 @@ impl TypeEnv {
                 names.insert(name);
             }
             if kind.sized_view().is_none() {
+                if names.iter().any(|name| computed.contains(*name)) {
+                    return true;
+                }
+                if !decimals {
+                    return false;
+                }
                 return Self::read_through(premises, &names).iter().any(|way| {
                     let way = way.primitive_part();
                     let fractions =
@@ -1785,6 +1790,26 @@ impl TypeEnv {
             mentions != 1 || !read || sized || fractional
         });
         concluded
+    }
+
+    /// Whether `kind` holds whole numbers alone.
+    fn whole(kind: &Kind) -> bool {
+        Primitive::singleton(ValueType::UnsignedInt)
+            .union(Primitive::singleton(ValueType::SignedInt))
+            .includes(kind.primitive_part())
+    }
+
+    /// The variables a formula of `premises` takes or makes.
+    fn computed_with(premises: &[Premise]) -> HashSet<String> {
+        let mut computed = HashSet::new();
+        for premise in premises {
+            if let Premise::Assert(Proposition::Formula(formula)) = premise {
+                let terms = formula.parameters();
+                let names = terms.iter().filter_map(|(_, term)| term.name());
+                computed.extend(names.map(str::to_string));
+            }
+        }
+        computed
     }
 
     /// Whether `kind`, a number type with no sized view, reads some fraction as

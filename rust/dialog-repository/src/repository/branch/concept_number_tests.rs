@@ -738,9 +738,10 @@ async fn it_tells_a_subscription_of_a_number_read_down() -> Result<()> {
     Ok(())
 }
 
-/// A rule that sums two numbers of any type into a natural concludes the sum
-/// of two whole ones, and nothing of a fraction (#1992); a subscription is
-/// told as the numbers change, and a fresh read answers the same.
+/// A rule that sums two numbers of any type into a natural concludes what a
+/// natural reads their sum as, and makes neither of them one first (#1992,
+/// #2297); a subscription is told as the numbers change, and a fresh read
+/// answers the same.
 #[dialog_common::test]
 async fn it_follows_a_sum_of_numbers_its_head_does_not_convert() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -779,11 +780,11 @@ async fn it_follows_a_sum_of_numbers_its_head_does_not_convert() -> Result<()> {
     };
     let mut kept = branch.subscribe(asking()?);
     for (first, second, expected) in [
-        (1.5, 0.5, None),
-        (1.0, 1.0, Some(2)),
-        (1.0, 1.5, None),
-        (2.0, 1.0, Some(3)),
-        (2.5, 0.5, None),
+        (1.5, 0.5, Some(2)),
+        (1.0, 2.0, Some(3)),
+        (1.0, 0.5, Some(1)),
+        (-1.5, 0.5, None),
+        (2.5, 2.25, Some(4)),
     ] {
         let mut facts = Vec::new();
         for (the, is) in [("pair/first", first), ("pair/second", second)] {

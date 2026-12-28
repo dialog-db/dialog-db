@@ -304,12 +304,11 @@ fn it_refuses_a_float_into_an_integer_head_until_rounded() {
     );
 }
 
-/// A number the body leaves open (read through a field with no
-/// declared type, stepped by a polymorphic literal) is narrowed by the head:
-/// a natural head makes it a natural, so the scan feeding it reads
-/// naturals, and the rule compiles.
+/// A number the body leaves open (read through a field with no declared type,
+/// stepped by a polymorphic literal) stays open under a natural head: the
+/// rule compiles, and what the sum makes is read through the head (#2297).
 #[dialog_common::test]
-fn it_narrows_an_open_number_from_the_head() {
+fn it_leaves_an_open_number_open_under_a_typed_head() {
     let descriptor: InductiveRuleDescriptor = serde_json::from_value(json!({
         "assert!": {
             "with": { "count": { "the": "counter/count", "as": "natural:" } }
@@ -341,27 +340,19 @@ fn it_narrows_an_open_number_from_the_head() {
     .expect("descriptor parses");
     let rule = descriptor
         .compile()
-        .expect("the head narrows the open number");
-    assert_eq!(
-        inferred(&rule, "count"),
-        Primitive::singleton(ValueType::UnsignedInt)
-    );
-    // The sum shares one type, so the operand (renamed in the rule's
-    // canonical form) narrows with the result: every number the body
-    // binds is a natural.
-    let numbers: Vec<(String, Primitive)> = rule
-        .analysis()
-        .types
+        .expect("the head reads the open number");
+    let types = &rule.analysis().types;
+    let numbers: Vec<(String, Primitive)> = types
         .iter()
         .map(|(name, kind)| (name.clone(), kind.clone().required().primitive_part()))
         .filter(|(_, membership)| membership.intersect(Primitive::NUMERIC) == Some(*membership))
         .collect();
     assert_eq!(numbers.len(), 2, "the operand and the result: {numbers:?}");
     for (name, membership) in numbers {
-        assert_eq!(
-            membership,
-            Primitive::singleton(ValueType::UnsignedInt),
-            "?{name} is a natural"
-        );
+        assert_eq!(membership, Primitive::NUMERIC, "?{name} is any number");
     }
+    let count = types
+        .concluded_as("count")
+        .map(|kind| kind.primitive_part());
+    assert_eq!(count, Some(Primitive::singleton(ValueType::UnsignedInt)));
 }
