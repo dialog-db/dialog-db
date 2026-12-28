@@ -762,20 +762,20 @@ async fn it_stores_a_claim_beside_what_the_commit_reads() -> Result<()> {
 }
 
 /// A rule this replica knows to be uninstalled is written again by the text
-/// that defines it, and the text waits for no more than where the rule is
-/// stored: whether it is found is read beside the rest.
+/// that defines it, and the text waits no longer than it did when every
+/// definition was written each time (d1cfad063: 4 and 7).
 #[tokio::test(start_paused = true)]
-async fn it_writes_an_uninstalled_rule_again_in_the_trips_of_a_stored_one() -> Result<()> {
+async fn it_writes_an_uninstalled_rule_again_and_waits_no_longer() -> Result<()> {
     let _alone = simulation::counting().await;
     for name in ["described claims, a rule", "claims, a rule"] {
         let table = storing();
         let row = table.iter().find(|row| row.0 == name).context("the row")?;
-        for (at, layers) in [1, 3].into_iter().enumerate() {
+        for (layers, trips) in [(1, 4), (3, 7)] {
             let cost =
                 cost_after(Before::Uninstalled, &row.1, Names::Stored, layers, false).await?;
             // Seen with `--nocapture`.
             println!("{layers} layers, uninstalled, {name}: {cost:?}");
-            assert_eq!(cost.trips, row.2[at][2], "{layers} layers, {name}");
+            assert_eq!(cost.trips, trips, "{layers} layers, {name}");
         }
     }
     let text = claim(500) + RULE;
