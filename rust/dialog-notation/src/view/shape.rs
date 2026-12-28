@@ -39,7 +39,7 @@ use super::lower::{Hole, Level, Line};
 use super::mount::{Chain, Edit, Holes, Path, RowKey};
 use super::plan::{Condition, Layer, Layered, Why};
 use crate::Error;
-use crate::primitive::{IN, OPTIONAL};
+use crate::primitive::{DISTINCT, FOLDS, IN, LIST, OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 
 mod said;
@@ -164,6 +164,18 @@ pub enum ShapeError {
          spread writes no key of its own"
     )]
     Malformed(String),
+    /// A fold where nothing works it out: as a row, `[... (distinct
+    /// (count ?t))]`, or where a member holds a fold it does not gather
+    /// ([`spread::Gather`]).
+    #[error("{fold} is not worked out in this place: {}", worked_out(fold, word, *concluded))]
+    Folded {
+        /// The fold, as it is written.
+        fold: String,
+        /// Its word.
+        word: String,
+        /// Whether a rule of its own concludes it.
+        concluded: bool,
+    },
     /// A value the root shows that its subject does not determine: one
     /// subject would have several. The message names only what a head
     /// accepts and runs: a read electing by `(max ?x)` or `(min ?x)` where
@@ -386,12 +398,36 @@ fn sent(variable: &str, member: &Option<String>) -> String {
     }
 }
 
+/// What to write in the place of `fold`, a fold by `word` that nothing works
+/// out where it stands ([`ShapeError::Folded`]).
+fn worked_out(fold: &str, word: &str, concluded: bool) -> String {
+    match concluded {
+        true => format!(
+            "conclude it by a rule of its own, `(assert (?s :my/{word} {fold}) …)`, and show \
+             what is read of `:my/{word}`"
+        ),
+        false => "a rule of its own folds by `(count ?x)`, `(distinct ?x)`, `(max ?x)`, `(min \
+                  ?x)` or, in an order, `(list ?x :by ?at)`, and by no other fold: conclude one \
+                  of these, and show what is read of it"
+            .into(),
+    }
+}
+
 impl ShapeError {
     /// The same refusal with every form it quotes passed through `say`.
     pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Self {
         match self {
             ShapeError::Malformed(repeat) => ShapeError::Malformed(say(&repeat)),
             ShapeError::Ordered(repeat) => ShapeError::Ordered(say(&repeat)),
+            ShapeError::Folded {
+                fold,
+                word,
+                concluded,
+            } => ShapeError::Folded {
+                fold: say(&fold),
+                word,
+                concluded,
+            },
             ShapeError::Unelemented(repeat) => ShapeError::Unelemented(say(&repeat)),
             ShapeError::Unspread(gathered) => ShapeError::Unspread(say(&gathered)),
             ShapeError::Unkeyed(repeat, key) => ShapeError::Unkeyed(say(&repeat), key),
@@ -1234,6 +1270,33 @@ pub(super) fn names(tree: &Syntax) -> Vec<String> {
     found
 }
 
+/// The first fold `value` writes that no reading of a shape works out, and
+/// its word. A form that is quoted is what is written, whatever it says.
+fn folded(value: &Syntax) -> Option<(&Syntax, &str)> {
+    match value {
+        Syntax::Application(operator, operand) => {
+            let word = value.applies();
+            if matches!(word, Some(QUOTE | QUASIQUOTE)) {
+                return None;
+            }
+            if let Some(word) = word
+                && (FOLDS.contains(&word) || word == LIST || word == DISTINCT)
+                && !names(value).is_empty()
+            {
+                return Some((value, word));
+            }
+            folded(operator)
+                .or_else(|| operand.items.iter().find_map(folded))
+                .or_else(|| operand.terms.values().find_map(folded))
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .find_map(|(key, value)| folded(key).or_else(|| folded(value))),
+        Syntax::Tuple(items) => items.iter().find_map(folded),
+        _ => None,
+    }
+}
+
 /// The parts of a shape as they are read, before premises are given out.
 struct Reading {
     parts: Vec<Part>,
@@ -1384,6 +1447,20 @@ impl Shaped {
             Syntax::Variable(name) => name.clone(),
             _ => String::new(),
         };
+        if let Some((fold, word)) = folded(value) {
+            // A rule folds by these, and lists in the order it is given.
+            let concluded = match word {
+                "count" | "max" | "min" | DISTINCT => true,
+                LIST => matches!(fold, Syntax::Application(_, operand)
+                    if operand.items.len() + operand.terms.len() > 1),
+                _ => false,
+            };
+            return Err(ShapeError::Folded {
+                fold: fold.to_string(),
+                word: word.into(),
+                concluded,
+            });
+        }
         let mut reading = Reading {
             parts: vec![Part {
                 row: Shape::Literal(Syntax::Blank),
