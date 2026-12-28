@@ -14,7 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-<<<<<<< HEAD
 ### A recursion asks for all the blocks it starts from together
 
 [#2242](https://github.com/dialog-db/dialog-db/pull/2242), for [#1818](https://github.com/dialog-db/dialog-db/issues/1818).
@@ -40,7 +39,7 @@ What this changes for you:
 
 Why: no scan was told how much its reader wants, so each one was read as if its
 reader might stop.
-=======
+
 ### A pattern under `unless` in a rule is refused with what to write instead
 
 For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).
@@ -445,7 +444,6 @@ common case and is not the only fact that can complete a match.
 - An effect a build before this one stored with one of the several relations it
   reads fires on that relation alone, as it did. Write it again to have it fire
   on each, and uninstall the older one.
->>>>>>> 15fd3ae86255d1dee28d435065e4c87c2ddff818
 
 ### Breaking: a count where a row stands is refused
 
