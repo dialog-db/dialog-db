@@ -14,12 +14,12 @@ use dialog_query::ConceptConclusion;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :n/e :the xyz.n/e :as text) (claim :n/r :the xyz.n/r :as integer)
-    (claim :n/up :the xyz.n/up :as entity) (claim :n/s :the xyz.n.s :as {text text})
-    (claim :c/n :the xyz.c/n :as any) (claim :s/p :the xyz.s/p :as any)
-    (claim :s/q :the xyz.s/q :as any) (claim :n/i :the xyz.n/e :as integer)
-    (claim :n/any :the xyz.n/e :as any) (claim :n/m :the xyz.n/m :as text)
-    (claim :rule/quarantined :the dialog.rule/quarantined :as entity)";
+const CLAIMS: &str = "(concept :n/e :the xyz.n/e :as text) (concept :n/r :the xyz.n/r :as integer)
+    (concept :n/up :the xyz.n/up :as entity) (concept :n/s :the xyz.n.s :as {text text})
+    (concept :c/n :the xyz.c/n :as any) (concept :s/p :the xyz.s/p :as any)
+    (concept :s/q :the xyz.s/q :as any) (concept :n/i :the xyz.n/e :as integer)
+    (concept :n/any :the xyz.n/e :as any) (concept :n/m :the xyz.n/m :as text)
+    (concept :rule/quarantined :the dialog.rule/quarantined :as entity)";
 
 const FACTS: &str = r#"(assert (a:1 :n/e "open")) (assert (a:2 :n/e "shut"))
     (assert (a:3 :n/up a:1)) (assert (a:1 :n/r 12)) (assert (a:2 :n/r 3))
@@ -27,11 +27,11 @@ const FACTS: &str = r#"(assert (a:1 :n/e "open")) (assert (a:2 :n/e "shut"))
 
 /// Two that close a cycle through an `unless`, of which one is set aside.
 const CYCLE: [&str; 2] = [
-    "(assert (?x :s/p ?v) (?x :c/n ?v) (unless (?x :s/q ?v)))",
-    "(assert (?x :s/q ?v) (?x :s/p ?v))",
+    "(rule (deduce (?x :s/p ?v)) (?x :c/n ?v) (unless (?x :s/q ?v)))",
+    "(rule (deduce (?x :s/q ?v)) (?x :s/p ?v))",
 ];
 
-const OPENED: &str = r#"(assert (?p :n/e "yes") (?p :n/e "open"))"#;
+const OPENED: &str = r#"(rule (deduce (?p :n/e "yes")) (?p :n/e "open"))"#;
 
 /// How many rules are set aside, and the rows of `pattern`.
 async fn said(notebook: &mut Notebook, pattern: &str) -> Result<(usize, Vec<String>)> {
@@ -87,12 +87,15 @@ async fn it_keeps_a_rule_that_rewrites_the_value_it_reads() -> Result<()> {
             &[r#"(a:1 :n/e "yes")"#, r#"(a:2 :n/e "shut")"#],
         ),
         (
-            &["(assert (?p :n/r 10) (?p :n/r ?n) (?n > 10))"],
+            &["(rule (deduce (?p :n/r 10)) (?p :n/r ?n) (?n > 10))"],
             "(?p :n/r ?v)",
             &["(a:1 :n/r 10)", "(a:2 :n/r 3)"],
         ),
         (
-            &[OPENED, r#"(assert (?p :n/e "done") (?p :n/e "yes"))"#],
+            &[
+                OPENED,
+                r#"(rule (deduce (?p :n/e "done")) (?p :n/e "yes"))"#,
+            ],
             "(?p :n/e ?v)",
             &[r#"(a:1 :n/e "done")"#, r#"(a:2 :n/e "shut")"#],
         ),
@@ -100,24 +103,27 @@ async fn it_keeps_a_rule_that_rewrites_the_value_it_reads() -> Result<()> {
         (&[OPENED], r#"(?p :n/e "open")"#, &[]),
         // Of one entity, named.
         (
-            &[r#"(assert (a:1 :n/e "yes") (a:1 :n/e "open"))"#],
+            &[r#"(rule (deduce (a:1 :n/e "yes")) (a:1 :n/e "open"))"#],
             "(?p :n/e ?v)",
             &[r#"(a:1 :n/e "yes")"#, r#"(a:2 :n/e "shut")"#],
         ),
         // Of one entry of a collection, and of each.
         (
-            &[r#"(assert (?p :n/s {"a" "yes"}) (?p :n/s {"a" "open"}))"#],
+            &[r#"(rule (deduce (?p :n/s {"a" "yes"})) (?p :n/s {"a" "open"}))"#],
             "(?p :n/s {?k ?v})",
             &[r#"(a:1 :n/s {"a" "yes"})"#, r#"(a:1 :n/s {"b" "open"})"#],
         ),
         (
-            &[r#"(assert (?p :n/s {?k "yes"}) (?p :n/s {?k "open"}))"#],
+            &[r#"(rule (deduce (?p :n/s {?k "yes"})) (?p :n/s {?k "open"}))"#],
             "(?p :n/s {?k ?v})",
             &[r#"(a:1 :n/s {"a" "yes"})"#, r#"(a:1 :n/s {"b" "yes"})"#],
         ),
         // Beside one that passes the value on, which passes on what stands.
         (
-            &[OPENED, "(assert (?p :n/e ?v) (?p :n/up ?q) (?q :n/e ?v))"],
+            &[
+                OPENED,
+                "(rule (deduce (?p :n/e ?v)) (?p :n/up ?q) (?q :n/e ?v))",
+            ],
             "(?p :n/e ?v)",
             &[
                 r#"(a:1 :n/e "yes")"#,
@@ -140,7 +146,7 @@ async fn it_keeps_a_rule_that_rewrites_the_value_it_reads() -> Result<()> {
 /// goes round holds one of the two. A cell neither reads is as it was.
 #[dialog_common::test]
 async fn it_keeps_two_rules_that_rewrite_each_other() -> Result<()> {
-    let back = r#"(assert (?p :n/e "open") (?p :n/e "yes"))"#;
+    let back = r#"(rule (deduce (?p :n/e "open")) (?p :n/e "yes"))"#;
     for rules in [[OPENED, back], [back, OPENED]] {
         let (aside, rows) = saved(&rules, "(a:1 :n/e ?v)").await?;
         assert_eq!((aside, rows.len()), (0, 1), "{rules:?}: {rows:?}");
@@ -168,14 +174,14 @@ async fn it_keeps_a_rewrite_beside_rules_that_close_a_cycle() -> Result<()> {
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_that_decides_on_another_cell() -> Result<()> {
     let aside: [&[&str]; 6] = [
-        &[r#"(assert (?p :n/e "yes") (?p :n/up ?q) (?q :n/e "open"))"#],
-        &[r#"(assert (a:1 :n/e "yes") (a:2 :n/e "shut"))"#],
-        &["(assert (?p :n/r ?m) (?p :n/r ?n) ({:of ?n :with 1} math-sum ?m))"],
-        &[r#"(assert (?p :n/s {"k" "yes"}) (?p :n/s {_ "open"}))"#],
-        &[r#"(assert (?p :n/s {?k "yes"}) (?p :n/s {?k _}) (?p :n/s {?j "open"}))"#],
+        &[r#"(rule (deduce (?p :n/e "yes")) (?p :n/up ?q) (?q :n/e "open"))"#],
+        &[r#"(rule (deduce (a:1 :n/e "yes")) (a:2 :n/e "shut"))"#],
+        &["(rule (deduce (?p :n/r ?m)) (?p :n/r ?n) ({:of ?n :with 1} math-sum ?m))"],
+        &[r#"(rule (deduce (?p :n/s {"k" "yes"})) (?p :n/s {_ "open"}))"#],
+        &[r#"(rule (deduce (?p :n/s {?k "yes"})) (?p :n/s {?k _}) (?p :n/s {?j "open"}))"#],
         &[
-            r#"(assert (?p :n/s {"a" "no"}) (?p :n/s {"b" "open"}))"#,
-            r#"(assert (?p :n/s {"b" "no"}) (?p :n/s {"a" "open"}))"#,
+            r#"(rule (deduce (?p :n/s {"a" "no"})) (?p :n/s {"b" "open"}))"#,
+            r#"(rule (deduce (?p :n/s {"b" "no"})) (?p :n/s {"a" "open"}))"#,
         ],
     ];
     for rules in aside {
@@ -189,7 +195,10 @@ async fn it_sets_aside_a_rule_that_decides_on_another_cell() -> Result<()> {
 /// rewritten in its turn where the rule reads it.
 #[dialog_common::test]
 async fn it_gives_way_to_a_later_write() -> Result<()> {
-    for rule in [OPENED, r#"(assert (a:1 :n/e "yes") (a:1 :n/e "open"))"#] {
+    for rule in [
+        OPENED,
+        r#"(rule (deduce (a:1 :n/e "yes")) (a:1 :n/e "open"))"#,
+    ] {
         let mut notebook = Notebook::open().await?;
         for text in [CLAIMS, FACTS, rule] {
             notebook.submit(text).await?;
@@ -209,10 +218,13 @@ async fn it_gives_way_to_a_later_write() -> Result<()> {
 /// that binds a variable does: in a cycle and out of one.
 #[dialog_common::test]
 async fn it_stands_as_new_as_a_premise_of_constants() -> Result<()> {
-    for passing in ["", "(assert (?p :n/e ?v) (?p :n/up ?q) (?q :n/e ?v))"] {
+    for passing in [
+        "",
+        "(rule (deduce (?p :n/e ?v)) (?p :n/up ?q) (?q :n/e ?v))",
+    ] {
         for premise in ["(a:1 :n/r 13)", "(_ :n/r 13)"] {
             let mut notebook = Notebook::open().await?;
-            let rule = format!(r#"(assert (a:2 :n/e "late") {premise})"#);
+            let rule = format!(r#"(rule (deduce (a:2 :n/e "late")) {premise})"#);
             for text in [CLAIMS, FACTS, passing, &rule, "(assert (a:1 :n/r 13))"] {
                 notebook.submit(text).await?;
             }
@@ -278,7 +290,7 @@ async fn it_follows_the_cell_in_a_subscription() -> Result<()> {
 /// rules rewrite each other's value.
 #[dialog_common::test]
 async fn it_answers_alike_on_two_replicas_that_wrote_the_cell_apart() -> Result<()> {
-    let back = r#"(assert (?p :n/e "open") (?p :n/e "yes"))"#;
+    let back = r#"(rule (deduce (?p :n/e "open")) (?p :n/e "yes"))"#;
     for rules in [&[OPENED][..], &[OPENED, back]] {
         for (mine, theirs) in [("open", "shut"), ("shut", "open"), ("open", "yes")] {
             for first in [true, false] {
@@ -323,9 +335,9 @@ async fn it_answers_alike_on_two_replicas_that_wrote_the_cell_apart() -> Result<
 /// holds, whichever a read of the cycle starts from.
 #[dialog_common::test]
 async fn it_reads_through_each_type_what_a_rewrite_makes_of_another() -> Result<()> {
-    let relayed = "(assert (?p :n/m* ?v) (?p :n/e ?v))";
-    let text = r#"(assert (?p :n/e "b") (?p :n/i 1))"#;
-    let number = r#"(assert (?p :n/i 7) (?p :n/e "open"))"#;
+    let relayed = "(rule (deduce (?p :n/m* ?v)) (?p :n/e ?v))";
+    let text = r#"(rule (deduce (?p :n/e "b")) (?p :n/i 1))"#;
+    let number = r#"(rule (deduce (?p :n/i 7)) (?p :n/e "open"))"#;
     let cases: [(&str, &str, &str, &[&str]); 9] = [
         (
             "(assert (a:9 :n/i 1))",
@@ -406,14 +418,14 @@ async fn it_reads_an_older_value_by_the_name_that_answers_it() -> Result<()> {
     let made = r#"(a:9 :n/e* "made")"#;
     let cases: [(&[&str], &str, &[&str]); 3] = [
         (
-            &[r#"(assert (?p :n/e* "made") (?p :n/i 1))"#],
+            &[r#"(rule (deduce (?p :n/e* "made")) (?p :n/i 1))"#],
             "(a:9 :n/e* ?v)",
             &[late, made, old],
         ),
         (
             &[
-                r#"(assert (?p :n/i 7) (?p :n/e* "old"))"#,
-                r#"(assert (?p :n/i 8) (?p :n/e "none"))"#,
+                r#"(rule (deduce (?p :n/i 7)) (?p :n/e* "old"))"#,
+                r#"(rule (deduce (?p :n/i 8)) (?p :n/e "none"))"#,
             ],
             "(a:9 :n/i* ?v)",
             &["(a:9 :n/i* 1)", "(a:9 :n/i* 7)"],
@@ -421,8 +433,8 @@ async fn it_reads_an_older_value_by_the_name_that_answers_it() -> Result<()> {
         // A rule of the last value does not read the older one.
         (
             &[
-                r#"(assert (?p :n/i 7) (?p :n/e "old"))"#,
-                r#"(assert (?p :n/i 8) (?p :n/e* "none"))"#,
+                r#"(rule (deduce (?p :n/i 7)) (?p :n/e "old"))"#,
+                r#"(rule (deduce (?p :n/i 8)) (?p :n/e* "none"))"#,
             ],
             "(a:9 :n/i* ?v)",
             &["(a:9 :n/i* 1)"],
