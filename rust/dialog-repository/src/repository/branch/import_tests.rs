@@ -29,6 +29,7 @@ use dialog_query::attribute::{AttributeDescriptor, DeclarationError};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::body::FORMAT;
+use dialog_query::rule::statement::index_attrs;
 use dialog_query::{Cardinality, DeductiveRule, InductiveRule, Parameters, Term, Type};
 use futures_util::{TryStreamExt as _, stream};
 use parking_lot::Mutex;
@@ -585,6 +586,24 @@ async fn it_writes_what_a_rule_is_found_by_from_its_body() -> Result<()> {
         texts(&copy, &session, "doc/label").await?,
         [("doc:1".into(), "One".into())]
     );
+    Ok(())
+}
+
+/// A rule uninstalled where the file was written is found by nothing there. It
+/// is taken in as it was: its body can be read, and it answers nothing.
+#[dialog_common::test]
+async fn it_leaves_a_rule_out_of_force_that_was_out_of_force() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (_, copy) = spaces(&session, &peer).await?;
+    let rule = deducing("doc/label", "doc/title")?;
+    let mut facts = stored(rule.clone());
+    facts.retain(|fact| !index_attrs().contains(&fact.the));
+    let left = facts.len();
+    facts.push(fact("doc/title", "doc:1", text("One"))?);
+    let imported = import(&copy, &session, facts).await?;
+    assert!(imported.left_out.is_empty(), "{:?}", imported.left_out);
+    assert_eq!(rule_facts(&copy, &session, &rule.this()).await?.len(), left);
+    assert_eq!(texts(&copy, &session, "doc/label").await?, []);
     Ok(())
 }
 
