@@ -2281,7 +2281,7 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    let (induced, rounds, ran, mut aside, asserted, owing) = Box::pin(induce(
+    let (induced, rounds, ran, mut aside, asserted, owing) = induce(
         &view,
         Reads {
             composite: &composite,
@@ -2300,7 +2300,7 @@ where
             durable: &durable,
         }),
         env,
-    ))
+    )
     .await?;
     // What the rules derived is not checked against the place limit. A
     // rule can copy a peer's decimal past it, and refusing the commit
